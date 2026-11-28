@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from apps.trainer import coros, fit, strava
+from apps.trainer import coros, fit, speed, strava
 from database import Database
 
 MCP = "https://mcpus.coros.com/mcp"
@@ -202,23 +202,42 @@ class CorosTests(unittest.TestCase):
         self.assertTrue(strava.from_coros({"description": "81 Training Load\n-- from COROS"}))
         self.assertFalse(strava.from_coros({"device_name": "Zwift", "description": "Watopia"}))
 
-    def test_a_ride_that_reaches_both_is_kept_once(self):
-        # A Zwift ride syncs to COROS and to Strava: whichever arrives first is kept.
+    def test_coros_copy_replaces_strava_copy(self):
+        # A ride that reached Dieter from Strava first: COROS's copy takes over, keeping his title and his shoes.
         self.connect()
         since = datetime.fromisoformat(self.c.since(self.user)).replace(tzinfo=timezone.utc)
         start = since + timedelta(hours=1)
         local = (start - timedelta(hours=7)).replace(tzinfo=None)
-        self.db.add_trainer_imported_workout(external_id="555", activity_type="VirtualRide", workout_category="bike",
-                                             title="Zwift - Tempo", started_at=local.date().isoformat(), user_id=self.user)
+        self.db.add_trainer_imported_workout(external_id="555", activity_type="Run", workout_category="run",
+                                             title="Track Tuesday", started_at=local.date().isoformat(), user_id=self.user)
         sync = strava.Sync(self.db)
-        sync._conn().execute("UPDATE trainer_imported_workouts SET started_at_local = ? WHERE external_id = '555'",
-                             ((local + timedelta(seconds=40)).isoformat(),))
-        self.add("ZW", start, sport=2, seconds=1200)
-        self.assertEqual(self.c.bring_in(self.user, today=(since + timedelta(days=1)).date()), 0)
-        self.assertEqual(self.c.added(self.user), 0)
-        # and the other way round: COROS first, then Strava's copy is skipped
-        self.assertTrue(coros.already_logged(self.db, self.user, local))
-        self.db.connect().execute("UPDATE trainer_imported_workouts SET source = 'coros' WHERE external_id = '555'")
+        conn = sync._conn()
+        conn.execute("UPDATE trainer_imported_workouts SET started_at_local = ? WHERE external_id = '555'",
+                     ((local + timedelta(seconds=40)).isoformat(),))
+        old_id = conn.execute("SELECT id FROM trainer_imported_workouts WHERE external_id = '555'").fetchone()[0]
+        shoe = self.db.connect().execute("INSERT INTO trainer_shoes (user_id, name) VALUES (?, 'Pegasus')",
+                                         (self.user,)).lastrowid
+        self.db.connect().execute("INSERT INTO trainer_workout_shoes (user_id, imported_workout_id, shoe_id) "
+                                  "VALUES (?, ?, ?)", (self.user, old_id, shoe))
+        speed.ensure(self.db)
+        self.db.connect().execute("INSERT INTO tr_run_speed (user_id, external_id, day, version) VALUES (?, '555', ?, 1)",
+                                  (self.user, local.date().isoformat()))
+        self.db._commit()
+        self.add("ZW", start, seconds=1200, rep_every=200)
+        self.assertEqual(self.c.bring_in(self.user, today=(since + timedelta(days=1)).date()), 1)
+        rows = {r["external_id"]: r for r in conn.execute("SELECT * FROM trainer_imported_workouts").fetchall()}
+        self.assertEqual(rows["ZW"]["title"], "Track Tuesday")
+        self.assertEqual(rows["555"]["strava_deleted_at"], coros.REPLACED)
+        moved = conn.execute("SELECT imported_workout_id FROM trainer_workout_shoes").fetchone()[0]
+        self.assertEqual(moved, rows["ZW"]["id"])
+        kept = [r[0] for r in conn.execute("SELECT external_id FROM tr_run_speed").fetchall()]
+        self.assertEqual(kept, ["ZW"])
+        # a later update to the Strava copy doesn't bring it back
+        sync._store(self.user, {"id": 555, "name": "Track Tuesday", "sport_type": "Run",
+                                "start_date_local": local.isoformat()})
+        self.assertEqual(conn.execute("SELECT strava_deleted_at FROM trainer_imported_workouts WHERE external_id = "
+                                      "'555'").fetchone()[0], coros.REPLACED)
+        # and once COROS has it, Strava's copy of the same activity is skipped
         self.assertTrue(sync._in_log_from_coros(self.user, (local - timedelta(minutes=2)).isoformat()))
         self.assertFalse(sync._in_log_from_coros(self.user, (local + timedelta(hours=2)).isoformat()))
 

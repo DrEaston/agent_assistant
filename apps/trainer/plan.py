@@ -473,8 +473,8 @@ class PlanStore:
                 "miles": round((r["distance_meters"] or 0) / METERS_PER_MILE, 1),
                 "minutes": round((r["moving_time_seconds"] or 0) / 60),
                 "strides": r["strides"] or 0,
-                "url": (f"/apps/trainer/run/{r['external_id']}" if r["source"] == "strava" and "run" in kind
-                        and str(r["external_id"]).isdigit() else ""),
+                "url": (f"/apps/trainer/run/{r['external_id']}" if r["source"] in ("strava", "coros") and "run" in kind
+                        and str(r["external_id"]).isalnum() else ""),
                 "speed": speed.summary(json.loads(r["efforts_json"])) if r["efforts_json"] else ""})
         return out
 
