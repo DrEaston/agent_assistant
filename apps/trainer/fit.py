@@ -91,13 +91,15 @@ def _when(value):
 
 def read(data):
     """{start (UTC datetime), local_offset (s), sport, distance_m, elapsed_s, moving_s, avg_hr, max_hr, ascent_m,
-    records: [{t, lat, lon, d, v, hr}], laps: [{start, seconds (timer), metres}]} from a FIT file."""
+    records: [{t, lat, lon, d, v, hr, watts, cadence}], laps: [{start, seconds (timer), metres}]} from a FIT file.
+    Power and cadence are read for rides (Zwift rides reach COROS with them) and not used yet."""
     records, session, offset, laps = [], {}, None, []
     for number, v in messages(data):
         if number == RECORD and v.get(253) is not None:
             speed = v.get(73) if v.get(73) is not None else v.get(6)
             records.append({"t": v[253], "d": v[5] / 100 if v.get(5) is not None else None,
                             "v": speed / 1000 if speed is not None else None, "hr": v.get(3),
+                            "watts": v.get(7), "cadence": v.get(4),
                             "lat": v[0] * SEMICIRCLE if v.get(0) is not None else None,
                             "lon": v[1] * SEMICIRCLE if v.get(1) is not None else None})
         elif number == LAP and v.get(2) is not None and v.get(8) is not None:

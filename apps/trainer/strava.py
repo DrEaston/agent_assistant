@@ -119,6 +119,12 @@ def strava_activity_import_payload(activity, detail=None):
 # ---------------------------------------------------------------- talking to Strava
 
 
+def from_coros(activity):
+    """Recorded on a COROS watch (Strava's device name, or COROS's "-- from COROS" note in the description)."""
+    text = f"{activity.get('device_name') or ''} {activity.get('description') or ''}".lower()
+    return "coros" in text
+
+
 def http_json(url, method="GET", data=None, access_token="", opener=None):
     body, headers = None, {"Accept": "application/json"}
     if data is not None:
@@ -289,9 +295,10 @@ class Sync:
                 "AND user_id = ?", (datetime.utcnow().isoformat(timespec="seconds"), event["object_id"], user))
             self.db._commit()
             return "marked deleted"
-        if self._coros_took_over(user, event["object_id"]):
-            return "skipped: new activities come from COROS"
         detail = self.call(f"{API}/activities/{event['object_id']}?include_all_efforts=false", token=self._token(user))
+        if self._coros_took_over(user, event["object_id"]) and (
+                from_coros(detail) or self._in_log_from_coros(user, detail.get("start_date_local"))):
+            return "skipped: COROS brings it in"
         self._store(user, detail, detail)
         if classify_strava_workout(detail.get("sport_type") or detail.get("type"), detail.get("name")).startswith("run"):
             from . import speed  # strides: read the run's speed stream now, while it's new
@@ -302,8 +309,9 @@ class Sync:
         return "stored"
 
     def _coros_took_over(self, user_id, activity_id):
-        """True when COROS is connected for him (coros.py brings in new activities then) and this activity isn't in
-        his log already (changes to activities Strava brought in before still arrive)."""
+        """True when COROS is connected for him (coros.py brings in what his watch records then) and this activity
+        isn't in his log already (changes to activities Strava brought in before still arrive). Only activities from
+        his COROS watch are skipped (from_coros): Zwift rides and the like still come from Strava."""
         conn = self._conn()
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tr_coros_tokens'").fetchone():
             return False
@@ -311,6 +319,15 @@ class Sync:
             return False
         return not conn.execute("SELECT 1 FROM trainer_imported_workouts WHERE source = 'strava' AND external_id = ? "
                                 "AND user_id = ?", (str(activity_id), user_id)).fetchone()
+
+    def _in_log_from_coros(self, user_id, start_local):
+        """True when COROS already brought in an activity starting within 5 minutes (e.g. a Zwift ride that reached
+        Dieter through both COROS and Strava)."""
+        if not start_local:
+            return False
+        return bool(self._conn().execute(
+            "SELECT 1 FROM trainer_imported_workouts WHERE user_id = ? AND source = 'coros' AND "
+            "abs(strftime('%s', started_at_local) - strftime('%s', ?)) < 300", (user_id, str(start_local)[:19])).fetchone())
 
     def process(self, limit=10):
         """Handle waiting events, oldest first. Returns how many were handled."""
