@@ -49,6 +49,7 @@ from apps.kitchen.thanksgiving.router import configure as configure_thanksgiving
 from core import internal as core_internal, proxy as core_proxy, ui as core_ui
 from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, connector as trainer_connector, routes as trainer_routes
+from apps.trainer import invites as trainer_invites
 from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
 from apps.kitchen import pages as kitchen_pages
@@ -491,6 +492,15 @@ def passcode_coach_allowed(request):
             and request.cookies.get(trainer_routes.VIEW_COOKIE, "").isdigit())
 
 
+# Runners (friends invited to Dieter Trainer, apps/trainer/invites.py) open Trainer and nothing else of the household's
+# Dieter: no Kitchen, Assistant, Music, Studio, Today or household Ask Dieter.
+RUNNER_PATHS = ("/apps/trainer", "/trainer", "/privacy", "/logout", "/login", "/join/", "/static/", "/favicon.ico")
+
+
+def is_runner(user):
+    return bool(user and user["role"] == trainer_invites.RUNNER_ROLE)
+
+
 _coach_tries = {}   # client address -> [failed passcode times]; a short, shared passcode needs a brake
 COACH_TRIES, COACH_TRIES_WINDOW = 8, 15 * 60
 
@@ -514,6 +524,7 @@ async def load_authenticated_user(request: Request, call_next):
     path = request.url.path
     public_prefixes = (
         "/login",
+        "/join/",  # a runner's invite link (apps/trainer/invites.py)
         "/register",
         "/registration-pending",
         "/logout",
@@ -574,6 +585,10 @@ async def load_authenticated_user(request: Request, call_next):
             if request.url.path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
                 return JSONResponse({"detail": "This coach sign-in only opens the coach pages."}, status_code=403)
             return RedirectResponse(url="/coach", status_code=303)
+        if is_runner(user) and not path.startswith(RUNNER_PATHS) and not shared_recipe:
+            if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
+                return JSONResponse({"detail": "Runner accounts open Dieter Trainer only."}, status_code=403)
+            return RedirectResponse(url="/apps/trainer", status_code=303)
         response = await call_next(request)
         return response
     finally:
@@ -5363,6 +5378,38 @@ def login_form(
         return render_auth_page(request, "login", "This account is not active.")
     safe_next = safe_internal_redirect_target(next)
     return create_login_response(user["id"], safe_next)
+
+
+@app.get("/join/{token}")
+def join_page(request: Request, token: str):
+    """A friend's invite link: make a runner account (Dieter Trainer only) while sign-ups stay closed."""
+    invite = trainer_invites.Invites(db).find(token)
+    return trainer_routes.join_page(token, invite, error="" if invite else
+                                    "This invite link has been used, has run out or was cancelled. Ask for a new one.")
+
+
+@app.post("/join/{token}")
+def join_form(request: Request, token: str, name: str = Form(""), email: str = Form(""), password: str = Form("")):
+    invites = trainer_invites.Invites(db)
+    invite = invites.find(token)
+    if not invite:
+        return trainer_routes.join_page(token, None, error="This invite link has been used, has run out or was "
+                                                           "cancelled. Ask for a new one.")
+    email, name = email.strip().lower(), name.strip()
+    problem = ("Enter your name." if not name else "Enter your email address." if "@" not in email
+               else "Use a password of at least 8 characters." if len(password) < 8
+               else "That email already has an account: log in instead." if db.get_user_by_email(email) else "")
+    if problem:
+        return trainer_routes.join_page(token, invite, error=problem, name=name, email=email)
+    user_id = db.create_user(email, name[:80], hash_password(password), trainer_invites.RUNNER_ROLE, "active",
+                             "athlete")
+    db.update_trainer_mode_for_user(user_id, "athlete")
+    if not invites.use(token, user_id):   # used by someone else a moment ago: this account doesn't open
+        conn = db.connect()
+        conn.execute("UPDATE users SET status = 'disabled' WHERE id = ?", (user_id,))
+        conn.commit()
+        return trainer_routes.join_page(token, None, error="This invite link was just used. Ask for a new one.")
+    return create_login_response(user_id, "/apps/trainer/welcome")
 
 
 @app.get("/coach")
