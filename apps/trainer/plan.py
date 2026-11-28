@@ -451,10 +451,11 @@ class PlanStore:
 
     def strava(self, first, last):
         """Imported activities in [first, last]: {day: [{title, kind, miles, minutes, strides, stride_pace}]}."""
-        from . import speed
+        from . import speed, strava
 
         try:
             speed.ensure(self.db)
+            strava.Sync(self.db)._conn()  # the log's extra columns (strava_deleted_at)
             rows = self._conn().execute(
                 """SELECT w.title, w.activity_type, w.started_at, w.distance_meters, w.moving_time_seconds,
                           w.external_id, w.source, s.strides, s.efforts_json
