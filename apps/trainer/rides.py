@@ -198,6 +198,47 @@ def speed_map(series):
     return m
 
 
+def recent(db, user_id, weeks=12, today=None):
+    """{weeks: [{monday, rides, miles, hours}], rides: [...]} for his rides in the last `weeks` weeks, newest first."""
+    from datetime import timedelta
+
+    from . import clock, strava
+
+    today = today or clock.today()
+    since = today - timedelta(days=today.weekday()) - timedelta(weeks=weeks - 1)
+    strava.Sync(db)._conn()  # the log's extra columns
+    rows = db.connect().execute(
+        f"""SELECT external_id, title, activity_type, started_at, started_at_local, distance_meters,
+                   moving_time_seconds, average_heartrate, source
+            FROM trainer_imported_workouts
+            WHERE user_id = ? AND lower(activity_type) IN ({",".join("?" * len(RIDE_TYPES))})
+              AND substr(started_at, 1, 10) >= ? AND COALESCE(strava_deleted_at, '') = ''
+            ORDER BY COALESCE(NULLIF(started_at_local, ''), started_at) DESC""",
+        (user_id, *RIDE_TYPES, since.isoformat())).fetchall()
+    out, weekly = [], {}
+    for r in rows:
+        day = date.fromisoformat(str(r["started_at"])[:10])
+        moving = r["moving_time_seconds"] or 0
+        miles = (r["distance_meters"] or 0) / METERS_PER_MILE
+        out.append({"id": r["external_id"], "title": r["title"] or "Ride", "day": day,
+                    "virtual": (r["activity_type"] or "").lower() == "virtualride", "miles": round(miles, 1),
+                    "moving": speed.clock(moving), "mph": round(miles / moving * 3600, 1) if moving else None,
+                    "avg_hr": round(r["average_heartrate"]) if r["average_heartrate"] else None,
+                    "url": f"/apps/trainer/ride/{r['external_id']}" if str(r["external_id"]).isalnum() else ""})
+        w = weekly.setdefault(day - timedelta(days=day.weekday()), {"rides": 0, "miles": 0.0, "seconds": 0})
+        w["rides"] += 1
+        w["miles"] += miles
+        w["seconds"] += moving
+    monday = today - timedelta(days=today.weekday())
+    weeks_out = []
+    for k in range(weeks):
+        m = monday - timedelta(weeks=k)
+        w = weekly.get(m, {"rides": 0, "miles": 0.0, "seconds": 0})
+        weeks_out.append({"monday": m, "rides": w["rides"], "miles": round(w["miles"], 1),
+                          "hours": round(w["seconds"] / 3600, 1)})
+    return {"rides": out, "weeks": weeks_out}
+
+
 def detail(db, user_id, external_id, sync=None):
     """Everything the ride page shows, or None when it isn't a ride in his log."""
     w = runpage._workout(db, user_id, external_id)
