@@ -216,9 +216,10 @@ PRIVACY_UPDATED = "November 28, 2026"   # change with the page's content (traine
 
 @router.get("/privacy")
 def privacy_page():
-    """askdieter.ai/privacy: public (api.py lists it). DIETER_CONTACT_EMAIL is the address people write to."""
+    """askdieter.ai/privacy: public (api.py lists it). People write to privacy@askdieter.ai (a Namecheap email
+    forward to Curtis), or DIETER_CONTACT_EMAIL when that's set."""
     return render("trainer_privacy.html", title="Privacy", page_url="/privacy", updated=PRIVACY_UPDATED,
-                  contact=os.getenv("DIETER_CONTACT_EMAIL", "").strip())
+                  contact=os.getenv("DIETER_CONTACT_EMAIL", "").strip() or "privacy@askdieter.ai")
 
 
 @router.get(BASE + "/rides")
