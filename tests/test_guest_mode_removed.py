@@ -79,6 +79,7 @@ class GuestModeRemovedTests(unittest.TestCase):
         page = self.client().get("/privacy", follow_redirects=False)
         self.assertEqual(200, page.status_code)
         self.assertIn("never sold", page.text)
+        self.assertIn("privacy@askdieter.ai", page.text)
         self.assertIn('href="/privacy"', self.client().get("/trainer").text)
 
     def test_sign_ups_are_closed(self):
