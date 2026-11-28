@@ -195,7 +195,7 @@ def overview(request: Request, week: str = "", checked: str = ""):
 def run_page(external_id: str):
     """One run in detail: what was fast, the route map and speed graph together (slide along the graph to read any
     moment, zoom in), speed work, best steady efforts."""
-    if not external_id.isdigit():
+    if not external_id.isalnum():  # a Strava id, or a COROS label id
         raise HTTPException(status_code=404, detail="No such run.")
     s = store()
     r = runpage.explore(_state["db"], get_current_user_id(), external_id, races=plan.race_bests(s.settings()))
@@ -221,7 +221,7 @@ def landing_page(request: Request):
 def run_share(external_id: str):
     """Screenshot view: the run as one card (heat map, pace, speed points, the week's speed load) to post on Strava.
     No app chrome, so a phone screenshot is just the card."""
-    if not external_id.isdigit():
+    if not external_id.isalnum():  # a Strava id, or a COROS label id
         raise HTTPException(status_code=404, detail="No such run.")
     s = store()
     races = plan.race_bests(s.settings())
@@ -237,7 +237,7 @@ def run_share(external_id: str):
 @router.get(BASE + "/run/{external_id}/explore")
 def run_explore(external_id: str):
     """The old Explore page: its map and graph are on the run page now, so old links land there."""
-    if not external_id.isdigit():
+    if not external_id.isalnum():  # a Strava id, or a COROS label id
         raise HTTPException(status_code=404, detail="No such run.")
     return RedirectResponse(f"{BASE}/run/{external_id}#explore", status_code=301)
 

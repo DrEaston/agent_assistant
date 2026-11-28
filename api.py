@@ -5764,7 +5764,7 @@ def exchange_strava_code(code, request):
 
 def trainer_run_page_target(page_url):
     """The imported workout id behind a run page (/apps/trainer/run/<Strava id>) for the signed-in athlete."""
-    match = re.match(r"^/apps/trainer/run/(\d+)", urlsplit(page_url or "").path)
+    match = re.match(r"^/apps/trainer/run/([A-Za-z0-9]+)", urlsplit(page_url or "").path)
     if not match:
         return None
     row = db.connect().execute("SELECT id FROM trainer_imported_workouts WHERE source IN ('strava', 'coros') AND external_id = ? "
