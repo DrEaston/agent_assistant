@@ -75,6 +75,12 @@ class GuestModeRemovedTests(unittest.TestCase):
         self.assertNotIn('class="share-card"', page.text)       # no one's runs on a public page (Strava's terms)
         self.assertNotIn("Report a problem", page.text)
 
+    def test_privacy_page_is_public_and_linked(self):
+        page = self.client().get("/privacy", follow_redirects=False)
+        self.assertEqual(200, page.status_code)
+        self.assertIn("never sold", page.text)
+        self.assertIn('href="/privacy"', self.client().get("/trainer").text)
+
     def test_sign_ups_are_closed(self):
         self.assertNotIn('href="/register"', self.client().get("/login").text)
         self.assertIn("aren't open", self.client().get("/register").text)

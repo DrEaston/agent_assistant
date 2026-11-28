@@ -9,8 +9,8 @@
   <section class="landing-hero">
     <p class="landing-kicker">askdieter.ai/trainer</p>
     <h1>Dieter Trainer</h1>
-    <p class="landing-lead">See your speed work, not just your miles. Dieter reads every run second by second and
-      tracks the fast running that makes you faster: strides, reps, races.</p>
+    <p class="landing-lead">See your speed work, not just your miles. Dieter reads every run second by second,
+      straight from your watch, and tracks the fast running that makes you faster: strides, reps, races.</p>
     <div class="landing-actions">
       {% if signed_in %}
       <a class="button landing-cta" href="/apps/trainer">Open Trainer</a>
@@ -36,6 +36,14 @@
       <li><strong>Threshold pace that keeps up with you</strong>
         <span>Worked out from your own hardest efforts and updated as they improve, with every rep and stride
           picked out of the run automatically.</span></li>
+      <li><strong>Your laps are your reps</strong>
+        <span>Press lap for each rep and Dieter uses your watch's own times and distances. No lap button? It finds
+          the reps and strides from your speed.</span></li>
+      <li><strong>Rides too</strong>
+        <span>Every ride gets a page: speed on the map outdoors, power on Zwift (average, normalized and best 20
+          minutes), and time in each heart-rate zone. Cross-training that's easy on your legs, counted.</span></li>
+      <li><strong>Ready to post</strong>
+        <span>One tap turns a run into a card with its heat map, reps and speed load, sized for a phone screenshot.</span></li>
       <li><strong>Ask about any run</strong>
         <span>"How did the reps go?" Dieter answers from the run itself, and works with Claude and ChatGPT.</span></li>
       <li><strong>Coach mode</strong>
@@ -45,7 +53,7 @@
 
   <footer class="landing-foot">
     <span>Dieter Trainer · askdieter.ai</span>
-    <span>Works with Strava · <a href="/coach">Coach sign-in</a></span>
+    <span>Works with COROS and Strava · <a href="/privacy">Privacy</a> · <a href="/coach">Coach sign-in</a></span>
   </footer>
 </main>
 {% endblock %}

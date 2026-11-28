@@ -211,6 +211,16 @@ def run_page(external_id: str):
                   shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS)
 
 
+PRIVACY_UPDATED = "November 28, 2026"   # change with the page's content (trainer_privacy.html)
+
+
+@router.get("/privacy")
+def privacy_page():
+    """askdieter.ai/privacy: public (api.py lists it). DIETER_CONTACT_EMAIL is the address people write to."""
+    return render("trainer_privacy.html", title="Privacy", page_url="/privacy", updated=PRIVACY_UPDATED,
+                  contact=os.getenv("DIETER_CONTACT_EMAIL", "").strip())
+
+
 @router.get(BASE + "/rides")
 def rides_page():
     """His rides, newest first, with weekly ride time; each opens its ride page."""
