@@ -296,8 +296,9 @@ class Sync:
             self.db._commit()
             return "marked deleted"
         detail = self.call(f"{API}/activities/{event['object_id']}?include_all_efforts=false", token=self._token(user))
-        if self._coros_took_over(user, event["object_id"]) and from_coros(detail):
-            return "skipped: recorded on his COROS watch, which brings it in"
+        if self._coros_took_over(user, event["object_id"]) and (
+                from_coros(detail) or self._in_log_from_coros(user, detail.get("start_date_local"))):
+            return "skipped: COROS brings it in"
         self._store(user, detail, detail)
         if classify_strava_workout(detail.get("sport_type") or detail.get("type"), detail.get("name")).startswith("run"):
             from . import speed  # strides: read the run's speed stream now, while it's new
@@ -318,6 +319,15 @@ class Sync:
             return False
         return not conn.execute("SELECT 1 FROM trainer_imported_workouts WHERE source = 'strava' AND external_id = ? "
                                 "AND user_id = ?", (str(activity_id), user_id)).fetchone()
+
+    def _in_log_from_coros(self, user_id, start_local):
+        """True when COROS already brought in an activity starting within 5 minutes (e.g. a Zwift ride that reached
+        Dieter through both COROS and Strava)."""
+        if not start_local:
+            return False
+        return bool(self._conn().execute(
+            "SELECT 1 FROM trainer_imported_workouts WHERE user_id = ? AND source = 'coros' AND "
+            "abs(strftime('%s', started_at_local) - strftime('%s', ?)) < 300", (user_id, str(start_local)[:19])).fetchone())
 
     def process(self, limit=10):
         """Handle waiting events, oldest first. Returns how many were handled."""

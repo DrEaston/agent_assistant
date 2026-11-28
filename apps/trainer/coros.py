@@ -478,6 +478,8 @@ class Coros:
                 continue
             if run["start"] and run["start"].replace(tzinfo=None).isoformat() < cutoff:
                 continue  # recorded before the switch: that one came from Strava
+            if already_logged(self.db, user_id, _local(run)):
+                continue  # Strava brought it in first (e.g. a Zwift ride that reaches both)
             add_to_log(self.db, user_id, row["label_id"], row["name"], run)
             added += 1
         return added
@@ -556,6 +558,17 @@ class Coros:
 def _local(run):
     start = run["start"].replace(tzinfo=None) if run["start"] else datetime.utcnow()
     return start + timedelta(seconds=run["local_offset"] or 0)
+
+
+def already_logged(db, user_id, local):
+    """True when his log already has an activity from another source starting within 5 minutes of `local`."""
+    from . import strava
+
+    strava.Sync(db)._conn()  # the log's started_at_local column
+    return bool(db.connect().execute(
+        "SELECT 1 FROM trainer_imported_workouts WHERE user_id = ? AND source != 'coros' AND "
+        "COALESCE(strava_deleted_at, '') = '' AND abs(strftime('%s', started_at_local) - strftime('%s', ?)) < 300",
+        (user_id, local.isoformat(timespec="seconds"))).fetchone())
 
 
 def add_to_log(db, user_id, label_id, name, run):
