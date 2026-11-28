@@ -478,9 +478,9 @@ class Coros:
                 continue
             if run["start"] and run["start"].replace(tzinfo=None).isoformat() < cutoff:
                 continue  # recorded before the switch: that one came from Strava
-            if already_logged(self.db, user_id, _local(run)):
-                continue  # Strava brought it in first (e.g. a Zwift ride that reaches both)
-            add_to_log(self.db, user_id, row["label_id"], row["name"], run)
+            # COROS's copy wins: one Strava brought in first (e.g. a Zwift ride that reaches both) is replaced
+            add_to_log(self.db, user_id, row["label_id"], row["name"], run,
+                       replaces=strava_copy(self.db, user_id, _local(run)))
             added += 1
         return added
 
@@ -560,25 +560,47 @@ def _local(run):
     return start + timedelta(seconds=run["local_offset"] or 0)
 
 
-def already_logged(db, user_id, local):
-    """True when his log already has an activity from another source starting within 5 minutes of `local`."""
+REPLACED = "replaced by COROS"   # strava_deleted_at on a Strava copy that COROS's copy took over from
+
+
+def strava_copy(db, user_id, local):
+    """The same activity in his log from Strava (starting within 5 minutes of `local`), or None."""
     from . import strava
 
     strava.Sync(db)._conn()  # the log's started_at_local column
-    return bool(db.connect().execute(
-        "SELECT 1 FROM trainer_imported_workouts WHERE user_id = ? AND source != 'coros' AND "
-        "COALESCE(strava_deleted_at, '') = '' AND abs(strftime('%s', started_at_local) - strftime('%s', ?)) < 300",
-        (user_id, local.isoformat(timespec="seconds"))).fetchone())
+    return db.connect().execute(
+        "SELECT * FROM trainer_imported_workouts WHERE user_id = ? AND source = 'strava' AND "
+        "COALESCE(strava_deleted_at, '') = '' AND abs(strftime('%s', started_at_local) - strftime('%s', ?)) < 300 "
+        "ORDER BY abs(strftime('%s', started_at_local) - strftime('%s', ?)) LIMIT 1",
+        (user_id, local.isoformat(timespec="seconds"), local.isoformat(timespec="seconds"))).fetchone()
 
 
-def add_to_log(db, user_id, label_id, name, run):
+def _take_over(db, user_id, old, new_id):
+    """COROS's copy replaces Strava's: his shoes, run note and check-in skip move over; Strava's copy and its speed
+    analysis leave the log (kept, marked REPLACED, so a later Strava update doesn't bring it back)."""
+    conn = db.connect()
+    for table, column in (("trainer_workout_shoes", "imported_workout_id"),
+                          ("trainer_run_reflections", "imported_workout_id"), ("tr_run_checkin_skips", "workout_id")):
+        try:
+            conn.execute(f"UPDATE {table} SET {column} = ? WHERE {column} = ?", (new_id, old["id"]))
+        except Exception:  # a table that doesn't exist yet has nothing to move
+            pass
+    conn.execute("DELETE FROM tr_run_speed WHERE user_id = ? AND external_id = ?", (user_id, old["external_id"]))
+    conn.execute("UPDATE trainer_imported_workouts SET strava_deleted_at = ? WHERE id = ?", (REPLACED, old["id"]))
+
+
+def add_to_log(db, user_id, label_id, name, run, replaces=None):
     """A COROS activity in his log (source 'coros'), with its speed analysis for runs."""
     from . import speed, strava
 
     kind = FIT_SPORTS.get(run["sport"], "Workout")
+    if kind == "Ride" and run.get("sub_sport") == 58:   # FIT's virtual_activity: Zwift and the like
+        kind = "VirtualRide"
     local = _local(run)
     part = "Morning" if local.hour < 12 else "Afternoon" if local.hour < 17 else "Evening"
-    title = name or f"{part} {kind if kind in ('Run', 'Ride', 'Walk') else 'Workout'}"
+    # His own title from Strava ("Zwift - Tempo", a race name) beats a generic one
+    title = (replaces["title"] if replaces is not None and replaces["title"] else "") or name or \
+        f"{part} {kind if kind in ('Run', 'Ride', 'Walk') else 'Workout'}"
     moving = run["moving_s"] or run["elapsed_s"]
     db.add_trainer_imported_workout(
         source="coros", external_id=str(label_id), activity_type=kind,
@@ -591,7 +613,15 @@ def add_to_log(db, user_id, label_id, name, run):
     sync = strava.Sync(db)
     sync._conn().execute("UPDATE trainer_imported_workouts SET started_at_local = ? WHERE source = 'coros' AND "
                          "external_id = ? AND user_id = ?", (local.isoformat(timespec="seconds"), str(label_id), user_id))
+    if replaces is not None:
+        new = sync._conn().execute("SELECT id FROM trainer_imported_workouts WHERE source = 'coros' AND external_id = ? "
+                                   "AND user_id = ?", (str(label_id), user_id)).fetchone()
+        speed.ensure(db)
+        _take_over(db, user_id, replaces, new["id"])
     db._commit()
+    if kind in ("Ride", "VirtualRide") and run["records"]:
+        from . import rides
+        rides.keep(db, user_id, str(label_id), local.date().isoformat(), fit.streams(run))
     if kind == "Run" and run["records"]:
         speed._keep(db, user_id, str(label_id), local.date().isoformat(), fit.streams(run),
                     speed.easy_speed(db, user_id))
