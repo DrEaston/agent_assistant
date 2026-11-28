@@ -50,6 +50,15 @@ class RideTests(unittest.TestCase):
         self.assertTrue(r["map"]["path"])
         self.assertIsNone(r["chart"])
 
+    def test_recent_rides_and_weekly_time(self):
+        self.add("ZW1", seconds=2400, sport=2, sub_sport=58)
+        self.add("OUT", seconds=1800, sport=2)
+        self.add("RUN", seconds=600, sport=1)
+        data = rides.recent(self.db, self.user, today=self.start.date())
+        self.assertEqual(sorted(r["id"] for r in data["rides"]), ["OUT", "ZW1"])
+        self.assertEqual((data["weeks"][0]["rides"], data["weeks"][0]["hours"]), (2, 1.2))
+        self.assertTrue(data["rides"][0]["url"].startswith("/apps/trainer/ride/"))
+
     def test_runs_are_not_rides(self):
         self.add("RUN", seconds=600, sport=1)
         self.assertIsNone(rides.detail(self.db, self.user, "RUN"))

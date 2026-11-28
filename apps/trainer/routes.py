@@ -59,6 +59,7 @@ TABS = (
     ("This week", BASE + "/week"),
     ("Sunday check-in", BASE + "/checkin"),
     ("Usual week", BASE + "/usual"),
+    ("Rides", BASE + "/rides"),
     ("Log", BASE + "/log"),
     ("Shoes", BASE + "/shoes"),
 )
@@ -208,6 +209,13 @@ def run_page(external_id: str):
     return render("trainer_run.html", title=r["title"], r=r, current=BASE, page_url=f"{BASE}/run/{external_id}",
                   checkin_run=checkin_run, saved=sh.for_run(workout_id) if workout_id else None,
                   shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS)
+
+
+@router.get(BASE + "/rides")
+def rides_page():
+    """His rides, newest first, with weekly ride time; each opens its ride page."""
+    return render("trainer_rides.html", title="Rides", current=BASE + "/rides", page_url=BASE + "/rides",
+                  data=rides.recent(_state["db"], get_current_user_id()))
 
 
 @router.get(BASE + "/ride/{external_id}")
