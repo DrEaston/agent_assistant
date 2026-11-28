@@ -1,0 +1,32 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{#- Trainer → Rides: his rides, newest first (apps/trainer/rides.py recent()). -#}
+{% block title %}Rides · Trainer{% endblock %}
+{% block content %}
+{% call ui.page_header("Rides", crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
+    sub="Cross-training: aerobic work that's easy on your legs. Tap a ride for its page.") %}{% endcall %}
+<main class="wrap">
+  {% set this_week = data.weeks[0] %}
+  <div class="card">
+    <div class="stat-grid">
+      <div class="stat"><span class="small muted">This week</span><strong>{{ this_week.hours }} h</strong><span class="small">{{ this_week.rides }} ride{{ "s" if this_week.rides != 1 }} · {{ this_week.miles }} mi</span></div>
+      {% set last4 = data.weeks[:4] %}
+      <div class="stat"><span class="small muted">Last 4 weeks</span><strong>{{ (last4|sum(attribute="hours") / 4)|round(1) }} h</strong><span class="small">a week on average</span></div>
+    </div>
+  </div>
+
+  {% call ui.section("Recent rides") %}
+  <div class="card">
+    {% for r in data.rides %}
+    <div class="list-row">
+      <span class="grow">{% if r.url %}<a class="title" href="{{ r.url }}">{{ r.title }}</a>{% else %}<span class="title">{{ r.title }}</span>{% endif %}
+        <span class="small muted"><br>{{ r.day.strftime("%a %b ") ~ r.day.day }}{% if r.virtual %} · Zwift / indoor{% endif %}</span></span>
+      <span class="num small">{{ r.miles }} mi · {{ r.moving }}{% if r.mph %}<br>{{ r.mph }} mph{% endif %}{% if r.avg_hr %} · {{ r.avg_hr }} bpm{% endif %}</span>
+    </div>
+    {% else %}
+    <p class="muted">No rides in the last 12 weeks.</p>
+    {% endfor %}
+  </div>
+  {% endcall %}
+</main>
+{% endblock %}

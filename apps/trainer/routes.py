@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import analysis, clock, coach, coach_reader, coros, plan, runpage, shoes, speed, strava
+from . import analysis, clock, coach, coach_reader, coros, plan, rides, runpage, shoes, speed, strava
 from .manifest import APP
 
 _state = {"db": None}
@@ -59,6 +59,7 @@ TABS = (
     ("This week", BASE + "/week"),
     ("Sunday check-in", BASE + "/checkin"),
     ("Usual week", BASE + "/usual"),
+    ("Rides", BASE + "/rides"),
     ("Log", BASE + "/log"),
     ("Shoes", BASE + "/shoes"),
 )
@@ -195,7 +196,7 @@ def overview(request: Request, week: str = "", checked: str = ""):
 def run_page(external_id: str):
     """One run in detail: what was fast, the route map and speed graph together (slide along the graph to read any
     moment, zoom in), speed work, best steady efforts."""
-    if not external_id.isdigit():
+    if not external_id.isalnum():  # a Strava id, or a COROS label id
         raise HTTPException(status_code=404, detail="No such run.")
     s = store()
     r = runpage.explore(_state["db"], get_current_user_id(), external_id, races=plan.race_bests(s.settings()))
@@ -210,6 +211,25 @@ def run_page(external_id: str):
                   shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS)
 
 
+@router.get(BASE + "/rides")
+def rides_page():
+    """His rides, newest first, with weekly ride time; each opens its ride page."""
+    return render("trainer_rides.html", title="Rides", current=BASE + "/rides", page_url=BASE + "/rides",
+                  data=rides.recent(_state["db"], get_current_user_id()))
+
+
+@router.get(BASE + "/ride/{external_id}")
+def ride_page(external_id: str):
+    """One ride: speed, heart rate, the route coloured by speed (outdoors) or power over the ride (Zwift), laps,
+    heart-rate zones (apps/trainer/rides.py)."""
+    if not external_id.isalnum():
+        raise HTTPException(status_code=404, detail="No such ride.")
+    r = rides.detail(_state["db"], get_current_user_id(), external_id, sync=sync())
+    if not r:
+        raise HTTPException(status_code=404, detail="That ride isn't in your log.")
+    return render("trainer_ride.html", title=r["title"], r=r, current=BASE, page_url=f"{BASE}/ride/{external_id}")
+
+
 @router.get("/trainer")
 def landing_page(request: Request):
     """askdieter.ai/trainer: the public landing page (open to anyone; api.py lists it as public)."""
@@ -221,7 +241,7 @@ def landing_page(request: Request):
 def run_share(external_id: str):
     """Screenshot view: the run as one card (heat map, pace, speed points, the week's speed load) to post on Strava.
     No app chrome, so a phone screenshot is just the card."""
-    if not external_id.isdigit():
+    if not external_id.isalnum():  # a Strava id, or a COROS label id
         raise HTTPException(status_code=404, detail="No such run.")
     s = store()
     races = plan.race_bests(s.settings())
@@ -237,7 +257,7 @@ def run_share(external_id: str):
 @router.get(BASE + "/run/{external_id}/explore")
 def run_explore(external_id: str):
     """The old Explore page: its map and graph are on the run page now, so old links land there."""
-    if not external_id.isdigit():
+    if not external_id.isalnum():  # a Strava id, or a COROS label id
         raise HTTPException(status_code=404, detail="No such run.")
     return RedirectResponse(f"{BASE}/run/{external_id}#explore", status_code=301)
 
