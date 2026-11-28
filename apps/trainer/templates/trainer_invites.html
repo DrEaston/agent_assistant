@@ -1,35 +1,34 @@
 {% extends "layout.html" %}
 {% import "components.html" as ui %}
-{#- Trainer → Invite runners (admin): one link per friend (apps/trainer/invites.py). -#}
+{#- Trainer → Invite runners (admin): one join link anyone can use until it's turned off (apps/trainer/invites.py). -#}
 {% block title %}Invite runners · Trainer{% endblock %}
 {% block content %}
 {% call ui.page_header("Invite runners", crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
-    sub="One link per friend. They make an account that opens Dieter Trainer only, then connect COROS.") %}{% endcall %}
+    sub="Anyone with the link can make an account that opens Dieter Trainer only, then connect COROS.") %}{% endcall %}
 <main class="wrap">
-  {% if link %}
-  <div class="card stack" id="made">
-    <p><strong>Send this link to your friend.</strong> It works once, for {{ days }} days, and is shown only now.</p>
+  {% call ui.section("Join link") %}
+  <div class="card stack">
+    {% if link %}
+    <p>{{ ui.tag("On", "ok") }} Send this to friends or post it in a group chat.</p>
     <p class="wrap-text small">{{ link }}</p>
-    <div class="row"><button type="button" data-copy="{{ link }}" class="quiet">Copy link</button></div>
+    <div class="row">
+      <button type="button" data-copy="{{ link }}" class="primary">Copy link</button>
+      <form method="post" action="/apps/trainer/invites"><button type="submit" class="quiet">Make a new link</button></form>
+      <form method="post" action="/apps/trainer/invites/off"><button type="submit" class="quiet">Turn off</button></form>
+    </div>
+    <p class="small muted">A new link stops the old one working. Accounts already made keep working.</p>
+    {% else %}
+    <p>Joining is off.</p>
+    <form method="post" action="/apps/trainer/invites"><button type="submit" class="primary">Make a join link</button></form>
+    {% endif %}
   </div>
-  {% endif %}
-
-  {% call ui.section("New invite") %}
-  <form method="post" action="/apps/trainer/invites" class="card stack">
-    <label class="stack">Who's it for? <span class="small muted">Just for your list, e.g. "Sam".</span><input name="name" maxlength="80"></label>
-    <div class="row"><button type="submit" class="primary">Make invite link</button></div>
-  </form>
   {% endcall %}
 
-  {% if invites %}
-  {% call ui.section("Invites") %}
+  {% if joined %}
+  {% call ui.section("Joined (" ~ joined|length ~ ")") %}
   <div class="card">
-    {% for i in invites %}
-    <div class="list-row">
-      <span class="grow">{{ i.name or "Unnamed" }} <span class="small muted"><br>made {{ i.created }}{% if i.state == "joined" %} · joined as {{ i.used_name }} ({{ i.used_email }}){% elif i.state == "waiting" %} · until {{ i.expires }}{% endif %}</span></span>
-      {{ ui.tag(i.state|capitalize, "ok" if i.state == "joined" else "info" if i.state == "waiting" else "") }}
-      {% if i.state == "waiting" %}<form method="post" action="/apps/trainer/invites/{{ i.id }}/cancel"><button type="submit" class="quiet small">Cancel</button></form>{% endif %}
-    </div>
+    {% for j in joined %}
+    <div class="list-row"><span class="grow">{{ j.name }} <span class="small muted"><br>{{ j.email }} · {{ j.joined }}</span></span></div>
     {% endfor %}
   </div>
   {% endcall %}

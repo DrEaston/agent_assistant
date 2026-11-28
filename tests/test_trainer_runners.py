@@ -37,7 +37,7 @@ class RunnerTests(unittest.TestCase):
         return client, response, email
 
     def test_an_invite_makes_a_runner_who_lands_on_welcome(self):
-        token = self.invites.Invites(self.db).create(self.admin, "Sam")
+        token = self.invites.Invites(self.db).new_link(self.admin)
         page = TestClient(self.api.app).get(f"/join/{token}")
         self.assertEqual(page.status_code, 200)
         self.assertIn(f'action="/join/{token}"', page.text)
@@ -50,12 +50,14 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("Connect COROS", welcome.text)
         self.assertIn("Log out", welcome.text)          # the runner bar, not the household dock
         self.assertNotIn("/apps/recipes", welcome.text)
-        again = self.join(token)[1]                       # the link works once
-        self.assertEqual(again.status_code, 200)
-        self.assertIn("Ask for a new one", again.text)
+        self.assertEqual(self.join(token)[1].status_code, 303)   # a second friend joins with the same link
+        self.invites.Invites(self.db).turn_off()
+        off = self.join(token)[1]
+        self.assertEqual(off.status_code, 200)
+        self.assertIn("Ask for a new one", off.text)
 
     def test_a_runner_only_opens_trainer(self):
-        token = self.invites.Invites(self.db).create(self.admin)
+        token = self.invites.Invites(self.db).new_link(self.admin)
         client, _, _ = self.join(token)
         for path in ("/", "/apps/recipes", "/apps/assistant", "/logbook"):
             response = client.get(path, follow_redirects=False)
@@ -66,7 +68,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(client.get("/apps/trainer/invites").status_code, 404)   # admins make invites
 
     def test_bad_details_and_bad_links(self):
-        token = self.invites.Invites(self.db).create(self.admin)
+        token = self.invites.Invites(self.db).new_link(self.admin)
         response = self.join(token, password="short")[1]
         self.assertIn("at least 8 characters", response.text)
         response = self.join(token, email=self.db.get_user_by_id(self.admin)["email"])[1]
@@ -74,17 +76,15 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNotNone(self.invites.Invites(self.db).find(token))   # still unused
         self.assertIn("Ask for a new one", TestClient(self.api.app).get("/join/made-up").text)
 
-    def test_admin_makes_and_cancels_invites(self):
+    def test_admin_makes_and_turns_off_the_link(self):
         client = self.signed_in(self.admin)
-        response = client.post("/apps/trainer/invites", data={"name": "Jo"}, follow_redirects=False)
+        response = client.post("/apps/trainer/invites", follow_redirects=False)
         self.assertEqual(response.status_code, 303)
-        page = client.get(response.headers["location"])
-        self.assertIn("/join/", page.text)
-        self.assertIn("Jo", page.text)
-        invite_id = self.invites.Invites(self.db).listing()[0]["id"]
-        client.post(f"/apps/trainer/invites/{invite_id}/cancel")
-        self.assertEqual(self.invites.Invites(self.db).listing()[0]["state"], "cancelled")
-
+        token = self.invites.Invites(self.db).current()["token"]
+        self.assertIn(f"/join/{token}", client.get("/apps/trainer/invites").text)
+        client.post("/apps/trainer/invites/off")
+        self.assertIsNone(self.invites.Invites(self.db).current())
+        self.assertIn("Joining is off", client.get("/apps/trainer/invites").text)
 
 if __name__ == "__main__":
     unittest.main()

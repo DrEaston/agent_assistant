@@ -5382,10 +5382,10 @@ def login_form(
 
 @app.get("/join/{token}")
 def join_page(request: Request, token: str):
-    """A friend's invite link: make a runner account (Dieter Trainer only) while sign-ups stay closed."""
+    """The join link: make a runner account (Dieter Trainer only) while public sign-ups stay closed."""
     invite = trainer_invites.Invites(db).find(token)
     return trainer_routes.join_page(token, invite, error="" if invite else
-                                    "This invite link has been used, has run out or was cancelled. Ask for a new one.")
+                                    "This join link no longer works. Ask for a new one.")
 
 
 @app.post("/join/{token}")
@@ -5393,8 +5393,7 @@ def join_form(request: Request, token: str, name: str = Form(""), email: str = F
     invites = trainer_invites.Invites(db)
     invite = invites.find(token)
     if not invite:
-        return trainer_routes.join_page(token, None, error="This invite link has been used, has run out or was "
-                                                           "cancelled. Ask for a new one.")
+        return trainer_routes.join_page(token, None, error="This join link no longer works. Ask for a new one.")
     email, name = email.strip().lower(), name.strip()
     problem = ("Enter your name." if not name else "Enter your email address." if "@" not in email
                else "Use a password of at least 8 characters." if len(password) < 8
@@ -5404,11 +5403,11 @@ def join_form(request: Request, token: str, name: str = Form(""), email: str = F
     user_id = db.create_user(email, name[:80], hash_password(password), trainer_invites.RUNNER_ROLE, "active",
                              "athlete")
     db.update_trainer_mode_for_user(user_id, "athlete")
-    if not invites.use(token, user_id):   # used by someone else a moment ago: this account doesn't open
+    if not invites.use(token, user_id):   # the link was turned off a moment ago: this account doesn't open
         conn = db.connect()
         conn.execute("UPDATE users SET status = 'disabled' WHERE id = ?", (user_id,))
         conn.commit()
-        return trainer_routes.join_page(token, None, error="This invite link was just used. Ask for a new one.")
+        return trainer_routes.join_page(token, None, error="This join link was just turned off. Ask for a new one.")
     return create_login_response(user_id, "/apps/trainer/welcome")
 
 

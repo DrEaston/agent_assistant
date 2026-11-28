@@ -229,33 +229,33 @@ def run_page(external_id: str):
 def join_page(token, invite, error="", name="", email=""):
     """A friend's invite link (api.py /join/<token> makes the account)."""
     return render("trainer_join.html", title="Join Dieter Trainer", page_url="/join", token=token, invite=invite,
-                  error=error, runner_name=name or (invite or {}).get("name", ""), email=email)
+                  error=error, runner_name=name, email=email)
 
 
 @router.get(BASE + "/invites")
-def invites_page(request: Request, made: str = ""):
+def invites_page(request: Request):
     if not _is_admin(request):
         raise HTTPException(status_code=404, detail="Not found.")
-    link = f"{_here(request, '/join/')}{made}" if made else ""
+    store = invites.Invites(_state["db"])
+    current = store.current()
+    link = f"{_here(request, '/join/')}{current['token']}" if current else ""
     return render("trainer_invites.html", title="Invite runners", current=BASE + "/invites",
-                  page_url=BASE + "/invites", invites=invites.Invites(_state["db"]).listing(), link=link,
-                  days=invites.INVITE_DAYS)
+                  page_url=BASE + "/invites", link=link, joined=store.joined())
 
 
 @router.post(BASE + "/invites")
-def invites_create(request: Request, name: str = Form("")):
+def invites_new_link(request: Request):
     if not _is_admin(request):
         raise HTTPException(status_code=404, detail="Not found.")
-    token = invites.Invites(_state["db"]).create(get_current_user_id(), name)
-    # The link is shown once (only its hash is kept): passed back on the address for this one page view
-    return back(f"{BASE}/invites?made={token}#made")
+    invites.Invites(_state["db"]).new_link(get_current_user_id())
+    return back(BASE + "/invites")
 
 
-@router.post(BASE + "/invites/{invite_id}/cancel")
-def invites_cancel(request: Request, invite_id: int):
+@router.post(BASE + "/invites/off")
+def invites_off(request: Request):
     if not _is_admin(request):
         raise HTTPException(status_code=404, detail="Not found.")
-    invites.Invites(_state["db"]).revoke(invite_id)
+    invites.Invites(_state["db"]).turn_off()
     return back(BASE + "/invites")
 
 

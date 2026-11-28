@@ -1,26 +1,20 @@
-"""Inviting runners to Dieter Trainer while sign-ups stay closed.
+"""Opening Dieter Trainer to friends while public sign-ups stay closed.
 
-Curtis makes an invite for one friend (Trainer → Invite runners): a link with a long random token. The friend opens
-it (askdieter.ai/join/<token>), makes an account and lands in Trainer, ready to connect COROS. An invite works once
-and runs out after INVITE_DAYS. Accounts made this way have the runner role (RUNNER_ROLE): api.py lets them open
-Trainer and nothing else of the household's Dieter.
+Curtis has one join link (Trainer → Log → Invite runners): askdieter.ai/join/<token>. Anyone with it can make an
+account until he turns it off or makes a new link (the old one then stops working). Accounts made this way have the
+runner role (RUNNER_ROLE): api.py lets them open Trainer and nothing else of the household's Dieter.
 """
 
-import hashlib
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime
 
 RUNNER_ROLE = "runner"
-INVITE_DAYS = 30
 
-SCHEMA = """CREATE TABLE IF NOT EXISTS tr_invites (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT UNIQUE, name TEXT DEFAULT '', created_by INTEGER,
-    created_at TEXT DEFAULT CURRENT_TIMESTAMP, expires_at TEXT, used_by INTEGER, used_at TEXT DEFAULT '',
-    revoked INTEGER DEFAULT 0)"""
-
-
-def _hash(token):
-    return hashlib.sha256(token.encode()).hexdigest()
+SCHEMA = ("""CREATE TABLE IF NOT EXISTS tr_invites (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, created_by INTEGER,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP, revoked INTEGER DEFAULT 0)""",
+          """CREATE TABLE IF NOT EXISTS tr_invite_joins (
+    invite_id INTEGER, user_id INTEGER, joined_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
 
 
 class Invites:
@@ -29,52 +23,49 @@ class Invites:
 
     def _conn(self):
         conn = self.db.connect()
-        conn.execute(SCHEMA)
+        for statement in SCHEMA:
+            conn.execute(statement)
         return conn
 
-    def create(self, created_by, name=""):
-        """A new invite. Returns its token (shown once, in the link; only its hash is kept)."""
-        token = secrets.token_urlsafe(24)
+    def current(self):
+        """The join link that works now, or None when joining is off."""
+        row = self._conn().execute("SELECT * FROM tr_invites WHERE revoked = 0 ORDER BY id DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+    def new_link(self, created_by):
+        """A fresh join link; any older one stops working. Returns its token."""
+        token = secrets.token_urlsafe(12)
         conn = self._conn()
-        conn.execute("INSERT INTO tr_invites (token_hash, name, created_by, expires_at) VALUES (?, ?, ?, ?)",
-                     (_hash(token), (name or "").strip()[:80], created_by,
-                      (datetime.utcnow() + timedelta(days=INVITE_DAYS)).isoformat(timespec="seconds")))
+        conn.execute("UPDATE tr_invites SET revoked = 1")
+        conn.execute("INSERT INTO tr_invites (token, created_by) VALUES (?, ?)", (token, created_by))
         conn.commit()
         return token
 
+    def turn_off(self):
+        conn = self._conn()
+        conn.execute("UPDATE tr_invites SET revoked = 1")
+        conn.commit()
+
     def find(self, token):
-        """The invite behind a link if it can still be used, else None."""
+        """The invite behind a link if it still works, else None."""
         if not token or len(token) > 100:
             return None
-        row = self._conn().execute("SELECT * FROM tr_invites WHERE token_hash = ?", (_hash(token),)).fetchone()
-        if not row or row["revoked"] or row["used_by"] or row["expires_at"] < datetime.utcnow().isoformat():
-            return None
-        return dict(row)
+        row = self._conn().execute("SELECT * FROM tr_invites WHERE token = ? AND revoked = 0", (token,)).fetchone()
+        return dict(row) if row else None
 
     def use(self, token, user_id):
+        invite = self.find(token)
+        if not invite:
+            return False
         conn = self._conn()
-        done = conn.execute("UPDATE tr_invites SET used_by = ?, used_at = ? WHERE token_hash = ? AND used_by IS NULL "
-                            "AND revoked = 0", (user_id, datetime.utcnow().isoformat(timespec="seconds"),
-                                                _hash(token))).rowcount
+        conn.execute("INSERT INTO tr_invite_joins (invite_id, user_id, joined_at) VALUES (?, ?, ?)",
+                     (invite["id"], user_id, datetime.utcnow().isoformat(timespec="seconds")))
         conn.commit()
-        return bool(done)
+        return True
 
-    def revoke(self, invite_id):
-        conn = self._conn()
-        conn.execute("UPDATE tr_invites SET revoked = 1 WHERE id = ? AND used_by IS NULL", (invite_id,))
-        conn.commit()
-
-    def listing(self):
-        """Every invite, newest first, with who used it."""
+    def joined(self):
+        """Everyone who joined with a link, newest first."""
         rows = self._conn().execute(
-            "SELECT i.*, u.display_name AS used_name, u.email AS used_email FROM tr_invites i "
-            "LEFT JOIN users u ON u.id = i.used_by ORDER BY i.id DESC").fetchall()
-        now = datetime.utcnow().isoformat()
-        out = []
-        for r in rows:
-            state = ("joined" if r["used_by"] else "cancelled" if r["revoked"]
-                     else "expired" if r["expires_at"] < now else "waiting")
-            out.append({"id": r["id"], "name": r["name"], "created": r["created_at"][:10], "state": state,
-                        "expires": r["expires_at"][:10], "used_name": r["used_name"] or "",
-                        "used_email": r["used_email"] or ""})
-        return out
+            "SELECT j.joined_at, u.display_name, u.email FROM tr_invite_joins j JOIN users u ON u.id = j.user_id "
+            "ORDER BY j.joined_at DESC").fetchall()
+        return [{"name": r["display_name"], "email": r["email"], "joined": r["joined_at"][:10]} for r in rows]
