@@ -202,6 +202,26 @@ class CorosTests(unittest.TestCase):
         self.assertTrue(strava.from_coros({"description": "81 Training Load\n-- from COROS"}))
         self.assertFalse(strava.from_coros({"device_name": "Zwift", "description": "Watopia"}))
 
+    def test_a_ride_that_reaches_both_is_kept_once(self):
+        # A Zwift ride syncs to COROS and to Strava: whichever arrives first is kept.
+        self.connect()
+        since = datetime.fromisoformat(self.c.since(self.user)).replace(tzinfo=timezone.utc)
+        start = since + timedelta(hours=1)
+        local = (start - timedelta(hours=7)).replace(tzinfo=None)
+        self.db.add_trainer_imported_workout(external_id="555", activity_type="VirtualRide", workout_category="bike",
+                                             title="Zwift - Tempo", started_at=local.date().isoformat(), user_id=self.user)
+        sync = strava.Sync(self.db)
+        sync._conn().execute("UPDATE trainer_imported_workouts SET started_at_local = ? WHERE external_id = '555'",
+                             ((local + timedelta(seconds=40)).isoformat(),))
+        self.add("ZW", start, sport=2, seconds=1200)
+        self.assertEqual(self.c.bring_in(self.user, today=(since + timedelta(days=1)).date()), 0)
+        self.assertEqual(self.c.added(self.user), 0)
+        # and the other way round: COROS first, then Strava's copy is skipped
+        self.assertTrue(coros.already_logged(self.db, self.user, local))
+        self.db.connect().execute("UPDATE trainer_imported_workouts SET source = 'coros' WHERE external_id = '555'")
+        self.assertTrue(sync._in_log_from_coros(self.user, (local - timedelta(minutes=2)).isoformat()))
+        self.assertFalse(sync._in_log_from_coros(self.user, (local + timedelta(hours=2)).isoformat()))
+
     def test_latest_run_compared_with_strava(self):
         self.connect()
         start = datetime(2026, 11, 28, 15, 10, tzinfo=timezone.utc)
