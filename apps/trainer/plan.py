@@ -461,6 +461,7 @@ class PlanStore:
                    FROM trainer_imported_workouts w
                    LEFT JOIN tr_run_speed s ON s.user_id = w.user_id AND s.external_id = w.external_id
                    WHERE w.user_id = ? AND substr(w.started_at, 1, 10) BETWEEN ? AND ?
+                     AND COALESCE(w.strava_deleted_at, '') = ''
                    ORDER BY w.started_at""", (self._user(), first.isoformat(), last.isoformat())).fetchall()
         except Exception:  # the Strava table only exists once the old Trainer has run on this database
             return {}
@@ -474,6 +475,8 @@ class PlanStore:
                 "minutes": round((r["moving_time_seconds"] or 0) / 60),
                 "strides": r["strides"] or 0,
                 "url": (f"/apps/trainer/run/{r['external_id']}" if r["source"] in ("strava", "coros") and "run" in kind
+                        and str(r["external_id"]).isalnum()
+                        else f"/apps/trainer/ride/{r['external_id']}" if "ride" in kind
                         and str(r["external_id"]).isalnum() else ""),
                 "speed": speed.summary(json.loads(r["efforts_json"])) if r["efforts_json"] else ""})
         return out

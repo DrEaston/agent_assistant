@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import analysis, clock, coach, coach_reader, coros, plan, runpage, shoes, speed, strava
+from . import analysis, clock, coach, coach_reader, coros, plan, rides, runpage, shoes, speed, strava
 from .manifest import APP
 
 _state = {"db": None}
@@ -208,6 +208,18 @@ def run_page(external_id: str):
     return render("trainer_run.html", title=r["title"], r=r, current=BASE, page_url=f"{BASE}/run/{external_id}",
                   checkin_run=checkin_run, saved=sh.for_run(workout_id) if workout_id else None,
                   shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS)
+
+
+@router.get(BASE + "/ride/{external_id}")
+def ride_page(external_id: str):
+    """One ride: speed, heart rate, the route coloured by speed (outdoors) or power over the ride (Zwift), laps,
+    heart-rate zones (apps/trainer/rides.py)."""
+    if not external_id.isalnum():
+        raise HTTPException(status_code=404, detail="No such ride.")
+    r = rides.detail(_state["db"], get_current_user_id(), external_id, sync=sync())
+    if not r:
+        raise HTTPException(status_code=404, detail="That ride isn't in your log.")
+    return render("trainer_ride.html", title=r["title"], r=r, current=BASE, page_url=f"{BASE}/ride/{external_id}")
 
 
 @router.get("/trainer")
