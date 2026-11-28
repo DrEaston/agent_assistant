@@ -20,7 +20,8 @@ AS = "https://mcpus.coros.com"
 EPOCH = datetime(1989, 12, 31, tzinfo=timezone.utc)
 
 
-def fit_file(start, seconds=1800, rep_every=None, sport=1, offset=-7 * 3600, burst=30, flat_speed=False, laps=()):
+def fit_file(start, seconds=1800, rep_every=None, sport=1, offset=-7 * 3600, burst=30, flat_speed=False, laps=(),
+             watts=None, sub_sport=0):
     """A FIT file: one record a second (time, position, distance, speed, heart rate), then session and activity.
     Easy running at 3 m/s; with rep_every, 30 seconds at 6 m/s every rep_every seconds."""
     t0 = int((start - EPOCH).total_seconds())
@@ -31,16 +32,19 @@ def fit_file(start, seconds=1800, rep_every=None, sport=1, offset=-7 * 3600, bur
         for num, size, base in fields:
             body.extend(struct.pack("<BBB", num, size, base))
 
-    define(0, 20, [(253, 4, 0x86), (0, 4, 0x85), (1, 4, 0x85), (5, 4, 0x86), (73, 4, 0x86), (3, 1, 0x02)])
+    define(0, 20, [(253, 4, 0x86), (0, 4, 0x85), (1, 4, 0x85), (5, 4, 0x86), (73, 4, 0x86), (3, 1, 0x02),
+                   (7, 2, 0x84), (4, 1, 0x02)])
     lat, lon, d = int(33.35 / fit.SEMICIRCLE), int(-111.79 / fit.SEMICIRCLE), 0.0
     for s in range(seconds):
         v = 6.0 if rep_every and s % rep_every < burst and s > 60 else 3.0
         d += v
         shown = 3.0 if flat_speed else v   # flat_speed: the watch's own speed field smoothed flat
-        body.extend(struct.pack("<BIiiIIB", 0, t0 + s, lat + s * 300, lon, int(d * 100), int(shown * 1000), 140))
-    define(1, 18, [(253, 4, 0x86), (2, 4, 0x86), (5, 1, 0x00), (7, 4, 0x86), (8, 4, 0x86), (9, 4, 0x86),
-                   (16, 1, 0x02), (17, 1, 0x02)])
-    body.extend(struct.pack("<BIIBIIIBB", 1, t0 + seconds, t0, sport, seconds * 1000, seconds * 1000,
+        power = watts(s) if watts else 0xFFFF   # 0xFFFF: no power meter (FIT's "invalid")
+        body.extend(struct.pack("<BIiiIIBHB", 0, t0 + s, lat + s * 300, lon, int(d * 100), int(shown * 1000), 140,
+                                power, 85 if watts else 0xFF))
+    define(1, 18, [(253, 4, 0x86), (2, 4, 0x86), (5, 1, 0x00), (6, 1, 0x00), (7, 4, 0x86), (8, 4, 0x86),
+                   (9, 4, 0x86), (16, 1, 0x02), (17, 1, 0x02)])
+    body.extend(struct.pack("<BIIBBIIIBB", 1, t0 + seconds, t0, sport, sub_sport, seconds * 1000, seconds * 1000,
                             int(d * 100), 140, 165))
     if laps:   # laps pressed on the watch: (start second, timer seconds, metres)
         define(3, 19, [(253, 4, 0x86), (2, 4, 0x86), (7, 4, 0x86), (8, 4, 0x86), (9, 4, 0x86)])

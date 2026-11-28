@@ -594,6 +594,8 @@ def add_to_log(db, user_id, label_id, name, run, replaces=None):
     from . import speed, strava
 
     kind = FIT_SPORTS.get(run["sport"], "Workout")
+    if kind == "Ride" and run.get("sub_sport") == 58:   # FIT's virtual_activity: Zwift and the like
+        kind = "VirtualRide"
     local = _local(run)
     part = "Morning" if local.hour < 12 else "Afternoon" if local.hour < 17 else "Evening"
     # His own title from Strava ("Zwift - Tempo", a race name) beats a generic one
@@ -617,6 +619,9 @@ def add_to_log(db, user_id, label_id, name, run, replaces=None):
         speed.ensure(db)
         _take_over(db, user_id, replaces, new["id"])
     db._commit()
+    if kind in ("Ride", "VirtualRide") and run["records"]:
+        from . import rides
+        rides.keep(db, user_id, str(label_id), local.date().isoformat(), fit.streams(run))
     if kind == "Run" and run["records"]:
         speed._keep(db, user_id, str(label_id), local.date().isoformat(), fit.streams(run),
                     speed.easy_speed(db, user_id))
