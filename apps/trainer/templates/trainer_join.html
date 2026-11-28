@@ -19,7 +19,7 @@
     {% if error %}<p class="banner warn" role="alert">{{ error }}</p>{% endif %}
     {% if invite %}
     <form method="post" action="/join/{{ token }}" class="stack join-form">
-      <label class="stack">Your name<input name="name" value="{{ name }}" autocomplete="name" required></label>
+      <label class="stack">Your name<input name="name" value="{{ runner_name }}" autocomplete="name" required></label>
       <label class="stack">Email<input name="email" type="email" value="{{ email }}" autocomplete="email" required></label>
       <label class="stack">Password<input name="password" type="password" minlength="8" autocomplete="new-password" required>
         <span class="small muted">At least 8 characters.</span></label>
