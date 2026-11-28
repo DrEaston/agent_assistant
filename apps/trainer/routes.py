@@ -229,7 +229,7 @@ def run_page(external_id: str):
 def join_page(token, invite, error="", name="", email=""):
     """A friend's invite link (api.py /join/<token> makes the account)."""
     return render("trainer_join.html", title="Join Dieter Trainer", page_url="/join", token=token, invite=invite,
-                  error=error, name=name or (invite or {}).get("name", ""), email=email)
+                  error=error, runner_name=name or (invite or {}).get("name", ""), email=email)
 
 
 @router.get(BASE + "/invites")
