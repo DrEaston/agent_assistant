@@ -589,6 +589,10 @@ class Coros:
         conn.execute("UPDATE tr_coros_tokens SET error = ? WHERE user_id = ?", (message[:300], user_id))
         conn.commit()
 
+    def due(self, user_id):
+        """Connected and not looked at for PASS_EVERY: the next page should start a look (sync)."""
+        return self.connected(user_id) and time.time() - float(self.get(f"pass_at_{user_id}") or 0) >= PASS_EVERY
+
     def sync(self, user_id, force=False):
         """One pass (at most every PASS_EVERY unless forced): bring in new activities. Errors are kept, not raised."""
         if not self.connected(user_id):
