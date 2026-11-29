@@ -49,8 +49,8 @@ import zlib
 from datetime import date, timedelta
 from .clock import today as local_today
 
-VERSION = 12                        # bump when the summary changes: older rows are read again
-                                    # (12: Strava runs use his watch laps too)
+VERSION = 13                        # bump when the summary changes: older rows are read again
+                                    # (12: Strava runs use his watch laps too; 13: auto-lap splits joined)
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS tr_run_speed (
         user_id INTEGER NOT NULL, external_id TEXT NOT NULL, day TEXT NOT NULL, version INTEGER DEFAULT 0,
@@ -223,10 +223,32 @@ def find_efforts(times, speeds, dists=None, easy=None, laps=None):
     return found, round(usual, 2)
 
 
+AUTO_LAPS = (1609.34, 1000.0)   # the watch's auto-lap distances (a mile, a kilometre)
+AUTO_TAIL_SECONDS = 15          # a lap he pressed this soon after an auto-lap finishes the same rep
+
+
+def join_auto_laps(laps):
+    """His watch auto-laps at 1 mile, then he presses lap a few seconds later where the rep really ends (on Nov 4,
+    2026, 4 x 1600: "1 mile" auto-laps at 5:53-5:54, then 5-7 s laps; the reps were 5:58-6:01). Join each such pair
+    into one lap. Nothing else is changed."""
+    out, i = [], 0
+    while i < len(laps):
+        lap = dict(laps[i])
+        nxt = laps[i + 1] if i + 1 < len(laps) else None
+        if (nxt and any(abs((lap.get("metres") or 0) - auto) < 0.6 for auto in AUTO_LAPS)
+                and 0 < (nxt.get("seconds") or 0) <= AUTO_TAIL_SECONDS):
+            lap["seconds"] = (lap.get("seconds") or 0) + nxt["seconds"]
+            lap["metres"] = (lap.get("metres") or 0) + (nxt.get("metres") or 0)
+            i += 1
+        out.append(lap)
+        i += 1
+    return out
+
+
 def lap_efforts(laps, samples, line, run_metres):
     """Fast laps from his watch as efforts: the watch's time and distance, top speed from the samples inside."""
     out = []
-    for lap in laps:
+    for lap in join_auto_laps(laps):
         seconds, metres, start = lap.get("seconds") or 0, lap.get("metres") or 0, lap.get("start") or 0
         if not (MIN_SECONDS <= seconds <= MAX_SECONDS) or not metres or metres / seconds < line:
             continue
