@@ -4,7 +4,7 @@
     power meter or Zwift), laps, heart-rate zones. -#}
 {% block title %}{{ r.title }} · Trainer{% endblock %}
 {% block content %}
-{% call ui.page_header(r.title, crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
+{% call ui.page_header(r.title, crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer"), ("Rides", "/apps/trainer?show=ride")), tabs=tabs, current=current,
     sub=(r.day.strftime("%A, %b ") ~ r.day.day ~ (" · " ~ r.time if r.time else "") ~ (" · Zwift / indoor" if r.virtual else ""))) %}{% endcall %}
 <main class="wrap">
   <div class="card stack">
