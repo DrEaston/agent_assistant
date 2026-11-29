@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import contextvars
+import threading
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -114,19 +115,37 @@ def sync():
     return strava.Sync(_state["db"], os.getenv("STRAVA_CLIENT_ID", ""), os.getenv("STRAVA_CLIENT_SECRET", ""))
 
 
+_catching_up = threading.Lock()
+
+
 def catch_up(limit=5):
-    """Handle Strava events still waiting (if the background step after the webhook was cut short). Quiet on errors."""
+    """Look for new activities (Strava events still waiting, then COROS, at most every 10 minutes) without making
+    the page wait: it runs alongside, and anything new shows on the next page. Quiet on errors."""
+    user_id = get_current_user_id()
+    if not _catching_up.acquire(blocking=False):   # one look at a time
+        return
     try:
-        s = sync()
-        if s.status()["pending"]:
-            s.process(limit)
-    except Exception as exc:
-        print(f"Warning: Strava catch-up failed: {exc!r}")
-    try:   # COROS has no push: new activities are fetched when Trainer or Today opens (at most every 10 minutes)
-        if get_current_user_id():
-            coros_client().sync(get_current_user_id())
-    except Exception as exc:
-        print(f"Warning: COROS catch-up failed: {exc!r}")
+        threading.Thread(target=_catch_up, args=(user_id, limit), daemon=True).start()
+    except Exception:
+        _catching_up.release()
+        raise
+
+
+def _catch_up(user_id, limit):
+    try:
+        try:
+            s = sync()
+            if s.status()["pending"]:
+                s.process(limit)
+        except Exception as exc:
+            print(f"Warning: Strava catch-up failed: {exc!r}")
+        try:   # COROS has no push: new activities are fetched when Trainer or Today opens
+            if user_id:
+                coros_client().sync(user_id)
+        except Exception as exc:
+            print(f"Warning: COROS catch-up failed: {exc!r}")
+    finally:
+        _catching_up.release()
 
 
 def _is_runner():
