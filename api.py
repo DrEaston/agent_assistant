@@ -124,6 +124,9 @@ _db_ready_lock = threading.Lock()
 _after_db_ready = []  # startup steps that write (Studio tidy-up, the CCT merge), run once the database is loaded
 
 
+_changes_saved = {"total": None}   # SQLite's count of changed rows at the last upload (_save_changes)
+
+
 def prepare_database():
     if _db_ready["done"]:
         return
@@ -150,6 +153,7 @@ def prepare_database():
                 step()
             except Exception as exc:
                 print(f"Warning: startup step {getattr(step, '__name__', step)} failed - {exc}")
+        _changes_saved["total"] = db.connect().total_changes   # count changes from the restored copy on
         _db_ready["done"] = True
 
 # Thanksgiving planner: a self-contained Kitchen slice. When THANKSGIVING_SERVICE_URL is set it runs as its own
@@ -7664,7 +7668,23 @@ async def database_ready_and_saved(request: Request, call_next):
         return await call_next(request)
     finally:
         if cloud_persistence.enabled:
-            await run_in_threadpool(cloud_persistence.save_pending)
+            await run_in_threadpool(_save_changes)
+
+
+
+def _save_changes():
+    """Upload the database if anything changed since the last look. Not every save goes through db._commit (which
+    asks for a backup): app stores, the conversation log and background COROS/Strava catch-up commit the connection
+    directly, and those changes were lost when Cloud Run restarted. SQLite's running count of changed rows catches
+    them all, including ones made between requests."""
+    try:
+        total = db.connect().total_changes
+    except Exception:
+        total = None
+    if total is not None and total != _changes_saved["total"]:
+        cloud_persistence.schedule_backup()
+        _changes_saved["total"] = total
+    cloud_persistence.save_pending()
 
 
 if not cloud_persistence.enabled:
