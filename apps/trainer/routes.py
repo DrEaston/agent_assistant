@@ -60,7 +60,6 @@ TABS = (
     ("This week", BASE + "/week"),
     ("Sunday check-in", BASE + "/checkin"),
     ("Usual week", BASE + "/usual"),
-    ("Rides", BASE + "/rides"),
     ("Log", BASE + "/log"),
     ("Shoes", BASE + "/shoes"),
 )
@@ -198,11 +197,20 @@ def _guard(fn, *args, **kwargs):
 
 
 @router.get(BASE)
-def overview(request: Request, week: str = "", checked: str = ""):
-    """The landing page: this week at a glance, weekly mileage, fitness and speed. (?week=... is This week.)"""
+def overview(request: Request, week: str = "", checked: str = "", show: str = "run"):
+    """The landing page: this week at a glance, weekly mileage, fitness and speed. (?week=... is This week.)
+    show: run (the running overview), ride (rides week by week and the ride list) or all (every workout)."""
     if week:
         return this_week(request, week)
     catch_up()
+    if show in ("ride", "all"):
+        db, user = _state["db"], get_current_user_id()
+        view = store().week_view(clock.today())
+        numbers = analysis.overview(db, user, miles_target=view["totals"]["miles_target"])
+        return render("trainer_overview.html", title="Trainer", current=BASE, page_url=f"{BASE}?show={show}",
+                      show=show, view=view, o=numbers,
+                      rides_data=rides.recent(db, user, weeks=16) if show == "ride" else None,
+                      everything=analysis.all_workouts(db, user) if show == "all" else None)
     s = store()
     view = s.week_view(clock.today())
     numbers = analysis.overview(_state["db"], get_current_user_id(), miles_target=view["totals"]["miles_target"],
@@ -221,7 +229,8 @@ def overview(request: Request, week: str = "", checked: str = ""):
     coach_new = (c.new_for_me() if not _viewing.get()
                  else [w for w in c.for_me() if w["day"] >= clock.today().isoformat()][:5])
     _fit(coach_new, model)
-    return render("trainer_overview.html", title="Trainer", current=BASE, page_url=BASE, view=view, coach_new=coach_new,
+    return render("trainer_overview.html", title="Trainer", current=BASE, page_url=BASE, show="run", view=view,
+                  coach_new=coach_new,
                   checked=checked if checked in ("saved", "skipped") else "",
                   guidance=analysis.week_guidance(view), o=numbers, getting=getting, after_run=sh.waiting(),
                   shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS,
@@ -304,9 +313,8 @@ def privacy_page():
 
 @router.get(BASE + "/rides")
 def rides_page():
-    """His rides, newest first, with weekly ride time; each opens its ride page."""
-    return render("trainer_rides.html", title="Rides", current=BASE + "/rides", page_url=BASE + "/rides",
-                  data=rides.recent(_state["db"], get_current_user_id()))
+    """Rides moved to the Overview's Ride view."""
+    return back(BASE + "?show=ride")
 
 
 @router.get(BASE + "/ride/{external_id}")
