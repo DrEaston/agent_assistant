@@ -53,6 +53,26 @@ class OverviewTests(unittest.TestCase):
         self.assertTrue(o["speed"]["efficiency_up"])
         self.assertEqual(o["speed"]["top_pace_recent"], "3:50")  # 7 m/s
 
+    def test_combined_counts_every_workout(self):
+        monday = plan.week_start(TODAY)
+        self.sync._store(self.user, run(1, monday, miles=5.0, minutes=40), None)
+        ride = run(2, monday + timedelta(days=1), miles=22.0, minutes=80)
+        ride.update(type="VirtualRide", sport_type="VirtualRide", name="Zwift")
+        self.sync._store(self.user, ride, None)
+        lift = run(3, monday + timedelta(days=1), miles=0.0, minutes=30)
+        lift.update(type="WeightTraining", sport_type="WeightTraining", name="Weights")
+        self.sync._store(self.user, lift, None)
+        e = analysis.all_workouts(self.db, self.user, today=TODAY)
+        now = e["weeks"][-1]
+        self.assertTrue(now["current"])
+        self.assertEqual((now["count"], now["hours"], now["run_miles"], now["ride_miles"]), (3, 2.5, 5.0, 22.0))
+        self.assertEqual([w["kind"] for w in e["this_week"]][-1], "run")   # newest first; the run was Monday
+        self.assertEqual(e["this_week"][-1]["url"], "/apps/trainer/run/1")
+
+    def test_ride_types_match_the_rides_page(self):
+        from apps.trainer import rides
+        self.assertEqual(analysis.RIDE_TYPES, rides.RIDE_TYPES)
+
     def test_load_with_and_without_heart_rate(self):
         hard = analysis.load({"moving_time_seconds": 3600, "average_heartrate": 170}, 190)
         easy = analysis.load({"moving_time_seconds": 3600, "average_heartrate": 130}, 190)
