@@ -124,6 +124,9 @@ _db_ready_lock = threading.Lock()
 _after_db_ready = []  # startup steps that write (Studio tidy-up, the CCT merge), run once the database is loaded
 
 
+_changes_saved = {"total": None}   # SQLite's count of changed rows at the last upload (_save_changes)
+
+
 def prepare_database():
     if _db_ready["done"]:
         return
@@ -150,6 +153,7 @@ def prepare_database():
                 step()
             except Exception as exc:
                 print(f"Warning: startup step {getattr(step, '__name__', step)} failed - {exc}")
+        _changes_saved["total"] = db.connect().total_changes   # count changes from the restored copy on
         _db_ready["done"] = True
 
 # Thanksgiving planner: a self-contained Kitchen slice. When THANKSGIVING_SERVICE_URL is set it runs as its own
@@ -7651,9 +7655,6 @@ app.include_router(studio_routes.router)
 # SERVER STARTUP
 # ============================================================================
 
-_changes_saved = {"total": None}   # SQLite's count of changed rows at the last upload (_save_changes)
-
-
 # Outermost (added last): the database is loaded before anything else, and each request's changes are uploaded before
 # its answer goes back, so the next request can safely land on another instance or a newer version.
 @app.middleware("http")
@@ -7663,11 +7664,6 @@ async def database_ready_and_saved(request: Request, call_next):
     except Exception as exc:
         print(f"Warning: database not ready - {exc}")
         return JSONResponse({"detail": "Dieter is starting up. Try again in a moment."}, status_code=503)
-    if _changes_saved["total"] is None:   # first request since startup: count from here (the restored copy)
-        try:
-            _changes_saved["total"] = db.connect().total_changes
-        except Exception:
-            pass
     try:
         return await call_next(request)
     finally:
