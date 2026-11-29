@@ -1,0 +1,44 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{#- Trainer → Invite runners (admin): one join link anyone can use until it's turned off (apps/trainer/invites.py). -#}
+{% block title %}Invite runners · Trainer{% endblock %}
+{% block content %}
+{% call ui.page_header("Invite runners", crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
+    sub="Anyone with the link can make an account that opens Dieter Trainer only, then connect COROS.") %}{% endcall %}
+<main class="wrap">
+  {% call ui.section("Join link") %}
+  <div class="card stack">
+    {% if link %}
+    <p>{{ ui.tag("On", "ok") }} Send this to friends or post it in a group chat.</p>
+    <p class="wrap-text small">{{ link }}</p>
+    <div class="row">
+      <button type="button" data-copy="{{ link }}" class="primary">Copy link</button>
+      <form method="post" action="/apps/trainer/invites"><button type="submit" class="quiet">Make a new link</button></form>
+      <form method="post" action="/apps/trainer/invites/off"><button type="submit" class="quiet">Turn off</button></form>
+    </div>
+    <p class="small muted">A new link stops the old one working. Accounts already made keep working.</p>
+    {% else %}
+    <p>Joining is off.</p>
+    <form method="post" action="/apps/trainer/invites"><button type="submit" class="primary">Make a join link</button></form>
+    {% endif %}
+  </div>
+  {% endcall %}
+
+  {% if joined %}
+  {% call ui.section("Joined (" ~ joined|length ~ ")") %}
+  <div class="card">
+    {% for j in joined %}
+    <div class="list-row"><span class="grow">{{ j.name }} <span class="small muted"><br>{{ j.email }} · {{ j.joined }}</span></span></div>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
+</main>
+{% endblock %}
+{% block after %}
+<script>
+document.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(b.dataset.copy); b.textContent = "Copied"; } catch (e) { b.textContent = "Copy failed: select the link above"; }
+}));
+</script>
+{% endblock %}

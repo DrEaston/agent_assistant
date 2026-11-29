@@ -674,3 +674,12 @@ body:has(.landing), body:has(.share-page) { background: #0b0d10; padding-bottom:
 .zone-bar::-webkit-progress-bar { background: var(--track); border-radius: var(--r-pill); }
 .zone-bar::-webkit-progress-value { background: var(--accent); border-radius: var(--r-pill); }
 .zone-bar::-moz-progress-bar { background: var(--accent); border-radius: var(--r-pill); }
+/* Trainer: joining (dark, inside .landing) and the welcome steps */
+.join-form input { width: 100%; padding: .7rem .8rem; border-radius: 10px; border: 1px solid var(--line-strong);
+  background: #0b0d10; color: var(--ink); font: inherit; }
+.join-form label { gap: .35rem; font-weight: 600; }
+.welcome-steps { padding-left: 2.2rem; }
+.welcome-steps li { padding-left: .2rem; }
+.welcome-steps li p { margin: .25rem 0 0; }
+.runner-bar { padding: .4rem 1rem; border-bottom: 1px solid var(--line); background: var(--panel); }
+.runner-bar a { font-weight: 700; color: var(--ink); text-decoration: none; }
