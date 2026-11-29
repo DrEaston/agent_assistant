@@ -26,7 +26,7 @@ class BackupTests(unittest.TestCase):
             conversations.add(api.db, user_id=None, said="hi", reply="hello", answered_by="claude",
                               page_url="/", page_title="Dieter")   # commits the connection directly
             api._save_changes()
-            backup.assert_called_once_with(delay=0)
+            backup.assert_called_once()
             api._save_changes()
             backup.assert_called_once()   # and only once for that change
 

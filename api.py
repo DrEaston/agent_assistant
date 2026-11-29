@@ -7686,7 +7686,7 @@ def _save_changes():
     except Exception:
         total = None
     if total is not None and total != _changes_saved["total"]:
-        cloud_persistence.schedule_backup(delay=0)
+        cloud_persistence.schedule_backup()
         _changes_saved["total"] = total
     cloud_persistence.save_pending()
 
