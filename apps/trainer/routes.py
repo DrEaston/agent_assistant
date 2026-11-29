@@ -208,7 +208,7 @@ def overview(request: Request, week: str = "", checked: str = "", show: str = "r
         view = store().week_view(clock.today())
         numbers = analysis.overview(db, user, miles_target=view["totals"]["miles_target"])
         return render("trainer_overview.html", title="Trainer", current=BASE, page_url=f"{BASE}?show={show}",
-                      show=show, view=view, o=numbers,
+                      show=show, view=view, o=numbers, getting={"on": False},
                       rides_data=rides.recent(db, user, weeks=16) if show == "ride" else None,
                       everything=analysis.all_workouts(db, user) if show == "all" else None)
     s = store()
