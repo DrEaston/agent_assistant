@@ -24,9 +24,11 @@ NO_HR_WEIGHT = {"run": 1.0, "run_threshold": 1.6, "run_speed": 1.6, "bike": 0.7,
                 "strength": 0.6, "strength_glutes": 0.6, "pilates": 0.4, "yoga": 0.3}
 
 
+RIDE_TYPES = ("ride", "virtualride", "ebikeride", "gravelride", "mountainbikeride")   # as rides.RIDE_TYPES
+
 def _rows(db, user_id, since):
     return [dict(r) for r in db.connect().execute(
-        """SELECT started_at, workout_category, distance_meters, moving_time_seconds, average_heartrate,
+        """SELECT started_at, workout_category, activity_type, distance_meters, moving_time_seconds, average_heartrate,
                   max_heartrate, max_speed_mps, average_speed_mps
            FROM trainer_imported_workouts
            WHERE user_id = ? AND started_at >= ? AND COALESCE(strava_deleted_at, '') = ''
@@ -85,10 +87,13 @@ def overview(db, user_id, miles_target=40.0, weeks=16, today=None, races=None):
     week_starts = [first_week + timedelta(weeks=n) for n in range(weeks)]
     runs = [r for r in rows if "day" in r and (r["workout_category"] or "").startswith("run")]
     by_week = {w: [r for r in runs if _week(r["day"]) == w] for w in week_starts}
+    ride_rows = [r for r in rows if "day" in r and (r.get("activity_type") or "").lower() in RIDE_TYPES]
+    ride_miles = {w: round(sum((r["distance_meters"] or 0) for r in ride_rows if _week(r["day"]) == w)
+                           / METERS_PER_MILE, 1) for w in week_starts}
 
     miles = [{"week": w.isoformat(), "label": f"{w.strftime('%b')} {w.day}", "current": w == this_monday,
               "miles": round(sum((r["distance_meters"] or 0) for r in by_week[w]) / METERS_PER_MILE, 1),
-              "runs": len(by_week[w])} for w in week_starts]
+              "runs": len(by_week[w]), "ride_miles": ride_miles[w]} for w in week_starts]
 
     def efficiency(week_runs):
         easy = [r for r in week_runs if r["workout_category"] == "run" and r.get("average_heartrate")
@@ -143,7 +148,8 @@ def overview(db, user_id, miles_target=40.0, weeks=16, today=None, races=None):
     near_usual = avg([w["near_top"] for w in past4])
 
     return {
-        "miles": miles, "miles_target": miles_target, "chart_max": max([m["miles"] for m in miles] + [miles_target]) or 1,
+        "miles": miles, "miles_target": miles_target, "chart_max": max([m["miles"] for m in miles] + [m["ride_miles"] for m in miles] + [miles_target]) or 1,
+        "has_rides": any(m["ride_miles"] for m in miles),
         "fitness": {
             "fitness": round(now_fit, 1), "fatigue": round(now_fat, 1), "form": round(form, 1),
             "fitness_change": round(now_fit - month_ago, 1),
