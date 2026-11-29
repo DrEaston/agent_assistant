@@ -17,7 +17,7 @@
   {% call ui.section("This week") %}
   <div class="card">
     <div class="stat-grid">
-      <div class="stat"><span class="small muted">Ride miles</span><strong>{{ rw[0].miles }}</strong><span class="small">{{ rw[0].rides }} ride{{ "s" if rw[0].rides != 1 }} · {{ rw[0].hours }} h</span></div>
+      <div class="stat"><span class="small muted">Ride miles</span><strong>{{ rw[0].miles }} / {{ ride_goal|round|int }}</strong><span class="small">{{ rw[0].rides }} ride{{ "s" if rw[0].rides != 1 }} · {{ rw[0].hours }} h</span></div>
       <div class="stat"><span class="small muted">Last 4 weeks</span><strong>{{ (rw[:4]|sum(attribute="miles") / 4)|round(1) }} mi</strong><span class="small">a week on average</span></div>
     </div>
   </div>
@@ -25,8 +25,8 @@
   {% call ui.section("Ride miles") %}
   <div class="card stack">
     {% set bars = [] %}{% for w in rw|reverse %}{% set _ = bars.append({"label": w.monday.strftime("%b ") ~ w.monday.day, "value": w.miles, "current": loop.last}) %}{% endfor %}
-    {{ ui.bar_chart(bars, (rw|map(attribute="miles")|max) or 1, unit=" mi", label="Ride miles per week, last 16 weeks") }}
-    <p class="small muted">Ride miles per week; blue is this week.</p>
+    {{ ui.bar_chart(bars, [rw|map(attribute="miles")|max, ride_goal]|max, target=ride_goal, unit=" mi", label="Ride miles per week, last 16 weeks") }}
+    <p class="small muted">Ride miles per week. Dashed line: your {{ ride_goal|round|int }} mi riding goal; green bars reached it; blue is this week.</p>
   </div>
   {% endcall %}
   {% call ui.section("Recent rides") %}
@@ -48,9 +48,8 @@
   {% call ui.section("This week") %}
   <div class="card stack">
     <div class="stat-grid">
+      <div class="stat"><span class="small muted">Run + ride miles</span><strong>{{ now.miles }} / {{ combined_goal|round|int }}</strong><span class="small">{{ now.run_miles }} run · {{ now.ride_miles }} ride</span></div>
       <div class="stat"><span class="small muted">Training time</span><strong>{{ now.hours }} h</strong><span class="small">{{ now.count }} workout{{ "s" if now.count != 1 }}</span></div>
-      <div class="stat"><span class="small muted">Run miles</span><strong>{{ now.run_miles }}</strong></div>
-      <div class="stat"><span class="small muted">Ride miles</span><strong>{{ now.ride_miles }}</strong></div>
     </div>
     {% for w in everything.this_week %}
     <div class="list-row">
@@ -63,11 +62,11 @@
     {% endfor %}
   </div>
   {% endcall %}
-  {% call ui.section("Training time") %}
+  {% call ui.section("Run + ride miles") %}
   <div class="card stack">
-    {% set bars = [] %}{% for w in ew %}{% set _ = bars.append({"label": w.label, "value": w.hours, "current": w.current}) %}{% endfor %}
-    {{ ui.bar_chart(bars, everything.max_hours, unit=" h", label="Hours of training per week, last 16 weeks") }}
-    <p class="small muted">Hours per week of every workout: runs, rides and the rest. Blue is this week.</p>
+    {% set bars = [] %}{% for w in ew %}{% set _ = bars.append({"label": w.label, "value": w.miles, "current": w.current}) %}{% endfor %}
+    {{ ui.bar_chart(bars, [everything.max_miles, combined_goal]|max, target=combined_goal, unit=" mi", label="Run and ride miles per week, last 16 weeks") }}
+    <p class="small muted">Run and ride miles together per week. Dashed line: your {{ combined_goal|round|int }} mi goal; green bars reached it; blue is this week.</p>
     {% set f = o.fitness %}
     <div class="stat-grid">
       <div class="stat"><span class="small muted">Fitness</span><strong>{{ f.fitness }}</strong>
