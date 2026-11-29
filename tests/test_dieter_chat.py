@@ -284,6 +284,17 @@ class MainSiteChatTests(unittest.TestCase):
         self.assertEqual((saved["answered_by"], saved["page"]), ("claude", "/apps/trainer/run/21156284815"))
         self.assertIn("good work", saved["reply"])
 
+    def test_without_an_ai_key_dieter_says_so(self):
+        # Nov 29, 2026: "What do you think about this run" got a canned planner answer ("tell me the card title...")
+        # because the chat wasn't available and an old placeholder answered every /apps page.
+        with mock.patch.object(self.api.claude_agent, "available", return_value=False):
+            data = self.client.post("/api/dieter/action", json={
+                "content": "What do you think about this run", "page_url": "/apps/trainer/run/21156284815",
+                "page_title": "Morning Run"}).json()
+        self.assertEqual(data["model"], "no-ai-key")
+        self.assertIn("Anthropic key", data["assistant_message"])
+        self.assertNotIn("card title", data["assistant_message"])
+
     def test_thanksgiving_chat_does_not_get_the_review_card_tools(self):
         # Signed calls need the services' shared key; CI has none set, so the test brings its own.
         with mock.patch.dict(os.environ, {"DIETER_INTERNAL_KEY": "test-internal-key"}):

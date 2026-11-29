@@ -4646,26 +4646,17 @@ def dieter_action_route(message: DieterActionMessage):
         }
 
     if page_url == "/" or re.search(r"/apps/assistant|/apps/planner|/dashboard|/projects|/apps\b", page_url):
-        messages = list(message.conversation_history or [])[-6:]
-        messages.append({
-            "role": "user",
-            "content": (
-                f"Current page: {message.page_title}\n"
-                f"URL: {page_url}\n\n"
-                f"{message.content}\n\n"
-                "Answer conversationally. Do not write planner or scheduler changes unless the user makes a clear action request that can go through the draft/approval flow."
-            ),
-        })
-        response = (
-            "I can help with that. If you want me to write a scheduler or planner item, "
-            "tell me the card title, date, context, and bullets, and I will draft a plan for approval first."
-        )
-        model = "local-chat"
+        # Dieter's chat (Claude) answers on these pages. Getting here means it isn't switched on: say so plainly
+        # rather than give a canned answer that sounds like Dieter misunderstood.
         return {
-            "assistant_message": response,
+            "assistant_message": (
+                "I can't think this one through right now: my AI isn't connected (the site has no Anthropic key). "
+                "Once ANTHROPIC_API_KEY is set on the Dieter service, ask me again."
+                if not claude_agent.available() else
+                "I can't answer that here right now. Ask me again in a moment."
+            ),
             "changed_fields": [],
-            "planner_context": True,
-            "model": model,
+            "model": "no-ai-key" if not claude_agent.available() else "chat-unavailable",
         }
 
     chat_payload = ChatMessage(
