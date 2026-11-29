@@ -179,9 +179,12 @@ class PageTests(unittest.TestCase):
         self.assertEqual(ride.status_code, 200)
         self.assertIn("Ride miles per week", ride.text)
         self.assertIn("Recent rides", ride.text)
+        self.assertIn("40 mi riding goal", ride.text)
+        self.assertIn('class="chart-y', ride.text)   # every chart has a y axis
         combined = self.client.get("/apps/trainer?show=all")
         self.assertEqual(combined.status_code, 200)
         self.assertIn("Training time", combined.text)
+        self.assertIn("80 mi goal", combined.text)
         old = self.client.get("/apps/trainer/rides", follow_redirects=False)
         self.assertEqual((old.status_code, old.headers["location"]), (303, "/apps/trainer?show=ride"))
 

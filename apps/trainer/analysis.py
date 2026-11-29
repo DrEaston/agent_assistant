@@ -73,9 +73,10 @@ def all_workouts(db, user_id, weeks=16, today=None):
                               "url": f"/apps/trainer/{k}/{ext}" if k in ("run", "ride") and ext.isalnum() else ""})
     week_list = [{"label": f"{m.strftime('%b')} {m.day}", "current": m == this_monday,
                   "hours": round(w["seconds"] / 3600, 1), "count": w["count"], "run_miles": round(w["run"], 1),
-                  "ride_miles": round(w["ride"], 1)} for m, w in out.items()]
+                  "ride_miles": round(w["ride"], 1), "miles": round(w["run"] + w["ride"], 1)}
+                 for m, w in out.items()]
     return {"weeks": week_list, "this_week": this_week[::-1],
-            "max_hours": max([w["hours"] for w in week_list] + [1])}
+            "max_miles": max([w["miles"] for w in week_list] + [1])}
 
 
 def _rows(db, user_id, since):

@@ -35,6 +35,8 @@ STATUSES = ("planned", "done", "skipped")
 
 DEFAULTS = {
     "miles": 40.0,           # target miles per week
+    "ride_miles": 40.0,      # target ride miles per week (Overview → Ride)
+    "combined_miles": 80.0,  # target run + ride miles per week (Overview → Combined)
     "workout_day": "tue",    # hard workout
     "workout_time": "16:00",
     "long_day": "sat",

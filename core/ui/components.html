@@ -119,7 +119,13 @@
 
 {% macro bar_chart(bars, max_value, target=none, unit="", label="Chart") -%}
 {% set width = (bars | length) * 24 %}
+{%- set raw = max_value or 1 -%}
+{%- set step = 500 if raw > 2000 else 100 if raw > 400 else 50 if raw > 200 else 10 if raw > 40 else 5 if raw > 10 else 2 if raw > 4 else 1 if raw > 1 else 0.5 -%}
+{%- set top = ((raw / step) | round(0, "ceil")) * step -%}
+{%- set max_value = top -%}
+{%- macro tick(v) -%}{{ (v | round(1)) | string | replace(".0", "") }}{%- endmacro -%}
 <figure class="chart" aria-label="{{ label }}">
+  <div class="chart-y small muted" aria-hidden="true"><span>{{ tick(top) }}{{ unit }}</span><span>{{ tick(top / 2) }}</span><span>0</span></div>
   <svg viewBox="0 0 {{ width }} 108" preserveAspectRatio="none" role="img" aria-label="{{ label }}">
     {% for b in bars %}
     {% set h = ((b.value or 0) / (max_value or 1) * 100) | round(1) %}
