@@ -296,6 +296,7 @@ textarea.short { min-height: 5rem; }
 .chart-bar.current { fill: var(--info); }
 .chart-target { stroke: var(--accent-strong); stroke-width: 1.5; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
 .chart-bar.over { fill: var(--warn); }
+.chart-side { fill: var(--ink); opacity: .55; }
 /* A route drawn from GPS points (no street map) and a line of a value over time, with shaded stretches. */
 .route-map, .speed-trace { margin: 0; }
 .route-map svg { display: block; width: 100%; height: auto; max-height: 60vh; }

@@ -53,6 +53,22 @@ class OverviewTests(unittest.TestCase):
         self.assertTrue(o["speed"]["efficiency_up"])
         self.assertEqual(o["speed"]["top_pace_recent"], "3:50")  # 7 m/s
 
+    def test_ride_miles_sit_beside_run_miles(self):
+        monday = plan.week_start(TODAY)
+        self.sync._store(self.user, run(1, monday, miles=5.0), None)
+        ride = run(2, monday + timedelta(days=1), miles=22.0, minutes=70)
+        ride.update(type="VirtualRide", sport_type="VirtualRide", name="Zwift")
+        self.sync._store(self.user, ride, None)
+        o = analysis.overview(self.db, self.user, miles_target=40, today=TODAY)
+        week = o["miles"][-1]
+        self.assertEqual((week["miles"], week["ride_miles"]), (5.0, 22.0))   # rides don't count as running
+        self.assertTrue(o["has_rides"])
+        self.assertEqual(o["chart_max"], 40)   # the target still sets the top here
+
+    def test_ride_types_match_the_rides_page(self):
+        from apps.trainer import rides
+        self.assertEqual(analysis.RIDE_TYPES, rides.RIDE_TYPES)
+
     def test_load_with_and_without_heart_rate(self):
         hard = analysis.load({"moving_time_seconds": 3600, "average_heartrate": 170}, 190)
         easy = analysis.load({"moving_time_seconds": 3600, "average_heartrate": 130}, 190)

@@ -104,9 +104,9 @@
       <div class="stat"><span class="small muted">Aerobic efficiency</span><strong>{{ sp.efficiency_recent or "–" }}</strong>
         <span class="small">{% if sp.efficiency_before %}{{ "up" if sp.efficiency_up else "down" }} from {{ sp.efficiency_before }}{% else %}easy runs, last 4 weeks{% endif %}</span></div>
     </div>
-    {% set bars = [] %}{% for m in o.miles %}{% set _ = bars.append({"label": m.label, "value": m.miles, "current": m.current}) %}{% endfor %}
-    {{ ui.bar_chart(bars, o.chart_max, target=o.miles_target, unit=" mi", label="Run miles per week, last 16 weeks") }}
-    <p class="small muted">Miles per week. Dashed line: your {{ o.miles_target | round | int }} mi target; green bars reached it; blue is this week.</p>
+    {% set bars = [] %}{% for m in o.miles %}{% set _ = bars.append({"label": m.label, "value": m.miles, "current": m.current, "side": m.ride_miles}) %}{% endfor %}
+    {{ ui.bar_chart(bars, o.chart_max, target=o.miles_target, unit=" mi", label="Run and ride miles per week, last 16 weeks", side_label="riding") }}
+    <p class="small muted">Run miles per week{% if o.has_rides %}, with ride miles as the slim dark bar beside each{% endif %}. Dashed line: your {{ o.miles_target | round | int }} mi running target; green bars reached it; blue is this week.</p>
     <details><summary class="small">More</summary>
       <div class="stack gap-above">
         <div class="stat-grid">
