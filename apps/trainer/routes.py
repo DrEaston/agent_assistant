@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import analysis, clock, coach, coach_reader, coros, plan, rides, runpage, shoes, speed, strava
+from . import analysis, clock, coach, coach_reader, coros, invites, plan, rides, runpage, shoes, speed, strava
 from .manifest import APP
 
 _state = {"db": None}
@@ -129,7 +129,19 @@ def catch_up(limit=5):
         print(f"Warning: COROS catch-up failed: {exc!r}")
 
 
+def _is_runner():
+    """Signed in with a runner account (apps/trainer/invites.py): Trainer only, no household dock or Studio."""
+    user_id = get_current_user_id()
+    if not user_id or "db" not in _state:
+        return False
+    row = _state["db"].connect().execute("SELECT role FROM users WHERE id = ?", (user_id,)).fetchone()
+    return bool(row and row["role"] == invites.RUNNER_ROLE)
+
+
 def render(name, **context):
+    if _is_runner():
+        context.setdefault("runner_view", True)
+        context.setdefault("report_url", None)
     context.setdefault("trainer_viewing", _viewing.get())
     context.setdefault("app", APP)
     context.setdefault("tabs", TABS)
@@ -209,6 +221,50 @@ def run_page(external_id: str):
     return render("trainer_run.html", title=r["title"], r=r, current=BASE, page_url=f"{BASE}/run/{external_id}",
                   checkin_run=checkin_run, saved=sh.for_run(workout_id) if workout_id else None,
                   shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS)
+
+
+# ---------------------------------------------------------------- inviting runners (apps/trainer/invites.py)
+
+
+def join_page(token, invite, error="", name="", email=""):
+    """A friend's invite link (api.py /join/<token> makes the account)."""
+    return render("trainer_join.html", title="Join Dieter Trainer", page_url="/join", token=token, invite=invite,
+                  error=error, runner_name=name, email=email)
+
+
+@router.get(BASE + "/invites")
+def invites_page(request: Request):
+    if not _is_admin(request):
+        raise HTTPException(status_code=404, detail="Not found.")
+    store = invites.Invites(_state["db"])
+    current = store.current()
+    link = f"{_here(request, '/join/')}{current['token']}" if current else ""
+    return render("trainer_invites.html", title="Invite runners", current=BASE + "/invites",
+                  page_url=BASE + "/invites", link=link, joined=store.joined())
+
+
+@router.post(BASE + "/invites")
+def invites_new_link(request: Request):
+    if not _is_admin(request):
+        raise HTTPException(status_code=404, detail="Not found.")
+    invites.Invites(_state["db"]).new_link(get_current_user_id())
+    return back(BASE + "/invites")
+
+
+@router.post(BASE + "/invites/off")
+def invites_off(request: Request):
+    if not _is_admin(request):
+        raise HTTPException(status_code=404, detail="Not found.")
+    invites.Invites(_state["db"]).turn_off()
+    return back(BASE + "/invites")
+
+
+@router.get(BASE + "/welcome")
+def welcome_page():
+    """A new runner's first stop: connect COROS, what happens next, what Trainer will show."""
+    status = coros_client().status(get_current_user_id())
+    return render("trainer_welcome.html", title="Welcome", current=BASE, page_url=BASE + "/welcome",
+                  coros_status=status)
 
 
 PRIVACY_UPDATED = "November 28, 2026"   # change with the page's content (trainer_privacy.html)

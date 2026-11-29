@@ -42,6 +42,9 @@ PROTOCOL = "2025-06-18"
 FIT_PER_DAY = 50          # COROS: 50 FIT files per person per 24 hours (shared by both FIT tools)
 FIT_PER_PASS = 5          # fetched per pass, so a visit stays quick
 RECENT_DAYS = 14          # each pass lists this far back (querySportRecords has no paging)
+HISTORY_DAYS = 365        # a runner with no Strava history gets this much of the past from COROS
+HISTORY_WINDOW = 30       # listed a month at a time, one older month per pass
+HISTORY_PER_PASS = 10     # files per pass while the past is coming in (COROS allows 50 a day)
 PASS_EVERY = 10 * 60      # seconds between passes when Trainer or Today opens (COROS has no push)
 FIT_SPORTS = {1: "Run", 2: "Ride", 5: "Swim", 10: "WeightTraining", 11: "Walk", 17: "Hike"}  # FIT sport -> type
 
@@ -328,8 +331,40 @@ class Coros:
             (user_id, row["client_id"], row["redirect_uri"], tokens["access_token"], tokens.get("refresh_token", ""),
              time.time() + float(tokens.get("expires_in") or 3600), datetime.utcnow().isoformat(timespec="seconds")))
         conn.commit()
-        if not self.get(f"since_{user_id}"):   # from now on, new activities come from COROS
-            self.put(f"since_{user_id}", datetime.utcnow().isoformat(timespec="seconds"))
+        if not self.get(f"since_{user_id}"):
+            now = datetime.utcnow()
+            if self._has_strava_history(user_id):   # Strava brought in his past: from now on, COROS
+                self.put(f"since_{user_id}", now.isoformat(timespec="seconds"))
+            else:   # a new runner: his past comes from COROS too, newest first
+                self.put(f"since_{user_id}", (now - timedelta(days=HISTORY_DAYS)).isoformat(timespec="seconds"))
+                self.put(f"history_until_{user_id}", (now.date() - timedelta(days=RECENT_DAYS + 1)).isoformat())
+
+    def _has_strava_history(self, user_id):
+        from . import strava
+
+        strava.Sync(self.db)._conn()
+        return bool(self.db.connect().execute("SELECT 1 FROM trainer_imported_workouts WHERE user_id = ? AND "
+                                              "source = 'strava' LIMIT 1", (user_id,)).fetchone())
+
+    def history_left(self, user_id):
+        """Older months still to list, or listed activities still to read, from a new runner's past."""
+        until = self.get(f"history_until_{user_id}")
+        since = self.since(user_id)
+        if until and since and until >= since[:10]:
+            return True
+        return bool(since and self._conn().execute(
+            "SELECT 1 FROM tr_coros_activities WHERE user_id = ? AND fit_at = '' AND fit_error = '' AND day >= ? "
+            "LIMIT 1", (user_id, since[:10])).fetchone())
+
+    def _list_history(self, user_id):
+        """One older month of a new runner's past, until HISTORY_DAYS back."""
+        until, since = self.get(f"history_until_{user_id}"), self.since(user_id)
+        if not until or not since or until < since[:10]:
+            return
+        end = date.fromisoformat(until)
+        start = max(end - timedelta(days=HISTORY_WINDOW - 1), date.fromisoformat(since[:10]))
+        self.list_window(user_id, start, end)
+        self.put(f"history_until_{user_id}", (start - timedelta(days=1)).isoformat())
 
     def since(self, user_id):
         """When COROS took over from Strava for him (UTC), or "" when it hasn't."""
@@ -349,7 +384,8 @@ class Coros:
     def disconnect(self, user_id):
         conn = self._conn()
         conn.execute("DELETE FROM tr_coros_tokens WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM tr_coros_sync WHERE key = ?", (f"since_{user_id}",))  # Strava brings them in again
+        conn.execute("DELETE FROM tr_coros_sync WHERE key IN (?, ?)",   # Strava brings them in again
+                     (f"since_{user_id}", f"history_until_{user_id}"))
         conn.commit()
 
     def _access(self, user_id, force=False):
@@ -461,11 +497,15 @@ class Coros:
             return 0
         today = today or date.today()
         self.list_window(user_id, today - timedelta(days=RECENT_DAYS), today)
+        history = self.history_left(user_id)
+        if history:
+            self._list_history(user_id)
+            limit = max(limit, HISTORY_PER_PASS)
         room = min(limit, FIT_PER_DAY - self.used_today(user_id))
         conn = self._conn()
-        rows = conn.execute(
+        rows = conn.execute(   # newest first, so a new runner's recent weeks arrive before last year's
             "SELECT * FROM tr_coros_activities WHERE user_id = ? AND fit_at = '' AND fit_error = '' AND day >= ? "
-            "ORDER BY day", (user_id, cutoff[:10])).fetchall()
+            "ORDER BY day DESC", (user_id, cutoff[:10])).fetchall()
         added = 0
         for row in rows[:max(0, room)]:
             try:
@@ -482,6 +522,15 @@ class Coros:
             add_to_log(self.db, user_id, row["label_id"], row["name"], run,
                        replaces=strava_copy(self.db, user_id, _local(run)))
             added += 1
+        if history and not self.history_left(user_id) and self.get(f"history_done_{user_id}") != "1":
+            # The past is all in: work every run's summary out again now his easy pace is known (the first ones
+            # read had nothing to compare with). speed.refresh does it a batch at a time.
+            from . import speed
+            speed.ensure(self.db)
+            self.db.connect().execute("UPDATE tr_run_speed SET version = 0 WHERE user_id = ? AND series != ''",
+                                      (user_id,))
+            self.db._commit()
+            self.put(f"history_done_{user_id}", "1")
         return added
 
     def test_latest(self, user_id, today=None):
@@ -527,6 +576,7 @@ class Coros:
                 "failed": counts["failed"] or 0, "runs": counts["runs"] or 0, "oldest": counts["oldest"] or "",
                 "newest": counts["newest"] or "", "used_today": self.used_today(user_id), "per_day": FIT_PER_DAY,
                 "since": self.since(user_id), "added": self.added(user_id), "test": self.last_test(user_id),
+                "history_left": self.history_left(user_id),
                 "last_list": self.get(f"last_list_{user_id}"),
                 "last_error": last_error["fit_error"] if last_error else ""}
 

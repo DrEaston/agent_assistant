@@ -1,0 +1,34 @@
+{% extends "layout.html" %}
+{#- askdieter.ai/join/<token>: a friend's invite to Dieter Trainer (apps/trainer/invites.py; api.py makes the
+    account). Public, dark like the landing page. -#}
+{% block title %}Join Dieter Trainer{% endblock %}
+{% block dock %}{% endblock %}
+{% block report %}{% endblock %}
+{% block content %}
+<main class="landing">
+  <section class="landing-hero">
+    <p class="landing-kicker">askdieter.ai/trainer</p>
+    <h1>Join Dieter Trainer</h1>
+    {% if invite %}
+    <p class="landing-lead">You've been invited. Make your account,
+      then connect COROS and Dieter starts reading your runs.</p>
+    {% endif %}
+  </section>
+
+  <section>
+    {% if error %}<p class="banner warn" role="alert">{{ error }}</p>{% endif %}
+    {% if invite %}
+    <form method="post" action="/join/{{ token }}" class="stack join-form">
+      <label class="stack">Your name<input name="name" value="{{ runner_name }}" autocomplete="name" required></label>
+      <label class="stack">Email<input name="email" type="email" value="{{ email }}" autocomplete="email" required></label>
+      <label class="stack">Password<input name="password" type="password" minlength="8" autocomplete="new-password" required>
+        <span class="small muted">At least 8 characters.</span></label>
+      <button type="submit" class="button landing-cta">Make my account</button>
+      <p class="landing-note">Your runs are shown only to you. <a href="/privacy">Privacy</a></p>
+    </form>
+    {% else %}
+    <p><a class="button landing-cta" href="/trainer">About Dieter Trainer</a></p>
+    {% endif %}
+  </section>
+</main>
+{% endblock %}
