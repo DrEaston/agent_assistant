@@ -122,7 +122,12 @@ def catch_up(limit=5):
     """Look for new activities (Strava events still waiting, then COROS, at most every 10 minutes) without making
     the page wait: it runs alongside, and anything new shows on the next page. Quiet on errors."""
     user_id = get_current_user_id()
-    if not _catching_up.acquire(blocking=False):   # one look at a time
+    try:   # only start a look when there is one to do (two quick database reads)
+        waiting = sync().status()["pending"] or (user_id and coros_client().due(user_id))
+    except Exception as exc:
+        print(f"Warning: catch-up check failed: {exc!r}")
+        return
+    if not waiting or not _catching_up.acquire(blocking=False):   # one look at a time
         return
     try:
         threading.Thread(target=_catch_up, args=(user_id, limit), daemon=True).start()

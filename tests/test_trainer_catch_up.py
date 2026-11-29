@@ -14,6 +14,9 @@ class CatchUpTests(unittest.TestCase):
         release, calls = threading.Event(), []
 
         class SlowCoros:
+            def due(self, user_id):
+                return True
+
             def sync(self, user_id):
                 calls.append(user_id)
                 release.wait(5)
@@ -40,6 +43,21 @@ class CatchUpTests(unittest.TestCase):
                 time.sleep(0.02)
         self.assertEqual(calls, [7])
         self.assertFalse(routes._catching_up.locked())
+
+    def test_nothing_to_do_starts_nothing(self):
+        class Idle:
+            def due(self, user_id):
+                return False
+
+            def status(self):
+                return {"pending": 0}
+
+        with mock.patch.object(routes, "get_current_user_id", return_value=7), \
+                mock.patch.object(routes, "sync", return_value=Idle()), \
+                mock.patch.object(routes, "coros_client", return_value=Idle()), \
+                mock.patch.object(routes.threading, "Thread") as thread:
+            routes.catch_up()
+        thread.assert_not_called()
 
 
 if __name__ == "__main__":
