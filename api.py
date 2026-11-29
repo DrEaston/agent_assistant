@@ -7651,6 +7651,9 @@ app.include_router(studio_routes.router)
 # SERVER STARTUP
 # ============================================================================
 
+_changes_saved = {"total": None}   # SQLite's count of changed rows at the last upload (_save_changes)
+
+
 # Outermost (added last): the database is loaded before anything else, and each request's changes are uploaded before
 # its answer goes back, so the next request can safely land on another instance or a newer version.
 @app.middleware("http")
@@ -7660,11 +7663,32 @@ async def database_ready_and_saved(request: Request, call_next):
     except Exception as exc:
         print(f"Warning: database not ready - {exc}")
         return JSONResponse({"detail": "Dieter is starting up. Try again in a moment."}, status_code=503)
+    if _changes_saved["total"] is None:   # first request since startup: count from here (the restored copy)
+        try:
+            _changes_saved["total"] = db.connect().total_changes
+        except Exception:
+            pass
     try:
         return await call_next(request)
     finally:
         if cloud_persistence.enabled:
-            await run_in_threadpool(cloud_persistence.save_pending)
+            await run_in_threadpool(_save_changes)
+
+
+
+def _save_changes():
+    """Upload the database if anything changed since the last look. Not every save goes through db._commit (which
+    asks for a backup): app stores, the conversation log and background COROS/Strava catch-up commit the connection
+    directly, and those changes were lost when Cloud Run restarted. SQLite's running count of changed rows catches
+    them all, including ones made between requests."""
+    try:
+        total = db.connect().total_changes
+    except Exception:
+        total = None
+    if total is not None and total != _changes_saved["total"]:
+        cloud_persistence.schedule_backup(delay=0)
+        _changes_saved["total"] = total
+    cloud_persistence.save_pending()
 
 
 if not cloud_persistence.enabled:
