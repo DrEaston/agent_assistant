@@ -65,6 +65,12 @@ SCHEMA = (
 )
 
 
+
+def _day_before(cutoff):
+    """COROS dates activities by the runner's own day, the switch time is UTC: an evening run in Arizona is already
+    tomorrow in UTC. Look one day earlier; the exact start time is checked once the file is read."""
+    return (date.fromisoformat(cutoff[:10]) - timedelta(days=1)).isoformat()
+
 class CorosError(Exception):
     pass
 
@@ -354,7 +360,7 @@ class Coros:
             return True
         return bool(since and self._conn().execute(
             "SELECT 1 FROM tr_coros_activities WHERE user_id = ? AND fit_at = '' AND fit_error = '' AND day >= ? "
-            "LIMIT 1", (user_id, since[:10])).fetchone())
+            "LIMIT 1", (user_id, _day_before(since))).fetchone())
 
     def _list_history(self, user_id):
         """One older month of a new runner's past, until HISTORY_DAYS back."""
@@ -505,7 +511,7 @@ class Coros:
         conn = self._conn()
         rows = conn.execute(   # newest first, so a new runner's recent weeks arrive before last year's
             "SELECT * FROM tr_coros_activities WHERE user_id = ? AND fit_at = '' AND fit_error = '' AND day >= ? "
-            "ORDER BY day DESC", (user_id, cutoff[:10])).fetchall()
+            "ORDER BY day DESC", (user_id, _day_before(cutoff))).fetchall()
         added = 0
         for row in rows[:max(0, room)]:
             try:
@@ -588,6 +594,10 @@ class Coros:
         conn = self._conn()
         conn.execute("UPDATE tr_coros_tokens SET error = ? WHERE user_id = ?", (message[:300], user_id))
         conn.commit()
+
+    def due(self, user_id):
+        """Connected and not looked at for PASS_EVERY: the next page should start a look (sync)."""
+        return self.connected(user_id) and time.time() - float(self.get(f"pass_at_{user_id}") or 0) >= PASS_EVERY
 
     def sync(self, user_id, force=False):
         """One pass (at most every PASS_EVERY unless forced): bring in new activities. Errors are kept, not raised."""
