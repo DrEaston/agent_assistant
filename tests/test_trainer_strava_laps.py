@@ -74,5 +74,28 @@ class StravaLapsTests(unittest.TestCase):
         self.assertEqual([e["seconds"] for e in efforts if e["kind"] == "200"], [34, 35, 34, 34, 33])
 
 
+class AutoLapTests(unittest.TestCase):
+    """Nov 4, 2026, 4 x 1600 on the track: the watch auto-lapped at 1 mile, then he pressed lap at the real finish."""
+
+    LAPS = [{"start": 0, "seconds": 555, "metres": 1609.34}, {"start": 555, "seconds": 479, "metres": 1449.8},
+            {"start": 1034, "seconds": 354, "metres": 1609.34}, {"start": 1388, "seconds": 7, "metres": 27.5},
+            {"start": 1395, "seconds": 59, "metres": 43.0},
+            {"start": 1454, "seconds": 354, "metres": 1609.34}, {"start": 1808, "seconds": 5, "metres": 20.3},
+            {"start": 1813, "seconds": 59, "metres": 68.3}]
+
+    def test_the_pressed_lap_finishes_the_rep(self):
+        joined = speed.join_auto_laps(self.LAPS)
+        self.assertEqual([round(l["seconds"]) for l in joined], [555, 479, 361, 59, 359, 59])
+        self.assertAlmostEqual(joined[2]["metres"], 1636.84)
+
+    def test_laps_he_pressed_himself_are_left_alone(self):
+        pressed = [{"start": 0, "seconds": 34, "metres": 213.3}, {"start": 34, "seconds": 5, "metres": 10.0}]
+        self.assertEqual(speed.join_auto_laps(pressed), pressed)
+
+    def test_an_auto_lap_followed_by_a_real_lap_stays(self):
+        easy = [{"start": 0, "seconds": 555, "metres": 1609.34}, {"start": 555, "seconds": 553, "metres": 1609.34}]
+        self.assertEqual(speed.join_auto_laps(easy), easy)
+
+
 if __name__ == "__main__":
     unittest.main()
