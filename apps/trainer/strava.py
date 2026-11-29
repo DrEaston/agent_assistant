@@ -407,8 +407,17 @@ class Sync:
                     break
                 continue
             self._store(user_id, detail, detail)
+            self._laps_arrived(user_id, row["external_id"])
             done += 1
         return done
+
+    def _laps_arrived(self, user_id, external_id):
+        """A run's laps came in after its speed was read: work its summary out again with them (speed.refresh)."""
+        try:
+            self.db.connect().execute("UPDATE tr_run_speed SET version = 0 WHERE user_id = ? AND external_id = ?",
+                                      (user_id, str(external_id)))
+        except Exception:   # speed not read for this one yet
+            pass
 
 
 # ---------------------------------------------------------------- his training log (Dieter's own record)

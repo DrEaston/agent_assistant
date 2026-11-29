@@ -49,7 +49,8 @@ import zlib
 from datetime import date, timedelta
 from .clock import today as local_today
 
-VERSION = 11                        # bump when the summary changes: older rows are read again
+VERSION = 12                        # bump when the summary changes: older rows are read again
+                                    # (12: Strava runs use his watch laps too)
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS tr_run_speed (
         user_id INTEGER NOT NULL, external_id TEXT NOT NULL, day TEXT NOT NULL, version INTEGER DEFAULT 0,
@@ -161,7 +162,8 @@ def label(metres, seconds=0, run_metres=0):
     if metres >= 0.85 * run_metres and seconds >= 480:
         return NAMES[race] if abs(race - metres) <= race * 0.01 else "hard run"
     near = min(STANDARD, key=lambda d: abs(d - metres))
-    if abs(near - metres) <= near * 0.08:   # 8%: a 224 m rep is "220 m", not a slow-looking "200" (Curtis, Nov 2026)
+    if abs(near - metres) <= near * 0.10:   # 10%: watch GPS reads a track 200 as up to ~216 m (his 200s on Nov 28,
+                                             # watch laps); a 224 m rep is still "220 m", not a slow-looking "200"
         return NAMES.get(near, str(near))
     return "tempo" if seconds >= 480 else "rep"
 
@@ -556,9 +558,31 @@ def easy_speed(db, user_id, today=None):
     return statistics.median(usual[:max(1, len(usual) // 2)]) if len(usual) >= 5 else None
 
 
+def strava_laps(db, user_id, external_id, times):
+    """His watch laps on a Strava run (saved with its details, laps_json) as [{start, seconds, metres}] on the
+    stream's clock, so reps get the watch's own times like COROS runs. [] when there's one lap or none."""
+    try:
+        row = db.connect().execute("SELECT laps_json FROM trainer_imported_workouts WHERE user_id = ? AND "
+                                   "external_id = ?", (user_id, str(external_id))).fetchone()
+        laps = json.loads(row["laps_json"] or "[]") if row else []
+    except Exception:
+        return []
+    out = []
+    for lap in laps if len(laps) > 1 else []:
+        i = lap.get("start_index")
+        if not isinstance(i, int) or not 0 <= i < len(times) or not lap.get("elapsed_time"):
+            return []   # not lined up with this stream: leave it to the speed data
+        out.append({"start": times[i], "seconds": float(lap["elapsed_time"]),
+                    "metres": round(float(lap.get("distance") or 0), 1)})
+    return out
+
+
 def _store(db, user_id, external_id, day, packed, easy):
+    series = unpack(packed)
+    if series and not series.get("laps"):   # a Strava run: his laps come with its details
+        series["laps"] = strava_laps(db, user_id, external_id, series.get("t") or [])
     row = {"user_id": user_id, "external_id": str(external_id), "day": str(day)[:10], "version": VERSION,
-           "series": packed, **summarize(unpack(packed), easy)}
+           "series": packed, **summarize(series, easy)}
     conn = ensure(db)
     conn.execute(f"INSERT OR REPLACE INTO tr_run_speed ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
                  list(row.values()))
