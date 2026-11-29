@@ -683,3 +683,7 @@ body:has(.landing), body:has(.share-page) { background: #0b0d10; padding-bottom:
 .welcome-steps li p { margin: .25rem 0 0; }
 .runner-bar { padding: .4rem 1rem; border-bottom: 1px solid var(--line); background: var(--panel); }
 .runner-bar a { font-weight: 700; color: var(--ink); text-decoration: none; }
+.seg a { min-height: 36px; display: inline-flex; align-items: center; border-radius: var(--r-pill); font-size: var(--text-sm);
+  font-weight: 600; padding: .3rem .95rem; color: var(--ink); text-decoration: none; }
+.seg a[aria-current="page"] { background: var(--accent); color: var(--on-accent); }
+.overview-switch { margin-bottom: var(--s3); }

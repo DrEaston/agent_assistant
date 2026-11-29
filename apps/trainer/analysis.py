@@ -24,6 +24,60 @@ NO_HR_WEIGHT = {"run": 1.0, "run_threshold": 1.6, "run_speed": 1.6, "bike": 0.7,
                 "strength": 0.6, "strength_glutes": 0.6, "pilates": 0.4, "yoga": 0.3}
 
 
+RIDE_TYPES = ("ride", "virtualride", "ebikeride", "gravelride", "mountainbikeride")   # as rides.RIDE_TYPES
+
+
+def kind(activity_type, category):
+    """"run", "ride" or "other" for a workout in the log."""
+    if (activity_type or "").lower() in RIDE_TYPES:
+        return "ride"
+    return "run" if (category or "").startswith("run") else "other"
+
+
+def all_workouts(db, user_id, weeks=16, today=None):
+    """The Overview's Combined view: every workout, week by week (hours, and run and ride miles), and this
+    week's workouts. {weeks: [{label, current, hours, count, run_miles, ride_miles}], this_week: [...]}"""
+    from . import strava
+
+    today = today or clock.today()
+    this_monday = _week(today)
+    first = this_monday - timedelta(weeks=weeks - 1)
+    strava.Sync(db)._conn()   # the log's extra columns (started_at_local, strava_deleted_at)
+    rows = db.connect().execute(
+        """SELECT external_id, title, activity_type, workout_category, started_at, started_at_local,
+                  distance_meters, moving_time_seconds
+           FROM trainer_imported_workouts
+           WHERE user_id = ? AND started_at >= ? AND COALESCE(strava_deleted_at, '') = ''
+           ORDER BY COALESCE(NULLIF(started_at_local, ''), started_at)""", (user_id, first.isoformat())).fetchall()
+    out = {first + timedelta(weeks=n): {"seconds": 0, "count": 0, "run": 0.0, "ride": 0.0} for n in range(weeks)}
+    this_week = []
+    for r in rows:
+        try:
+            day = date.fromisoformat(str(r["started_at_local"] or r["started_at"])[:10])
+        except ValueError:
+            continue
+        w = out.get(_week(day))
+        if w is None:
+            continue
+        k = kind(r["activity_type"], r["workout_category"])
+        miles = (r["distance_meters"] or 0) / METERS_PER_MILE
+        w["seconds"] += r["moving_time_seconds"] or 0
+        w["count"] += 1
+        if k in ("run", "ride"):
+            w[k] += miles
+        if _week(day) == this_monday:
+            ext = str(r["external_id"])
+            this_week.append({"day": day, "title": r["title"] or (r["activity_type"] or "Workout"), "kind": k,
+                              "miles": round(miles, 1) if miles else None,
+                              "moving": speed.clock(r["moving_time_seconds"] or 0),
+                              "url": f"/apps/trainer/{k}/{ext}" if k in ("run", "ride") and ext.isalnum() else ""})
+    week_list = [{"label": f"{m.strftime('%b')} {m.day}", "current": m == this_monday,
+                  "hours": round(w["seconds"] / 3600, 1), "count": w["count"], "run_miles": round(w["run"], 1),
+                  "ride_miles": round(w["ride"], 1)} for m, w in out.items()]
+    return {"weeks": week_list, "this_week": this_week[::-1],
+            "max_hours": max([w["hours"] for w in week_list] + [1])}
+
+
 def _rows(db, user_id, since):
     return [dict(r) for r in db.connect().execute(
         """SELECT started_at, workout_category, distance_meters, moving_time_seconds, average_heartrate,

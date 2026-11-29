@@ -171,6 +171,20 @@ class PageTests(unittest.TestCase):
             self.assertIn(part, page.text)
         self.assertEqual(self.client.get("/apps/trainer/week").status_code, 200)
 
+    def test_overview_switch_run_ride_combined(self):
+        run = self.client.get("/apps/trainer").text
+        self.assertIn('href="/apps/trainer?show=ride"', run)
+        self.assertNotIn('href="/apps/trainer/rides"', run)   # no Rides tab: the switch replaces it
+        ride = self.client.get("/apps/trainer?show=ride")
+        self.assertEqual(ride.status_code, 200)
+        self.assertIn("Ride miles per week", ride.text)
+        self.assertIn("Recent rides", ride.text)
+        combined = self.client.get("/apps/trainer?show=all")
+        self.assertEqual(combined.status_code, 200)
+        self.assertIn("Training time", combined.text)
+        old = self.client.get("/apps/trainer/rides", follow_redirects=False)
+        self.assertEqual((old.status_code, old.headers["location"]), (303, "/apps/trainer?show=ride"))
+
     def test_check_in_and_usual_week_pages(self):
         self.assertEqual(self.client.get("/apps/trainer/checkin").status_code, 200)
         self.assertEqual(self.client.get("/apps/trainer/usual").status_code, 200)
