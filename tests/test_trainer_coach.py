@@ -178,7 +178,11 @@ class CoachStoreTests(unittest.TestCase):
         self.assertIn(speed.pace(4.5) + "/mi", k["target"])       # pace per mile for longer reps that aren't a mile
         # 8 x 200 "sprint" = 1600 m in total: 1600 m race pace, not near-max
         v1600 = 1600 / ((1600 - 200) / 4.5)
-        self.assertEqual(rows[1]["target"], f"about {speed.clock(200 / v1600)} each")
+        self.assertEqual(rows[1]["target"], f"about {speed.clock(200 / v1600)} each ({speed.pace(v1600)}/mi)")
+        self.assertNotIn("/mi", rows[0]["target"])                # a mile rep's time is its pace already
+        km = coach.targets(sets, MODEL, unit="km")
+        self.assertEqual(km[1]["target"], f"about {speed.clock(200 / v1600)} each ({speed.clock(round(1000 / v1600))}/km)")
+        self.assertIn("/km", km[0]["target"])
         # 5K pace from d = CS·t + D': faster than threshold, slower than mile pace
         self.assertGreater(coach.target_speed("5k", MODEL), 4.5)
         self.assertGreater(coach.target_speed("mile", MODEL), coach.target_speed("5k", MODEL))
@@ -281,6 +285,31 @@ class EnteredWorkoutTests(CoachStoreTests):
             self.assertEqual([w["id"] for w in self.store.sent_by_me()], [pid])   # the linked coach sees theirs
         with As(self.athlete):
             self.assertEqual(self.store.sent_by_me(), [])            # his own entries aren't "sent" by him
+
+    def test_his_own_rep_times(self):
+        self.link()
+        with As(self.athlete):
+            sets = [dict(self.SETS[0], seconds="56"), self.SETS[1]]
+            pid = self.store.enter_for_me("2026-12-02", "", sets, "", 3, "", coach_id=self.coach_user)
+            w = {w["id"]: w for w in self.store.for_me()}[pid]
+            self.assertEqual(w["sets"][0]["seconds"], 56.0)           # his version carries his time
+            fit = coach.fitted(w["sets"], MODEL, 3)
+            self.assertEqual(fit["sets"][0]["target"], f"56 s each ({speed.pace(300 / 56)}/mi)")
+            self.assertEqual(fit["load"], round(12 * (300 - 4.5 * 56)))
+            # never eased, even when the week can't take it: flagged instead
+            tight = coach.fitted(w["sets"], MODEL, 3, week={"speed_work": 800, "work_line": 834})
+            self.assertEqual(tight["sets"][0]["target"], fit["sets"][0]["target"])
+            self.store.set_my_times(pid, {0: "55"})
+            w = {w["id"]: w for w in self.store.for_me()}[pid]
+            self.assertEqual(w["sets"][0]["seconds"], 55.0)
+            self.assertIn("their own pace", w["changes"])
+            self.store.set_my_times(pid, {0: None})                    # back to Dieter's target
+            w = {w["id"]: w for w in self.store.for_me()}[pid]
+            self.assertNotIn("seconds", w["sets"][0])
+            with self.assertRaises(coach.Invalid):
+                self.store.set_my_times(pid, {0: "5"})                 # 300 m in 5 s
+        with As(self.coach_user):
+            self.assertNotIn("56", repr(self.store.sent_by_me()))     # the coach never sees his times
 
     def test_the_speed_load_of_an_entered_workout(self):
         sets = coach.clean_sets(self.SETS)
