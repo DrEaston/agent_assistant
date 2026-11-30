@@ -22,7 +22,9 @@ speed fitness, never below 2 x speed advantage; "a little over" up to 1.5x the l
 metres at 90% of top speed or faster. Distances are what his watch measured: trust them (a race reading 3.0 miles was
 a short course). For "how did my race go" or "am I getting faster": compare it with his earlier hard efforts
 (trainer_speed hard_efforts_last_year; pace for pace, and holding a pace longer is better), say where its speed points
-sit against that week's safe limit, and how his threshold pace has moved. For a workout he hasn't run yet ("how fast
+sit against that week's safe limit, and how his threshold pace has moved. For "how many speed points do I have left
+this week?": trainer_speed this_week (speed_points_left, and speed_points_left_after_planned when workouts are lined
+up on My coach; mention near-sprint metres left only if they're tight). For a workout he hasn't run yet ("how fast
 should I run this?", "what's its speed load?", a coach's workout): call trainer_workout_paces with its sets and give
 the paces and speed points it returns (the same formulas as his My coach page), not paces of your own; if he says
 what times he plans, pass them as seconds to score those. When he asks to add or save it (to My coach, for his
@@ -154,6 +156,7 @@ def speed_picture(args):
     by_week = speed.weekly(db, user, starts, races)
     now = by_week[monday]
     return {"threshold_pace_now": now["cs_pace"], "threshold_pace_from": now["cs_how"],
+            "this_week": _this_week_left(now, monday),
             "weeks": [{"monday": w.isoformat(), "speed_points": v["speed_work"], "safe_limit": v["work_line"],
                        "over": v["how_over"] or "", "times_the_limit": v["times_line"] if v["how_over"] else None,
                        "near_sprint_metres": v["near_top"], "threshold_pace": v["cs_pace"],
@@ -282,6 +285,34 @@ def set_rep_times(args):
     return _coach_view(store, row["id"])
 
 
+def _this_week_left(now, monday):
+    """This week's speed points and near-sprint metres so far, the safe limits and what's left under them, and the
+    workouts on My coach this week that haven't been run yet with the speed points each would add."""
+    def left(limit, used):
+        return max(0, round(limit - (used or 0))) if limit else None
+    out = {"monday": monday.isoformat(), "speed_points_so_far": now["speed_work"], "safe_limit": now["work_line"],
+           "speed_points_left": left(now["work_line"], now["speed_work"]),
+           "near_sprint_metres_so_far": now["near_top"], "near_sprint_limit": now["top_line"],
+           "near_sprint_metres_left": left(now["top_line"], now["near_top"]), "planned": []}
+    if not now["work_line"]:
+        out["note"] = "The limit isn't ready yet: runs from the last 4 weeks are still being read."
+    try:
+        store = coach.CoachStore(routes._state["db"])
+        sunday = (monday + timedelta(days=6)).isoformat()
+        ahead = [w for w in store.for_me() if w["status"] in ("sent", "accepted")
+                 and clock.today().isoformat() <= w["day"] <= sunday]
+        routes._fit(ahead, coach.athlete_model(routes._state["db"], get_current_user_id(), races=_races()))
+        out["planned"] = [{"date": w["day"], "title": w["title"],
+                           "status": "on his plan" if w["status"] == "accepted" else "on My coach",
+                           "speed_points": w["fit"]["load"], "near_sprint_metres": w["fit"]["near"]} for w in ahead]
+        if out["speed_points_left"] is not None and ahead:
+            out["speed_points_left_after_planned"] = max(0, out["speed_points_left"] - sum(
+                w["fit"]["load"] or 0 for w in ahead))
+    except Exception as exc:
+        print(f"Warning: planned coach workouts for the week failed: {exc!r}")
+    return out
+
+
 def tools():
     return ToolSet("trainer", [
         Tool("trainer_sync_status", "Is Strava syncing?",
@@ -303,8 +334,9 @@ def tools():
                    "date": {"type": "string", "description": "A date like 2026-11-26."}}, read_only=True),
         Tool("trainer_speed", "His speed picture",
              "Threshold pace now and week by week (and which efforts it came from), weekly speed points against the "
-             "safe limit, recent runs with their speed points, and his hardest efforts of 10+ minutes in the last "
-             "year (for progression). weeks: how many weeks back (default 16).",
+             "safe limit, this week's points and near-sprint metres left under the limits (and what the workouts "
+             "lined up on My coach would use), recent runs with their speed points, and his hardest efforts of 10+ "
+             "minutes in the last year (for progression). weeks: how many weeks back (default 16).",
              speed_picture, {"weeks": {"type": "integer", "minimum": 4, "maximum": 52}}, read_only=True),
         Tool("trainer_workout_paces", "Paces and speed points for a planned workout",
              "For a workout he hasn't run yet: his target time per rep from his own speed model (eased to fit that "
