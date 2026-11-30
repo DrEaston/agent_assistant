@@ -257,6 +257,40 @@ class CoachStoreTests(unittest.TestCase):
             self.assertEqual([w["id"] for w in self.store.sent_to(self.athlete)[1]], [pid])
 
 
+class EnteredWorkoutTests(CoachStoreTests):
+    """He types in a workout his coach gave him outside Dieter: it lands with his coach workouts, with his times."""
+
+    SETS = [{"reps": 4, "metres": 300, "intensity": "sprint"}, {"reps": 2, "metres": 1000, "intensity": "threshold"}]
+
+    def test_entered_from_a_linked_coach_or_one_not_on_dieter(self):
+        self.link()
+        with As(self.athlete):
+            pid = self.store.enter_for_me("2026-12-02", "Daniel's 300s and 1000s", self.SETS, "", 3, "",
+                                          coach_id=self.coach_user)
+            mine = {w["id"]: w for w in self.store.for_me()}
+            self.assertEqual((mine[pid]["status"], mine[pid]["coach"], mine[pid]["entered"], mine[pid]["rounds"]),
+                             ("sent", "Coach Kim", True, 3))
+            alone = self.store.enter_for_me("2026-12-03", "", self.SETS, coach_id=0)
+            entered = {w["id"]: w for w in self.store.for_me()}[alone]
+            self.assertEqual((entered["coach"], entered["title"]), ("your coach", "Workout from your coach"))
+            with self.assertRaises(coach.Invalid):
+                self.store.enter_for_me("2026-12-03", "", self.SETS, coach_id=self.other)   # not his coach
+            session = self.store.take(pid, MODEL)                     # like any coach workout: onto his plan
+            self.assertEqual(session["day"], "2026-12-02")
+        with As(self.coach_user):
+            self.assertEqual([w["id"] for w in self.store.sent_by_me()], [pid])   # the linked coach sees theirs
+        with As(self.athlete):
+            self.assertEqual(self.store.sent_by_me(), [])            # his own entries aren't "sent" by him
+
+    def test_the_speed_load_of_an_entered_workout(self):
+        sets = coach.clean_sets(self.SETS)
+        fit = coach.fitted(sets, MODEL, rounds=3)
+        # 1000s at threshold score nothing; the 300s score (v - CS) x time each, 12 of them
+        v, _ = coach.set_speed(sets[0], MODEL)
+        self.assertEqual(fit["load"], round(12 * (300 - 4.5 * 300 / v)))
+        self.assertGreater(fit["load"], 0)
+
+
 class FullViewTests(CoachStoreTests):
     """Temporary full view: only Dieter's owner can give it, it ends by itself, and stopping coaching ends it."""
 
@@ -341,6 +375,29 @@ class CoachPageTests(unittest.TestCase):
         conn.execute("UPDATE users SET status = 'active' WHERE id = ?", (user,))
         conn.commit()
         return user
+
+    def test_he_pastes_a_coachs_workout_and_gets_his_paces(self):
+        import json as _json
+        from unittest import mock
+        athlete = self.make_user("Runner")
+        runner = self.client_for(athlete)
+        reply = _json.dumps({"title": "300s and 1000s", "rounds": 3, "notes": "Complete each set first",
+                             "sets": [{"reps": 4, "metres": 300, "intensity": "sprint"},
+                                      {"reps": 2, "metres": 1000, "intensity": "threshold"}]})
+        with mock.patch.object(coach, "athlete_model", return_value=dict(MODEL)), \
+                mock.patch.object(coach_reader, "get_llm_provider", return_value=FakeAI(reply)):
+            page = runner.get("/apps/trainer/my-coach")
+            self.assertIn("Get my paces", page.text)
+            done = runner.post("/apps/trainer/my-coach/enter", data={
+                "workout": "3 sets of 4 x 300 m sprints, 2 x 1000 m at threshold", "day": "2026-12-02",
+                "coach_id": "0"}, follow_redirects=True)
+            self.assertEqual(done.status_code, 200)
+            self.assertIn("300s and 1000s", done.text)
+            self.assertIn("you entered it", done.text)
+            self.assertIn(speed.clock(round(1000 / 4.5)), done.text)     # his threshold 1000 time
+            self.assertIn("speed load", done.text)
+            empty = runner.post("/apps/trainer/my-coach/enter", data={"workout": " ", "day": "2026-12-02"})
+            self.assertIn("Write the workout first", empty.text)
 
     def test_the_coach_pages_never_show_the_athletes_times(self):
         from unittest import mock

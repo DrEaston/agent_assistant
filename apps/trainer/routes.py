@@ -567,7 +567,7 @@ def _fit(workouts, model):
 
 
 @router.get(BASE + "/my-coach")
-def my_coach(request: Request):
+def my_coach(request: Request, error: str = "", workout: str = "", day: str = "", coach_id: str = ""):
     c = coaching()
     _coach(c._user)
     model = _my_model()
@@ -577,7 +577,24 @@ def my_coach(request: Request):
     return render("trainer_my_coach.html", title="My coach", current=BASE + "/my-coach", page_url=BASE + "/my-coach",
                   coaches=c.my_coaches(), workouts=workouts, invite=invite, invite_url=invite_url,
                   has_model=bool(model.get("cs")), is_owner=c.is_owner(), full_view_days=coach.FULL_VIEW_DAYS,
-                  intensities=coach.INTENSITIES)
+                  intensities=coach.INTENSITIES, error=error,
+                  entry={"workout": workout, "day": day or clock.today().isoformat(), "coach_id": coach_id})
+
+
+@router.post(BASE + "/my-coach/enter")
+async def enter_coach_workout(request: Request):
+    """A workout his coach gave him outside Dieter (a text, a chat), pasted or spoken: Dieter reads it into sets, and
+    it lands with his coach workouts with his own target times and speed load, ready to change or put on the plan."""
+    form = await request.form()
+    text, day, coach_id = str(form.get("workout") or ""), str(form.get("day") or ""), str(form.get("coach_id") or "0")
+    c = coaching()
+    try:
+        workout = await run_in_threadpool(coach_reader.read, text)
+        new_id = c.enter_for_me(day, workout["title"], workout["sets"], workout["notes"], workout["rounds"],
+                                workout["round_rest"], int(coach_id) if coach_id.isdigit() else 0)
+    except coach.Invalid as exc:
+        return my_coach(request, error=str(exc), workout=text, day=day, coach_id=coach_id)
+    return back(f"{BASE}/my-coach#workout-{new_id}")
 
 
 @router.post(BASE + "/my-coach/invite")

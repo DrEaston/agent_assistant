@@ -49,7 +49,9 @@ ADDED_COLUMNS = (("rounds", "INTEGER DEFAULT 1"), ("round_rest", "TEXT DEFAULT '
                  # the athlete's own version, made before taking it: sets (each with "of": the coach's set index),
                  # rounds, and the changes in plain words for the coach (never times)
                  ("athlete_sets_json", "TEXT DEFAULT ''"), ("athlete_rounds", "INTEGER DEFAULT 0"),
-                 ("changes", "TEXT DEFAULT ''"))
+                 ("changes", "TEXT DEFAULT ''"),
+                 # set when the athlete typed in a workout their coach gave them outside Dieter (a text, a call)
+                 ("entered_by", "INTEGER DEFAULT 0"))
 MAX_NUDGE = 30          # the athlete can move a set's target up to 30 s per rep either way
 MAX_ROUNDS = 20
 PASSCODE_ROLE = "coach"          # the shared passcode account: api.py lets it use the coach pages only
@@ -554,7 +556,9 @@ class CoachStore:
              "rounds_text": describe_rounds(my_rounds, round_rest),
              "changes": (row["changes"] if "changes" in keys else "") or "",
              "adjusted": bool(row["adjusted"]) if "adjusted" in keys else False,
-             "coach": self._name(row["coach_id"]) if for_athlete else "",
+             "coach": ((self._name(row["coach_id"]) if row["coach_id"] != row["athlete_id"] else "your coach")
+                       if for_athlete else ""),
+             "entered": bool(row["entered_by"]) if "entered_by" in keys else False,
              "summary": describe_workout(original, rounds, round_rest)}
         return p
 
@@ -573,6 +577,31 @@ class CoachStore:
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (link["athlete_id"], self._user(), day, title, json.dumps(sets), " ".join(str(notes or "").split())[:500],
              rounds, round_rest))
+        self._commit()
+        return cur.lastrowid
+
+    def enter_for_me(self, day, title, sets, notes="", rounds=1, round_rest="", coach_id=0):
+        """The athlete types in a workout their coach gave them outside Dieter (a text, a chat): it lands with the
+        coach's workouts, with their own target times, to change, put on the plan or decline like any other.
+        coach_id: one of their linked coaches (that coach sees it as theirs), or 0 for a coach who isn't on Dieter."""
+        me = self._user()
+        coach_id = int(coach_id or 0)
+        if coach_id and coach_id != me and not self._conn().execute(
+                "SELECT 1 FROM tr_coach_links WHERE athlete_id = ? AND coach_id = ? AND status = 'active'",
+                (me, coach_id)).fetchone():
+            raise Invalid("Pick one of your coaches, or 'Not on Dieter'.")
+        try:
+            day = date.fromisoformat(str(day)[:10]).isoformat()
+        except ValueError:
+            raise Invalid("Pick a day for the workout.") from None
+        sets = clean_sets(sets)
+        rounds, round_rest = clean_rounds(rounds, round_rest)
+        title = " ".join(str(title or "").split())[:120] or "Workout from your coach"
+        cur = self._conn().execute(
+            "INSERT INTO tr_prescriptions (athlete_id, coach_id, day, title, sets_json, notes, rounds, round_rest, "
+            "entered_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (me, coach_id or me, day, title, json.dumps(sets), " ".join(str(notes or "").split())[:500], rounds,
+             round_rest, me))
         self._commit()
         return cur.lastrowid
 
@@ -766,7 +795,7 @@ class CoachStore:
 
     def sent_by_me(self, limit=20):
         """What the signed-in coach sent lately, to everyone: day, title, sets, who, status, their note."""
-        rows = self._conn().execute("SELECT * FROM tr_prescriptions WHERE coach_id = ? ORDER BY day DESC, id DESC "
-                                    "LIMIT ?", (self._user(), limit)).fetchall()
+        rows = self._conn().execute("SELECT * FROM tr_prescriptions WHERE coach_id = ? AND athlete_id != coach_id "
+                                    "ORDER BY day DESC, id DESC LIMIT ?", (self._user(), limit)).fetchall()
         return [dict(self._view(r, for_athlete=False), athlete=self._name(r["athlete_id"]),
                      athlete_id=r["athlete_id"]) for r in rows]
