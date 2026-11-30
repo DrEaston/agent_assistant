@@ -740,3 +740,22 @@ class StrideTests(SyncTests):
         day = one["runs"][0]["date"]
         self.assertTrue(connector.run({"date": day})["runs"])
         self.assertEqual(connector.run({"date": (monday + timedelta(days=30)).isoformat()})["runs"], [])
+        # A workout he hasn't run yet: paces and speed points from the formulas, and his own planned times scored
+        planned = connector.workout_paces({"rounds": 3, "sets": [
+            {"reps": 4, "metres": 300, "intensity": "sprint", "seconds": 50},
+            {"reps": 2, "metres": 1000, "intensity": "threshold"}]})
+        self.assertEqual(len(planned["sets"]), 2)
+        self.assertIn("3 ×", planned["workout"])
+        if planned["threshold_pace"]:
+            self.assertIsNotNone(planned["speed_points"])
+            self.assertEqual(len(planned["at_your_times"]["sets"]), 1)   # only the set he gave a time for
+        self.assertIn("trainer_workout_paces", [t["name"] for t in connector.tools().list()])
+        added = connector.add_coach_workout({"title": "300s and 1000s", "rounds": 3, "date": "2026-12-02",
+                                             "sets": [{"reps": 4, "metres": 300, "intensity": "sprint"},
+                                                      {"reps": 2, "metres": 1000, "intensity": "threshold"}]})
+        self.assertEqual((added["title"], added["date"], added["from"]), ("300s and 1000s", "2026-12-02",
+                                                                           "your coach"))
+        self.assertIn("/apps/trainer/my-coach#workout-", added["url"])
+        from core.connector.tools import ToolError
+        with self.assertRaises(ToolError):
+            connector.add_coach_workout({"sets": []})
