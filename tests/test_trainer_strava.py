@@ -732,6 +732,11 @@ class StrideTests(SyncTests):
         conn.commit()
         picture = connector.speed_picture({"weeks": 8})
         self.assertEqual(len(picture["weeks"]), 8)
+        week = picture["this_week"]
+        self.assertEqual(week["monday"], monday.isoformat())
+        if week["safe_limit"]:
+            self.assertEqual(week["speed_points_left"], max(0, round(week["safe_limit"] - (week["speed_points_so_far"]
+                                                                                              or 0))))
         self.assertTrue(picture["recent_runs"])
         run_id = picture["recent_runs"][0]["run_id"]
         one = connector.run({"run_id": run_id})
