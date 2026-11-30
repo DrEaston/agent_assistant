@@ -147,7 +147,9 @@ def describe_changes(original, mine, rounds, my_rounds, name="They"):
             bits.append(f"{m['reps']} reps instead of {o['reps']}")
         if m["intensity"] != o["intensity"]:
             bits.append(f"{INTENSITIES[m['intensity']]} instead of {INTENSITIES[o['intensity']]}")
-        if m.get("nudge"):
+        if m.get("seconds"):
+            bits.append("their own pace")
+        elif m.get("nudge"):
             bits.append(f"{abs(m['nudge'])} s {'slower' if m['nudge'] > 0 else 'faster'} per rep")
         if bits:
             parts.append(f"{label}: " + ", ".join(bits))
@@ -197,12 +199,45 @@ def clean_sets(raw):
         intensity = row.get("intensity") or "feel"
         if intensity not in INTENSITIES:
             raise Invalid(f"Effort is one of: {', '.join(INTENSITIES.values())}.")
-        sets.append({"reps": reps, "metres": metres, "intensity": intensity,
-                     "rest": " ".join(str(row.get("rest") or "").split())[:40],
-                     "rest_after": " ".join(str(row.get("rest_after") or "").split())[:40]})
+        clean = {"reps": reps, "metres": metres, "intensity": intensity,
+                 "rest": " ".join(str(row.get("rest") or "").split())[:40],
+                 "rest_after": " ".join(str(row.get("rest_after") or "").split())[:40]}
+        own = clean_seconds(row.get("seconds"), metres)
+        if own:
+            clean["seconds"] = own
+        sets.append(clean)
     if not sets:
         raise Invalid("Add at least one set, like 6 × 1 mile at threshold.")
     return sets[:MAX_SETS]
+
+
+def clean_seconds(value, metres):
+    """The athlete's own time per rep in seconds ("56", "1:05", 56.5), or None when blank. Refused when it would be
+    slower than a walk or faster than anyone runs."""
+    text = str(value if value is not None else "").strip()
+    if not text or text in ("0", "0.0"):
+        return None
+    try:
+        if ":" in text:
+            minutes, sec = text.split(":", 1)
+            seconds = int(minutes) * 60 + float(sec)
+        else:
+            seconds = float(text)
+    except ValueError:
+        raise Invalid("A rep time is seconds or minutes:seconds, like 56 or 4:24.") from None
+    if not 1.5 <= metres / seconds <= 10.5:
+        raise Invalid(f"{speed.clock(seconds)} for {distance_name(metres)} doesn't look right.")
+    return round(seconds, 1)
+
+
+UNITS = {"mi": "mile", "km": "km"}
+
+
+def unit_pace(v, unit="mi"):
+    """'5:22/mi' or '3:20/km' for a speed in m/s."""
+    if unit == "km":
+        return f"{speed.clock(round(1000 / v))}/km"
+    return f"{speed.pace(v)}/mi"
 
 
 # ------------------------------------------------------------ the athlete's times (athlete only)
@@ -257,7 +292,9 @@ EASE_FLOOR = 0.5        # easing for weekly limits never takes fast reps below h
 def set_speed(s, model):
     """(m/s, basis) for one set's reps. "Sprint" means near-max only for short reps; for longer fast reps it means
     as fast as you can hold for the whole set: race pace for the set's total distance (e.g. 4 x 200 -> 800 pace),
-    never faster than near-sprint."""
+    never faster than near-sprint. A time the athlete set for the rep beats all of that."""
+    if s.get("seconds"):
+        return s["metres"] / s["seconds"], "your time"
     if s["intensity"] == "sprint" and s["metres"] > SPRINT_REP_MAX:
         cs, d_prime, vmax = model.get("cs"), model.get("d_prime"), model.get("vmax")
         total = s["reps"] * s["metres"]
@@ -271,22 +308,28 @@ def set_speed(s, model):
     return target_speed(s["intensity"], model), ""
 
 
-def _target_text(s, v):
+def _target_text(s, v, unit="mi"):
+    """'1:00 each (5:22/mi)', '4:24 each (4:20–4:28), 5:54/mi': the rep time, and the pace it works out to per mile
+    (or per km), except where the rep is that distance already."""
     rep = s["metres"] / v
-    if s["intensity"] == "easy":
-        return f"about {speed.pace(v)}/mi"
+    pace = unit_pace(v, unit)
+    if s["intensity"] == "easy" and not s.get("seconds"):
+        return f"about {pace}"
+    same = s["metres"] == (1000 if unit == "km" else 1609)
+    if s.get("seconds"):
+        return f"{speed.clock(rep)} each" + ("" if same else f" ({pace})")
     if s["metres"] < 400 or s["intensity"] == "sprint":
-        return f"about {speed.clock(rep)} each"
+        return f"about {speed.clock(rep)} each" + ("" if same else f" ({pace})")
     fast, slow = s["metres"] / (v * (1 + SPREAD)), s["metres"] / (v * (1 - SPREAD))
     text = f"{speed.clock(rep)} each ({speed.clock(fast)}–{speed.clock(slow)})"
-    if s["metres"] >= 800 and s["metres"] != 1609:
-        text += f", {speed.pace(v)}/mi"
+    if not same:
+        text += f", {pace}"
     return text
 
 
-def targets(sets, model):
-    """Each set with the athlete's target: per-rep time and range, and pace per mile for longer reps."""
-    return fitted(sets, model)["sets"]
+def targets(sets, model, unit="mi"):
+    """Each set with the athlete's target: per-rep time and range, and the pace per mile (or km)."""
+    return fitted(sets, model, unit=unit)["sets"]
 
 
 def _cost(sets, speeds, model, rounds):
@@ -305,12 +348,13 @@ def _cost(sets, speeds, model, rounds):
     return load, near
 
 
-def fitted(sets, model, rounds=1, week=None):
+def fitted(sets, model, rounds=1, week=None, unit="mi"):
     """The athlete's targets for a workout, eased if it would put them over this week's limits.
 
     week: that week's numbers from speed.weekly (speed_work, work_line, near_top, top_line) or None. First, reps that
     would count as near-sprint are eased just under it if the week's near-sprint limit can't take them; then the
-    fast reps are eased toward threshold until the speed load fits (never past EASE_FLOOR). Reps are never cut: if
+    fast reps are eased toward threshold until the speed load fits (never past EASE_FLOOR). A rep time the athlete
+    set himself is never eased (`flag` says if it's over instead). Reps are never cut: if
     easing can't make it fit, `flag` says so for the athlete and coach to decide.
     Returns {sets, adjusted, note, flag, load, near}."""
     picked = [set_speed(s, model) for s in sets]
@@ -323,14 +367,15 @@ def fitted(sets, model, rounds=1, week=None):
     if week and cs:
         near_room = (week.get("top_line") or 0) - (week.get("near_top") or 0)
         if week.get("top_line") and near > max(0, near_room) and vmax:
-            speeds = [min(v, 0.97 * SPRINT_SHARE * vmax) if v else v for v in speeds]
+            speeds = [min(v, 0.97 * SPRINT_SHARE * vmax) if v and not s.get("seconds") else v
+                      for s, v in zip(sets, speeds)]
             adjusted = True
         load, near = _cost(sets, speeds, model, rounds)
         room = (week.get("work_line") or 0) - (week.get("speed_work") or 0)
         if week.get("work_line") and load > max(0, room):
             base = list(speeds)
             ease = lambda k: [cs + k * (v - cs) if v and v > cs and s["intensity"] not in ("threshold", "easy")
-                              else v for s, v in zip(sets, base)]
+                              and not s.get("seconds") else v for s, v in zip(sets, base)]
             lo, hi = EASE_FLOOR, 1.0
             if _cost(sets, ease(lo), model, rounds)[0] > max(0, room):
                 speeds, flag = ease(lo), "too much"
@@ -345,9 +390,9 @@ def fitted(sets, model, rounds=1, week=None):
     for s, v, (v0, basis) in zip(sets, speeds, picked):
         row = dict(s, text=describe_set(s), target="", basis=basis, was="")
         if v:
-            row["target"] = _target_text(s, v)
+            row["target"] = _target_text(s, v, unit)
             if v0 and abs(v - v0) > 1e-6:
-                row["was"] = _target_text(s, v0)
+                row["was"] = _target_text(s, v0, unit)
         elif s["intensity"] != "feel":
             row["target"] = "Dieter needs a few more hard runs (or a race time on Usual week) to set this."
         out.append(row)
@@ -372,7 +417,7 @@ def fitted(sets, model, rounds=1, week=None):
 def _nudged(s, v):
     """The athlete's own change to a set's pace: +n seconds per rep is slower, -n faster."""
     n = s.get("nudge") or 0
-    if not v or not n:
+    if not v or not n or s.get("seconds"):
         return v
     t = s["metres"] / v + n
     return s["metres"] / t if t > 0 else v
@@ -569,7 +614,7 @@ class CoachStore:
             day = date.fromisoformat(str(day)[:10]).isoformat()
         except ValueError:
             raise Invalid("Pick a day for the workout.") from None
-        sets = clean_sets(sets)
+        sets = [{k: v for k, v in s.items() if k != "seconds"} for s in clean_sets(sets)]   # times are the athlete's
         rounds, round_rest = clean_rounds(rounds, round_rest)
         title = " ".join(str(title or "").split())[:120] or "Workout from your coach"
         cur = self._conn().execute(
@@ -597,13 +642,38 @@ class CoachStore:
         sets = clean_sets(sets)
         rounds, round_rest = clean_rounds(rounds, round_rest)
         title = " ".join(str(title or "").split())[:120] or "Workout from your coach"
+        own = {i: s.pop("seconds") for i, s in enumerate(sets) if s.get("seconds")}   # his times: his version only
         cur = self._conn().execute(
             "INSERT INTO tr_prescriptions (athlete_id, coach_id, day, title, sets_json, notes, rounds, round_rest, "
             "entered_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (me, coach_id or me, day, title, json.dumps(sets), " ".join(str(notes or "").split())[:500], rounds,
              round_rest, me))
         self._commit()
+        if own:
+            self.set_my_times(cur.lastrowid, own)
         return cur.lastrowid
+
+    def set_my_times(self, prescription_id, times):
+        """The athlete's own time per rep for some sets ({coach set index: seconds, or None to go back to Dieter's
+        target}), kept on their version like any change. The coach sees "their own pace", never the time."""
+        row = self._mine(prescription_id)
+        if row["status"] != "sent":
+            raise Invalid("Change a workout before you put it on your plan.")
+        original = json.loads(row["sets_json"] or "[]")
+        mine, rounds = self._effective(row)
+        mine = {s.get("of", i): s for i, s in enumerate(mine)}
+        edits = {}
+        for i, o in enumerate(original):
+            m = mine.get(i)
+            if m is None:
+                edits[i] = {"remove": "1"}
+                continue
+            edits[i] = {"reps": m["reps"], "intensity": m["intensity"], "nudge": m.get("nudge") or 0,
+                        "seconds": times[i] if i in times else m.get("seconds")}
+        unknown = [i for i in times if not 0 <= int(i) < len(original)]
+        if unknown:
+            raise Invalid(f"This workout has {len(original)} set{'s' if len(original) != 1 else ''}.")
+        return self.change(prescription_id, edits, rounds)
 
     def withdraw(self, prescription_id):
         """The coach takes back a workout the athlete hasn't answered yet."""
@@ -664,7 +734,12 @@ class CoachStore:
             intensity = e.get("intensity") or o["intensity"]
             if intensity not in INTENSITIES:
                 raise Invalid(f"Effort is one of: {', '.join(INTENSITIES.values())}.")
-            mine.append(dict(o, reps=reps, intensity=intensity, nudge=nudge, of=i))
+            own = clean_seconds(e.get("seconds"), o["metres"])
+            row_ = dict(o, reps=reps, intensity=intensity, nudge=0 if own else nudge, of=i)
+            row_.pop("seconds", None)
+            if own:
+                row_["seconds"] = own
+            mine.append(row_)
         if not mine:
             raise Invalid("Keep at least one set, or decline the workout instead.")
         coach_rounds = (row["rounds"] or 1)
@@ -686,13 +761,13 @@ class CoachStore:
                              "WHERE id = ?", (prescription_id,))
         self._commit()
 
-    def take(self, prescription_id, model, week=None):
+    def take(self, prescription_id, model, week=None, unit="mi"):
         """The athlete takes the workout: it goes on their plan with their own target times in the details."""
         row = self._mine(prescription_id)
         if row["status"] != "sent":
             raise Invalid("You've already answered this one.")
         my_sets, rounds = self._effective(row)
-        fit = fitted(my_sets, model, rounds, week)
+        fit = fitted(my_sets, model, rounds, week, unit)
         sets = fit["sets"]
         details = "; ".join(s["text"] + (f" ({s['target']})" if s["target"] and not s["target"].startswith("Dieter")
                                           else "") for s in sets)

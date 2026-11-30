@@ -546,10 +546,18 @@ def _week_numbers(day):
                         races=plan.race_bests(store().settings())).get(monday)
 
 
+def _pace_unit():
+    """'mi' or 'km': how he likes rep paces shown (My coach)."""
+    try:
+        return store().settings().get("pace_unit") or "mi"
+    except Exception:
+        return "mi"
+
+
 def _fit(workouts, model):
     """Each coach workout with the athlete's targets. One not yet answered is eased to fit that week's limits
     (coach.fitted); one already taken keeps the plain targets and says it was eased when it went on the plan."""
-    weeks = {}
+    weeks, unit = {}, _pace_unit()
     for w in workouts:
         week = None
         if w["status"] == "sent":
@@ -561,7 +569,7 @@ def _fit(workouts, model):
                     print(f"Warning: week numbers for coach workout failed: {exc!r}")
                     weeks[key] = None
             week = weeks[key]
-        fit = coach.fitted(w["sets"], model, w.get("rounds") or 1, week)
+        fit = coach.fitted(w["sets"], model, w.get("rounds") or 1, week, unit)
         w["sets"], w["fit"] = fit["sets"], fit
     return workouts
 
@@ -577,8 +585,18 @@ def my_coach(request: Request, error: str = "", workout: str = "", day: str = ""
     return render("trainer_my_coach.html", title="My coach", current=BASE + "/my-coach", page_url=BASE + "/my-coach",
                   coaches=c.my_coaches(), workouts=workouts, invite=invite, invite_url=invite_url,
                   has_model=bool(model.get("cs")), is_owner=c.is_owner(), full_view_days=coach.FULL_VIEW_DAYS,
-                  intensities=coach.INTENSITIES, error=error,
+                  intensities=coach.INTENSITIES, error=error, pace_unit=_pace_unit(),
                   entry={"workout": workout, "day": day or clock.today().isoformat(), "coach_id": coach_id})
+
+
+@router.post(BASE + "/my-coach/pace-unit")
+def my_coach_pace_unit(unit: str = Form("mi")):
+    """Rep paces per mile (the default) or per km."""
+    try:
+        store().save_settings(pace_unit=unit)
+    except plan.Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return back(BASE + "/my-coach")
 
 
 @router.post(BASE + "/my-coach/enter")
@@ -616,7 +634,7 @@ def take_workout(prescription_id: int):
         week = _week_numbers(c._mine(prescription_id)["day"])
     except Exception:
         week = None     # c.take below says what's wrong (not yours, already answered)
-    session = _coach(c.take, prescription_id, _my_model(), week)
+    session = _coach(c.take, prescription_id, _my_model(), week, _pace_unit())
     return back(f"{BASE}?week={plan.week_start(session['day']).isoformat()}#day-{session['day']}")
 
 
@@ -625,7 +643,8 @@ async def change_workout(request: Request, prescription_id: int):
     """The athlete's own version of a coach workout before taking it: reps, effort, +/- seconds, remove, rounds."""
     form = await request.form()
     edits = {i: {"reps": form.get(f"reps_{i}"), "intensity": form.get(f"intensity_{i}"),
-                 "nudge": form.get(f"nudge_{i}"), "remove": form.get(f"remove_{i}")} for i in range(coach.MAX_SETS)}
+                 "nudge": form.get(f"nudge_{i}"), "seconds": form.get(f"seconds_{i}"),
+                 "remove": form.get(f"remove_{i}")} for i in range(coach.MAX_SETS)}
     _coach(coaching().change, prescription_id, edits, form.get("rounds"))
     return back(f"{BASE}/my-coach#workout-{prescription_id}")
 

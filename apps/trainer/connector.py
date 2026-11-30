@@ -27,7 +27,8 @@ should I run this?", "what's its speed load?", a coach's workout): call trainer_
 the paces and speed points it returns (the same formulas as his My coach page), not paces of your own; if he says
 what times he plans, pass them as seconds to score those. When he asks to add or save it (to My coach, for his
 coach, for later), call trainer_add_coach_workout with the same sets: it lands on My coach with his times, where he
-puts it on his plan; it doesn't go on the plan by itself. Use the tools' numbers, briefly; never invent numbers."""
+puts it on his plan; it doesn't go on the plan by itself. If he wants his own rep times on it (now or later), pass
+seconds with the sets or call trainer_set_rep_times; never put times in the notes. Use the tools' numbers, briefly; never invent numbers."""
 
 
 AI_OFF_FOR_SHARED = ("Trainer's AI tools are only on for Dieter's owner for now. Runs here come from Strava, and "
@@ -167,10 +168,17 @@ def speed_picture(args):
             "url": site_url("/apps/trainer")}
 
 
+def _unit(args):
+    unit = str(args.get("unit") or "").lower()
+    if unit in ("mi", "km"):
+        return unit
+    return routes._pace_unit()
+
+
 def workout_paces(args):
     """A planned workout's target times from his own speed model (the My coach formulas, eased to fit that week's
-    limits), its speed points and near-sprint metres, and where it puts that week against the safe limit. A set may
-    carry the seconds per rep he plans to run, to score those instead."""
+    limits), each rep's pace per mile (or km), its speed points and near-sprint metres, and where it puts that week
+    against the safe limit. A set may carry the seconds per rep he plans to run: those are scored too."""
     user = _user()
     db, races = routes._state["db"], _races()
     raw = [s for s in (args.get("sets") or []) if isinstance(s, dict)]
@@ -183,35 +191,26 @@ def workout_paces(args):
         day = date.fromisoformat(str(args.get("date") or "")[:10])
     except ValueError:
         day = clock.today()
+    unit = _unit(args)
     monday = day - timedelta(days=day.weekday())
     model = coach.athlete_model(db, user, races=races)
     week = speed.weekly(db, user, [monday], races).get(monday)
-    fit = coach.fitted(sets, model, rounds, week)
-    out = {"workout": coach.describe_workout(sets, rounds, round_rest),
-           "threshold_pace": speed.pace(model["cs"]) if model.get("cs") else None,
-           "sets": [{"set": s["text"], "target": s["target"], "basis": s["basis"], "before_easing": s["was"]}
-                    for s in fit["sets"]],
-           "speed_points": fit["load"] if model.get("cs") else None,
-           "speed_points_before_easing": fit["load_before"] if fit["adjusted"] else None,
-           "near_sprint_metres": fit["near"], "eased": fit["note"],
-           "that_week": fit["week"], "week_of": monday.isoformat(),
+
+    def view(fit):
+        return {"sets": [{"set": s["text"], "target": s["target"], "basis": s["basis"], "before_easing": s["was"]}
+                         for s in fit["sets"]],
+                "speed_points": fit["load"] if model.get("cs") else None,
+                "speed_points_before_easing": fit["load_before"] if fit["adjusted"] else None,
+                "near_sprint_metres": fit["near"], "eased": fit["note"], "that_week": fit["week"]}
+
+    plain = [{k: v for k, v in s.items() if k != "seconds"} for s in sets]
+    out = {"workout": coach.describe_workout(plain, rounds, round_rest),
+           "threshold_pace": coach.unit_pace(model["cs"], unit) if model.get("cs") else None,
+           "paces_per": coach.UNITS[unit], "week_of": monday.isoformat(),
+           "dieters_targets": view(coach.fitted(plain, model, rounds, week, unit)),
            "keep_it": site_url("/apps/trainer/my-coach#enter")}
-    planned = [s.get("seconds") for s in raw if str(s.get("reps") or "").strip() or str(s.get("metres") or "").strip()]
-    if any(planned) and model.get("cs"):
-        cs, points, rows = model["cs"], 0.0, []
-        for s, secs in zip(sets, planned):
-            try:
-                secs = float(secs or 0)
-            except (TypeError, ValueError):
-                secs = 0
-            if secs <= 0:
-                continue
-            gained = max(0.0, s["metres"] - cs * secs) * s["reps"] * rounds
-            points += gained
-            rows.append({"set": coach.describe_set(s), "seconds_per_rep": secs,
-                         "pace": f"{speed.pace(s['metres'] / secs)}/mi", "speed_points": round(gained)})
-        out["at_your_times"] = {"sets": rows, "speed_points": round(points),
-                                "note": "Only the sets you gave times for; the others aren't counted here."}
+    if any(s.get("seconds") for s in sets):
+        out["at_your_times"] = view(coach.fitted(sets, model, rounds, week, unit))
     return out
 
 
@@ -234,9 +233,53 @@ def add_coach_workout(args):
     except coach.Invalid as exc:
         raise ToolError(str(exc)) from None
     added = next(w for w in store.for_me() if w["id"] == new_id)
-    return {"added": added["summary"], "title": added["title"], "date": added["day"], "from": added["coach"],
-            "status": "on My coach, waiting for him to put it on his plan",
-            "url": site_url(f"/apps/trainer/my-coach#workout-{new_id}")}
+    return _coach_view(store, new_id)
+
+
+def _coach_view(store, workout_id):
+    """One My coach workout as the chat sees it: his version's sets with his targets and its speed load."""
+    w = next((w for w in store.for_me() if w["id"] == workout_id), None)
+    if not w:
+        raise ToolError("That workout isn't on My coach.")
+    routes._fit([w], coach.athlete_model(routes._state["db"], get_current_user_id(), races=_races()))
+    return {"workout_id": w["id"], "title": w["title"], "date": w["day"], "from": w["coach"],
+            "status": {"sent": "on My coach, waiting for him to put it on his plan", "accepted": "on his plan",
+                       "done": "done", "declined": "declined"}.get(w["status"], w["status"]),
+            "rounds": w["rounds"], "sets": [{"set_number": i + 1, "set": s["text"], "target": s["target"]}
+                                            for i, s in enumerate(w["sets"])],
+            "his_changes": w["changes"], "speed_points": w["fit"]["load"], "that_week": w["fit"]["week"],
+            "url": site_url(f"/apps/trainer/my-coach#workout-{w['id']}")}
+
+
+def set_rep_times(args):
+    """His own time per rep for sets of a My coach workout not yet on his plan (default: the newest one)."""
+    _user()
+    store = coach.CoachStore(routes._state["db"])
+    waiting = store.new_for_me()
+    wanted = args.get("workout_id")
+    row = next((w for w in waiting if str(w["id"]) == str(wanted)), None) if wanted else (
+        max(waiting, key=lambda w: w["id"]) if waiting else None)
+    if not row:
+        raise ToolError("No workout on My coach waiting to go on his plan" + (" with that id." if wanted else "."))
+    times = {}
+    for t in args.get("times") or []:
+        if not isinstance(t, dict):
+            continue
+        try:
+            n = int(t.get("set_number"))
+        except (TypeError, ValueError):
+            raise ToolError("Each time needs set_number (1 for the first set).") from None
+        index = row["sets"][n - 1].get("of", n - 1) if 1 <= n <= len(row["sets"]) else -1
+        if index < 0:
+            raise ToolError(f"That workout has {len(row['sets'])} sets.")
+        times[index] = t.get("seconds")
+    if not times:
+        raise ToolError("Give at least one set_number and its seconds per rep (or empty to go back to Dieter's).")
+    try:
+        store.set_my_times(row["id"], times)
+    except coach.Invalid as exc:
+        raise ToolError(str(exc)) from None
+    return _coach_view(store, row["id"])
 
 
 def tools():
@@ -266,9 +309,10 @@ def tools():
         Tool("trainer_workout_paces", "Paces and speed points for a planned workout",
              "For a workout he hasn't run yet: his target time per rep from his own speed model (eased to fit that "
              "week's safe limits, as on My coach), the workout's speed points and near-sprint metres, and where it "
-             "puts that week. sets: in order, each {reps, metres, intensity} with intensity one of easy, threshold, "
-             "10k, 5k, 3k, mile, sprint, feel; add seconds (per rep) to score times he plans. rounds: how many times "
-             "the list repeats (3 sets of 4 x 300 + 2 x 1000 = rounds 3). date: the day (default today).",
+             "puts that week; each target has the rep time and its pace per mile (or km: unit). sets: in order, each "
+             "{reps, metres, intensity} with intensity one of easy, threshold, 10k, 5k, 3k, mile, sprint, feel; add "
+             "seconds (per rep) to score times he plans (at_your_times). rounds: how many times the list repeats "
+             "(3 sets of 4 x 300 + 2 x 1000 = rounds 3). date: the day (default today).",
              workout_paces, {
                  "sets": {"type": "array", "items": {"type": "object", "properties": {
                      "reps": {"type": "integer"}, "metres": {"type": "integer"},
@@ -277,23 +321,37 @@ def tools():
                      "required": ["reps", "metres", "intensity"]}},
                  "rounds": {"type": "integer", "minimum": 1, "maximum": 20},
                  "round_rest": {"type": "string"},
+                 "unit": {"type": "string", "enum": ["mi", "km"], "description": "Paces per mile or km; default "
+                          "his setting (mile)."},
                  "date": {"type": "string", "description": "A date like 2026-12-02; default today."}},
              required=("sets",), read_only=True),
         Tool("trainer_add_coach_workout", "Add a coach's workout to My coach",
              "Only when he asks to add or save a workout his coach gave him: it goes on his My coach page with his "
              "own target times and speed load, where he can change it or put it on his plan (it doesn't go on the "
-             "plan by itself). sets as for trainer_workout_paces (no seconds). coach: the coach's name if he says "
+             "plan by itself). sets as for trainer_workout_paces; seconds there become his own times. coach: the "
+             "coach's name if he says "
              "(default: his one linked coach, else a coach who isn't on Dieter). title: short, e.g. "
              "\"300s and 1000s\". notes: warm-up, cool-down and cues in the coach's words. date: the day to run it.",
              add_coach_workout, {
                  "sets": {"type": "array", "items": {"type": "object", "properties": {
                      "reps": {"type": "integer"}, "metres": {"type": "integer"},
                      "intensity": {"type": "string", "enum": list(coach.INTENSITIES)},
-                     "rest": {"type": "string"}, "rest_after": {"type": "string"}},
+                     "rest": {"type": "string"}, "rest_after": {"type": "string"},
+                     "seconds": {"type": "number", "description": "Optional: his own time per rep."}},
                      "required": ["reps", "metres", "intensity"]}},
                  "rounds": {"type": "integer", "minimum": 1, "maximum": 20},
                  "round_rest": {"type": "string"}, "title": {"type": "string"}, "notes": {"type": "string"},
                  "coach": {"type": "string"},
                  "date": {"type": "string", "description": "A date like 2026-12-02; default today."}},
              required=("sets",)),
+        Tool("trainer_set_rep_times", "Set his own rep times on a My coach workout",
+             "When he wants his own time per rep instead of Dieter's target, on a workout on My coach not yet on his "
+             "plan (default: the newest). times: [{set_number (1 = first set as listed), seconds}]; seconds empty "
+             "goes back to Dieter's target. Returns the workout with its new targets and speed load. His coach sees "
+             "only that he used his own pace, never the time.",
+             set_rep_times, {"workout_id": {"type": "integer"},
+                             "times": {"type": "array", "items": {"type": "object", "properties": {
+                                 "set_number": {"type": "integer"}, "seconds": {"type": ["number", "string"]}},
+                                 "required": ["set_number"]}}},
+             required=("times",)),
     ])
