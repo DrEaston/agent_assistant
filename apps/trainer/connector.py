@@ -25,8 +25,9 @@ a short course). For "how did my race go" or "am I getting faster": compare it w
 sit against that week's safe limit, and how his threshold pace has moved. For a workout he hasn't run yet ("how fast
 should I run this?", "what's its speed load?", a coach's workout): call trainer_workout_paces with its sets and give
 the paces and speed points it returns (the same formulas as his My coach page), not paces of your own; if he says
-what times he plans, pass them as seconds to score those. To keep a coach's workout, point him to My coach, where
-he can paste it and put it on his plan. Use the tools' numbers, briefly; never invent numbers."""
+what times he plans, pass them as seconds to score those. When he asks to add or save it (to My coach, for his
+coach, for later), call trainer_add_coach_workout with the same sets: it lands on My coach with his times, where he
+puts it on his plan; it doesn't go on the plan by itself. Use the tools' numbers, briefly; never invent numbers."""
 
 
 AI_OFF_FOR_SHARED = ("Trainer's AI tools are only on for Dieter's owner for now. Runs here come from Strava, and "
@@ -214,6 +215,30 @@ def workout_paces(args):
     return out
 
 
+def add_coach_workout(args):
+    """A workout his coach gave him, onto My coach (with his own times there), as if he had pasted it on the page."""
+    user = _user()
+    store = coach.CoachStore(routes._state["db"])
+    wanted = " ".join(str(args.get("coach") or "").split()).lower()
+    coaches = store.my_coaches()
+    if wanted in ("", "none", "not on dieter"):
+        match = coaches if wanted == "" and len(coaches) == 1 else []
+    else:
+        match = [c for c in coaches if wanted in c["name"].lower() or c["name"].lower() in wanted]
+    coach_id = match[0]["coach_id"] if len(match) == 1 else 0
+    raw = [s for s in (args.get("sets") or []) if isinstance(s, dict)]
+    day = str(args.get("date") or "") or clock.today().isoformat()
+    try:
+        new_id = store.enter_for_me(day, args.get("title"), raw, args.get("notes") or "", args.get("rounds") or 1,
+                                    args.get("round_rest") or "", coach_id)
+    except coach.Invalid as exc:
+        raise ToolError(str(exc)) from None
+    added = next(w for w in store.for_me() if w["id"] == new_id)
+    return {"added": added["summary"], "title": added["title"], "date": added["day"], "from": added["coach"],
+            "status": "on My coach, waiting for him to put it on his plan",
+            "url": site_url(f"/apps/trainer/my-coach#workout-{new_id}")}
+
+
 def tools():
     return ToolSet("trainer", [
         Tool("trainer_sync_status", "Is Strava syncing?",
@@ -254,4 +279,21 @@ def tools():
                  "round_rest": {"type": "string"},
                  "date": {"type": "string", "description": "A date like 2026-12-02; default today."}},
              required=("sets",), read_only=True),
+        Tool("trainer_add_coach_workout", "Add a coach's workout to My coach",
+             "Only when he asks to add or save a workout his coach gave him: it goes on his My coach page with his "
+             "own target times and speed load, where he can change it or put it on his plan (it doesn't go on the "
+             "plan by itself). sets as for trainer_workout_paces (no seconds). coach: the coach's name if he says "
+             "(default: his one linked coach, else a coach who isn't on Dieter). title: short, e.g. "
+             "\"300s and 1000s\". notes: warm-up, cool-down and cues in the coach's words. date: the day to run it.",
+             add_coach_workout, {
+                 "sets": {"type": "array", "items": {"type": "object", "properties": {
+                     "reps": {"type": "integer"}, "metres": {"type": "integer"},
+                     "intensity": {"type": "string", "enum": list(coach.INTENSITIES)},
+                     "rest": {"type": "string"}, "rest_after": {"type": "string"}},
+                     "required": ["reps", "metres", "intensity"]}},
+                 "rounds": {"type": "integer", "minimum": 1, "maximum": 20},
+                 "round_rest": {"type": "string"}, "title": {"type": "string"}, "notes": {"type": "string"},
+                 "coach": {"type": "string"},
+                 "date": {"type": "string", "description": "A date like 2026-12-02; default today."}},
+             required=("sets",)),
     ])
