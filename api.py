@@ -318,7 +318,8 @@ def dieter_chat_log(summary, said, page_url):
 
 DIETER_CHAT.log_for_later = dieter_chat_log
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
-DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer")
+DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",
+                     "/logbook", "/media", "/apps/studio", "/apps/issues")
 app.include_router(connector_auth.router())
 app.include_router(connector_server.make_router(CONNECTOR_TOOLSETS, connector_auth.authenticate, connector_run_as,
                                                 signer=core_proxy.signer_user))
@@ -4507,7 +4508,8 @@ async def transcribe_upload(audio, prompt):
         tmp_path.unlink(missing_ok=True)
 
 def dieter_chat_handles(message):
-    """Dieter's chat (Claude) answers on Kitchen and Assistant pages and on Today (to-dos and reminders included)."""
+    """Dieter's chat (Claude) answers on Today and every app's pages: Kitchen, Assistant, Trainer, Music, Logbook, Media
+    and Studio. (Music's playlist edits and Trainer's shoe and run notes are caught first by their own handlers.)"""
     if not claude_agent.available() or (message.previous_action_plan or "").strip() or message.confirmation_token:
         return False
     path = (message.page_url or "").split("#")[0].split("?")[0]

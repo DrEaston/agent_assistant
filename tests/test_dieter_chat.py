@@ -240,16 +240,18 @@ class MainSiteChatTests(unittest.TestCase):
         self.assertEqual(back.status_code, 303)
         self.assertIn('<span class="name">8 tortillas</span>', self.client.get(page).text)
 
-    def test_other_pages_keep_the_older_handlers(self):
+    def test_every_apps_pages_use_the_chat(self):
         claude = script("unused")
         with mock.patch.object(self.api, "message_requests_planner_action", return_value=True):
             msg = self.api.DieterActionMessage(content="remind me to call mom", page_url="/")
             self.assertFalse(self.api.dieter_chat_handles(msg))
         with mock.patch.object(self.api.claude_agent, "available", return_value=True):
+            for page in ("/apps/music/playlists", "/logbook/3", "/media", "/apps/issues", "/",
+                         "/apps/recipes/grocery-lists/3"):
+                self.assertTrue(self.api.dieter_chat_handles(self.api.DieterActionMessage(content="hi",
+                                                                                          page_url=page)), page)
             self.assertFalse(self.api.dieter_chat_handles(self.api.DieterActionMessage(content="hi",
-                                                                                       page_url="/apps/music")))
-            self.assertTrue(self.api.dieter_chat_handles(self.api.DieterActionMessage(
-                content="add milk to my list", page_url="/apps/recipes/grocery-lists/3")))
+                                                                                       page_url="/apps/planner")))
         self.assertEqual(claude.seen, [])
 
     def test_trainer_questions_go_to_the_chat_and_notes_to_the_reflection(self):
