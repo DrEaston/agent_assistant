@@ -79,8 +79,9 @@ none of them need network access or API keys.
 
 ## Mascot videos
 
-Firefly videos of Dieter (the dragon) become transparent stills and animations in Media with the
-`firefly-intake` skill (`.claude/skills/firefly-intake/`).
+Videos of Dieter (the dragon), made in Google Flow (Veo) or Adobe Firefly, become transparent stills and animations
+in Media with the `firefly-intake` skill (`.claude/skills/firefly-intake/`), which also says how to set up a Flow clip
+from two Dieter frames.
 
 ## Kitchen PC helper
 
