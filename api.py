@@ -247,17 +247,23 @@ app.include_router(mascot_routes.router)
 app.include_router(media_routes.router)
 media_routes.configure_api(lambda request: connector_auth.authenticate(request))
 TRAINER_TOOLS = trainer_connector.tools()  # this week, the log, Strava sync, a run, the speed picture
+from core.connector import lookup as data_lookup  # noqa: E402  (read-only look-ups over all his data, owner only)
+data_lookup.configure(db)
+DATA_TOOLS = data_lookup.tools()
+STUDIO_TOOLS = studio_connector.tools()
+MEDIA_TOOLS = media_connector.tools()
 CONNECTOR_TOOLSETS = [
     KITCHEN_TOOLS,
     THANKSGIVING_TOOLS,
     # Every app's pages (apps/<app>/nav.py): links Claude can hand over. Dieter's own chat opens them instead.
     ToolSet("dieter", [open_page_tool([kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES,
                                        logbook_connector.PAGES, media_connector.PAGES, trainer_nav.PAGES])]),
-    studio_connector.tools(),  # Studio reports, for the admin
+    STUDIO_TOOLS,  # Studio reports, for the admin
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,
-    media_connector.tools(),
+    MEDIA_TOOLS,
     TRAINER_TOOLS,
+    DATA_TOOLS,
 ]
 
 
@@ -290,14 +296,16 @@ from apps.kitchen import recipe_changes as kitchen_recipe_changes  # noqa: E402
 
 SITE_PAGES = [Page("today.home", "Today", "Dieter's home page: today across every app.", "/")]
 DIETER_CHAT = dieter_chat.ChatSetup(
-    toolsets=[KITCHEN_TOOLS, THANKSGIVING_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS],
+    toolsets=[KITCHEN_TOOLS, THANKSGIVING_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS, MEDIA_TOOLS,
+              STUDIO_TOOLS, DATA_TOOLS],
     page_lists=[SITE_PAGES, kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES, logbook_connector.PAGES,
                 trainer_nav.PAGES],
     notes=[kitchen_connector.CHAT_NOTES, assistant_connector.CHAT_NOTES, logbook_connector.CHAT_NOTES,
-           trainer_connector.CHAT_NOTES],
+           trainer_connector.CHAT_NOTES, data_lookup.CHAT_NOTES],
     savers=kitchen_connector.savers(),
     pending=kitchen_connector.pending,
-    offer=lambda schema: not schema["name"].startswith("thanksgiving_")
+    # Thanksgiving has its own chat, and Media's saves need a picture attached: read-only here.
+    offer=lambda schema: not schema["name"].startswith(("thanksgiving_", "media_"))
     or schema.get("annotations", {}).get("readOnlyHint", False),
 )
 def dieter_chat_log(summary, said, page_url):
