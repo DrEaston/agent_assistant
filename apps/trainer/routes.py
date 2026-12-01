@@ -232,7 +232,7 @@ def overview(request: Request, week: str = "", checked: str = "", show: str = "r
                  else [w for w in c.for_me() if w["day"] >= clock.today().isoformat()][:5])
     _fit(coach_new, model)
     return render("trainer_overview.html", title="Trainer", current=BASE, page_url=BASE, show="run", view=view,
-                  coach_new=coach_new,
+                  coach_new=coach_new, tank=_speed_tank(numbers["speed"], c, model),
                   checked=checked if checked in ("saved", "skipped") else "",
                   guidance=analysis.week_guidance(view), o=numbers, getting=getting, after_run=sh.waiting(),
                   shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS,
@@ -544,6 +544,30 @@ def _week_numbers(day):
     monday = plan.week_start(day)
     return speed.weekly(_state["db"], get_current_user_id(), [monday],
                         races=plan.race_bests(store().settings())).get(monday)
+
+
+def _speed_tank(sp, c, model):
+    """This week's speed points as a fuel gauge: what's left under the safe limit, and the part the coach workouts
+    lined up for the rest of the week (on My coach or already on the plan, not run yet) would use. None until the
+    limit is ready."""
+    limit, used = sp.get("work_line"), sp.get("speed_work") or 0
+    if not limit:
+        return None
+    today = clock.today()
+    sunday = (today + timedelta(days=6 - today.weekday())).isoformat()
+    planned, names = 0, []
+    if not _viewing.get():
+        try:
+            ahead = [w for w in c.for_me() if w["status"] in ("sent", "accepted")
+                     and today.isoformat() <= w["day"] <= sunday]
+            _fit(ahead, model)
+            planned = sum(w["fit"]["load"] or 0 for w in ahead)
+            names = [w["title"] for w in ahead if w["fit"]["load"]]
+        except Exception as exc:
+            print(f"Warning: planned workouts for the speed tank failed: {exc!r}")
+    left = max(0, round(limit - used))
+    return {"limit": limit, "used": round(used), "left": left, "planned": round(planned), "planned_names": names,
+            "after_planned": left - round(planned), "over_by": max(0, round(used - limit))}
 
 
 def _pace_unit():
