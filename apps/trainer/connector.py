@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from core.connector.tools import Tool, ToolError, ToolSet, site_url
 from database import get_current_user_id
 
-from . import clock, coach, plan, routes, runpage, speed, strava
+from . import clock, coach, labels, plan, routes, runpage, speed, strava
 
 CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools; read-only). trainer_run is one run (by run_id, or every run on a
 date: a race day often has a warm-up, the race and a cool-down), trainer_speed his speed picture over the weeks. Use
@@ -313,6 +313,17 @@ def _this_week_left(now, monday):
     return out
 
 
+def queue_for_labels(args):
+    """Capstone: put runs on his blind labelling page. Returns counts only, never what Dieter found on them."""
+    _user()
+    ids = [str(i) for i in (args.get("run_ids") or [])][:100]
+    try:
+        result = labels.LabelStore(routes._state["db"]).queue_runs(ids, args.get("reason") or "")
+    except labels.Invalid as exc:
+        raise ToolError(str(exc)) from None
+    return {**result, "url": site_url("/apps/trainer/labels")}
+
+
 def tools():
     return ToolSet("trainer", [
         Tool("trainer_sync_status", "Is Strava syncing?",
@@ -386,4 +397,11 @@ def tools():
                                  "set_number": {"type": "integer"}, "seconds": {"type": ["number", "string"]}},
                                  "required": ["set_number"]}}},
              required=("times",)),
+        Tool("trainer_queue_for_labels", "Queue runs for capstone labelling",
+             "Capstone (docs/capstone_plan.md): put runs on his blind labelling page, where he says what each run "
+             "was and how many strides or reps he ran. run_ids: Strava or COROS run numbers. reason: why they're "
+             "queued, e.g. \"title mentions strides\". Never tell him what Dieter detected on runs he hasn't "
+             "labelled: the labels test the detector.",
+             queue_for_labels, {"run_ids": {"type": "array", "items": {"type": "string"}},
+                                "reason": {"type": "string"}}, required=("run_ids",)),
     ])

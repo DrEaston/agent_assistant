@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import analysis, clock, coach, coach_reader, coros, invites, plan, rides, runpage, shoes, speed, strava
+from . import analysis, clock, coach, coach_reader, coros, invites, labels, plan, rides, runpage, shoes, speed, strava
 from .manifest import APP
 
 _state = {"db": None}
@@ -515,6 +515,41 @@ def after_run(workout_id: int, shoe_id: str = Form(""), feel: str = Form(""), no
     if target == BASE:
         target = f"{BASE}?checked={done}#after-run"
     return back(target, BASE)
+
+
+# ---------------------------------------------------------------- Capstone run labels (labels.py): blind on purpose
+
+
+def label_store():
+    return labels.LabelStore(_state["db"])
+
+
+def _labels(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except labels.Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.get(BASE + "/labels")
+def labels_page(request: Request, saved: str = "", added: str = ""):
+    st = label_store()
+    view = _labels(st.page)
+    return render("trainer_labels.html", title="Label runs", current=BASE + "/labels", page_url=BASE + "/labels",
+                  view=view, types=labels.SESSION_TYPES, saved=saved, added=added)
+
+
+@router.post(BASE + "/labels/add-day")
+def labels_add_day(day: str = Form("")):
+    count = _labels(label_store().queue_day, day)
+    return back(f"{BASE}/labels?added={count}")
+
+
+@router.post(BASE + "/labels/{workout_id}")
+def labels_save(workout_id: int, session_type: str = Form(""), reps: str = Form(""), rep_metres: str = Form(""),
+                reps_unsure: str = Form(""), note: str = Form("")):
+    _labels(label_store().save, workout_id, session_type, reps, rep_metres, bool(reps_unsure), note)
+    return back(f"{BASE}/labels?saved=1")
 
 
 # ---------------------------------------------------------------- Coach mode (apps/trainer/coach.py)
