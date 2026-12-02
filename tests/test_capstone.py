@@ -86,12 +86,29 @@ class LabelTests(unittest.TestCase):
         a = self.run_on("2026-01-15", "111")
         self.store.queue_runs(["111"])
         run = self.store.page()["waiting"][0]
-        self.assertEqual(set(run), {"workout_id", "day", "day_label", "title", "miles", "minutes"})
+        self.assertEqual(set(run), {"workout_id", "day", "day_label", "title", "miles", "minutes", "chart"})
         text = (ROOT / "apps/trainer/templates/trainer_labels.html").read_text() + \
             (ROOT / "apps/trainer/templates/trainer_label_form.html").read_text()
-        for word in ("effort", "speed", "strides_found", "suffer", "score"):
+        for word in ("effort", "speed points", "marks", "cs_y", "suffer", "score"):
             self.assertNotIn(word, text.lower())
         self.assertIsNone(self.store.current(a))
+        self.assertIsNone(run["chart"])                                        # no streams kept for this run
+
+    def test_the_chart_is_raw_speed_with_no_marks(self):
+        from apps.trainer import speed
+        self.run_on("2026-01-15", "111")
+        t, v, d = stream([(50 * 60, 2.8)] + [(20, 5.3), (60, 2.2)] * 6)
+        speed.ensure(self.db)
+        packed = speed.pack({"time": {"data": t}, "velocity_smooth": {"data": v}, "distance": {"data": d}})
+        conn = self.db.connect()
+        conn.execute("INSERT INTO tr_run_speed (user_id, external_id, day, series) VALUES (?, '111', '2026-01-15', ?)",
+                     (self.user, packed))
+        conn.commit()
+        self.store.queue_runs(["111"])
+        chart = self.store.page()["waiting"][0]["chart"]
+        self.assertTrue(chart["points"])
+        self.assertEqual(chart["marks"], [])                                   # Dieter's efforts aren't drawn
+        self.assertIsNone(chart["cs_y"])
 
     def test_checks(self):
         a = self.run_on("2026-01-15", "111")

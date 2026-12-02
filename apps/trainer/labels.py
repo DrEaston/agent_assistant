@@ -1,8 +1,9 @@
 """Capstone run labels (docs/capstone_plan.md, step 3): Curtis says what each run was and how many strides or reps
 he ran, without seeing what Dieter found.
 
-The page is blind on purpose. It shows a run's date, title, miles and minutes only, never Dieter's efforts, stride
-count, speed points or any score, so the labels can test the detector (H1) fairly.
+The page is blind on purpose. It shows a run's date, title, miles, minutes and its raw speed over time (unmarked: the
+same trace his watch shows), never Dieter's detected efforts, stride count, speed points or any score, so the labels
+can test the detector (H1) fairly. He counts strides from memory, the title and that trace.
 
 - tr_label_queue: runs waiting to be labelled (added by an assistant through the connector, or by him by date).
 - tr_run_labels: every label he saves. Editing adds a new row (the newest is the label), so earlier answers are kept.
@@ -12,7 +13,7 @@ from datetime import date
 
 from database import get_current_user_id
 
-from . import speed
+from . import runpage, speed
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS tr_label_queue (
@@ -57,6 +58,16 @@ class LabelStore:
     def _commit(self):
         self.db._commit()
 
+    def _chart(self, w):
+        """The run's raw speed over time, with no marks and no threshold line (runpage.speed_chart without efforts)."""
+        if w["source"] != "strava" and w["source"] != "coros":
+            return None
+        speed.ensure(self.db)
+        row = self._conn().execute("SELECT series FROM tr_run_speed WHERE user_id = ? AND external_id = ?",
+                                   (self._user(), w["external_id"])).fetchone()
+        series = speed.unpack(row["series"] or "") if row else {}
+        return runpage.speed_chart(series, [], None) if series else None
+
     def _run(self, w):
         """What the page may show about a run: no Dieter numbers."""
         day = (w["started_at"] or "")[:10]
@@ -66,7 +77,7 @@ class LabelStore:
             day_label = day
         return {"workout_id": w["id"], "day": day, "day_label": day_label, "title": w["title"] or "Run",
                 "miles": round((w["distance_meters"] or 0) / speed.METERS_PER_MILE, 2),
-                "minutes": round((w["moving_time_seconds"] or 0) / 60)}
+                "minutes": round((w["moving_time_seconds"] or 0) / 60), "chart": self._chart(w)}
 
     # -------------------------------------------------------- the queue
 
