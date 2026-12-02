@@ -1,0 +1,44 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% from "trainer_label_form.html" import label_form %}
+{% block title %}Label runs · Trainer{% endblock %}
+{% block content %}
+{% call ui.page_header("Label runs", crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
+    sub="For the capstone: what each run was, and how many strides or reps you ran. Go from memory, the title and your watch laps.") %}{% endcall %}
+<main class="wrap">
+  {% if saved %}{% call ui.banner("ok") %}Saved.{% endcall %}{% endif %}
+  {% if added %}{% call ui.banner("ok") %}Added {{ added }} run{{ "" if added == "1" else "s" }}.{% endcall %}{% endif %}
+  <p class="small muted">This page doesn't show what Dieter found on these runs, so your answers can check it fairly.
+    {{ view.done|length }} of {{ view.total }} labelled.</p>
+  {% if view.total %}{{ ui.meter(view.done|length, view.total) }}{% endif %}
+
+  {% call ui.section("To label") %}
+  {% if view.waiting %}
+  <div class="stack">
+    {% for run in view.waiting %}{{ label_form(run, types) }}{% endfor %}
+  </div>
+  {% else %}{{ ui.empty("Nothing waiting. Add more runs below.") }}{% endif %}
+  {% endcall %}
+
+  {% call ui.section("Add runs") %}
+  <form method="post" action="/apps/trainer/labels/add-day" class="card stack">
+    <p class="small muted">Add the runs from a day: easy runs, tempo or threshold days, hill sprints, short reps. Aim for 30 to 50 runs in all.</p>
+    {{ ui.field("Date", "day", type="date", required=True) }}
+    <button type="submit" class="primary">Add that day's runs</button>
+  </form>
+  {% endcall %}
+
+  {% if view.done %}
+  {% call ui.section("Labelled") %}
+  <div class="stack">
+    {% for run in view.done %}
+    <details class="card">
+      <summary><strong>{{ run.day_label }} · {{ run.title }}</strong> <span class="small muted num">{{ run.label.type_label }}{% if run.label.reps is not none %} · {{ run.label.reps }}{% if run.label.rep_metres %} x {{ run.label.rep_metres }} m{% endif %}{% endif %}{% if run.label.reps_unsure %} · not sure of the count{% endif %}</span></summary>
+      {{ label_form(run, types, run.label) }}
+    </details>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
+</main>
+{% endblock %}
