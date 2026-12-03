@@ -58,6 +58,8 @@ The script deploys with:
 - Cloud Storage bucket: `<project-id>-dieter-data` by default
 - Cloud Storage prefix: `dieter` by default
 - OpenAI API key: Secret Manager secret `dieter-openai-api-key`
+- Memory key (encrypts restricted memory notes): Secret Manager secret `dieter-memory-key`, mounted as
+  `DIETER_MEMORY_KEY` (see "Dieter's memory key" below)
 - optional account registration code: `DIETER_REGISTRATION_CODE`
 
 If `OPENAI_API_KEY` is set in your terminal, it is passed to Cloud Run.
@@ -123,3 +125,24 @@ For heavier production use, move:
 
 - database from SQLite snapshots to Cloud SQL or Firestore
 - file serving from local restored files to direct Cloud Storage-backed URLs
+
+## Dieter's memory key
+
+Restricted memory notes (core/memory, docs/dieter_memory_plan.md) are encrypted with `DIETER_MEMORY_KEY`. The database
+and its backups hold only the encrypted text. Set it up once, in Cloud Shell:
+
+```bash
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '\n' > memory-key.txt
+gcloud secrets create dieter-memory-key --project recipes-442702 --data-file=memory-key.txt
+rm memory-key.txt
+SA=$(gcloud run services describe dieter --region us-central1 --project recipes-442702 \
+  --format 'value(spec.template.spec.serviceAccountName)')
+SA=${SA:-406739570356-compute@developer.gserviceaccount.com}
+gcloud secrets add-iam-policy-binding dieter-memory-key --project recipes-442702 \
+  --member "serviceAccount:$SA" --role roles/secretmanager.secretAccessor
+gcloud run services update dieter --region us-central1 --project recipes-442702 \
+  --update-secrets DIETER_MEMORY_KEY=dieter-memory-key:latest
+```
+
+Never change or delete this secret: restricted notes saved with one key can't be read with another, and there is no
+way to get them back. Preview copies of the site don't get the key, so restricted notes stay locked there.

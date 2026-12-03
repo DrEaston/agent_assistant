@@ -50,9 +50,13 @@ said it plainly, never guessed from something else.
 ## How notes get written
 
 1. **"Remember that ..."**: a `memory_remember` tool in every chat saves it at once. "Forget that ..." deletes it.
-2. **A pass after each conversation goes quiet** (30 minutes without a message): one Claude call reads that
-   conversation and the current notes, and adds, updates or retires notes. It writes only what he said or
-   confirmed, not Dieter's own suggestions, and updates a note instead of adding a near-copy.
+2. **A pass after each conversation goes quiet** (30 minutes without a message; `core/memory/learn.py`): one Claude
+   call (`DIETER_MEMORY_MODEL`, default claude-sonnet-5-5) reads that conversation and the current notes, and adds,
+   updates or retires notes. It writes only what he said or confirmed, not Dieter's own suggestions, and updates a
+   note instead of adding a near-copy. It runs in the background when he next uses Ask Dieter or opens /memory. A
+   note he deleted is never learned again. Chats he had with restricted memories unlocked aren't in the chat log:
+   each exchange is kept encrypted until the pass reads it, then deleted, and what's learned from it is restricted.
+   Only those passes see his restricted notes.
 3. **Thanksgiving** runs as its own service: its chat logs its conversations to the main site (signed call,
    `core/internal.py`) so the pass sees them too.
 
@@ -68,6 +72,47 @@ said it plainly, never guessed from something else.
   don't bring up a sensitive note unless he does.
 - **The connector serves the same memory** (`memory_read`, `memory_remember`), so ChatGPT and Claude chats see
   what Ask Dieter learned, and the other way round.
+
+## Importing a ChatGPT memory export (Studio #53)
+
+He can bring in a curated export ChatGPT makes: `/memory/import` takes a JSON file (a list of notes, or
+`{"notes": [...]}`), each with a stable `id`, `text`, `kind`, and optionally `date` (2025-06-01 or 2025-06),
+`current: false` (true then, maybe not now), `uncertain: true` and `source`.
+
+- A preview first: what's new, what's already here, what he deleted before (skipped), what has a problem. Nothing
+  is saved until he presses Import.
+- Provenance stays apart from Dieter's own conversation ids: `external_id`, `import_source`, `observed_on`,
+  `historical`. Chats see "as of Jun 2025, true then, may have changed".
+- Uncertain notes wait in "Check these" on /memory and no chat uses them until he keeps them.
+- Importing again adds nothing twice; a note he deleted never comes back.
+- The file itself is never stored or logged, and no export goes in this repo (tests use made-up notes).
+
+## Who sees what: standard, private and restricted notes (Studio #54)
+
+Every note is the owner's alone, and it has a level, enforced in `core/memory/store.py` (not by what a model asks):
+
+- **Standard**: in every Ask Dieter chat; ChatGPT and Claude can read them through the connector.
+- **Private**: never put into a chat by itself. A chat or assistant finds one only with `memory_search`, when the
+  conversation calls for it.
+- **Restricted**: encrypted with `DIETER_MEMORY_KEY` (Secret Manager; `docs/cloud_run_deployment.md`). No chat or
+  assistant sees them, not even by searching, unless he taps **Unlock** in Ask Dieter. That gives his browser a
+  30-minute grant that only Ask Dieter honours; never the connector. A model can't unlock them, and text in a page,
+  file or tool result can't either: the grant comes from his signed-in browser, outside anything a model sees.
+  While they're unlocked, nothing he says is kept in Ask Dieter's log (`dieter_conversations`) or in Studio reports.
+- Imports make a note restricted when the export says it's sensitive, or when its words look sensitive (health,
+  money, family, beliefs and the like), unless the export gives a level. Without the key, restricted notes are
+  skipped, never stored in plain text.
+- Every read of a private or restricted note by a chat or assistant goes in an access log (when, which note, by
+  what), never its text. He sees it at the bottom of /memory.
+- A deleted note leaves a tombstone: no text, just a keyed fingerprint of its words, so it isn't learned or imported
+  again.
+- `data_tables` / `data_query` can't read the memory tables at all; only the memory tools reach notes.
+- The Memory page says plainly that a note a chat uses goes to that chat's AI model (Anthropic for Ask Dieter, OpenAI
+  for ChatGPT).
+
+What this doesn't do yet: standard and private notes are plain text in the database and its backups (Google encrypts
+Cloud Storage at rest, but Dieter doesn't add its own layer); and a restricted note he unlocks is sent to Anthropic
+to answer that chat.
 
 ## Keeping it the same Dieter: a small evaluation
 
