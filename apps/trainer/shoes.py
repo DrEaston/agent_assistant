@@ -147,6 +147,34 @@ class ShoeStore:
         return {"workout_id": w["id"], "external_id": w["external_id"] if w["source"] == "strava" else "",
                 "title": w["title"] or "Run", "day": day, "day_label": label, "miles": _miles(w["distance_meters"])}
 
+    def from_strava(self, days=30):
+        """The shoes he picked in Strava go on his runs (Dec 2026: Trainer no longer asks after each run). Matched
+        to his Dieter shoe by name, ignoring case; a pair Dieter doesn't know yet is added. Runs that already have
+        a pair are left alone. Returns how many runs got one."""
+        conn, user = self._conn(), self._user()
+        since = (clock.today() - timedelta(days=days)).isoformat()
+        rows = conn.execute(
+            f"""SELECT w.id, w.gear_name, w.distance_meters FROM trainer_imported_workouts w
+                WHERE w.user_id = ? AND COALESCE(w.gear_name, '') != '' AND substr(w.started_at, 1, 10) >= ?
+                  AND lower(COALESCE(w.activity_type, '')) IN ({", ".join("?" for _ in RUN_TYPES)})
+                  AND NOT EXISTS (SELECT 1 FROM trainer_workout_shoes u WHERE u.imported_workout_id = w.id)""",
+            (user, since, *RUN_TYPES)).fetchall()
+        if not rows:
+            return 0
+        pairs = {r["name"].strip().lower(): r["id"] for r in conn.execute(
+            "SELECT id, name FROM trainer_shoes WHERE user_id = ?", (user,))}
+        for row in rows:
+            name = " ".join(row["gear_name"].split())[:80]
+            shoe_id = pairs.get(name.lower())
+            if not shoe_id:
+                shoe_id = conn.execute("INSERT INTO trainer_shoes (user_id, name, brand, model, initial_miles) "
+                                       "VALUES (?, ?, '', '', 0)", (user, name)).lastrowid
+                pairs[name.lower()] = shoe_id
+            conn.execute("INSERT INTO trainer_workout_shoes (imported_workout_id, user_id, shoe_id, distance_meters) "
+                         "VALUES (?, ?, ?, ?)", (row["id"], user, shoe_id, row["distance_meters"]))
+        self._commit()
+        return len(rows)
+
     def count_waiting(self):
         return len(self.waiting(limit=20))
 

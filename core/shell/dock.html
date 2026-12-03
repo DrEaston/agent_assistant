@@ -259,6 +259,22 @@
     if (resumed.open) open(false);
   }
 
-  window.dieterAsk = { open, send: (text) => { open(false); send(text, false); } };
+  // Dieter starts the conversation (a recovery check-in from For you): ?dieter_asks=<question> opens the chat
+  // with Dieter's question already asked; he answers in his own words.
+  function ask(question) {
+    if (!question) return;
+    open(false);
+    say("dieter", question);
+    history.push({ role: "assistant", content: question });
+  }
+  const asked = new URLSearchParams(location.search).get("dieter_asks");
+  if (asked) {
+    const url = new URL(location.href);
+    url.searchParams.delete("dieter_asks");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    ask(asked.slice(0, 300));
+  }
+
+  window.dieterAsk = { open, ask, send: (text) => { open(false); send(text, false); } };
 })();
 </script>
