@@ -179,11 +179,11 @@ class StudioTests(unittest.TestCase):
         with mock.patch.object(api.studio_routes.store(), "summary", return_value=summary):
             items = api._notify_studio(1, admin=True)
             self.assertEqual(api._notify_studio(1, admin=False), [])  # reports are for admins
-        self.assertEqual([i["title"] for i in items], ["1 fix ready for you to check", "2 reports waiting"])
-        self.assertEqual(items[1]["sub"], "oldest 9 days")
+        self.assertEqual([i["title"] for i in items], ["2 reports waiting"])  # no "ready for you to check"
+        self.assertEqual(items[0]["sub"], "oldest 9 days")
         html = today.render(user_name="Curtis", now=datetime(2026, 11, 23, 9),
                             for_you=[dict(i, app_label="Studio", posted=False) for i in items]).body.decode()
-        self.assertIn("1 fix ready for you to check", html)
+        self.assertIn("2 reports waiting", html)
         self.assertIn("Studio · oldest 9 days", html)
         self.assertNotIn('aria-label="For you"', today.render(user_name="Curtis",
                                                                now=datetime(2026, 11, 23, 9)).body.decode())

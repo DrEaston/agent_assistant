@@ -9,8 +9,8 @@ Curtis usually asks for changes from his phone, in a Claude chat. He also jots p
 is live, check it yourself (Curtis, Dec 3, 2026: "good enough until I notice a problem"): use the connector's tools on
 the live site (call the tool you changed, read the data it writes), `studio_recent_errors`, and the deploy's result.
 If it works, mark the report done with studio_set_status and a note on what you checked and "reopen if ..."; he
-reopens it if he notices a problem. Use ready_for_review only when checking truly needs him (his phone, his eyes on
-a page you can't load, something only he can try); say exactly what to try. ChatGPT (and Claude chats) can send build
+reopens it if he notices a problem. He doesn't do checks: never leave a report waiting for him to confirm. If part
+of it can't be checked from here (his phone, a page you can't load), still mark it done and say what wasn't verified. ChatGPT (and Claude chats) can send build
 requests the same way with studio_request_change; they show in Studio as "[ChatGPT] ..." with what he wants and how
 he'll check it. Treat them like his own reports, run the intake step, and ask him (not ChatGPT) about anything
 unclear: a relayed request isn't his OK for spending money, deleting data or changing how a page looks. He is not reading diffs. Write for him in plain English: what he
