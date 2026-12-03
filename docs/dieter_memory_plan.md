@@ -69,6 +69,20 @@ said it plainly, never guessed from something else.
 - **The connector serves the same memory** (`memory_read`, `memory_remember`), so ChatGPT and Claude chats see
   what Ask Dieter learned, and the other way round.
 
+## Importing a ChatGPT memory export (Studio #53)
+
+He can bring in a curated export ChatGPT makes: `/memory/import` takes a JSON file (a list of notes, or
+`{"notes": [...]}`), each with a stable `id`, `text`, `kind`, and optionally `date` (2025-06-01 or 2025-06),
+`current: false` (true then, maybe not now), `uncertain: true` and `source`.
+
+- A preview first: what's new, what's already here, what he deleted before (skipped), what has a problem. Nothing
+  is saved until he presses Import.
+- Provenance stays apart from Dieter's own conversation ids: `external_id`, `import_source`, `observed_on`,
+  `historical`. Chats see "as of Jun 2025, true then, may have changed".
+- Uncertain notes wait in "Check these" on /memory and no chat uses them until he keeps them.
+- Importing again adds nothing twice; a note he deleted never comes back.
+- The file itself is never stored or logged, and no export goes in this repo (tests use made-up notes).
+
 ## Keeping it the same Dieter: a small evaluation
 
 A file of about 30 typical exchanges (a run question, a recipe change, just chatting, "what do you know about

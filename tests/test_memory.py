@@ -4,11 +4,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from core.memory.store import MAX_NOTES, Invalid, MemoryStore
+import json
+
+from core.memory.store import MAX_NOTES, Invalid, MemoryStore, read_export
 from database import Database, reset_current_user_id, set_current_user_id
 
 
-class MemoryStoreTests(unittest.TestCase):
+class StoreCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = Database(str(Path(self.tmp.name) / "memory.db"))
@@ -23,6 +25,9 @@ class MemoryStoreTests(unittest.TestCase):
     def as_user(self, user_id):
         reset_current_user_id(self.token)
         self.token = set_current_user_id(user_id)
+
+
+class MemoryStoreTests(StoreCase):
 
     def test_remember_change_and_forget(self):
         note = self.store.remember("  Prefers   300s faster than the target ", "about")
@@ -107,6 +112,91 @@ class MemoryStoreTests(unittest.TestCase):
         self.assertEqual(len(texts), MAX_NOTES)
         self.assertNotIn("n0", texts)
         self.assertIn("n10", texts)
+
+
+
+# A made-up export (never a real one: exports stay out of the repo).
+EXPORT = json.dumps({"notes": [
+    {"id": "m-1", "kind": "about", "text": "Prefers trail runs to the track"},
+    {"id": "m-2", "kind": "ongoing", "text": "Learning to bake sourdough", "date": "2025-06", "current": False},
+    {"id": "m-3", "kind": "about", "text": "Maybe allergic to cats", "uncertain": True},
+    {"id": "m-4", "kind": "moment", "text": "Ran a relay with friends", "date": "2025-09-14"},
+    {"kind": "about", "text": "No id on this one"},
+    {"id": "m-6", "kind": "about", "text": "Bank PIN code is 1234"},
+    {"id": "m-7", "kind": "feeling", "text": "Wrong kind"},
+]})
+
+
+class MemoryImportTests(StoreCase):
+    def test_preview_saves_nothing_then_import_sorts_everything(self):
+        records = read_export(EXPORT.encode())
+        preview = {r["row"]: r["action"] for r in self.store.preview(records)}
+        self.assertEqual(preview, {1: "new", 2: "new", 3: "to_check", 4: "new", 5: "problem", 6: "problem",
+                                   7: "problem"})
+        self.assertEqual(self.store.notes(), [])
+
+        self.store.import_notes(records)
+        notes = {n["text"]: n for n in self.store.notes()}
+        self.assertEqual(set(notes), {"Prefers trail runs to the track", "Learning to bake sourdough",
+                                      "Ran a relay with friends"})
+        sourdough = notes["Learning to bake sourdough"]
+        self.assertEqual((sourdough["as_of"], sourdough["historical"], sourdough["source_label"]),
+                         ("Jun 2025", 1, "ChatGPT (imported)"))
+        self.assertEqual(sourdough["external_id"], "m-2")
+        self.assertEqual(sourdough["conversation_ids"], "")
+        self.assertIn("as of Jun 2025, true then, may have changed", self.store.context())
+
+        # The uncertain one waits: not in a chat, not in search, until he keeps it.
+        waiting = self.store.notes(to_check=True)
+        self.assertEqual([n["text"] for n in waiting], ["Maybe allergic to cats"])
+        self.assertNotIn("cats", self.store.context())
+        self.assertEqual(self.store.search("cats"), [])
+        with self.assertRaises(Invalid):
+            self.store.note(waiting[0]["id"])
+        self.store.keep(waiting[0]["id"])
+        self.assertIn("cats", self.store.context())
+
+    def test_reimport_adds_nothing_and_deleted_notes_stay_deleted(self):
+        self.store.import_notes(read_export(EXPORT))
+        trail = next(n for n in self.store.notes() if n["external_id"] == "m-1")
+        self.store.forget(trail["id"])
+        again = {r["external_id"]: r["action"] for r in self.store.import_notes(read_export(EXPORT))}
+        self.assertEqual((again["m-1"], again["m-2"], again["m-3"]), ("deleted", "already", "already"))
+        self.assertEqual(len(self.store.notes()) + len(self.store.notes(to_check=True)), 3)
+        self.assertNotIn("trail", self.store.context())
+
+    def test_imports_belong_to_whoever_imports(self):
+        self.store.import_notes(read_export(EXPORT))
+        self.as_user(2)
+        self.assertEqual(self.store.notes() + self.store.notes(to_check=True), [])
+        actions = {r["external_id"]: r["action"] for r in self.store.preview(read_export(EXPORT))}
+        self.assertEqual(actions["m-1"], "new")
+
+    def test_unreadable_exports(self):
+        for bad in (b"not json", b"[]", b'{"other": 1}', json.dumps([{"id": str(i), "text": "x"} for i in range(401)])):
+            with self.assertRaises(Invalid):
+                read_export(bad)
+        self.assertEqual(read_export('[{"id": "a", "text": "A bare list works"}]')[0]["kind"], "about")
+        self.assertIn("date", read_export('[{"id": "a", "text": "x", "date": "June"}]')[0]["problem"])
+
+    def test_a_table_from_step_one_gets_the_new_columns(self):
+        conn = self.db.connect()
+        conn.execute("DROP TABLE dieter_memory")
+        conn.execute("CREATE TABLE dieter_memory (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
+                     "kind TEXT NOT NULL DEFAULT 'about', text TEXT NOT NULL, source TEXT DEFAULT '', conversation_ids "
+                     "TEXT DEFAULT '', created_at REAL, updated_at REAL, last_used_at REAL, deleted INTEGER DEFAULT 0, "
+                     "deleted_at REAL)")
+        conn.execute("INSERT INTO dieter_memory (user_id, text, created_at, updated_at) VALUES (1, 'Old note', 1, 1)")
+        conn.commit()
+        store = MemoryStore(self.db)
+        self.assertEqual([n["text"] for n in store.notes()], ["Old note"])
+        store.import_notes(read_export(EXPORT))
+        self.assertEqual(len(store.notes()), 4)
+
+    def test_saying_remember_keeps_a_note_waiting_for_a_check(self):
+        self.store.import_notes(read_export(EXPORT))
+        self.store.remember("maybe allergic to cats")
+        self.assertEqual(self.store.notes(to_check=True), [])
 
 
 if __name__ == "__main__":
