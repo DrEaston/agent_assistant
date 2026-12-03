@@ -93,6 +93,27 @@ def this_week(args):
             "url": site_url(f"/apps/trainer?week={view['start']}")}
 
 
+READ_AT_ONCE = 25   # runs one trainer_read_runs call reads from Strava (about 5 s)
+
+
+def read_runs(args):
+    """One step of reading his runs' second-by-second data from Strava (what the Overview does while it's open):
+    the history list first if it isn't in, then up to `limit` runs not read yet, newest first. Call again until
+    left is 0; when wait_seconds > 0 Strava's request limit was hit, so wait that long."""
+    user = _user()
+    db, s = routes._state["db"], routes.sync()
+    try:
+        if not s.history_state(user)[0]:
+            stored = s.import_history(user, pages=1)
+            return {"stage": "history", "activities_added": stored, "left": None, "wait_seconds": 0}
+        read = speed.fill(s, user, limit=max(1, min(int(args.get("limit") or READ_AT_ONCE), 50)))
+    except strava.StravaError as exc:
+        return {"stage": "error", "problem": str(exc)[:200], "left": speed.waiting_count(db, user),
+                "wait_seconds": 900 if "429" in str(exc) else 0}
+    return {"stage": "runs", "read": int(read), "left": speed.waiting_count(db, user),
+            "wait_seconds": 900 if read.limited else 0}
+
+
 def _races():
     return plan.race_bests(routes.store().settings())
 
@@ -346,6 +367,12 @@ def tools():
         Tool("trainer_sync_status", "Is Strava syncing?",
              "Whether Strava is connected and live sync is on, recent Strava events and their outcome, how far the "
              "history import got, and the newest session in his log.", sync_status, {}, read_only=True),
+        Tool("trainer_read_runs", "Read his runs from Strava",
+             "One step of reading his runs' second-by-second data from Strava (reps, strides, hill grades, speed "
+             "points), newest first, back through all his history; what the Overview does while it's open. Returns "
+             "how many were read and how many are left: call again until left is 0. wait_seconds > 0: Strava's "
+             "request limit was hit, try again after that long. limit: runs this step (default 25, at most 50).",
+             read_runs, {"limit": {"type": "integer", "minimum": 1, "maximum": 50}}),
         Tool("trainer_log_totals", "Training log totals",
              "His training log as weekly (last N weeks) and monthly totals: run miles, runs, weights, Pilates, hours.",
              log_totals, {"weeks": {"type": "integer", "minimum": 1, "maximum": 52}}, read_only=True),
