@@ -1,0 +1,62 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Memory{% endblock %}
+{% block content %}
+{{ ui.page_header("Memory", sub="What Dieter remembers about you. Ask Dieter, ChatGPT and Claude all use these notes. Only you can see them.") }}
+<main class="wrap">
+  {% if done %}{% call ui.banner("ok") %}{{ done }}{% endcall %}{% endif %}
+  {% if error %}{% call ui.banner("warn") %}{{ error }}{% endcall %}{% endif %}
+
+  {% if not count %}
+  {{ ui.empty("Nothing yet. Tell Dieter \"remember that ...\" in any chat, or add a note below.") }}
+  {% endif %}
+
+  {% for kind, label, notes in groups if notes %}
+  {% call ui.section(label) %}
+  <div class="card flush">
+    {% for n in notes %}
+    <div class="link-row" id="note-{{ n.id }}">
+      <span class="label-stack">
+        <span>{{ n.text }}</span>
+        <span class="small muted">{{ n.day }} · from {{ n.source_label }}</span>
+      </span>
+      {% call ui.confirm("Edit") %}
+      <form class="stack" method="post" action="/memory/{{ n.id }}/edit">
+        <div class="field">
+          <label for="text-{{ n.id }}">Note</label>
+          <textarea class="short" id="text-{{ n.id }}" name="text" maxlength="{{ max_text }}" required>{{ n.text }}</textarea>
+        </div>
+        <div class="field">
+          <label for="kind-{{ n.id }}">Kind</label>
+          <select id="kind-{{ n.id }}" name="kind">
+            {% for k, l in kinds.items() %}<option value="{{ k }}"{% if k == n.kind %} selected{% endif %}>{{ l }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="row"><button class="primary" type="submit">Save</button></div>
+      </form>
+      {% endcall %}
+      {{ ui.delete_button("/memory/" ~ n.id ~ "/forget", prompt="Dieter will forget this.") }}
+    </div>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endfor %}
+
+  {% call ui.section("Add a note") %}
+  <form class="card stack" method="post" action="/memory/add">
+    <div class="field">
+      <label for="new-text">Note</label>
+      <textarea class="short" id="new-text" name="text" maxlength="{{ max_text }}" required placeholder="One short line, e.g. I'd rather run 300s faster than the model's target."></textarea>
+    </div>
+    <div class="field">
+      <label for="new-kind">Kind</label>
+      <select id="new-kind" name="kind">
+        {% for k, l in kinds.items() %}<option value="{{ k }}">{{ l }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="row"><button class="primary" type="submit">Save</button></div>
+  </form>
+  <p class="small muted">Dieter never keeps passwords, keys or card numbers here.</p>
+  {% endcall %}
+</main>
+{% endblock %}

@@ -246,6 +246,12 @@ from core.mascot import routes as mascot_routes  # noqa: E402  (the animation la
 app.include_router(mascot_routes.router)
 app.include_router(media_routes.router)
 media_routes.configure_api(lambda request: connector_auth.authenticate(request))
+# Dieter's memory (core/memory, docs/dieter_memory_plan.md): notes every chat reads, one person's notes each.
+from core.memory import connector as memory_connector, routes as memory_routes  # noqa: E402
+
+memory_connector.configure(db)
+app.include_router(memory_routes.router)
+MEMORY_TOOLS = memory_connector.tools()
 TRAINER_TOOLS = trainer_connector.tools()  # this week, the log, Strava sync, a run, the speed picture
 from core.connector import lookup as data_lookup  # noqa: E402  (read-only look-ups over all his data, owner only)
 data_lookup.configure(db)
@@ -257,13 +263,15 @@ CONNECTOR_TOOLSETS = [
     THANKSGIVING_TOOLS,
     # Every app's pages (apps/<app>/nav.py): links Claude can hand over. Dieter's own chat opens them instead.
     ToolSet("dieter", [open_page_tool([kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES,
-                                       logbook_connector.PAGES, media_connector.PAGES, trainer_nav.PAGES])]),
+                                       logbook_connector.PAGES, media_connector.PAGES, trainer_nav.PAGES,
+                                       memory_connector.PAGES])]),
     STUDIO_TOOLS,  # Studio reports, for the admin
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,
     MEDIA_TOOLS,
     TRAINER_TOOLS,
     DATA_TOOLS,
+    MEMORY_TOOLS,
 ]
 
 
@@ -297,11 +305,12 @@ from apps.kitchen import recipe_changes as kitchen_recipe_changes  # noqa: E402
 SITE_PAGES = [Page("today.home", "Today", "Dieter's home page: today across every app.", "/")]
 DIETER_CHAT = dieter_chat.ChatSetup(
     toolsets=[KITCHEN_TOOLS, THANKSGIVING_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS, MEDIA_TOOLS,
-              STUDIO_TOOLS, DATA_TOOLS],
+              STUDIO_TOOLS, DATA_TOOLS, MEMORY_TOOLS],
     page_lists=[SITE_PAGES, kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES, logbook_connector.PAGES,
-                trainer_nav.PAGES],
+                trainer_nav.PAGES, memory_connector.PAGES],
     notes=[kitchen_connector.CHAT_NOTES, assistant_connector.CHAT_NOTES, logbook_connector.CHAT_NOTES,
-           trainer_connector.CHAT_NOTES, data_lookup.CHAT_NOTES],
+           trainer_connector.CHAT_NOTES, data_lookup.CHAT_NOTES, memory_connector.CHAT_NOTES],
+    memory=memory_connector.context,
     savers=kitchen_connector.savers(),
     pending=kitchen_connector.pending,
     # Thanksgiving has its own chat, and Media's saves need a picture attached: read-only here.
@@ -319,7 +328,7 @@ def dieter_chat_log(summary, said, page_url):
 DIETER_CHAT.log_for_later = dieter_chat_log
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",
-                     "/logbook", "/media", "/apps/studio", "/apps/issues")
+                     "/logbook", "/media", "/apps/studio", "/apps/issues", "/memory")
 app.include_router(connector_auth.router())
 app.include_router(connector_server.make_router(CONNECTOR_TOOLSETS, connector_auth.authenticate, connector_run_as,
                                                 signer=core_proxy.signer_user))
