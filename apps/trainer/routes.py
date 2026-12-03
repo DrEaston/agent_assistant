@@ -47,7 +47,7 @@ async def view_as(request: Request):
     if request.method not in ("GET", "HEAD"):
         raise HTTPException(status_code=403, detail="You're viewing someone else's Trainer: it's read-only.")
     name = coach.CoachStore(_state["db"])._name(athlete_id)
-    _viewing.set({"athlete_id": athlete_id, "name": name})
+    _viewing.set({"athlete_id": athlete_id, "name": name, "viewer_id": get_current_user_id()})
     set_current_user_id(athlete_id)   # this request only (the sign-in middleware resets it afterwards)
 
 
@@ -180,8 +180,10 @@ def _catch_up(user_id, limit):
 
 
 def _is_runner():
-    """Signed in with a runner account (apps/trainer/invites.py): Trainer only, no household dock or Studio."""
-    user_id = get_current_user_id()
+    """Signed in with a runner account (apps/trainer/invites.py): Trainer only, no household dock or Studio. While
+    viewing an athlete, it's whoever is viewing (the request runs as the athlete)."""
+    viewing = _viewing.get()
+    user_id = viewing["viewer_id"] if viewing and viewing.get("viewer_id") else get_current_user_id()
     if not user_id or "db" not in _state:
         return False
     row = _state["db"].connect().execute("SELECT role FROM users WHERE id = ?", (user_id,)).fetchone()
