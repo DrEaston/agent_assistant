@@ -74,5 +74,5 @@ Dieter sheet ("Open as a chat") lead to it.
 
 - Web search: not now (Dec 3).
 - OK to check hourly (a quick look that stops at once when nothing's waiting) instead of twice a day.
-- How long conversations are kept: forever, or a year.
-- A Chat tile on Today, or only the link from Ask Dieter.
+- How long conversations are kept: forever; he can delete any himself (Dec 3).
+- A Chat tile on Today, plus "Open as a chat" from Ask Dieter (Dec 3).
