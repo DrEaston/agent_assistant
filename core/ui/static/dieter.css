@@ -500,10 +500,14 @@ body.has-dock { padding-bottom: calc(7.5rem + env(safe-area-inset-bottom, 0px));
 .board-ask { font-weight: 600; color: var(--accent); }
 .board-kitchen { font-size: 1.2rem; }
 .board-kitchen .board-title { font-size: 1.4rem; }
-.dock-count { display: inline-flex; align-items: center; justify-content: center; min-width: 1.4rem; height: 1.4rem;
+/* What's waiting for him (core/notify): a small round badge. Phones: on the dock's top-right corner (the dock is
+   rows there, so in the flow it would stretch into a bar). Wide screens: next to the Dieter name. */
+.dock-count { position: absolute; top: -.75rem; right: var(--s4); box-shadow: 0 0 0 3px var(--bg);
+  display: inline-flex; align-items: center; justify-content: center; min-width: 1.5rem; height: 1.5rem;
   padding: 0 .35rem; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: .75rem;
   font-weight: 700; text-decoration: none; }
 .dock-count[hidden] { display: none; }
+@media (min-width: 900px) { .dock-count { position: static; box-shadow: none; } }
 .ask-lock { padding: var(--s2) var(--s4); border-bottom: 1px solid var(--line); }
 .ask-confirm { display: flex; gap: var(--s2); padding: 0 var(--s4) var(--s3); }
 .ask-form { padding: var(--s3) var(--s4) calc(var(--s3) + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: var(--s2); }
