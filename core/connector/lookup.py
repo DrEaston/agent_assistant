@@ -22,7 +22,8 @@ _state = {"db": None}
 
 OWNER_COLUMNS = ("user_id", "athlete_id", "coach_id", "owner_id")
 # Never offered: accounts, sessions and sign-in plumbing.
-SKIP_TABLES = re.compile(r"^(sqlite_.*|users|user_sessions|oauth_.*|app_migrations|tr_coros_tokens)$")
+# dieter_memory*: memory has its own tools, which enforce private and restricted levels (core/memory).
+SKIP_TABLES = re.compile(r"^(sqlite_.*|users|user_sessions|oauth_.*|app_migrations|tr_coros_tokens|dieter_memory.*)$")
 # Never shown, in any table.
 SECRET_COLUMNS = re.compile(r"(token|secret|password|passcode|hash|api_key|cookie|refresh|access_code)", re.I)
 MAX_ROWS = 200

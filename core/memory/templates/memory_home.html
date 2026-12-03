@@ -15,7 +15,7 @@
     <div class="link-row" id="note-{{ n.id }}">
       <span class="label-stack">
         <span>{{ n.text }}</span>
-        <span class="small muted">{{ n.kind_label }}{% if n.as_of %} · as of {{ n.as_of }}{% endif %}{% if n.historical %} · true then{% endif %} · from {{ n.source_label }}</span>
+        <span class="small muted">{{ n.kind_label }} · {{ n.level_label }}{% if n.as_of %} · as of {{ n.as_of }}{% endif %}{% if n.historical %} · true then{% endif %} · from {{ n.source_label }}</span>
       </span>
       <form method="post" action="/memory/{{ n.id }}/keep"><button class="primary" type="submit">Keep</button></form>
       {% call ui.confirm("Edit") %}
@@ -48,6 +48,7 @@
         <span>{{ n.text }}</span>
         <span class="small muted">{% if n.as_of %}as of {{ n.as_of }}{% if n.historical %}, true then{% endif %}{% else %}{{ n.day }}{% endif %} · from {{ n.source_label }}</span>
       </span>
+      {% if n.level == "private" %}{{ ui.tag("Private", "info") }}{% elif n.level == "restricted" %}{{ ui.tag("Restricted", "warn") }}{% endif %}
       {% call ui.confirm("Edit") %}
       <form class="stack" method="post" action="/memory/{{ n.id }}/edit">
         <div class="field">
@@ -58,6 +59,12 @@
           <label for="kind-{{ n.id }}">Kind</label>
           <select id="kind-{{ n.id }}" name="kind">
             {% for k, l in kinds.items() %}<option value="{{ k }}"{% if k == n.kind %} selected{% endif %}>{{ l }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="level-{{ n.id }}">Who can see it</label>
+          <select id="level-{{ n.id }}" name="level">
+            {% for k, l in levels.items() %}<option value="{{ k }}"{% if k == n.level %} selected{% endif %}{% if k == "restricted" and not key_ready() and n.level != "restricted" %} disabled{% endif %}>{{ l }}</option>{% endfor %}
           </select>
         </div>
         <div class="row"><button class="primary" type="submit">Save</button></div>
@@ -82,9 +89,39 @@
         {% for k, l in kinds.items() %}<option value="{{ k }}">{{ l }}</option>{% endfor %}
       </select>
     </div>
+    <div class="field">
+      <label for="new-level">Who can see it</label>
+      <select id="new-level" name="level">
+        {% for k, l in levels.items() %}<option value="{{ k }}"{% if k == "restricted" and not key_ready() %} disabled{% endif %}>{{ l }}</option>{% endfor %}
+      </select>
+    </div>
     <div class="row"><button class="primary" type="submit">Save</button></div>
   </form>
   <p class="small muted">Dieter never keeps passwords, keys or card numbers here. Have a memory export from ChatGPT? <a href="/memory/import">Import it</a>.</p>
   {% endcall %}
+
+  {% call ui.section("Who sees what") %}
+  <div class="card stack">
+    <p><strong>Standard</strong>: Ask Dieter has these in every chat; ChatGPT and Claude can read them through Dieter.</p>
+    <p><strong>Private</strong>: never handed over by themselves. A chat or assistant finds one only by searching when the conversation calls for it.</p>
+    <p><strong>Restricted</strong>: encrypted. No chat or assistant sees them unless you tap Unlock in Ask Dieter, and then only Ask Dieter, for {{ unlock_minutes }} minutes. Nothing you say while they're unlocked is saved in Dieter's chat log.{% if not key_ready() %} Not available yet: Dieter's memory key isn't set up.{% endif %}</p>
+    <p class="small muted">When a chat uses a note, it goes to the AI model writing the answer: Claude (Anthropic) for Ask Dieter, or the assistant you're using through the connector (ChatGPT goes to OpenAI). Only you can see this page.</p>
+  </div>
+  {% endcall %}
+
+  {% if access_log %}
+  {% call ui.section("Recent reads of private and restricted notes") %}
+  <div class="card flush">
+    {% for a in access_log %}
+    <div class="link-row">
+      <span class="label-stack">
+        <span>{% if a.action == "unlock" %}You unlocked restricted memories{% else %}{{ "Ask Dieter" if a.via == "chat" else "ChatGPT or Claude" }} read a {{ a.level }} note{% if a.note_id %} (#{{ a.note_id }}){% endif %}{% endif %}</span>
+        <span class="small muted">{{ a.when }}</span>
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
 </main>
 {% endblock %}

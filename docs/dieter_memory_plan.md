@@ -83,6 +83,33 @@ He can bring in a curated export ChatGPT makes: `/memory/import` takes a JSON fi
 - Importing again adds nothing twice; a note he deleted never comes back.
 - The file itself is never stored or logged, and no export goes in this repo (tests use made-up notes).
 
+## Who sees what: standard, private and restricted notes (Studio #54)
+
+Every note is the owner's alone, and it has a level, enforced in `core/memory/store.py` (not by what a model asks):
+
+- **Standard**: in every Ask Dieter chat; ChatGPT and Claude can read them through the connector.
+- **Private**: never put into a chat by itself. A chat or assistant finds one only with `memory_search`, when the
+  conversation calls for it.
+- **Restricted**: encrypted with `DIETER_MEMORY_KEY` (Secret Manager; `docs/cloud_run_deployment.md`). No chat or
+  assistant sees them, not even by searching, unless he taps **Unlock** in Ask Dieter. That gives his browser a
+  30-minute grant that only Ask Dieter honours; never the connector. A model can't unlock them, and text in a page,
+  file or tool result can't either: the grant comes from his signed-in browser, outside anything a model sees.
+  While they're unlocked, nothing he says is kept in Ask Dieter's log (`dieter_conversations`) or in Studio reports.
+- Imports make a note restricted when the export says it's sensitive, or when its words look sensitive (health,
+  money, family, beliefs and the like), unless the export gives a level. Without the key, restricted notes are
+  skipped, never stored in plain text.
+- Every read of a private or restricted note by a chat or assistant goes in an access log (when, which note, by
+  what), never its text. He sees it at the bottom of /memory.
+- A deleted note leaves a tombstone: no text, just a keyed fingerprint of its words, so it isn't learned or imported
+  again.
+- `data_tables` / `data_query` can't read the memory tables at all; only the memory tools reach notes.
+- The Memory page says plainly that a note a chat uses goes to that chat's AI model (Anthropic for Ask Dieter, OpenAI
+  for ChatGPT).
+
+What this doesn't do yet: standard and private notes are plain text in the database and its backups (Google encrypts
+Cloud Storage at rest, but Dieter doesn't add its own layer); and a restricted note he unlocks is sent to Anthropic
+to answer that chat.
+
 ## Keeping it the same Dieter: a small evaluation
 
 A file of about 30 typical exchanges (a run question, a recipe change, just chatting, "what do you know about

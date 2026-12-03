@@ -1,25 +1,49 @@
-"""The Memory page (/memory): everything Dieter remembers about the signed-in person; edit, delete or add a note.
+"""The Memory page (/memory): everything Dieter remembers about the signed-in person; edit, delete or add a note,
+set a note's level, import an export, and see when chats read private or restricted notes.
 
 Only that person's notes, always: a coach who can see their Trainer pages never sees this. Plain form posts that
-redirect back.
+redirect back. /memory/api/unlock is Ask Dieter's Unlock button: it needs his signed-in browser (the connector's
+token doesn't reach it), and the grant it returns stays in that browser.
 """
 
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import Body
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core import ui
 
 from . import connector
-from .store import KINDS, MAX_IMPORT_BYTES, MAX_TEXT, Invalid, read_export
+from . import crypto
+from .store import KINDS, LEVELS, MAX_IMPORT_BYTES, MAX_TEXT, UNLOCK_MINUTES, Invalid, read_export
 
 APP = {"id": "memory", "title": "Memory", "nav_label": "Memory", "accent": "today"}
 
 router = APIRouter()
 _templates = ui.templates(Path(__file__).parent / "templates")
-_templates.globals.update(kinds=KINDS, max_text=MAX_TEXT)
+_templates.globals.update(kinds=KINDS, levels=LEVELS, max_text=MAX_TEXT, unlock_minutes=UNLOCK_MINUTES,
+                          key_ready=crypto.available)
+
+
+def on_page(handler):
+    """Run a page handler as his own Memory page: every level visible, to him only."""
+    import functools
+    import inspect
+
+    if inspect.iscoroutinefunction(handler):
+        @functools.wraps(handler)
+        async def run_async(*args, **kwargs):
+            with connector.access("page"):
+                return await handler(*args, **kwargs)
+        return run_async
+
+    @functools.wraps(handler)
+    def run(*args, **kwargs):
+        with connector.access("page"):
+            return handler(*args, **kwargs)
+    return run
 
 
 def render(template, request, **context):
@@ -38,29 +62,33 @@ def back(message=None, error=None, anchor=""):
 
 
 @router.get("/memory")
+@on_page
 def memory_home(request: Request):
     notes = connector.store().notes()
     groups = [(kind, label, [n for n in notes if n["kind"] == kind]) for kind, label in KINDS.items()]
     return render("memory_home.html", request, groups=groups, count=len(notes),
-                  to_check=connector.store().notes(to_check=True),
+                  to_check=connector.store().notes(to_check=True), access_log=connector.store().access_log(),
                   done=request.query_params.get("done"), error=request.query_params.get("error"))
 
 
 @router.post("/memory/add")
-def memory_add(text: str = Form(""), kind: str = Form("about")):
+@on_page
+def memory_add(text: str = Form(""), kind: str = Form("about"), level: str = Form("standard")):
     try:
-        note = connector.store().remember(text, kind, source="you")
+        note = connector.store().remember(text, kind, source="you", level=level)
     except Invalid as exc:
         return back(error=str(exc))
     return back("Already remembered." if note.get("already") else "Saved.", anchor=f"#note-{note['id']}")
 
 
 @router.get("/memory/import")
+@on_page
 def memory_import_form(request: Request):
     return render("memory_import.html", request, error=request.query_params.get("error"))
 
 
 @router.post("/memory/import")
+@on_page
 async def memory_import_preview(request: Request, file: UploadFile = File(...)):
     """Step 1: what importing would do. Nothing is saved; the file's text rides along in the form to step 2."""
     data = await file.read(MAX_IMPORT_BYTES + 1)
@@ -79,6 +107,7 @@ def _preview_page(request, text, records):
 
 
 @router.post("/memory/import/save")
+@on_page
 def memory_import_save(request: Request, export_text: str = Form("")):
     try:
         planned = connector.store().import_notes(read_export(export_text))
@@ -93,6 +122,7 @@ def memory_import_save(request: Request, export_text: str = Form("")):
 
 
 @router.post("/memory/{note_id}/keep")
+@on_page
 def memory_keep(note_id: int):
     try:
         connector.store().keep(note_id)
@@ -102,18 +132,45 @@ def memory_keep(note_id: int):
 
 
 @router.post("/memory/{note_id}/edit")
-def memory_edit(note_id: int, text: str = Form(""), kind: str = Form(""), keep: str = Form("")):
+@on_page
+def memory_edit(note_id: int, text: str = Form(""), kind: str = Form(""), keep: str = Form(""), level: str = Form("")):
     try:
-        connector.store().edit(note_id, text, kind or None, keep=bool(keep))
+        connector.store().edit(note_id, text, kind or None, keep=bool(keep), level=level or None)
     except Invalid as exc:
         return back(error=str(exc))
     return back("Changed.", anchor=f"#note-{note_id}")
 
 
 @router.post("/memory/{note_id}/forget")
+@on_page
 def memory_forget(note_id: int):
     try:
         connector.store().forget(note_id, to_check=True)
     except Invalid as exc:
         return back(error=str(exc))
     return back("Deleted. Dieter won't use it again.")
+
+
+# Ask Dieter's Unlock button (core/shell/dock.html). JSON, his signed-in browser only.
+
+@router.get("/memory/api/status")
+def memory_status():
+    with connector.access("page"):
+        counts = connector.store().counts()
+    return {"restricted": counts.get("restricted", 0), "minutes": UNLOCK_MINUTES}
+
+
+@router.post("/memory/api/unlock")
+def memory_unlock():
+    if not crypto.available():
+        return JSONResponse({"error": "Restricted notes can't be unlocked: the memory key isn't set up."},
+                            status_code=409)
+    with connector.access("page"):
+        return connector.store().unlock()
+
+
+@router.post("/memory/api/lock")
+def memory_lock(payload: dict = Body(default={})):
+    with connector.access("page"):
+        connector.store().lock(payload.get("token"))
+    return {"ok": True}
