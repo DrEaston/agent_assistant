@@ -34,7 +34,23 @@ the paces and speed points it returns (the same formulas as his My coach page), 
 what times he plans, pass them as seconds to score those. When he asks to add or save it (to My coach, for his
 coach, for later), call trainer_add_coach_workout with the same sets: it lands on My coach with his times, where he
 puts it on his plan; it doesn't go on the plan by itself. If he wants his own rep times on it (now or later), pass
-seconds with the sets or call trainer_set_rep_times; never put times in the notes. Use the tools' numbers, briefly; never invent numbers."""
+seconds with the sets or call trainer_set_rep_times; never put times in the notes.
+
+How to answer about training, like a coach on his phone: the answer or recommendation first (a yes/no question gets
+yes or no in the first sentence), then at most 2-3 numbers that back it up, then 2-3 concrete options as short "- "
+lines, never every possible combination. Say in plain words what drives a big score (e.g. pace well under threshold
+held for a lot of distance). Bring in the context you have: a hard session yesterday or the day before, recent weeks
+over the limit (trainer_speed: recent_runs and weeks), his threshold pace against the workout's pace, and anything he
+said (running with a partner at a set pace). Every number comes from a tool; if one is your own estimate, say so.
+Keep the whole reply to one phone screen.
+
+A coach's workout that would put his week over the safe limit: help him plan a version that fits, don't just list
+scores. If you don't know what's fixed, ask one quick question first: is the pace fixed (a partner or group), are the
+reps fixed, or is everything flexible? If he's already said, skip the question. Then give exactly two options, each
+scored with its own trainer_workout_paces call (pass his pace with pace, e.g. "5:20") and each with its speed points
+and where it leaves his week: 1) the coach's pace with fewer reps; 2) a slightly slower pace (about 10 seconds per mile)
+with more of the workout. Lead with the one that fits what's fixed, mention yesterday's session if it was hard, and
+end with one line on keeping the rest of the week easy if he'll be near or over the limit."""
 
 
 AI_OFF_FOR_SHARED = ("Trainer's AI tools are only on for Dieter's owner for now. Runs here come from Strava, and "
@@ -220,13 +236,35 @@ def _unit(args):
     return routes._pace_unit()
 
 
+UNIT_METRES = {"mi": 1609.344, "km": 1000.0}
+
+
+def _with_paces(raw, unit):
+    """Sets that give a pace ("5:20" per mile or km) instead of seconds: the time per rep that pace makes, so Dieter
+    scores "the same workout a bit slower" exactly rather than guessing (Studio #59)."""
+    out = []
+    for s in raw:
+        s = dict(s)
+        pace = str(s.pop("pace", "") or "").strip().split("/")[0]
+        if pace and not s.get("seconds"):
+            try:
+                minutes, sec = pace.split(":", 1) if ":" in pace else (pace, "0")
+                per_unit = int(minutes) * 60 + float(sec)
+                s["seconds"] = round(per_unit * float(s.get("metres") or 0) / UNIT_METRES[unit], 1)
+            except (ValueError, TypeError):
+                raise ToolError(f"A pace is minutes:seconds per {coach.UNITS[unit]}, like 5:20.") from None
+        out.append(s)
+    return out
+
+
 def workout_paces(args):
     """A planned workout's target times from his own speed model (the My coach formulas, eased to fit that week's
     limits), each rep's pace per mile (or km), its speed points and near-sprint metres, and where it puts that week
     against the safe limit. A set may carry the seconds per rep he plans to run: those are scored too."""
     user = _user()
     db, races = routes._state["db"], _races()
-    raw = [s for s in (args.get("sets") or []) if isinstance(s, dict)]
+    unit = _unit(args)
+    raw = _with_paces([s for s in (args.get("sets") or []) if isinstance(s, dict)], unit)
     try:
         sets = coach.clean_sets(raw, limit=coach.TOOL_MAX_SETS)
         rounds, round_rest = coach.clean_rounds(args.get("rounds") or 1, args.get("round_rest") or "")
@@ -236,7 +274,6 @@ def workout_paces(args):
         day = date.fromisoformat(str(args.get("date") or "")[:10])
     except ValueError:
         day = clock.today()
-    unit = _unit(args)
     monday = day - timedelta(days=day.weekday())
     model = coach.athlete_model(db, user, races=races)
     week = speed.weekly(db, user, [monday], races).get(monday)
@@ -421,13 +458,16 @@ def tools():
              "week's safe limits, as on My coach), the workout's speed points and near-sprint metres, and where it "
              "puts that week; each target has the rep time and its pace per mile (or km: unit). sets: in order, each "
              "{reps, metres, intensity} with intensity one of easy, threshold, 10k, 5k, 3k, mile, sprint, feel; add "
-             "seconds (per rep) to score times he plans (at_your_times). rounds: how many times the list repeats "
+             "seconds (per rep) or pace (\"5:20\" per mile) to score times he plans (at_your_times). Call it once per "
+             "option you want to compare (fewer reps, a slower pace): every number you give comes from here. rounds: how many times the list repeats "
              "(3 sets of 4 x 300 + 2 x 1000 = rounds 3). date: the day (default today).",
              workout_paces, {
                  "sets": {"type": "array", "items": {"type": "object", "properties": {
                      "reps": {"type": "integer"}, "metres": {"type": "integer"},
                      "intensity": {"type": "string", "enum": list(coach.INTENSITIES)},
-                     "seconds": {"type": "number", "description": "Optional: his planned time per rep."}},
+                     "seconds": {"type": "number", "description": "Optional: his planned time per rep."},
+                     "pace": {"type": "string", "description": "Optional instead of seconds: the pace he'll run, "
+                              "minutes:seconds per mile (or km: unit), e.g. \"5:30\". Scored exactly."}},
                      "required": ["reps", "metres", "intensity"]}},
                  "rounds": {"type": "integer", "minimum": 1, "maximum": 20},
                  "round_rest": {"type": "string"},
