@@ -68,6 +68,11 @@ If two answers fit, say which you'd pick and why, and let him choose. Big featur
 - Never print, commit or log secrets. Settings come from environment variables; see `.env.example`.
 - Database changes must be additive (new tables or columns with defaults). The live data is one SQLite file
   restored from Cloud Storage at startup; there are no migrations to roll back.
+- Make a store's tables on first use (a `_conn()` that runs the schema once, like `core/media/store.py`), never
+  when the code loads: live, the database is restored from Cloud Storage after loading, over anything made before.
+  Save with `db._commit()`, not `conn.commit()`: it's what starts the backup to Cloud Storage.
+- Something fails on the live site? `studio_recent_errors` lists Dieter's recent errors (where, what kind, which
+  lines of code; never his data).
 
 ## Checking your work
 

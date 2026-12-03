@@ -152,3 +152,29 @@ class NotifyPageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ErrorLogTests(unittest.TestCase):
+    def test_errors_are_kept_without_data(self):
+        from core import errors
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db = Database(str(Path(tmp.name) / "errors.db"))
+        db.init()
+        old = dict(errors._state)
+        self.addCleanup(errors._state.update, old)
+        errors._state.update(db=db, ready=False)
+        try:
+            {}["missing_key"]
+        except KeyError as exc:
+            errors.record("tool demo", exc)
+        try:
+            raise ValueError("Curtis's private words")
+        except ValueError as exc:
+            errors.record("GET /memory", exc)
+        logged = errors.recent()
+        self.assertEqual([(e["where"], e["kind"]) for e in logged], [("GET /memory", "ValueError"),
+                                                                     ("tool demo", "KeyError")])
+        self.assertEqual(logged[0]["message"], "")  # not a code-level error: its words aren't kept
+        self.assertIn("missing_key", logged[1]["message"])
+        self.assertIn("test_errors_are_kept_without_data", logged[1]["code"])
