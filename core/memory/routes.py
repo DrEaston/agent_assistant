@@ -95,11 +95,9 @@ def _learn_soon(store):
 
 
 def _log(what, exc):
-    import traceback
+    from core import errors
 
-    frames = traceback.extract_tb(exc.__traceback__)
-    where = "; ".join(f"{f.filename.rsplit('/', 1)[-1]}:{f.lineno} {f.name}" for f in frames[-4:])
-    print(f"Error: Memory page couldn't load {what}: {type(exc).__name__} at {where}")
+    errors.record(f"/memory ({what})", exc)
 
 
 def _quietly(what, fn, default=None):

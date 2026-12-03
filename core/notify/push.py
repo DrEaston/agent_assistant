@@ -66,18 +66,24 @@ def quiet(now=None):
 
 class Push:
     def __init__(self, db, notify, sender=None):
-        self.db, self.notify = db, notify
+        self.db, self.notify, self._ready = db, notify, False
         self.sender = sender or _webpush
-        conn = db.connect()
-        conn.executescript(SCHEMA)
-        self.db._commit()
+
+    def _conn(self):
+        """The connection, with the table made on first use (after the live database is restored, not before)."""
+        conn = self.db.connect()
+        if not self._ready:
+            conn.executescript(SCHEMA)
+            self.db._commit()
+            self._ready = True
+        return conn
 
     def subscribe(self, user_id, subscription, device=""):
         endpoint = str((subscription or {}).get("endpoint") or "")
         keys = (subscription or {}).get("keys") or {}
         if not user_id or not endpoint.startswith("https://") or not keys.get("p256dh") or not keys.get("auth"):
             raise ValueError("That isn't a push subscription.")
-        conn = self.db.connect()
+        conn = self._conn()
         conn.execute("DELETE FROM dieter_push_subscriptions WHERE endpoint = ?", (endpoint,))
         conn.execute("INSERT INTO dieter_push_subscriptions (user_id, endpoint, p256dh, auth, device, created_at) "
                      "VALUES (?, ?, ?, ?, ?, ?)", (user_id, endpoint, keys["p256dh"], keys["auth"],
@@ -85,17 +91,17 @@ class Push:
         self.db._commit()
 
     def unsubscribe(self, user_id, endpoint):
-        conn = self.db.connect()
+        conn = self._conn()
         conn.execute("DELETE FROM dieter_push_subscriptions WHERE user_id = ? AND endpoint = ?", (user_id, endpoint))
         self.db._commit()
 
     def devices(self, user_id):
-        return [dict(r) for r in self.db.connect().execute(
+        return [dict(r) for r in self._conn().execute(
             "SELECT id, endpoint, device, created_at, last_ok_at FROM dieter_push_subscriptions WHERE user_id = ? "
             "ORDER BY id", (user_id,))]
 
     def users(self):
-        return [r[0] for r in self.db.connect().execute("SELECT DISTINCT user_id FROM dieter_push_subscriptions")]
+        return [r[0] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_push_subscriptions")]
 
     def send(self, user_id, title, body="", url="/", tag=""):
         """To every device he turned push on for. Returns how many took it."""
@@ -103,7 +109,7 @@ class Push:
             return 0
         payload = json.dumps({"title": title, "body": body, "url": url or "/", "tag": tag})
         sent = 0
-        conn = self.db.connect()
+        conn = self._conn()
         for sub in conn.execute("SELECT * FROM dieter_push_subscriptions WHERE user_id = ?", (user_id,)).fetchall():
             status = self.sender({"endpoint": sub["endpoint"], "keys": {"p256dh": sub["p256dh"], "auth": sub["auth"]}},
                                  payload)

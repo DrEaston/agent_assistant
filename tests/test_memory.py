@@ -58,6 +58,24 @@ class StoreCase(unittest.TestCase):
 
 class MemoryStoreTests(StoreCase):
 
+    def test_stores_wait_for_the_restored_database(self):
+        """Studio #57: live, the real database is restored from Cloud Storage after the code loads. Loading a store
+        must not make its tables (they'd be made in the file the restore replaces); first use makes them."""
+        from apps.assistant.board import Board
+        from core.notify.push import Push
+        from core.notify.store import NotifyStore
+        fresh = Database(str(Path(self.tmp.name) / "restored.db"))
+        fresh.init()
+        notify = NotifyStore(fresh)
+        stores = [MemoryStore(fresh), notify, Push(fresh, notify), Board(fresh)]
+        tables = lambda: {r[0] for r in fresh.connect().execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        self.assertFalse({"dieter_memory", "dieter_notifications", "dieter_push_subscriptions",
+                          "assistant_board"} & tables())
+        for store in stores:
+            store._conn()
+        self.assertTrue({"dieter_memory", "dieter_notifications", "dieter_push_subscriptions",
+                         "assistant_board"} <= tables())
+
     def test_remember_change_and_forget(self):
         note = self.store.remember("  Prefers   300s faster than the target ", "about")
         self.assertEqual(note["text"], "Prefers 300s faster than the target")
@@ -138,7 +156,7 @@ class MemoryStoreTests(StoreCase):
         self.assertTrue(block.endswith("(more in memory_search)"))
 
     def test_oldest_moments_make_room(self):
-        conn = self.db.connect()
+        conn = self.store._conn()
         conn.executemany("INSERT INTO dieter_memory (user_id, kind, text, created_at, updated_at) VALUES (1, ?, ?, ?, ?)",
                          [("moment" if i < 10 else "about", f"n{i}", i, i) for i in range(MAX_NOTES)])
         conn.commit()
@@ -222,7 +240,7 @@ class MemoryImportTests(StoreCase):
         self.assertIn("date", read_export('[{"id": "a", "text": "x", "date": "June"}]')[0]["problem"])
 
     def test_a_table_from_step_one_gets_the_new_columns(self):
-        conn = self.db.connect()
+        conn = self.store._conn()
         conn.execute("DROP TABLE dieter_memory")
         conn.execute("CREATE TABLE dieter_memory (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
                      "kind TEXT NOT NULL DEFAULT 'about', text TEXT NOT NULL, source TEXT DEFAULT '', conversation_ids "

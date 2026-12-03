@@ -168,19 +168,26 @@ def visible_levels(searching=False):
 
 class MemoryStore:
     def __init__(self, db):
-        self.db = db
-        conn = db.connect()
-        conn.executescript(SCHEMA)
-        have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_memory)")}
-        for column, definition in COLUMNS:
-            if column not in have:
-                conn.execute(f"ALTER TABLE dieter_memory ADD COLUMN {column} {definition}")
-        conn.execute("CREATE INDEX IF NOT EXISTS dieter_memory_external ON dieter_memory (user_id, external_id)")
-        # Notes deleted before tombstones existed: keep only a fingerprint of their words.
-        for row in conn.execute("SELECT id, text FROM dieter_memory WHERE deleted = 1 AND text != ''").fetchall():
-            conn.execute("UPDATE dieter_memory SET text = '', secret_text = '', text_hash = ? WHERE id = ?",
-                         (crypto.fingerprint(_same(row["text"])), row["id"]))
-        self.db._commit()
+        self.db, self._ready = db, False
+
+    def _conn(self):
+        """The connection, with the tables made on first use. Not at start-up: on the live site the real database
+        is restored from Cloud Storage after the code loads, over whatever was made before (Studio #57)."""
+        conn = self.db.connect()
+        if not self._ready:
+            conn.executescript(SCHEMA)
+            have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_memory)")}
+            for column, definition in COLUMNS:
+                if column not in have:
+                    conn.execute(f"ALTER TABLE dieter_memory ADD COLUMN {column} {definition}")
+            conn.execute("CREATE INDEX IF NOT EXISTS dieter_memory_external ON dieter_memory (user_id, external_id)")
+            # Notes deleted before tombstones existed: keep only a fingerprint of their words.
+            for row in conn.execute("SELECT id, text FROM dieter_memory WHERE deleted = 1 AND text != ''").fetchall():
+                conn.execute("UPDATE dieter_memory SET text = '', secret_text = '', text_hash = ? WHERE id = ?",
+                             (crypto.fingerprint(_same(row["text"])), row["id"]))
+            self.db._commit()
+            self._ready = True
+        return conn
 
     def _user(self):
         user_id = get_current_user_id()
@@ -218,7 +225,7 @@ class MemoryStore:
         if note_id is not None:
             sql += " AND id = ?"
             args.append(_id(note_id))
-        return self.db.connect().execute(sql + " ORDER BY updated_at DESC, id DESC", args).fetchall()
+        return self._conn().execute(sql + " ORDER BY updated_at DESC, id DESC", args).fetchall()
 
     def notes(self, kind=None, to_check=False, searching=False):
         """His notes this caller may see: about him, then ongoing, then moments; newest first within each.
@@ -256,7 +263,7 @@ class MemoryStore:
                 scored.append((hits, note["updated_at"] or 0, note))
         found = [n for _, _, n in sorted(scored, key=lambda s: (-s[0], -s[1]))[:max(1, min(int(limit), 50))]]
         if found:
-            conn = self.db.connect()
+            conn = self._conn()
             conn.executemany("UPDATE dieter_memory SET last_used_at = ? WHERE id = ?",
                              [(time.time(), n["id"]) for n in found])
             self.db._commit()
@@ -290,7 +297,7 @@ class MemoryStore:
 
     def counts(self):
         """How many notes of each level he has (for Ask Dieter's unlock button; no text)."""
-        rows = self.db.connect().execute(
+        rows = self._conn().execute(
             "SELECT COALESCE(NULLIF(level, ''), 'standard') AS level, COUNT(*) AS n FROM dieter_memory "
             "WHERE user_id = ? AND deleted = 0 AND needs_review = 0 GROUP BY 1", (self._user(),)).fetchall()
         return {r["level"]: r["n"] for r in rows}
@@ -317,7 +324,7 @@ class MemoryStore:
         text, kind, level, user = clean_text(text), clean_kind(kind), clean_level(level), self._user()
         source = source if source in SOURCES else "chat"
         now = time.time()
-        conn = self.db.connect()
+        conn = self._conn()
         same = self._matches(conn, user, text)
         if same:
             # Asked to remember something waiting for his check: that's his OK. A level only ever goes up here.
@@ -342,7 +349,7 @@ class MemoryStore:
     def learn(self, text, kind, level):
         """A note the memory pass (learn.py) picked up. False when he already has it, or deleted it before."""
         text, kind, level, user = clean_text(text), clean_kind(kind), clean_level(level), self._user()
-        conn = self.db.connect()
+        conn = self._conn()
         if self._matches(conn, user, text, deleted=True):
             return False
         stored, secret, fingerprint = self._stored(text, level)
@@ -363,7 +370,7 @@ class MemoryStore:
         level = max(note["level"], at_least or "standard", key=order.index)
         text, level = clean_text(text), clean_level(level)
         stored, secret, fingerprint = self._stored(text, level)
-        conn = self.db.connect()
+        conn = self._conn()
         conn.execute("UPDATE dieter_memory SET text = ?, secret_text = ?, text_hash = ?, level = ?, updated_at = ? "
                      "WHERE id = ?", (stored, secret, fingerprint, level, time.time(), note["id"]))
         self.db._commit()
@@ -378,7 +385,7 @@ class MemoryStore:
             raise Invalid("That note is locked here: Dieter's memory key isn't available.")
         text, level = clean_text(text), clean_level(level or note["level"])
         stored, secret, fingerprint = self._stored(text, level)
-        conn = self.db.connect()
+        conn = self._conn()
         conn.execute("UPDATE dieter_memory SET text = ?, secret_text = ?, text_hash = ?, kind = ?, level = ?, "
                      "updated_at = ?, needs_review = ? WHERE id = ?",
                      (stored, secret, fingerprint, clean_kind(kind or note["kind"]), level, time.time(),
@@ -389,7 +396,7 @@ class MemoryStore:
     def keep(self, note_id):
         """He checked an imported note: it's used from now on (at its level)."""
         note = self.note(note_id, to_check=True)
-        conn = self.db.connect()
+        conn = self._conn()
         conn.execute("UPDATE dieter_memory SET needs_review = 0, updated_at = ? WHERE id = ?", (time.time(), note["id"]))
         self.db._commit()
         return self.note(note["id"])
@@ -397,7 +404,7 @@ class MemoryStore:
     def forget(self, note_id, to_check=False):
         """Delete a note: its text goes; a fingerprint of its words stays so it isn't learned or imported again."""
         note = self.note(note_id, to_check=to_check)
-        conn = self.db.connect()
+        conn = self._conn()
         row = conn.execute("SELECT text, secret_text, text_hash FROM dieter_memory WHERE id = ?", (note["id"],)).fetchone()
         fingerprint = row["text_hash"] or crypto.fingerprint(_same(row["text"] or note["text"]))
         conn.execute("UPDATE dieter_memory SET deleted = 1, deleted_at = ?, text = '', secret_text = '', "
@@ -425,7 +432,7 @@ class MemoryStore:
         user = self._user()
         token = secrets.token_urlsafe(24)
         now = time.time()
-        conn = self.db.connect()
+        conn = self._conn()
         conn.execute("DELETE FROM dieter_memory_unlocks WHERE expires_at < ?", (now,))
         conn.execute("INSERT INTO dieter_memory_unlocks (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
                      (_hash_token(token), user, now, now + UNLOCK_MINUTES * 60))
@@ -435,7 +442,7 @@ class MemoryStore:
         return {"token": token, "minutes": UNLOCK_MINUTES}
 
     def lock(self, token):
-        conn = self.db.connect()
+        conn = self._conn()
         conn.execute("DELETE FROM dieter_memory_unlocks WHERE token_hash = ? AND user_id = ?",
                      (_hash_token(str(token or "")), self._user()))
         self.db._commit()
@@ -445,7 +452,7 @@ class MemoryStore:
         if not token or not crypto.available():
             return False
         user = get_current_user_id()
-        row = self.db.connect().execute(
+        row = self._conn().execute(
             "SELECT 1 FROM dieter_memory_unlocks WHERE token_hash = ? AND user_id = ? AND expires_at > ?",
             (_hash_token(str(token)), user, time.time())).fetchone() if user else None
         return bool(row)
@@ -458,7 +465,7 @@ class MemoryStore:
         if not sensitive:
             return
         try:
-            conn = self.db.connect()
+            conn = self._conn()
             conn.executemany("INSERT INTO dieter_memory_access (user_id, note_id, level, via, action, at) "
                              "VALUES (?, ?, ?, ?, ?, ?)",
                              [(n["user_id"], n["id"], n["level"], VIA.get(), action, time.time()) for n in sensitive])
@@ -467,7 +474,7 @@ class MemoryStore:
             print(f"Warning: memory access log failed: {exc!r}")
 
     def access_log(self, limit=30):
-        rows = self.db.connect().execute(
+        rows = self._conn().execute(
             "SELECT note_id, level, via, action, at FROM dieter_memory_access WHERE user_id = ? ORDER BY at DESC "
             "LIMIT ?", (self._user(), limit)).fetchall()
         out = []
@@ -482,7 +489,7 @@ class MemoryStore:
     def preview(self, records):
         """Each record with what importing would do: new, to_check, already (here already), deleted (he deleted
         it before: skipped), or problem (with why)."""
-        conn, user = self.db.connect(), self._user()
+        conn, user = self._conn(), self._user()
         by_id = {r["external_id"]: r["deleted"] for r in conn.execute(
             "SELECT external_id, deleted FROM dieter_memory WHERE user_id = ? AND external_id != ''", (user,))}
         seen, out = set(), []
@@ -508,7 +515,7 @@ class MemoryStore:
         """Save the new ones (uncertain ones wait for his check). Returns the preview."""
         planned = self.preview(records)
         user, now = self._user(), time.time()
-        conn = self.db.connect()
+        conn = self._conn()
         for r in planned:
             if r["action"] not in ("new", "to_check"):
                 continue

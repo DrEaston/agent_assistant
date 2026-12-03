@@ -45,10 +45,16 @@ class Invalid(ValueError):
 
 class Board:
     def __init__(self, db):
-        self.db = db
-        conn = db.connect()
-        conn.executescript(SCHEMA)
-        db._commit()
+        self.db, self._ready = db, False
+
+    def _conn(self):
+        """The connection, with the tables made on first use (after the live database is restored, not before)."""
+        conn = self.db.connect()
+        if not self._ready:
+            conn.executescript(SCHEMA)
+            self.db._commit()
+            self._ready = True
+        return conn
 
     def _user(self):
         user = get_current_user_id()
@@ -67,7 +73,7 @@ class Board:
         return dict(project)
 
     def state(self, project_id):
-        row = self.db.connect().execute("SELECT * FROM assistant_board WHERE user_id = ? AND project_id = ?",
+        row = self._conn().execute("SELECT * FROM assistant_board WHERE user_id = ? AND project_id = ?",
                                         (self._user(), project_id)).fetchone()
         return dict(row) if row else {"waiting_on": "nobody", "waiting_note": "", "question": "", "updated_at": None}
 
@@ -75,7 +81,7 @@ class Board:
         project = self._project(project_id)
         if waiting_on not in WAITING:
             raise Invalid("waiting_on is you, claude or nobody.")
-        conn = self.db.connect()
+        conn = self._conn()
         conn.execute(
             "INSERT INTO assistant_board (user_id, project_id, waiting_on, waiting_note, question, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, project_id) DO UPDATE SET waiting_on = excluded.waiting_on, "
@@ -117,13 +123,13 @@ class Board:
             raise Invalid("What did you do?")
         if project_id is not None:
             self._project(project_id)
-        conn = self.db.connect()
+        conn = self._conn()
         conn.execute("INSERT INTO assistant_claude_runs (user_id, at, summary, project_id) VALUES (?, ?, ?, ?)",
                      (self._user(), time.time(), summary, project_id))
         self.db._commit()
 
     def last_runs(self, limit=3):
-        rows = self.db.connect().execute(
+        rows = self._conn().execute(
             "SELECT * FROM assistant_claude_runs WHERE user_id = ? ORDER BY at DESC LIMIT ?",
             (self._user(), limit)).fetchall()
         return [dict(r, ago=_ago(r["at"])) for r in rows]

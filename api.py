@@ -13,7 +13,7 @@ load_dotenv()
 
 from fastapi import FastAPI, Request, Form, HTTPException, File, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from database import Database, set_current_user_id, reset_current_user_id, get_current_user_id
@@ -256,6 +256,16 @@ MEMORY_TOOLS = memory_connector.tools()
 from core.notify import routes as notify_routes, store as notify_store  # noqa: E402
 
 notify_routes.configure(db, is_admin=lambda request: current_user_is_admin(request))
+from core import errors as core_errors  # noqa: E402
+
+core_errors.configure(db)
+
+
+@app.exception_handler(Exception)
+async def _log_unhandled(request: Request, exc: Exception):
+    """A page that crashed: noted for Claude (core/errors.py: never form values), then the usual 500."""
+    core_errors.record(f"{request.method} {request.url.path}", exc)
+    return PlainTextResponse("Internal Server Error", status_code=500)
 app.include_router(notify_routes.router)
 
 

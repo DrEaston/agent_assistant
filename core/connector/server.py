@@ -131,7 +131,8 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
         except ToolError as exc:
             return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
         except Exception as exc:  # a bug, or a service that's down: tell Claude rather than failing the request
-            print(f"Warning: connector tool {name} failed: {exc!r}")
+            from core import errors
+            errors.record(f"tool {name}", exc)
             return {"content": [{"type": "text", "text": f"Dieter hit an error running {name}. Try again, or "
                                                           "use the website for this one."}], "isError": True}
         images = result.pop(IMAGES, None) if isinstance(result, dict) else None
