@@ -1,0 +1,35 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Chat{% endblock %}
+{% block content %}
+{% call ui.page_header("Chat", sub="Talk things through with Dieter. Conversations are kept until you delete them.") %}
+<form method="post" action="/chat/new"><button class="primary" type="submit">New chat</button></form>
+{% endcall %}
+<main class="wrap">
+  {% if chats is none %}
+  {% call ui.banner("warn") %}Your conversations couldn't load. It's logged for Claude to fix; nothing was lost.{% endcall %}
+  {% elif not chats %}
+  {{ ui.empty("No conversations yet. Start one with New chat, or tap \"Open as a chat\" in Ask Dieter.") }}
+  {% else %}
+  <div class="card flush">
+    {% for c in chats %}
+    <div class="link-row">
+      <a class="label-stack" href="/chat/{{ c.id }}">
+        <span class="title">{{ c.title or "New conversation" }}</span>
+        <span class="small muted" data-at="{{ c.updated_at }}"></span>
+      </a>
+      <span class="chev" aria-hidden="true">›</span>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</main>
+{% endblock %}
+{% block after %}
+<script>
+document.querySelectorAll("[data-at]").forEach(function (el) {
+  const at = new Date(parseFloat(el.dataset.at) * 1000);
+  el.textContent = at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+});
+</script>
+{% endblock %}
