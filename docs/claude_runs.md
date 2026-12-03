@@ -20,12 +20,15 @@ this file. Curtis is not watching: write for him in plain English, and never wai
    - Research and writing (CCT, the OpenAI Residency, plans): the work is a note on the project
      (`assistant_add_project_note`) or a document in `docs/` through a pull request: findings with sources, a
      draft, a plan. Mark what's yours to check.
-4. **Update the project.** A note: what you did, what's next. Tick off a finished action
+4. **Check what went live.** For a Studio report whose change he merged since the last run: check it on the live
+   site yourself (the tools it changed, `studio_recent_errors`) and mark it done with what you checked and what
+   you couldn't. He doesn't do checks: never leave a fix waiting for him to confirm.
+5. **Update the project.** A note: what you did, what's next. Tick off a finished action
    (`assistant_complete_project_action`) or add the next one. `assistant_set_waiting`: `nobody` when the next step
    is ready, `you` when he has to do or decide something.
-5. **Need him? Ask, don't guess.** `assistant_ask` on the project with one clear question. It reaches his phone; the
+6. **Need him? Ask, don't guess.** `assistant_ask` on the project with one clear question. It reaches his phone; the
    next run reads his answer. Then move on to something else or stop.
-6. **Report.** `assistant_claude_report`: one or two sentences, what you did and where it stands.
+7. **Report.** `assistant_claude_report`: one or two sentences, what you did and where it stands.
 
 ## Never, in a run
 

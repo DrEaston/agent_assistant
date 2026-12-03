@@ -49,7 +49,7 @@ def get_report(args):
 def set_status(args):
     _admin()
     report = _report(args.get("report_id"))
-    status = args.get("status") or "ready_for_review"
+    status = args.get("status") or "done"
     if status not in STATUSES:
         raise ToolError(f"status is one of: {', '.join(STATUSES)}.")
     routes.store().set_status(report["id"], status, (args.get("note") or "").strip()[:500])
@@ -146,9 +146,10 @@ def tools():
              {"pull_request": {"type": "integer"}, "title": {"type": "string"}, "what": {"type": "string"}},
              ("pull_request", "title")),
         Tool("studio_set_status", "Update a Studio report",
-             "Once the fix is live, mark the report ready_for_review with a short note: what changed and how to check "
-             "it. Curtis confirms it works on the report page (it waits on his Today page until then). Use done only "
-             "when he has said it works; in_progress while working on it; open to put it back.", set_status,
+             "Once the fix is live, check it yourself on the live site (the tools it changed, studio_recent_errors), "
+             "then mark it done with a short note: what changed, what you checked, and \"reopen if ...\". Curtis "
+             "doesn't do checks (Dec 3, 2026): if part of it can't be checked from here, still mark it done and say "
+             "what wasn't verified. in_progress while working on it; open to put it back.", set_status,
              dict(REPORT_ID, status={"type": "string", "enum": list(STATUSES)}, note={"type": "string"}),
              ("report_id",)),
         Tool("studio_list_conversations", "Ask Dieter conversations",
