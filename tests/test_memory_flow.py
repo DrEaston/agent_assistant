@@ -104,6 +104,36 @@ class MemoryFlowTests(unittest.TestCase):
         self.assertNotIn("cilantro", mine.get("/memory").text)
         self.assertIn("error", self.tool("memory_remember", text="my password is swordfish"))
 
+    def test_import_a_chatgpt_export_with_a_preview(self):
+        export = json.dumps({"notes": [
+            {"id": "x-1", "kind": "about", "text": "Prefers trail runs to the track"},
+            {"id": "x-2", "kind": "ongoing", "text": "Learning to bake sourdough", "date": "2025-06", "current": False},
+            {"id": "x-3", "kind": "about", "text": "Maybe allergic to cats", "uncertain": True}]}).encode()
+        mine = self.browser(0)
+        self.assertIn("Choose the export", mine.get("/memory/import").text)
+        preview = mine.post("/memory/import", files={"file": ("memories.json", export, "application/json")})
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn("2 new, 1 to check first", preview.text)
+        self.assertEqual(self.tool("memory_list")["notes"], [])  # a preview saves nothing
+
+        form = preview.text.split('name="export_text" value="', 1)[1].split('">', 1)[0]
+        import html
+        saved = mine.post("/memory/import/save", data={"export_text": html.unescape(form)}, follow_redirects=False)
+        self.assertEqual(saved.status_code, 303)
+        page = mine.get("/memory").text
+        self.assertIn("Check these", page)
+        self.assertIn("as of Jun 2025, true then", page)
+
+        # Both assistants find them; the uncertain one stays out until he keeps it.
+        found = self.tool("memory_search", query="sourdough")["notes"]
+        self.assertEqual((found[0]["as_of"], found[0]["from"]), ("Jun 2025", "ChatGPT (imported)"))
+        self.assertIn("true_then", found[0])
+        self.assertEqual(self.tool("memory_search", query="cats")["notes"], [])
+        self.assertEqual(self.tool("memory_list", who=1)["notes"], [])
+
+        again = mine.post("/memory/import", files={"file": ("memories.json", export, "application/json")})
+        self.assertIn("Nothing new to import", again.text)
+
     def test_ask_dieter_reads_and_saves_notes(self):
         token = set_current_user_id(self.users[0])
         try:

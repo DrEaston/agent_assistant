@@ -7,7 +7,35 @@
   {% if done %}{% call ui.banner("ok") %}{{ done }}{% endcall %}{% endif %}
   {% if error %}{% call ui.banner("warn") %}{{ error }}{% endcall %}{% endif %}
 
-  {% if not count %}
+  {% if to_check %}
+  {% call ui.section("Check these") %}
+  <p class="small muted">Imported notes ChatGPT wasn't sure about. Dieter doesn't use them until you keep them.</p>
+  <div class="card flush">
+    {% for n in to_check %}
+    <div class="link-row" id="note-{{ n.id }}">
+      <span class="label-stack">
+        <span>{{ n.text }}</span>
+        <span class="small muted">{{ n.kind_label }}{% if n.as_of %} · as of {{ n.as_of }}{% endif %}{% if n.historical %} · true then{% endif %} · from {{ n.source_label }}</span>
+      </span>
+      <form method="post" action="/memory/{{ n.id }}/keep"><button class="primary" type="submit">Keep</button></form>
+      {% call ui.confirm("Edit") %}
+      <form class="stack" method="post" action="/memory/{{ n.id }}/edit">
+        <input type="hidden" name="keep" value="1">
+        <div class="field">
+          <label for="text-{{ n.id }}">Note</label>
+          <textarea class="short" id="text-{{ n.id }}" name="text" maxlength="{{ max_text }}" required>{{ n.text }}</textarea>
+        </div>
+        <div class="row"><button class="primary" type="submit">Save and keep</button></div>
+      </form>
+      {% endcall %}
+      {{ ui.delete_button("/memory/" ~ n.id ~ "/forget", prompt="Dieter won't import this again.") }}
+    </div>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
+
+  {% if not count and not to_check %}
   {{ ui.empty("Nothing yet. Tell Dieter \"remember that ...\" in any chat, or add a note below.") }}
   {% endif %}
 
@@ -18,7 +46,7 @@
     <div class="link-row" id="note-{{ n.id }}">
       <span class="label-stack">
         <span>{{ n.text }}</span>
-        <span class="small muted">{{ n.day }} · from {{ n.source_label }}</span>
+        <span class="small muted">{% if n.as_of %}as of {{ n.as_of }}{% if n.historical %}, true then{% endif %}{% else %}{{ n.day }}{% endif %} · from {{ n.source_label }}</span>
       </span>
       {% call ui.confirm("Edit") %}
       <form class="stack" method="post" action="/memory/{{ n.id }}/edit">
@@ -56,7 +84,7 @@
     </div>
     <div class="row"><button class="primary" type="submit">Save</button></div>
   </form>
-  <p class="small muted">Dieter never keeps passwords, keys or card numbers here.</p>
+  <p class="small muted">Dieter never keeps passwords, keys or card numbers here. Have a memory export from ChatGPT? <a href="/memory/import">Import it</a>.</p>
   {% endcall %}
 </main>
 {% endblock %}

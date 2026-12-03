@@ -30,8 +30,13 @@ def context():
 
 
 def _brief(note):
-    return {"note_id": note["id"], "kind": note["kind"], "text": note["text"], "saved": note["day"],
-            "from": note["source_label"]}
+    out = {"note_id": note["id"], "kind": note["kind"], "text": note["text"], "saved": note["day"],
+           "from": note["source_label"]}
+    if note.get("as_of"):
+        out["as_of"] = note["as_of"]
+    if note.get("historical"):
+        out["true_then"] = "True as of that date; it may have changed since."
+    return out
 
 
 def _run(fn):
