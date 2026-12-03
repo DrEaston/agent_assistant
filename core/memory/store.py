@@ -37,7 +37,8 @@ from . import crypto
 
 KINDS = {"about": "About you", "ongoing": "Ongoing", "moment": "Things we did"}
 LEVELS = {"standard": "Standard", "private": "Private", "restricted": "Restricted"}
-SOURCES = {"you": "you", "chat": "Ask Dieter", "chatgpt": "ChatGPT", "claude": "Claude", "import": "ChatGPT (imported)"}
+SOURCES = {"you": "you", "chat": "Ask Dieter", "chatgpt": "ChatGPT", "claude": "Claude", "import": "ChatGPT (imported)",
+           "learned": "Dieter (learned from a chat)"}
 MAX_TEXT = 300
 MAX_NOTES = 500  # per person; the oldest standard moments make room past this
 CONTEXT_CHARS = 6000  # about 1,500 tokens
@@ -46,7 +47,7 @@ MAX_IMPORT_BYTES = 1024 * 1024
 MAX_IMPORT_NOTES = 400
 
 # Set by the site for one request; nothing a model sends can change them.
-VIA = contextvars.ContextVar("memory_via", default="assistant")  # "page" on his Memory page
+VIA = contextvars.ContextVar("memory_via", default="assistant")  # "page" on his Memory page, "pass" for learn.py
 UNLOCKED = contextvars.ContextVar("memory_unlocked", default=False)  # he unlocked restricted notes for this chat
 
 SCHEMA = """
@@ -91,6 +92,7 @@ _SECRET = [
     re.compile(r"(?:\d[ -]?){12,19}"),
     re.compile(r"\b(password|passcode|passwd|pin code|api key|secret key|access token|ssn|social security)\b", re.I),
     re.compile(r"\b(sk|pk|ghp|xox[bp])[-_][A-Za-z0-9]{12,}"),
+    re.compile(r"\b(door|gate|lock|alarm|garage|safe|wi-?fi|pin|security|access|entry)\s*code\b", re.I),
 ]
 # Words that suggest a note is sensitive: an import makes such a note restricted unless the export says otherwise.
 _SENSITIVE = re.compile(
@@ -336,6 +338,36 @@ class MemoryStore:
         conn.commit()
         self._trim(conn, user)
         return self._row(conn.execute("SELECT * FROM dieter_memory WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+    def learn(self, text, kind, level):
+        """A note the memory pass (learn.py) picked up. False when he already has it, or deleted it before."""
+        text, kind, level, user = clean_text(text), clean_kind(kind), clean_level(level), self._user()
+        conn = self.db.connect()
+        if self._matches(conn, user, text, deleted=True):
+            return False
+        stored, secret, fingerprint = self._stored(text, level)
+        now = time.time()
+        conn.execute("INSERT INTO dieter_memory (user_id, kind, text, source, created_at, updated_at, level, "
+                     "secret_text, text_hash) VALUES (?, ?, ?, 'learned', ?, ?, ?, ?, ?)",
+                     (user, kind, stored, now, now, level, secret, fingerprint))
+        conn.commit()
+        self._trim(conn, user)
+        return True
+
+    def revise(self, note_id, text, at_least=None):
+        """The memory pass brings a note up to date. Its level never goes down."""
+        note = self.note(note_id)
+        if note.get("locked"):
+            raise Invalid("That note is locked here.")
+        order = list(LEVELS)
+        level = max(note["level"], at_least or "standard", key=order.index)
+        text, level = clean_text(text), clean_level(level)
+        stored, secret, fingerprint = self._stored(text, level)
+        conn = self.db.connect()
+        conn.execute("UPDATE dieter_memory SET text = ?, secret_text = ?, text_hash = ?, level = ?, updated_at = ? "
+                     "WHERE id = ?", (stored, secret, fingerprint, level, time.time(), note["id"]))
+        conn.commit()
+        return self.note(note["id"])
 
     def edit(self, note_id, text, kind=None, keep=False, level=None):
         """Change a note (his page). keep=True also confirms an imported note that was waiting for his check."""

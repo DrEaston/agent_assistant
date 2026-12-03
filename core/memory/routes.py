@@ -64,6 +64,9 @@ def back(message=None, error=None, anchor=""):
 @router.get("/memory")
 @on_page
 def memory_home(request: Request):
+    from . import learn
+
+    learn.current_user_start(connector.store().db, connector.store())
     notes = connector.store().notes()
     groups = [(kind, label, [n for n in notes if n["kind"] == kind]) for kind, label in KINDS.items()]
     return render("memory_home.html", request, groups=groups, count=len(notes),
