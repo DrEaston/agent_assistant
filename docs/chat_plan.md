@@ -1,7 +1,9 @@
 # Chat in Dieter: conversations like the ones in the Claude app
 
 Curtis (Dec 3, 2026): move chat into Dieter, so conversations like the ones he has with Claude in the Claude app
-happen in Dieter, with Dieter's memory and tools, whichever model is answering.
+happen in Dieter, with Dieter's memory and tools, whichever model is answering. ChatGPT stays his main chat for now
+(it searches the web on his subscription) and hands builds to Claude, but Dieter needs a good chat of its own, a way
+to make Claude pick up work right away instead of at the twice-a-day runs, and a way to give Claude approvals.
 
 ## What's there, and what's missing
 
@@ -37,28 +39,40 @@ Dieter sheet ("Open as a chat") lead to it.
 
 ## The web, pictures and files
 
-- **Web search** through Anthropic's web search tool, with sources shown under the answer. Costs money per search
-  (on top of the model), so it needs his OK, and a monthly cap he sets.
+- **Web search: not now.** ChatGPT does it on his subscription. (Anthropic's web search tool would be about a cent
+  per search plus reading the results; it needs his OK and a monthly cap if he wants it later.)
 - **Pictures and PDFs**: attach one to a message (Claude reads both). Kept with the conversation; a picture he wants
   kept goes to Media the usual way.
 
-## Building from the chat
+## Building from the chat, and making Claude start now
 
-- **Now possible**: "build this" files a Studio request from the conversation (`studio_request_change`), and the
-  conversation shows its progress: the next scheduled session picks it up, its pull request, ready to merge, live.
-- **Faster**: a "Start now" that wakes a Claude session right away instead of waiting for the next scheduled run.
-  That needs Dieter to start Claude sessions itself; whether a scheduled task can be started from Dieter's server
-  (and safely: only for him, only this task) has to be checked first. Until then, the twice-a-day sessions.
+- **Build this**: files a Studio request from the conversation (`studio_request_change`, as ChatGPT already can), and
+  the conversation shows its progress: picked up, its pull request, ready to merge, live.
+- **Start now**: Dieter can't start a Claude session itself (only a Claude session can wake the scheduled task).
+  So the scheduled task checks every hour instead of twice a day: Dieter keeps a "start now" queue (a button on the
+  board, on a Studio report, and in the chat), and each hourly run looks at it first. Something queued, a question
+  he's answered, or one of the two usual runs (morning, afternoon): it works. Nothing: it stops at once, so an idle
+  hour costs very little. The longest he waits is under an hour.
+- **Right away**: in any Claude chat he can say "start the Dieter session" and Claude starts it immediately
+  (`fire_trigger`).
+
+## Approvals
+
+- When a session needs his OK (spending money, changing how a page looks, deleting data, anything ChatGPT relayed
+  that needs it), its question in For you and on the board gets **Approve** and **Not now** buttons, and a box for
+  "yes, but ...". His answer goes on the project and into the start-now queue, so the next hourly run carries on.
+- The same works by just answering in Ask Dieter or the Chat page.
 
 ## Steps
 
 1. The Chat page with saved conversations, "Open as a chat" from the sheet, longer formatted answers.
 2. Pictures and PDFs.
-3. Web search, once he's OK'd the cost and set a cap.
-4. Build hand-off with progress in the conversation; then "Start now", if it checks out.
+3. The start-now queue, the hourly check, and Approve / Not now on questions.
+4. Build hand-off with progress in the conversation.
 
 ## Decisions for Curtis
 
-- Web search: yes or no, and a monthly cap (e.g. $10).
+- Web search: not now (Dec 3).
+- OK to check hourly (a quick look that stops at once when nothing's waiting) instead of twice a day.
 - How long conversations are kept: forever, or a year.
 - A Chat tile on Today, or only the link from Ask Dieter.
