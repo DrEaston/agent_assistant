@@ -169,8 +169,13 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None)
         return out
 
     system = _system(setup)
-    messages = [{"role": h["role"], "content": str(h["content"])[:2000]} for h in list(history)[-8:]
-                if isinstance(h, dict) and h.get("role") in ("user", "assistant") and str(h.get("content") or "").strip()]
+    kept = [h for h in list(history)[-8:]
+            if isinstance(h, dict) and h.get("role") in ("user", "assistant") and str(h.get("content") or "").strip()]
+    messages = [{"role": h["role"], "content": str(h["content"])[:2000]} for h in kept]
+    if kept and kept[0]["role"] == "assistant" and kept[0].get("opened"):
+        # Dieter started this conversation (a check-in it asked, core/shell/dock.html ?dieter_asks=): keep its
+        # question; the API wants a user turn first.
+        messages.insert(0, {"role": "user", "content": "(Dieter opened the conversation with a question.)"})
     while messages and messages[0]["role"] != "user":
         messages.pop(0)
     while messages and messages[-1]["role"] == "user":  # an unanswered message (e.g. it failed): drop it

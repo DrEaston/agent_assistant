@@ -1,0 +1,149 @@
+"""The notifications store: one list of everything waiting on him, from any app (docs/notifications_plan.md).
+
+Two kinds of item, shown together ("For you" on Today, /notifications, the count in the dock):
+- **Posted**: an app calls post() when something happens ("How are you recovering?", "Ready to merge"). Each has a
+  key (e.g. "recovery:21209969558"), so the same thing is never posted twice: once he's done with it or dismissed
+  it, posting the same key again does nothing. Posted items can be pushed to his phone (core/notify/push.py).
+- **Live**: counts an app already keeps (reports to check, Logbook proposals, pictures waiting), read fresh each
+  time by a small source function registered with add_source(). Nothing to keep in sync.
+
+Everything is per person (user_id); a source gets the person and whether they're an admin. Additive table only.
+"""
+
+import time
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS dieter_notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    app TEXT NOT NULL,
+    kind TEXT DEFAULT '',
+    key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT DEFAULT '',
+    url TEXT DEFAULT '',
+    created_at REAL,
+    due_at REAL,
+    push INTEGER DEFAULT 0,
+    pushed_at REAL,
+    done_at REAL,
+    dismissed_at REAL,
+    UNIQUE (user_id, key)
+);
+CREATE INDEX IF NOT EXISTS dieter_notifications_open ON dieter_notifications (user_id, done_at, dismissed_at);
+"""
+
+APPS = {"trainer": "Trainer", "studio": "Studio", "logbook": "Logbook", "media": "Media", "memory": "Memory",
+        "assistant": "Assistant", "kitchen": "Kitchen"}
+
+_sources = []
+
+
+def add_source(app, fn):
+    """fn(user_id, admin) -> [{"title", "sub", "url"}]: live items. Errors are ignored (logged)."""
+    _sources.append((app, fn))
+
+
+class NotifyStore:
+    def __init__(self, db):
+        self.db = db
+        conn = db.connect()
+        conn.executescript(SCHEMA)
+        conn.commit()
+
+    def post(self, user_id, app, key, title, url="", body="", kind="", push=False, due_at=None):
+        """Add an item, or refresh one still waiting with the same key. Returns its id, or None when he already
+        finished or dismissed that key."""
+        if not user_id:
+            return None
+        now = time.time()
+        conn = self.db.connect()
+        row = conn.execute("SELECT id, done_at, dismissed_at FROM dieter_notifications WHERE user_id = ? AND key = ?",
+                           (user_id, key)).fetchone()
+        if row:
+            if row["done_at"] or row["dismissed_at"]:
+                return None
+            conn.execute("UPDATE dieter_notifications SET title = ?, body = ?, url = ? WHERE id = ?",
+                         (title[:200], body[:500], url, row["id"]))
+            conn.commit()
+            return row["id"]
+        cur = conn.execute(
+            "INSERT INTO dieter_notifications (user_id, app, kind, key, title, body, url, created_at, due_at, push) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (user_id, app, kind, key, title[:200], body[:500], url, now, due_at or now, 1 if push else 0))
+        conn.commit()
+        return cur.lastrowid
+
+    def done(self, user_id, key):
+        """He did the thing (answered, merged): it leaves the list."""
+        conn = self.db.connect()
+        conn.execute("UPDATE dieter_notifications SET done_at = ? WHERE user_id = ? AND key = ? AND done_at IS NULL "
+                     "AND dismissed_at IS NULL", (time.time(), user_id, key))
+        conn.commit()
+
+    def done_kind(self, user_id, kind, keep_key=None):
+        """Close every waiting item of this kind (e.g. an older recovery check-in a newer one replaces)."""
+        conn = self.db.connect()
+        conn.execute("UPDATE dieter_notifications SET done_at = ? WHERE user_id = ? AND kind = ? AND key != ? "
+                     "AND done_at IS NULL AND dismissed_at IS NULL", (time.time(), user_id, kind, keep_key or ""))
+        conn.commit()
+
+    def dismiss(self, user_id, item_id):
+        conn = self.db.connect()
+        cur = conn.execute("UPDATE dieter_notifications SET dismissed_at = ? WHERE id = ? AND user_id = ? "
+                           "AND done_at IS NULL AND dismissed_at IS NULL", (time.time(), int(item_id), user_id))
+        conn.commit()
+        return cur.rowcount == 1
+
+    def item(self, user_id, key):
+        row = self.db.connect().execute("SELECT * FROM dieter_notifications WHERE user_id = ? AND key = ?",
+                                        (user_id, key)).fetchone()
+        return dict(row) if row else None
+
+    def posted(self, user_id, now=None):
+        """Posted items waiting on him (due by now), newest first."""
+        rows = self.db.connect().execute(
+            "SELECT * FROM dieter_notifications WHERE user_id = ? AND done_at IS NULL AND dismissed_at IS NULL "
+            "AND due_at <= ? ORDER BY due_at DESC, id DESC", (user_id, now or time.time())).fetchall()
+        return [self._view(dict(r)) for r in rows]
+
+    def recent(self, user_id, days=14):
+        rows = self.db.connect().execute(
+            "SELECT * FROM dieter_notifications WHERE user_id = ? AND (done_at > ? OR dismissed_at > ?) "
+            "ORDER BY COALESCE(done_at, dismissed_at) DESC LIMIT 30",
+            (user_id, time.time() - days * 86400, time.time() - days * 86400)).fetchall()
+        return [self._view(dict(r)) for r in rows]
+
+    def to_push(self, now=None):
+        """Posted items marked for push, due, waiting, not pushed yet (every person)."""
+        rows = self.db.connect().execute(
+            "SELECT * FROM dieter_notifications WHERE push = 1 AND pushed_at IS NULL AND done_at IS NULL "
+            "AND dismissed_at IS NULL AND due_at <= ? ORDER BY due_at", (now or time.time(),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def mark_pushed(self, item_id):
+        conn = self.db.connect()
+        conn.execute("UPDATE dieter_notifications SET pushed_at = ? WHERE id = ?", (time.time(), item_id))
+        conn.commit()
+
+    @staticmethod
+    def _view(item):
+        item["app_label"] = APPS.get(item["app"], item["app"].title())
+        item["posted"] = True
+        return item
+
+    def for_you(self, user_id, admin=False, now=None):
+        """Everything waiting on him: posted items first (newest first), then the live counts."""
+        if not user_id:
+            return []
+        items = self.posted(user_id, now=now)
+        for app, fn in _sources:
+            try:
+                for live in fn(user_id, admin) or []:
+                    items.append(dict(live, app=app, app_label=APPS.get(app, app.title()), posted=False))
+            except Exception as exc:  # one app's trouble never hides the rest
+                print(f"Warning: notifications from {app} unavailable: {exc!r}")
+        return items
+
+    def count(self, user_id, admin=False):
+        return len(self.for_you(user_id, admin))

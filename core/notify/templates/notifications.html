@@ -1,0 +1,31 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}For you{% endblock %}
+{% block content %}
+{{ ui.page_header("For you", sub="Everything waiting on you, from every part of Dieter.") }}
+<main class="wrap">
+  {% if done %}{% call ui.banner("ok") %}{{ done }}{% endcall %}{% endif %}
+  {% if items %}
+  {% include "for_you.html" %}
+  {% else %}
+  {{ ui.empty("Nothing waiting. Dieter will put things here when something needs you.") }}
+  {% endif %}
+
+  {% if push %}{% include "push_settings.html" %}{% endif %}
+
+  {% if recent %}
+  {% call ui.section("Lately") %}
+  <div class="card flush">
+    {% for n in recent %}
+    <div class="link-row">
+      <span class="label-stack">
+        <span class="small muted">{{ n.app_label }} · {{ "Done" if n.done_at else "Dismissed" }}</span>
+        <span>{{ n.title }}</span>
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
+</main>
+{% endblock %}

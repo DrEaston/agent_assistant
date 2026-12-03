@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import analysis, clock, coach, coach_reader, coros, invites, labels, plan, rides, runpage, shoes, speed, strava
+from . import analysis, clock, coach, coach_reader, coros, invites, labels, plan, recovery, rides, runpage, shoes, speed, strava
 from .manifest import APP
 
 _state = {"db": None}
@@ -93,14 +93,28 @@ def shoe_store():
     return shoes.ShoeStore(_state["db"])
 
 
-def today():
-    """Trainer's Today card: today's sessions, and runs waiting for the after-run check-in."""
-    card = store().today()
+def check_in():
+    """Shoes from Strava onto new runs, and a recovery check-in if one is due (apps/trainer/recovery.py, posted to
+    For you). Quiet on errors: never breaks a page."""
+    from core.notify import routes as notify_routes
+
     try:
-        card["after_run"] = shoe_store().count_waiting()
-    except Exception as exc:   # the card must never break Today
-        print(f"Warning: after-run count failed: {exc!r}")
-        card["after_run"] = 0
+        shoe_store().from_strava()
+    except Exception as exc:
+        print(f"Warning: shoes from Strava failed: {exc!r}")
+    try:
+        if not _viewing.get():
+            recovery.check(_state["db"], notify_routes.store(), get_current_user_id(),
+                           races=plan.race_bests(store().settings()))
+    except Exception as exc:
+        print(f"Warning: recovery check-in failed: {exc!r}")
+
+
+def today():
+    """Trainer's Today card: today's sessions. (Recovery check-ins reach Today through For you.)"""
+    card = store().today()
+    check_in()
+    card["after_run"] = 0
     try:
         new = coaching().new_for_me()
         card["coach_new"] = {"count": len(new), "first": new[0]} if new else None
@@ -203,6 +217,7 @@ def overview(request: Request, week: str = "", checked: str = "", show: str = "r
     if week:
         return this_week(request, week)
     catch_up()
+    check_in()
     if show in ("ride", "all"):
         db, user = _state["db"], get_current_user_id()
         view = store().week_view(clock.today())
@@ -234,7 +249,8 @@ def overview(request: Request, week: str = "", checked: str = "", show: str = "r
     return render("trainer_overview.html", title="Trainer", current=BASE, page_url=BASE, show="run", view=view,
                   coach_new=coach_new, tank=_speed_tank(numbers["speed"], c, model),
                   checked=checked if checked in ("saved", "skipped") else "",
-                  guidance=analysis.week_guidance(view), o=numbers, getting=getting, after_run=sh.waiting(),
+                  guidance=analysis.week_guidance(view), o=numbers, getting=getting, after_run=[],
+                  recovery=recovery.recent(_state["db"], get_current_user_id(), limit=3) if not _viewing.get() else [],
                   shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS,
                   today=[s for d in view["days"] if d["is_today"] for s in d["sessions"]])
 

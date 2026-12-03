@@ -109,11 +109,19 @@
   </div>
   {% endcall %}
   {% endif %}
-  {% if checked and not trainer_viewing %}{% call ui.banner("ok") %}{{ "Saved. Thanks: it's on the run now." if checked == "saved" else "Skipped: Dieter won't ask about that run again." }}{% if after_run %} One more below.{% endif %}{% endcall %}{% endif %}
-  {% if after_run and not trainer_viewing %}
-  {% call ui.section("After your run", id="after-run") %}
-  {{ after.checkin(after_run[0], shoe_list, feels, "/apps/trainer") }}
-  {% if after_run | length > 1 %}<p class="small gap-above"><a href="/apps/trainer/shoes">{{ after_run | length - 1 }} more run{{ "s" if after_run | length > 2 }} waiting</a></p>{% endif %}
+  {% if recovery %}
+  {% call ui.section("How you've felt", id="recovery") %}
+  <div class="card flush">
+    {% for r in recovery %}
+    <div class="link-row">
+      <span class="label-stack">
+        <span class="small muted">{{ r.label }}{% if r.read %} · {{ r.read }}{% endif %}{% if r.where %} · {{ r.where }}{% endif %}</span>
+        <span>{{ r.answer }}</span>
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="small muted gap-above">Dieter asks after speed and threshold sessions, and every couple of days. Tell it any time in Ask Dieter.</p>
   {% endcall %}
   {% endif %}
     {% if getting.on %}

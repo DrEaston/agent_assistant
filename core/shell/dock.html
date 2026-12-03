@@ -6,6 +6,7 @@
 {% set here = app.id if app else "today" %}
 <div class="dock">
   <a class="dock-brand" href="/">Dieter</a>
+  <a class="dock-count" id="dock-count" href="/notifications" hidden aria-label="Waiting for you"></a>
   <nav class="dock-apps" aria-label="Apps">
     {% for id, label, url in nav_apps %}
     <a href="{{ url }}" data-app="{{ id }}"{% if id == here %} aria-current="page"{% endif %}>{{ label }}</a>
@@ -56,6 +57,15 @@
   const confirmBox = $("ask-confirm"), mic = $("ask-mic"), micLabel = $("ask-mic-label");
   const KEEP_CHAT_ON = ["/apps/recipes", "/apps/assistant", "/projects"];  // pages with Dieter's chat: the conversation follows you there
   const history = [];
+  // How many things are waiting for him (core/notify): a small count by the Dieter name, linking to For you.
+  fetch("/notifications/api/count").then((r) => r.ok ? r.json() : null).then((data) => {
+    const badge = $("dock-count");
+    if (badge && data && data.count) {
+      badge.textContent = data.count > 9 ? "9+" : String(data.count);
+      badge.setAttribute("aria-label", data.count + " waiting for you");
+      badge.hidden = false;
+    }
+  }).catch(() => {});
   // Restricted memories (core/memory): only this browser can unlock them, for a while; the grant never reaches a model.
   const UNLOCK_KEY = "dieter-memory-unlock";
   let memory = { restricted: 0, minutes: 30, checked: false };
@@ -249,6 +259,22 @@
     if (resumed.open) open(false);
   }
 
-  window.dieterAsk = { open, send: (text) => { open(false); send(text, false); } };
+  // Dieter starts the conversation (a recovery check-in from For you): ?dieter_asks=<question> opens the chat
+  // with Dieter's question already asked; he answers in his own words.
+  function ask(question) {
+    if (!question) return;
+    open(false);
+    say("dieter", question);
+    history.push({ role: "assistant", content: question, opened: true });
+  }
+  const asked = new URLSearchParams(location.search).get("dieter_asks");
+  if (asked) {
+    const url = new URL(location.href);
+    url.searchParams.delete("dieter_asks");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    ask(asked.slice(0, 300));
+  }
+
+  window.dieterAsk = { open, ask, send: (text) => { open(false); send(text, false); } };
 })();
 </script>
