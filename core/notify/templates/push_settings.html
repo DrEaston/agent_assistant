@@ -39,11 +39,16 @@
     $("push-off").hidden = !on;
     $("push-test").hidden = !on;
     if (on) $("push-state").textContent = "Notifications are on for this phone.";
-    if (Notification.permission === "denied") note("Notifications are blocked for askdieter.ai. Allow them in Chrome's site settings, then try again.");
+    if (Notification.permission === "denied") note("Notifications are blocked for askdieter.ai. Allow them in Chrome's site settings (and check Chrome is allowed to notify in your phone's Settings → Apps), then try again.");
   }
   $("push-on").addEventListener("click", async () => {
     try {
-      if ((await Notification.requestPermission()) !== "granted") { note("Notifications weren't allowed."); return; }
+      if ((await Notification.requestPermission()) !== "granted") {
+        note("Chrome said no without asking. Check two things, then try again: your phone's Settings → Apps → Chrome → " +
+             "Notifications is on, and in Chrome, askdieter.ai's site settings allow notifications. " +
+             "(In another app's built-in browser this can't work: open the page in Chrome.)");
+        return;
+      }
       const key = await (await fetch("/notifications/api/push-key")).json();
       const { reg } = await current();
       const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key.public_key) });
