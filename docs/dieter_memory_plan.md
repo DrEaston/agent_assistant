@@ -38,6 +38,12 @@ Short lines, one fact each, in his words where possible:
 Stored per note: id, user_id, kind (`about` | `ongoing` | `moment`), text, the conversation ids it came from,
 created, updated, last used, and `deleted` (kept, so a forgotten note isn't learned again). Additive tables only.
 
+**Each person's memory is their own.** Notes are saved under the account of whoever was talking, and a chat reads
+only the signed-in person's notes. Friends, coaches and invited runners get their own notes if they use Ask Dieter.
+The Memory page shows only your own notes, even to a coach who can see your Trainer pages. The connector reads and
+writes only the owner's memory, like its Trainer tools. Tests check that one person's notes never reach another's
+chat, page or connector.
+
 What never goes in: passwords, keys, account or card numbers. A sensitive fact (health, money) is only kept if he
 said it plainly, never guessed from something else.
 
