@@ -116,6 +116,14 @@ def ready_to_merge(args):
                                        "away by itself once the pull request is merged or closed."}
 
 
+def recent_errors(args):
+    """Dieter's own recent errors (core/errors.py): where, what kind, which code. Never his data."""
+    _admin()
+    from core import errors
+
+    return {"errors": errors.recent(max(1, min(int(args.get("limit") or 30), 200)))}
+
+
 def tools():
     return ToolSet("studio", [
         Tool("studio_list_reports", "Studio reports",
@@ -126,6 +134,10 @@ def tools():
         Tool("studio_get_report", "Read a Studio report",
              "One report in full: what he wrote, the page he was on, and its history.", get_report, REPORT_ID,
              ("report_id",), read_only=True),
+        Tool("studio_recent_errors", "Dieter's recent errors",
+             "Errors on the live site (pages and tools), newest first: when, where, the kind of error, a code-level "
+             "message, and the lines of code it went through. Use it to find why something failed.", recent_errors,
+             {"limit": {"type": "integer", "minimum": 1, "maximum": 200}}, read_only=True),
         Tool("studio_ready_to_merge", "Tell him a change is ready to merge",
              "Claude Code: after a pull request you opened passes its tests, tell Curtis it's ready to merge. It goes "
              "in For you with a push to his phone, and leaves by itself once merged or closed. pull_request: its "
