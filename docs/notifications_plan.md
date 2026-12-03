@@ -82,8 +82,9 @@ merged.
 4. The clock: Cloud Scheduler every hour (time-based check-ins, scheduler items due today).
 5. "Ready to merge" from Claude Code.
 
-## Decisions waiting for Curtis
+## Decisions (Curtis, Dec 3)
 
-- iPhone or Android (push on an iPhone needs Dieter on the Home Screen).
-- OK to add the push key (Secret Manager, cents a month) and the hourly Cloud Scheduler job (free tier).
-- Quiet hours 9 pm to 7 am, or other times.
+- Android (Chrome): push works from the browser; installing Dieter to the home screen is optional.
+- Yes to the push key and the hourly Cloud Scheduler job.
+- Quiet hours 9 pm to 7 am.
+- The after-run check-in goes entirely; shoes come from Strava.

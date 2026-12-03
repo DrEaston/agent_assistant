@@ -313,13 +313,8 @@ def _notify_memory(user_id, admin):
              "url": "/memory"}] if n else []
 
 
-def _notify_trainer(user_id, admin):
-    n = trainer_routes.shoe_store().count_waiting()
-    return [{"title": f"Which shoes? {n} run{'s' if n != 1 else ''} waiting", "url": "/apps/trainer"}] if n else []
-
-
 for _app, _source in (("studio", _notify_studio), ("logbook", _notify_logbook), ("media", _notify_media),
-                      ("memory", _notify_memory), ("trainer", _notify_trainer)):
+                      ("memory", _notify_memory)):
     notify_store.add_source(_app, _source)
 TRAINER_TOOLS = trainer_connector.tools()  # this week, the log, Strava sync, a run, the speed picture
 from core.connector import lookup as data_lookup  # noqa: E402  (read-only look-ups over all his data, owner only)

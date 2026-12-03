@@ -124,5 +124,30 @@ class NotifyPageTests(unittest.TestCase):
         self.assertNotIn("How are you recovering?", mine.get("/").text)
 
 
+    def test_a_chat_dieter_starts_keeps_its_question(self):
+        """A recovery check-in opens Ask Dieter with Dieter's question; the model must see it."""
+        from types import SimpleNamespace as NS
+
+        from core.connector import chat
+        from database import reset_current_user_id, set_current_user_id
+        seen = []
+
+        def model_call(system, messages, tools, effort):
+            seen.append(messages)
+            return NS(stop_reason="end_turn", content=[NS(type="text", text="Glad to hear it.")])
+        token = set_current_user_id(self.users[0])
+        try:
+            chat.answer(self.api.DIETER_CHAT, "legs feel fine",
+                        [{"role": "assistant", "content": "How are you recovering from yesterday's 8 × 1K?"}],
+                        page_url="/apps/trainer", model_call=model_call)
+        finally:
+            reset_current_user_id(token)
+        roles = [m["role"] for m in seen[0]]
+        self.assertEqual(roles, ["user", "assistant", "user"])
+        self.assertIn("8 × 1K", seen[0][1]["content"])
+        from apps.trainer import connector as trainer_connector
+        self.assertIn("trainer_save_recovery", [t["name"] for t in trainer_connector.tools().list()])
+
+
 if __name__ == "__main__":
     unittest.main()

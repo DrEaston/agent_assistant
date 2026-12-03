@@ -1114,6 +1114,7 @@ def recent(db, user_id, limit=10, fast_only=False, races=None):
     return [{"id": r["external_id"], "day": r["day"], "title": r["title"] or "Run",
              "miles": round((r["distance_meters"] or 0) / METERS_PER_MILE, 1),
              "summary": summary(json.loads(r["efforts_json"] or "[]")),
+             "efforts": [{"kind": e.get("kind")} for e in json.loads(r["efforts_json"] or "[]")],
              "points": round(run_load(json.loads(r["hist_json"] or "{}"), json.loads(r["efforts_json"] or "[]"),
                                       model)[0]) if cs else None} for r in rows]
 
