@@ -9,14 +9,19 @@ import re
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
-from . import pages, reading
+from . import board, pages, reading
 
 router = APIRouter()
-_state = {"db": None}
+_state = {"db": None, "board": None}
 
 
 def configure(db):
     _state["db"] = db
+    _state["board"] = board.Board(db)
+
+
+def board_store():
+    return _state["board"]
 
 
 def _db():
@@ -55,6 +60,25 @@ def assistant_project_rows():
                      "about": (project.get("description") or "").strip().splitlines()[0][:140]
                      if (project.get("description") or "").strip() else ""})
     return rows
+
+
+@router.get("/apps/assistant/board")
+def assistant_board(request: Request, kitchen: int = 0):
+    """The work board (docs/work_board_plan.md): a panel per project, who it waits on, what Claude did lately.
+    ?kitchen=1: the kitchen screen (big type, no dock, refreshes every 5 minutes)."""
+    from datetime import datetime
+
+    from core.notify import routes as notify_routes
+
+    try:
+        waiting = notify_routes.for_you(request)
+    except Exception as exc:
+        print(f"Warning: the board couldn't load For you: {exc!r}")
+        waiting = []
+    now = datetime.now()
+    return pages.render("assistant_board.html", panels=board_store().panels(), for_you=waiting,
+                        runs=board_store().last_runs(), kitchen=bool(kitchen), current="/apps/assistant/board",
+                        now_label=f"{now.strftime('%A')} {now.strftime('%-I:%M %p')}", page_url="/apps/assistant/board")
 
 
 @router.get("/apps/assistant/projects")

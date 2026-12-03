@@ -7,13 +7,63 @@ from datetime import date, datetime
 
 from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
 
+from . import board as board_module
 from .reading import STATUS_LABELS, STATUSES, ReadingStore
 
-_state = {"db": None}
+_state = {"db": None, "board": None}
 
 
 def configure(db):
     _state["db"] = db
+    _state["board"] = board_module.Board(db)
+
+
+def board():
+    if _state["board"] is None:
+        raise ToolError("The Assistant isn't set up.")
+    return _state["board"]
+
+
+def _notify():
+    from core.notify import routes as notify_routes
+
+    return notify_routes.store()
+
+
+def _board_call(fn):
+    try:
+        return fn()
+    except board_module.Invalid as exc:
+        raise ToolError(str(exc)) from None
+
+
+def board_view(args):
+    return {"projects": [dict(p, url=site_url(p["url"])) for p in board().panels()],
+            "claude_lately": [{"ago": r["ago"], "summary": r["summary"], "project_id": r["project_id"]}
+                              for r in board().last_runs(limit=5)],
+            "board": site_url("/apps/assistant/board")}
+
+
+def ask(args):
+    project = _board_call(lambda: board().ask(_notify(), args.get("project_id"), args.get("question")))
+    return {"asked": True, "project": project["name"],
+            "message": "It's in his For you list with a push, and the project shows as waiting on him."}
+
+
+def set_waiting(args):
+    project = _board_call(lambda: board().set_waiting(args.get("project_id"), args.get("waiting_on"),
+                                                      args.get("note") or ""))
+    return {"project": project["name"], "waiting_on": args.get("waiting_on")}
+
+
+def answer(args):
+    project = _board_call(lambda: board().answer(_notify(), args.get("project_id"), args.get("answer")))
+    return {"saved": True, "project": project["name"], "message": "On the project as a note; back to Claude."}
+
+
+def claude_report(args):
+    _board_call(lambda: board().report(args.get("summary"), args.get("project_id")))
+    return {"reported": True}
 
 
 def db():
@@ -288,7 +338,9 @@ next actions with steps, goals, blockers, notes) and his reading list (assistant
 to-do with that date: work the date out from today (in assistant_list_todos) and say the day back. Reading: books he
 wants, grouped by author, with ★ high priority and a status (want, found, owned, reading, read). At a bookstore he
 checks author shelves off (assistant_check_shelf); that only means he looked, not that he found a book. "I found
-Borne" sets that book's status to found. Give the bookstore checklist compactly: one line per author, ★ titles first."""
+Borne" sets that book's status to found. Give the bookstore checklist compactly: one line per author, ★ titles first.
+Work board: when you opened the chat with a question Claude asked about a project (he's on /projects/<id>), and he
+answers it, save it with assistant_answer (that project_id, his words), then thank him briefly."""
 
 TODO_ID = {"todo_id": {"type": "integer", "description": "From assistant_list_todos."}}
 PROJECT_ID = {"project_id": {"type": "integer", "description": "From assistant_list_projects."}}
@@ -299,6 +351,26 @@ def tools():
     return ToolSet("assistant", [
         Tool("assistant_list_todos", "To-dos", "Open to-dos (date, notes), and today's date. include_done adds recently "
              "finished ones.", list_todos, {"include_done": {"type": "boolean"}}, read_only=True),
+        Tool("assistant_board", "The work board",
+             "Every active project: next action, latest note, and who it's waiting on (you = Curtis, claude, nobody), "
+             "plus what Claude's scheduled sessions did lately. Start here to pick what to work on.", board_view, {},
+             read_only=True),
+        Tool("assistant_ask", "Ask Curtis something about a project",
+             "When you need his decision or information to continue a project: the question goes to his For you list "
+             "with a push, and the project shows as waiting on him. One clear question; don't guess instead.", ask,
+             {"project_id": {"type": "integer"}, "question": {"type": "string"}}, ("project_id", "question")),
+        Tool("assistant_set_waiting", "Who a project is waiting on",
+             "waiting_on: you (Curtis), claude, or nobody (ready to pick up), with a short note why.", set_waiting,
+             {"project_id": {"type": "integer"}, "waiting_on": {"type": "string", "enum": ["you", "claude", "nobody"]},
+              "note": {"type": "string"}}, ("project_id", "waiting_on")),
+        Tool("assistant_answer", "Save his answer to Claude's question",
+             "When Dieter opened the chat with Claude's question about a project (on its page) and he answers: his "
+             "answer, in his words. It goes on the project and the project goes back to Claude.", answer,
+             {"project_id": {"type": "integer"}, "answer": {"type": "string"}}, ("project_id", "answer")),
+        Tool("assistant_claude_report", "Report what a Claude session did",
+             "At the end of a scheduled Claude session: what you did, in one or two sentences (and the project). "
+             "Shows on his board under Claude.", claude_report,
+             {"summary": {"type": "string"}, "project_id": {"type": "integer"}}, ("summary",)),
         Tool("assistant_add_todo", "Add a to-do", "A to-do or reminder, optionally on a date.", add_todo,
              {"title": {"type": "string"}, "date": DATE, "notes": {"type": "string"}}, ("title",)),
         Tool("assistant_update_todo", "Change a to-do", "New title, date (empty clears it) or notes.", update_todo,
