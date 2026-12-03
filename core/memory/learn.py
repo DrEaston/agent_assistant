@@ -145,7 +145,7 @@ def ready(db, user_id, now=None):
     mark = mark[0] if mark else 0
     rows = conn.execute(
         "SELECT id, at, said, reply FROM dieter_conversations WHERE user_id = ? AND id > ? AND error = '' "
-        "AND said NOT LIKE '(private:%' ORDER BY id", (user_id, mark)).fetchall() if _has_log(conn) else []
+        "AND said NOT LIKE '(private:%' AND said NOT LIKE '(coach view:%' ORDER BY id", (user_id, mark)).fetchall() if _has_log(conn) else []
     normal = [{"id": r["id"], "at": _parse_at(r["at"]), "said": r["said"], "reply": r["reply"]} for r in rows]
     pending = []
     for r in conn.execute("SELECT id, at, secret FROM dieter_memory_pending WHERE user_id = ? ORDER BY id",
