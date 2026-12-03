@@ -196,7 +196,11 @@ class ChatPageTests(unittest.TestCase):
                 mock.patch.dict(chat_routes._setup, {"dispatch": started.append}):
             me.post(f"/chat/api/{chat_id}/send", json={"text": "fix the shopping page", "client_id": "m1"})
             self.assertEqual([t["name"] for t in self.extra["tools"]], ["hand_to_claude_code"])
-            said = self.extra["call"]["hand_to_claude_code"]({"request": "Fix the shopping page layout"})
+            token = set_current_user_id(self.users[0])  # as during his request, when the model calls it
+            try:
+                said = self.extra["call"]["hand_to_claude_code"]({"request": "Fix the shopping page layout"})
+            finally:
+                reset_current_user_id(token)
             self.assertIn("Claude Code", said)
             self.assertEqual(len(started), 1)
             with mock.patch.dict(chat_routes._setup, {"private": lambda unlock: True}):

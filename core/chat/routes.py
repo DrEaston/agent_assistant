@@ -158,7 +158,7 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
     except NotFound:
         return JSONResponse({"error": "That conversation isn't here any more."}, status_code=404)
     if done and done["reply"] is not None:
-        return {"reply": done["reply"], "do": done["do"]}
+        return {"reply": done["reply"], "do": done["do"], "building": False}
     private = bool(_setup["private"](unlock))
     if not done:
         chats.add(chat_id, "user", text, private=private, client_id=client_id)
