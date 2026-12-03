@@ -493,6 +493,7 @@ body.has-dock { padding-bottom: calc(7.5rem + env(safe-area-inset-bottom, 0px));
 .ask-msg.me { align-self: flex-end; background: var(--accent); color: var(--on-accent); }
 .ask-msg.dieter { align-self: flex-start; background: var(--tag-bg); }
 .ask-link { font-weight: 700; }
+.ask-lock { padding: var(--s2) var(--s4); border-bottom: 1px solid var(--line); }
 .ask-confirm { display: flex; gap: var(--s2); padding: 0 var(--s4) var(--s3); }
 .ask-form { padding: var(--s3) var(--s4) calc(var(--s3) + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: var(--s2); }
 .ask-form textarea { min-height: 3.2rem; resize: none; }

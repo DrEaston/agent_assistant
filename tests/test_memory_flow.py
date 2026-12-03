@@ -2,17 +2,19 @@
 Each person only ever sees their own notes."""
 
 import json
+import os
 import secrets
 import unittest
 import uuid
 import warnings
 from datetime import datetime, timedelta
 from types import SimpleNamespace as NS
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
 from core.connector import chat, oauth
-from core.memory import connector as memory_connector
+from core.memory import connector as memory_connector, crypto
 from database import reset_current_user_id, set_current_user_id
 
 
@@ -42,7 +44,10 @@ class MemoryFlowTests(unittest.TestCase):
         cls.auth = oauth.OAuth(cls.db, lambda uid: dict(cls.db.get_user_by_id(uid) or {}) or None)
 
     def setUp(self):
-        """Two fresh people for each test: him, and a visiting coach."""
+        """Two fresh people for each test: him, and a visiting coach. Dieter's memory key is set."""
+        key = mock.patch.dict(os.environ, {crypto.ENV: crypto.new_key()})
+        key.start()
+        self.addCleanup(key.stop)
         self.users, self.tokens = [], []
         for name in ("Memory Keeper", "Visiting Coach"):
             user_id = self.db.create_user(f"memory-{uuid.uuid4().hex[:8]}@example.com", name, "x", "member")
@@ -159,6 +164,66 @@ class MemoryFlowTests(unittest.TestCase):
             self.assertNotIn("tempo", claude.seen[0]["messages"][-1]["content"])
         finally:
             reset_current_user_id(token)
+
+
+    def test_restricted_notes_open_only_with_his_unlock(self):
+        mine = self.browser(0)
+        mine.post("/memory/add", data={"text": "Sees a specialist for his knee", "kind": "about",
+                                       "level": "restricted"})
+        mine.post("/memory/add", data={"text": "Sister lives in Denver", "kind": "about", "level": "private"})
+        self.assertIn("Sees a specialist", mine.get("/memory").text)  # his page shows it to him
+        self.assertEqual(mine.get("/memory/api/status").json()["restricted"], 1)
+
+        # ChatGPT and Claude through the connector: private only by search, restricted never.
+        self.assertEqual([n["text"] for n in self.tool("memory_list")["notes"]], [])
+        self.assertEqual(self.tool("memory_search", query="denver")["notes"][0]["level"], "private")
+        self.assertEqual(self.tool("memory_search", query="specialist knee")["notes"], [])
+        # Nor through the general data look-up.
+        from core.connector import lookup
+        views, _ = lookup.plan_views(self.db.connect(), self.users[0])
+        self.assertFalse([t for t in views if t.startswith("dieter_memory")])
+
+        grant = mine.post("/memory/api/unlock").json()
+        self.assertEqual(grant["minutes"], 30)
+        self.assertEqual(self.tool("memory_search", query="specialist knee")["notes"], [])  # still not the connector
+        token = set_current_user_id(self.users[0])
+        try:
+            with memory_connector.access("chat", grant["token"]) as unlocked:
+                self.assertTrue(unlocked)
+                self.assertIn("specialist", memory_connector.context())
+            with memory_connector.access("chat", "") as unlocked:
+                self.assertFalse(unlocked)
+                self.assertNotIn("specialist", memory_connector.context())
+            with memory_connector.access("assistant", grant["token"]) as unlocked:
+                self.assertFalse(unlocked)
+        finally:
+            reset_current_user_id(token)
+        token = set_current_user_id(self.users[1])  # someone else holding his grant gets nothing
+        try:
+            with memory_connector.access("chat", grant["token"]) as unlocked:
+                self.assertFalse(unlocked)
+        finally:
+            reset_current_user_id(token)
+
+        # While unlocked, Ask Dieter's log keeps neither side of the exchange.
+        with mock.patch.object(self.api, "dieter_action_route",
+                               return_value={"assistant_message": "About your knee...", "model": "claude"}):
+            mine.post("/api/dieter/action", json={"content": "how is my knee thing going", "page_url": "/memory",
+                                                  "memory_unlock": grant["token"]})
+            mine.post("/api/dieter/action", json={"content": "plain question", "page_url": "/memory"})
+        logged = self.db.connect().execute(
+            "SELECT said, reply FROM dieter_conversations WHERE user_id = ? ORDER BY id", (self.users[0],)).fetchall()
+        self.assertNotIn("knee", json.dumps([dict(r) for r in logged]))
+        self.assertEqual(logged[-1]["said"], "plain question")
+
+        mine.post("/memory/api/lock", json={"token": grant["token"]})
+        token = set_current_user_id(self.users[0])
+        try:
+            with memory_connector.access("chat", grant["token"]) as unlocked:
+                self.assertFalse(unlocked)
+        finally:
+            reset_current_user_id(token)
+        self.assertIn("You unlocked restricted memories", mine.get("/memory").text)
 
 
 if __name__ == "__main__":

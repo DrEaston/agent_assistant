@@ -24,6 +24,10 @@
     <h2 id="ask-title">Ask Dieter</h2>
     <button type="button" class="quiet icon-button" id="ask-close" aria-label="Close">✕</button>
   </div>
+  <div class="ask-lock row spread" id="ask-lock" hidden>
+    <span class="small muted" id="ask-lock-text"></span>
+    <button type="button" class="quiet" id="ask-lock-button"></button>
+  </div>
   <div class="ask-log" id="ask-log" aria-live="polite">
     <p class="muted small" id="ask-hint">Ask a question or tell Dieter what to change. Dieter can see this page.</p>
   </div>
@@ -52,6 +56,53 @@
   const confirmBox = $("ask-confirm"), mic = $("ask-mic"), micLabel = $("ask-mic-label");
   const KEEP_CHAT_ON = ["/apps/recipes", "/apps/assistant", "/projects"];  // pages with Dieter's chat: the conversation follows you there
   const history = [];
+  // Restricted memories (core/memory): only this browser can unlock them, for a while; the grant never reaches a model.
+  const UNLOCK_KEY = "dieter-memory-unlock";
+  let memory = { restricted: 0, minutes: 30, checked: false };
+  function unlockGrant() {
+    try {
+      const grant = JSON.parse(sessionStorage.getItem(UNLOCK_KEY) || "null");
+      if (grant && grant.until > Date.now()) return grant;
+      sessionStorage.removeItem(UNLOCK_KEY);
+    } catch (e) {}
+    return null;
+  }
+  function showLock() {
+    const bar = $("ask-lock"), grant = unlockGrant();
+    bar.hidden = !memory.restricted && !grant;
+    if (grant) {
+      $("ask-lock-text").textContent = "Restricted memories unlocked for this chat.";
+      $("ask-lock-button").textContent = "Lock";
+    } else {
+      $("ask-lock-text").textContent = memory.restricted + " restricted " + (memory.restricted === 1 ? "memory" : "memories") + " hidden from Dieter.";
+      $("ask-lock-button").textContent = "Unlock for " + memory.minutes + " min";
+    }
+  }
+  async function checkMemory() {
+    if (memory.checked) return showLock();
+    memory.checked = true;
+    try {
+      const r = await fetch("/memory/api/status");
+      if (r.ok) Object.assign(memory, await r.json());
+    } catch (e) {}
+    showLock();
+  }
+  async function toggleLock() {
+    const grant = unlockGrant();
+    try {
+      if (grant) {
+        sessionStorage.removeItem(UNLOCK_KEY);
+        await fetch("/memory/api/lock", { method: "POST", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ token: grant.token }) });
+      } else {
+        const r = await fetch("/memory/api/unlock", { method: "POST" });
+        const data = await r.json();
+        if (!r.ok) { say("dieter", data.error || "I couldn't unlock them."); return; }
+        sessionStorage.setItem(UNLOCK_KEY, JSON.stringify({ token: data.token, until: Date.now() + data.minutes * 60000 }));
+      }
+    } catch (e) {}
+    showLock();
+  }
   const shown = [];        // what's in the log, to bring back on the next page: {role, text} or {card}
   let pending = null;      // {content, token, plan} while Dieter waits for a yes
   let recorder = null, chunks = [], stream = null;
@@ -59,6 +110,7 @@
   function open(startListening) {
     if (!sheet.open) fetch("/api/dieter/warm", { method: "POST" }).catch(() => {});  // get Dieter ready
     if (!sheet.open) sheet.showModal();
+    checkMemory();
     if (startListening) toggleMic(); else input.focus();
     follow();
   }
@@ -104,6 +156,7 @@
           confirmation_token: confirming ? pending.token : "",
           previous_action_plan: confirming ? (pending.previous || "") : (pending ? pending.plan : ""),
           conversation_history: history.slice(-8),
+          memory_unlock: (unlockGrant() || {}).token || "",
         }),
       });
       const data = await r.json();
@@ -168,6 +221,7 @@
 
   $("ask-open").addEventListener("click", () => open(false));
   $("ask-close").addEventListener("click", () => sheet.close());
+  $("ask-lock-button").addEventListener("click", toggleLock);
   sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.close(); });
   form.addEventListener("submit", (e) => { e.preventDefault(); send(input.value.trim(), false); });
   input.addEventListener("keydown", (e) => {

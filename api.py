@@ -325,7 +325,15 @@ def dieter_chat_log(summary, said, page_url):
                                reporter_email="", raw_feedback=f"Asked Dieter: {said}\n\nWhat it couldn't do: {summary}")
 
 
-DIETER_CHAT.log_for_later = dieter_chat_log
+def _dieter_chat_log_unless_private(summary, said, page_url):
+    """While restricted memories are unlocked, what he said may hold one: the report says only that it was private."""
+    from core.memory import store as memory_store
+    if memory_store.UNLOCKED.get():
+        summary, said = "(something asked in a private chat; not saved)", "(private chat)"
+    dieter_chat_log(summary, said, page_url)
+
+
+DIETER_CHAT.log_for_later = _dieter_chat_log_unless_private
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",
                      "/logbook", "/media", "/apps/studio", "/apps/issues", "/memory")
@@ -739,6 +747,7 @@ class DieterActionMessage(BaseModel):
     confirmation_token: str = ""
     previous_action_plan: str = ""
     conversation_history: Optional[List[dict]] = None
+    memory_unlock: str = ""  # Ask Dieter's unlock grant for restricted memories (core/memory), from his browser only
 
 class CctRoadmapUpdateMessage(BaseModel):
     author_name: str = ""
@@ -4547,8 +4556,11 @@ def dieter_chat_warm():
 def dieter_chat_reply(message):
     user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
     try:
-        result = connector_run_as(user, lambda: dieter_chat.answer(
-            DIETER_CHAT, message.content, message.conversation_history or [], message.page_url, message.page_title))
+        def answer():
+            with memory_connector.access("chat", message.memory_unlock):
+                return dieter_chat.answer(DIETER_CHAT, message.content, message.conversation_history or [],
+                                          message.page_url, message.page_title)
+        result = connector_run_as(user, answer)
     except Exception as exc:
         print(f"Warning: Dieter's chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I lost my train of thought. Try that again?", "changed_fields": [],
@@ -4584,21 +4596,26 @@ def kitchen_recipe_restore(meal_id: int, change_id: int):
 
 @app.post("/api/dieter/action")
 def api_dieter_action(message: DieterActionMessage):
-    """Ask Dieter: answer, then save the exchange (core/conversations.py) so Claude can see what went wrong."""
+    """Ask Dieter: answer, then save the exchange (core/conversations.py) so Claude can see what went wrong.
+    While he has restricted memories unlocked, the words aren't saved (they may repeat a restricted note)."""
+    private = memory_connector.store().is_unlocked(message.memory_unlock)
+    said = "(private: restricted memories were unlocked; not saved)" if private else message.content
     try:
         result = dieter_action_route(message)
     except Exception as exc:
-        core_conversations.add(db, user_id=get_current_user_id(), said=message.content, page_url=message.page_url,
+        core_conversations.add(db, user_id=get_current_user_id(), said=said, page_url=message.page_url,
                                page_title=message.page_title, answered_by="error", error=repr(exc))
         raise
     if isinstance(result, dict):
         handled_by = result.get("model") or next((key for key in result if key.endswith("_context")), "") or "other"
-        core_conversations.add(db, user_id=get_current_user_id(), said=message.content,
-                               reply=str(result.get("assistant_message") or ""), answered_by=handled_by,
+        core_conversations.add(db, user_id=get_current_user_id(),
+                               said=said,
+                               reply="" if private else str(result.get("assistant_message") or ""),
+                               answered_by=handled_by,
                                page_url=message.page_url, page_title=message.page_title,
                                actions=[a.get("type", "") for a in result.get("do") or [] if isinstance(a, dict)])
     else:
-        core_conversations.add(db, user_id=get_current_user_id(), said=message.content, page_url=message.page_url,
+        core_conversations.add(db, user_id=get_current_user_id(), said=said, page_url=message.page_url,
                                page_title=message.page_title, answered_by=type(result).__name__)
     return result
 
