@@ -49,8 +49,9 @@ import zlib
 from datetime import date, timedelta
 from .clock import today as local_today
 
-VERSION = 13                        # bump when the summary changes: older rows are read again
-                                    # (12: Strava runs use his watch laps too; 13: auto-lap splits joined)
+VERSION = 14                        # bump when the summary changes: older rows are read again
+                                    # (12: Strava runs use his watch laps too; 13: auto-lap splits joined;
+                                    # 14: each rep's grade, for hill credit)
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS tr_run_speed (
         user_id INTEGER NOT NULL, external_id TEXT NOT NULL, day TEXT NOT NULL, version INTEGER DEFAULT 0,
@@ -95,7 +96,9 @@ METERS_PER_MILE = 1609.344
 
 COLUMNS = (("version", "INTEGER DEFAULT 0"), ("efforts_json", "TEXT DEFAULT '[]'"), ("best5_mps", "REAL"),
            ("hist_json", "TEXT DEFAULT '{}'"), ("bests_json", "TEXT DEFAULT '{}'"), ("series", "TEXT DEFAULT ''"),
-           ("durs_json", "TEXT DEFAULT '{}'"))
+           ("durs_json", "TEXT DEFAULT '{}'"), ("alt_read", "INTEGER DEFAULT 0"))
+# alt_read: its kept series was read with elevation (Strava's altitude stream, or the FIT file's), even if the run had
+# none (a treadmill). Runs with fast stretches read before that are read from Strava once more (_waiting).
 
 
 def ensure(db):
@@ -528,6 +531,123 @@ def near_top_metres(hist, vmax):
     return sum(metres for seconds, metres, v in _bands(hist) if v >= 0.9 * vmax)
 
 
+# ---------------------------------------------------------------- hills
+#
+# Speed points come from pace, so an uphill rep scored as easier than it was (10 x 300 m up a steady 5% hill on
+# Oct 17, 2024: 214 points as run). An uphill rep is scored at its flat-equivalent pace: actual speed x (1 + 0.03 x
+# grade%), about the rise in effort (Curtis's own rule; Minetti's energy-cost curve, x1.30 at 5%, made those reps
+# 3:39/mi, faster than his flat 200s). Capped at his best flat pace for a rep that long. Near-sprint running is leg
+# stress, so uphill reps count at their real ground speed; fast downhill running loads the legs more, so its
+# near-sprint metres count x(1 + 0.03 x |grade%|).
+
+HILL_GRADE = 3.0          # % grade, either way, before a rep counts as a hill
+HILL_PER_PERCENT = 0.03   # effort per % of grade
+GRADE_ENDS = 3            # s: elevation at each end of a rep is the average over this many seconds either side
+CAP_SHARE = (0.67, 1.5)   # "a rep that long": flat reps from 2/3 to 1.5 x its distance
+
+
+def rep_grade(effort, times, alts):
+    """A rep's average grade in % (climb / distance over the whole rep; the elevation at each end averaged over a few
+    seconds, since a single reading wobbles), or None without elevation."""
+    if not alts or not effort.get("metres"):
+        return None
+    start, end = effort["at"], effort["at"] + effort["seconds"]
+
+    def near(at):
+        found = [a for t, a in zip(times, alts) if a is not None and abs(t - at) <= GRADE_ENDS]
+        return sum(found) / len(found) if found else None
+
+    a, b = near(start), near(end)
+    if a is None or b is None:
+        return None
+    return round((b - a) / effort["metres"] * 100, 1)
+
+
+def add_grades(efforts, times, speeds, alts):
+    """Give each rep its grade; a hill rep (|grade| >= HILL_GRADE) also keeps its own speed histogram, so its
+    hill credit can be scored at whatever threshold pace and top speed he has then."""
+    for e in efforts:
+        grade = rep_grade(e, times, alts)
+        if grade is None:
+            continue
+        e["grade"] = grade
+        if abs(grade) >= HILL_GRADE:
+            inside = [(t, v) for t, v in zip(times, speeds) if e["at"] <= t <= e["at"] + e["seconds"]]
+            e["hist"] = histogram([t for t, _ in inside], [v for _, v in inside])
+
+
+def uphill(e):
+    return (e.get("grade") or 0) >= HILL_GRADE
+
+
+def downhill(e):
+    return (e.get("grade") or 0) <= -HILL_GRADE
+
+
+def hill_factor(e):
+    return 1 + HILL_PER_PERCENT * abs(e.get("grade") or 0)
+
+
+def flat_reps(runs):
+    """[(metres, m/s)] for his flat reps in these runs (no grade known counts as flat): the caps."""
+    return [(e["metres"], e["avg_mps"]) for r in runs for e in r["efforts"]
+            if e.get("metres") and e.get("avg_mps") and not uphill(e) and not downhill(e)]
+
+
+def flat_cap(e, flats, vmax=None):
+    """His best flat speed for a rep this long, or his top speed when he has no flat rep near that length."""
+    near = [v for m, v in flats or [] if CAP_SHARE[0] * e["metres"] <= m <= CAP_SHARE[1] * e["metres"]]
+    return max(near) if near else vmax
+
+
+def flat_factor(e, flats, vmax=None):
+    """What an uphill rep's speeds are multiplied by: 1 + 0.03 x grade, held to his best flat speed for its length
+    (never below 1)."""
+    factor = hill_factor(e)
+    cap = flat_cap(e, flats, vmax)
+    if cap and e.get("avg_mps"):
+        factor = min(factor, cap / e["avg_mps"])
+    return max(1.0, factor)
+
+
+def hill_points(efforts, cs, flats=None, vmax=None):
+    """Speed points uphill reps add over their as-run score: each speed band scored at flat-equivalent speed."""
+    if not cs:
+        return 0.0
+    extra = 0.0
+    for e in efforts:
+        if not uphill(e) or not e.get("hist"):
+            continue
+        f = flat_factor(e, flats, vmax)
+        for seconds, metres, v in _bands(e["hist"]):
+            extra += max(0.0, v * f - cs) * seconds - max(0.0, v - cs) * seconds
+    return extra
+
+
+def downhill_near(efforts, vmax):
+    """Near-sprint metres downhill reps add: their near-sprint metres x 0.03 x |grade%|."""
+    return sum(near_top_metres(e["hist"], vmax) * (hill_factor(e) - 1)
+               for e in efforts if downhill(e) and e.get("hist"))
+
+
+def run_load(hist, efforts, model):
+    """(speed points or None without a threshold pace, near-sprint metres) for one run, hills included."""
+    cs, vmax, flats = model.get("cs"), model.get("vmax"), model.get("flats")
+    points = d_prime_used(hist, cs) + hill_points(efforts, cs, flats, vmax) if cs else None
+    return points, near_top_metres(hist, vmax) + downhill_near(efforts, vmax)
+
+
+def hill_view(e, model):
+    """For the run page: {grade, flat_pace (uphill), capped, near_factor (downhill)}, or None on the flat."""
+    if uphill(e):
+        f = flat_factor(e, model.get("flats"), model.get("vmax"))
+        return {"grade": e["grade"], "flat_pace": pace(e["avg_mps"] * f),
+                "capped": f < hill_factor(e) - 1e-9}
+    if downhill(e):
+        return {"grade": e["grade"], "near_factor": round(hill_factor(e), 2)}
+    return None
+
+
 # ---------------------------------------------------------------- reading runs from Strava
 
 
@@ -535,13 +655,16 @@ LL_STEP = 3   # route points kept: every 3rd sample
 
 
 def pack(streams):
-    """Strava streams -> compact text: times (s), speed (cm/s), distance (dm), heart rate, route every LL_STEP."""
+    """Strava streams -> compact text: times (s), speed (cm/s), distance (dm), elevation (dm), heart rate, route every
+    LL_STEP."""
     get = lambda k: (streams.get(k) or {}).get("data") or []
     times, speeds, dists, hr, ll = get("time"), get("velocity_smooth"), get("distance"), get("heartrate"), get("latlng")
+    alts = get("altitude")
     n = len(times)
     series = {"t": [int(t) for t in times],
               "v": [None if v is None else round(v * 100) for v in (speeds + [None] * n)[:n]],
               "d": [None if d is None else round(d * 10) for d in (dists + [None] * n)[:n]],
+              "a": [None if a is None else round(a * 10) for a in (alts + [None] * n)[:n]] if alts else [],
               "hr": [None if h is None else int(h) for h in (hr + [None] * n)[:n]] if hr else [],
               "ll": [[round(p[0], 5), round(p[1], 5)] if p else None for p in ll[::LL_STEP]] if ll else []}
     if streams.get("laps"):   # laps he pressed on his watch (COROS runs): [{start, seconds, metres}]
@@ -550,12 +673,14 @@ def pack(streams):
 
 
 def unpack(text):
-    """compact text -> {t, v (m/s), d (m), hr, ll} lists; {} when there's nothing."""
+    """compact text -> {t, v (m/s), d (m), a (m), hr, ll} lists; {} when there's nothing. alt_read: it was read with
+    elevation in mind (kept since version 14), whether or not the run had any."""
     if not text:
         return {}
     s = json.loads(zlib.decompress(base64.b64decode(text)))
     return {"t": s["t"], "v": [None if v is None else v / 100 for v in s["v"]],
             "d": [None if d is None else d / 10 for d in s["d"]], "hr": s.get("hr") or [], "ll": s.get("ll") or [],
+            "a": [None if a is None else a / 10 for a in s.get("a") or []], "alt_read": "a" in s,
             "laps": s.get("laps") or []}
 
 
@@ -563,6 +688,7 @@ def summarize(series, easy=None):
     """Everything kept about one run, from its series."""
     times, speeds, dists = series.get("t") or [], series.get("v") or [], series.get("d") or []
     efforts, usual = find_efforts(times, speeds, dists, easy, series.get("laps"))
+    add_grades(efforts, times, speeds, series.get("a"))
     return {"strides": sum(1 for e in efforts if e["kind"] == "stride"), "efforts_json": json.dumps(efforts),
             "stride_mps": stride_speed(efforts), "usual_mps": usual, "best5_mps": top_speed(times, speeds),
             "hist_json": json.dumps(histogram(times, speeds)), "bests_json": json.dumps(best_efforts(times, dists, speeds)),
@@ -604,7 +730,7 @@ def _store(db, user_id, external_id, day, packed, easy):
     if series and not series.get("laps"):   # a Strava run: his laps come with its details
         series["laps"] = strava_laps(db, user_id, external_id, series.get("t") or [])
     row = {"user_id": user_id, "external_id": str(external_id), "day": str(day)[:10], "version": VERSION,
-           "series": packed, **summarize(series, easy)}
+           "series": packed, "alt_read": int(bool(series.get("alt_read"))), **summarize(series, easy)}
     conn = ensure(db)
     conn.execute(f"INSERT OR REPLACE INTO tr_run_speed ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
                  list(row.values()))
@@ -617,8 +743,8 @@ AT_ONCE = 5   # runs asked of Strava at the same time (each takes about a second
 def _fetch(sync, token, external_id):
     from .strava import API
 
-    return sync.call(f"{API}/activities/{external_id}/streams?keys=time,velocity_smooth,distance,heartrate,latlng"
-                     "&key_by_type=true", token=token)
+    return sync.call(f"{API}/activities/{external_id}/streams?keys=time,velocity_smooth,distance,heartrate,latlng,"
+                     "altitude&key_by_type=true", token=token)
 
 
 def analyze(sync, user_id, external_id, day):
@@ -651,8 +777,11 @@ def _waiting(db, user_id, limit, today=None):
            LEFT JOIN tr_run_speed s ON s.user_id = w.user_id AND s.external_id = w.external_id
            WHERE w.user_id = ? AND w.source = 'strava' AND w.workout_category LIKE 'run%'
              AND COALESCE(w.strava_deleted_at, '') = '' AND w.started_at >= ?
-             AND (s.external_id IS NULL OR (s.version < ? AND COALESCE(s.series, '') = ''))
-           ORDER BY w.started_at DESC LIMIT ?""", (user_id, since, VERSION, limit)).fetchall()
+             AND (s.external_id IS NULL OR (s.version < ? AND COALESCE(s.series, '') = '')
+                  OR (s.version >= ? AND COALESCE(s.alt_read, 0) = 0 AND COALESCE(s.series, '') != ''
+                      AND COALESCE(s.efforts_json, '[]') NOT IN ('[]', '')))
+           ORDER BY w.started_at DESC LIMIT ?""", (user_id, since, VERSION, VERSION, limit)).fetchall()
+    # The last line: runs with fast stretches kept before elevation was read, read once more for their reps' grades.
 
 
 def stale_count(db, user_id):
@@ -729,6 +858,32 @@ def fill(sync, user_id, limit=5):
     out = Filled(done + reworked)
     out.limited = limited
     return out
+
+
+def read_now(sync, user_id, external_id):
+    """Read one Strava run straight away when its streams (with elevation) aren't kept: fill() only goes back
+    LOOKBACK_WEEKS, so an older run's page asks for it here. True when it was read. A run Strava had nothing for
+    (saved empty) isn't asked again."""
+    ensure(db := sync.db)
+    row = db.connect().execute("SELECT version, series, alt_read FROM tr_run_speed WHERE user_id = ? AND "
+                               "external_id = ?", (user_id, str(external_id))).fetchone()
+    if row and ((row["series"] and row["alt_read"]) or (not row["series"] and row["version"] >= 6)):
+        return False
+    w = db.connect().execute(
+        "SELECT substr(COALESCE(NULLIF(started_at_local, ''), started_at), 1, 10) AS day FROM trainer_imported_workouts "
+        "WHERE user_id = ? AND source = 'strava' AND external_id = ? AND workout_category LIKE 'run%' AND "
+        "COALESCE(strava_deleted_at, '') = ''", (user_id, str(external_id))).fetchone()
+    if not w:
+        return False
+    from .strava import StravaError
+
+    try:
+        analyze(sync, user_id, external_id, w["day"])
+    except StravaError as exc:
+        if "404" not in str(exc):
+            raise
+        _save_empty(db, user_id, external_id, w["day"])
+    return True
 
 
 def _save_empty(db, user_id, external_id, day):
@@ -851,7 +1006,7 @@ def model_at(runs, end, races=None):
     measured = " and " in how or how == "from your best efforts"
     source = "measured" if measured else ("yours" if own else "typical")
     return {"cs": cs, "d_prime": d_prime, "vmax": vmax, "how": how, "d_prime_typical": bool(cs) and source == "typical",
-            "d_prime_source": source if cs else ""}
+            "d_prime_source": source if cs else "", "flats": flat_reps(window)}
 
 
 def load_status(load, fitness, over):
@@ -876,12 +1031,13 @@ def weekly(db, user_id, week_starts, races=None):
         end = w + timedelta(days=6)
         model = model_at(runs, end, races)
         week_runs = [r for r in runs if w <= r["day"] <= end]
-        per_run = [(d_prime_used(r["hist"], model["cs"]), r) for r in week_runs]
+        loads = [(run_load(r["hist"], r["efforts"], model), r) for r in week_runs]
+        per_run = [(points or 0.0, r) for (points, _), r in loads]
         used = sum(u for u, _ in per_run)
         top_run = max(per_run, key=lambda x: x[0], default=(0, None))[1]
         run_points = [{"id": r["id"], "day": r["day"], "points": round(u) if model["cs"] else None,
                        "summary": summary(r["efforts"])} for u, r in per_run]
-        near = sum(near_top_metres(r["hist"], model["vmax"]) for r in week_runs)
+        near = sum(n for (_, n), _ in loads)
         efforts = [e for r in week_runs for e in r["efforts"]]
         strides = [e["top_mps"] for e in efforts if e["kind"] == "stride"]
         kinds = {}
@@ -946,7 +1102,8 @@ def recent(db, user_id, limit=10, fast_only=False, races=None):
     """His latest runs with what was fast in them and their speed points (at today's threshold pace):
     [{id, day, title, miles, summary, points}]."""
     ensure(db)
-    cs = model_at(_rows(db, user_id, local_today() - timedelta(weeks=FIT_WEEKS)), local_today(), races)["cs"]
+    model = model_at(_rows(db, user_id, local_today() - timedelta(weeks=FIT_WEEKS)), local_today(), races)
+    cs = model["cs"]
     rows = db.connect().execute(
         f"""SELECT s.external_id, s.day, s.efforts_json, s.hist_json, w.title, w.distance_meters
             FROM tr_run_speed s LEFT JOIN trainer_imported_workouts w
@@ -956,7 +1113,8 @@ def recent(db, user_id, limit=10, fast_only=False, races=None):
     return [{"id": r["external_id"], "day": r["day"], "title": r["title"] or "Run",
              "miles": round((r["distance_meters"] or 0) / METERS_PER_MILE, 1),
              "summary": summary(json.loads(r["efforts_json"] or "[]")),
-             "points": round(d_prime_used(json.loads(r["hist_json"] or "{}"), cs)) if cs else None} for r in rows]
+             "points": round(run_load(json.loads(r["hist_json"] or "{}"), json.loads(r["efforts_json"] or "[]"),
+                                      model)[0]) if cs else None} for r in rows]
 
 
 def week_runs(db, user_id, monday, races=None):

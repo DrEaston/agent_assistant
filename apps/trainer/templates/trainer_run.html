@@ -17,7 +17,7 @@
     {% if r.groups %}<p><strong>{% for g in r.groups %}{{ g.text }}{{ "; " if not loop.last }}{% endfor %}</strong></p>
     {% elif r.has_series %}<p class="muted">An easy run: nothing faster than your fast-running line.</p>{% endif %}
     {% if r.map %}<div class="row"><a class="button quiet" href="/apps/trainer/run/{{ r.id }}/share">Screenshot</a></div>{% endif %}
-    {% if not r.has_series %}{% call ui.banner("info") %}The details for this run haven't been read from Strava yet. Tap Sync now on the Log page.{% endcall %}{% endif %}
+    {% if not r.has_series %}{% call ui.banner("info") %}The details for this run couldn't be read from Strava just now. Try again in a few minutes.{% endcall %}{% endif %}
   </div>
 
   {% if checkin_run and not trainer_viewing %}
@@ -85,12 +85,15 @@
   {% if r.efforts %}
   {% call ui.section("Fast stretches") %}
   <div class="table-scroll card"><table class="data-table">
-    <tr><th class="num">#</th><th>What</th><th class="num">Distance</th><th class="num">Time</th><th class="num">Pace</th><th class="num">Top</th><th class="num">Rest after</th></tr>
+    <tr><th class="num">#</th><th>What</th><th class="num">Distance</th><th class="num">Time</th><th class="num">Pace</th><th class="num">Top</th><th class="num">Rest after</th>{% if r.hill_reps %}<th>Hill</th>{% endif %}</tr>
     {% for e in r.efforts %}
     <tr><td class="num">{% if r.samples %}<button type="button" class="quiet" data-at="{{ e.at }}" data-seconds="{{ e.seconds }}" aria-label="Show fast stretch {{ e.n }} on the graph">#{{ e.n }}</button>{% else %}{{ e.n }}{% endif %}</td><td>{{ e.kind }}</td><td class="num">{{ e.metres }} m</td><td class="num">{{ e.time }}</td>
-      <td class="num">{{ e.pace }}/mi</td><td class="num">{{ e.top_pace }}</td><td class="num">{{ e.rest_text or "–" }}</td></tr>
+      <td class="num">{{ e.pace }}/mi</td><td class="num">{{ e.top_pace }}</td><td class="num">{{ e.rest_text or "–" }}</td>
+      {% if r.hill_reps %}<td class="small">{% if e.hill and e.hill.flat_pace %}+{{ e.hill.grade }}% · scored as {{ e.hill.flat_pace }}/mi flat{% if e.hill.capped %} (your best flat){% endif %}
+        {% elif e.hill %}{{ e.hill.grade }}% · near-sprint ×{{ e.hill.near_factor }}{% else %}–{% endif %}</td>{% endif %}</tr>
     {% endfor %}
   </table></div>
+  {% if r.hill_reps %}<p class="small muted">Uphill reps (3% or steeper) score speed load at their flat-equivalent pace: pace ÷ (1 + 0.03 × grade), held to your best flat pace for a rep that long. Their near-sprint metres use your real speed. Downhill reps' near-sprint metres count extra (× 1 + 0.03 × grade).</p>{% endif %}
   {% endcall %}
   {% endif %}
 
