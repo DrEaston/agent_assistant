@@ -429,10 +429,43 @@ def _dieter_chat_log_unless_private(summary, said, page_url):
 
 
 DIETER_CHAT.log_for_later = _dieter_chat_log_unless_private
+
+# The Chat page (core/chat, docs/chat_plan.md): Dieter's chat with room, saved conversations. Household only.
+from core.chat import routes as chat_routes  # noqa: E402
+
+
+def _chat_page_answer(text, history, page_url, unlock):
+    user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
+
+    def answer():
+        with memory_connector.access("chat", unlock):
+            return dieter_chat.answer(DIETER_CHAT, text, history, page_url, "Chat", room=True)
+    return connector_run_as(user, answer)
+
+
+def _chat_page_allowed(request):
+    user_row = db.get_user_by_id(get_current_user_id()) if get_current_user_id() else None
+    return bool(user_row) and not is_runner(user_row) and not is_passcode_coach(user_row)
+
+
+def _chat_page_logged(said, reply, page_url, private):
+    """Like Ask Dieter's log: the memory pass learns from it; while unlocked, only kept encrypted until it's read."""
+    core_conversations.add(db, user_id=get_current_user_id(),
+                           said="(private: restricted memories were unlocked; not saved)" if private else said,
+                           reply="" if private else reply, answered_by="claude", page_url=page_url, page_title="Chat",
+                           actions=[])
+    if private:
+        memory_learn.record_private(db, get_current_user_id(), said, reply)
+    memory_learn.maybe_start(db, memory_connector.store(), get_current_user_id())
+
+
+chat_routes.configure(db, _chat_page_answer, allowed=_chat_page_allowed,
+                      private=lambda unlock: memory_connector.store().is_unlocked(unlock), after=_chat_page_logged)
+app.include_router(chat_routes.router)
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",
                      "/logbook", "/media", "/apps/studio", "/apps/issues", "/memory",
-                     "/notifications")
+                     "/notifications", "/chat")
 app.include_router(connector_auth.router())
 app.include_router(connector_server.make_router(CONNECTOR_TOOLSETS, connector_auth.authenticate, connector_run_as,
                                                 signer=core_proxy.signer_user))
