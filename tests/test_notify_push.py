@@ -164,7 +164,7 @@ class PushPageTests(unittest.TestCase):
         self.assertIn("Notifications are on", sent[0])
         with mock.patch.dict(os.environ, {push.ENV: ""}):
             self.assertEqual(self.client.get("/notifications/api/push-key").status_code, 404)
-            self.assertIn("isn&#39;t set up", self.client.get("/notifications").text)
+            self.assertIn("isn't set up", self.client.get("/notifications").text)
         self.client.post("/notifications/api/unsubscribe", json={"endpoint": SUB["endpoint"]})
         self.assertEqual(pusher.devices(self.user_id), [])
 
