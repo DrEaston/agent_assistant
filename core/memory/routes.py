@@ -64,14 +64,50 @@ def back(message=None, error=None, anchor=""):
 @router.get("/memory")
 @on_page
 def memory_home(request: Request):
+    """The page. Each part loads on its own: one that fails is left out and logged (the kind of error and where,
+    never a note's text), so the rest still shows (Studio #57)."""
+    store = connector.store()
+    _quietly("starting the memory pass", lambda: _learn_soon(store))
+    try:
+        notes = store.notes()
+    except Exception as exc:
+        _log("notes", exc)
+        return render("memory_home.html", request, groups=[], count=0, to_check=[], access_log=[], done=None,
+                      error=f"Your notes couldn't load ({type(exc).__name__}). It's logged for Claude to fix; "
+                            "nothing was lost.")
+    groups = [(kind, label, [n for n in notes if n["kind"] == kind]) for kind, label in KINDS.items()]
+    try:
+        return render("memory_home.html", request, groups=groups, count=len(notes),
+                      to_check=_quietly("imported notes to check", lambda: store.notes(to_check=True), []),
+                      access_log=_quietly("the access log", store.access_log, []),
+                      done=request.query_params.get("done"), error=request.query_params.get("error"))
+    except Exception as exc:  # the page itself: say so plainly instead of a bare server error
+        _log("the page", exc)
+        return HTMLResponse(f"<!doctype html><title>Memory · Dieter</title><main><h1>Memory</h1><p>This page "
+                            f"couldn't show ({type(exc).__name__}). It's logged for Claude to fix; your notes are "
+                            f"safe. <a href=\"/\">Back to Today</a></p></main>", status_code=500)
+
+
+def _learn_soon(store):
     from . import learn
 
-    learn.current_user_start(connector.store().db, connector.store())
-    notes = connector.store().notes()
-    groups = [(kind, label, [n for n in notes if n["kind"] == kind]) for kind, label in KINDS.items()]
-    return render("memory_home.html", request, groups=groups, count=len(notes),
-                  to_check=connector.store().notes(to_check=True), access_log=connector.store().access_log(),
-                  done=request.query_params.get("done"), error=request.query_params.get("error"))
+    learn.current_user_start(store.db, store)
+
+
+def _log(what, exc):
+    import traceback
+
+    frames = traceback.extract_tb(exc.__traceback__)
+    where = "; ".join(f"{f.filename.rsplit('/', 1)[-1]}:{f.lineno} {f.name}" for f in frames[-4:])
+    print(f"Error: Memory page couldn't load {what}: {type(exc).__name__} at {where}")
+
+
+def _quietly(what, fn, default=None):
+    try:
+        return fn()
+    except Exception as exc:
+        _log(what, exc)
+        return default
 
 
 @router.post("/memory/add")
