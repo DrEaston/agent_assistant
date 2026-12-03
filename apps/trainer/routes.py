@@ -246,6 +246,10 @@ def run_page(external_id: str):
     if not external_id.isalnum():  # a Strava id, or a COROS label id
         raise HTTPException(status_code=404, detail="No such run.")
     s = store()
+    try:   # a run older than a year was never read (speed.fill goes back a year): read it now, once
+        speed.read_now(sync(), get_current_user_id(), external_id)
+    except Exception as exc:
+        print(f"Warning: couldn't read run {external_id} now: {exc}")
     r = runpage.explore(_state["db"], get_current_user_id(), external_id, races=plan.race_bests(s.settings()))
     if not r:
         raise HTTPException(status_code=404, detail="That run isn't in your log.")
