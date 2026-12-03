@@ -57,11 +57,17 @@ def add_source(app, fn):
 
 class NotifyStore:
     def __init__(self, db):
-        self.db = db
+        self.db, self._ready = db, False
         self.after_post = None  # set by routes.configure: push what was just posted (core/notify/push.py)
-        conn = db.connect()
-        conn.executescript(SCHEMA)
-        self.db._commit()
+
+    def _conn(self):
+        """The connection, with the table made on first use (after the live database is restored, not before)."""
+        conn = self.db.connect()
+        if not self._ready:
+            conn.executescript(SCHEMA)
+            self.db._commit()
+            self._ready = True
+        return conn
 
     def post(self, user_id, app, key, title, url="", body="", kind="", push=False, due_at=None):
         """Add an item, or refresh one still waiting with the same key. Returns its id, or None when he already
@@ -69,7 +75,7 @@ class NotifyStore:
         if not user_id:
             return None
         now = time.time()
-        conn = self.db.connect()
+        conn = self._conn()
         row = conn.execute("SELECT id, done_at, dismissed_at FROM dieter_notifications WHERE user_id = ? AND key = ?",
                            (user_id, key)).fetchone()
         if row:
@@ -93,39 +99,39 @@ class NotifyStore:
 
     def done(self, user_id, key):
         """He did the thing (answered, merged): it leaves the list."""
-        conn = self.db.connect()
+        conn = self._conn()
         conn.execute("UPDATE dieter_notifications SET done_at = ? WHERE user_id = ? AND key = ? AND done_at IS NULL "
                      "AND dismissed_at IS NULL", (time.time(), user_id, key))
         self.db._commit()
 
     def done_kind(self, user_id, kind, keep_key=None):
         """Close every waiting item of this kind (e.g. an older recovery check-in a newer one replaces)."""
-        conn = self.db.connect()
+        conn = self._conn()
         conn.execute("UPDATE dieter_notifications SET done_at = ? WHERE user_id = ? AND kind = ? AND key != ? "
                      "AND done_at IS NULL AND dismissed_at IS NULL", (time.time(), user_id, kind, keep_key or ""))
         self.db._commit()
 
     def dismiss(self, user_id, item_id):
-        conn = self.db.connect()
+        conn = self._conn()
         cur = conn.execute("UPDATE dieter_notifications SET dismissed_at = ? WHERE id = ? AND user_id = ? "
                            "AND done_at IS NULL AND dismissed_at IS NULL", (time.time(), int(item_id), user_id))
         self.db._commit()
         return cur.rowcount == 1
 
     def item(self, user_id, key):
-        row = self.db.connect().execute("SELECT * FROM dieter_notifications WHERE user_id = ? AND key = ?",
+        row = self._conn().execute("SELECT * FROM dieter_notifications WHERE user_id = ? AND key = ?",
                                         (user_id, key)).fetchone()
         return dict(row) if row else None
 
     def posted(self, user_id, now=None):
         """Posted items waiting on him (due by now), newest first."""
-        rows = self.db.connect().execute(
+        rows = self._conn().execute(
             "SELECT * FROM dieter_notifications WHERE user_id = ? AND done_at IS NULL AND dismissed_at IS NULL "
             "AND due_at <= ? ORDER BY due_at DESC, id DESC", (user_id, now or time.time())).fetchall()
         return [self._view(dict(r)) for r in rows]
 
     def recent(self, user_id, days=14):
-        rows = self.db.connect().execute(
+        rows = self._conn().execute(
             "SELECT * FROM dieter_notifications WHERE user_id = ? AND (done_at > ? OR dismissed_at > ?) "
             "ORDER BY COALESCE(done_at, dismissed_at) DESC LIMIT 30",
             (user_id, time.time() - days * 86400, time.time() - days * 86400)).fetchall()
@@ -133,13 +139,13 @@ class NotifyStore:
 
     def to_push(self, now=None):
         """Posted items marked for push, due, waiting, not pushed yet (every person)."""
-        rows = self.db.connect().execute(
+        rows = self._conn().execute(
             "SELECT * FROM dieter_notifications WHERE push = 1 AND pushed_at IS NULL AND done_at IS NULL "
             "AND dismissed_at IS NULL AND due_at <= ? ORDER BY due_at", (now or time.time(),)).fetchall()
         return [dict(r) for r in rows]
 
     def mark_pushed(self, item_id):
-        conn = self.db.connect()
+        conn = self._conn()
         conn.execute("UPDATE dieter_notifications SET pushed_at = ? WHERE id = ?", (time.time(), item_id))
         self.db._commit()
 
