@@ -98,6 +98,10 @@ def _races():
 
 
 def _run(user, external_id, races):
+    try:   # a run older than a year was never read: read it now
+        speed.read_now(routes.sync(), user, external_id)
+    except Exception as exc:
+        print(f"Warning: couldn't read run {external_id} now: {exc}")
     r = runpage.detail(routes._state["db"], user, external_id, races=races)
     if not r:
         return None
@@ -107,9 +111,22 @@ def _run(user, external_id, races):
             "what_was_fast": [g["text"] for g in r["groups"]], "speed_points": r["speed_work"],
             "threshold_pace_then": r["cs_pace"], "top_speed_pace": r["top_pace"],
             "fast_stretches": [{"what": e["kind"], "metres": e["metres"], "time": e["time"], "pace": e["pace"],
-                                "rest_after": e["rest_text"]} for e in r["efforts"]][:30],
+                                "rest_after": e["rest_text"], **_hill(e)} for e in r["efforts"]][:30],
             "best_steady_efforts": r["bests"], "details_read": r["has_series"],
             "url": site_url(f"/apps/trainer/run/{r['id']}")}
+
+
+def _hill(e):
+    """A rep's hill credit for the tools: its grade and, uphill, the flat pace it's scored at."""
+    hill = e.get("hill")
+    if not hill:
+        return {}
+    out = {"grade_percent": hill["grade"]}
+    if hill.get("flat_pace"):
+        out["scored_as_flat_pace"] = hill["flat_pace"]
+    if hill.get("near_factor"):
+        out["downhill_near_sprint_counts_x"] = hill["near_factor"]
+    return out
 
 
 def run(args):
@@ -186,7 +203,7 @@ def workout_paces(args):
     db, races = routes._state["db"], _races()
     raw = [s for s in (args.get("sets") or []) if isinstance(s, dict)]
     try:
-        sets = coach.clean_sets(raw)
+        sets = coach.clean_sets(raw, limit=coach.TOOL_MAX_SETS)
         rounds, round_rest = coach.clean_rounds(args.get("rounds") or 1, args.get("round_rest") or "")
     except coach.Invalid as exc:
         raise ToolError(str(exc)) from None
