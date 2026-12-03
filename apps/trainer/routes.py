@@ -110,6 +110,19 @@ def check_in():
         print(f"Warning: recovery check-in failed: {exc!r}")
 
 
+def tick(user_id):
+    """The hourly clock (core/notify): take in Strava's new runs, read them, then a recovery check-in if one's due,
+    so a big effort gets its question (and push) soon after he finishes, not when he next opens Dieter."""
+    try:
+        s = sync()
+        if s.status()["pending"]:
+            s.process(10)
+        speed.fill(s, user_id, limit=5)
+    except Exception as exc:
+        print(f"Warning: Trainer tick couldn't read new runs: {exc!r}")
+    check_in()
+
+
 def today():
     """Trainer's Today card: today's sessions. (Recovery check-ins reach Today through For you.)"""
     card = store().today()

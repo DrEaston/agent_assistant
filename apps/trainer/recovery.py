@@ -47,9 +47,12 @@ class Invalid(ValueError):
 
 
 def ensure(db):
+    """The table, made once per database (a save on every page view would start a backup each time)."""
     conn = db.connect()
-    conn.execute(SCHEMA)
-    conn.commit()
+    if not getattr(db, "_recovery_ready", False):
+        conn.execute(SCHEMA)
+        db._commit()
+        db._recovery_ready = True
     return conn
 
 
@@ -112,7 +115,7 @@ def check(db, notify, user_id, today=None, now=None, races=None):
         run = fresh[0]
         what = run["summary"] or "speed session"
         question = f"How are you recovering from {_day_word(run['day'], today)} {what}?"
-        return _ask(conn, notify, user_id, "big_effort", [r["id"] for r in fresh], question, now)
+        return _ask(db, conn, notify, user_id, "big_effort", [r["id"] for r in fresh], question, now)
     last = conn.execute("SELECT asked_at FROM tr_recovery_checkins WHERE user_id = ? ORDER BY id DESC LIMIT 1",
                         (user_id,)).fetchone()
     if _open(conn, user_id) or (last and now - last["asked_at"] < EVERY_DAYS * 86400):
@@ -121,16 +124,16 @@ def check(db, notify, user_id, today=None, now=None, races=None):
     ran = [r for r in speed.recent(db, user_id, limit=5, races=races) if date.fromisoformat(str(r["day"])) >= since]
     if not ran:
         return None
-    return _ask(conn, notify, user_id, "every_2_days", [], "How's your body feeling the last couple of days?", now)
+    return _ask(db, conn, notify, user_id, "every_2_days", [], "How's your body feeling the last couple of days?", now)
 
 
-def _ask(conn, notify, user_id, trigger, run_ids, question, now):
+def _ask(db, conn, notify, user_id, trigger, run_ids, question, now):
     old = _open(conn, user_id)
     if old:  # a newer question replaces an unanswered older one
         conn.execute("UPDATE tr_recovery_checkins SET closed_at = ? WHERE id = ?", (now, old["id"]))
     cur = conn.execute("INSERT INTO tr_recovery_checkins (user_id, asked_at, trigger, run_ids, question) "
                        "VALUES (?, ?, ?, ?, ?)", (user_id, now, trigger, json.dumps(run_ids), question))
-    conn.commit()
+    db._commit()
     key = f"recovery:{cur.lastrowid}"
     if notify is not None:
         notify.post(user_id, "trainer", key, question, url=ask_url(question), kind="recovery", push=True,
@@ -159,7 +162,7 @@ def save(db, notify, user_id, answer, read="", where=""):
                            "sore_where) VALUES (?, ?, 'his own', ?, ?, ?, ?)",
                            (user_id, now, now, answer, read, " ".join(str(where or "").split())[:200]))
         checkin_id = cur.lastrowid
-    conn.commit()
+    db._commit()
     if notify is not None:
         notify.done(user_id, f"recovery:{checkin_id}")
     return checkin_id

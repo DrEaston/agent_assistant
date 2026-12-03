@@ -146,3 +146,34 @@ gcloud run services update dieter --region us-central1 --project recipes-442702 
 
 Never change or delete this secret: restricted notes saved with one key can't be read with another, and there is no
 way to get them back. Preview copies of the site don't get the key, so restricted notes stay locked there.
+
+## Push notifications and the hourly clock
+
+Push to his phone (core/notify/push.py) needs a VAPID key, `DIETER_PUSH_KEY`. The hourly clock is a Cloud Scheduler
+job that calls `/cron/notify-tick` with `DIETER_CRON_TOKEN`: it reads new runs, posts recovery check-ins and to-dos
+due today, takes merged pull requests off For you, and sends pushes (quiet 9 pm to 7 am). Set both up once, in Cloud
+Shell:
+
+```bash
+P=recipes-442702; R=us-central1
+openssl ecparam -name prime256v1 -genkey -noout -out push-key.pem
+gcloud secrets create dieter-push-key --project $P --data-file=push-key.pem && rm push-key.pem
+openssl rand -hex 32 | tr -d '\n' > cron-token.txt
+gcloud secrets create dieter-cron-token --project $P --data-file=cron-token.txt
+SA=$(gcloud run services describe dieter --region $R --project $P --format 'value(spec.template.spec.serviceAccountName)')
+SA=${SA:-406739570356-compute@developer.gserviceaccount.com}
+for S in dieter-push-key dieter-cron-token; do
+  gcloud secrets add-iam-policy-binding $S --project $P --member "serviceAccount:$SA" \
+    --role roles/secretmanager.secretAccessor
+done
+gcloud run services update dieter --region $R --project $P \
+  --update-secrets DIETER_PUSH_KEY=dieter-push-key:latest,DIETER_CRON_TOKEN=dieter-cron-token:latest
+gcloud services enable cloudscheduler.googleapis.com --project $P
+gcloud scheduler jobs create http dieter-notify-tick --project $P --location $R --schedule "0 * * * *" \
+  --time-zone America/Phoenix --http-method POST --uri https://askdieter.ai/cron/notify-tick \
+  --headers "X-Dieter-Cron=$(cat cron-token.txt)"
+rm cron-token.txt
+```
+
+Then on his phone, in Chrome: askdieter.ai/notifications, "Turn on for this phone", and "Send a test". Changing the
+push key later turns push off on every phone until it's turned on again there.

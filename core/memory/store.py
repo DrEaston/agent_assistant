@@ -180,7 +180,7 @@ class MemoryStore:
         for row in conn.execute("SELECT id, text FROM dieter_memory WHERE deleted = 1 AND text != ''").fetchall():
             conn.execute("UPDATE dieter_memory SET text = '', secret_text = '', text_hash = ? WHERE id = ?",
                          (crypto.fingerprint(_same(row["text"])), row["id"]))
-        conn.commit()
+        self.db._commit()
 
     def _user(self):
         user_id = get_current_user_id()
@@ -259,7 +259,7 @@ class MemoryStore:
             conn = self.db.connect()
             conn.executemany("UPDATE dieter_memory SET last_used_at = ? WHERE id = ?",
                              [(time.time(), n["id"]) for n in found])
-            conn.commit()
+            self.db._commit()
         self._log_reads(found, "search")
         return found
 
@@ -328,14 +328,14 @@ class MemoryStore:
             conn.execute("UPDATE dieter_memory SET updated_at = ?, kind = ?, needs_review = 0, level = ?, text = ?, "
                          "secret_text = ?, text_hash = ? WHERE id = ?",
                          (now, kind, keep, stored, secret, fingerprint, same["id"]))
-            conn.commit()
+            self.db._commit()
             return dict(self._row(conn.execute("SELECT * FROM dieter_memory WHERE id = ?", (same["id"],)).fetchone()),
                         already=True)
         stored, secret, fingerprint = self._stored(text, level)
         cur = conn.execute("INSERT INTO dieter_memory (user_id, kind, text, source, created_at, updated_at, level, "
                            "secret_text, text_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (user, kind, stored, source, now, now, level, secret, fingerprint))
-        conn.commit()
+        self.db._commit()
         self._trim(conn, user)
         return self._row(conn.execute("SELECT * FROM dieter_memory WHERE id = ?", (cur.lastrowid,)).fetchone())
 
@@ -350,7 +350,7 @@ class MemoryStore:
         conn.execute("INSERT INTO dieter_memory (user_id, kind, text, source, created_at, updated_at, level, "
                      "secret_text, text_hash) VALUES (?, ?, ?, 'learned', ?, ?, ?, ?, ?)",
                      (user, kind, stored, now, now, level, secret, fingerprint))
-        conn.commit()
+        self.db._commit()
         self._trim(conn, user)
         return True
 
@@ -366,7 +366,7 @@ class MemoryStore:
         conn = self.db.connect()
         conn.execute("UPDATE dieter_memory SET text = ?, secret_text = ?, text_hash = ?, level = ?, updated_at = ? "
                      "WHERE id = ?", (stored, secret, fingerprint, level, time.time(), note["id"]))
-        conn.commit()
+        self.db._commit()
         return self.note(note["id"])
 
     def edit(self, note_id, text, kind=None, keep=False, level=None):
@@ -383,7 +383,7 @@ class MemoryStore:
                      "updated_at = ?, needs_review = ? WHERE id = ?",
                      (stored, secret, fingerprint, clean_kind(kind or note["kind"]), level, time.time(),
                       0 if keep else note["needs_review"], note["id"]))
-        conn.commit()
+        self.db._commit()
         return self.note(note["id"], to_check=True)
 
     def keep(self, note_id):
@@ -391,7 +391,7 @@ class MemoryStore:
         note = self.note(note_id, to_check=True)
         conn = self.db.connect()
         conn.execute("UPDATE dieter_memory SET needs_review = 0, updated_at = ? WHERE id = ?", (time.time(), note["id"]))
-        conn.commit()
+        self.db._commit()
         return self.note(note["id"])
 
     def forget(self, note_id, to_check=False):
@@ -402,7 +402,7 @@ class MemoryStore:
         fingerprint = row["text_hash"] or crypto.fingerprint(_same(row["text"] or note["text"]))
         conn.execute("UPDATE dieter_memory SET deleted = 1, deleted_at = ?, text = '', secret_text = '', "
                      "text_hash = ? WHERE id = ?", (time.time(), fingerprint, note["id"]))
-        conn.commit()
+        self.db._commit()
         return {k: note[k] for k in ("id", "kind", "level")}
 
     def _trim(self, conn, user):
@@ -415,7 +415,7 @@ class MemoryStore:
                                (user, count - MAX_NOTES)).fetchall()
             conn.executemany("UPDATE dieter_memory SET deleted = 1, deleted_at = ?, text = '', text_hash = ? "
                              "WHERE id = ?", [(time.time(), crypto.fingerprint(_same(r["text"])), r["id"]) for r in old])
-            conn.commit()
+            self.db._commit()
 
     # Unlocking restricted notes, and the access log -----------------------------------------------------------------
 
@@ -431,14 +431,14 @@ class MemoryStore:
                      (_hash_token(token), user, now, now + UNLOCK_MINUTES * 60))
         conn.execute("INSERT INTO dieter_memory_access (user_id, level, via, action, at) VALUES (?, 'restricted', "
                      "'page', 'unlock', ?)", (user, now))
-        conn.commit()
+        self.db._commit()
         return {"token": token, "minutes": UNLOCK_MINUTES}
 
     def lock(self, token):
         conn = self.db.connect()
         conn.execute("DELETE FROM dieter_memory_unlocks WHERE token_hash = ? AND user_id = ?",
                      (_hash_token(str(token or "")), self._user()))
-        conn.commit()
+        self.db._commit()
 
     def is_unlocked(self, token):
         """True only for a live grant of the signed-in person."""
@@ -462,7 +462,7 @@ class MemoryStore:
             conn.executemany("INSERT INTO dieter_memory_access (user_id, note_id, level, via, action, at) "
                              "VALUES (?, ?, ?, ?, ?, ?)",
                              [(n["user_id"], n["id"], n["level"], VIA.get(), action, time.time()) for n in sensitive])
-            conn.commit()
+            self.db._commit()
         except Exception as exc:
             print(f"Warning: memory access log failed: {exc!r}")
 
@@ -519,7 +519,7 @@ class MemoryStore:
                 "VALUES (?, ?, ?, 'import', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (user, r["kind"], stored, now, now, r["external_id"], r["source"], r["date"],
                  1 if r["historical"] else 0, 1 if r["action"] == "to_check" else 0, r["level"], secret, fingerprint))
-        conn.commit()
+        self.db._commit()
         self._trim(conn, user)
         return planned
 
