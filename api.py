@@ -252,6 +252,75 @@ from core.memory import connector as memory_connector, learn as memory_learn, ro
 memory_connector.configure(db)
 app.include_router(memory_routes.router)
 MEMORY_TOOLS = memory_connector.tools()
+# Notifications (core/notify, docs/notifications_plan.md): everything waiting on him, from every app.
+from core.notify import routes as notify_routes, store as notify_store  # noqa: E402
+
+notify_routes.configure(db, is_admin=lambda request: current_user_is_admin(request))
+app.include_router(notify_routes.router)
+
+
+def _notify_studio(user_id, admin):
+    if not admin:
+        return []
+    summary = studio_routes.store().summary() or {}
+    items = []
+    if summary.get("to_check"):
+        n = summary["to_check"]
+        items.append({"title": f"{n} fix{'es' if n != 1 else ''} ready for you to check", "sub": "Does it work?",
+                      "url": "/apps/issues"})
+    if summary.get("open"):
+        n = summary["open"]
+        items.append({"title": f"{n} report{'s' if n != 1 else ''} waiting", "url": "/apps/issues",
+                      "sub": f"oldest {summary['oldest_days']} day{'s' if summary['oldest_days'] != 1 else ''}"
+                      if summary.get("oldest_days") else ""})
+    return items
+
+
+def _notify_logbook(user_id, admin):
+    today = logbook_connector.store().today()
+    if not today:
+        return []
+    items = []
+    if today["pending"]:
+        first = today["first"]
+        who = "ChatGPT" if first.get("made_by") == "chatgpt" else "Claude"
+        items.append({"title": f"{who} proposes a change to {first['table_name']}" if today["pending"] == 1
+                      else f"{today['pending']} proposed changes", "sub": "Waiting for your OK",
+                      "url": f"/logbook/proposals/{first['id']}" if today["pending"] == 1 else "/logbook"})
+    if today["unverified"]:
+        n = today["unverified"]
+        items.append({"title": f"{n} table{'s' if n != 1 else ''} to verify", "sub": "Not checked yet",
+                      "url": "/logbook"})
+    return items
+
+
+def _notify_media(user_id, admin):
+    today = media_connector.store().today()
+    if not today:
+        return []
+    first = today["first"]
+    who = "ChatGPT" if first.get("made_by") == "chatgpt" else "Claude"
+    return [{"title": f"{who} sent \u201c{first['title']}\u201d" if today["waiting"] == 1
+             else f"{today['waiting']} pictures to keep or discard", "sub": "Waiting for your OK",
+             "url": first["page"] if today["waiting"] == 1 else "/media"}]
+
+
+def _notify_memory(user_id, admin):
+    with memory_connector.access("page"):
+        waiting = memory_connector.store().notes(to_check=True)
+    n = len(waiting)
+    return [{"title": f"{n} imported note{'s' if n != 1 else ''} to check", "sub": "Dieter won't use them until you do",
+             "url": "/memory"}] if n else []
+
+
+def _notify_trainer(user_id, admin):
+    n = trainer_routes.shoe_store().count_waiting()
+    return [{"title": f"Which shoes? {n} run{'s' if n != 1 else ''} waiting", "url": "/apps/trainer"}] if n else []
+
+
+for _app, _source in (("studio", _notify_studio), ("logbook", _notify_logbook), ("media", _notify_media),
+                      ("memory", _notify_memory), ("trainer", _notify_trainer)):
+    notify_store.add_source(_app, _source)
 TRAINER_TOOLS = trainer_connector.tools()  # this week, the log, Strava sync, a run, the speed picture
 from core.connector import lookup as data_lookup  # noqa: E402  (read-only look-ups over all his data, owner only)
 data_lookup.configure(db)
@@ -336,7 +405,8 @@ def _dieter_chat_log_unless_private(summary, said, page_url):
 DIETER_CHAT.log_for_later = _dieter_chat_log_unless_private
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",
-                     "/logbook", "/media", "/apps/studio", "/apps/issues", "/memory")
+                     "/logbook", "/media", "/apps/studio", "/apps/issues", "/memory",
+                     "/notifications")
 app.include_router(connector_auth.router())
 app.include_router(connector_server.make_router(CONNECTOR_TOOLSETS, connector_auth.authenticate, connector_run_as,
                                                 signer=core_proxy.signer_user))
@@ -5677,6 +5747,7 @@ def render_today_page(request: Request):
         logbook=_quietly("Logbook", lambda: logbook_connector.store().today()),
         media=_quietly("Media", lambda: media_connector.store().today()),
         training=_quietly("Trainer", lambda: (trainer_routes.catch_up(3), trainer_routes.today())[1]),
+        for_you=_quietly("notifications", lambda: notify_routes.for_you(request), []),
     )
 
 

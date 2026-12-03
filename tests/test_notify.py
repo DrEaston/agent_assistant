@@ -1,0 +1,128 @@
+"""Notifications (core/notify): one list of what's waiting on him, per person; posted items and live counts."""
+
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from core.notify import store as notify_store
+from core.notify.store import NotifyStore
+from database import Database
+
+
+class NotifyStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "notify.db"))
+        self.db.init()
+        self.store = NotifyStore(self.db)
+        self.sources = list(notify_store._sources)
+        notify_store._sources.clear()
+
+    def tearDown(self):
+        notify_store._sources[:] = self.sources
+        self.tmp.cleanup()
+
+    def test_post_once_then_done_or_dismissed_for_good(self):
+        first = self.store.post(1, "trainer", "recovery:1", "How are the legs?", url="/apps/trainer", push=True)
+        again = self.store.post(1, "trainer", "recovery:1", "How are the legs today?")
+        self.assertEqual(first, again)
+        self.assertEqual([i["title"] for i in self.store.posted(1)], ["How are the legs today?"])
+        self.store.done(1, "recovery:1")
+        self.assertEqual(self.store.posted(1), [])
+        self.assertIsNone(self.store.post(1, "trainer", "recovery:1", "How are the legs?"))  # never back
+        other = self.store.post(1, "studio", "merge:5", "Ready to merge")
+        self.assertTrue(self.store.dismiss(1, other))
+        self.assertFalse(self.store.dismiss(1, other))
+        self.assertEqual([i["title"] for i in self.store.recent(1)], ["Ready to merge", "How are the legs today?"])
+
+    def test_items_wait_until_due(self):
+        self.store.post(1, "trainer", "later", "Later", due_at=time.time() + 3600)
+        self.assertEqual(self.store.posted(1), [])
+        self.assertEqual(len(self.store.posted(1, now=time.time() + 7200)), 1)
+
+    def test_one_persons_list_is_their_own(self):
+        mine = self.store.post(1, "trainer", "recovery:1", "How are the legs?")
+        self.store.post(2, "trainer", "recovery:1", "Someone else's")
+        self.assertEqual([i["title"] for i in self.store.posted(1)], ["How are the legs?"])
+        self.assertFalse(self.store.dismiss(2, mine))
+        self.store.done(2, "recovery:1")
+        self.assertEqual(len(self.store.posted(1)), 1)
+
+    def test_live_sources_join_the_list_and_a_broken_one_is_skipped(self):
+        notify_store.add_source("logbook", lambda user, admin: [{"title": f"for {user}", "url": "/logbook"}])
+        notify_store.add_source("studio", lambda user, admin: [{"title": "admin only"}] if admin else [])
+        notify_store.add_source("media", lambda user, admin: 1 / 0)
+        self.store.post(1, "trainer", "recovery:1", "How are the legs?")
+        items = self.store.for_you(1)
+        self.assertEqual([(i["app_label"], i["title"], i["posted"]) for i in items],
+                         [("Trainer", "How are the legs?", True), ("Logbook", "for 1", False)])
+        self.assertEqual(self.store.count(1, admin=True), 3)
+        self.assertEqual(self.store.for_you(None), [])
+
+    def test_replacing_older_items_of_a_kind(self):
+        self.store.post(1, "trainer", "recovery:1", "Old", kind="recovery")
+        self.store.post(1, "trainer", "recovery:2", "New", kind="recovery")
+        self.store.done_kind(1, "recovery", keep_key="recovery:2")
+        self.assertEqual([i["title"] for i in self.store.posted(1)], ["New"])
+
+    def test_to_push_lists_due_unpushed_items(self):
+        pushed = self.store.post(1, "trainer", "a", "Push me", push=True)
+        self.store.post(1, "trainer", "b", "Quiet")
+        self.assertEqual([i["title"] for i in self.store.to_push()], ["Push me"])
+        self.store.mark_pushed(pushed)
+        self.assertEqual(self.store.to_push(), [])
+
+
+class NotifyPageTests(unittest.TestCase):
+    """Through the app: Today's For you, the page, dismissing, the count; one person's items only."""
+
+    @classmethod
+    def setUpClass(cls):
+        import secrets
+        import uuid
+        import warnings
+        from datetime import datetime, timedelta
+
+        from fastapi.testclient import TestClient
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import api
+        cls.api, cls.db = api, api.db
+        cls.clients, cls.users = [], []
+        for name in ("Notified", "Other"):
+            user_id = api.db.create_user(f"notify-{uuid.uuid4().hex[:8]}@example.com", name, "x", "member")
+            conn = api.db.connect()
+            conn.execute("UPDATE users SET status = 'active' WHERE id = ?", (user_id,))
+            conn.commit()
+            session = secrets.token_urlsafe(16)
+            api.db.create_session(user_id, api.hash_session_token(session),
+                                  (datetime.utcnow() + timedelta(days=1)).isoformat())
+            client = TestClient(api.app)
+            client.cookies.set(api.SESSION_COOKIE_NAME, session)
+            cls.users.append(user_id)
+            cls.clients.append(client)
+
+    def test_for_you_on_today_and_the_page(self):
+        store = self.api.notify_routes.store()
+        item = store.post(self.users[0], "trainer", f"recovery:{time.time()}", "How are you recovering?",
+                          url="/apps/trainer")
+        mine, other = self.clients
+        today = mine.get("/").text
+        self.assertIn('aria-label="For you"', today)
+        self.assertIn("How are you recovering?", today)
+        self.assertNotIn("How are you recovering?", other.get("/").text)
+        self.assertIn("How are you recovering?", mine.get("/notifications").text)
+        self.assertGreaterEqual(mine.get("/notifications/api/count").json()["count"], 1)
+
+        other.post(f"/notifications/{item}/dismiss")  # not theirs: nothing happens
+        self.assertIn("How are you recovering?", mine.get("/notifications").text)
+        mine.post(f"/notifications/{item}/dismiss")
+        page = mine.get("/notifications").text
+        self.assertIn("Dismissed", page)
+        self.assertNotIn("How are you recovering?", mine.get("/").text)
+
+
+if __name__ == "__main__":
+    unittest.main()
