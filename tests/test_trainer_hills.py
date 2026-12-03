@@ -7,6 +7,7 @@ import json
 import tempfile
 import unittest
 import zlib
+from datetime import date
 from pathlib import Path
 
 from apps.trainer import coach, speed, strava
@@ -142,6 +143,11 @@ class ReadingTests(unittest.TestCase):
         self.db.add_trainer_imported_workout(external_id=external_id, activity_type="Run", workout_category="run",
                                              title="Hill sprints", started_at=started_at, user_id=self.user)
 
+    def test_runs_years_back_are_read(self):
+        self.add("12682212748", "2024-10-17T13:00:00Z")
+        self.assertEqual([r["external_id"] for r in speed._waiting(self.db, self.user, 10, today=date(2026, 12, 2))],
+                         ["12682212748"])
+
     def test_runs_kept_without_elevation_are_read_again(self):
         self.add("1", "2026-11-20T15:00:00Z")
         speed._store(self.db, self.user, "1", "2026-11-20", old_pack(no_altitude()), 2.8)   # kept before v14
@@ -150,8 +156,8 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(speed._waiting(self.db, self.user, 10), [])
 
     def test_an_old_run_is_read_when_asked_for(self):
-        self.add("12682212748", "2024-10-17T13:00:00Z")
-        self.assertEqual(speed._waiting(self.db, self.user, 10), [])   # older than a year: fill() never reads it
+        self.add("12682212748", "2014-10-17T13:00:00Z")
+        self.assertEqual(speed._waiting(self.db, self.user, 10), [])   # older than LOOKBACK_WEEKS: fill() never reads it
         asked = []
 
         class Sync:

@@ -90,7 +90,9 @@ EASING, HOLDING = 0.8, 1.2          # this week / speed fitness: under 0.8 easin
 FLOOR_NEAR_TOP = 500                # top-speed running line never below 500 m
 WELL_OVER = 1.5                     # "well over" from 1.5 x the safe limit; below that "a little over" (Curtis: his
                                     # 5K race week, 1.4x, wasn't that hard)
-LOOKBACK_WEEKS = 52                 # older runs are read back this far
+LOOKBACK_WEEKS = 52 * 10            # older runs are read back this far: all his history (Strava from Dec 2022), so
+                                    # an old run's threshold pace comes from the 26 weeks before it (was 52: a 2024
+                                    # run had none). Newest first, so recent weeks are never held up.
 METERS_PER_MILE = 1609.344
 
 
