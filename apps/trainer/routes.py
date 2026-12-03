@@ -192,6 +192,9 @@ def render(name, **context):
     if _is_runner():
         context.setdefault("runner_view", True)
         context.setdefault("report_url", None)
+        if _viewing.get():   # a runner who coaches: Ask Dieter about the athlete (coach_chat.py), no household menu
+            context.setdefault("ask_only", True)
+            context.setdefault("nav_apps", ())
     context.setdefault("trainer_viewing", _viewing.get())
     context.setdefault("app", APP)
     context.setdefault("tabs", TABS)
