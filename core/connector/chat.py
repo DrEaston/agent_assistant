@@ -38,7 +38,8 @@ on the person's screen. Say in a sentence what you're proposing and ask them to 
 when their latest message plainly says to save it ("save it", "yes, save the change"). A bare "yes", "ok" or "sure"
 is not enough: ask them to tap Save or say "save it".
 
-Your reply: plain text, no markdown or lists (it may be read aloud). For a task or a question about their stuff,
+Your reply: plain text, no markdown (it may be read aloud); when you give options, short lines starting with "- "
+are fine. For a task or a question about their stuff,
 1-3 short sentences. When they're just talking (how their day went, an idea, a thought), you can say a bit more,
 up to about 5 sentences, and ask one follow-up question if you're curious; still no padding."""
 
