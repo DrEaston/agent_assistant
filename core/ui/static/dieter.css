@@ -744,3 +744,24 @@ body:has(.landing), body:has(.share-page) { background: #0b0d10; padding-bottom:
   font-weight: 600; padding: .3rem .95rem; color: var(--ink); text-decoration: none; }
 .seg a[aria-current="page"] { background: var(--accent); color: var(--on-accent); }
 .overview-switch { margin-bottom: var(--s3); }
+
+/* ---------- Chat page (core/chat): saved conversations with Dieter ---------- */
+.chat-log { display: flex; flex-direction: column; gap: var(--s3); padding-bottom: var(--s4); }
+.chat-msg { padding: .7rem .95rem; border-radius: 16px; max-width: 92%; line-height: 1.5; word-break: break-word; }
+.chat-msg.me { align-self: flex-end; background: var(--accent); color: var(--on-accent); white-space: pre-wrap; }
+.chat-msg.dieter { align-self: flex-start; background: var(--tag-bg); }
+.chat-msg.waiting { color: var(--muted); }
+.chat-msg.failed { border: 1px solid var(--line-strong); }
+.chat-msg p, .chat-msg ul, .chat-msg ol, .chat-msg pre, .chat-msg h3 { margin: 0 0 .55rem; }
+.chat-msg > :last-child { margin-bottom: 0; }
+.chat-msg ul, .chat-msg ol { padding-left: 1.3rem; }
+.chat-msg h3 { font-size: 1rem; }
+.chat-msg pre { background: var(--panel); padding: var(--s2) var(--s3); border-radius: var(--r-control); overflow-x: auto; white-space: pre; }
+.chat-msg code { font-size: .92em; }
+.chat-msg.card-msg { max-width: 100%; width: 100%; padding: 0; background: none; }
+.chat-compose {
+  position: sticky; bottom: calc(7.75rem + env(safe-area-inset-bottom, 0px)); z-index: 5;
+  background: var(--bg); padding: var(--s2) 0; display: flex; gap: var(--s2); align-items: flex-end;
+}
+.chat-compose textarea { flex: 1; min-height: 2.8rem; max-height: 12rem; resize: vertical; }
+@media (min-width: 900px) { .chat-compose { bottom: 0; } }
