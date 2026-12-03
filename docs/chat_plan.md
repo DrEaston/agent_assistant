@@ -64,8 +64,14 @@ working and chatting while merges go out.
     done.
   - Several builds can run at once (one branch each), and he can keep chatting about something else meanwhile.
   - A deploy takes Dieter away for a few seconds at most (Cloud Run keeps the old version until the new one is up).
-- **Setup, once, on a laptop** (he does this): `claude setup-token` into the repo secret `CLAUDE_CODE_OAUTH_TOKEN`;
-  a fine-grained GitHub token (this repo only, Actions: read and write) in Cloud Run as `DIETER_GITHUB_TOKEN`.
+- **Setup, once** (he does this, in Cloud Shell; docs/cloud_run_deployment.md, "Builds from the Chat page"): a
+  fine-grained GitHub token (this repo only, Actions: read and write) as `DIETER_GITHUB_TOKEN`; a shared
+  `DIETER_BUILD_TOKEN` in Cloud Run and in GitHub; `claude setup-token` into the repo secret `CLAUDE_CODE_OAUTH_TOKEN`.
+- **Private by design**: the repository and its Actions pages are public, so the workflow's only input is a build
+  number; it reads the conversation from Dieter with the build token, and Claude's transcript isn't printed. Messages
+  sent while restricted memories are unlocked never leave Dieter.
+- **Two ways in**: the Build button sends a message straight to Claude Code; or Dieter's chat hands it over itself
+  (`hand_to_claude_code`) when he asks for something built, fixed, approved or merged.
 - The twice-a-day sessions stay as they are, for keeping projects moving when he isn't chatting.
 
 ## Steps

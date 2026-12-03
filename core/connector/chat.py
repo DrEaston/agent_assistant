@@ -112,8 +112,8 @@ def _schemas(setup):
     return schemas
 
 
-def _system(setup, room=False):
-    notes = list(setup.notes) + ([LOG_NOTE] if setup.log_for_later else []) + ([ROOM_NOTE] if room else [])
+def _system(setup, room=False, more=()):
+    notes = list(setup.notes) + ([LOG_NOTE] if setup.log_for_later else []) + ([ROOM_NOTE] if room else []) + list(more)
     return agent.cached_system(setup.persona + "".join("\n\n" + n.strip() for n in notes if n))
 
 
@@ -128,8 +128,10 @@ def prime(setup):
     agent.prime(_system(setup), _tools(setup, _schemas(setup)))
 
 
-def answer(setup, text, history=(), page_url="", page_title="", model_call=None, room=False):
-    """room: the Chat page (more history, longer formatted answers); otherwise the Ask Dieter sheet."""
+def answer(setup, text, history=(), page_url="", page_title="", model_call=None, room=False, extra=None):
+    """room: the Chat page (more history, longer formatted answers); otherwise the Ask Dieter sheet.
+    extra: {"tools": [schemas], "notes": [text], "call": {name: fn(args)}}, tools for this page only."""
+    extra = extra or {}
     keep, each, reply_chars = (30, 8000, 12000) if room else (8, 2000, 1200)
     text = str(text or "").strip()[:4000 if room else 1000]
     state = {"do": []}
@@ -142,7 +144,7 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
     open_page = open_page_tool(setup.page_lists, on_open=opened)
     schemas = _schemas(setup)
     names = {s["name"] for s in schemas}
-    tools = _tools(setup, schemas)
+    tools = _tools(setup, schemas) + list(extra.get("tools") or [])
     pending = []
     try:
         pending = list(setup.pending() or [])
@@ -150,6 +152,8 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
         print(f"Warning: pending proposals unavailable: {exc}")
 
     def call_tool(name, args):
+        if name in (extra.get("call") or {}):
+            return extra["call"][name](args)
         if name == open_page.name:
             return open_page.handler(args)
         if name == "save_change":
@@ -179,7 +183,7 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
                 state["do"].append({"type": "navigate", "url": out["open_url"], "title": out.get("title", "")})
         return out
 
-    system = _system(setup, room)
+    system = _system(setup, room, extra.get("notes") or ())
     kept = [h for h in list(history)[-keep:]
             if isinstance(h, dict) and h.get("role") in ("user", "assistant") and str(h.get("content") or "").strip()]
     messages = [{"role": h["role"], "content": str(h["content"])[:each]} for h in kept]

@@ -40,7 +40,8 @@ class ChatPageTests(unittest.TestCase):
             self.users.append(user_id)
         self.replies = []
 
-        def answer(text, history, page_url, unlock):
+        def answer(text, history, page_url, unlock, extra=None):
+            self.extra = extra
             self.replies.append({"text": text, "history": history, "page_url": page_url})
             return {"reply": f"**Sure.** You said: {text}", "do": []}
         patch = mock.patch.dict(chat_routes._setup, {"answer": answer})
@@ -142,6 +143,83 @@ class ChatPageTests(unittest.TestCase):
         self.assertNotIn("dieter_chats", tables)
 
 
+    def test_builds_go_to_claude_code_and_its_reply_lands_in_the_conversation(self):
+        me = self.browser(0)
+        chat_id = self.new_chat(me)
+        me.post(f"/chat/api/{chat_id}/send", json={"text": "my weekly mileage is private-ish", "client_id": "c0"})
+        started, ready = [], []
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "build-secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        setup = mock.patch.dict(chat_routes._setup, {"dispatch": started.append,
+                                                     "post_ready": lambda *a: ready.append(a)})
+        setup.start()
+        self.addCleanup(setup.stop)
+
+        sent = me.post(f"/chat/api/{chat_id}/send", json={"text": "Add a dark mode toggle", "client_id": "c1",
+                                                          "build": True}).json()
+        self.assertTrue(sent["building"])
+        self.assertIn("Claude Code", sent["reply"])
+        self.assertEqual(len(started), 1)
+        build_id = started[0]
+        self.assertEqual(len(self.replies), 1)  # the Build button skips Dieter's model
+
+        since = me.get(f"/chat/api/{chat_id}/since?after=0").json()
+        self.assertEqual(len(since["running"]), 1)
+
+        # The workflow: needs the build token; reads the request and conversation.
+        anyone = TestClient(self.api.app)
+        self.assertEqual(anyone.get(f"/chat/api/builds/{build_id}").status_code, 401)
+        self.assertEqual(anyone.get(f"/chat/api/builds/{build_id}", headers={"X-Dieter-Build": "nope"}).status_code, 401)
+        read = anyone.get(f"/chat/api/builds/{build_id}", headers={"X-Dieter-Build": "build-secret"}).json()
+        self.assertEqual(read["request"], "Add a dark mode toggle")
+        self.assertIn("Add a dark mode toggle", [m["text"] for m in read["conversation"]])
+
+        done = anyone.post(f"/chat/api/builds/{build_id}", headers={"X-Dieter-Build": "build-secret"},
+                           json={"status": "replied", "reply": "Done: a toggle in Settings.", "pull_request": 120,
+                                 "title": "Dark mode toggle", "tests_passed": True})
+        self.assertEqual(done.json()["status"], "replied")
+        self.assertEqual(ready[0][1:3], (120, "Dark mode toggle"))
+        news = me.get(f"/chat/api/{chat_id}/since?after=0").json()
+        self.assertEqual(news["running"], [])
+        last = news["messages"][-1]
+        self.assertEqual((last["text"], last["do"][0]["type"], last["do"][0]["pull_request"]),
+                         ("Done: a toggle in Settings.", "build", 120))
+        # Someone else can't see his conversation's news.
+        self.assertEqual(self.browser(1).get(f"/chat/api/{chat_id}/since").status_code, 404)
+
+    def test_dieters_model_can_hand_over_and_private_chats_stay_in_dieter(self):
+        me = self.browser(0)
+        chat_id = self.new_chat(me)
+        started = []
+        with mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "t"}), \
+                mock.patch.dict(chat_routes._setup, {"dispatch": started.append}):
+            me.post(f"/chat/api/{chat_id}/send", json={"text": "fix the shopping page", "client_id": "m1"})
+            self.assertEqual([t["name"] for t in self.extra["tools"]], ["hand_to_claude_code"])
+            token = set_current_user_id(self.users[0])  # as during his request, when the model calls it
+            try:
+                said = self.extra["call"]["hand_to_claude_code"]({"request": "Fix the shopping page layout"})
+            finally:
+                reset_current_user_id(token)
+            self.assertIn("Claude Code", said)
+            self.assertEqual(len(started), 1)
+            with mock.patch.dict(chat_routes._setup, {"private": lambda unlock: True}):
+                private = me.post(f"/chat/api/{chat_id}/send", json={"text": "build it", "client_id": "m2",
+                                                                     "build": True}).json()
+            self.assertIn("stays in Dieter", private["reply"])
+            self.assertEqual(len(started), 1)
+
+    def test_builds_without_settings_say_so(self):
+        me = self.browser(0)
+        chat_id = self.new_chat(me)
+        with mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "", "DIETER_BUILD_TOKEN": ""}):
+            sent = me.post(f"/chat/api/{chat_id}/send", json={"text": "build x", "client_id": "n", "build": True})
+        self.assertIn("aren't set up yet", sent.json()["reply"])
+        with mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": ""}):
+            self.assertEqual(TestClient(self.api.app).get("/chat/api/builds/1",
+                                                          headers={"X-Dieter-Build": ""}).status_code, 401)
+
+
 class RoomTests(unittest.TestCase):
     def test_the_chat_page_gets_more_history_and_room(self):
         claude = script("Here's a longer answer.")
@@ -151,6 +229,14 @@ class RoomTests(unittest.TestCase):
         seen = claude.seen[0]
         self.assertEqual(len(seen["messages"]), 21)
         self.assertIn("Chat page", str(seen["system"]))
+
+        claude = script([("extra_tool", {"x": 1})], "Short.")
+        calls = []
+        chat.answer(setup, "go", [], "/chat/1", model_call=claude, room=True,
+                    extra={"tools": [{"name": "extra_tool", "description": "d", "input_schema": {"type": "object"}}],
+                           "call": {"extra_tool": calls.append}})
+        self.assertEqual(calls, [{"x": 1}])
+        self.assertIn("extra_tool", claude.seen[0]["tools"])
 
         claude = script("Short.")
         chat.answer(setup, "go on", history, "/", model_call=claude)
