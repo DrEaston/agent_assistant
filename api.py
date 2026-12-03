@@ -246,6 +246,12 @@ from core.mascot import routes as mascot_routes  # noqa: E402  (the animation la
 app.include_router(mascot_routes.router)
 app.include_router(media_routes.router)
 media_routes.configure_api(lambda request: connector_auth.authenticate(request))
+# Dieter's memory (core/memory, docs/dieter_memory_plan.md): notes every chat reads, one person's notes each.
+from core.memory import connector as memory_connector, learn as memory_learn, routes as memory_routes  # noqa: E402
+
+memory_connector.configure(db)
+app.include_router(memory_routes.router)
+MEMORY_TOOLS = memory_connector.tools()
 TRAINER_TOOLS = trainer_connector.tools()  # this week, the log, Strava sync, a run, the speed picture
 from core.connector import lookup as data_lookup  # noqa: E402  (read-only look-ups over all his data, owner only)
 data_lookup.configure(db)
@@ -257,13 +263,15 @@ CONNECTOR_TOOLSETS = [
     THANKSGIVING_TOOLS,
     # Every app's pages (apps/<app>/nav.py): links Claude can hand over. Dieter's own chat opens them instead.
     ToolSet("dieter", [open_page_tool([kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES,
-                                       logbook_connector.PAGES, media_connector.PAGES, trainer_nav.PAGES])]),
+                                       logbook_connector.PAGES, media_connector.PAGES, trainer_nav.PAGES,
+                                       memory_connector.PAGES])]),
     STUDIO_TOOLS,  # Studio reports, for the admin
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,
     MEDIA_TOOLS,
     TRAINER_TOOLS,
     DATA_TOOLS,
+    MEMORY_TOOLS,
 ]
 
 
@@ -297,11 +305,12 @@ from apps.kitchen import recipe_changes as kitchen_recipe_changes  # noqa: E402
 SITE_PAGES = [Page("today.home", "Today", "Dieter's home page: today across every app.", "/")]
 DIETER_CHAT = dieter_chat.ChatSetup(
     toolsets=[KITCHEN_TOOLS, THANKSGIVING_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS, MEDIA_TOOLS,
-              STUDIO_TOOLS, DATA_TOOLS],
+              STUDIO_TOOLS, DATA_TOOLS, MEMORY_TOOLS],
     page_lists=[SITE_PAGES, kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES, logbook_connector.PAGES,
-                trainer_nav.PAGES],
+                trainer_nav.PAGES, memory_connector.PAGES],
     notes=[kitchen_connector.CHAT_NOTES, assistant_connector.CHAT_NOTES, logbook_connector.CHAT_NOTES,
-           trainer_connector.CHAT_NOTES, data_lookup.CHAT_NOTES],
+           trainer_connector.CHAT_NOTES, data_lookup.CHAT_NOTES, memory_connector.CHAT_NOTES],
+    memory=memory_connector.context,
     savers=kitchen_connector.savers(),
     pending=kitchen_connector.pending,
     # Thanksgiving has its own chat, and Media's saves need a picture attached: read-only here.
@@ -316,10 +325,18 @@ def dieter_chat_log(summary, said, page_url):
                                reporter_email="", raw_feedback=f"Asked Dieter: {said}\n\nWhat it couldn't do: {summary}")
 
 
-DIETER_CHAT.log_for_later = dieter_chat_log
+def _dieter_chat_log_unless_private(summary, said, page_url):
+    """While restricted memories are unlocked, what he said may hold one: the report says only that it was private."""
+    from core.memory import store as memory_store
+    if memory_store.UNLOCKED.get():
+        summary, said = "(something asked in a private chat; not saved)", "(private chat)"
+    dieter_chat_log(summary, said, page_url)
+
+
+DIETER_CHAT.log_for_later = _dieter_chat_log_unless_private
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",
-                     "/logbook", "/media", "/apps/studio", "/apps/issues")
+                     "/logbook", "/media", "/apps/studio", "/apps/issues", "/memory")
 app.include_router(connector_auth.router())
 app.include_router(connector_server.make_router(CONNECTOR_TOOLSETS, connector_auth.authenticate, connector_run_as,
                                                 signer=core_proxy.signer_user))
@@ -730,6 +747,7 @@ class DieterActionMessage(BaseModel):
     confirmation_token: str = ""
     previous_action_plan: str = ""
     conversation_history: Optional[List[dict]] = None
+    memory_unlock: str = ""  # Ask Dieter's unlock grant for restricted memories (core/memory), from his browser only
 
 class CctRoadmapUpdateMessage(BaseModel):
     author_name: str = ""
@@ -4538,8 +4556,11 @@ def dieter_chat_warm():
 def dieter_chat_reply(message):
     user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
     try:
-        result = connector_run_as(user, lambda: dieter_chat.answer(
-            DIETER_CHAT, message.content, message.conversation_history or [], message.page_url, message.page_title))
+        def answer():
+            with memory_connector.access("chat", message.memory_unlock):
+                return dieter_chat.answer(DIETER_CHAT, message.content, message.conversation_history or [],
+                                          message.page_url, message.page_title)
+        result = connector_run_as(user, answer)
     except Exception as exc:
         print(f"Warning: Dieter's chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I lost my train of thought. Try that again?", "changed_fields": [],
@@ -4575,21 +4596,31 @@ def kitchen_recipe_restore(meal_id: int, change_id: int):
 
 @app.post("/api/dieter/action")
 def api_dieter_action(message: DieterActionMessage):
-    """Ask Dieter: answer, then save the exchange (core/conversations.py) so Claude can see what went wrong."""
+    """Ask Dieter: answer, then save the exchange (core/conversations.py) so Claude can see what went wrong.
+    While he has restricted memories unlocked, the words aren't saved (they may repeat a restricted note)."""
+    private = memory_connector.store().is_unlocked(message.memory_unlock)
+    said = "(private: restricted memories were unlocked; not saved)" if private else message.content
+    # Learn from his earlier chats that have gone quiet, in the background (core/memory/learn.py).
+    memory_learn.maybe_start(db, memory_connector.store(), get_current_user_id())
     try:
         result = dieter_action_route(message)
     except Exception as exc:
-        core_conversations.add(db, user_id=get_current_user_id(), said=message.content, page_url=message.page_url,
+        core_conversations.add(db, user_id=get_current_user_id(), said=said, page_url=message.page_url,
                                page_title=message.page_title, answered_by="error", error=repr(exc))
         raise
     if isinstance(result, dict):
         handled_by = result.get("model") or next((key for key in result if key.endswith("_context")), "") or "other"
-        core_conversations.add(db, user_id=get_current_user_id(), said=message.content,
-                               reply=str(result.get("assistant_message") or ""), answered_by=handled_by,
+        core_conversations.add(db, user_id=get_current_user_id(),
+                               said=said,
+                               reply="" if private else str(result.get("assistant_message") or ""),
+                               answered_by=handled_by,
                                page_url=message.page_url, page_title=message.page_title,
                                actions=[a.get("type", "") for a in result.get("do") or [] if isinstance(a, dict)])
+        if private:  # kept encrypted until the memory pass reads it, then deleted
+            memory_learn.record_private(db, get_current_user_id(), message.content,
+                                        str(result.get("assistant_message") or ""))
     else:
-        core_conversations.add(db, user_id=get_current_user_id(), said=message.content, page_url=message.page_url,
+        core_conversations.add(db, user_id=get_current_user_id(), said=said, page_url=message.page_url,
                                page_title=message.page_title, answered_by=type(result).__name__)
     return result
 

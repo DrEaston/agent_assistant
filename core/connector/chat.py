@@ -38,7 +38,9 @@ on the person's screen. Say in a sentence what you're proposing and ask them to 
 when their latest message plainly says to save it ("save it", "yes, save the change"). A bare "yes", "ok" or "sure"
 is not enough: ask them to tap Save or say "save it".
 
-Your reply: 1-3 short sentences of plain text, no markdown or lists (it may be read aloud)."""
+Your reply: plain text, no markdown or lists (it may be read aloud). For a task or a question about their stuff,
+1-3 short sentences. When they're just talking (how their day went, an idea, a thought), you can say a bit more,
+up to about 5 sentences, and ask one follow-up question if you're curious; still no padding."""
 
 # Asked for something no tool can do: say so kindly and log it (a Studio report) instead of pretending or dropping it.
 # Any app's chat can use these (Thanksgiving's brain.py does too).
@@ -74,6 +76,7 @@ class ChatSetup:
     pending: Callable[[], list] = lambda: []  # cards waiting for an OK (this person's)
     offer: Callable[[dict], bool] = lambda schema: True  # which tools (schemas) this chat offers
     log_for_later: Callable = None  # (summary, what they said, page_url) -> None: files it for review (LOG_TOOL)
+    memory: Callable[[], str] = None  # the signed-in person's notes (core/memory) for the context, "" if none
     persona: str = PERSONA
 
     def pages(self):
@@ -175,6 +178,14 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None)
     context = f"They're looking at: {setup.where(page_url, page_title)}."
     if pending:
         context += "\nWaiting for their OK: " + "; ".join(f"{c['title']} (proposal_id {c['id']})" for c in pending[:5])
+    if setup.memory:
+        try:
+            remembered = setup.memory() or ""
+        except Exception as exc:  # memory must never break a chat
+            print(f"Warning: memory unavailable: {exc!r}")
+            remembered = ""
+        if remembered:
+            context += "\n\n" + remembered  # after the cached instructions, so the cache still works
     messages.append({"role": "user", "content": f"{context}\n\n---\nThey say: {text}"})
     token = REQUEST.set(text)
     try:
