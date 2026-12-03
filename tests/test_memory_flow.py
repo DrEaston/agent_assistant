@@ -1,0 +1,132 @@
+"""Dieter's memory through the real app: the Memory page, the connector (ChatGPT and Claude), and Ask Dieter's chat.
+Each person only ever sees their own notes."""
+
+import json
+import secrets
+import unittest
+import uuid
+import warnings
+from datetime import datetime, timedelta
+from types import SimpleNamespace as NS
+
+from fastapi.testclient import TestClient
+
+from core.connector import chat, oauth
+from core.memory import connector as memory_connector
+from database import reset_current_user_id, set_current_user_id
+
+
+def script(*turns):
+    """A fake Claude: each turn is a list of (tool name, input) calls, or a string reply."""
+    turns = list(turns)
+    seen = []
+
+    def model_call(system, messages, tools, effort):
+        seen.append({"system": system, "messages": list(messages), "tools": [t["name"] for t in tools]})
+        turn = turns.pop(0)
+        if isinstance(turn, str):
+            return NS(stop_reason="end_turn", content=[NS(type="text", text=turn)])
+        return NS(stop_reason="tool_use", content=[NS(type="tool_use", id=f"t{i}", name=name, input=args)
+                                                   for i, (name, args) in enumerate(turn)])
+    model_call.seen = seen
+    return model_call
+
+
+class MemoryFlowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import api
+        cls.api, cls.db = api, api.db
+        auth = oauth.OAuth(cls.db, lambda uid: dict(cls.db.get_user_by_id(uid) or {}) or None)
+        cls.users, cls.tokens = [], []
+        for name in ("Memory Keeper", "Visiting Coach"):
+            user_id = cls.db.create_user(f"memory-{uuid.uuid4().hex[:8]}@example.com", name, "x", "member")
+            conn = cls.db.connect()
+            conn.execute("UPDATE users SET status = 'active' WHERE id = ?", (user_id,))
+            conn.commit()
+            cls.users.append(user_id)
+            cls.tokens.append(auth.issue("chatgpt-test", user_id, "dieter")["access_token"])
+
+    def browser(self, who=0):
+        client = TestClient(self.api.app)
+        session = secrets.token_urlsafe(16)
+        self.db.create_session(self.users[who], self.api.hash_session_token(session),
+                               (datetime.utcnow() + timedelta(days=1)).isoformat())
+        client.cookies.set(self.api.SESSION_COOKIE_NAME, session)
+        return client
+
+    def tool(self, tool_name, who=0, **arguments):
+        answer = TestClient(self.api.app).post(
+            "/mcp", headers={"Authorization": f"Bearer {self.tokens[who]}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                  "params": {"name": tool_name, "arguments": arguments}}).json()["result"]
+        text = answer["content"][0]["text"]
+        return {"error": text} if answer["isError"] else json.loads(text)
+
+    def test_page_and_connector_share_one_persons_memory(self):
+        mine = self.browser(0)
+        empty = mine.get("/memory")
+        self.assertEqual(empty.status_code, 200)
+        self.assertIn("Nothing yet", empty.text)
+
+        added = mine.post("/memory/add", data={"text": "Doesn't like cilantro", "kind": "about"},
+                          follow_redirects=False)
+        self.assertEqual(added.status_code, 303)
+        saved = self.tool("memory_remember", text="Building the capstone stride detector", kind="ongoing",
+                          assistant="chatgpt")
+        self.assertEqual(saved["from"], "ChatGPT")
+        page = mine.get("/memory").text
+        self.assertIn("Doesn&#39;t like cilantro", page)
+        self.assertIn("capstone stride detector", page)
+        self.assertIn("from ChatGPT", page)
+        listed = {n["text"]: n for n in self.tool("memory_list")["notes"]}
+        self.assertIn("Doesn't like cilantro", listed)
+
+        # The coach has their own (empty) memory: nothing of his on their page, through the connector or by id.
+        coach = self.browser(1)
+        self.assertNotIn("cilantro", coach.get("/memory").text)
+        self.assertEqual(self.tool("memory_list", who=1)["notes"], [])
+        self.assertEqual(self.tool("memory_search", who=1, query="cilantro")["notes"], [])
+        note_id = listed["Doesn't like cilantro"]["note_id"]
+        self.assertIn("error", self.tool("memory_forget", who=1, note_id=note_id))
+        coach.post(f"/memory/{note_id}/forget")
+        coach.post(f"/memory/{note_id}/edit", data={"text": "hijacked"})
+        self.assertEqual(self.tool("memory_search", query="cilantro")["notes"][0]["text"], "Doesn't like cilantro")
+
+        mine.post(f"/memory/{note_id}/edit", data={"text": "Can't stand cilantro", "kind": "about"})
+        self.assertIn("Can&#39;t stand cilantro", mine.get("/memory").text)
+        self.tool("memory_forget", note_id=note_id)
+        self.assertNotIn("cilantro", mine.get("/memory").text)
+        self.assertIn("error", self.tool("memory_remember", text="my password is swordfish"))
+
+    def test_ask_dieter_reads_and_saves_notes(self):
+        token = set_current_user_id(self.users[0])
+        try:
+            memory_connector.store().remember("Training for a fast 5K", "ongoing", source="you")
+            claude = script([("memory_remember", {"text": "Hates tempo runs", "kind": "about"})],
+                            "Got it, no love for tempo runs.")
+            out = chat.answer(self.api.DIETER_CHAT, "remember that I hate tempo runs", page_url="/apps/trainer",
+                              model_call=claude)
+            self.assertEqual(out["reply"], "Got it, no love for tempo runs.")
+            first = claude.seen[0]
+            self.assertIn("Training for a fast 5K", first["messages"][-1]["content"])
+            self.assertIn("memory_remember", first["tools"])
+            self.assertIn("Memory:", first["system"][0]["text"])
+            notes = {n["text"]: n for n in memory_connector.store().notes()}
+            self.assertEqual(notes["Hates tempo runs"]["source_label"], "Ask Dieter")
+        finally:
+            reset_current_user_id(token)
+
+        token = set_current_user_id(self.users[1])
+        try:
+            claude = script("Hi!")
+            chat.answer(self.api.DIETER_CHAT, "hi", page_url="/apps/trainer", model_call=claude)
+            self.assertNotIn("tempo", claude.seen[0]["messages"][-1]["content"])
+        finally:
+            reset_current_user_id(token)
+
+
+if __name__ == "__main__":
+    unittest.main()
