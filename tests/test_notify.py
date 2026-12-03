@@ -138,11 +138,12 @@ class NotifyPageTests(unittest.TestCase):
         token = set_current_user_id(self.users[0])
         try:
             chat.answer(self.api.DIETER_CHAT, "legs feel fine",
-                        [{"role": "assistant", "content": "How are you recovering from yesterday's 8 × 1K?"}],
+                        [{"role": "assistant", "content": "How are you recovering from yesterday's 8 × 1K?",
+                          "opened": True}],
                         page_url="/apps/trainer", model_call=model_call)
         finally:
             reset_current_user_id(token)
-        roles = [m["role"] for m in seen[0]]
+        roles = [m["role"] for m in seen[0][:3]]  # the list grows with the reply after the call
         self.assertEqual(roles, ["user", "assistant", "user"])
         self.assertIn("8 × 1K", seen[0][1]["content"])
         from apps.trainer import connector as trainer_connector

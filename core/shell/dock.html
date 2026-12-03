@@ -265,7 +265,7 @@
     if (!question) return;
     open(false);
     say("dieter", question);
-    history.push({ role: "assistant", content: question });
+    history.push({ role: "assistant", content: question, opened: true });
   }
   const asked = new URLSearchParams(location.search).get("dieter_asks");
   if (asked) {
