@@ -17,3 +17,7 @@ helper/dist/
 
 # Media pictures on a developer machine (core/media); live ones are in Cloud Storage
 /media/
+
+# Dieter chat builds (.github/workflows/claude-chat.yml): the conversation and reply, never committed
+.dieter-chat.json
+.dieter-reply.json

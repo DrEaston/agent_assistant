@@ -177,3 +177,37 @@ rm cron-token.txt
 
 Then on his phone, in Chrome: askdieter.ai/notifications, "Turn on for this phone", and "Send a test". Changing the
 push key later turns push off on every phone until it's turned on again there.
+
+## Builds from the Chat page
+
+The Chat page's Build (core/chat/builds.py, `.github/workflows/claude-chat.yml`) needs three things, once:
+`DIETER_GITHUB_TOKEN` (Dieter starts the workflow with it), `DIETER_BUILD_TOKEN` (the workflow's calls back to
+Dieter; Dieter and GitHub both have it) and `CLAUDE_CODE_OAUTH_TOKEN` (Claude Code on his Claude subscription).
+
+1. On github.com: Settings → Developer settings → Fine-grained tokens → Generate new token. Name "Dieter builds",
+   expiry a year, Repository access: only `DrEaston/agent_assistant`, Permissions: Actions "Read and write". Copy it.
+2. In Cloud Shell (it has `gh`, `npx` and `gcloud`):
+
+```bash
+P=recipes-442702; R=us-central1; REPO=DrEaston/agent_assistant
+read -rsp "Paste the GitHub token: " GHT; echo
+printf %s "$GHT" | gcloud secrets create dieter-github-token --project $P --data-file=-
+openssl rand -hex 32 | tr -d '\n' > build-token.txt
+gcloud secrets create dieter-build-token --project $P --data-file=build-token.txt
+SA=$(gcloud run services describe dieter --region $R --project $P --format 'value(spec.template.spec.serviceAccountName)')
+SA=${SA:-406739570356-compute@developer.gserviceaccount.com}
+for S in dieter-github-token dieter-build-token; do
+  gcloud secrets add-iam-policy-binding $S --project $P --member "serviceAccount:$SA" \
+    --role roles/secretmanager.secretAccessor
+done
+gcloud run services update dieter --region $R --project $P \
+  --update-secrets DIETER_GITHUB_TOKEN=dieter-github-token:latest,DIETER_BUILD_TOKEN=dieter-build-token:latest
+gh auth login   # GitHub.com, HTTPS, log in with a web browser
+gh secret set DIETER_BUILD_TOKEN -R $REPO < build-token.txt && rm build-token.txt
+npx -y @anthropic-ai/claude-code setup-token   # sign in with his Claude account; it prints a long token
+read -rsp "Paste the Claude token: " CT; echo
+printf %s "$CT" | gh secret set CLAUDE_CODE_OAUTH_TOKEN -R $REPO
+unset GHT CT
+```
+
+To check: a Chat conversation, type "say hello from Claude Code", tap Build. A reply arrives in a minute or two.
