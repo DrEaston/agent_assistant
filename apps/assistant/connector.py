@@ -206,16 +206,26 @@ def create_project(args):
     return {"id": project_id, "name": name, "url": site_url(f"/projects/{project_id}")}
 
 
+PROJECT_STATUSES = ("active", "paused", "done", "archived")
+
+
 def update_project(args):
     """Rename a project or replace its description (the project's standing context, e.g. a roadmap)."""
     project = _project(args.get("project_id"))
     name = " ".join(str(args.get("name") or "").split())[:120] or None
     description = args.get("description")
-    if name is None and description is None:
-        raise ToolError("Give a new name or description.")
-    db().update_project_details(project["id"], name=name,
-                                description=None if description is None else str(description).strip()[:20000])
-    return {"id": project["id"], "name": name or project["name"], "url": site_url(f"/projects/{project['id']}")}
+    status = args.get("status")
+    if status is not None and status not in PROJECT_STATUSES:
+        raise ToolError("status is active, paused, done or archived.")
+    if name is None and description is None and status is None:
+        raise ToolError("Give a new name, description or status.")
+    if name is not None or description is not None:
+        db().update_project_details(project["id"], name=name,
+                                    description=None if description is None else str(description).strip()[:20000])
+    if status is not None:
+        db().update_project_status(project["id"], status)  # anything but active leaves his board and project list
+    return {"id": project["id"], "name": name or project["name"], "status": status or project.get("status") or "active",
+            "url": site_url(f"/projects/{project['id']}")}
 
 
 def _action(action_id):
@@ -392,9 +402,11 @@ def tools():
              {"name": {"type": "string"}, "description": {"type": "string"},
               "kind": {"type": "string", "enum": ["general", "research", "technical"]}}, ("name",)),
         Tool("assistant_update_project", "Change a project",
-             "Rename a project or replace its description. Read it first (assistant_get_project): the description is "
-             "replaced whole.", update_project,
-             dict(PROJECT_ID, name={"type": "string"}, description={"type": "string"}), ("project_id",)),
+             "Rename a project, replace its description, or set its status. Read it first (assistant_get_project): "
+             "the description is replaced whole. status: active, paused, done or archived; anything but active takes "
+             "it off his board and project list (only when he says so).", update_project,
+             dict(PROJECT_ID, name={"type": "string"}, description={"type": "string"},
+                  status={"type": "string", "enum": ["active", "paused", "done", "archived"]}), ("project_id",)),
         Tool("assistant_add_action_step", "Add a step to an action",
              "Break a project's next action into checklist steps.", add_action_step,
              {"action_id": {"type": "integer", "description": "From assistant_get_project."},

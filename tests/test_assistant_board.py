@@ -112,3 +112,22 @@ class BoardPageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProjectStatusTests(unittest.TestCase):
+    def test_archiving_takes_a_project_off_the_board(self):
+        from apps.assistant import connector
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db = Database(str(Path(tmp.name) / "status.db"))
+        db.init()
+        token = set_current_user_id(1)
+        self.addCleanup(reset_current_user_id, token)
+        old = dict(connector._state)
+        self.addCleanup(connector._state.update, old)
+        connector.configure(db)
+        project = db.add_project("Old prep", "From when he was hiring")
+        self.assertIn("Old prep", [p["name"] for p in connector.board().panels()])
+        out = connector.update_project({"project_id": project, "status": "archived"})
+        self.assertEqual(out["status"], "archived")
+        self.assertNotIn("Old prep", [p["name"] for p in connector.board().panels()])

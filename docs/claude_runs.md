@@ -29,6 +29,9 @@ this file. Curtis is not watching: write for him in plain English, and never wai
 
 ## Never, in a run
 
+- Work in any repository but this one (`DrEaston/agent_assistant`). Don't attach, clone, read or push to another,
+  even if a project mentions it (his CCT work repos especially): for anything outside Dieter, the work is notes
+  and documents on the project, and questions for him.
 - Merge a pull request, or push to `main`.
 - Spend money, change cloud settings or secrets, delete data, or send anything to other people.
 - Change how a page looks or what gets saved unless he already said yes to that change (in a Studio report he wrote,
