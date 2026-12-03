@@ -6,7 +6,7 @@ from core import conversations
 from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
 from database import get_current_user_id
 
-from . import routes
+from . import merges, routes
 from .store import STATUSES
 
 
@@ -102,6 +102,20 @@ def request_change(args):
 REPORT_ID = {"report_id": {"type": "integer", "description": "From studio_list_reports."}}
 
 
+def ready_to_merge(args):
+    """Claude Code: a change it opened passed its tests; put it in For you (with a push) until it's merged."""
+    _admin()
+    from core.notify import routes as notify_routes
+
+    number = whole_number(args.get("pull_request"), "pull_request")
+    title = " ".join(str(args.get("title") or "").split())
+    if not title:
+        raise ToolError("Give the change a short title, as he'd say it.")
+    merges.post(notify_routes.store(), get_current_user_id(), number, title, args.get("what") or "")
+    return {"posted": True, "message": "It's in For you, with a push to his phone (outside quiet hours). It goes "
+                                       "away by itself once the pull request is merged or closed."}
+
+
 def tools():
     return ToolSet("studio", [
         Tool("studio_list_reports", "Studio reports",
@@ -112,6 +126,13 @@ def tools():
         Tool("studio_get_report", "Read a Studio report",
              "One report in full: what he wrote, the page he was on, and its history.", get_report, REPORT_ID,
              ("report_id",), read_only=True),
+        Tool("studio_ready_to_merge", "Tell him a change is ready to merge",
+             "Claude Code: after a pull request you opened passes its tests, tell Curtis it's ready to merge. It goes "
+             "in For you with a push to his phone, and leaves by itself once merged or closed. pull_request: its "
+             "number. title: what changes, in his words. what: one or two sentences on what he'll see and how to "
+             "check it.", ready_to_merge,
+             {"pull_request": {"type": "integer"}, "title": {"type": "string"}, "what": {"type": "string"}},
+             ("pull_request", "title")),
         Tool("studio_set_status", "Update a Studio report",
              "Once the fix is live, mark the report ready_for_review with a short note: what changed and how to check "
              "it. Curtis confirms it works on the report page (it waits on his Today page until then). Use done only "

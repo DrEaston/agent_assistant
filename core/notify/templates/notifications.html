@@ -11,7 +11,7 @@
   {{ ui.empty("Nothing waiting. Dieter will put things here when something needs you.") }}
   {% endif %}
 
-  {% if push %}{% include "push_settings.html" %}{% endif %}
+  {% include "push_settings.html" %}
 
   {% if recent %}
   {% call ui.section("Lately") %}

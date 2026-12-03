@@ -37,6 +37,17 @@ APPS = {"trainer": "Trainer", "studio": "Studio", "logbook": "Logbook", "media":
         "assistant": "Assistant", "kitchen": "Kitchen"}
 
 _sources = []
+_ticks = []
+
+
+def add_tick(app, fn):
+    """fn(user_id): run every hour by the clock (/cron/notify-tick) for each person with push on, to post anything
+    due by time (a recovery check-in after a couple of days, a to-do due today)."""
+    _ticks.append((app, fn))
+
+
+def ticks():
+    return list(_ticks)
 
 
 def add_source(app, fn):
@@ -47,6 +58,7 @@ def add_source(app, fn):
 class NotifyStore:
     def __init__(self, db):
         self.db = db
+        self.after_post = None  # set by routes.configure: push what was just posted (core/notify/push.py)
         conn = db.connect()
         conn.executescript(SCHEMA)
         conn.commit()
@@ -72,6 +84,11 @@ class NotifyStore:
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (user_id, app, kind, key, title[:200], body[:500], url, now, due_at or now, 1 if push else 0))
         conn.commit()
+        if push and self.after_post:
+            try:
+                self.after_post()
+            except Exception as exc:
+                print(f"Warning: push after posting failed: {exc!r}")
         return cur.lastrowid
 
     def done(self, user_id, key):

@@ -11,3 +11,4 @@ google-cloud-storage>=2.19.0
 PyMuPDF>=1.24.0
 httpx>=0.28,<1  # TestClient and signed calls between Dieter services
 cryptography>=42.0
+pywebpush>=2.0  # push notifications to his phone (core/notify/push.py)
