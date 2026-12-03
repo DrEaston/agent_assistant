@@ -168,18 +168,25 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(store.report(fixed)["status"], "done")
         self.assertNotIn("Does it work now?", self.client.get(f"/apps/issues/{fresh}").text)
 
-    def test_today_card_shows_reports(self):
-        from apps.launcher import today
+    def test_today_shows_reports_under_for_you(self):
+        """Reports now reach Today through For you (core/notify): api._notify_studio turns the summary into lines."""
         from datetime import datetime
+        from unittest import mock
+
+        import api
+        from apps.launcher import today
+        summary = {"to_check": 1, "open": 2, "oldest_days": 9, "stale": 1}
+        with mock.patch.object(api.studio_routes.store(), "summary", return_value=summary):
+            items = api._notify_studio(1, admin=True)
+            self.assertEqual(api._notify_studio(1, admin=False), [])  # reports are for admins
+        self.assertEqual([i["title"] for i in items], ["1 fix ready for you to check", "2 reports waiting"])
+        self.assertEqual(items[1]["sub"], "oldest 9 days")
         html = today.render(user_name="Curtis", now=datetime(2026, 11, 23, 9),
-                            studio={"to_check": 1, "open": 2, "oldest_days": 9, "stale": 1}).body.decode()
-        self.assertIn("1 ready for you to check", html)
-        self.assertIn("2 reports waiting · 1 untouched a week", html)
-        self.assertIn("oldest 9 days", html)
-        quiet = today.render(user_name="Curtis", now=datetime(2026, 11, 23, 9),
-                             studio={"to_check": 0, "open": 0, "oldest_days": 0, "stale": 0}).body.decode()
-        self.assertNotIn("Studio reports", quiet)
-        self.assertNotIn("Studio reports", today.render(user_name="Curtis", now=datetime(2026, 11, 23, 9)).body.decode())
+                            for_you=[dict(i, app_label="Studio", posted=False) for i in items]).body.decode()
+        self.assertIn("1 fix ready for you to check", html)
+        self.assertIn("Studio · oldest 9 days", html)
+        self.assertNotIn('aria-label="For you"', today.render(user_name="Curtis",
+                                                               now=datetime(2026, 11, 23, 9)).body.decode())
 
     def test_old_addresses_redirect(self):
         for old, new in (("/apps/assistant/feedback", "/apps/issues"), ("/apps/assistant/feedback/7", "/apps/issues/7"),
