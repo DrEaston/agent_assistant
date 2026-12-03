@@ -93,7 +93,8 @@ DISTANCES = (100, 150, 200, 300, 400, 600, 800, 1000, 1200, 1609, 2000, 3218)
 DISTANCE_NAMES = {1609: "1 mile", 3218: "2 miles", 1000: "1 km", 2000: "2 km"}
 SPRINT_SHARE = 0.9      # "sprint" = Dieter's near-sprint line: 90% of his top speed (best 5 seconds)
 SPREAD = 0.015          # target range: +/- 1.5% of the target speed
-MAX_SETS = 6
+MAX_SETS = 6            # rows on the forms
+TOOL_MAX_SETS = 20      # sets Ask Dieter can score at once (10 x 300 m, each rep with its own time, is 10 sets)
 STATUSES = ("sent", "accepted", "declined", "done")
 FULL_VIEW_DAYS = 30     # Temporary, for building coach mode with a real coach: Dieter's owner (admin) can let one
                         # coach see all of their Trainer pages read-only. It switches itself off after this many days.
@@ -181,8 +182,9 @@ def clean_rounds(rounds, round_rest=""):
     return rounds, (" ".join(str(round_rest or "").split())[:40] if rounds > 1 else "")
 
 
-def clean_sets(raw):
-    """[{reps, metres, intensity, rest}] from form rows; empty rows are skipped."""
+def clean_sets(raw, limit=MAX_SETS):
+    """[{reps, metres, intensity, rest}] from form rows; empty rows are skipped. More than `limit` sets is refused
+    (it used to drop the rest without saying)."""
     sets = []
     for row in raw or []:
         reps, metres = str(row.get("reps") or "").strip(), str(row.get("metres") or "").strip()
@@ -208,7 +210,9 @@ def clean_sets(raw):
         sets.append(clean)
     if not sets:
         raise Invalid("Add at least one set, like 6 × 1 mile at threshold.")
-    return sets[:MAX_SETS]
+    if len(sets) > limit:
+        raise Invalid(f"At most {limit} sets at once; this had {len(sets)}.")
+    return sets
 
 
 def clean_seconds(value, metres):
