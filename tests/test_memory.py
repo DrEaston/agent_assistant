@@ -90,6 +90,7 @@ class MemoryStoreTests(StoreCase):
 
     def test_secrets_and_bad_notes_are_refused(self):
         for text in ("My card is 4111 1111 1111 1111", "wifi password is hunter2", "key sk-abcdefghijklmnop1234",
+                     "Garage code is 4417",
                      "", "x" * 301):
             with self.assertRaises(Invalid, msg=text):
                 self.store.remember(text)

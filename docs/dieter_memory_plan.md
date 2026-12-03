@@ -50,9 +50,13 @@ said it plainly, never guessed from something else.
 ## How notes get written
 
 1. **"Remember that ..."**: a `memory_remember` tool in every chat saves it at once. "Forget that ..." deletes it.
-2. **A pass after each conversation goes quiet** (30 minutes without a message): one Claude call reads that
-   conversation and the current notes, and adds, updates or retires notes. It writes only what he said or
-   confirmed, not Dieter's own suggestions, and updates a note instead of adding a near-copy.
+2. **A pass after each conversation goes quiet** (30 minutes without a message; `core/memory/learn.py`): one Claude
+   call (`DIETER_MEMORY_MODEL`, default claude-sonnet-5-5) reads that conversation and the current notes, and adds,
+   updates or retires notes. It writes only what he said or confirmed, not Dieter's own suggestions, and updates a
+   note instead of adding a near-copy. It runs in the background when he next uses Ask Dieter or opens /memory. A
+   note he deleted is never learned again. Chats he had with restricted memories unlocked aren't in the chat log:
+   each exchange is kept encrypted until the pass reads it, then deleted, and what's learned from it is restricted.
+   Only those passes see his restricted notes.
 3. **Thanksgiving** runs as its own service: its chat logs its conversations to the main site (signed call,
    `core/internal.py`) so the pass sees them too.
 

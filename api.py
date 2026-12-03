@@ -247,7 +247,7 @@ app.include_router(mascot_routes.router)
 app.include_router(media_routes.router)
 media_routes.configure_api(lambda request: connector_auth.authenticate(request))
 # Dieter's memory (core/memory, docs/dieter_memory_plan.md): notes every chat reads, one person's notes each.
-from core.memory import connector as memory_connector, routes as memory_routes  # noqa: E402
+from core.memory import connector as memory_connector, learn as memory_learn, routes as memory_routes  # noqa: E402
 
 memory_connector.configure(db)
 app.include_router(memory_routes.router)
@@ -4600,6 +4600,8 @@ def api_dieter_action(message: DieterActionMessage):
     While he has restricted memories unlocked, the words aren't saved (they may repeat a restricted note)."""
     private = memory_connector.store().is_unlocked(message.memory_unlock)
     said = "(private: restricted memories were unlocked; not saved)" if private else message.content
+    # Learn from his earlier chats that have gone quiet, in the background (core/memory/learn.py).
+    memory_learn.maybe_start(db, memory_connector.store(), get_current_user_id())
     try:
         result = dieter_action_route(message)
     except Exception as exc:
@@ -4614,6 +4616,9 @@ def api_dieter_action(message: DieterActionMessage):
                                answered_by=handled_by,
                                page_url=message.page_url, page_title=message.page_title,
                                actions=[a.get("type", "") for a in result.get("do") or [] if isinstance(a, dict)])
+        if private:  # kept encrypted until the memory pass reads it, then deleted
+            memory_learn.record_private(db, get_current_user_id(), message.content,
+                                        str(result.get("assistant_message") or ""))
     else:
         core_conversations.add(db, user_id=get_current_user_id(), said=said, page_url=message.page_url,
                                page_title=message.page_title, answered_by=type(result).__name__)

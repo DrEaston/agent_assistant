@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Memory{% endblock %}
 {% block content %}
-{{ ui.page_header("Memory", sub="What Dieter remembers about you. Ask Dieter, ChatGPT and Claude all use these notes. Only you can see them.") }}
+{{ ui.page_header("Memory", sub="What Dieter remembers about you. It learns from your chats by itself, a little while after each one ends. Ask Dieter, ChatGPT and Claude all use these notes. Only you can see them.") }}
 <main class="wrap">
   {% if done %}{% call ui.banner("ok") %}{{ done }}{% endcall %}{% endif %}
   {% if error %}{% call ui.banner("warn") %}{{ error }}{% endcall %}{% endif %}
@@ -36,7 +36,7 @@
   {% endif %}
 
   {% if not count and not to_check %}
-  {{ ui.empty("Nothing yet. Tell Dieter \"remember that ...\" in any chat, or add a note below.") }}
+  {{ ui.empty("Nothing yet. Dieter learns from your chats a little while after each one ends; you can also add a note below.") }}
   {% endif %}
 
   {% for kind, label, notes in groups if notes %}
@@ -115,7 +115,7 @@
     {% for a in access_log %}
     <div class="link-row">
       <span class="label-stack">
-        <span>{% if a.action == "unlock" %}You unlocked restricted memories{% else %}{{ "Ask Dieter" if a.via == "chat" else "ChatGPT or Claude" }} read a {{ a.level }} note{% if a.note_id %} (#{{ a.note_id }}){% endif %}{% endif %}</span>
+        <span>{% if a.action == "unlock" %}You unlocked restricted memories{% else %}{{ {"chat": "Ask Dieter", "pass": "Dieter's memory pass"}.get(a.via, "ChatGPT or Claude") }} read a {{ a.level }} note{% if a.note_id %} (#{{ a.note_id }}){% endif %}{% endif %}</span>
         <span class="small muted">{{ a.when }}</span>
       </span>
     </div>
