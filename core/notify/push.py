@@ -70,7 +70,7 @@ class Push:
         self.sender = sender or _webpush
         conn = db.connect()
         conn.executescript(SCHEMA)
-        conn.commit()
+        self.db._commit()
 
     def subscribe(self, user_id, subscription, device=""):
         endpoint = str((subscription or {}).get("endpoint") or "")
@@ -82,12 +82,12 @@ class Push:
         conn.execute("INSERT INTO dieter_push_subscriptions (user_id, endpoint, p256dh, auth, device, created_at) "
                      "VALUES (?, ?, ?, ?, ?, ?)", (user_id, endpoint, keys["p256dh"], keys["auth"],
                                                   str(device or "")[:120], time.time()))
-        conn.commit()
+        self.db._commit()
 
     def unsubscribe(self, user_id, endpoint):
         conn = self.db.connect()
         conn.execute("DELETE FROM dieter_push_subscriptions WHERE user_id = ? AND endpoint = ?", (user_id, endpoint))
-        conn.commit()
+        self.db._commit()
 
     def devices(self, user_id):
         return [dict(r) for r in self.db.connect().execute(
@@ -115,7 +115,7 @@ class Push:
                 sent += 1
             else:
                 conn.execute("UPDATE dieter_push_subscriptions SET failures = failures + 1 WHERE id = ?", (sub["id"],))
-        conn.commit()
+        self.db._commit()
         return sent
 
     def send_due(self, now=None):
