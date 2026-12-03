@@ -8,11 +8,12 @@ dropped signal); a message already answered gets the same answer back, one alrea
 
 from pathlib import Path
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Header, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core import ui
 
+from . import builds as chat_builds
 from .store import ChatStore, NotFound
 
 APP = {"id": "chat", "title": "Chat", "nav_label": "Chat", "accent": "today"}
@@ -21,14 +22,28 @@ HISTORY = 30  # messages the model sees
 router = APIRouter()
 _templates = ui.templates(Path(__file__).parent / "templates")
 _setup = {"db": None, "answer": None, "allowed": lambda request: True, "private": lambda unlock: False,
-          "after": None}
+          "after": None, "post_ready": None, "dispatch": None}
+
+# Dieter's chat model can hand a request to Claude Code (builds.py) with this tool, on the Chat page only.
+BUILD_TOOL = {"name": "hand_to_claude_code",
+              "description": "Send a request to Claude Code, which changes Dieter's own code and replies in this "
+                             "conversation in a few minutes: building or fixing something in Dieter, answering a "
+                             "question Claude asked, approving or declining something Claude proposed, or merging "
+                             "a pull request he names. request: what he wants, in his words, with any detail from "
+                             "this conversation Claude needs.",
+              "input_schema": {"type": "object", "properties": {"request": {"type": "string"}},
+                               "required": ["request"]}}
+BUILD_NOTE = """Claude Code: when he asks for something to be built, fixed or changed in Dieter itself (a new feature,
+a page that's wrong), answers a question Claude asked, approves or declines something, or says to merge a pull
+request, call hand_to_claude_code once with the request, then tell him in a sentence that Claude will reply here.
+Don't call it for things your own tools can do (his lists, recipes, plans, notes), or for just talking an idea over."""
 
 
-def configure(db, answer, allowed=None, private=None, after=None):
+def configure(db, answer, allowed=None, private=None, after=None, post_ready=None, dispatch=None):
     """answer(text, history, page_url, unlock) -> {"reply", "do"}; allowed(request) -> bool (household only);
     private(unlock) -> bool (restricted memories unlocked); after(said, reply, page_url, private) logs the exchange
     for the memory pass."""
-    _setup.update(db=db, answer=answer)
+    _setup.update(db=db, answer=answer, post_ready=post_ready, dispatch=dispatch)
     if allowed:
         _setup["allowed"] = allowed
     if private:
@@ -39,6 +54,10 @@ def configure(db, answer, allowed=None, private=None, after=None):
 
 def store():
     return ChatStore(_setup["db"])
+
+
+def builds():
+    return chat_builds.Builds(_setup["db"], store(), dispatch=_setup["dispatch"])
 
 
 def _render(template, request, **context):
@@ -87,8 +106,14 @@ def chat_page(chat_id: int, request: Request):
         messages = store().messages(chat_id)
     except NotFound:
         return RedirectResponse("/chat", status_code=303)
-    return _render("chat.html", request, chat=chat, messages=[
-        {"role": m["role"], "text": m["text"], "client_id": m["client_id"], "do": m["actions"]} for m in messages])
+    try:
+        running = len(builds().active(chat_id))
+    except Exception as exc:
+        _log("/chat (builds)", exc)
+        running = 0
+    return _render("chat.html", request, chat=chat, running=running, builds_ready=not chat_builds.ready(),
+                   messages=[{"id": m["id"], "role": m["role"], "text": m["text"], "client_id": m["client_id"],
+                              "do": m["actions"]} for m in messages])
 
 
 @router.post("/chat/{chat_id}/delete")
@@ -137,13 +162,29 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
     private = bool(_setup["private"](unlock))
     if not done:
         chats.add(chat_id, "user", text, private=private, client_id=client_id)
+    if body.get("build"):  # the Build button: straight to Claude Code, no model in between
+        if private:
+            say = "That was sent while restricted memories were unlocked, so it stays in Dieter. Lock them and send it again to hand it to Claude."
+        else:
+            say = builds().start(chat_id, text)["say"]
+        chats.add(chat_id, "assistant", say, actions=[{"type": "build_started"}])
+        return {"reply": say, "do": [], "building": True}
     earlier = [m for m in chats.messages(chat_id) if m["role"] in ("user", "assistant")]
     if earlier and earlier[-1]["role"] == "user":
         earlier = earlier[:-1]  # this message: answer() adds it
     history = [{"role": m["role"], "content": m["text"]} for m in earlier[-HISTORY:]]
     page_url = f"/chat/{chat_id}"
+    started = []
+
+    def hand_over(args):
+        if private:
+            return "Not sent: restricted memories are unlocked, so this conversation stays in Dieter. Tell him to lock them and ask again."
+        build = builds().start(chat_id, str(args.get("request") or text))
+        started.append(build["id"])
+        return build["say"]
+    extra = {"tools": [BUILD_TOOL], "notes": [BUILD_NOTE], "call": {"hand_to_claude_code": hand_over}}
     try:
-        result = _setup["answer"](text, history, page_url, unlock)
+        result = _setup["answer"](text, history, page_url, unlock, extra)
     except Exception as exc:
         _log("/chat (answer)", exc)
         return JSONResponse({"error": "Sorry, I lost my train of thought. Try sending that again."}, status_code=502)
@@ -156,4 +197,43 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
             _setup["after"](text, reply, page_url, private)
         except Exception as exc:
             _log("/chat (log)", exc)
-    return {"reply": reply, "do": do}
+    return {"reply": reply, "do": do, "building": bool(started)}
+
+
+@router.get("/chat/api/{chat_id}/since")
+def chat_since(chat_id: int, request: Request, after: int = 0):
+    """What's new in a conversation (a reply from Claude Code), and which builds are still running."""
+    if not _setup["allowed"](request):
+        return JSONResponse({"error": "Not available here."}, status_code=403)
+    try:
+        new = [m for m in store().messages(chat_id) if m["id"] > after]
+        running = builds().active(chat_id)
+    except NotFound:
+        return JSONResponse({"error": "That conversation isn't here any more."}, status_code=404)
+    return {"messages": [{"id": m["id"], "role": m["role"], "text": m["text"], "do": m["actions"]} for m in new],
+            "running": [{"id": b["id"], "status": chat_builds.STATUSES.get(b["status"], b["status"])}
+                        for b in running]}
+
+
+# The claude-chat workflow's calls (public paths: they check DIETER_BUILD_TOKEN, never a session).
+@router.get("/chat/api/builds/{build_id}")
+def build_read(build_id: int, x_dieter_build: str = Header("")):
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    data = builds().for_run(build_id)
+    return data if data else JSONResponse({"error": "No such build."}, status_code=404)
+
+
+@router.post("/chat/api/builds/{build_id}")
+def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = Header("")):
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    try:
+        number = int(body.get("pull_request") or 0) or None
+    except (TypeError, ValueError):
+        number = None
+    done = builds().update(build_id, status=str(body.get("status") or ""), reply=str(body.get("reply") or ""),
+                           pull_request=number, run_url=str(body.get("run_url") or ""),
+                           title=str(body.get("title") or ""), what=str(body.get("what") or ""),
+                           post_ready=_setup["post_ready"] if body.get("tests_passed") else None)
+    return {"ok": True, "status": done["status"]} if done else JSONResponse({"error": "No such build."}, status_code=404)

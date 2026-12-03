@@ -432,12 +432,12 @@ DIETER_CHAT.log_for_later = _dieter_chat_log_unless_private
 from core.chat import routes as chat_routes  # noqa: E402
 
 
-def _chat_page_answer(text, history, page_url, unlock):
+def _chat_page_answer(text, history, page_url, unlock, extra=None):
     user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
 
     def answer():
         with memory_connector.access("chat", unlock):
-            return dieter_chat.answer(DIETER_CHAT, text, history, page_url, "Chat", room=True)
+            return dieter_chat.answer(DIETER_CHAT, text, history, page_url, "Chat", room=True, extra=extra)
     return connector_run_as(user, answer)
 
 
@@ -457,8 +457,15 @@ def _chat_page_logged(said, reply, page_url, private):
     memory_learn.maybe_start(db, memory_connector.store(), get_current_user_id())
 
 
+def _chat_build_ready(user_id, number, title, what):
+    """A build's pull request passed its tests: Ready to merge in his For you list (apps/issues/merges.py)."""
+    from apps.issues import merges
+    merges.post(notify_routes.store(), user_id, number, title, what)
+
+
 chat_routes.configure(db, _chat_page_answer, allowed=_chat_page_allowed,
-                      private=lambda unlock: memory_connector.store().is_unlocked(unlock), after=_chat_page_logged)
+                      private=lambda unlock: memory_connector.store().is_unlocked(unlock), after=_chat_page_logged,
+                      post_ready=_chat_build_ready)
 app.include_router(chat_routes.router)
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",
@@ -699,6 +706,7 @@ async def load_authenticated_user(request: Request, call_next):
         "/oauth/",  # its sign-in; /oauth/authorize sends people to /login itself
         "/.well-known/oauth-",
         "/cron/",  # Cloud Scheduler's hourly clock: checks its own token (core/notify/routes.py)
+        "/chat/api/builds/",  # the claude-chat workflow: checks DIETER_BUILD_TOKEN (core/chat/builds.py)
         "/sw.js",  # the service worker that shows push notifications
         "/manifest.webmanifest",
     )
