@@ -206,15 +206,16 @@ class MemoryFlowTests(unittest.TestCase):
             reset_current_user_id(token)
 
         # While unlocked, Ask Dieter's log keeps neither side of the exchange.
-        with mock.patch.object(self.api, "dieter_action_route",
-                               return_value={"assistant_message": "About your knee...", "model": "claude"}):
+        replies = iter([{"assistant_message": "About your knee...", "model": "claude"},
+                        {"assistant_message": "A plain answer.", "model": "claude"}])
+        with mock.patch.object(self.api, "dieter_action_route", side_effect=lambda message: next(replies)):
             mine.post("/api/dieter/action", json={"content": "how is my knee thing going", "page_url": "/memory",
                                                   "memory_unlock": grant["token"]})
             mine.post("/api/dieter/action", json={"content": "plain question", "page_url": "/memory"})
         logged = self.db.connect().execute(
             "SELECT said, reply FROM dieter_conversations WHERE user_id = ? ORDER BY id", (self.users[0],)).fetchall()
         self.assertNotIn("knee", json.dumps([dict(r) for r in logged]))
-        self.assertEqual(logged[-1]["said"], "plain question")
+        self.assertEqual((logged[-1]["said"], logged[-1]["reply"]), ("plain question", "A plain answer."))
 
         mine.post("/memory/api/lock", json={"token": grant["token"]})
         token = set_current_user_id(self.users[0])
