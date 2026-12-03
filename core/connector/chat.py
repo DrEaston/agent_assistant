@@ -55,6 +55,14 @@ short line on what they wanted, then tell them kindly that you can't do that yet
 Don't log questions you answered or things you did."""
 
 
+# The Chat page (core/chat): room to think. Added after the persona, so it wins over its short-reply rules.
+ROOM_NOTE = """On the Chat page (not the pop-up): this is a full conversation he'll scroll and come back to, not
+read aloud. Answer at whatever length the question needs and no longer: lead with the answer, then the detail.
+Simple markdown is fine and shown formatted: short paragraphs, "- " lists, numbered steps, **bold**, [links](url),
+`code`. No tables. When he's thinking something through, think it through with him: say what you'd do and why,
+point out what he might be missing, and disagree when you do."""
+
+
 def log_reply(text):
     """The tool's answer to Claude."""
     return "Logged for later review. Tell them kindly you can't do that yet and that you've logged it."
@@ -104,8 +112,8 @@ def _schemas(setup):
     return schemas
 
 
-def _system(setup):
-    notes = list(setup.notes) + ([LOG_NOTE] if setup.log_for_later else [])
+def _system(setup, room=False):
+    notes = list(setup.notes) + ([LOG_NOTE] if setup.log_for_later else []) + ([ROOM_NOTE] if room else [])
     return agent.cached_system(setup.persona + "".join("\n\n" + n.strip() for n in notes if n))
 
 
@@ -120,8 +128,10 @@ def prime(setup):
     agent.prime(_system(setup), _tools(setup, _schemas(setup)))
 
 
-def answer(setup, text, history=(), page_url="", page_title="", model_call=None):
-    text = str(text or "").strip()[:1000]
+def answer(setup, text, history=(), page_url="", page_title="", model_call=None, room=False):
+    """room: the Chat page (more history, longer formatted answers); otherwise the Ask Dieter sheet."""
+    keep, each, reply_chars = (30, 8000, 12000) if room else (8, 2000, 1200)
+    text = str(text or "").strip()[:4000 if room else 1000]
     state = {"do": []}
 
     def opened(url, page):
@@ -169,10 +179,10 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None)
                 state["do"].append({"type": "navigate", "url": out["open_url"], "title": out.get("title", "")})
         return out
 
-    system = _system(setup)
-    kept = [h for h in list(history)[-8:]
+    system = _system(setup, room)
+    kept = [h for h in list(history)[-keep:]
             if isinstance(h, dict) and h.get("role") in ("user", "assistant") and str(h.get("content") or "").strip()]
-    messages = [{"role": h["role"], "content": str(h["content"])[:2000]} for h in kept]
+    messages = [{"role": h["role"], "content": str(h["content"])[:each]} for h in kept]
     if kept and kept[0]["role"] == "assistant" and kept[0].get("opened"):
         # Dieter started this conversation (a check-in it asked, core/shell/dock.html ?dieter_asks=): keep its
         # question; the API wants a user turn first.
@@ -195,7 +205,7 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None)
     messages.append({"role": "user", "content": f"{context}\n\n---\nThey say: {text}"})
     token = REQUEST.set(text)
     try:
-        reply = agent.run(system, messages, tools, call_tool, effort="low", model_call=model_call)
+        reply = agent.run(system, messages, tools, call_tool, effort="medium" if room else "low", model_call=model_call)
     finally:
         REQUEST.reset(token)
-    return {"reply": (reply or "Done.")[:1200], "do": state["do"]}
+    return {"reply": (reply or "Done.")[:reply_chars], "do": state["do"]}

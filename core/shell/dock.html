@@ -23,7 +23,10 @@
 <dialog class="ask-sheet" id="ask-sheet" aria-labelledby="ask-title">
   <div class="ask-head">
     <h2 id="ask-title">Ask Dieter</h2>
-    <button type="button" class="quiet icon-button" id="ask-close" aria-label="Close">✕</button>
+    <div class="row">
+      {% if not runner_view %}<button type="button" class="quiet small" id="ask-to-chat">Open as a chat</button>{% endif %}
+      <button type="button" class="quiet icon-button" id="ask-close" aria-label="Close">✕</button>
+    </div>
   </div>
   <div class="ask-lock row spread" id="ask-lock" hidden>
     <span class="small muted" id="ask-lock-text"></span>
@@ -231,6 +234,16 @@
 
   $("ask-open").addEventListener("click", () => open(false));
   $("ask-close").addEventListener("click", () => sheet.close());
+  // "Open as a chat": this conversation moves to the Chat page (core/chat), where it's kept and has room.
+  if ($("ask-to-chat")) $("ask-to-chat").addEventListener("click", async () => {
+    try {
+      const r = await fetch("/chat/api/from-sheet", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: shown.filter((m) => m.role && m.text), private: !!unlockGrant() }) });
+      const data = await r.json();
+      if (r.ok && data.url) { try { sessionStorage.removeItem("dieter-chat-resume"); } catch (e) {} location.href = data.url; return; }
+    } catch (e) {}
+    location.href = "/chat";
+  });
   $("ask-lock-button").addEventListener("click", toggleLock);
   sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.close(); });
   form.addEventListener("submit", (e) => { e.preventDefault(); send(input.value.trim(), false); });
