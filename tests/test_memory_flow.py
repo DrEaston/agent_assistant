@@ -39,15 +39,18 @@ class MemoryFlowTests(unittest.TestCase):
             warnings.simplefilter("ignore")
             import api
         cls.api, cls.db = api, api.db
-        auth = oauth.OAuth(cls.db, lambda uid: dict(cls.db.get_user_by_id(uid) or {}) or None)
-        cls.users, cls.tokens = [], []
+        cls.auth = oauth.OAuth(cls.db, lambda uid: dict(cls.db.get_user_by_id(uid) or {}) or None)
+
+    def setUp(self):
+        """Two fresh people for each test: him, and a visiting coach."""
+        self.users, self.tokens = [], []
         for name in ("Memory Keeper", "Visiting Coach"):
-            user_id = cls.db.create_user(f"memory-{uuid.uuid4().hex[:8]}@example.com", name, "x", "member")
-            conn = cls.db.connect()
+            user_id = self.db.create_user(f"memory-{uuid.uuid4().hex[:8]}@example.com", name, "x", "member")
+            conn = self.db.connect()
             conn.execute("UPDATE users SET status = 'active' WHERE id = ?", (user_id,))
             conn.commit()
-            cls.users.append(user_id)
-            cls.tokens.append(auth.issue("chatgpt-test", user_id, "dieter")["access_token"])
+            self.users.append(user_id)
+            self.tokens.append(self.auth.issue("chatgpt-test", user_id, "dieter")["access_token"])
 
     def browser(self, who=0):
         client = TestClient(self.api.app)
