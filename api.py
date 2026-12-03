@@ -345,7 +345,8 @@ def _tick_merges(user_id):
 
 for _app, _tick in (("trainer", trainer_routes.tick), ("assistant", _tick_todos), ("studio", _tick_merges)):
     notify_store.add_tick(_app, _tick)
-notify_store.add_refresh("studio", _tick_merges)  # merged pull requests leave For you when he looks, not hourly
+# "Ready to merge" shows only while the change is still waiting: merged or closed ones leave before he sees the list
+notify_store.add_refresh("studio", _tick_merges, wait=2)
 TRAINER_TOOLS = trainer_connector.tools()  # this week, the log, Strava sync, a run, the speed picture
 from core.connector import lookup as data_lookup  # noqa: E402  (read-only look-ups over all his data, owner only)
 data_lookup.configure(db)

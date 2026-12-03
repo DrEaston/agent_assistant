@@ -71,7 +71,7 @@ class NotifyStoreTests(unittest.TestCase):
         ran, done = [], threading.Event()
         old = list(notify_store._refreshers)
         self.addCleanup(lambda: notify_store._refreshers.__setitem__(slice(None), old))
-        notify_store._refreshers[:] = [("studio", lambda user: (ran.append(user), done.set()))]
+        notify_store._refreshers[:] = [("studio", lambda user: (ran.append(user), done.set()), 0)]
         notify_store._refreshed.clear()
         notify_store.refresh(7, now=1000)
         self.assertTrue(done.wait(5))
@@ -80,6 +80,15 @@ class NotifyStoreTests(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual(ran, [7, 7])
         notify_store.refresh(None)                 # nobody signed in: nothing
+
+    def test_a_waiting_refresh_finishes_before_the_list(self):
+        old = list(notify_store._refreshers)
+        self.addCleanup(lambda: notify_store._refreshers.__setitem__(slice(None), old))
+        notify_store._refreshed.clear()
+        self.store.post(1, "studio", "merge:5", "Ready to merge: x", kind="merge")
+        notify_store._refreshers[:] = [("studio", lambda user: self.store.done(user, "merge:5"), 2)]
+        notify_store.refresh(1)
+        self.assertEqual(self.store.posted(1), [])   # gone before the list is read
 
     def test_to_push_lists_due_unpushed_items(self):
         pushed = self.store.post(1, "trainer", "a", "Push me", push=True)

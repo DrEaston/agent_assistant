@@ -43,10 +43,11 @@ REFRESH_SECONDS = 600
 _refreshed = {}  # (app, user_id) -> when it last ran
 
 
-def add_refresh(app, fn):
-    """fn(user_id): run in the background when he opens For you or Today, at most every REFRESH_SECONDS, to tidy
-    posted items that are no longer true (a pull request since merged), without waiting for the hourly clock."""
-    _refreshers.append((app, fn))
+def add_refresh(app, fn, wait=0):
+    """fn(user_id): run when he opens For you or Today, at most every REFRESH_SECONDS, to tidy posted items that are
+    no longer true (a pull request since merged), without waiting for the hourly clock. wait: seconds to wait for
+    it before showing the list (so what he sees is current); it carries on in the background if slower."""
+    _refreshers.append((app, fn, wait))
 
 
 def refresh(user_id, now=None):
@@ -54,7 +55,8 @@ def refresh(user_id, now=None):
     import threading
 
     now = now or time.time()
-    for app, fn in _refreshers:
+    started = []
+    for app, fn, wait in _refreshers:
         if not user_id or now - _refreshed.get((app, user_id), 0) < REFRESH_SECONDS:
             continue
         _refreshed[(app, user_id)] = now
@@ -68,7 +70,13 @@ def refresh(user_id, now=None):
                 print(f"Warning: {app} refresh failed: {exc!r}")
             finally:
                 reset_current_user_id(token)
-        threading.Thread(target=run, daemon=True).start()
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        started.append((thread, wait))
+    deadline = time.time() + max([w for _, w in started] or [0])
+    for thread, wait in started:
+        if wait:
+            thread.join(max(0, deadline - time.time()))
 
 
 def add_tick(app, fn):

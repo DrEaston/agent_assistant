@@ -58,6 +58,7 @@ REPORT_URL = BASE + "/feedback"
 TABS = (
     ("Overview", BASE),
     ("This week", BASE + "/week"),
+    ("My coach", BASE + "/my-coach"),
     ("Sunday check-in", BASE + "/checkin"),
     ("Usual week", BASE + "/usual"),
     ("Log", BASE + "/log"),
