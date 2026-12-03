@@ -44,35 +44,39 @@ Dieter sheet ("Open as a chat") lead to it.
 - **Pictures and PDFs**: attach one to a message (Claude reads both). Kept with the conversation; a picture he wants
   kept goes to Media the usual way.
 
-## Building from the chat, and making Claude start now
+## Building from the chat: Claude answers in the same conversation
 
-- **Build this**: files a Studio request from the conversation (`studio_request_change`, as ChatGPT already can), and
-  the conversation shows its progress: picked up, its pull request, ready to merge, live.
-- **Start now**: Dieter can't start a Claude session itself (only a Claude session can wake the scheduled task).
-  So the scheduled task checks every hour instead of twice a day: Dieter keeps a "start now" queue (a button on the
-  board, on a Studio report, and in the chat), and each hourly run looks at it first. Something queued, a question
-  he's answered, or one of the two usual runs (morning, afternoon): it works. Nothing: it stops at once, so an idle
-  hour costs very little. The longest he waits is under an hour.
-- **Right away**: in any Claude chat he can say "start the Dieter session" and Claude starts it immediately
-  (`fire_trigger`).
+Curtis (Dec 3): "I was hoping I could just chat with Dieter like I'm here with you", and he must be able to keep
+working and chatting while merges go out.
 
-## Approvals
-
-- When a session needs his OK (spending money, changing how a page looks, deleting data, anything ChatGPT relayed
-  that needs it), its question in For you and on the board gets **Approve** and **Not now** buttons, and a box for
-  "yes, but ...". His answer goes on the project and into the start-now queue, so the next hourly run carries on.
-- The same works by just answering in Ask Dieter or the Chat page.
+- **Ordinary messages** are answered by Ask Dieter's model, in seconds, as now.
+- **Build messages** ("build this", "fix that", "approve", "go ahead", or the Build button) go to Claude Code: Dieter
+  starts the `claude-chat` GitHub workflow at once (`workflow_dispatch`), which runs Claude Code on his Claude
+  subscription (`CLAUDE_CODE_OAUTH_TOKEN`) with the conversation so far. Claude does the work as in a Claude chat
+  (branch, tests, pull request, `studio_ready_to_merge`) and replies into the same Dieter conversation through a new
+  connector tool (`chat_reply`). A reply takes about a minute to start; the build itself runs at normal speed.
+- The conversation shows each build's progress: started, working, pull request, ready to merge, live.
+- **Approvals and merges in the chat**: Claude's questions show Approve / Not now; "merge 112" merges it.
+- **Still usable while things go out**:
+  - Conversations live in the database, which is backed up after every save and restored when a new version starts;
+    the page keeps an unsent message in the browser and resends it, so a deploy mid-message loses nothing.
+  - Builds run on GitHub, not in Dieter: a deploy or restart doesn't stop one, and its reply arrives whenever it's
+    done.
+  - Several builds can run at once (one branch each), and he can keep chatting about something else meanwhile.
+  - A deploy takes Dieter away for a few seconds at most (Cloud Run keeps the old version until the new one is up).
+- **Setup, once, on a laptop** (he does this): `claude setup-token` into the repo secret `CLAUDE_CODE_OAUTH_TOKEN`;
+  a fine-grained GitHub token (this repo only, Actions: read and write) in Cloud Run as `DIETER_GITHUB_TOKEN`.
+- The twice-a-day sessions stay as they are, for keeping projects moving when he isn't chatting.
 
 ## Steps
 
 1. The Chat page with saved conversations, "Open as a chat" from the sheet, longer formatted answers.
 2. Pictures and PDFs.
-3. The start-now queue, the hourly check, and Approve / Not now on questions.
-4. Build hand-off with progress in the conversation.
+3. Builds from the chat: the `claude-chat` workflow, `chat_reply`, progress, Approve / Not now, merge from the chat.
 
 ## Decisions for Curtis
 
 - Web search: not now (Dec 3).
-- OK to check hourly (a quick look that stops at once when nothing's waiting) instead of twice a day.
+- Builds start at once from the chat (Claude Code on GitHub) instead of an hourly check (Dec 3).
 - How long conversations are kept: forever; he can delete any himself (Dec 3).
 - A Chat tile on Today, plus "Open as a chat" from Ask Dieter (Dec 3).
