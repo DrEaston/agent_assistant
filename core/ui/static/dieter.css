@@ -493,6 +493,13 @@ body.has-dock { padding-bottom: calc(7.5rem + env(safe-area-inset-bottom, 0px));
 .ask-msg.me { align-self: flex-end; background: var(--accent); color: var(--on-accent); }
 .ask-msg.dieter { align-self: flex-start; background: var(--tag-bg); }
 .ask-link { font-weight: 700; }
+.board-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: var(--s3); }
+.board-panel { display: flex; flex-direction: column; gap: var(--s2); color: var(--ink); text-decoration: none; }
+.board-panel.waiting-you { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.board-title { font-weight: 700; font-size: 1.1rem; }
+.board-ask { font-weight: 600; color: var(--accent); }
+.board-kitchen { font-size: 1.2rem; }
+.board-kitchen .board-title { font-size: 1.4rem; }
 .dock-count { display: inline-flex; align-items: center; justify-content: center; min-width: 1.4rem; height: 1.4rem;
   padding: 0 .35rem; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: .75rem;
   font-weight: 700; text-decoration: none; }

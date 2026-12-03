@@ -1,0 +1,48 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Board{% endblock %}
+{% block head %}{% if kitchen %}<meta http-equiv="refresh" content="300">{% endif %}{% endblock %}
+{% block dock %}{% if not kitchen %}{% include "dock.html" %}{% endif %}{% endblock %}
+{% block content %}
+{% if not kitchen %}{{ ui.page_header("Board", tabs=tabs, current="/apps/assistant/board", sub="Everything you're working on, and who each one is waiting on.") }}{% endif %}
+<main class="wrap wide{% if kitchen %} board-kitchen{% endif %}">
+  {% if kitchen %}<div class="row spread"><h1>What's next</h1><span class="muted">{{ now_label }}</span></div>{% endif %}
+
+  {% if for_you %}
+  <section aria-label="For you">
+    <div class="section-head"><h2 class="section-title">For you</h2><a href="/notifications">All</a></div>
+    {% with items=for_you[:4] %}{% include "for_you.html" %}{% endwith %}
+  </section>
+  {% endif %}
+
+  <section aria-label="Projects">
+    <div class="board-grid">
+      {% for p in panels %}
+      <a class="card board-panel{% if p.waiting_on == 'you' %} waiting-you{% endif %}" href="{{ p.url }}">
+        <span class="small muted">{{ p.waiting_label }}{% if p.waiting_note and p.waiting_on != 'you' %} · {{ p.waiting_note }}{% endif %}</span>
+        <span class="board-title">{{ p.name }}</span>
+        {% if p.waiting_on == 'you' and p.question %}
+        <span class="board-ask">{{ p.question }}</span>
+        {% elif p.next %}
+        <span>Next: {{ p.next }}</span>
+        {% endif %}
+        {% if p.latest %}<span class="small muted">{{ p.latest_when }} · {{ p.latest }}</span>{% endif %}
+      </a>
+      {% endfor %}
+    </div>
+    {% if not panels %}{{ ui.empty("No projects yet. Add one in Projects.") }}{% endif %}
+  </section>
+
+  <section aria-label="Claude">
+    <div class="section-head"><h2 class="section-title">Claude</h2></div>
+    <div class="card stack">
+      {% if runs %}
+      {% for r in runs %}<p><span class="small muted">{{ r.ago }} · </span>{{ r.summary }}</p>{% endfor %}
+      {% else %}
+      <p class="muted">Claude reports here after each scheduled session (twice a day).</p>
+      {% endif %}
+    </div>
+  </section>
+  {% if not kitchen %}<p class="small muted center"><a href="/apps/assistant/board?kitchen=1">Kitchen screen</a>: big type, refreshes itself.</p>{% endif %}
+</main>
+{% endblock %}
