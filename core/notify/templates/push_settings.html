@@ -1,0 +1,74 @@
+{#- Push to this phone: turn it on (or off) and send a test. push: {available, devices}. -#}
+{% import "components.html" as ui %}
+{% call ui.section("On your phone") %}
+<div class="card stack" id="push-card" data-devices="{{ push.devices | length }}">
+  {% if push.available %}
+  <p id="push-state">{% if push.devices %}Notifications are on for {{ push.devices | length }} device{{ "s" if push.devices | length != 1 }}.{% else %}Get a notification on this phone when Dieter needs you: a recovery check-in, something ready to merge, a to-do due today. Quiet from 9 pm to 7 am.{% endif %}</p>
+  <div class="row">
+    <button type="button" class="primary" id="push-on">Turn on for this phone</button>
+    <button type="button" id="push-test"{% if not push.devices %} hidden{% endif %}>Send a test</button>
+    <button type="button" class="quiet" id="push-off" hidden>Turn off here</button>
+  </div>
+  <p class="small muted" id="push-note"></p>
+  {% else %}
+  <p class="small muted">Push to your phone isn't set up on this Dieter yet (it needs the push key; docs/cloud_run_deployment.md).</p>
+  {% endif %}
+</div>
+{% endcall %}
+{% if push.available %}
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const note = (text) => { $("push-note").textContent = text; };
+  const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  function b64(key) {
+    const pad = "=".repeat((4 - key.length % 4) % 4);
+    const raw = atob((key + pad).replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  }
+  async function current() {
+    if (!supported) return null;
+    const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+    return { reg, sub: await reg.pushManager.getSubscription() };
+  }
+  async function show() {
+    if (!supported) { $("push-on").hidden = true; note("This browser can't show push notifications. Use Chrome on your phone."); return; }
+    const state = await current();
+    const on = !!(state && state.sub);
+    $("push-on").hidden = on;
+    $("push-off").hidden = !on;
+    $("push-test").hidden = !on;
+    if (on) $("push-state").textContent = "Notifications are on for this phone.";
+    if (Notification.permission === "denied") note("Notifications are blocked for askdieter.ai. Allow them in Chrome's site settings, then try again.");
+  }
+  $("push-on").addEventListener("click", async () => {
+    try {
+      if ((await Notification.requestPermission()) !== "granted") { note("Notifications weren't allowed."); return; }
+      const key = await (await fetch("/notifications/api/push-key")).json();
+      const { reg } = await current();
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(key.public_key) });
+      const r = await fetch("/notifications/api/subscribe", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subscription: sub.toJSON(), device: navigator.userAgent.slice(0, 120) }) });
+      if (!r.ok) throw new Error("save");
+      note("On. Try Send a test.");
+    } catch (e) { note("That didn't work. Try again?"); }
+    show();
+  });
+  $("push-off").addEventListener("click", async () => {
+    const state = await current();
+    if (state && state.sub) {
+      await fetch("/notifications/api/unsubscribe", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ endpoint: state.sub.endpoint }) });
+      await state.sub.unsubscribe();
+    }
+    note("Off for this phone.");
+    show();
+  });
+  $("push-test").addEventListener("click", async () => {
+    const r = await (await fetch("/notifications/api/test", { method: "POST" })).json();
+    note(r.sent ? "Sent. It should show on your phone in a moment." : "Nothing went out. Turn it on again for this phone?");
+  });
+  show();
+})();
+</script>
+{% endif %}
