@@ -1,0 +1,179 @@
+"""Recovery check-ins (docs/notifications_plan.md): Dieter asks how he's recovering, as a chat, right after a big
+effort and otherwise every couple of days, instead of a form after every run.
+
+- A big effort: a run with reps or a tempo (two or more fast stretches other than strides), a race or hard run, or
+  BIG_POINTS speed points. Strides alone don't count. (His runs, Dec 2026: 8 x 1K at threshold scored 191; 200s
+  and the turkey trot 230 to 305; stride days 10 to 105.)
+- When: as soon as a big effort has been read (within BIG_WITHIN_DAYS of it), once per run. Otherwise every
+  EVERY_DAYS days since the last check-in, if he's run since. At most one waits at a time: a newer one replaces an
+  unanswered older one.
+- How: a notification (core/notify) whose link opens Ask Dieter with Dieter's question already asked
+  (?dieter_asks=...). He answers in his own words; the chat saves it with the trainer_save_recovery tool: his words,
+  Dieter's short read (fresh / a bit tired / sore / hurting) and where it hurts if he said.
+
+New, additive table: tr_recovery_checkins.
+"""
+
+import json
+import time
+from datetime import date, timedelta
+from urllib.parse import quote
+
+from . import clock, speed
+
+BIG_POINTS = 150
+BIG_WITHIN_DAYS = 2
+EVERY_DAYS = 2
+READS = ("fresh", "a bit tired", "sore", "hurting")
+LONG_KINDS = {"tempo", "hard run", "3K", "5K", "10K", "half", "marathon"}
+
+SCHEMA = """CREATE TABLE IF NOT EXISTS tr_recovery_checkins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    asked_at REAL,
+    trigger TEXT DEFAULT '',
+    run_ids TEXT DEFAULT '[]',
+    question TEXT DEFAULT '',
+    answered_at REAL,
+    answer TEXT DEFAULT '',
+    read TEXT DEFAULT '',
+    sore_where TEXT DEFAULT '',
+    closed_at REAL
+)"""
+
+
+class Invalid(ValueError):
+    pass
+
+
+def ensure(db):
+    conn = db.connect()
+    conn.execute(SCHEMA)
+    conn.commit()
+    return conn
+
+
+def is_big(run_efforts, points):
+    """True for reps, a tempo, a race, or a lot of speed points; never for strides alone."""
+    if points is not None and points >= BIG_POINTS:
+        return True
+    fast = [e for e in run_efforts if e.get("kind") != "stride"]
+    return len(fast) >= 2 or any(e.get("kind") in LONG_KINDS for e in fast)
+
+
+def _day_word(day, today):
+    day = date.fromisoformat(str(day))
+    if day == today:
+        return "today's"
+    if day == today - timedelta(days=1):
+        return "yesterday's"
+    return f"{day.strftime('%A')}'s"
+
+
+def big_runs(db, user_id, today=None, races=None):
+    """His big efforts from the last BIG_WITHIN_DAYS days, newest first: [{id, day, summary, points}]."""
+    today = today or clock.today()
+    since = today - timedelta(days=BIG_WITHIN_DAYS)
+    out = []
+    for run in speed.recent(db, user_id, limit=8, races=races):
+        if date.fromisoformat(str(run["day"])) < since:
+            continue
+        if is_big(run.get("efforts") or [], run.get("points")):
+            out.append(run)
+    return out
+
+
+def _asked_runs(conn, user_id):
+    ids = set()
+    for row in conn.execute("SELECT run_ids FROM tr_recovery_checkins WHERE user_id = ?", (user_id,)):
+        ids.update(json.loads(row["run_ids"] or "[]"))
+    return ids
+
+
+def _open(conn, user_id):
+    return conn.execute("SELECT * FROM tr_recovery_checkins WHERE user_id = ? AND answered_at IS NULL "
+                        "AND closed_at IS NULL ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
+
+
+def ask_url(question):
+    """Trainer, with Ask Dieter opening on Dieter's question (core/shell/dock.html reads dieter_asks)."""
+    return "/apps/trainer?dieter_asks=" + quote(question)
+
+
+def check(db, notify, user_id, today=None, now=None, races=None):
+    """Post a check-in if one is due. Returns the new check-in's question, or None."""
+    if not user_id:
+        return None
+    conn = ensure(db)
+    today, now = today or clock.today(), now or time.time()
+    asked = _asked_runs(conn, user_id)
+    fresh = [r for r in big_runs(db, user_id, today=today, races=races) if r["id"] not in asked]
+    if fresh:
+        run = fresh[0]
+        what = run["summary"] or "speed session"
+        question = f"How are you recovering from {_day_word(run['day'], today)} {what}?"
+        return _ask(conn, notify, user_id, "big_effort", [r["id"] for r in fresh], question, now)
+    last = conn.execute("SELECT asked_at FROM tr_recovery_checkins WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+                        (user_id,)).fetchone()
+    if _open(conn, user_id) or (last and now - last["asked_at"] < EVERY_DAYS * 86400):
+        return None
+    since = (date.fromtimestamp(last["asked_at"]) if last else today - timedelta(days=EVERY_DAYS))
+    ran = [r for r in speed.recent(db, user_id, limit=5, races=races) if date.fromisoformat(str(r["day"])) >= since]
+    if not ran:
+        return None
+    return _ask(conn, notify, user_id, "every_2_days", [], "How's your body feeling the last couple of days?", now)
+
+
+def _ask(conn, notify, user_id, trigger, run_ids, question, now):
+    old = _open(conn, user_id)
+    if old:  # a newer question replaces an unanswered older one
+        conn.execute("UPDATE tr_recovery_checkins SET closed_at = ? WHERE id = ?", (now, old["id"]))
+    cur = conn.execute("INSERT INTO tr_recovery_checkins (user_id, asked_at, trigger, run_ids, question) "
+                       "VALUES (?, ?, ?, ?, ?)", (user_id, now, trigger, json.dumps(run_ids), question))
+    conn.commit()
+    key = f"recovery:{cur.lastrowid}"
+    if notify is not None:
+        notify.post(user_id, "trainer", key, question, url=ask_url(question), kind="recovery", push=True,
+                    body="Tap to answer Dieter")
+        notify.done_kind(user_id, "recovery", keep_key=key)
+    return question
+
+
+def save(db, notify, user_id, answer, read="", where=""):
+    """His answer, from the chat. Goes on the check-in waiting for him (or a new one when he brought it up)."""
+    answer = " ".join(str(answer or "").split())[:1000]
+    if not answer:
+        raise Invalid("Say how he's feeling, in his words.")
+    read = str(read or "").strip().lower()
+    if read and read not in READS:
+        raise Invalid("read is one of: " + ", ".join(READS) + ".")
+    conn = ensure(db)
+    now = time.time()
+    row = _open(conn, user_id)
+    if row and now - row["asked_at"] < 4 * 86400:
+        checkin_id = row["id"]
+        conn.execute("UPDATE tr_recovery_checkins SET answered_at = ?, answer = ?, read = ?, sore_where = ? "
+                     "WHERE id = ?", (now, answer, read, " ".join(str(where or "").split())[:200], checkin_id))
+    else:
+        cur = conn.execute("INSERT INTO tr_recovery_checkins (user_id, asked_at, trigger, answered_at, answer, read, "
+                           "sore_where) VALUES (?, ?, 'his own', ?, ?, ?, ?)",
+                           (user_id, now, now, answer, read, " ".join(str(where or "").split())[:200]))
+        checkin_id = cur.lastrowid
+    conn.commit()
+    if notify is not None:
+        notify.done(user_id, f"recovery:{checkin_id}")
+    return checkin_id
+
+
+def recent(db, user_id, limit=10):
+    """His latest answered check-ins, newest first."""
+    conn = ensure(db)
+    rows = conn.execute("SELECT * FROM tr_recovery_checkins WHERE user_id = ? AND answered_at IS NOT NULL "
+                        "ORDER BY answered_at DESC LIMIT ?", (user_id, limit)).fetchall()
+    out = []
+    for r in rows:
+        when = date.fromtimestamp(r["answered_at"])
+        out.append({"id": r["id"], "day": when.isoformat(), "label": f"{when.strftime('%a %b')} {when.day}",
+                    "question": r["question"], "answer": r["answer"], "read": r["read"],
+                    "where": r["sore_where"], "runs": json.loads(r["run_ids"] or "[]")})
+    return out

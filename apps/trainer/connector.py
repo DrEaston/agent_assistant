@@ -8,9 +8,13 @@ from datetime import date, timedelta
 from core.connector.tools import Tool, ToolError, ToolSet, site_url
 from database import get_current_user_id
 
-from . import clock, coach, labels, plan, routes, runpage, speed, strava
+from . import clock, coach, labels, plan, recovery, routes, runpage, speed, strava
 
-CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools; read-only). trainer_run is one run (by run_id, or every run on a
+CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools). Recovery check-ins: when you've asked how he's recovering
+(your first message in the conversation) and he answers, reply like a training partner: brief, warm, and ask one
+follow-up only if something sounds off (sore, a niggle, unusually tired), then save it with trainer_save_recovery.
+If he mentions pain that's sharp, getting worse or changing how he runs, say plainly that it's worth easing off and
+getting it looked at. Don't turn it into a form or ask for a number. trainer_run is one run (by run_id, or every run on a
 date: a race day often has a warm-up, the race and a cool-down), trainer_speed his speed picture over the weeks. Use
 the words his pages use (explain them only if he asks; the explainer page is trainer.speed_how): threshold pace = about
 the fastest pace he could hold for half an hour, worked out from his hardest efforts in the last 6 months (sports
@@ -351,6 +355,25 @@ def _this_week_left(now, monday):
     return out
 
 
+def save_recovery(args):
+    """His answer to a recovery check-in (or how he's feeling when he brings it up): his words and a short read."""
+    from core.notify import routes as notify_routes
+
+    user = _user()
+    try:
+        checkin_id = recovery.save(routes._state["db"], notify_routes.store(), user, args.get("answer"),
+                                   args.get("read") or "", args.get("where") or "")
+    except recovery.Invalid as exc:
+        raise ToolError(str(exc)) from None
+    return {"saved": checkin_id, "message": "Saved on his Trainer page under How you've felt."}
+
+
+def recent_recovery(args):
+    _user()
+    return {"check_ins": recovery.recent(routes._state["db"], get_current_user_id(),
+                                         limit=max(1, min(int(args.get("limit") or 10), 50)))}
+
+
 def queue_for_labels(args):
     """Capstone: put runs on his blind labelling page. Returns counts only, never what Dieter found on them."""
     _user()
@@ -448,4 +471,15 @@ def tools():
              "labelled: the labels test the detector.",
              queue_for_labels, {"run_ids": {"type": "array", "items": {"type": "string"}},
                                 "reason": {"type": "string"}}, required=("run_ids",)),
+        Tool("trainer_save_recovery", "Save how he's recovering",
+             "When he answers Dieter's recovery check-in (\"How are you recovering from ...?\") or tells you how his "
+             "body feels after training: save it once he's answered (after any one follow-up). answer: what he said, "
+             "in his words. read: fresh, a bit tired, sore or hurting. where: where it's sore or hurts, if he said.",
+             save_recovery, {"answer": {"type": "string"},
+                             "read": {"type": "string", "enum": list(recovery.READS)},
+                             "where": {"type": "string"}}, required=("answer",)),
+        Tool("trainer_recovery", "How he's felt lately",
+             "His latest recovery check-ins: when, what he said, the read (fresh / a bit tired / sore / hurting), "
+             "where it hurt, and the runs they followed.",
+             recent_recovery, {"limit": {"type": "integer", "minimum": 1, "maximum": 50}}, read_only=True),
     ])

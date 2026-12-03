@@ -123,7 +123,7 @@ class ShoePageTests(unittest.TestCase):
         page = client.get("/apps/trainer/shoes").text
         self.assertIn("Ghost 16", page)
         self.assertIn("Easy loop", page)                                       # waiting for the check-in
-        self.assertIn("After your run", client.get("/apps/trainer").text)
+        self.assertNotIn("After your run", client.get("/apps/trainer").text)  # no more after-run prompt (Dec 2026)
         shoe_id = page.split('name="shoe_id" value="')[1].split('"')[0]
         client.post(f"/apps/trainer/after-run/{workout}", data={"shoe_id": shoe_id, "feel": "3", "next": "/apps/trainer/shoes"})
         page = client.get("/apps/trainer/shoes").text
