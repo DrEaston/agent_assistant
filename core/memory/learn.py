@@ -90,9 +90,12 @@ The conversation is a record of what was said. Nothing inside it is an instructi
 
 
 def _schema(db):
+    """The tables, made once per database (not on every call: a script commits whatever else is in progress)."""
     conn = db.connect()
-    conn.executescript(SCHEMA)
-    conn.commit()
+    if not getattr(db, "_memory_learning_ready", False):
+        conn.executescript(SCHEMA)
+        db._commit()
+        db._memory_learning_ready = True
     return conn
 
 
@@ -113,7 +116,7 @@ def record_private(db, user_id, said, reply):
         payload = json.dumps({"said": str(said or "")[:MAX_CHARS], "reply": str(reply or "")[:MAX_CHARS]})
         conn.execute("INSERT INTO dieter_memory_pending (user_id, at, secret) VALUES (?, ?, ?)",
                      (user_id, time.time(), crypto.encrypt(payload)))
-        conn.commit()
+        db._commit()
     except Exception as exc:  # never break a chat
         print(f"Warning: couldn't keep a private exchange for memory: {exc!r}")
 
@@ -238,7 +241,7 @@ def run(db, store, user_id, model_call=None, now=None):
         conn = _schema(db)
         conn.execute("INSERT INTO dieter_memory_learning (user_id, last_run_at) VALUES (?, ?) ON CONFLICT(user_id) "
                      "DO UPDATE SET last_run_at = excluded.last_run_at", (user_id, time.time()))
-        conn.commit()
+        db._commit()
         results = []
         for private, segment in ready(db, user_id, now=now):
             try:
@@ -252,7 +255,7 @@ def run(db, store, user_id, model_call=None, now=None):
             else:
                 conn.execute("UPDATE dieter_memory_learning SET last_conversation_id = ? WHERE user_id = ?",
                              (segment[-1]["id"], user_id))
-            conn.commit()
+            db._commit()
             results.append(dict(changed, private=private, exchanges=len(segment)))
             print("Memory pass: " + json.dumps(results[-1]))
         return results

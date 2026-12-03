@@ -37,6 +37,17 @@ APPS = {"trainer": "Trainer", "studio": "Studio", "logbook": "Logbook", "media":
         "assistant": "Assistant", "kitchen": "Kitchen"}
 
 _sources = []
+_ticks = []
+
+
+def add_tick(app, fn):
+    """fn(user_id): run every hour by the clock (/cron/notify-tick) for each person with push on, to post anything
+    due by time (a recovery check-in after a couple of days, a to-do due today)."""
+    _ticks.append((app, fn))
+
+
+def ticks():
+    return list(_ticks)
 
 
 def add_source(app, fn):
@@ -47,9 +58,10 @@ def add_source(app, fn):
 class NotifyStore:
     def __init__(self, db):
         self.db = db
+        self.after_post = None  # set by routes.configure: push what was just posted (core/notify/push.py)
         conn = db.connect()
         conn.executescript(SCHEMA)
-        conn.commit()
+        self.db._commit()
 
     def post(self, user_id, app, key, title, url="", body="", kind="", push=False, due_at=None):
         """Add an item, or refresh one still waiting with the same key. Returns its id, or None when he already
@@ -65,13 +77,18 @@ class NotifyStore:
                 return None
             conn.execute("UPDATE dieter_notifications SET title = ?, body = ?, url = ? WHERE id = ?",
                          (title[:200], body[:500], url, row["id"]))
-            conn.commit()
+            self.db._commit()
             return row["id"]
         cur = conn.execute(
             "INSERT INTO dieter_notifications (user_id, app, kind, key, title, body, url, created_at, due_at, push) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (user_id, app, kind, key, title[:200], body[:500], url, now, due_at or now, 1 if push else 0))
-        conn.commit()
+        self.db._commit()
+        if push and self.after_post:
+            try:
+                self.after_post()
+            except Exception as exc:
+                print(f"Warning: push after posting failed: {exc!r}")
         return cur.lastrowid
 
     def done(self, user_id, key):
@@ -79,20 +96,20 @@ class NotifyStore:
         conn = self.db.connect()
         conn.execute("UPDATE dieter_notifications SET done_at = ? WHERE user_id = ? AND key = ? AND done_at IS NULL "
                      "AND dismissed_at IS NULL", (time.time(), user_id, key))
-        conn.commit()
+        self.db._commit()
 
     def done_kind(self, user_id, kind, keep_key=None):
         """Close every waiting item of this kind (e.g. an older recovery check-in a newer one replaces)."""
         conn = self.db.connect()
         conn.execute("UPDATE dieter_notifications SET done_at = ? WHERE user_id = ? AND kind = ? AND key != ? "
                      "AND done_at IS NULL AND dismissed_at IS NULL", (time.time(), user_id, kind, keep_key or ""))
-        conn.commit()
+        self.db._commit()
 
     def dismiss(self, user_id, item_id):
         conn = self.db.connect()
         cur = conn.execute("UPDATE dieter_notifications SET dismissed_at = ? WHERE id = ? AND user_id = ? "
                            "AND done_at IS NULL AND dismissed_at IS NULL", (time.time(), int(item_id), user_id))
-        conn.commit()
+        self.db._commit()
         return cur.rowcount == 1
 
     def item(self, user_id, key):
@@ -124,7 +141,7 @@ class NotifyStore:
     def mark_pushed(self, item_id):
         conn = self.db.connect()
         conn.execute("UPDATE dieter_notifications SET pushed_at = ? WHERE id = ?", (time.time(), item_id))
-        conn.commit()
+        self.db._commit()
 
     @staticmethod
     def _view(item):

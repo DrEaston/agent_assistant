@@ -22,6 +22,8 @@ will see differently, and how to try it.
    in a few sentences, what changes for him and how to check it in the preview.
 3. The `ci` workflow runs the tests. The `preview` workflow posts a preview link (a copy of the site with a
    copy of his data; nothing there reaches the live site). Fix anything that fails.
+   Once the tests pass, tell him with `studio_ready_to_merge` (the pull request's number, a title in his words, one
+   line on what he'll see): it goes in his For you list with a push to his phone, and leaves by itself once merged.
 4. He merges from his phone. The `deploy` workflow puts `main` live. He can undo with the `undo` workflow.
 
 ## Intake: where a new feature goes

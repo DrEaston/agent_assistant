@@ -227,5 +227,20 @@ class MemoryFlowTests(unittest.TestCase):
         self.assertIn("You unlocked restricted memories", mine.get("/memory").text)
 
 
+    def test_the_page_survives_a_part_that_fails(self):
+        """Studio #57: one failing part is left out (and logged), never a bare server error."""
+        mine = self.browser(0)
+        store = memory_connector.store()
+        with mock.patch.object(store, "access_log", side_effect=RuntimeError("boom")), \
+                mock.patch("core.memory.learn.current_user_start", side_effect=RuntimeError("boom")):
+            page = mine.get("/memory")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Add a note", page.text)
+        with mock.patch.object(store, "notes", side_effect=RuntimeError("boom")):
+            page = mine.get("/memory")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("couldn&#39;t load (RuntimeError)", page.text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{% block title %}{{ app.nav_label if app else "Dieter" }}{% endblock %} · Dieter</title>
 <link rel="stylesheet" href="{{ css_url }}">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/ui/dieter-icon.svg" type="image/svg+xml">
 {% block head %}{% endblock %}
 </head>
 <body class="has-dock">

@@ -316,6 +316,24 @@ def _notify_memory(user_id, admin):
 for _app, _source in (("studio", _notify_studio), ("logbook", _notify_logbook), ("media", _notify_media),
                       ("memory", _notify_memory)):
     notify_store.add_source(_app, _source)
+
+
+def _tick_todos(user_id):
+    """To-dos due today (Assistant's scheduler) go to For you, with a push in the morning."""
+    for item in prepare_scheduler_items_for_display(dicts_from_rows(db.get_scheduler_items(status="open", limit=50))):
+        if item.get("is_today"):
+            notify_routes.store().post(user_id, "assistant", f"todo:{item['id']}:{app_today().isoformat()}",
+                                       f"Today: {item.get('title') or 'a to-do'}", url="/apps/assistant",
+                                       kind="todo", push=True)
+
+
+def _tick_merges(user_id):
+    from apps.issues import merges
+    merges.watch(notify_routes.store(), user_id)
+
+
+for _app, _tick in (("trainer", trainer_routes.tick), ("assistant", _tick_todos), ("studio", _tick_merges)):
+    notify_store.add_tick(_app, _tick)
 TRAINER_TOOLS = trainer_connector.tools()  # this week, the log, Strava sync, a run, the speed picture
 from core.connector import lookup as data_lookup  # noqa: E402  (read-only look-ups over all his data, owner only)
 data_lookup.configure(db)
@@ -633,6 +651,9 @@ async def load_authenticated_user(request: Request, call_next):
         "/media/api/",  # Claude Code's picture upload: checks its own bearer token too
         "/oauth/",  # its sign-in; /oauth/authorize sends people to /login itself
         "/.well-known/oauth-",
+        "/cron/",  # Cloud Scheduler's hourly clock: checks its own token (core/notify/routes.py)
+        "/sw.js",  # the service worker that shows push notifications
+        "/manifest.webmanifest",
     )
     if path.startswith("/internal/"):
         # Another Dieter service (e.g. Thanksgiving) calling back as a user: signed header instead of a cookie.
