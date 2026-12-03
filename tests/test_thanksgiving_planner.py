@@ -1344,7 +1344,7 @@ class RouteTests(unittest.TestCase):
     def test_open_mic_fast_pass_can_ignore_and_end(self):
         self.client.get("/thanksgiving")
         seen = self.fast_with({"route": "ignore"})
-        r = self.client.post("/thanksgiving/api/handsfree/ask", json={"text": "did you see the game", "via": "conversation"}).json()
+        r = self.client.post("/thanksgiving/api/handsfree/ask", json={"text": "how about that game last night", "via": "conversation"}).json()
         self.assertTrue(r["ignored"])
         self.assertEqual(0, seen["deep_calls"])
         self.fast_with({"route": "answer", "reply": "Happy cooking!", "end": True})
