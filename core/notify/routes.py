@@ -44,7 +44,11 @@ def push():
 
 
 def for_you(request):
-    """Everything waiting on the signed-in person (for Today and this page)."""
+    """Everything waiting on the signed-in person (for Today and this page). Also tidies, in the background, items
+    that are no longer true (e.g. a pull request merged since), so the next look is current."""
+    from .store import refresh
+
+    refresh(get_current_user_id())
     return store().for_you(get_current_user_id(), admin=bool(_state["is_admin"](request)))
 
 

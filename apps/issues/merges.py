@@ -22,7 +22,7 @@ def post(notify, user_id, number, title, what=""):
 def _state(number):
     import httpx
 
-    r = httpx.get(f"https://api.github.com/repos/{REPO}/pulls/{int(number)}", timeout=10,
+    r = httpx.get(f"https://api.github.com/repos/{REPO}/pulls/{int(number)}", timeout=3,
                   headers={"Accept": "application/vnd.github+json"})
     if r.status_code != 200:
         return None

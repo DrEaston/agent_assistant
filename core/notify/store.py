@@ -38,6 +38,45 @@ APPS = {"trainer": "Trainer", "studio": "Studio", "logbook": "Logbook", "media":
 
 _sources = []
 _ticks = []
+_refreshers = []
+REFRESH_SECONDS = 600
+_refreshed = {}  # (app, user_id) -> when it last ran
+
+
+def add_refresh(app, fn, wait=0):
+    """fn(user_id): run when he opens For you or Today, at most every REFRESH_SECONDS, to tidy posted items that are
+    no longer true (a pull request since merged), without waiting for the hourly clock. wait: seconds to wait for
+    it before showing the list (so what he sees is current); it carries on in the background if slower."""
+    _refreshers.append((app, fn, wait))
+
+
+def refresh(user_id, now=None):
+    """Start the due refreshers for this person in the background. Never waits, never raises."""
+    import threading
+
+    now = now or time.time()
+    started = []
+    for app, fn, wait in _refreshers:
+        if not user_id or now - _refreshed.get((app, user_id), 0) < REFRESH_SECONDS:
+            continue
+        _refreshed[(app, user_id)] = now
+
+        def run(fn=fn, app=app):
+            from database import reset_current_user_id, set_current_user_id
+            token = set_current_user_id(user_id)
+            try:
+                fn(user_id)
+            except Exception as exc:
+                print(f"Warning: {app} refresh failed: {exc!r}")
+            finally:
+                reset_current_user_id(token)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        started.append((thread, wait))
+    deadline = time.time() + max([w for _, w in started] or [0])
+    for thread, wait in started:
+        if wait:
+            thread.join(max(0, deadline - time.time()))
 
 
 def add_tick(app, fn):
