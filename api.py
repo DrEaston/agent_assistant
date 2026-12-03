@@ -271,14 +271,12 @@ app.include_router(notify_routes.router)
 
 
 def _notify_studio(user_id, admin):
+    """Reports still waiting to be worked on. (Fixes waiting for him to check aren't listed: he doesn't do checks;
+    Claude checks and closes them, CLAUDE.md.)"""
     if not admin:
         return []
     summary = studio_routes.store().summary() or {}
     items = []
-    if summary.get("to_check"):
-        n = summary["to_check"]
-        items.append({"title": f"{n} fix{'es' if n != 1 else ''} ready for you to check", "sub": "Does it work?",
-                      "url": "/apps/issues"})
     if summary.get("open"):
         n = summary["open"]
         items.append({"title": f"{n} report{'s' if n != 1 else ''} waiting", "url": "/apps/issues",
