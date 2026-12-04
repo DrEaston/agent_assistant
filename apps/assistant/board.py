@@ -111,8 +111,8 @@ class Board:
         project = self._project(project_id)
         asked = self.state(project["id"]).get("question") or ""
         self.db.add_note(project["id"], (f"Claude asked: {asked}\nCurtis: {answer}" if asked else f"Curtis: {answer}"))
-        if asked:
-            notify.done(self._user(), "ask:%s:%s" % (project["id"], hashlib.sha1(asked.encode()).hexdigest()[:10]))
+        # Every question of this project's leaves For you, not only the latest (an earlier one could be left behind).
+        notify.done_prefix(self._user(), "ask:%s:" % project["id"])
         self.set_waiting(project["id"], "claude", "He answered; Claude picks it up next.")
         return project
 

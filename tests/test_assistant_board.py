@@ -49,6 +49,13 @@ class BoardTests(unittest.TestCase):
         note = max((dict(n) for n in self.db.get_notes(self.beta)), key=lambda n: n["id"])["content"]
         self.assertEqual(note, "Claude asked: Which journal should the draft target?\nCurtis: Journal of Neuroscience")
 
+    def test_an_answer_clears_every_question_of_that_project(self):
+        self.board.ask(self.notify, self.beta, "Is the checklist right?")
+        self.board.set_waiting(self.beta, "claude", "He said something on the page")  # the question left behind
+        self.board.ask(self.notify, self.alpha, "Ship it?")
+        self.board.answer(self.notify, self.beta, "Merged it")
+        self.assertEqual([p["title"] for p in self.notify.posted(1)], ["Alpha: Ship it?"])
+
     def test_claude_reports_and_bad_input(self):
         self.board.report("Opened #103: the board page.", self.alpha)
         self.assertEqual(self.board.last_runs()[0]["summary"], "Opened #103: the board page.")
