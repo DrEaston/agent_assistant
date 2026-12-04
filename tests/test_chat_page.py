@@ -80,6 +80,7 @@ class ChatPageTests(unittest.TestCase):
         self.assertIn('id="dock-compose"', page)
         self.assertNotIn('id="ask-open"', page)
         self.assertIn('id="ask-open"', me.get("/chat").text)
+        self.assertIn('href="/chat" data-app="chat" aria-current="page"', me.get("/chat").text)  # Chat in the dock
 
     def test_resending_a_message_never_answers_it_twice(self):
         me = self.browser(0)
