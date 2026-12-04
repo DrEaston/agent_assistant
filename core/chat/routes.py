@@ -111,7 +111,7 @@ def chat_page(chat_id: int, request: Request):
     except Exception as exc:
         _log("/chat (builds)", exc)
         running = 0
-    return _render("chat.html", request, chat=chat, running=running, builds_ready=not chat_builds.ready(),
+    return _render("chat.html", request, chat=chat, running=running, chat_compose=True, builds_ready=not chat_builds.ready(),
                    messages=[{"id": m["id"], "role": m["role"], "text": m["text"], "client_id": m["client_id"],
                               "do": m["actions"]} for m in messages])
 
