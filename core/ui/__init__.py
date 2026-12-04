@@ -40,6 +40,7 @@ def templates(*app_template_dirs):
 # The app switcher (core/shell/dock.html): (app id, label, address).
 NAV_APPS = (
     ("today", "Today", "/"),
+    ("chat", "Chat", "/chat"),
     ("kitchen", "Kitchen", "/apps/recipes"),
     ("assistant", "Assistant", "/apps/assistant"),
     ("trainer", "Trainer", "/apps/trainer"),
