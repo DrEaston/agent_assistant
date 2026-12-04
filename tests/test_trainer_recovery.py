@@ -11,7 +11,9 @@ from apps.trainer import recovery
 from core.notify.store import NotifyStore
 from database import Database
 
-TODAY = date(2026, 12, 3)
+# Real today, not a fixed date: recovery.check dates its last question from the real clock (time.time()),
+# so a fixed date stopped matching it the day after this test was written.
+TODAY = date.today()
 
 
 def run(run_id, days_ago, kinds=(), points=0, summary=""):
