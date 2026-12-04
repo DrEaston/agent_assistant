@@ -76,6 +76,10 @@ class ChatPageTests(unittest.TestCase):
         self.assertIn("Plan my week of runs", listing)  # titled from the first message
         page = me.get(f"/chat/{chat_id}").text
         self.assertIn("Make Tuesday easier", page)
+        # One box: on a conversation the dock has a place for the chat's box instead of its own Ask Dieter bar.
+        self.assertIn('id="dock-compose"', page)
+        self.assertNotIn('id="ask-open"', page)
+        self.assertIn('id="ask-open"', me.get("/chat").text)
 
     def test_resending_a_message_never_answers_it_twice(self):
         me = self.browser(0)

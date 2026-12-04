@@ -12,12 +12,16 @@
     <a href="{{ url }}" data-app="{{ id }}"{% if id == here %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>
+{% if chat_compose %}
+  <div class="dock-compose" id="dock-compose"></div>{# the Chat page puts its own box here: one box, not two #}
+  {% else %}
   <button type="button" class="ask-open" id="ask-open" aria-haspopup="dialog">
     <span class="ask-open-text">Ask Dieter…</span>
     <span class="ask-open-mic" aria-hidden="true">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
     </span>
   </button>
+  {% endif %}
 </div>
 
 <dialog class="ask-sheet" id="ask-sheet" aria-labelledby="ask-title">
@@ -232,7 +236,7 @@
     mic.setAttribute("aria-pressed", "true"); micLabel.textContent = "Stop and send";
   }
 
-  $("ask-open").addEventListener("click", () => open(false));
+  if ($("ask-open")) $("ask-open").addEventListener("click", () => open(false));
   $("ask-close").addEventListener("click", () => sheet.close());
   // "Open as a chat": this conversation moves to the Chat page (core/chat), where it's kept and has room.
   if ($("ask-to-chat")) $("ask-to-chat").addEventListener("click", async () => {
