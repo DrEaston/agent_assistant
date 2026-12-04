@@ -17,7 +17,7 @@
   <p class="small muted" id="chat-building" role="status" hidden></p>
   <form class="chat-compose" id="chat-form">
     <label class="visually-hidden" for="chat-input">Message to Dieter</label>
-    <textarea id="chat-input" rows="2" placeholder="Message Dieter…"></textarea>
+    <textarea id="chat-input" rows="1" placeholder="Message Dieter…"></textarea>
     <div class="stack">
       <button type="submit" class="primary" id="chat-send">Send</button>
       <button type="button" id="chat-build" title="Send straight to Claude Code: build, fix, approve or merge">Build</button>
@@ -35,6 +35,9 @@
   let lastId = SAVED.reduce((n, m) => Math.max(n, m.id || 0), 0);
   const $ = (id) => document.getElementById(id);
   const log = $("chat-log"), input = $("chat-input"), form = $("chat-form"), send = $("chat-send");
+  // Phones: the box sits in the dock where Ask Dieter's bar usually is (wide screens keep it under the conversation).
+  const slot = $("dock-compose");
+  if (slot && !window.matchMedia("(min-width: 900px)").matches) { slot.appendChild(form); document.body.classList.add("chat-docked"); }
   const UNSENT = "dieter-chat-unsent-" + CHAT_ID;   // a message on its way: resent if the page reloads (a deploy)
   const UNLOCK_KEY = "dieter-memory-unlock";        // the same grant as Ask Dieter's Unlock button
 

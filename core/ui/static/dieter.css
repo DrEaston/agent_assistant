@@ -765,3 +765,9 @@ body:has(.landing), body:has(.share-page) { background: #0b0d10; padding-bottom:
 }
 .chat-compose textarea { flex: 1; min-height: 2.8rem; max-height: 12rem; resize: vertical; }
 @media (min-width: 900px) { .chat-compose { bottom: 0; } }
+/* On phones the Chat page's box takes the Ask Dieter bar's place in the dock: one box at the bottom. */
+.dock-compose { grid-area: ask; }
+.dock-compose .chat-compose { position: static; padding: 0; background: none; }
+.dock-compose .chat-compose textarea { min-height: 2.75rem; }
+body.has-dock.chat-docked { padding-bottom: calc(9.5rem + env(safe-area-inset-bottom, 0px)); }
+@media (min-width: 900px) { .dock-compose { display: none; } body.has-dock.chat-docked { padding-bottom: 0; } }
