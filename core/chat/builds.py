@@ -160,7 +160,8 @@ class Builds:
             have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}
             for column, kind in (("report_id", "INTEGER"), ("area", "TEXT DEFAULT ''"), ("rank", "INTEGER DEFAULT 1"),
                                  ("chained", "INTEGER DEFAULT 0"), ("chain_done", "INTEGER DEFAULT 0"),
-                                 ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0")):
+                                 ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0"),
+                                 ("nothing_built", "INTEGER DEFAULT 0")):
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
             self.db._commit()
@@ -449,6 +450,8 @@ class Builds:
             return True
         if last["status"] != "replied":
             return False
+        if last.get("nothing_built"):
+            return False  # it said there's nothing to build (or only a live check is left): don't spend another run
         if last.get("pull_request"):
             return self._pr_for_build(last) in ("merged", "closed")
         return True
@@ -704,6 +707,8 @@ class Builds:
             fields["status"] = "failed" if status == "failed" else "replied"
         elif status in ("working", "failed"):
             fields["status"] = status
+        if reply and status != "failed" and not pull_request and not build["pull_request"] and nothing_to_build(reply):
+            fields["nothing_built"] = 1  # the picker leaves this report alone until he starts it himself
         if plan_limit and fields.get("status") == "failed":
             fields["plan_limit"] = 1  # not the build's fault: it doesn't count towards "failed twice"
             self.pause_for_limit(build["user_id"], limit_reset)
@@ -729,6 +734,16 @@ class Builds:
             except Exception:
                 pass
         return self._row(build_id)
+
+
+NOTHING_TO_BUILD = re.compile(
+    r"nothing (new |left |more )?to (build|change|do|merge)|no (new )?(code )?(change|work)s? (is |are )?(needed|left|to)|"
+    r"(only|just) (a |the )?(live )?(check|verification)\b.{0,40}\b(left|remains)|needs? (only )?a live check", re.I)
+
+
+def nothing_to_build(reply):
+    """A reply that says there's nothing left for a build to do (so starting another would only spend plan usage)."""
+    return bool(NOTHING_TO_BUILD.search(str(reply or "")))
 
 
 def parse_reply(text):

@@ -78,6 +78,16 @@ class AlwaysOnTests(unittest.TestCase):
         self.builds.update(one["id"], status="failed", reply="Broke.")
         self.assertEqual(self.pick([{"id": 7, "area": ""}]), 1)
 
+    def test_a_nothing_to_build_reply_is_not_restarted(self):
+        b = self.builds.start(self.chats.create("x")["id"], "w", report_id=5)
+        self.builds.update(b["id"], reply="Nothing new to build, needs a live check and marking done.")
+        self.assertEqual(self.pick([{"id": 5, "area": ""}]), 0)
+        again = self.builds.start(self.chats.create("y")["id"], "w", report_id=5)  # he starts it himself
+        self.builds.update(again["id"], reply="Did the next step, nothing to decide.")
+        self.assertEqual(self.pick([{"id": 5, "area": ""}]), 1)
+        self.assertTrue(chat_builds.nothing_to_build("Only a live check is left."))
+        self.assertFalse(chat_builds.nothing_to_build("Built it and opened a pull request."))
+
     def test_a_plan_limit_pauses_everything_until_its_reset(self):
         b = self.builds.start(self.chats.create("x")["id"], "w", report_id=5)
         reset = time.time() + 7200
