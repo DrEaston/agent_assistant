@@ -360,6 +360,47 @@ def chain_next(report_id):
     return bool(result.get("started") or result.get("queued"))
 
 
+def ready_reports():
+    """Reports Claude could start now, highest priority first, then oldest: New or In progress, not blocked, with no
+    build running or waiting for its turn."""
+    out = []
+    for r in store().reports("active"):
+        if r["status"] not in STARTABLE or r["blocked_by"]:
+            continue
+        build = claude_state(r)["build"]
+        if build and (build["running"] or build["status"] == "queued"):
+            continue
+        out.append(r)
+    return sorted(out, key=lambda r: (RANK.get(r.get("priority"), 1), r["id"]))
+
+
+def start_ready(everything=False):
+    """Start the first ready report (Start next), or put every one in line (Queue all). Returns how many it started
+    or queued."""
+    done = 0
+    for r in ready_reports():
+        result = start_report(r["id"])
+        if result.get("started") or result.get("queued"):
+            done += 1
+        if not everything:
+            break
+    return done
+
+
+@router.post(BASE + "/start-next")
+def studio_start_next(request: Request):
+    admin(request)
+    start_ready()
+    return RedirectResponse(url="/apps/assistant/now", status_code=303)
+
+
+@router.post(BASE + "/queue-all")
+def studio_queue_all(request: Request):
+    admin(request)
+    start_ready(everything=True)
+    return RedirectResponse(url="/apps/assistant/now", status_code=303)
+
+
 @router.post(BASE + "/{report_id}/start")
 def studio_start(request: Request, report_id: int, then: str = ""):
     admin(request)
