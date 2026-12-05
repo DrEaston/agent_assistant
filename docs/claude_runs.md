@@ -23,7 +23,8 @@ this file. Curtis is not watching: write for him in plain English, and never wai
 3. **Do it.**
    - Dieter code (Studio reports, Trainer V1, the capstone's code, the animation studio, the calcium imaging
      viewer): the usual way in CLAUDE.md: a branch, tests, a pull request, and you merge it
-     once the `ci` check passes (CLAUDE.md, steps 4-5). One pull request per run.
+     once the `ci` check passes (CLAUDE.md, steps 4-5; the `automerge` workflow also merges it if you can't).
+     One pull request per run.
    - Research and writing (CCT, the OpenAI Residency, plans): the work is a note on the project
      (`assistant_add_project_note`) or a document in `docs/` through a pull request: findings with sources, a
      draft, a plan. Mark what's yours to check.
