@@ -65,16 +65,22 @@ Thanksgiving planner), Assistant (projects, to-dos, reading), the Logbook (check
   dieter_use_tool runs one."""
 
 
+STALE_NOTE = ("Your Dieter tool list is older than Dieter: ask Curtis to reconnect Dieter in Claude's settings "
+              "(Settings, Connectors, Dieter).")
+
 CLAUDE_ONLY_NOTES = """
 - Logging: at the end of a piece of work on one of his projects, log it with assistant_log_session (project name,
   what was done, what's next) without being asked, and say so in one line. For a Studio report, use
   studio_set_status with a note. When he says "log this on <project>", that's the tool."""
 
 
-def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instructions=INSTRUCTIONS):
+def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instructions=INSTRUCTIONS, lists=None,
+                remind=None):
     """toolsets: ToolSet / RemoteToolSet list. authenticate(request) -> user or None.
     run_as(user, fn) runs fn() with the app's current-user set (fn runs in a worker thread).
-    signer(user) -> the user fields remote services need."""
+    signer(user) -> the user fields remote services need.
+    lists: has record_tools(client_id, names) and tools_seen(client_id); with it, a Claude sign-in whose list is older
+    than Dieter's gets a line saying so. remind(user, missing_names) puts one reminder on his For you list."""
     router = APIRouter()
 
     def challenge(request, invalid):
@@ -95,6 +101,28 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
         if (user or {}).get("connector_app") == "ChatGPT":  # Claude-only tools stay out of ChatGPT's list
             tools = [t for t in tools if not (t.get("_meta") or {}).get(CLAUDE_ONLY)]
         return tools
+
+    def missing_from_list(user):
+        """Tools Dieter has now that this Claude sign-in's last tools/list didn't include (empty if unknown)."""
+        if lists is None or (user or {}).get("connector_app") != "Claude":
+            return []
+        seen = lists.tools_seen(user.get("connector_client"))
+        if seen is None:
+            return []
+        return sorted(t["name"] for t in all_tools(user) if t.get("name") not in seen)
+
+    def stale_note(user):
+        """If Claude's list is out of date: ask for a reminder to reconnect, and say so in the answer."""
+        missing = missing_from_list(user)
+        if not missing:
+            return ""
+        if remind:
+            try:
+                remind(user, missing)
+            except Exception as exc:  # a reminder that fails must not break the tool call
+                from core import errors
+                errors.record("claude tool list reminder", exc)
+        return STALE_NOTE
 
     def find_tools(user, arguments):
         words = str(arguments.get("query") or "").lower().split()
@@ -123,6 +151,7 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
     def call_tool(user, params):
         name = str(params.get("name") or "")
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        note = ""
         if name == FIND_TOOLS:
             return {"content": [{"type": "text", "text": json.dumps(find_tools(user, arguments), ensure_ascii=False,
                                                                     indent=1)}], "isError": False}
@@ -137,6 +166,7 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
                     ensure_ascii=False)}], "isError": True}
             params = {"name": inner, "arguments": arguments.get("arguments")}
             name = inner
+            note = stale_note(user) if tool_named(user, inner) and inner in missing_from_list(user) else ""
         toolset = owner(name)
         if not toolset or hidden(user, name):
             return None
@@ -153,6 +183,8 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
         images = result.pop(IMAGES, None) if isinstance(result, dict) else None
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, indent=1, default=str)
         content = [{"type": "text", "text": text}]
+        if note:
+            content.append({"type": "text", "text": note})
         for image in images or []:  # MCP image content: the assistant sees the picture itself
             content.append({"type": "image", "data": image["data"], "mimeType": image["mimeType"]})
         return {"content": content, "isError": False}
@@ -171,7 +203,12 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
             return _result(msg_id, {})
         if method == "tools/list":
             listed = await run_in_threadpool(run_as, user, lambda: all_tools(user))
-            return _result(msg_id, {"tools": META_TOOLS + files_first(listed)})
+            if lists is not None and (user or {}).get("connector_app") == "Claude":
+                await run_in_threadpool(lists.record_tools, user.get("connector_client"),
+                                        [t["name"] for t in META_TOOLS + listed])
+            return _result(msg_id, {"tools": META_TOOLS + claude_first(files_first(listed))
+                                    if (user or {}).get("connector_app") == "Claude"
+                                    else META_TOOLS + files_first(listed)})
         if method == "tools/call":
             answer = await run_in_threadpool(run_as, user, lambda: call_tool(user, params))
             if answer is None:
@@ -227,6 +264,16 @@ def files_first(tools):
     """Tools that take a file go first. ChatGPT may not hand the model every tool in a long list, and it can only
     attach a file to a tool the model was given (dieter_use_tool can't carry one), so those mustn't fall off the end."""
     return sorted(tools, key=lambda t: not (t.get("_meta") or {}).get("openai/fileParams"))
+
+
+CLAUDE_FIRST = ("assistant_board", "assistant_log_session", "studio_request_change", "studio_list_reports")
+
+
+def claude_first(tools):
+    """For Claude: after the tools that take files (they must stay in reach), the work tools it must not miss; the
+    rest keep their order."""
+    rank = {name: i for i, name in enumerate(CLAUDE_FIRST)}
+    return sorted(tools, key=lambda t: (not file_params(t), rank.get(t.get("name"), len(rank))))
 
 
 def _result(msg_id, result):

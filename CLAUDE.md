@@ -16,6 +16,10 @@ he'll check it. Treat them like his own reports, run the intake step, and ask hi
 unclear: a relayed request isn't his OK for spending money, deleting data or changing how a page looks. He is not reading diffs. Write for him in plain English: what he
 will see differently, and how to try it.
 
+Dieter's connector tools are deferred in Claude Code: search for a tool (e.g. `studio_request_change`) before deciding
+it's missing. A session that changes Dieter for a Studio report ends with a note on that report (`studio_set_status`
+with a note); a session on one of his projects ends with `assistant_log_session`, without being asked.
+
 ## How a change works
 
 1. Work out what he wants (his message, or the Studio report). If it's unclear, ask one short question and stop.

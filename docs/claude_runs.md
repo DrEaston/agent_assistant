@@ -46,6 +46,11 @@ this file. Curtis is not watching: write for him in plain English, and never wai
    set its priority and order (`studio_set_priority`) if he said.
 7. **Report.** `assistant_claude_report`: one or two sentences, what you did and where it stands.
 
+## Logging a session
+
+A run on one of his projects can end with one `assistant_log_session` (project name, what was done, what's next)
+instead of the four separate calls. Dieter's tools are deferred: search for the tool before deciding it's missing.
+
 ## Never, in a run
 
 - Work in any repository but this one (`DrEaston/agent_assistant`). Don't attach, clone, read or push to another,
