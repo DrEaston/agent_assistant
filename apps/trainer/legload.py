@@ -14,6 +14,8 @@ weights below are set by hand and frozen: they are not fitted to Strava data.
 
 import statistics
 
+from . import capstone_v13, speed
+
 MIN_SECONDS, MAX_SECONDS = 6, 180
 HIGH_RATIO = 1.5      # "high" = at least 1.5 x the middle of his recent sessions' leg load
 HILL_PER_PERCENT = 0.03   # same rule as speed.py: an uphill effort runs this much harder per % of grade
@@ -49,3 +51,15 @@ def is_high(leg_load, recent_loads):
     """True when leg_load is at least 1.5 x the median of his recent sessions that had hard efforts (needs 3)."""
     past = [x for x in recent_loads if x and x > 0]
     return len(past) >= MIN_HISTORY and leg_load >= HIGH_RATIO * statistics.median(past)
+
+
+def score_run(packed, easy_mps):
+    """Leg load for a real run from its saved second-by-second series (speed.pack text): the frozen v13 detector
+    finds the efforts, speed.add_grades gives each its grade from the run's elevation (none if the run has no
+    elevation: those count as flat), then score(). None when the run has no series."""
+    series = speed.unpack(packed)
+    if not series.get("t"):
+        return None
+    efforts, _ = capstone_v13.find_efforts(series["t"], series["v"], series["d"], easy_mps, series.get("laps"))
+    speed.add_grades(efforts, series["t"], series["v"], series.get("a"))
+    return score(efforts, easy_mps)
