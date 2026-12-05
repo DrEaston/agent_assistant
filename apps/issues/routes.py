@@ -291,7 +291,7 @@ def _report_now(report_id, report):
              and h.get("action") not in ("asked", "answered", STARTED)][-5:]
     if notes:
         lines.append("Latest notes:")
-        lines += [f"- {str(h["summary"]).strip()[:3000]}" for h in notes]
+        lines += [f"- {str(h['summary']).strip()[:3000]}" for h in notes]
     return "\n".join(lines) if len(lines) > 1 else ""
 
 
