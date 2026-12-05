@@ -254,7 +254,9 @@ def claude_state(report):
     from core.chat import routes as chat_routes
     from core.chat.store import NotFound
 
-    state = {"missing": chat_builds.ready(), "startable": report["status"] in STARTABLE, "chat_id": None, "build": None}
+    blocked = list(report.get("blocked_by") or [])
+    state = {"missing": chat_builds.ready(), "startable": report["status"] in STARTABLE and not blocked,
+             "blocked_by": blocked, "chat_id": None, "build": None}
     chat_id = _chat_id(report)
     if chat_id:
         try:
@@ -293,7 +295,10 @@ def _report_now(report_id, report):
     return "\n".join(lines) if len(lines) > 1 else ""
 
 
-def start_report(report_id):
+RANK = {"high": 0, "normal": 1, "low": 2}
+
+
+def start_report(report_id, chained=False):
     """Hand a report to Claude Code now (the page's Start now button, and the studio_start_now tool). Returns
     {"started": bool, "say": why or what happened, "chat_id"}."""
     report = store().report(report_id)
@@ -303,11 +308,16 @@ def start_report(report_id):
     if state["missing"]:
         return {"started": False, "chat_id": state["chat_id"],
                 "say": f"Start now isn't set up on the site ({', '.join(state['missing'])} missing)."}
+    if state["blocked_by"]:
+        return {"started": False, "chat_id": state["chat_id"],
+                "say": "It waits for " + ", ".join(f"#{n}" for n in state["blocked_by"]) + " to be done first."}
     if not state["startable"]:
         return {"started": False, "chat_id": state["chat_id"],
                 "say": f"It's {report['status_label']}: Start now is for reports that are New or In progress."}
     if state["build"] and state["build"]["running"]:
         return {"started": False, "chat_id": state["chat_id"], "say": "Claude Code is already working on it."}
+    if state["build"] and state["build"]["status"] == "queued":
+        return {"started": False, "chat_id": state["chat_id"], "say": "It's waiting its turn; it starts by itself."}
     from core.chat import routes as chat_routes
 
     chats = chat_routes.store()
@@ -324,14 +334,30 @@ def start_report(report_id):
     if update:
         chats.add(chat_id, "user", update)
     chats.add(chat_id, "user", f"Start now: work on Studio report #{report_id}.")
-    build = chat_routes.builds().start(chat_id, request_text)
+    if chained:
+        request_text += (" This is the next step of its plan: do it, and if no steps are left, check the change live "
+                         "and mark the report done (docs/claude_runs.md, step 4).")
+    build = chat_routes.builds().start(chat_id, request_text, report_id=report_id, area=report.get("area") or "",
+                                       rank=RANK.get(report.get("priority"), 1), chained=chained)
     chats.add(chat_id, "assistant", build["say"], actions=[{"type": "build_started"}])
     _state["db"].append_app_feedback_report_action(
         report_id, STARTED, "Started Claude Code from Studio." if build["status"] == "starting" else build["say"],
         details={"chat_id": chat_id, "build_id": build["id"]})
-    if build["status"] == "starting" and report["status"] != "in_progress":
-        store().set_status(report_id, "in_progress", "Claude Code is working on it (Start now).")
-    return {"started": build["status"] == "starting", "chat_id": chat_id, "say": build["say"]}
+    if build["status"] in ("starting", "queued") and report["status"] != "in_progress":
+        store().set_status(report_id, "in_progress", "Claude Code is working on it (Start now)." if
+                           build["status"] == "starting" else "Waiting its turn for Claude Code (Start now).")
+    return {"started": build["status"] == "starting", "queued": build["status"] == "queued", "chat_id": chat_id,
+            "say": build["say"]}
+
+
+def chain_next(report_id):
+    """A build's pull request for this report merged: start the report's next step if it has one. Never when the
+    report is done or waits on him (a question), blocked, or its chained builds hit the daily limit."""
+    report = store().report(report_id)
+    if not report or report["status"] not in STARTABLE or report["blocked_by"] or report["open_questions"]:
+        return None
+    result = start_report(report_id, chained=True)
+    return bool(result.get("started") or result.get("queued"))
 
 
 @router.post(BASE + "/{report_id}/start")

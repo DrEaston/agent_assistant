@@ -267,6 +267,17 @@ def _apply_project_reply(build, project):
         reset_current_user_id(token)
 
 
+def sweep_chain(user_id):
+    """Start the next step of any Studio report whose build's pull request has merged (apps/issues chain_next).
+    Never raises."""
+    try:
+        from apps.issues import routes as issues_routes
+
+        builds().chain_sweep(user_id, issues_routes.chain_next)
+    except Exception as exc:
+        _log("chain next step", exc)
+
+
 @router.post("/chat/api/builds/{build_id}")
 def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = Header("")):
     if not chat_builds.token_ok(x_dieter_build):
@@ -283,4 +294,6 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            progress=str(body.get("progress") or ""))
     if done and done.get("project_id") and done["status"] in ("replied", "failed"):
         _apply_project_reply(done, body.get("project"))
+    if done and done["status"] in ("replied", "failed"):
+        sweep_chain(done["user_id"])
     return {"ok": True, "status": done["status"]} if done else JSONResponse({"error": "No such build."}, status_code=404)

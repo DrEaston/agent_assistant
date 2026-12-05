@@ -146,6 +146,11 @@ class Builds:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN project_id INTEGER")
             if "progress" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN progress TEXT DEFAULT ''")
+            have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}
+            for column, kind in (("report_id", "INTEGER"), ("area", "TEXT DEFAULT ''"), ("rank", "INTEGER DEFAULT 1"),
+                                 ("chained", "INTEGER DEFAULT 0"), ("chain_done", "INTEGER DEFAULT 0")):
+                if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
+                    conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
             self.db._commit()
             self._ready = True
         return conn
@@ -203,25 +208,31 @@ class Builds:
         work, last = self.work_for(origin, origin_id, request, fresh)
         return work, last
 
-    def start(self, chat_id, request, fresh=False):
+    def start(self, chat_id, request, fresh=False, report_id=None, area="", rank=1, chained=False):
         """His request goes to Claude Code (as him: get_current_user_id). Returns the build, with what to tell him.
-        A follow-up in a conversation with open work continues that branch and pull request."""
+        A follow-up in a conversation with open work continues that branch and pull request. A Studio report's build
+        (report_id) waits its turn instead when 3 builds are going or another build is on the same area."""
         self.chats.chat(chat_id)  # his conversation, or NotFound
         now = time.time()
         conn = self._conn()
         work, _ = self.continue_work("chat", chat_id, request, fresh)
+        missing = ready()
+        wait = bool(report_id) and not missing and self._must_wait(get_current_user_id(), chat_id, area)
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
-                           "work_id) VALUES (?, ?, ?, 'starting', ?, ?, ?)",
-                           (int(chat_id), get_current_user_id(), str(request or "")[:2000], now, now,
-                            work["id"] if work else None))
+                           "work_id, report_id, area, rank, chained) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (int(chat_id), get_current_user_id(), str(request or "")[:2000],
+                            "queued" if wait else "starting", now, now, work["id"] if work else None,
+                            report_id, str(area or "")[:60], int(rank), 1 if chained else 0))
         self.db._commit()
         build_id = cur.lastrowid
-        missing = ready()
         if missing:
             self._set(build_id, status="not_set_up")
             return {**self._row(build_id), "say": "Builds from the chat aren't set up yet (" + ", ".join(missing)
                     + " missing), so Claude can't start this now. It's saved here; the twice-a-day Claude run picks "
                       "up Studio requests in the meantime."}
+        if wait:
+            return {**self._row(build_id), "say": "Claude is busy on other work (at most 3 builds at once, and never "
+                    "two on the same area). This one waits its turn and starts by itself."}
         try:
             self.dispatch(build_id)
         except Exception as exc:
@@ -229,6 +240,15 @@ class Builds:
             return {**self._row(build_id), "say": f"I couldn't start Claude Code ({exc}). Try again in a minute."}
         return {**self._row(build_id), "say": "Sent to Claude Code. It'll reply right here, usually within a few "
                                               "minutes; you can keep chatting meanwhile."}
+
+    def _must_wait(self, user_id, chat_id, area):
+        """3 builds already going, one in this conversation, or (for a report) one on the same area."""
+        going = self.running(user_id)
+        if len(going) >= MAX_RUNNING or any(b["chat_id"] == int(chat_id) for b in going):
+            return True
+        area = str(area or "").strip().lower()
+        return bool(area) and any(str(self._row(b["id"]).get("area") or "").strip().lower() == area
+                                  for b in going if self._row(b["id"]).get("report_id"))
 
     # --- Project builds: his answer on a project starts Claude on it (docs/answer_restarts_plan.md, step 1) ---
 
@@ -283,15 +303,26 @@ class Builds:
 
         token = set_current_user_id(user_id)
         try:
+            # report builds by priority (high first), then oldest; project builds by age
             queued = self._conn().execute("SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
-                                          "ORDER BY id", (user_id,)).fetchall()
+                                          "ORDER BY rank, id", (user_id,)).fetchall()
             for row in (dict(r) for r in queued):
                 going = self.running(user_id)
                 if len(going) >= MAX_RUNNING:
                     break
-                if any(self._row(b["id"]).get("project_id") == row["project_id"] for b in going):
+                rows = [self._row(b["id"]) for b in going]
+                if row["project_id"] and any(b.get("project_id") == row["project_id"] for b in rows):
                     continue
-                work, _ = self.continue_work("project", row["project_id"], row["request"])
+                if any(b["chat_id"] == row["chat_id"] for b in rows):
+                    continue
+                area = str(row.get("area") or "").strip().lower()
+                if row["report_id"] and area and any(str(b.get("area") or "").strip().lower() == area
+                                                     for b in rows if b.get("report_id")):
+                    continue
+                if row["project_id"]:
+                    work, _ = self.continue_work("project", row["project_id"], row["request"])
+                else:
+                    work, _ = self.continue_work("chat", row["chat_id"], row["request"])
                 self._set(row["id"], work_id=work["id"] if work else None, status="starting", created_at=time.time())
                 try:
                     self.dispatch(row["id"])
@@ -299,6 +330,59 @@ class Builds:
                     self._set(row["id"], status="failed")
         finally:
             reset_current_user_id(token)
+
+    # --- Chaining: a merged step starts the report's next one (docs/answer_restarts_plan.md, step 5) ---
+
+    CHAIN_PER_DAY = 6
+
+    def chain_sweep(self, user_id, next_step):
+        """Look at finished report builds whose pull request has gone in. next_step(report_id) starts that report's
+        next step (queued like any build) and returns the new build or None. A merged pull request chains once; a
+        closed one, a failed build or a build with no pull request never does. A report that has started 6 chained
+        builds in a day stops (it shows as paused). Returns how many it started."""
+        from database import reset_current_user_id, set_current_user_id
+
+        token = set_current_user_id(user_id)
+        started = 0
+        try:
+            rows = self._conn().execute(
+                "SELECT * FROM dieter_chat_builds WHERE user_id = ? AND report_id IS NOT NULL AND status = 'replied' "
+                "AND chain_done = 0 AND pull_request IS NOT NULL AND updated_at > ? ORDER BY id",
+                (user_id, time.time() - 3 * 86400)).fetchall()
+            for build in (dict(r) for r in rows):
+                state = self._pr_for_build(build)
+                if state == "open" or state is None:
+                    continue  # not decided yet
+                self._set(build["id"], chain_done=1)
+                if state != "merged":
+                    continue
+                if self.chain_paused(build["report_id"]):
+                    continue
+                try:
+                    if next_step(build["report_id"]):
+                        started += 1
+                except Exception as exc:
+                    try:
+                        from core import errors
+
+                        errors.record("chain next step", exc)
+                    except Exception:
+                        pass
+        finally:
+            reset_current_user_id(token)
+        return started
+
+    def _pr_for_build(self, build):
+        try:
+            return self.pr_state({"pull_request": build["pull_request"], "branch": ""})
+        except Exception:
+            return None
+
+    def chain_paused(self, report_id):
+        """True once this report has had CHAIN_PER_DAY chained builds in the last day."""
+        row = self._conn().execute("SELECT count(*) AS n FROM dieter_chat_builds WHERE report_id = ? AND chained = 1 "
+                                   "AND created_at > ?", (int(report_id), time.time() - 86400)).fetchone()
+        return row["n"] >= self.CHAIN_PER_DAY
 
     def active(self, chat_id):
         rows = self._conn().execute(

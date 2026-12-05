@@ -86,14 +86,19 @@
   {% call ui.section("Claude") %}
   <div class="card stack">
     {% if claude %}
-      {% if claude.build and claude.build.running %}
+      {% if claude.build and claude.build.status == "queued" %}
+        <div class="row">{{ ui.tag(claude.build.label) }}<a href="/chat/{{ claude.chat_id }}">Open the conversation</a></div>
+        <p class="muted small">Claude is busy on other work (3 builds at once). This one starts by itself when there's room.</p>
+      {% elif claude.build and claude.build.running %}
         <div class="row">{{ ui.tag(claude.build.label) }}<a href="/chat/{{ claude.chat_id }}">Open the conversation</a></div>
         <p class="muted small">Claude Code is on this now. It replies in the conversation, usually within a few minutes.</p>
       {% else %}
         {% if claude.build %}
         <div class="row">{{ ui.tag(claude.build.label, "ok" if claude.build.status == "replied" else None) }}<a href="/chat/{{ claude.chat_id }}">Open the conversation</a>{% if claude.build.pull_request %}<span class="muted small">pull request #{{ claude.build.pull_request }}</span>{% endif %}</div>
         {% endif %}
-        {% if claude.startable %}
+        {% if claude.blocked_by %}
+          <p class="muted">Waits for {% for n in claude.blocked_by %}<a href="/apps/issues/{{ n }}">#{{ n }}</a>{{ ", " if not loop.last }}{% endfor %} to be done first, then it can start.</p>
+        {% elif claude.startable %}
           {% if claude.missing %}
           <p class="muted small">Start now isn't set up yet ({{ claude.missing|join(", ") }} missing on the site), so this waits for the twice-a-day Claude run.</p>
           {% else %}
