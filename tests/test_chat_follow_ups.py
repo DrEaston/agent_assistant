@@ -1,0 +1,84 @@
+"""Follow-ups in a chat continue the same work: one branch, one pull request (docs/build_followups_plan.md, part 2)."""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from core.chat import builds as chat_builds
+from core.chat.store import ChatStore
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+class FollowUpTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "work.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.chats = ChatStore(self.db)
+        self.chat_id = self.chats.create()["id"]
+        self.dispatched, self.states = [], {}
+        self.builds = chat_builds.Builds(self.db, self.chats, dispatch=self.dispatched.append,
+                                         pr_state=lambda work: self.states.get(work["pull_request"], "open"))
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def finish(self, build, number=120, branch="chat-1-darker", notes="Made the list darker."):
+        self.builds.update(build["id"], reply="Done.", pull_request=number, branch=branch, notes=notes)
+
+    def test_first_build_has_nothing_to_continue_then_a_follow_up_does(self):
+        first = self.builds.start(self.chat_id, "make the list darker")
+        self.assertIsNone(self.builds.for_run(first["id"]).get("work"))
+        self.finish(first)
+        second = self.builds.start(self.chat_id, "now the headings too")
+        work = self.builds.for_run(second["id"])["work"]
+        self.assertEqual((work["branch"], work["pull_request"], work["continue"]), ("chat-1-darker", 120, True))
+        self.assertEqual(work["notes"], "Made the list darker.")
+        self.finish(second, notes="Headings done.")
+        third = self.builds.start(self.chat_id, "and the footer")
+        self.assertEqual(self.builds.for_run(third["id"])["work"]["notes"], "Headings done.")
+        self.assertEqual(self.builds._row(second["id"])["work_id"], self.builds._row(third["id"])["work_id"])
+
+    def test_merged_work_starts_new_work_but_remembers_what_it_was(self):
+        self.finish(self.builds.start(self.chat_id, "make the list darker"))
+        self.states[120] = "merged"
+        run = self.builds.for_run(self.builds.start(self.chat_id, "now make it lighter")["id"])
+        self.assertNotIn("work", run)
+        self.assertEqual((run["last_work"]["pull_request"], run["last_work"]["notes"]), (120, "Made the list darker."))
+
+    def test_start_fresh_and_a_named_pull_request(self):
+        self.finish(self.builds.start(self.chat_id, "one"), number=120, branch="chat-1-a")
+        # A reply with no branch can't be continued, and a second piece of work can exist alongside.
+        self.builds.start(self.chat_id, "start fresh: something else")  # fresh: new work
+        self.finish({"id": 2}, number=121, branch="chat-2-b", notes="b")
+        newest = self.builds.start(self.chat_id, "tweak it")
+        self.assertEqual(self.builds.for_run(newest["id"])["work"]["pull_request"], 121)
+        named = self.builds.start(self.chat_id, "on 120, tweak it")
+        self.assertEqual(self.builds.for_run(named["id"])["work"]["pull_request"], 120)
+        fresh = self.builds.start(self.chat_id, "new pull request please")
+        self.assertNotIn("work", self.builds.for_run(fresh["id"]))
+
+    def test_a_bad_branch_name_is_not_kept_and_a_failed_run_changes_nothing(self):
+        first = self.builds.start(self.chat_id, "x")
+        self.builds.update(first["id"], status="failed", reply="Didn't finish.", pull_request=5, branch="a", notes="n")
+        self.assertIsNone(self.builds.for_run(self.builds.start(self.chat_id, "y")["id"]).get("work"))
+        second = self.builds.start(self.chat_id, "z")
+        self.builds.update(second["id"], reply="ok", pull_request=7, branch="x; rm -rf /")
+        work = self.builds.for_run(self.builds.start(self.chat_id, "w")["id"])["work"]
+        self.assertEqual((work["branch"], work["pull_request"]), ("", 7))
+
+    def test_project_origin_uses_the_same_entry_point(self):
+        self.assertEqual(self.builds.continue_work("project", 9, "answer"), (None, None))
+
+
+if __name__ == "__main__":
+    unittest.main()
