@@ -109,3 +109,32 @@ class StartNowRulesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HourlyTickAndStartNextTests(unittest.TestCase):
+    def test_the_hourly_tick_sweeps_chains(self):
+        import api
+        from core.notify.store import ticks
+
+        self.assertIn("chain", [app for app, _ in ticks()])
+        with mock.patch("core.chat.builds.ready", return_value=[]), \
+                mock.patch("core.chat.routes.sweep_chain") as sweep:
+            api._tick_chain(7)
+        sweep.assert_called_once_with(7)
+
+    def test_start_next_takes_the_first_by_priority_and_queue_all_takes_every_one(self):
+        from apps.issues import routes
+
+        reports = [{"id": 5, "priority": "normal", "status": "open", "blocked_by": []},
+                   {"id": 9, "priority": "high", "status": "open", "blocked_by": []},
+                   {"id": 2, "priority": "normal", "status": "open", "blocked_by": [1]}]
+        fake = mock.Mock()
+        fake.reports.return_value = reports
+        with mock.patch.object(routes, "store", return_value=fake), \
+                mock.patch.object(routes, "claude_state", return_value={"build": None}), \
+                mock.patch.object(routes, "start_report", return_value={"started": True}) as start:
+            self.assertEqual(routes.start_ready(), 1)
+            self.assertEqual([c.args[0] for c in start.call_args_list], [9])
+            start.reset_mock()
+            self.assertEqual(routes.start_ready(everything=True), 2)
+            self.assertEqual([c.args[0] for c in start.call_args_list], [9, 5])
