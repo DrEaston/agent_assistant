@@ -161,3 +161,12 @@ Steps 1-4 change no page and nothing saved. Step 6 costs a few dollars of API ca
    edit?
 
 Merging this plan says yes to steps 1-4. Steps 5 and 6 wait for his answers to 2-4.
+
+## Progress
+
+- Step 1 (provider edge): built for the learning pass (#141). Ask Dieter's tool loop and Thanksgiving's chat still call
+  Anthropic directly; they need tool-calling on both providers and are still to do.
+- Step 2 (persona): `core/persona/` holds a person's settings as a file (`profiles/curtis.json`) and renders the chat's
+  opening text from it, word for word as before. An apps-on list exists (`Persona.app_enabled`) but nothing hides apps
+  by it yet. Still to do: Thanksgiving's and the coach's personas, connector tool descriptions saying "the person",
+  and hiding apps per person.
