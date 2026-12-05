@@ -1,0 +1,111 @@
+"""Start now waits its turn, and a merged step starts the next one (docs/answer_restarts_plan.md, step 5)."""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from core.chat import builds as chat_builds
+from core.chat.store import ChatStore
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+class ChainingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "c.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.chats = ChatStore(self.db)
+        self.dispatched, self.states = [], {}
+        self.builds = chat_builds.Builds(self.db, self.chats, dispatch=self.dispatched.append,
+                                         pr_state=lambda work: self.states.get(work["pull_request"], "open"))
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def report_build(self, report_id, area="", rank=1, chained=False):
+        chat = self.chats.create(f"Report {report_id}")["id"]
+        return self.builds.start(chat, "work", report_id=report_id, area=area, rank=rank, chained=chained)
+
+    def test_fourth_report_build_waits_then_starts_when_one_ends(self):
+        first = [self.report_build(n, area=f"A{n}") for n in (1, 2, 3)]
+        fourth = self.report_build(4, area="A4")
+        self.assertEqual((fourth["status"], len(self.dispatched)), ("queued", 3))
+        self.builds.update(first[0]["id"], reply="Done.")
+        self.assertEqual(self.builds._row(fourth["id"])["status"], "starting")
+        self.assertEqual(len(self.dispatched), 4)
+
+    def test_queue_goes_by_priority(self):
+        for n in (1, 2, 3):
+            self.report_build(n, area=f"A{n}")
+        low = self.report_build(4, area="A4", rank=2)
+        high = self.report_build(5, area="A5", rank=0)
+        self.builds.update(self.dispatched[0], reply="Done.")
+        self.assertEqual(self.builds._row(high["id"])["status"], "starting")
+        self.assertEqual(self.builds._row(low["id"])["status"], "queued")
+
+    def test_never_two_on_the_same_area(self):
+        self.report_build(1, area="Assistant")
+        second = self.report_build(2, area="Assistant")
+        self.assertEqual(second["status"], "queued")
+        self.builds.update(self.dispatched[0], reply="Done.")
+        self.assertEqual(self.builds._row(second["id"])["status"], "starting")
+
+    def test_merged_step_chains_once_and_closed_or_open_does_not(self):
+        build = self.report_build(7)
+        self.builds.update(build["id"], reply="Done.", pull_request=50)
+        started = []
+        self.assertEqual(self.builds.chain_sweep(1, lambda rid: started.append(rid) or True), 0)  # still open
+        self.states[50] = "merged"
+        self.assertEqual(self.builds.chain_sweep(1, lambda rid: started.append(rid) or True), 1)
+        self.assertEqual(self.builds.chain_sweep(1, lambda rid: started.append(rid) or True), 0)  # only once
+        self.assertEqual(started, [7])
+        other = self.report_build(8)
+        self.builds.update(other["id"], reply="Done.", pull_request=51)
+        self.states[51] = "closed"
+        self.assertEqual(self.builds.chain_sweep(1, lambda rid: started.append(rid) or True), 0)
+
+    def test_failed_build_and_daily_limit_stop_the_chain(self):
+        failed = self.report_build(9)
+        self.builds.update(failed["id"], status="failed", reply="Broke.", pull_request=60)
+        self.states[60] = "merged"
+        started = []
+        self.assertEqual(self.builds.chain_sweep(1, started.append), 0)
+        for _ in range(chat_builds.Builds.CHAIN_PER_DAY):
+            b = self.report_build(10, chained=True)
+            self.builds.update(b["id"], reply="Done.")
+        self.assertTrue(self.builds.chain_paused(10))
+        self.assertFalse(self.builds.chain_paused(11))
+
+
+class StartNowRulesTests(unittest.TestCase):
+    def test_blocked_report_is_refused(self):
+        from apps.issues import routes
+
+        report = {"id": 5, "status": "open", "blocked_by": [3], "history": [], "status_label": "New"}
+        with mock.patch.object(routes, "store") as store, mock.patch("core.chat.builds.ready", return_value=[]):
+            store.return_value.report.return_value = report
+            result = routes.start_report(5)
+        self.assertFalse(result["started"])
+        self.assertIn("#3", result["say"])
+
+    def test_chain_next_skips_a_report_with_a_question(self):
+        from apps.issues import routes
+
+        with mock.patch.object(routes, "store") as store:
+            store.return_value.report.return_value = {"status": "waiting", "blocked_by": [], "open_questions": 1}
+            self.assertFalse(routes.chain_next(5))
+            store.return_value.report.return_value = {"status": "in_progress", "blocked_by": [], "open_questions": 1}
+            self.assertFalse(routes.chain_next(5))
+
+
+if __name__ == "__main__":
+    unittest.main()

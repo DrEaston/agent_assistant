@@ -134,7 +134,11 @@ def tick(user_id):
 @router.get("/apps/assistant/now")
 def assistant_now(request: Request):
     from core.chat import builds as chat_builds
+    from core.chat import routes as chat_routes
+    from database import get_current_user_id
 
+    if not chat_builds.ready():
+        chat_routes.sweep_chain(get_current_user_id())  # a merged step starts the next one
     return pages.render("assistant_now.html", title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
                         current="/apps/assistant/now", page_url="/apps/assistant/now")
 
