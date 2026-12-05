@@ -17,6 +17,7 @@ Settings: STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET (already used for connecting
 and stored here; nothing new to configure.
 """
 
+import hashlib
 import json
 import re
 import secrets
@@ -26,6 +27,7 @@ import urllib.request
 from datetime import date, datetime
 from urllib.parse import urlencode
 
+from core import errors
 from database import reset_current_user_id, set_current_user_id
 from . import clock
 
@@ -192,6 +194,31 @@ class Sync:
             done, count = self.get("history_done"), self.get("history_count")
         return done == "1", int(count or 0)
 
+    # ------------------------------------------------------------ Strava access stopped working
+
+    def _fingerprint(self, user_id):
+        profile = self.db.get_trainer_profile(user_id)
+        token = (dict(profile).get("strava_refresh_token") if profile else "") or ""
+        return hashlib.sha1(token.encode()).hexdigest()[:8]
+
+    def mark_broken(self, user_id, why):
+        """Strava's access stopped working for this person: keep the date for the Log page, and put it in Dieter's
+        error list (studio_recent_errors) the first time. Reconnecting gives a new token, which ends the warning."""
+        if self.broken(user_id):
+            return
+        day = datetime.utcnow().date().isoformat()
+        self.put(f"broken_{user_id}", f"{day}|{self._fingerprint(user_id)}")
+        errors.record(f"Strava stopped working on {day} ({why})", StravaError(why))
+
+    def clear_broken(self, user_id):
+        if self.get(f"broken_{user_id}"):
+            self.put(f"broken_{user_id}", "")
+
+    def broken(self, user_id):
+        """The date (YYYY-MM-DD) Strava stopped working for this person, or '' if it works or they've reconnected."""
+        day, _, mark = self.get(f"broken_{user_id}").partition("|")
+        return day if day and mark == self._fingerprint(user_id) else ""
+
     def status(self, user_id=None):
         conn = self._conn()
         pending = conn.execute("SELECT COUNT(*) FROM tr_strava_events WHERE status = 'pending'").fetchone()[0]
@@ -199,7 +226,7 @@ class Sync:
         done, count = self.history_state(user_id) if user_id else (False, 0)
         return {"live": bool(self.get("subscription_id")), "subscription_id": self.get("subscription_id"),
                 "pending": pending, "last_event": last["received_at"] if last else "",
-                "history_done": done, "history_count": count}
+                "history_done": done, "history_count": count, "broken": self.broken(user_id) if user_id else ""}
 
     # ------------------------------------------------------------ the push subscription
 
@@ -258,9 +285,14 @@ class Sync:
             raise StravaError("Strava isn't connected for this person.")
         if profile.get("strava_access_token") and int(profile.get("strava_token_expires_at") or 0) > time.time() + 60:
             return profile["strava_access_token"]
-        fresh = self.call(TOKEN_URL, method="POST", data={
-            "client_id": self.client_id, "client_secret": self.client_secret, "grant_type": "refresh_token",
-            "refresh_token": profile["strava_refresh_token"]})
+        try:
+            fresh = self.call(TOKEN_URL, method="POST", data={
+                "client_id": self.client_id, "client_secret": self.client_secret, "grant_type": "refresh_token",
+                "refresh_token": profile["strava_refresh_token"]})
+        except StravaError as exc:
+            if "400" in str(exc) or "401" in str(exc):   # Strava no longer accepts his connection
+                self.mark_broken(user_id, "Strava refused to renew access")
+            raise
         reset = set_current_user_id(user_id)
         try:
             self.db.update_trainer_strava_tokens(
@@ -269,6 +301,7 @@ class Sync:
                 expires_at=fresh.get("expires_at", 0), scope=profile.get("strava_scope", ""))
         finally:
             reset_current_user_id(reset)
+        self.clear_broken(user_id)
         return fresh.get("access_token", "")
 
     def _store(self, user_id, activity, detail=None, needs_detail=False):
@@ -286,7 +319,12 @@ class Sync:
     def handle(self, event):
         """One event: fetch and store the activity, or mark it deleted."""
         if event["object_type"] != "activity":
-            return "ignored"  # athlete events (e.g. he revoked access) need nothing here
+            if event["object_type"] == "athlete" and '"authorized": "false"' in (event.get("updates_json") or ""):
+                user = self._user_for_athlete(event["owner_id"])   # he (or Strava) removed Dieter's access
+                if user:
+                    self.mark_broken(user, "access was removed on Strava")
+                    return "access removed"
+            return "ignored"
         user = self._user_for_athlete(event["owner_id"])
         if not user:
             return "unknown athlete"
@@ -346,6 +384,11 @@ class Sync:
                 status = "failed" if event["tries"] + 1 >= 5 else "pending"
                 self._conn().execute("UPDATE tr_strava_events SET status = ?, error = ?, tries = tries + 1 "
                                      "WHERE id = ?", (status, str(exc)[:300], event["id"]))
+                user = self._user_for_athlete(event["owner_id"]) if event.get("object_type") == "activity" else None
+                if user and isinstance(exc, StravaError) and "401" in str(exc):
+                    self.mark_broken(user, "Strava rejected Dieter's access")
+                elif status == "failed":   # given up: say so in the error list
+                    errors.record("Strava run couldn't be brought in after 5 tries", exc)
                 if isinstance(exc, StravaError) and "429" in str(exc):
                     self.db._commit()
                     break  # rate limited: stop for now
