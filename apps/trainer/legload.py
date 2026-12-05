@@ -16,14 +16,23 @@ import statistics
 
 MIN_SECONDS, MAX_SECONDS = 6, 180
 HIGH_RATIO = 1.5      # "high" = at least 1.5 x the middle of his recent sessions' leg load
+HILL_PER_PERCENT = 0.03   # same rule as speed.py: an uphill effort runs this much harder per % of grade
 MIN_HISTORY = 3       # needs this many recent sessions with efforts before it calls anything high
 
 
+def flat_speed(effort):
+    """The effort's speed on the flat: an uphill one (it has a "grade" in %, from speed.add_grades) is scaled by
+    1 + 0.03 x grade, so a hill sprint isn't scored as a slow one. Downhill and unknown grades stay as run."""
+    grade = effort.get("grade") or 0
+    return effort["avg_mps"] * (1 + HILL_PER_PERCENT * grade if grade > 0 else 1)
+
+
 def effort_load(effort, easy_mps):
-    """Leg load of one effort: seconds x (average speed / easy speed - 1)^2. 0 when it wasn't faster than easy."""
+    """Leg load of one effort: seconds x (flat-equivalent speed / easy speed - 1)^2. 0 when it wasn't faster than
+    easy."""
     if not easy_mps or easy_mps <= 0:
         return 0.0
-    excess = effort["avg_mps"] / easy_mps - 1
+    excess = flat_speed(effort) / easy_mps - 1
     return effort["seconds"] * excess * excess if excess > 0 else 0.0
 
 
