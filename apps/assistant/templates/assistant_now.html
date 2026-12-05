@@ -62,12 +62,17 @@
         <strong>{{ s.title }}</strong>
         <div class="small muted">{{ s.status }}{% if s.priority == 'high' %} · High priority{% endif %}</div>
       </div>
-      {% if builds_ready %}
-      <form method="post" action="{{ s.start_url }}"><button type="submit" class="primary">Start now</button></form>
-      {% endif %}
     </div>
     {% endfor %}
   </div>
+  {% if builds_ready %}
+  <div class="row">
+    <form method="post" action="/apps/issues/start-next"><button type="submit" class="primary">Start next</button></form>
+    {% if now.ready|length > 1 %}
+    <form method="post" action="/apps/issues/queue-all"><button type="submit">Queue all</button></form>
+    {% endif %}
+  </div>
+  {% endif %}
   {% else %}
   {{ ui.empty("Nothing is waiting to be started.") }}
   {% endif %}

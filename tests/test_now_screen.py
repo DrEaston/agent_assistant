@@ -49,9 +49,20 @@ class PageTests(unittest.TestCase):
             startables=[{"id": 3, "title": "Studio #3: Other", "status": "New", "start_url": "/apps/issues/3/start?then=now"}])
         html = pages.render("assistant_now.html", title="Now", now=data, builds_ready=True, current="/apps/assistant/now",
                             page_url="/apps/assistant/now").body.decode()
-        for text in ("Needs you", "Ship it?", "Open pull request", "Running", "Studio #9", "Start now",
-                     "/apps/issues/3/start?then=now", "/apps/assistant/now/answer"):
+        for text in ("Needs you", "Ship it?", "Open pull request", "Running", "Studio #9", "Start next",
+                     "/apps/issues/start-next", "/apps/assistant/now/answer"):
             self.assertIn(text, html)
+        self.assertNotIn("Queue all", html)  # only one thing is ready
+        self.assertNotIn("Start now", html)
+
+    def test_queue_all_shows_with_several_ready(self):
+        from apps.assistant import pages
+
+        data = now.build_now(builds=[], for_you=[], questions=[], startables=[
+            {"id": 3, "title": "Studio #3: A", "status": "New"}, {"id": 4, "title": "Studio #4: B", "status": "New"}])
+        html = pages.render("assistant_now.html", title="Now", now=data, builds_ready=True, current="/apps/assistant/now",
+                            page_url="/apps/assistant/now").body.decode()
+        self.assertEqual((html.count("Start next"), html.count("Queue all")), (1, 1))
 
 
 class OpenQuestionsTests(unittest.TestCase):
