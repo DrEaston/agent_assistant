@@ -162,3 +162,38 @@ class DailyPushTests(unittest.TestCase):
         self.assertFalse(now.push_digest(p, 1, one, self._ts(13), self.ZONE))  # list unchanged since the last push
         self.assertTrue(now.push_digest(p, 1, two, self._ts(13), self.ZONE))
         self.assertEqual(len(sent), 2)
+
+
+class OpenPullRequestsTests(unittest.TestCase):
+    def test_pulls_are_listed_and_cached(self):
+        import os
+        from unittest import mock
+
+        from core.chat import builds
+
+        class Reply:
+            status_code = 200
+
+            def json(self):
+                return [{"number": 7, "title": "A change", "html_url": "https://github.com/x/y/pull/7", "draft": True}]
+
+        builds._PR_CACHE.update(at=0.0, items=[])
+        with mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "t"}), mock.patch("httpx.get", return_value=Reply()) as get:
+            first = builds.open_pull_requests(now=1000)
+            builds.open_pull_requests(now=1030)
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(first, [{"number": 7, "title": "A change", "url": "https://github.com/x/y/pull/7", "draft": True}])
+        data = now.build_now(builds=[], for_you=[], questions=[], startables=[], pulls=first)
+        self.assertEqual(data["pulls"][0]["number"], 7)
+        builds._PR_CACHE.update(at=0.0, items=[])
+
+    def test_no_token_means_no_list(self):
+        import os
+        from unittest import mock
+
+        from core.chat import builds
+
+        builds._PR_CACHE.update(at=0.0, items=[])
+        with mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": ""}):
+            self.assertEqual(builds.open_pull_requests(now=5000), [])
+        builds._PR_CACHE.update(at=0.0, items=[])

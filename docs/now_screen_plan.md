@@ -165,3 +165,7 @@ the last one, and in quiet hours (9 pm to 7 am). This step waits for his answer 
 - The daily pushes (step 4, Dec 5): `apps/assistant/now.py` `push_digest`, run by the hourly clock; each slot goes at
   the first tick at or after its time (12:30 goes at 1 pm), once a day, only when something needs him and the list
   changed since the last push. Remembered in `dieter_push_digests` (additive).
+- Open pull requests (Dec 5): every open pull request in the repository, read from GitHub with `DIETER_GITHUB_TOKEN`
+  (cached a minute, `core/chat/builds.py` `open_pull_requests`), listed on Now and as the first 3 in the Board's Now
+  block. If the token can't read pull requests (it needs "Pull requests: read"), the section is left out.
+- Still to do: Claude sessions log "started"/"finished" so they show as running.
