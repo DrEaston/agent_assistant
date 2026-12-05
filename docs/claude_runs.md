@@ -83,3 +83,14 @@ clear them in this order, one pass per run, before picking new work.
    same files as a build or pull request already open (e.g. `core/chat/builds.py`), it waits, and you set its
    `after` (`studio_set_priority`) so the order is written down.
 4. **One line to him** at the end (`assistant_claude_report`): what merged, what's running, what's waiting on him.
+
+## Always on (Studio #69)
+
+Besides the twice-a-day runs, Dieter keeps up to 3 builds going on its own: every hour, and whenever a build ends,
+it starts the next ready thing in the order above (chained next steps, then Studio reports by priority, then
+projects waiting on Claude, then ready ones), never two on one area, never anything with a question for him. A
+report or project whose last two builds failed is skipped until he looks. Limits: 6 builds a day on one report, 3
+picker builds a day on one project, 40 picker builds a day overall. When a build fails on the Claude plan's usage
+limit, everything pauses until its reset (an hour when unknown), shown on Now. "Keep Claude working" on Now turns it
+off. Dieter can't read the usage-credits setting: he turns credits off at claude.ai (Settings, Usage), and Now
+reminds him until he taps Done. The scheduled runs skip anything a build is on.

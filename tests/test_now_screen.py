@@ -48,8 +48,11 @@ class PageTests(unittest.TestCase):
             questions=[{"project_id": 2, "project": "Alpha", "question": "Ship it?"}],
             startables=[{"id": 3, "title": "Studio #3: Other", "status": "New", "start_url": "/apps/issues/3/start?then=now"}])
         html = pages.render("assistant_now.html", title="Now", now=data, builds_ready=True, current="/apps/assistant/now",
-                            page_url="/apps/assistant/now").body.decode()
-        for text in ("Needs you", "Ship it?", "Open pull request", "Running", "Studio #9", "Start next",
+                            page_url="/apps/assistant/now", stuck=["Studio #4: Broken"],
+                            always_on={"on": True, "paused": "Paused: Claude plan limit, resumes ~14:30",
+                                       "credits_reminder": True}).body.decode()
+        for text in ("Keep Claude working", "/apps/assistant/now/keep-working", "Turn off", "Paused: Claude plan limit, resumes ~14:30",
+                     "Usage credits are on: overnight builds may spend them.", "Skipped until you look", "Studio #4: Broken", "Needs you", "Ship it?", "Open pull request", "Running", "Studio #9", "Start next",
                      "/apps/issues/start-next", "/apps/assistant/now/answer"):
             self.assertIn(text, html)
         self.assertNotIn("Queue all", html)  # only one thing is ready
@@ -61,7 +64,10 @@ class PageTests(unittest.TestCase):
         data = now.build_now(builds=[], for_you=[], questions=[], startables=[
             {"id": 3, "title": "Studio #3: A", "status": "New"}, {"id": 4, "title": "Studio #4: B", "status": "New"}])
         html = pages.render("assistant_now.html", title="Now", now=data, builds_ready=True, current="/apps/assistant/now",
-                            page_url="/apps/assistant/now").body.decode()
+                            page_url="/apps/assistant/now", stuck=[],
+                            always_on={"on": False, "paused": "", "credits_reminder": True}).body.decode()
+        self.assertIn("Turn on", html)
+        self.assertNotIn("Usage credits are on", html)
         self.assertEqual((html.count("Start next"), html.count("Queue all")), (1, 1))
 
 
