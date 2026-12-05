@@ -71,6 +71,21 @@
   {% for run in now.runs %}<p class="small muted">Claude's last scheduled session, {{ run.ago }}: {{ run.summary }}</p>{% endfor %}
   {% endcall %}
 
+  {% if now.pulls %}
+  {% call ui.section("Open pull requests · " ~ now.pulls|length) %}
+  <div class="card flush">
+    {% for p in now.pulls %}
+    <div class="list-row">
+      <div class="grow stack">
+        <a href="{{ p.url }}"><strong>#{{ p.number }} {{ p.title }}</strong></a>
+        {% if p.draft %}<div class="small muted">Draft, still being worked on</div>{% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
+
   {% call ui.section("Ready to start" ~ (" · " ~ now.ready|length if now.ready else "")) %}
   {% if now.ready %}
   <div class="card flush">

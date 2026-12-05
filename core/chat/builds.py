@@ -733,3 +733,31 @@ def parse_reply(text):
     except ValueError:
         pass
     return {"reply": str(text or "")}
+
+
+_PR_CACHE = {"at": 0.0, "items": []}
+
+
+def open_pull_requests(now=None, ttl=60):
+    """Every open pull request in the repository, from GitHub (cached about a minute): [{number, title, url, draft}].
+    [] when GitHub can't say (no token, or the token can't read pull requests): the Now screen just leaves it out."""
+    import time
+
+    now = now or time.time()
+    if now - _PR_CACHE["at"] < ttl:
+        return list(_PR_CACHE["items"])
+    items = []
+    if (os.getenv("DIETER_GITHUB_TOKEN") or "").strip():
+        import httpx
+
+        try:
+            r = httpx.get(f"https://api.github.com/repos/{REPO}/pulls", params={"state": "open", "per_page": 30}, timeout=10,
+                          headers={"Authorization": f"Bearer {os.getenv('DIETER_GITHUB_TOKEN', '').strip()}",
+                                   "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+            if r.status_code == 200:
+                items = [{"number": p["number"], "title": str(p.get("title") or "")[:140], "url": p.get("html_url") or "",
+                          "draft": bool(p.get("draft"))} for p in r.json()]
+        except Exception as exc:
+            print(f"Warning: couldn't list open pull requests: {exc!r}")
+    _PR_CACHE.update(at=now, items=items)
+    return list(items)
