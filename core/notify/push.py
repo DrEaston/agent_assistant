@@ -38,6 +38,15 @@ CREATE TABLE IF NOT EXISTS dieter_push_subscriptions (
     last_ok_at REAL,
     failures INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS dieter_push_digests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    signature TEXT DEFAULT '',
+    sent_at REAL,
+    UNIQUE (user_id, day, slot)
+);
 """
 
 
@@ -139,6 +148,21 @@ class Push:
             self.notify.mark_pushed(item["id"])  # once, even with no phone signed up: no flood later
             done += 1
         return done
+
+    def digest_state(self, user_id, day, slot):
+        """(already sent this slot today?, the signature of the last digest sent to him)."""
+        conn = self._conn()
+        done = conn.execute("SELECT 1 FROM dieter_push_digests WHERE user_id = ? AND day = ? AND slot = ?",
+                            (user_id, day, slot)).fetchone() is not None
+        last = conn.execute("SELECT signature FROM dieter_push_digests WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+                            (user_id,)).fetchone()
+        return done, (last["signature"] if last else "")
+
+    def digest_sent(self, user_id, day, slot, signature):
+        conn = self._conn()
+        conn.execute("INSERT OR REPLACE INTO dieter_push_digests (user_id, day, slot, signature, sent_at) "
+                     "VALUES (?, ?, ?, ?, ?)", (user_id, day, slot, signature, time.time()))
+        self.db._commit()
 
     def soon(self):
         """Send what's due now, in the background (after something was posted)."""
