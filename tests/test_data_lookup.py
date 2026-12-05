@@ -50,6 +50,17 @@ class LookupTests(unittest.TestCase):
         joined = lookup.query({"sql": "SELECT n.note FROM gear_notes n JOIN gear g ON g.id = n.gear_id"})
         self.assertEqual([r["note"] for r in joined["rows"]], ["race only"])
 
+    def test_owner_column_that_is_the_row_number_still_counts(self):
+        conn = self.db.connect()
+        conn.execute("CREATE TABLE prefs (user_id INTEGER PRIMARY KEY, units TEXT)")
+        conn.executemany("INSERT INTO prefs VALUES (?, ?)", [(self.owner, "mi"), (self.friend, "km")])
+        conn.commit()
+        listed = {t["table"]: t for t in lookup.tables({})["tables"]}
+        self.assertEqual(listed["prefs"]["rows"], 1)
+        self.assertEqual(lookup.query({"sql": "SELECT COUNT(*) AS n FROM prefs"})["rows"][0]["n"], 1)
+        with self.assertRaises(ToolError):
+            lookup.query({"sql": "SELECT COUNT(*) FROM main.prefs"})
+
     def test_read_only_and_no_way_around_the_views(self):
         for sql in ("SELECT * FROM main.gear", "SELECT api_token FROM gear", "SELECT * FROM users",
                     "SELECT * FROM sqlite_master", "DELETE FROM gear", "SELECT 1; DELETE FROM gear",

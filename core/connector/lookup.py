@@ -99,7 +99,11 @@ def _connect(user_id):
     views, _ = plan_views(conn, user_id)
     for t, (shown, where) in views.items():
         cols = ", ".join(f'"{c}"' for c in shown)
-        conn.execute(f'CREATE TEMP VIEW "{t}" AS SELECT {cols} FROM main."{t}" WHERE {where}')
+        # Make SQLite read a real column of every row (always true): when the owner column is also the row number
+        # (tr_settings), counting rows reads no column and the authorizer refuses it.
+        probe = next((c for c in shown if c not in OWNER_COLUMNS), shown[0])
+        conn.execute(f'CREATE TEMP VIEW "{t}" AS SELECT {cols} FROM main."{t}" '
+                     f"WHERE ({where}) AND typeof(\"{probe}\") <> ''")
     mine = set(views)
 
     def allow(action, arg1, arg2, dbname, source):
@@ -122,13 +126,20 @@ def tables(args):
     user = _user()
     conn, views = _connect(user)
     try:
-        out = []
+        out, failed = [], []
         for t, (shown, _) in sorted(views.items()):
-            count = conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+            try:
+                count = conn.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0]
+            except sqlite3.DatabaseError:   # one table that won't count shouldn't lose the whole list
+                failed.append(t)
+                continue
             if count or args.get("include_empty"):
                 out.append({"table": t, "rows": count, "columns": shown})
-        return {"tables": out, "note": "Only your rows; secrets (passwords, tokens) aren't included. "
-                                       "Query with data_query (SQLite SELECT)."}
+        note = ("Only your rows; secrets (passwords, tokens) aren't included. "
+                "Query with data_query (SQLite SELECT).")
+        if failed:
+            note += " Left out because they wouldn't count: " + ", ".join(failed) + "."
+        return {"tables": out, "note": note}
     finally:
         conn.close()
 
