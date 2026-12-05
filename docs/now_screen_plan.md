@@ -162,4 +162,6 @@ the last one, and in quiet hours (9 pm to 7 am). This step waits for his answer 
   block (the first 3 things that need him and the first 3 running builds, with the total minutes) linking to the
   Now page. The kitchen screen keeps its plain For you list.
 - Waiting on #63 steps 3-5 (progress lines, Stop) and #61: progress lines, Stop and Start now on projects.
-- Waiting on his go: the three daily pushes.
+- The daily pushes (step 4, Dec 5): `apps/assistant/now.py` `push_digest`, run by the hourly clock; each slot goes at
+  the first tick at or after its time (12:30 goes at 1 pm), once a day, only when something needs him and the list
+  changed since the last push. Remembered in `dieter_push_digests` (additive).
