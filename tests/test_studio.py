@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 import warnings
+from unittest import mock
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -441,6 +442,22 @@ class StartNowTests(unittest.TestCase):
         self.assertIn("Ring twice or once?", text)
         self.assertIn("A: Twice", text)
         self.assertIn("no Studio tools", run["request"])
+
+    def test_build_reply_is_noted_on_the_report(self):
+        self.start()
+        app = FastAPI()
+        app.include_router(self.chat_routes.router)
+        client = TestClient(app)
+        with mock.patch.object(self.chat_routes.chat_builds, "token_ok", lambda t: True):
+            r = client.post(f"/chat/api/builds/{self.dispatched[0]}",
+                            json={"status": "replied", "reply": "Opened it. Next: step 3.", "pull_request": 201})
+            self.assertEqual(r.status_code, 200)
+            client.post(f"/chat/api/builds/{self.dispatched[0]}", json={"progress": "late line"})  # no second note
+        notes = [h["summary"] for h in StudioStore(self.db).report(self.report_id)["history"]
+                 if h.get("action") == "claude_replied"]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("pull request #201", notes[0])
+        self.assertIn("Next: step 3.", notes[0])
 
     def test_not_set_up_shows_why_and_starts_nothing(self):
         import os
