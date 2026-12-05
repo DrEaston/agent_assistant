@@ -93,7 +93,11 @@ FOLLOW_UP_NOTE = (
     "main, using its notes only to know what \"it\" or \"that\" means. A hello, or a question with nothing to build, "
     "is just answered (no branch). Besides reply, pull_request, title and what, .dieter-reply.json also takes "
     "\"branch\" (the branch you pushed, or null) and \"notes\" (where you left off for the next run: what's done, "
-    "what's left, any decision he made; short; nothing personal).")
+    "what's left, any decision he made; short; nothing personal). When \"project\" is here, .dieter-reply.json also "
+    "takes \"project\": {\"note\": what you did, a sentence or two; \"add_actions\": [next steps]; \"done_actions\": "
+    "[exact text of open actions you finished]; \"waiting_on\": \"nobody\" (or \"claude\" if more is coming); "
+    "\"question\": only if you need him, one short question (it goes to him with a push); \"minutes\": about how long "
+    "it takes him}. Dieter applies it to the project.")
 
 
 def _pr_state(work):

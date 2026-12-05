@@ -79,12 +79,6 @@ jobs:
             commits, branch names or pull requests. Never commit .dieter-chat.json or .dieter-reply.json. Never
             spend money, change secrets or cloud settings, delete his data, or touch another repository. Don't
             change apps/kitchen/thanksgiving/ unless the request is about Thanksgiving.
-            - A project (".dieter-chat.json" has "project"): work that one project the way docs/claude_runs.md
-              says (steps 3 to 6, and all of "Never, in a run"). In the reply file add "project": {"note": "<what
-              you did, a sentence or two>", "add_actions": ["<next step>"], "done_actions": ["<exact text of an
-              open action you finished>"], "waiting_on": "nobody" (default; "claude" if more is coming),
-              "question": "<only if you need him: one short question>", "minutes": <about how long it takes him>}.
-              A question puts the project on him with a push, so ask only what you can't decide.
             Finish by writing .dieter-reply.json: {"reply": "<what you did or your answer, for his phone: lead with
             the answer, a few short paragraphs or a list at most, markdown ok>", "pull_request": <number or null>,
             "title": "<the change in a few words, his words>", "what": "<one sentence: what he'll see>"}.
