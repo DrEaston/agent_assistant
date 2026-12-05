@@ -88,18 +88,21 @@ def assistant_board(request: Request, kitchen: int = 0):
 
 def now_list(request):
     """The Now screen's list (apps/assistant/now.py), for the page, the Board's top and the data address."""
-    from core.chat import routes as chat_routes
     from core.notify import routes as notify_routes
-    from core.notify.store import startables
     from database import get_current_user_id
+
+    return _now_for(get_current_user_id(), bool(notify_routes._state["is_admin"](request)), lambda: notify_routes.for_you(request))
+
+
+def _now_for(user, admin, for_you):
+    from core.chat import routes as chat_routes
+    from core.notify.store import startables
 
     from . import now
 
-    user = get_current_user_id()
-    admin = bool(notify_routes._state["is_admin"](request))
     parts = {}
     for name, fn in (("builds", lambda: chat_routes.builds().running(user)),
-                     ("for_you", lambda: notify_routes.for_you(request)),
+                     ("for_you", for_you),
                      ("questions", lambda: board_store().open_questions()),
                      ("startables", lambda: startables(user, admin)),
                      ("runs", lambda: board_store().last_runs(1))):
@@ -109,6 +112,23 @@ def now_list(request):
             print(f"Warning: the Now screen couldn't load {name}: {exc!r}")
             parts[name] = []
     return now.build_now(**parts)
+
+
+def tick(user_id):
+    """The hourly clock: his daily push, "3 things need you, about 10 min" (docs/now_screen_plan.md, step 4)."""
+    import time
+
+    from core.notify import push as push_module
+    from core.notify import routes as notify_routes
+
+    from . import now
+
+    if not push_module.available() or not now.due_slot(time.time(), push_module.ZONE):
+        return
+    user = _db().get_user_by_id(user_id)
+    admin = bool(user and user["role"] == "admin" and user["status"] == "active")
+    data = _now_for(user_id, admin, lambda: notify_routes.store().for_you(user_id, admin=admin))
+    now.push_digest(notify_routes.push(), user_id, data, time.time(), push_module.ZONE)
 
 
 @router.get("/apps/assistant/now")

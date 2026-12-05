@@ -5,8 +5,11 @@ questions, and the things Claude could start on (core/notify add_startable). Not
 priority, then quickest, then oldest (his answer, Dec 5); the minutes are estimates by kind of item.
 """
 
+import hashlib
 import re
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
 # Rough minutes by kind of item (the plan's table); a to-do is his own work, not a hand-off, so it has none.
@@ -76,3 +79,51 @@ def build_now(*, builds, for_you, questions, startables, runs=(), now=None):
     ready.sort(key=lambda s: PRIORITY_RANK.get(s.get("priority"), 1))
     return {"running": running, "needs": needs, "needs_summary": _minutes_text(needs) if needs else "",
             "ready": ready, "runs": list(runs)}
+
+
+# The times of his daily pushes, his time zone (Curtis, Dec 5: up to 3 a day). The hourly clock sends each at the
+# first tick at or after its time, up to 3 hours late, so 12:30 goes at the 1 pm tick.
+PUSH_SLOTS = (("09:00", 9, 0), ("12:30", 12, 30), ("17:30", 17, 30))
+PUSH_WINDOW = 3 * 3600
+
+
+def due_slot(now, zone):
+    """(day, slot) of the push time we're in, or None. Slots are only ever between 9:00 and 20:30: never quiet hours."""
+    local = datetime.fromtimestamp(now, ZoneInfo(zone))
+    minutes = local.hour * 60 + local.minute
+    for name, hour, minute in reversed(PUSH_SLOTS):
+        late = (minutes - (hour * 60 + minute)) * 60
+        if 0 <= late < PUSH_WINDOW:
+            return local.date().isoformat(), name
+    return None
+
+
+def digest(data):
+    """(title, body, signature) for the push, or None when nothing needs him. The signature changes when the list does."""
+    needs = data.get("needs") or []
+    if not needs:
+        return None
+    count = len(needs)
+    total = sum(i["minutes"] or 0 for i in needs)
+    title = f"{count} thing{'s' if count != 1 else ''} need{'' if count != 1 else 's'} you"
+    if total:
+        title += f", about {total} min"
+    body = needs[0]["title"] + (f" and {count - 1} more" if count > 1 else "")
+    seen = "|".join(sorted(f"{i['kind']}:{i['title']}:{i.get('detail', '')}" for i in needs))
+    return title, body, hashlib.sha1(seen.encode()).hexdigest()[:12]
+
+
+def push_digest(push, user_id, data, now, zone):
+    """Send his daily push if it's time, something needs him and the list changed since the last one. True if sent."""
+    slot = due_slot(now, zone)
+    if not slot:
+        return False
+    day, name = slot
+    sent_today, last = push.digest_state(user_id, day, name)
+    message = digest(data)
+    if sent_today or not message or message[2] == last:
+        return False
+    title, body, signature = message
+    push.send(user_id, title, body, "/apps/assistant/now", tag="now-digest")
+    push.digest_sent(user_id, day, name, signature)
+    return True

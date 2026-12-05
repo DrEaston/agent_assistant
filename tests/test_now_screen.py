@@ -105,3 +105,43 @@ class OpenQuestionsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DailyPushTests(unittest.TestCase):
+    ZONE = "America/Phoenix"
+
+    def _ts(self, hour, minute=0):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        return datetime(2026, 12, 7, hour, minute, tzinfo=ZoneInfo(self.ZONE)).timestamp()
+
+    def test_slots(self):
+        self.assertIsNone(now.due_slot(self._ts(8, 59), self.ZONE))
+        self.assertEqual(now.due_slot(self._ts(9), self.ZONE)[1], "09:00")
+        self.assertEqual(now.due_slot(self._ts(13), self.ZONE)[1], "12:30")
+        self.assertEqual(now.due_slot(self._ts(18), self.ZONE)[1], "17:30")
+        self.assertIsNone(now.due_slot(self._ts(21), self.ZONE))
+
+    def test_digest_text(self):
+        data = {"needs": [{"kind": "question", "title": "Alpha", "minutes": 2}, {"kind": "recovery", "title": "R", "minutes": 1}]}
+        self.assertEqual(now.digest(data)[:2], ("2 things need you, about 3 min", "Alpha and 1 more"))
+        self.assertEqual(now.digest({"needs": [{"kind": "todo", "title": "T", "minutes": None}]})[0], "1 thing needs you")
+        self.assertIsNone(now.digest({"needs": []}))
+
+    def test_sends_once_per_slot_and_only_when_the_list_changed(self):
+        from core.notify import push as push_module
+        sent = []
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db = Database(Path(tmp.name) / "d.db")
+        p = push_module.Push(db, NotifyStore(db), sender=lambda *a: 201)
+        p.send = lambda *a, **k: sent.append(a) or 1
+        one = {"needs": [{"kind": "question", "title": "Alpha", "minutes": 2}]}
+        two = {"needs": one["needs"] + [{"kind": "recovery", "title": "R", "minutes": 1}]}
+        self.assertFalse(now.push_digest(p, 1, one, self._ts(8), self.ZONE))  # too early
+        self.assertFalse(now.push_digest(p, 1, {"needs": []}, self._ts(9), self.ZONE))  # nothing waiting
+        self.assertTrue(now.push_digest(p, 1, one, self._ts(9), self.ZONE))
+        self.assertFalse(now.push_digest(p, 1, two, self._ts(10), self.ZONE))  # same slot, already sent
+        self.assertFalse(now.push_digest(p, 1, one, self._ts(13), self.ZONE))  # list unchanged since the last push
+        self.assertTrue(now.push_digest(p, 1, two, self._ts(13), self.ZONE))
+        self.assertEqual(len(sent), 2)
