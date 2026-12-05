@@ -10,6 +10,10 @@ this file. Curtis is not watching: write for him in plain English, and never wai
    lately) and `studio_list_reports` (problems and requests).
 2. **Pick one thing** you can finish without him, in this order:
    - a Studio report that's New or Open and clear enough to fix;
+   - a Studio report that's In progress and ready for its next step: he merged its plan or its last pull request
+     (or answered its question), and nothing for it is waiting on him. Read its history (`studio_get_report`) and
+     its plan in `docs/`, and do the next step. Skip it while a pull request for it is still open, or if its latest
+     note is under 2 hours old (a build or another session may be working on it);
    - a project waiting on `claude` (he answered a question: read the latest note);
    - a project's next action that's ready (`nobody`), most open actions first.
    Skip anything waiting on `you`. If nothing qualifies, report that and stop.
@@ -22,8 +26,11 @@ this file. Curtis is not watching: write for him in plain English, and never wai
      draft, a plan. Mark what's yours to check.
 4. **Check what went live.** For a Studio report whose change he merged since the last run: check it on the live
    site yourself (the tools it changed, `studio_recent_errors`) and mark it done with what you checked and what
-   you couldn't. He doesn't do checks: never leave a fix waiting for him to confirm.
-5. **Update the project.** A note: what you did, what's next. Tick off a finished action
+   you couldn't. He doesn't do checks: never leave a fix waiting for him to confirm. A report with a plan of
+   several steps is done only after its last step: until then keep it In progress with a note naming the next
+   step, so the next run picks it up.
+5. **Update the project.** A note: what you did, what's next. For a Studio report, the same on the report
+   (`studio_set_status` with a note). Tick off a finished action
    (`assistant_complete_project_action`) or add the next one. `assistant_set_waiting`: `nobody` when the next step
    is ready, `you` when he has to do or decide something.
 6. **Need him? Ask, don't guess.** `assistant_ask` on the project with one clear question. It reaches his phone; the
