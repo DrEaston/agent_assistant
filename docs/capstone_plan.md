@@ -86,6 +86,8 @@ From each run's streams, after smoothing GPS pace and adjusting for grade:
 
 Weights are set on the design half only, then frozen.
 
+First code: `apps/trainer/legload.py` (hard efforts of 6 s to 3 min from frozen v13; leg load = seconds x (speed / easy speed - 1)^2 per effort; high flag at 1.5 x the median of recent sessions). Not on any page yet.
+
 ## Steps
 
 1. ~~Curtis signs off this brief.~~ Done Dec 2, 2026.
