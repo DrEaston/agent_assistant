@@ -2,6 +2,7 @@
 
 fetch: mark the build as working and save the conversation to .dieter-chat.json (never printed).
 checkout (part of fetch): when the build continues earlier work, switch to that work's branch.
+progress "<line>": tell Dieter what Claude is deciding (one short line; prints only "progress sent").
 reply: send .dieter-reply.json back as Dieter's reply in the conversation. With a pull request, first wait for its
 tests (the `tests` check) so the reply can say whether they passed; a passing one goes in his For you list.
 """
@@ -108,5 +109,15 @@ def reply():
     print(f"Build {BUILD}: replied" + (f", pull request #{number}" if number else "") + ".")
 
 
+def progress():
+    line = " ".join(sys.argv[2:]).strip()
+    if BUILD.isdigit() and line:
+        try:
+            dieter("POST", {"progress": line})
+        except Exception:
+            pass  # a missed line never stops the build
+    print("progress sent")
+
+
 if __name__ == "__main__":
-    {"fetch": fetch, "reply": reply}[sys.argv[1]]()
+    {"fetch": fetch, "reply": reply, "progress": progress}[sys.argv[1]]()

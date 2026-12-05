@@ -82,3 +82,26 @@ class FollowUpTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProgressLineTests(FollowUpTests):
+    test_first_build_has_nothing_to_continue_then_a_follow_up_does = None
+    test_merged_work_starts_new_work_but_remembers_what_it_was = None
+    test_start_fresh_and_a_named_pull_request = None
+    def test_lines_are_saved_capped_and_rate_limited(self):
+        build = self.builds.start(self.chat_id, "make the list darker")
+        self.assertTrue(self.builds.update(build["id"], progress="Plan: darker list page.")["status"])
+        self.assertFalse(self.builds.add_progress(build["id"], "too soon"))
+        with mock.patch("core.chat.builds.time.time", side_effect=lambda n=[__import__("time").time()]: n.__setitem__(0, n[0] + 10) or n[0]):
+            for i in range(40):
+                self.builds.add_progress(build["id"], f"line {i}")
+        import json
+        lines = json.loads(self.builds._row(build["id"])["progress"])
+        self.assertEqual(len(lines), 30)
+        self.assertEqual(self.builds.running(1)[0]["progress"], self.builds._row(build["id"])["progress"])
+
+    def test_nothing_is_added_after_the_reply(self):
+        build = self.builds.start(self.chat_id, "x")
+        self.finish(build)
+        self.builds.update(build["id"], progress="late")
+        self.assertEqual(self.builds._row(build["id"])["progress"] or "", "")

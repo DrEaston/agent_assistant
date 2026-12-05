@@ -257,5 +257,6 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            pull_request=number, run_url=str(body.get("run_url") or ""),
                            title=str(body.get("title") or ""), what=str(body.get("what") or ""),
                            post_ready=_setup["post_ready"] if body.get("tests_passed") else None,
-                           branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""))
+                           branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""),
+                           progress=str(body.get("progress") or ""))
     return {"ok": True, "status": done["status"]} if done else JSONResponse({"error": "No such build."}, status_code=404)
