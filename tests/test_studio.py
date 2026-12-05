@@ -188,6 +188,154 @@ class StudioTests(unittest.TestCase):
         self.assertNotIn('aria-label="For you"', today.render(user_name="Curtis",
                                                                now=datetime(2026, 11, 23, 9)).body.decode())
 
+    # ---------------------------------------------------------------- questions, Waiting on you, priority
+
+    def notify_store(self):
+        from core.notify.store import NotifyStore
+
+        notify = NotifyStore(self.db)
+        notify.after_post = None  # no push in tests
+        return notify
+
+    def test_a_question_makes_the_report_wait_on_him_and_his_answer_sends_it_back(self):
+        from unittest import mock
+
+        report_id = self.add_report()
+        store = routes.store()
+        store.set_status(report_id, "in_progress")
+        notify = self.notify_store()
+        admin = self.db.create_user("curtis@example.com", "Curtis", "x", "admin")
+        token = set_current_user_id(admin)
+        try:
+            with mock.patch.object(routes, "_notify", return_value=notify):
+                asked = connector.ask({"report_id": report_id, "question": "Own page or top of the Board?",
+                                       "options": ["Own page", "Top of the Board"], "recommended": "Own page",
+                                       "context": "Where the Now screen lives.", "assistant": "claude"})
+                self.assertEqual(asked["report"]["status"], "Waiting on you")
+                self.assertEqual(asked["report"]["questions_for_him"], 1)
+                item = notify.item(admin, routes.question_key(asked["question_id"]))
+                self.assertEqual((item["kind"], item["app"]), ("question", "studio"))
+                self.assertIn("/apps/issues/questions?first=", item["url"])
+                waiting = connector.open_questions({})["questions"]
+                self.assertEqual([q["question"] for q in waiting], ["Own page or top of the Board?"])
+                self.assertEqual(waiting[0]["recommended"], "Own page")
+                self.assertEqual(store.summary()["questions"], 1)
+                self.assertEqual(store.summary()["open"], 0)  # waiting on him isn't "waiting to be worked on"
+                with self.assertRaises(ToolError):  # recommended must be one of the options
+                    connector.ask({"report_id": report_id, "question": "Q?", "options": ["A", "B"],
+                                   "recommended": "C", "assistant": "claude"})
+                saved = connector.answer({"question_id": asked["question_id"], "answer": "Own page"})
+                self.assertEqual(saved["report"]["status"], "In progress")
+                self.assertEqual(saved["questions_left_on_report"], 0)
+                self.assertIsNotNone(notify.item(admin, routes.question_key(asked["question_id"]))["done_at"])
+                report = connector.get_report({"report_id": report_id})
+                self.assertEqual(report["questions"][0]["answer"], "Own page")
+                self.assertIn("Curtis: Own page", report["history"][-2]["note"])
+                with self.assertRaises(ToolError):
+                    connector.answer({"question_id": asked["question_id"], "answer": "again"})
+        finally:
+            reset_current_user_id(token)
+
+    def test_answer_my_questions_walks_through_them_one_at_a_time(self):
+        first, second = self.add_report(title="First"), self.add_report(title="Second")
+        store = routes.store()
+        store.set_order(second, priority="high")
+        q1 = store.ask(first, "Start step 1 now?", ["Yes", "No"], "Yes", asked_by="claude")
+        q2 = store.ask(second, "Which order rule?", [], asked_by="chatgpt")
+        self.assertEqual([q["id"] for q in store.open_questions()], [q2["id"], q1["id"]])  # high priority first
+        page = self.client.get("/apps/issues/questions").text
+        self.assertIn("Question 1 of 2", page)
+        self.assertIn("Which order rule?", page)
+        self.assertIn("ChatGPT asks", page)
+        self.assertIn("Your answer", page)
+        # Skip it: the next one shows, with its tap-to-answer options.
+        page = self.client.get(f"/apps/issues/questions?skip={q2['id']}").text
+        self.assertIn("Start step 1 now?", page)
+        self.assertIn("Yes (recommended)", page)
+        r = self.client.post(f"/apps/issues/questions/{q1['id']}/answer",
+                             data={"choice": "Yes", "skip": str(q2["id"])}, follow_redirects=False)
+        self.assertEqual(r.headers["location"], f"/apps/issues/questions?answered=1&ready={first}&skip={q2['id']}")
+        page = self.client.get(r.headers["location"]).text
+        self.assertIn("except the 1 you skipped", page)
+        self.assertIn(f"last question on #{first}", page)
+        self.assertEqual(store.report(first)["status"], "in_progress")
+        # Back to the skipped one; an empty answer is refused; a typed one is saved.
+        self.assertIn("Which order rule?", self.client.get("/apps/issues/questions").text)
+        self.assertEqual(self.client.post(f"/apps/issues/questions/{q2['id']}/answer", data={}).status_code, 400)
+        self.client.post(f"/apps/issues/questions/{q2['id']}/answer", data={"text": "Most unblocking first"})
+        self.assertIn("All caught up.", self.client.get("/apps/issues/questions").text)
+        self.assertEqual(store.question(q2["id"])["answer"], "Most unblocking first")
+        page = self.client.get(f"/apps/issues/{first}").text
+        self.assertIn("Answered", page)
+        self.assertIn("You: Yes", page)
+
+    def test_answering_on_the_report_page(self):
+        report_id = self.add_report()
+        q = routes.store().ask(report_id, "Keep the old page?", ["Keep", "Remove"], "Keep")
+        page = self.client.get(f"/apps/issues/{report_id}").text
+        self.assertIn("Questions for you", page)
+        self.assertIn("Waiting on you", page)
+        self.assertIn("1 question waiting on you", self.client.get("/apps/issues").text)
+        r = self.client.post(f"/apps/issues/questions/{q['id']}/answer",
+                             data={"choice": "Remove", "text": "nobody uses it", "back": "report"},
+                             follow_redirects=False)
+        self.assertEqual(r.headers["location"], f"/apps/issues/{report_id}")
+        self.assertEqual(routes.store().question(q["id"])["answer"], "Remove (nobody uses it)")
+        self.assertEqual(routes.store().report(report_id)["status"], "in_progress")  # back to Claude
+        self.assertNotIn("Questions for you", self.client.get(f"/apps/issues/{report_id}").text)
+
+    def test_priority_and_order(self):
+        low, first, then = self.add_report(title="Low"), self.add_report(title="First"), self.add_report(title="Then")
+        store = routes.store()
+        store.set_order(low, priority="low")
+        store.set_order(first, priority="high")
+        store.set_order(then, priority="high", after=[first])
+        listed = [r["id"] for r in store.reports("active")]
+        self.assertEqual(listed, [first, then, low])  # high first; one waiting on another after it
+        self.assertEqual(store.report(then)["blocked_by"], [first])
+        store.set_status(first, "done")
+        self.assertEqual(store.report(then)["blocked_by"], [])
+        self.assertEqual(store.report(then)["after"], [first])
+        with self.assertRaises(Exception):
+            store.set_order(low, priority="urgent")
+        with self.assertRaises(Exception):
+            store.set_order(low, after=[9999])
+        # From his phone: one tap, and the after box.
+        self.client.post(f"/apps/issues/{low}/order", data={"priority": "high"})
+        self.assertEqual(store.report(low)["priority"], "high")
+        self.client.post(f"/apps/issues/{low}/order", data={"after": f"#{then}, {first}"})
+        self.assertEqual(store.report(low)["after"], sorted([then, first]))
+        self.assertEqual(store.report(low)["priority"], "high")  # the after box leaves priority alone
+        self.assertEqual(self.client.post(f"/apps/issues/{low}/order", data={"priority": "urgent"}).status_code, 400)
+        page = self.client.get(f"/apps/issues/{low}").text
+        self.assertIn("High priority", page)
+        self.assertIn("Do it after reports", page)
+        self.assertIn("Priority: High.", page)  # in the history
+        listing = self.client.get("/apps/issues").text
+        self.assertIn(f"after #{then}", listing)
+
+    def test_assistants_set_priority_and_order(self):
+        first = self.add_report(title="First")
+        admin = self.db.create_user("curtis@example.com", "Curtis", "x", "admin")
+        token = set_current_user_id(admin)
+        try:
+            sent = connector.request_change({"title": "Now screen", "what": "x", "done_when": "y",
+                                             "assistant": "claude", "priority": "low", "after": [first]})
+            brief = connector.get_report({"report_id": sent["report_id"]})
+            self.assertEqual((brief["priority"], brief["after"], brief["blocked_by"]), ("low", [first], [first]))
+            changed = connector.set_priority({"report_id": sent["report_id"], "priority": "high", "after": []})
+            self.assertEqual(changed["priority"], "high")
+            self.assertNotIn("after", changed)
+            with self.assertRaises(ToolError):
+                connector.set_priority({"report_id": first, "priority": "urgent"})
+            with self.assertRaises(ToolError):
+                connector.request_change({"title": "x", "what": "x", "done_when": "y", "assistant": "claude",
+                                          "priority": "urgent"})
+            started = connector.start_now({"report_id": first})  # not set up in tests: says why, starts nothing
+            self.assertFalse(started["started"])
+        finally:
+            reset_current_user_id(token)
+
     def test_old_addresses_redirect(self):
         for old, new in (("/apps/assistant/feedback", "/apps/issues"), ("/apps/assistant/feedback/7", "/apps/issues/7"),
                          ("/apps/issues/workers", "/apps/issues")):

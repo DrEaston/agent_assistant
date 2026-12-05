@@ -8,7 +8,10 @@ this file. Curtis is not watching: write for him in plain English, and never wai
 
 1. **Look.** `assistant_board` (every project: next action, latest note, who it's waiting on, what Claude did
    lately) and `studio_list_reports` (problems and requests).
-2. **Pick one thing** you can finish without him, in this order:
+2. **Pick one thing** you can finish without him. Studio reports come in priority order (`priority`: high, then
+   normal, then low); take the highest one that qualifies, and never start a report while it has `blocked_by` (a
+   report it goes after isn't done yet). Skip reports that are Waiting on you (questions for him, see step 6). In
+   this order:
    - a Studio report that's New or Open and clear enough to fix;
    - a Studio report that's In progress and ready for its next step: its plan or its last pull request is merged
      (or he answered its question), and nothing for it is waiting on him. Read its history (`studio_get_report`) and
@@ -33,8 +36,12 @@ this file. Curtis is not watching: write for him in plain English, and never wai
    (`studio_set_status` with a note). Tick off a finished action
    (`assistant_complete_project_action`) or add the next one. `assistant_set_waiting`: `nobody` when the next step
    is ready, `you` when he has to do or decide something.
-6. **Need him? Ask, don't guess.** `assistant_ask` on the project with one clear question. It reaches his phone; the
-   next run reads his answer. Then move on to something else or stop.
+6. **Need him? Ask, don't guess.** On a Studio report: `studio_ask`, one call per decision, with 2-4 short options
+   he can tap and the one you recommend. Never leave decisions only as a numbered list at the end of a plan doc:
+   ask each one with `studio_ask` too. The report shows Waiting on you until he answers; his answers are in
+   `studio_get_report` (`questions`). On a project: `assistant_ask` with one clear question. Either reaches his
+   phone; the next run reads his answer. Then move on to something else or stop. When you send a new request,
+   set its priority and order (`studio_set_priority`) if he said.
 7. **Report.** `assistant_claude_report`: one or two sentences, what you did and where it stands.
 
 ## Never, in a run
