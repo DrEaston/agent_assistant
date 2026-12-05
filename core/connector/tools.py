@@ -41,6 +41,9 @@ def whole_number(value, what):
 STRINGS = {"type": "array", "items": {"type": "string"}}
 
 
+CLAUDE_ONLY = "dieter/claudeOnly"  # in a tool's _meta: shown to Claude sign-ins, not ChatGPT's
+
+
 @dataclass
 class Tool:
     name: str  # "<app>_<verb>_<thing>", e.g. kitchen_add_items
@@ -52,6 +55,7 @@ class Tool:
     read_only: bool = False
     destructive: bool = False
     meta: dict = field(default_factory=dict)  # the tool's _meta, e.g. {"openai/fileParams": ["image"]} for ChatGPT
+    claude_only: bool = False  # left out of ChatGPT's list (tools/list, dieter_find_tools, dieter_use_tool)
 
     def schema(self):
         annotations = {"title": self.title, "readOnlyHint": self.read_only, "openWorldHint": False}
@@ -60,8 +64,11 @@ class Tool:
         schema = {"name": self.name, "title": self.title, "description": self.description,
                   "inputSchema": {"type": "object", "properties": self.params, "required": list(self.required)},
                   "annotations": annotations}
-        if self.meta:
-            schema["_meta"] = dict(self.meta)
+        meta = dict(self.meta)
+        if self.claude_only:
+            meta[CLAUDE_ONLY] = True
+        if meta:
+            schema["_meta"] = meta
         return schema
 
 

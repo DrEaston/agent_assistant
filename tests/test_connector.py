@@ -239,6 +239,21 @@ class ConnectorFlowTests(unittest.TestCase):
         self.client.cookies.clear()
         names = {t["name"] for t in self.rpc(tokens["access_token"], "tools/list").json()["result"]["tools"]}
         self.assertIn("assistant_get_project", names)
+        self.assertNotIn("assistant_log_session", names)  # Claude-only: ChatGPT's list is as it was
+        found = self.tool(tokens["access_token"], "dieter_find_tools", query="log_session")
+        self.assertEqual(found["tools"], [])
+        used = self.rpc(tokens["access_token"], "tools/call", {"name": "dieter_use_tool", "arguments": {
+            "name": "assistant_log_session", "arguments": {"project": "x", "done": "y"}}}).json()["result"]
+        self.assertTrue(used["isError"])
+        init = self.rpc(tokens["access_token"], "initialize").json()["result"]
+        self.assertNotIn("assistant_log_session", init["instructions"])
+
+    def test_claude_gets_the_log_session_tool_and_its_instruction(self):
+        _, tokens = self.connect()
+        names = {t["name"] for t in self.rpc(tokens["access_token"], "tools/list").json()["result"]["tools"]}
+        self.assertIn("assistant_log_session", names)
+        init = self.rpc(tokens["access_token"], "initialize").json()["result"]
+        self.assertIn("assistant_log_session", init["instructions"])
 
     def rpc(self, token, method, params=None, msg_id=1):
         return self.client.post("/mcp", headers={"Authorization": f"Bearer {token}"},

@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from .oauth import public_base
-from .tools import IMAGES, ToolError
+from .tools import CLAUDE_ONLY, IMAGES, ToolError
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 # The version changes with every deploy (Cloud Run sets K_REVISION), so a client that compares it knows to fetch
@@ -65,6 +65,12 @@ Thanksgiving planner), Assistant (projects, to-dos, reading), the Logbook (check
   dieter_use_tool runs one."""
 
 
+CLAUDE_ONLY_NOTES = """
+- Logging: at the end of a piece of work on one of his projects, log it with assistant_log_session (project name,
+  what was done, what's next) without being asked, and say so in one line. For a Studio report, use
+  studio_set_status with a note. When he says "log this on <project>", that's the tool."""
+
+
 def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instructions=INSTRUCTIONS):
     """toolsets: ToolSet / RemoteToolSet list. authenticate(request) -> user or None.
     run_as(user, fn) runs fn() with the app's current-user set (fn runs in a worker thread).
@@ -86,6 +92,8 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
         tools = []
         for toolset in toolsets:
             tools.extend(toolset.list(signer(user)))
+        if (user or {}).get("connector_app") == "ChatGPT":  # Claude-only tools stay out of ChatGPT's list
+            tools = [t for t in tools if not (t.get("_meta") or {}).get(CLAUDE_ONLY)]
         return tools
 
     def find_tools(user, arguments):
@@ -102,6 +110,13 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
             listed.append(entry)
         return {"tools": listed}
 
+    def hidden(user, name):
+        """A Claude-only tool, asked for by ChatGPT."""
+        if (user or {}).get("connector_app") != "ChatGPT":
+            return False
+        return bool(((tool_named(user, name) is None) and any(
+            t.get("name") == name for ts in toolsets for t in ts.list(signer(user)))))
+
     def tool_named(user, name):
         return next((t for t in all_tools(user) if t.get("name") == name), None)
 
@@ -113,7 +128,7 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
                                                                     indent=1)}], "isError": False}
         if name == USE_TOOL:
             inner = str(arguments.get("name") or "")
-            if inner in (FIND_TOOLS, USE_TOOL) or not owner(inner):
+            if inner in (FIND_TOOLS, USE_TOOL) or not owner(inner) or hidden(user, inner):
                 return {"content": [{"type": "text", "text": f"Dieter has no tool called {inner!r}. "
                                                              "dieter_find_tools lists them."}], "isError": True}
             if file_params(tool_named(user, inner) or {}):
@@ -123,7 +138,7 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
             params = {"name": inner, "arguments": arguments.get("arguments")}
             name = inner
         toolset = owner(name)
-        if not toolset:
+        if not toolset or hidden(user, name):
             return None
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         try:
@@ -149,7 +164,9 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
             asked = params.get("protocolVersion")
             return _result(msg_id, {"protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
                                     "capabilities": {"tools": {"listChanged": False}},
-                                    "serverInfo": SERVER_INFO, "instructions": instructions})
+                                    "serverInfo": SERVER_INFO,
+                                    "instructions": instructions + CLAUDE_ONLY_NOTES
+                                    if (user or {}).get("connector_app") == "Claude" else instructions})
         if method == "ping":
             return _result(msg_id, {})
         if method == "tools/list":

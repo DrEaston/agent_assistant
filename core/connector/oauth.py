@@ -173,11 +173,16 @@ class OAuth:
         if not token:
             return None
         row = self._conn().execute(
-            "SELECT user_id, expires_at, revoked FROM oauth_tokens WHERE token_hash = ? AND kind = 'access'",
+            "SELECT user_id, client_id, expires_at, revoked FROM oauth_tokens WHERE token_hash = ? AND kind = 'access'",
             (_hash(token),)).fetchone()
         if not row or row["revoked"] or row["expires_at"] < time.time():
             return None
-        return usable(self.get_user(row["user_id"]))
+        user = usable(self.get_user(row["user_id"]))
+        if user:
+            client = self.client(row["client_id"])
+            uris = (client or {}).get("redirect_uris") or []
+            user["connector_app"] = "ChatGPT" if any(app_name(u) == "ChatGPT" for u in uris) else "Claude"
+        return user
 
     def authenticate(self, request):
         header = request.headers.get("authorization") or ""
