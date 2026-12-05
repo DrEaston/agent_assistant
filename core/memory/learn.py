@@ -178,17 +178,12 @@ def _transcript(segment):
 
 
 def _model_call(system, messages):
-    from core.connector import agent
+    from core import ai
 
-    started = time.time()
-    response = agent._anthropic().messages.create(
-        model=os.getenv("DIETER_MEMORY_MODEL") or "claude-sonnet-5-5", max_tokens=4000, system=system,
-        messages=messages, tools=[SAVE_TOOL], tool_choice={"type": "tool", "name": "save_notes"})
-    agent._log_usage("memory pass", response, started)
-    for block in response.content:
-        if getattr(block, "type", "") == "tool_use" and block.name == "save_notes":
-            return block.input
-    return {"add": [], "update": [], "retire": []}
+    schema = SAVE_TOOL["input_schema"]
+    decided, _ = ai.get_provider("memory").structured(
+        system, messages[-1]["content"], schema, name=SAVE_TOOL["name"], description=SAVE_TOOL["description"])
+    return decided or {"add": [], "update": [], "retire": []}
 
 
 def learn_from(store, segment, private, model_call=None):
