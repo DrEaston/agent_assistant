@@ -2,8 +2,11 @@
 nothing is saved (saving is step 3 of docs/animation_studio_plan.md). The order and timing live here so they are
 tested; the page asks for the plan and just draws it."""
 
+import re
+
 MODES = ("once", "loop", "pingpong")
 MIN_MS, MAX_MS = 20, 5000
+ID = re.compile(r"[A-Za-z0-9_-]{1,40}")  # Media ids look like med-1a2b3c4d5e6f
 # Presets name the frame by pose and what it shows; the first frame in the library that fits each slot is used.
 PRESETS = {
     "blink": {"title": "Blink", "mode": "once", "ms": 30,
@@ -15,14 +18,15 @@ PRESETS = {
 
 
 def parse_steps(text):
-    """'12:30,15:30' -> [(12, 30), (15, 30)]. Bad or missing times become 100 ms; times are kept between limits."""
+    """'med-a:30,med-b:30' -> [('med-a', 30), ('med-b', 30)]. Bad or missing times become 100 ms; times are kept between limits."""
     steps = []
     for part in (text or "").split(","):
         ident, _, ms = part.strip().partition(":")
-        if not ident.strip().isdigit():
+        ident = ident.strip()
+        if not ID.fullmatch(ident):
             continue
         ms = int(ms) if ms.strip().isdigit() else 100
-        steps.append((int(ident), max(MIN_MS, min(MAX_MS, ms))))
+        steps.append((int(ident) if ident.isdigit() else ident, max(MIN_MS, min(MAX_MS, ms))))
     return steps
 
 
