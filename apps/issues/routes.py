@@ -274,6 +274,25 @@ def _report_message(report):
     return "\n".join(lines).strip()
 
 
+def _report_now(report_id, report):
+    """The report as it stands, for the build: his answers and the latest notes. Builds have no Studio tools, so
+    without this a build started by his answer can't see the answer."""
+    lines = [f"Studio report #{report_id} now:"]
+    answered = [q for q in store().questions(report_id) if not q["open"]]
+    unanswered = [q for q in store().questions(report_id) if q["open"]]
+    if answered:
+        lines.append("His answers:")
+        lines += [f"- Q: {q['question']}\n  A: {q['answer']}" for q in answered[-20:]]
+    if unanswered:
+        lines.append("Still unanswered: " + "; ".join(q["question"] for q in unanswered))
+    notes = [h for h in report["history"] if (h.get("summary") or "").strip()
+             and h.get("action") not in ("asked", "answered", STARTED)][-5:]
+    if notes:
+        lines.append("Latest notes:")
+        lines += [f"- {str(h['summary']).strip()[:800]}" for h in notes]
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
 def start_report(report_id):
     """Hand a report to Claude Code now (the page's Start now button, and the studio_start_now tool). Returns
     {"started": bool, "say": why or what happened, "chat_id"}."""
@@ -296,10 +315,14 @@ def start_report(report_id):
     if not chat_id:
         chat_id = chats.create(f"Studio #{report_id}: {report['title']}")["id"]
         chats.add(chat_id, "user", _report_message(report))
-    request_text = (f"Work on Studio report #{report_id} (what was said is in this conversation; his answers to "
-                    "questions are on the report: studio_get_report), following the Dieter code part of "
-                    "docs/claude_runs.md: if it needs a plan, plan first; one pull request. If you need him to "
-                    "decide something, ask with studio_ask and stop.")
+    request_text = (f"Work on Studio report #{report_id} (what was said is in this conversation; the latest "
+                    f"\"Studio report #{report_id} now\" message has his answers and the report's latest notes: you "
+                    "have no Studio tools, so trust it), following the Dieter code part of docs/claude_runs.md: if "
+                    "it needs a plan, plan first; one pull request. If you need him to decide something, end your "
+                    "reply with the question and numbered options, and stop.")
+    update = _report_now(report_id, report)
+    if update:
+        chats.add(chat_id, "user", update)
     chats.add(chat_id, "user", f"Start now: work on Studio report #{report_id}.")
     build = chat_routes.builds().start(chat_id, request_text)
     chats.add(chat_id, "assistant", build["say"], actions=[{"type": "build_started"}])

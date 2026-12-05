@@ -413,6 +413,7 @@ class StartNowTests(unittest.TestCase):
         self.assertIn(f"Studio report #{self.report_id}", run["request"])
         self.assertIn("docs/claude_runs.md", run["request"])
         self.assertIn("The timer didn't ring.", run["conversation"][0]["text"])
+        self.assertNotIn(f"report #{self.report_id} now:", " ".join(m["text"] for m in run["conversation"]))  # nothing answered yet
         page = self.client.get(f"/apps/issues/{self.report_id}")
         self.assertIn("Starting", page.text)
         self.assertIn(f"/chat/{chat_id}", page.text)
@@ -427,9 +428,19 @@ class StartNowTests(unittest.TestCase):
         page = self.client.get(f"/apps/issues/{self.report_id}")
         self.assertIn("Claude replied", page.text)
         self.assertIn("Start again", page.text)
+        # He answers a question: the next build reads his answer in its conversation (builds have no Studio tools).
+        studio = StudioStore(self.db)
+        q = studio.ask(self.report_id, "Ring twice or once?", ["Twice", "Once"], asked_by="claude")
+        studio.answer(q["id"], "Twice")
+        studio.set_status(self.report_id, "in_progress")
         self.start()
         self.assertEqual(len(self.dispatched), 2)
         self.assertEqual(routes._chat_id(StudioStore(self.db).report(self.report_id)), chat_id)
+        run = self.chat_routes.builds().for_run(self.dispatched[1])
+        text = " ".join(m["text"] for m in run["conversation"])
+        self.assertIn("Ring twice or once?", text)
+        self.assertIn("A: Twice", text)
+        self.assertIn("no Studio tools", run["request"])
 
     def test_not_set_up_shows_why_and_starts_nothing(self):
         import os
