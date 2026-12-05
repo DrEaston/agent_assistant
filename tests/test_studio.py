@@ -209,6 +209,99 @@ def served_paths(routes, prefix=""):
             paths.add(prefix + route.path)
     return paths
 
+class StartNowTests(unittest.TestCase):
+    """Start now: one tap hands a report to Claude Code (the Chat page's builds) instead of the twice-a-day run."""
+
+    def setUp(self):
+        import os
+        from unittest import mock
+
+        from core.chat import routes as chat_routes
+
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "start.db"))
+        self.db.init()
+        self.saved = dict(routes._state)
+        self.chat_routes = chat_routes
+        self.saved_chat = dict(chat_routes._setup)
+        routes.configure(self.db, require_admin=lambda request: None)
+        self.dispatched = []
+        chat_routes.configure(self.db, answer=None, dispatch=self.dispatched.append)
+        self.token = set_current_user_id(1)
+        self.env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        self.env.start()
+        app = FastAPI()
+        app.include_router(routes.router)
+        self.client = TestClient(app)
+        self.report_id = self.db.add_app_feedback_report(
+            title="Timer", area="Kitchen / Recipes", page_url="/apps/recipes", page_title="Kitchen",
+            reporter_name="Curtis", reporter_email="", raw_feedback="The timer didn't ring.")
+
+    def tearDown(self):
+        self.env.stop()
+        reset_current_user_id(self.token)
+        routes._state.clear()
+        routes._state.update(self.saved)
+        self.chat_routes._setup.clear()
+        self.chat_routes._setup.update(self.saved_chat)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def start(self):
+        return self.client.post(f"/apps/issues/{self.report_id}/start", follow_redirects=False)
+
+    def test_start_now_starts_one_build_with_the_report_in_its_conversation(self):
+        page = self.client.get(f"/apps/issues/{self.report_id}")
+        self.assertIn(f"/apps/issues/{self.report_id}/start", page.text)
+        self.assertIn("Start now", page.text)
+        self.assertEqual(self.start().status_code, 303)
+        self.assertEqual(len(self.dispatched), 1)  # only the build number goes to GitHub
+        self.assertIsInstance(self.dispatched[0], int)
+        report = StudioStore(self.db).report(self.report_id)
+        self.assertEqual(report["status"], "in_progress")
+        chat_id = routes._chat_id(report)
+        run = self.chat_routes.builds().for_run(self.dispatched[0])
+        self.assertIn(f"Studio report #{self.report_id}", run["request"])
+        self.assertIn("docs/claude_runs.md", run["request"])
+        self.assertIn("The timer didn't ring.", run["conversation"][0]["text"])
+        page = self.client.get(f"/apps/issues/{self.report_id}")
+        self.assertIn("Starting", page.text)
+        self.assertIn(f"/chat/{chat_id}", page.text)
+        self.assertNotIn(f"/apps/issues/{self.report_id}/start", page.text)
+
+        # A second tap while it's running starts nothing.
+        self.start()
+        self.assertEqual(len(self.dispatched), 1)
+
+        # Claude replies: the page says so, and he can start again in the same conversation.
+        self.chat_routes.builds().update(self.dispatched[0], reply="Opened #200.", pull_request=200)
+        page = self.client.get(f"/apps/issues/{self.report_id}")
+        self.assertIn("Claude replied", page.text)
+        self.assertIn("Start again", page.text)
+        self.start()
+        self.assertEqual(len(self.dispatched), 2)
+        self.assertEqual(routes._chat_id(StudioStore(self.db).report(self.report_id)), chat_id)
+
+    def test_not_set_up_shows_why_and_starts_nothing(self):
+        import os
+
+        os.environ["DIETER_GITHUB_TOKEN"] = ""
+        page = self.client.get(f"/apps/issues/{self.report_id}")
+        self.assertIn("isn't set up yet (DIETER_GITHUB_TOKEN missing", page.text)
+        self.assertNotIn(f"/apps/issues/{self.report_id}/start", page.text)
+        self.start()
+        self.assertEqual(self.dispatched, [])
+        report = StudioStore(self.db).report(self.report_id)
+        self.assertEqual((report["status"], routes._chat_id(report)), ("open", None))
+
+    def test_done_reports_have_no_button(self):
+        StudioStore(self.db).set_status(self.report_id, "done")
+        self.assertNotIn("Start now", self.client.get(f"/apps/issues/{self.report_id}").text)
+        self.start()
+        self.assertEqual(self.dispatched, [])
+
+
 class CodexRetiredTests(unittest.TestCase):
     def test_main_app_has_no_codex_worker_routes(self):
         with warnings.catch_warnings():

@@ -127,11 +127,92 @@ def studio_old_links(rest: str = ""):
     return RedirectResponse(url=target, status_code=303)
 
 
+# ---------------------------------------------------------------- Start now: Claude Code on one report
+
+# "Start now" hands a report to Claude Code straight away instead of waiting for the twice-a-day run: the Chat page's
+# builds (core/chat/builds.py) in a conversation of the report's own, so Claude's reply lands there. Only a build
+# number goes to GitHub; the run reads the report from that conversation.
+STARTABLE = ("open", "triaged", "in_progress")
+STARTED = "claude_started"
+
+
+def _chat_id(report):
+    """The conversation Start now made for this report (the newest), or None."""
+    for h in reversed(report["history"]):
+        if h.get("action") == STARTED:
+            try:
+                return int((h.get("details") or {}).get("chat_id"))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def claude_state(report):
+    """What the report page shows about Start now: why it can't, or the build in this report's conversation."""
+    from core.chat import builds as chat_builds
+    from core.chat import routes as chat_routes
+    from core.chat.store import NotFound
+
+    state = {"missing": chat_builds.ready(), "startable": report["status"] in STARTABLE, "chat_id": None, "build": None}
+    chat_id = _chat_id(report)
+    if chat_id:
+        try:
+            chat_routes.store().chat(chat_id)
+            state.update(chat_id=chat_id, build=chat_routes.builds().latest(chat_id))
+        except NotFound:
+            pass  # he deleted the conversation: the next Start now makes a new one
+    return state
+
+
+def _report_message(report):
+    lines = [f"Studio report #{report['id']}: {report['title']}", "", report.get("raw_feedback") or ""]
+    if report.get("page_url"):
+        lines += ["", f"Page: {report['page_url']}"]
+    if report.get("area"):
+        lines.append(f"Area: {report['area']}")
+    return "\n".join(lines).strip()
+
+
+@router.post(BASE + "/{report_id}/start")
+def studio_start(request: Request, report_id: int):
+    admin(request)
+    report = require_report(report_id)
+    back = RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
+    state = claude_state(report)
+    if state["missing"] or not state["startable"] or (state["build"] and state["build"]["running"]):
+        return back  # the page says why (not set up, already done, or already working)
+    from core.chat import routes as chat_routes
+
+    chats = chat_routes.store()
+    chat_id = state["chat_id"]
+    if not chat_id:
+        chat_id = chats.create(f"Studio #{report_id}: {report['title']}")["id"]
+        chats.add(chat_id, "user", _report_message(report))
+    request_text = (f"Work on Studio report #{report_id} (what was said is in this conversation), following the "
+                    "Dieter code part of docs/claude_runs.md: if it needs a plan, plan first; one pull request.")
+    chats.add(chat_id, "user", f"Start now: work on Studio report #{report_id}.")
+    build = chat_routes.builds().start(chat_id, request_text)
+    chats.add(chat_id, "assistant", build["say"], actions=[{"type": "build_started"}])
+    _state["db"].append_app_feedback_report_action(
+        report_id, STARTED, "Started Claude Code from Studio." if build["status"] == "starting" else build["say"],
+        details={"chat_id": chat_id, "build_id": build["id"]})
+    if build["status"] == "starting" and report["status"] != "in_progress":
+        store().set_status(report_id, "in_progress", "Claude Code is working on it (Start now).")
+    return back
+
+
 @router.get(BASE + "/{report_id}")
 def studio_report(request: Request, report_id: int):
     admin(request)
     report = require_report(report_id)
-    return render("studio_report.html", request, report=report)
+    try:
+        claude = claude_state(report)
+    except Exception as exc:
+        from core import errors
+
+        errors.record("/apps/issues (start now)", exc)
+        claude = None
+    return render("studio_report.html", request, report=report, claude=claude)
 
 
 @router.post(BASE + "/{report_id}/status")
