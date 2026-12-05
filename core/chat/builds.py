@@ -24,7 +24,8 @@ from database import get_current_user_id
 REPO = os.getenv("DIETER_GITHUB_REPO") or "DrEaston/agent_assistant"
 WORKFLOW = "claude-chat.yml"
 STATUSES = {"starting": "Starting", "working": "Claude is working on it", "replied": "Claude replied",
-            "failed": "Didn't finish", "not_set_up": "Not set up yet"}
+            "failed": "Didn't finish", "not_set_up": "Not set up yet", "queued": "Waiting its turn"}
+MAX_RUNNING = 3  # Claude builds at once, across everything (docs/answer_restarts_plan.md, Decided)
 CONTEXT_MESSAGES = 30
 BRANCH_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
 FRESH = re.compile(r"\b(start fresh|start over|new pull request|new pr|from scratch)\b", re.I)
@@ -131,6 +132,8 @@ class Builds:
             conn.executescript(SCHEMA)
             if "work_id" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN work_id INTEGER")
+            if "project_id" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}:
+                conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN project_id INTEGER")
             self.db._commit()
             self._ready = True
         return conn
@@ -215,6 +218,76 @@ class Builds:
         return {**self._row(build_id), "say": "Sent to Claude Code. It'll reply right here, usually within a few "
                                               "minutes; you can keep chatting meanwhile."}
 
+    # --- Project builds: his answer on a project starts Claude on it (docs/answer_restarts_plan.md, step 1) ---
+
+    def _project_chat(self, project_id, name):
+        """The one conversation every build on this project replies in (made the first time)."""
+        from .store import NotFound
+
+        row = self._conn().execute("SELECT chat_id FROM dieter_chat_builds WHERE project_id = ? AND user_id = ? "
+                                   "ORDER BY id DESC LIMIT 1", (int(project_id), get_current_user_id())).fetchone()
+        if row:
+            try:
+                return self.chats.chat(row["chat_id"])["id"]
+            except NotFound:
+                pass  # he deleted it: make a new one
+        return self.chats.create(f"Project: {name}")["id"]
+
+    def start_project(self, project_id, name, asked, answer, unlocked=False):
+        """His answer on a project. Starts a build for it unless a check says no. Returns {"started", "queued", "say"}.
+        No build when restricted memories are unlocked (nothing from then leaves Dieter) or builds aren't set up: the
+        project waits on Claude for the scheduled run, as before. A build already on this project, or three running
+        at once, queues this one; it starts when there's room (drain)."""
+        if unlocked:
+            return {"started": False, "queued": False, "say": "Saved. Restricted memories are unlocked, so Claude "
+                    "picks it up at its next scheduled run."}
+        if ready():
+            return {"started": False, "queued": False, "say": "Saved. Claude picks it up at its next scheduled run."}
+        user_id = get_current_user_id()
+        chat_id = self._project_chat(project_id, name)
+        text = (f"Claude asked: {asked}\n" if asked else "") + f"His answer: {answer}"
+        self.chats.add(chat_id, "user", text)
+        request = (f"He answered on project #{int(project_id)}. Read the project and his answer in this file "
+                   "(\"project\"), then work it the way docs/claude_runs.md says (steps 3 to 6, and all of \"Never, "
+                   "in a run\"): one pull request at most, never push to main, and if you need him, ask in your reply. "
+                   "In your reply say what you did for the project and what's next.\n\n" + text)
+        now = time.time()
+        cur = self._conn().execute(
+            "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, project_id) "
+            "VALUES (?, ?, ?, 'queued', ?, ?, ?)", (chat_id, user_id, request[:2500], now, now, int(project_id)))
+        self.db._commit()
+        self.drain(user_id)
+        status = self._row(cur.lastrowid)["status"]
+        say = {"starting": "Saved. Claude's starting on it now.",
+               "queued": "Saved. Claude's on this project or busy elsewhere; this goes next, as soon as there's room.",
+               }.get(status, "Saved. I couldn't start Claude just now; it picks it up at its next scheduled run.")
+        return {"started": status == "starting", "queued": status == "queued", "say": say, "chat_id": chat_id,
+                "build_id": cur.lastrowid}
+
+    def drain(self, user_id):
+        """Start queued project builds, oldest first, while fewer than MAX_RUNNING are going and none is already
+        working the same project (it would be two on one branch). Called when an answer arrives and when a build ends."""
+        from database import reset_current_user_id, set_current_user_id
+
+        token = set_current_user_id(user_id)
+        try:
+            queued = self._conn().execute("SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
+                                          "ORDER BY id", (user_id,)).fetchall()
+            for row in (dict(r) for r in queued):
+                going = self.running(user_id)
+                if len(going) >= MAX_RUNNING:
+                    break
+                if any(self._row(b["id"]).get("project_id") == row["project_id"] for b in going):
+                    continue
+                work, _ = self.continue_work("project", row["project_id"], row["request"])
+                self._set(row["id"], work_id=work["id"] if work else None, status="starting", created_at=time.time())
+                try:
+                    self.dispatch(row["id"])
+                except Exception:
+                    self._set(row["id"], status="failed")
+        finally:
+            reset_current_user_id(token)
+
     def active(self, chat_id):
         rows = self._conn().execute(
             "SELECT id, status, pull_request, run_url, created_at FROM dieter_chat_builds WHERE chat_id = ? AND "
@@ -259,22 +332,39 @@ class Builds:
             earlier = self._conn().execute(
                 "SELECT id, request, status, pull_request FROM dieter_chat_builds WHERE chat_id = ? AND id < ? "
                 "ORDER BY id DESC LIMIT 10", (build["chat_id"], build["id"])).fetchall()
+            project = self._project_data(build["project_id"]) if build.get("project_id") else None
         finally:
             reset_current_user_id(token)
         work = self._work(build["work_id"]) if build.get("work_id") else None
         data = {"instructions": FOLLOW_UP_NOTE, "build_id": build["id"], "request": build["request"], "chat_title": chat["title"],
                 "conversation": [{"role": m["role"], "text": m["text"]} for m in messages[-CONTEXT_MESSAGES:]],
                 "earlier_builds": [dict(r) for r in earlier]}
+        if project:
+            data["project"] = project
         if work:  # continue this branch and pull request
             data["work"] = {"branch": work["branch"], "pull_request": work["pull_request"], "notes": work["notes"],
                             "continue": True}
         else:  # new work; the last piece (merged or not) says what "it" refers to
+            origin, origin_id = ("project", build["project_id"]) if build.get("project_id") else ("chat", build["chat_id"])
             row = self._conn().execute(
-                "SELECT branch, pull_request, state, notes FROM dieter_build_work WHERE origin = 'chat' AND "
-                "origin_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1", (build["chat_id"], build["user_id"])).fetchone()
+                "SELECT branch, pull_request, state, notes FROM dieter_build_work WHERE origin = ? AND "
+                "origin_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1", (origin, origin_id, build["user_id"])).fetchone()
             if row:
                 data["last_work"] = dict(row)
         return data
+
+    def _project_data(self, project_id):
+        """The project as Claude reads it: what it is, its open actions and latest notes (his user must be current)."""
+        row = self.db.get_project_by_id(int(project_id))
+        if not row:
+            return None
+        project = dict(row)
+        notes = sorted((dict(n) for n in self.db.get_notes(project["id"])),
+                       key=lambda n: (str(n.get("created_at") or ""), n.get("id") or 0), reverse=True)[:8]
+        return {"id": project["id"], "name": project.get("name"), "description": str(project.get("description") or "")[:1500],
+                "open_actions": [str(dict(a).get("action") or "")[:300]
+                                 for a in self.db.get_open_recommended_actions(project["id"])][:15],
+                "latest_notes": [str(n.get("content") or "")[:800] for n in notes]}
 
     def _save_work(self, build, branch, pull_request, notes):
         """After a run: remember its branch, pull request and "where I left off" as the work follow-ups continue."""
@@ -292,9 +382,10 @@ class Builds:
                          "pull_request = COALESCE(?, pull_request), notes = CASE WHEN ? != '' THEN ? ELSE notes END, "
                          "updated_at = ? WHERE id = ?", (branch, pull_request, notes, notes, now, work_id))
         else:
+            origin, origin_id = ("project", build["project_id"]) if build.get("project_id") else ("chat", build["chat_id"])
             cur = conn.execute("INSERT INTO dieter_build_work (user_id, origin, origin_id, branch, pull_request, notes, "
-                               "created_at, updated_at) VALUES (?, 'chat', ?, ?, ?, ?, ?, ?)",
-                               (build["user_id"], build["chat_id"], branch, pull_request, notes, now, now))
+                               "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                               (build["user_id"], origin, origin_id, branch, pull_request, notes, now, now))
             work_id = cur.lastrowid
             conn.execute("UPDATE dieter_chat_builds SET work_id = ? WHERE id = ?", (work_id, build["id"]))
         self.db._commit()
@@ -332,6 +423,11 @@ class Builds:
                     post_ready(build["user_id"], int(pull_request), str(title)[:120], str(what or "")[:300])
             finally:
                 reset_current_user_id(token)
+        if fields.get("status") in ("replied", "failed") or status == "failed":
+            try:
+                self.drain(build["user_id"])  # room for a queued project build
+            except Exception:
+                pass
         return self._row(build_id)
 
 

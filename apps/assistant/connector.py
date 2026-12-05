@@ -8,6 +8,7 @@ from datetime import date, datetime
 from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
 
 from . import board as board_module
+from . import project_builds
 from .reading import STATUS_LABELS, STATUSES, ReadingStore
 
 _state = {"db": None, "board": None}
@@ -57,8 +58,11 @@ def set_waiting(args):
 
 
 def answer(args):
-    project = _board_call(lambda: board().answer(_notify(), args.get("project_id"), args.get("answer")))
-    return {"saved": True, "project": project["name"], "message": "On the project as a note; back to Claude."}
+    project = _board_call(lambda: board().answer(_notify(), args.get("project_id"), args.get("answer"),
+                                                 start=project_builds.start_after_answer))
+    build = project.get("build") or {}
+    return {"saved": True, "project": project["name"], "claude_started": bool(build.get("started")),
+            "message": build.get("say") or "On the project as a note; back to Claude."}
 
 
 def claude_report(args):

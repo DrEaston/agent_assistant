@@ -9,7 +9,7 @@ import re
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
-from . import board, pages, reading
+from . import board, pages, project_builds, reading
 
 router = APIRouter()
 _state = {"db": None, "board": None}
@@ -125,7 +125,7 @@ def assistant_now_answer(project_id: int = Form(...), answer: str = Form("")):
     from core.notify import routes as notify_routes
 
     try:
-        board_store().answer(notify_routes.store(), project_id, answer)
+        board_store().answer(notify_routes.store(), project_id, answer, start=project_builds.start_after_answer)
     except board.Invalid as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return RedirectResponse(url="/apps/assistant/now", status_code=303)
