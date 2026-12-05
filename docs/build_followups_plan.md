@@ -7,9 +7,10 @@ a one-shot hand-off rather than working with Claude:
 - "say hello from Claude Code" was answered by Dieter itself ("I can't speak for Claude Code");
 - every build starts fresh, so "now make it darker" re-reads everything and opens a new pull request;
 - nothing shows while it works, until the reply arrives;
-- Claude can't stop to ask him something and then carry on.
+- Claude can't stop to ask him something and then carry on;
+- he can't stop a build or change its direction once it has started.
 
-This plan fixes those in his order: 1 and 2 first, then 3 and 4. It builds on `docs/chat_plan.md` (step 3) and
+This plan fixes those in his order: 1 and 2 first, then 3 and 4, then 5 (stop and redirect). It builds on `docs/chat_plan.md` (step 3) and
 the code in `core/chat/builds.py`, `core/chat/routes.py`, `.github/workflows/claude-chat.yml` and
 `.github/scripts/dieter_chat.py`. Request #61 (an answer on a project restarts work) reuses part 2.
 
@@ -102,27 +103,51 @@ Tests: a second build in the same conversation reuses the work and its branch; a
 work; "start fresh" starts new work; `for_run` includes the notes and never an unlocked message; project-origin work
 reads the project, not a conversation.
 
-## 3. Progress lines while it works
+## 3. Progress lines while it works: what Claude is deciding, not just what it's doing
 
-What he'll see: under his message, short grey lines appear as Claude goes, a few per build, for example:
+Curtis (Dec 4): he only stops Claude when he sees a hint it has gone off course, so these lines are what make
+Stop and redirect (part 5) useful. They show Claude's choices and direction, in plain English, short enough for a
+phone. "Running tests…" alone doesn't help him; "Plan: put the warning on the Log page, not the home page" does.
 
-> Reading the Kitchen list page… · Making the change on chat-131-darker-list… · Running the tests (412 passed) ·
-> Opened #120, waiting for its tests…
+What he'll see: under his message, short lines appear as Claude goes, for example:
 
-They're kept in the conversation (folded into one "What Claude did" line once the reply arrives, tap to open).
+> **Plan:** put the warning on the Log page, not the home page. Change the log template and its test.
+> Changing core/chat/builds.py and the chat page.
+> Skipping the COROS part: looks out of scope for this request.
+> Tests failing in the chat tests (a missing field). Adding it.
+> Opened #120. Waiting for its tests…
 
-How:
+- **The first line is the plan**, posted before Claude changes any file: what it understood, where the change goes,
+  and anything it's deliberately leaving out. A wrong direction shows up within about the first minute and a half
+  (one minute of setup, then Claude's first read of the code).
+- **Next to the lines, one tap each: Stop, and Redirect** (Redirect puts the cursor in the box with "Claude is
+  listening"; what he types goes to the running build, part 5).
+- They're kept in the conversation, folded into one "What Claude did" line once the reply arrives (tap to open).
 
-- `dieter_chat.py progress "<line>"`: posts a line to Dieter (`POST /chat/api/builds/<id>` with `progress`).
-  Dieter keeps the last 20 lines per build (a new `progress` column, JSON text), at most one every 10 seconds.
-- The workflow posts its own lines at fixed points (read the conversation, Claude started, waiting for tests,
-  tests passed or failed); Claude's prompt asks it to post one at each real step (a sentence, no file contents,
-  nothing personal). Claude already has Bash, so no new permission.
-- `/chat/api/<id>/since` returns the running builds' latest lines; the page already polls it while a build runs
-  (every few seconds), so the lines appear without a reload.
-- Lines are not printed to the Actions log (the script prints only "progress sent").
+How the lines are produced:
 
-Tests: progress lines are saved, capped and rate-limited; `since` returns them; a reply folds them in.
+- **Claude posts them itself at decision points**, through the build token: `python .github/scripts/dieter_chat.py
+  progress "<line>"` (Claude already has Bash, so no new permission). The script sends the line to Dieter
+  (`POST /chat/api/builds/<id>` with `progress`) and prints only "progress sent" to the Actions log.
+- **Claude's prompt says when**: (1) the plan, before the first edit: understanding, where, what it's skipping;
+  (2) whenever it picks between two ways of doing something, or decides to leave something out; (3) which files it's
+  about to change, in a few words; (4) when tests fail and what it's trying; (5) when it opens or updates the pull
+  request. One sentence each, under about 100 characters, in his words, no code or file contents, nothing personal
+  from the conversation.
+- **The workflow adds a few fixed lines** of its own (conversation read, Claude started, waiting for the tests,
+  tests passed or failed), so he sees something even if Claude forgets.
+- **If no plan line arrives in the first 3 minutes** of Claude working, the page says "Claude hasn't said its plan
+  yet" next to Stop, so silence is itself a hint.
+- Dieter keeps the last 30 lines per build (a new `progress` column, JSON text), at most one every 5 seconds;
+  `/chat/api/<id>/since` returns them and the page's regular check shows them without a reload.
+
+Privacy: the lines go to Dieter only, never to the GitHub log. They're stored in Dieter like the conversation.
+Claude's prompt says the lines must not quote anything personal (they're short descriptions of the change), and
+nothing is posted from a build whose messages were unlocked (such builds don't start).
+
+Tests: lines are saved, capped and rate-limited; `since` returns them with the Stop and Redirect actions; the
+"no plan yet" hint appears after 3 minutes without a plan line; a reply folds them in; the script never prints the
+line.
 
 ## 4. Claude asks a question mid-build and carries on
 
@@ -146,6 +171,73 @@ How, in two layers:
 Tests: an answer to a waiting build is given to that build, not to the model; a waiting build that times out ends
 in `asked`; answering an `asked` build continues the same work.
 
+## 5. Stop or redirect a running build
+
+Curtis (Dec 4): he wants to be able to interrupt a build from the conversation.
+
+What he'll see:
+
+- **Stop**: while a build runs, the status line under the conversation has a Stop button. Tapping it stops Claude
+  within a few seconds. Whatever it had done so far stays on its branch (and pull request, if it had opened one),
+  and the conversation says so: "Stopped. What's done so far is on chat-131-darker-list: the list page is darker,
+  the headings aren't yet." His next message carries on from there (part 2), or "start fresh" begins again.
+- **Redirect**: a message he sends while a build runs ("actually, use a bar chart") goes to that build, not to
+  Dieter's model and not as a new build. The conversation shows "Claude got it" once Claude has picked it up.
+
+So that stopping never loses work, Claude commits and pushes to its branch after each real step (small "work in
+progress" commits; the pull request is squashed when merged, so they don't clutter `main`). It also writes its notes
+as it goes, not only at the end.
+
+### Two ways to redirect
+
+**A. Deliver it to the running Claude, between steps.** Dieter keeps his message for the build. A small hook in the
+workflow runs after each of Claude's steps (Claude Code's "after a tool runs" hook, set in the workflow's settings):
+it asks Dieter for new messages for this build and, if there is one, hands it to Claude as "Curtis says: …". The
+same check is in `dieter_chat.py progress` and `ask`. Claude keeps everything it has already read and changes
+course from where it is.
+
+- How fast it feels: picked up at Claude's next step, usually 5–60 seconds; up to a few minutes if Claude is in the
+  middle of something long (the tests take about 3). He sees "Claude got it" when it lands.
+- Catch: it depends on Claude being between steps; if a step hangs, the message waits.
+
+**B. Stop and start again with the new instruction.** Dieter cancels the GitHub run (the same as Stop), then starts
+a follow-up build on the same work (part 2) with his message as the request, plus what the stopped run had
+committed and noted.
+
+- How fast it feels: about 2½–4 minutes before Claude is working again (cancel ~10 s, a new run starts in 10–30 s,
+  setup about a minute, re-reading the branch and notes 1–2 min). Anything since its last push is redone.
+- Plus: always works, even if the run is stuck; no new moving parts beyond Stop and part 2.
+
+**Recommended: A, falling back to B.** A message goes to the running Claude; if Claude hasn't picked it up within 3
+minutes, Dieter stops the run and restarts it with the message (B), and says so. Stop is always B's cancel.
+
+How:
+
+- **Stop**: `POST /chat/api/builds/<id>/stop` (his session, his build only). Dieter cancels the run through GitHub's
+  "cancel a workflow run" call with the token it already has (`DIETER_GITHUB_TOKEN`, Actions read and write; the run
+  number comes from the saved `run_url`), and marks the build `stopped`. The workflow's last step still runs after a
+  cancel; it sees `stopped`, sends no "didn't finish" reply, and saves the branch name so the work can be continued.
+  If GitHub doesn't confirm the cancel, Dieter says so and tries again once.
+- **Messages for a build**: a new table `dieter_build_messages` (build, text, at, delivered_at). While a build is
+  running in a conversation, `chat_send` saves his message there (and in the conversation as usual) instead of
+  calling the model. The run fetches them with `GET /chat/api/builds/<id>/messages` (build token), which marks them
+  delivered; the page shows "Claude got it". Part 4's answers use the same table: an answer is just a message to a
+  waiting build.
+- **The fallback**: the page's regular check for new messages notices an undelivered message older than 3 minutes
+  and asks Dieter to stop and restart (B).
+- **Ask Dieter instead**: while a build runs, the box's placeholder says "Message Claude (working)…" with a small
+  "Ask Dieter instead" switch, for a quick question to Dieter that shouldn't go to Claude.
+
+Privacy: unchanged. The workflow's input is still only the build number; his redirect is fetched from Dieter with
+the build token and never printed (the hook prints only "message delivered"); a message sent while restricted
+memories are unlocked isn't delivered (he's told to lock and send it again). The hook's script is in the repository,
+like `dieter_chat.py`.
+
+Tests: Stop cancels the right run and marks the build `stopped`; a stopped build's work can be continued; a message
+during a running build is saved for it and not sent to the model; fetching marks it delivered; an unlocked message
+isn't delivered; an undelivered message past 3 minutes triggers stop and restart; "Ask Dieter instead" goes to the
+model.
+
 ## Rough timing per build
 
 From his tap to Claude's reply, on GitHub's free runners:
@@ -154,9 +246,12 @@ From his tap to Claude's reply, on GitHub's free runners:
 | --- | --- | --- |
 | GitHub starts the run | 10–30 s | same |
 | Checkout, Python, install | about 1 min | same |
+| First sign of its plan | none until the reply | about 1½ min |
 | Claude works (small change) | 3–8 min | first build same; follow-up about 2–5 min (it reads its notes and the branch, not everything) |
 | Waiting for the tests on the pull request | 3–5 min | same (progress line shows it) |
 | A question he answers | not possible | his answering time, up to 10 min in the same run; after that a new run, +2 min to start |
+| Stop | not possible | a few seconds; the work so far stays on the branch |
+| A redirect ("actually, use a bar chart") | not possible | 5–60 s, delivered between steps (A); 2½–4 min if it has to stop and restart (B) |
 
 So a small first build takes about 8–15 minutes to a tested pull request, a small follow-up about 6–12. He sees the
 first progress line within about a minute and a half, instead of nothing until the end.
@@ -170,6 +265,7 @@ No cost beyond his Claude subscription; GitHub Actions minutes are free on a pub
 2. Follow-ups: `dieter_build_work`, `work_id`, checkout of the branch, notes, merged/closed check,
    `continue_work` for #61. One pull request.
 3. Progress lines. 4. Questions mid-build. One pull request for both.
+5. Stop and redirect (uses the messages table from step 4 and the follow-up from step 2). One pull request.
 
 ## Decisions for Curtis
 
@@ -181,3 +277,10 @@ No cost beyond his Claude subscription; GitHub Actions minutes are free on a pub
 4. **How long Claude waits for an answer in the same run:** recommended 10 minutes, then it stops and picks up when
    he answers.
 5. **Progress lines kept after the reply** (folded into one line), or removed? Recommended: kept, folded.
+   And: Claude states its plan before changing anything (recommended: yes, always; it costs a few seconds).
+6. **Redirecting a running build:** deliver his message to the running Claude between steps (fast, keeps what it
+   has read), falling back to stop-and-restart after 3 minutes. Recommended: yes, both.
+7. **While a build runs, his messages go to Claude** (with an "Ask Dieter instead" switch for quick questions).
+   Recommended: yes. The alternative is to send them to Dieter unless he taps a "Tell Claude" button.
+8. **Claude pushes small work-in-progress commits after each step** so Stop never loses work (they're squashed into
+   one on merge). Recommended: yes.
