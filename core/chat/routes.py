@@ -6,6 +6,7 @@ Sending is safe to repeat: the page gives each message an id and resends it afte
 dropped signal); a message already answered gets the same answer back, one already saved is answered once.
 """
 
+import re
 from pathlib import Path
 
 from fastapi import APIRouter, Body, Header, Request
@@ -34,9 +35,20 @@ BUILD_TOOL = {"name": "hand_to_claude_code",
               "input_schema": {"type": "object", "properties": {"request": {"type": "string"}},
                                "required": ["request"]}}
 BUILD_NOTE = """Claude Code: when he asks for something to be built, fixed or changed in Dieter itself (a new feature,
-a page that's wrong), answers a question Claude asked, approves or declines something, or says to merge a pull
-request, call hand_to_claude_code once with the request, then tell him in a sentence that Claude will reply here.
+a page that's wrong), answers a question Claude asked, approves or declines something, says to merge a pull
+request, follows up on something Claude is building in this conversation ("make it darker", "also do the list
+page"), or addresses Claude or Claude Code at all ("say hello from Claude Code", "ask Claude to..."), call
+hand_to_claude_code once with the request, then tell him in a sentence that Claude will reply here. Never answer on
+Claude's behalf ("I can't speak for Claude Code"): hand it over.
 Don't call it for things your own tools can do (his lists, recipes, plans, notes), or for just talking an idea over."""
+
+# A message that speaks to Claude goes to Claude Code without asking Dieter's model first (docs/build_followups_plan.md).
+_TO_CLAUDE = re.compile(r"\bclaude code\b|^(?:(?:hey|hi|hello|ok|okay|please|ask|tell|have|get|let)[,\s]+)*@?claude\b(?![-\w])",
+                        re.IGNORECASE)
+
+
+def addressed_to_claude(text):
+    return bool(_TO_CLAUDE.search(text or ""))
 
 
 def configure(db, answer, allowed=None, private=None, after=None, post_ready=None, dispatch=None):
@@ -88,6 +100,15 @@ def chat_home(request: Request):
         _log("/chat (list)", exc)
         chats = None
     return _render("chat_home.html", request, chats=chats)
+
+
+@router.post("/chat/api/start")
+def chat_start(request: Request):
+    """The box on /chat: a new conversation. The page then opens it and sends the message there, the same way
+    (and as safely) as any message, including the Build button."""
+    if not _setup["allowed"](request):
+        return JSONResponse({"error": "Not available here."}, status_code=403)
+    return {"url": f"/chat/{store().create()['id']}"}
 
 
 @router.post("/chat/new")
@@ -162,7 +183,7 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
     private = bool(_setup["private"](unlock))
     if not done:
         chats.add(chat_id, "user", text, private=private, client_id=client_id)
-    if body.get("build"):  # the Build button: straight to Claude Code, no model in between
+    if body.get("build") or addressed_to_claude(text):  # the Build button, or a message to Claude: straight to Claude Code, no model in between
         if private:
             say = "That was sent while restricted memories were unlocked, so it stays in Dieter. Lock them and send it again to hand it to Claude."
         else:

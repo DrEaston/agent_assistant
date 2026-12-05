@@ -214,6 +214,32 @@ class ChatPageTests(unittest.TestCase):
             self.assertIn("stays in Dieter", private["reply"])
             self.assertEqual(len(started), 1)
 
+    def test_the_chat_page_has_a_box_and_starts_one_conversation(self):
+        me = self.browser(0)
+        self.assertIn('id="home-form"', me.get("/chat").text)
+        url = me.post("/chat/api/start").json()["url"]
+        self.assertRegex(url, r"^/chat/\d+$")
+        self.assertEqual(me.get(url).status_code, 200)
+
+    def test_a_message_to_claude_goes_to_claude_without_the_model(self):
+        for text in ("say hello from Claude Code", "Claude, what do you think of the logo?", "@claude fix it",
+                     "ask Claude to make it darker"):
+            self.assertTrue(chat_routes.addressed_to_claude(text), text)
+        for text in ("what's for dinner", "claude-3 is old", "add milk to the list"):
+            self.assertFalse(chat_routes.addressed_to_claude(text), text)
+        me = self.browser(0)
+        chat_id = self.new_chat(me)
+        started = []
+        with mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "t"}), \
+                mock.patch.dict(chat_routes._setup, {"dispatch": started.append}):
+            sent = me.post(f"/chat/api/{chat_id}/send", json={"text": "say hello from Claude Code", "client_id": "h1"}).json()
+            self.assertTrue(sent["building"])
+            self.assertEqual(len(started), 1)
+            self.assertEqual(self.replies, [])
+            me.post(f"/chat/api/{chat_id}/send", json={"text": "what's for dinner", "client_id": "h2"})
+            self.assertEqual(len(started), 1)
+            self.assertEqual(len(self.replies), 1)
+
     def test_builds_without_settings_say_so(self):
         me = self.browser(0)
         chat_id = self.new_chat(me)
