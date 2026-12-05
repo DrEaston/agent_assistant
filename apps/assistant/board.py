@@ -108,8 +108,9 @@ class Board:
                     body="Claude is waiting on this. Tap to answer.")
         return project
 
-    def answer(self, notify, project_id, answer):
-        """His answer: a note on the project, the question closed, and the project back to Claude."""
+    def answer(self, notify, project_id, answer, start=None):
+        """His answer: a note on the project, the question closed, and the project back to Claude. start(project, asked,
+        answer) may start a Claude build for it (returns what happened); it's added to the project as "build"."""
         answer = " ".join(str(answer or "").split())[:2000]
         if not answer:
             raise Invalid("What did he say?")
@@ -118,8 +119,10 @@ class Board:
         self.db.add_note(project["id"], (f"Claude asked: {asked}\nCurtis: {answer}" if asked else f"Curtis: {answer}"))
         # Every question of this project's leaves For you, not only the latest (an earlier one could be left behind).
         notify.done_prefix(self._user(), "ask:%s:" % project["id"])
-        self.set_waiting(project["id"], "claude", "He answered; Claude picks it up next.")
-        return project
+        build = start(project, asked, answer) if start else None
+        note = "Claude's working on it now." if build and build.get("started") else "He answered; Claude picks it up next."
+        self.set_waiting(project["id"], "claude", note)
+        return dict(project, build=build)
 
     def report(self, summary, project_id=None):
         """A scheduled Claude session says what it did (and on which project), for "Claude is on ..."."""
