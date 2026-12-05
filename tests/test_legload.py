@@ -55,3 +55,27 @@ class LegLoadTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WeekScoresTest(unittest.TestCase):
+    def test_nothing_without_runs_or_easy_speed(self):
+        self.assertEqual(legload.week_scores(None, 1, [], 2.8), {})
+        self.assertEqual(legload.week_scores(None, 1, ["1"], None), {})
+
+    def test_week_totals_from_saved_series(self):
+        import tempfile, os
+        from unittest import mock
+        import database
+        from apps.trainer import speed
+        with tempfile.TemporaryDirectory() as d:
+            db = database.Database(os.path.join(d, "t.db")) if hasattr(database, "Database") else None
+            if db is None:
+                self.skipTest("no Database class")
+            speed.ensure(db)
+            db.connect().execute("INSERT INTO tr_run_speed (user_id, external_id, day, series) VALUES (1, 'a', '2026-12-01', 'x')")
+            db.connect().execute("INSERT INTO tr_run_speed (user_id, external_id, day, series) VALUES (1, 'b', '2026-12-02', 'y')")
+            fake = {"a": {"hard_efforts": 2, "hard_seconds": 40, "peak_seconds": 20, "leg_load": 3.0},
+                    "b": {"hard_efforts": 1, "hard_seconds": 10, "peak_seconds": 10, "leg_load": 1.5}}
+            with mock.patch.object(legload, "score_run", side_effect=lambda packed, easy: fake[{"x": "a", "y": "b"}[packed]]):
+                out = legload.week_scores(db, 1, ["a", "b"], 2.8)
+        self.assertEqual((out["leg_load"], out["hard_efforts"], out["hard_seconds"]), (4.5, 3, 50))
