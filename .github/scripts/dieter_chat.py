@@ -105,7 +105,8 @@ def reply():
                  "": f"\n\nThe tests on #{number} are still running."}[result]
     dieter("POST", {"status": "replied", "reply": text, "pull_request": number, "run_url": run_url,
                     "title": out.get("title") or "", "what": out.get("what") or "", "tests_passed": passed,
-                    "branch": out.get("branch") or "", "notes": out.get("notes") or ""})
+                    "branch": out.get("branch") or "", "notes": out.get("notes") or "",
+                    "project": out.get("project") if isinstance(out.get("project"), dict) else None})
     print(f"Build {BUILD}: replied" + (f", pull request #{number}" if number else "") + ".")
 
 

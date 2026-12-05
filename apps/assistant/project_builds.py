@@ -17,3 +17,37 @@ def start_after_answer(project, asked, answer):
         except Exception:
             pass
         return {"started": False, "queued": False, "say": "Saved. Claude picks it up at its next scheduled run."}
+
+
+def _clean(text, limit):
+    return " ".join(str(text or "").split())[:limit]
+
+
+def apply_reply(db, board, notify, project_id, reply, failed=False):
+    """A project build's reply, applied to the project (step 2): a note on what Claude did, next actions to add or
+    tick off, and who the project waits on now. reply is the reply file's "project" part:
+    {"note", "add_actions": [...], "done_actions": [...], "waiting_on": "you|claude|nobody", "question", "minutes"}.
+    A build that failed puts the project back to waiting on Claude's scheduled run. The user must be current."""
+    reply = reply if isinstance(reply, dict) else {}
+    if failed:
+        board.set_waiting(project_id, "claude", "A build didn't finish; Claude picks it up at its next scheduled run.")
+        return
+    note = _clean(reply.get("note"), 1500)
+    if note:
+        db.add_note(project_id, f"Claude: {note}")
+    for text in list(reply.get("done_actions") or [])[:10]:
+        found = db.find_recommended_action(project_id, _clean(text, 300))
+        if found:
+            db.mark_recommended_action_complete(dict(found)["id"])
+    for text in list(reply.get("add_actions") or [])[:10]:
+        text = _clean(text, 300)
+        if text and not db.find_recommended_action(project_id, text):
+            db.add_recommended_action(project_id, text)
+    question = _clean(reply.get("question"), 500)
+    if question:
+        board.ask(notify, project_id, question, reply.get("minutes"))
+    elif str(reply.get("waiting_on") or "") in ("you", "claude"):
+        board.set_waiting(project_id, reply["waiting_on"], _clean(reply.get("waiting_note"), 300) or "Claude's reply is in.")
+    else:
+        board.set_waiting(project_id, "nobody", "Claude finished a step. Ready to pick up.")
+    board.report(_clean(note or "Worked on this project after his answer.", 600), project_id)
