@@ -53,7 +53,9 @@ be asked first.
 
 ## Decisions for Curtis
 
-1. **Start date and hours:** the plan starts Dec 14 at about 8 h/week (to confirm). Does that still hold?
+1. **Start date and hours:** the plan starts Dec 14 at about 8 h/week. *Answered Dec 5: the start date is good.*
 2. **First recording:** which single recording to start on (suggestion: a complete one with cell outlines).
+   *Answered Dec 5: a repository is to be connected that can say which recording is good. Until it is, step 1 waits
+   on that; nothing here picks one.*
 3. **Where the code lives:** the study repository stays local with no GitHub remote. Keep it so, or make it a
    public repository for the portfolio once the data question (publishing a sample) is settled?
