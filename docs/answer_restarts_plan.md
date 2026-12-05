@@ -73,6 +73,24 @@ work since Dec 4. This plan joins the two: an answer on a project starts a build
 4. **Queued answers** go out as a follow-up when the build finishes, on #63's continue step (after #63's plan is
    merged, so the two agree).
 
+5. **Chaining: finished steps start the next one** (Curtis, Dec 5: "add chaining to 61"). Today a build does one
+   step of a plan and stops; the next step waits for a scheduled run or for him to press Start now, so a backlog
+   takes days. Instead, when a build's pull request for a Studio report merges (Dieter sees it when the reply
+   arrives or on its merged/closed check), and the report isn't done:
+   - Dieter queues that report's next step as a new build (the same `studio_start_now` path), in the shared queue:
+     at most 3 builds at once, priority then `after` then oldest, never one with `blocked_by`, never two on the
+     same area;
+   - it doesn't chain when the build's reply says it asked him something, needs him, or the plan's next step
+     depends on a decision he hasn't answered (the report shows Waiting on you; his answer restarts it, step 1);
+   - it doesn't chain after a build that failed, was stopped, or whose tests failed, and never more than 6 chained
+     builds per report per day (a guard against loops; a report that hits it shows on Now as "paused: daily limit");
+   - the build's prompt says: do the next step of the plan, and if no steps are left, check it live and mark the
+     report done (docs/claude_runs.md step 4).
+   Projects (not Studio reports) chain the same way once a project build ends with "ready to pick up" and a next
+   action that needs no answer from him.
+   Tests: a merged step queues the next; a question, a failure or the daily limit stops the chain; the queue's
+   limit of 3 and `blocked_by` still hold.
+
 ## Later (sketched only, not in this plan's build)
 
 - **A "Now" screen**: what's running, what's waiting on him and roughly how many minutes of his time each needs
