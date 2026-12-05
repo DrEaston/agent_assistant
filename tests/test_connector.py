@@ -255,6 +255,27 @@ class ConnectorFlowTests(unittest.TestCase):
         init = self.rpc(tokens["access_token"], "initialize").json()["result"]
         self.assertIn("assistant_log_session", init["instructions"])
 
+    def test_claude_list_puts_work_tools_first_and_flags_an_old_list(self):
+        client_id, tokens = self.connect()
+        token = tokens["access_token"]
+        names = [t["name"] for t in self.rpc(token, "tools/list").json()["result"]["tools"]]
+        self.assertEqual(names[:2], ["dieter_find_tools", "dieter_use_tool"])
+        names = [n for n in names if n != "media_save_image"]  # tools that take files stay first
+        self.assertEqual(names[2:6], ["assistant_board", "assistant_log_session", "studio_request_change",
+                                      "studio_list_reports"])
+        # Its list is as current as Dieter's: no warning.
+        used = self.rpc(token, "tools/call", {"name": "dieter_use_tool", "arguments": {
+            "name": "assistant_board", "arguments": {}}}).json()["result"]
+        self.assertEqual(len(used["content"]), 1)
+        # Pretend it fetched its list before studio_request_change existed.
+        self.api.connector_auth.record_tools(client_id, [n for n in names if n != "assistant_list_projects"])
+        used = self.rpc(token, "tools/call", {"name": "dieter_use_tool", "arguments": {
+            "name": "assistant_list_projects", "arguments": {}}}).json()["result"]
+        self.assertIn("older than Dieter", used["content"][-1]["text"])
+        from core.notify import routes as notify_routes
+        items = notify_routes.store().for_you(self.user_id)
+        self.assertTrue(any("Claude's Dieter tools are out of date" in i["title"] for i in items))
+
     def rpc(self, token, method, params=None, msg_id=1):
         return self.client.post("/mcp", headers={"Authorization": f"Bearer {token}"},
                                 json={"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params or {}})
