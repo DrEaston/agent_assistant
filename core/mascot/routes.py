@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from core.media import connector as media
 
-from . import lab
+from . import lab, library
 
 APP = {"id": "media", "title": "Media", "nav_label": "Media", "accent": "today"}
 router = APIRouter()
@@ -47,3 +47,11 @@ def lab_sheet(name: str, page: int):
 def lab_rebuild():
     lab.forget()
     return RedirectResponse("/media/lab?done=Rebuilt+from+your+kept+pictures.", status_code=303)
+
+
+@router.get("/media/lab/frames")
+def frames_page(request: Request):
+    built = library.build(media.store())
+    page = _templates.get_template("mascot_frames.html").render(
+        app=APP, page_url="/media/lab/frames", library=built, frame=request.query_params.get("frame", ""))
+    return HTMLResponse(page)

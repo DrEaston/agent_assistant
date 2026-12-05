@@ -1,0 +1,38 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Frame library · Media{% endblock %}
+{% block content %}
+{{ ui.page_header("Frame library", crumbs=(("Media", "/media"), ("Animation lab", "/media/lab")), sub="Single frames of Dieter, lined up on the master pose") }}
+<main class="wrap">
+  {% if not library.count %}
+  {{ ui.empty("No frames yet. Keep pictures in Media named like sit_eyes-half.png (pose, then what changed), and they show up here.") }}
+  {% elif library.flagged %}
+  {% call ui.banner("warn") %}{{ library.flagged }} frame{{ "s" if library.flagged != 1 }} of {{ library.count }} {{ "don't" if library.flagged != 1 else "doesn't" }} line up: marked below.{% endcall %}
+  {% else %}
+  {% call ui.banner("ok") %}All {{ library.count }} frames line up with their master.{% endcall %}
+  {% endif %}
+
+  {% for pose in library.poses %}
+  {% call ui.section("Pose: " ~ pose.pose) %}
+  {% for part, items in pose.groups.items() %}
+  <h3 class="small muted">{{ {"eyes": "Eyes", "mouth": "Mouth", "head": "Head", "other": "Other frames"}[part] }}</h3>
+  <div class="frame-grid">
+    {% for f in items %}
+    <div class="card stack{{ ' flagged' if f.flags }}" id="{{ f.label }}">
+      <img class="stage" src="{{ f.file }}" alt="{{ f.label }}" loading="lazy">
+      <div class="spread"><strong class="small">{{ f.label }}</strong>
+        {% if f.is_master %}{{ ui.tag("Master", "info") }}
+        {% elif f.flags %}{{ ui.tag("Check", "warn") }}
+        {% else %}{{ ui.tag("Lines up", "ok") }}{% endif %}</div>
+      {% if f.seam is not none %}<span class="small muted num">Difference from master: {{ f.seam }}</span>{% endif %}
+      {% for flag in f.flags %}<div class="small">{{ flag }}</div>{% endfor %}
+      {% if f.flags %}<a class="small" href="{{ f.report }}">Report this</a>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endfor %}
+  {% endcall %}
+  {% endfor %}
+  <p class="small muted">Each frame is lined up on its pose's master by Dieter's outline, bottom centre (the paws). Difference: under {{ library.limits.ok }} is the same pose, over {{ library.limits.look }} is more than one change.</p>
+</main>
+{% endblock %}
