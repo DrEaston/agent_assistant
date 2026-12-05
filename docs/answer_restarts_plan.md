@@ -45,11 +45,14 @@ work since Dec 4. This plan joins the two: an answer on a project starts a build
 4. **The run.** The workflow reads the build from Dieter with the build token. For a project build, Dieter sends
    the project (description, open actions, latest notes, Claude's question and his answer) instead of a chat
    request. The prompt tells Claude to work that one project the way docs/claude_runs.md says (steps 3 to 6, and
-   all of "Never, in a run"): one pull request at most, never merge, never push to main, ask instead of guessing.
+   all of "Never, in a run"): one pull request at most, never push to main, ask instead of guessing. Its pull
+   request merges itself once its tests pass (the `automerge` workflow), and is a draft until the build is finished
+   (docs/build_followups_plan.md, "Decided").
 5. **The answer back.** Claude writes its reply file as now, plus what to do to the project: a note, a next action
    to add or tick off, who it's waiting on, or a new question. Dieter applies them itself (a note, `ask` with a
    push, `set_waiting`, a Claude report on the board), so the workflow needs no extra access to his data. A pull
-   request whose tests pass goes to For you through `studio_ready_to_merge`, as Chat builds do.
+   request whose tests pass is merged by `automerge`; only one whose tests fail and that Claude can't fix goes to
+   For you (`studio_ready_to_merge`, saying what fails).
 6. **Queued answers.** When a project's build replies and an answer arrived while it was running, Dieter starts
    one follow-up build with the queued answers. This should be the same "continue a build" step #63 is planning
    for Chat builds (a follow-up that picks up the earlier build's branch and conversation); this plan uses it
@@ -93,3 +96,21 @@ Each gets its own short plan when it's next.
   today. (Or: wait for him to tap Start after he locks again; that would come with #63's easier start.)
 - **Research projects** (CCT, the residency): the same builds, whose work is notes and documents in `docs/`
   through a pull request, never another repository (docs/claude_runs.md). Recommended: yes, all active projects.
+
+## Decided (Curtis, Dec 5)
+
+All five went the recommended way: start at once on every answer; **3 builds at once**, the rest queued; one
+conversation per project in Chat; an answer given while unlocked starts no build (the scheduled run picks it up);
+research projects get builds too (notes and documents in Dieter only).
+
+Added after the audit (Dec 5):
+
+- **Studio questions restart work too, not only project questions.** On Dec 5 he answered 21 Studio questions
+  (#61-#64) and the reports went back to In progress, then waited for the next scheduled run. Once the last open
+  question on a report is answered, Dieter starts that report the way Start now does (`studio_start_now`), with the
+  same checks (unlocked, set up, already running, the limit of 3, and the report's `blocked_by`). Step 1 builds
+  this alongside project answers.
+- **The limit of 3 counts every Claude build**: Chat builds, Start now, project and report answers. One queue,
+  ordered by priority, then `after`, then oldest (docs/claude_runs.md, "When work piles up").
+- **Two builds never change the same area at once.** A report whose plan touches the same files as a running build
+  waits in the queue (for example #61 and #63 both change `core/chat/builds.py`, which is why #61 goes after #63).

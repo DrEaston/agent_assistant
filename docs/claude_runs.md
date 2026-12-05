@@ -6,6 +6,7 @@ this file. Curtis is not watching: write for him in plain English, and never wai
 
 ## Each run
 
+0. **Clear the pile first** ("When work piles up" below): open pull requests, then answered questions.
 1. **Look.** `assistant_board` (every project: next action, latest note, who it's waiting on, what Claude did
    lately) and `studio_list_reports` (problems and requests).
 2. **Pick one thing** you can finish without him. Studio reports come in priority order (`priority`: high, then
@@ -56,3 +57,24 @@ this file. Curtis is not watching: write for him in plain English, and never wai
   asked for, a plan whose decisions for him he has answered, or an answer on the project). Otherwise ask.
 - Start a second pull request in the same run, or keep going past a failing test you can't fix (report it instead).
 - Write anything personal from his notes, memory or conversations into the repository: it's public.
+
+## When work piles up
+
+Several things at once (he answers a batch of questions, a run finds many open pull requests, builds stack up):
+clear them in this order, one pass per run, before picking new work.
+
+1. **Open pull requests** (`gh pr list`). `automerge` merges any open, non-draft pull request once its tests pass,
+   so one that's still open is stuck. For each, oldest first:
+   - tests failing: fix them on its branch if it's yours to fix; otherwise `studio_ready_to_merge` saying what fails;
+   - behind `main` or conflicting: bring `main` in (`gh pr update-branch <n>`, or merge `main` into the branch and
+     fix the conflicts), push, and let the new tests decide;
+   - a draft of a build that's no longer running, or more than 3 days old with nothing new: ask him (`studio_ask`
+     on its report: finish it, merge as is, or close);
+   - labelled `hold`: leave it.
+2. **Answered questions.** Reports and projects he answered go back to In progress / waiting on Claude. Start them
+   in this order: priority (high first), then a report's `after` (never one with `blocked_by`), then oldest.
+   At most **3 Claude builds at once** (Start now, Chat builds and answers all count); the rest wait their turn.
+3. **Never two at once on the same area.** Before starting a report, read its plan's next step: if it changes the
+   same files as a build or pull request already open (e.g. `core/chat/builds.py`), it waits, and you set its
+   `after` (`studio_set_priority`) so the order is written down.
+4. **One line to him** at the end (`assistant_claude_report`): what merged, what's running, what's waiting on him.

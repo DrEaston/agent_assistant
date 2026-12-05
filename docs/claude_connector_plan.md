@@ -121,3 +121,16 @@ Each step is its own small pull request; 1 can go any time, 2 and 3 go together.
    whether it's needed.
 4. **Should ChatGPT get "log this" later?** This plan keeps ChatGPT exactly as it is, as asked. The same tool would
    work for ChatGPT by switching off "Claude only".
+
+## Decided (Curtis, Dec 5)
+
+1. **One new tool**, `assistant_log_session` (Claude-only).
+2. **Yes**: a For you reminder to reconnect Claude after a deploy that adds tools.
+3. Not asked yet; decide after step 5 shows whether the Claude app trims long lists.
+4. **ChatGPT gets "log this" later**, by switching off "Claude only" once it works for Claude.
+
+Added after the audit (Dec 5): logging back shouldn't depend on him saying "log this". The Claude-only line in the
+connector's instructions (step 3) becomes: "At the end of a piece of work on one of his projects or a Studio
+report, log it with assistant_log_session (or studio_set_status with a note for a report) without being asked, and
+say so in one line." Step 6's line in `CLAUDE.md` says the same for Claude Code sessions, wherever they run (his PC,
+his phone, the cloud): a session that changes Dieter for a Studio report ends with a note on that report.
