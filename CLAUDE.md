@@ -33,6 +33,9 @@ will see differently, and how to try it.
    deploy. So where you can't run `gh` (a Claude session on his phone or in the cloud), just leave the pull request
    open: it merges itself once green. If `gh pr merge` says it's already merged, that was `automerge`. To keep a
    pull request from merging (a draft, something he wants to look at first), open it as a draft or label it `hold`.
+   A build that pushes work in progress opens its pull request as a draft and marks it ready (`gh pr ready`) only
+   when finished. When many pull requests or answers pile up, clear them as docs/claude_runs.md, "When work piles
+   up", says.
    Plans merge the same way: a plan in `docs/` changes nothing live, and any decisions it lists for him still wait
    for his answer before the steps that depend on them are built: ask each decision with `studio_ask` on the report
    (options he can tap, your recommendation), not only as a list in the doc.
