@@ -23,6 +23,7 @@ from database import get_current_user_id
 
 REPO = os.getenv("DIETER_GITHUB_REPO") or "DrEaston/agent_assistant"
 WORKFLOW = "claude-chat.yml"
+REPO_WORKFLOW = "claude-build.yml"  # installed in each other repo a project lives in (scripts/install_claude_build.py)
 STATUSES = {"starting": "Starting", "working": "Claude is working on it", "replied": "Claude replied",
             "failed": "Didn't finish", "not_set_up": "Not set up yet", "queued": "Waiting its turn"}
 MAX_RUNNING = 3  # Claude builds at once, across everything (docs/answer_restarts_plan.md, Decided)
@@ -83,11 +84,13 @@ def token_ok(given):
     return bool(secret) and hmac.compare_digest(secret.encode(), str(given or "").encode())
 
 
-def _dispatch(build_id):
-    """Start the workflow for this build. Raises with a short reason when GitHub says no."""
+def _dispatch(build_id, repo=None):
+    """Start the workflow for this build: claude-chat here, or claude-build in the project's own repo (`repo` is
+    owner/repo). Raises with a short reason when GitHub says no."""
     import httpx
 
-    r = httpx.post(f"https://api.github.com/repos/{REPO}/actions/workflows/{WORKFLOW}/dispatches", timeout=10,
+    target, workflow = (repo, REPO_WORKFLOW) if repo else (REPO, WORKFLOW)
+    r = httpx.post(f"https://api.github.com/repos/{target}/actions/workflows/{workflow}/dispatches", timeout=10,
                    headers={"Authorization": f"Bearer {os.getenv('DIETER_GITHUB_TOKEN', '').strip()}",
                             "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
                    json={"ref": "main", "inputs": {"build_id": str(int(build_id))}})
@@ -123,12 +126,13 @@ def _pr_state(work):
 
     headers = {"Authorization": f"Bearer {os.getenv('DIETER_GITHUB_TOKEN', '').strip()}",
                "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-    base = f"https://api.github.com/repos/{REPO}/pulls"
+    repo = work.get("repo") or REPO
+    base = f"https://api.github.com/repos/{repo}/pulls"
     if work.get("pull_request"):
         r = httpx.get(f"{base}/{int(work['pull_request'])}", headers=headers, timeout=10)
         pr = r.json() if r.status_code == 200 else None
     elif work.get("branch"):
-        r = httpx.get(base, params={"head": f"{REPO.split('/')[0]}:{work['branch']}", "state": "all"},
+        r = httpx.get(base, params={"head": f"{repo.split('/')[0]}:{work['branch']}", "state": "all"},
                       headers=headers, timeout=10)
         found = r.json() if r.status_code == 200 else []
         pr = found[0] if found else None
@@ -155,6 +159,10 @@ class Builds:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN work_id INTEGER")
             if "project_id" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN project_id INTEGER")
+            if "repo" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}:
+                conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN repo TEXT DEFAULT ''")  # owner/repo it runs in
+            if "repo" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_build_work)")}:
+                conn.execute("ALTER TABLE dieter_build_work ADD COLUMN repo TEXT DEFAULT ''")
             if "progress" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN progress TEXT DEFAULT ''")
             have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}
@@ -171,6 +179,14 @@ class Builds:
     def _row(self, build_id):
         row = self._conn().execute("SELECT * FROM dieter_chat_builds WHERE id = ?", (int(build_id),)).fetchone()
         return dict(row) if row else None
+
+    def _send(self, build_id):
+        """Start the build's workflow: in the project's own repo when it has one, else here."""
+        repo = (self._row(build_id) or {}).get("repo") or ""
+        if repo:
+            self.dispatch(build_id, repo)
+        else:
+            self.dispatch(build_id)
 
     def _set(self, build_id, **fields):
         fields["updated_at"] = time.time()
@@ -248,7 +264,7 @@ class Builds:
             return {**self._row(build_id), "say": "Claude is busy on other work (at most 3 builds at once, and never "
                     "two on the same area). This one waits its turn and starts by itself."}
         try:
-            self.dispatch(build_id)
+            self._send(build_id)
         except Exception as exc:
             self._set(build_id, status="failed")
             return {**self._row(build_id), "say": f"I couldn't start Claude Code ({exc}). Try again in a minute."}
@@ -279,7 +295,7 @@ class Builds:
                 pass  # he deleted it: make a new one
         return self.chats.create(f"Project: {name}")["id"]
 
-    def start_project(self, project_id, name, asked, answer, unlocked=False):
+    def start_project(self, project_id, name, asked, answer, unlocked=False, repo=""):
         """His answer on a project. Starts a build for it unless a check says no. Returns {"started", "queued", "say"}.
         No build when restricted memories are unlocked (nothing from then leaves Dieter) or builds aren't set up: the
         project waits on Claude for the scheduled run, as before. A build already on this project, or three running
@@ -294,10 +310,13 @@ class Builds:
         text = (f"Claude asked: {asked}\n" if asked else "") + f"His answer: {answer}"
         self.chats.add(chat_id, "user", text)
         request = (f"He answered on project #{int(project_id)}. Read the project and his answer in this file "
+                   "(\"project\"), then work on it in this repository: one pull request at most, never push to main, "
+                   "and if you need him, ask in your reply. In your reply say what you did for the project and what's "
+                   "next.\n\n" + text) if repo else (f"He answered on project #{int(project_id)}. Read the project and his answer in this file "
                    "(\"project\"), then work it the way docs/claude_runs.md says (steps 3 to 6, and all of \"Never, "
                    "in a run\"): one pull request at most, never push to main, and if you need him, ask in your reply. "
                    "In your reply say what you did for the project and what's next.\n\n" + text)
-        cur = self._queue_project(user_id, chat_id, request, project_id)
+        cur = self._queue_project(user_id, chat_id, request, project_id, repo=repo)
         self.drain(user_id)
         status = self._row(cur.lastrowid)["status"]
         say = {"starting": "Saved. Claude's starting on it now.",
@@ -306,16 +325,16 @@ class Builds:
         return {"started": status == "starting", "queued": status == "queued", "say": say, "chat_id": chat_id,
                 "build_id": cur.lastrowid}
 
-    def _queue_project(self, user_id, chat_id, request, project_id, idle=False):
+    def _queue_project(self, user_id, chat_id, request, project_id, idle=False, repo=""):
         now = time.time()
         cur = self._conn().execute(
-            "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, project_id, idle) "
-            "VALUES (?, ?, ?, 'queued', ?, ?, ?, ?)",
-            (chat_id, user_id, request[:2500], now, now, int(project_id), 1 if idle else 0))
+            "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, project_id, idle, "
+            "repo) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
+            (chat_id, user_id, request[:2500], now, now, int(project_id), 1 if idle else 0, str(repo or "")[:200]))
         self.db._commit()
         return cur
 
-    def start_idle_project(self, project_id, name, waiting_note=""):
+    def start_idle_project(self, project_id, name, waiting_note="", repo=""):
         """The picker's start on a project nobody asked about today (Studio #69). Returns the build's status."""
         user_id = get_current_user_id()
         chat_id = self._project_chat(project_id, name)
@@ -323,12 +342,15 @@ class Builds:
                 + ".")
         self.chats.add(chat_id, "user", text)
         request = (f"Work on project #{int(project_id)}: read the project in this file (\"project\"), take its next "
+                   "action in this repository (one pull request at most, never push to main), and if you need him, ask "
+                   "in your reply. In your reply say what you did for the project and what's next.\n\n" + text
+                   ) if repo else (f"Work on project #{int(project_id)}: read the project in this file (\"project\"), take its next "
                    "action, and work it the way docs/claude_runs.md says (steps 3 to 6, and all of \"Never, in a "
                    "run\"). Work only in this repository: if the project is research or writing, the result is a "
                    "note on the project or a document in docs/ through a pull request, never another repository. "
-                   "One pull request at most, never push to main, and if you need him, ask in your reply. In your "
+                   + "One pull request at most, never push to main, and if you need him, ask in your reply. In your "
                    "reply say what you did for the project and what's next.\n\n" + text)
-        cur = self._queue_project(user_id, chat_id, request, project_id, idle=True)
+        cur = self._queue_project(user_id, chat_id, request, project_id, idle=True, repo=repo)
         self.drain(user_id)
         return self._row(cur.lastrowid)["status"]
 
@@ -353,6 +375,8 @@ class Builds:
                     continue
                 if any(b["chat_id"] == row["chat_id"] for b in rows):
                     continue
+                if row.get("repo") and any((b.get("repo") or "").lower() == row["repo"].lower() for b in rows):
+                    continue  # never two builds in one repo at once
                 area = str(row.get("area") or "").strip().lower()
                 if row["report_id"] and area and any(str(b.get("area") or "").strip().lower() == area
                                                      for b in rows if b.get("report_id")):
@@ -363,7 +387,7 @@ class Builds:
                     work, _ = self.continue_work("chat", row["chat_id"], row["request"])
                 self._set(row["id"], work_id=work["id"] if work else None, status="starting", created_at=time.time())
                 try:
-                    self.dispatch(row["id"])
+                    self._send(row["id"])
                 except Exception:
                     self._set(row["id"], status="failed")
         finally:
@@ -488,6 +512,7 @@ class Builds:
                 going = [self._row(b["id"]) for b in self.running(user_id)]
                 areas = {str(b.get("area") or "").strip().lower() for b in going if b.get("report_id")} - {""}
                 busy_projects = {b["project_id"] for b in going if b.get("project_id")}
+                busy_repos = {(b.get("repo") or "").lower() for b in going} - {""}
                 began = False
                 for r in reports:
                     key = ("report", r["id"])
@@ -501,7 +526,8 @@ class Builds:
                 if not began:
                     for p in projects:
                         key = ("project", p["id"])
-                        if key in tried or p["id"] in busy_projects or not self.project_eligible(p["id"]):
+                        if (key in tried or p["id"] in busy_projects or (p.get("repo") or "").lower() in busy_repos
+                                or not self.project_eligible(p["id"])):
                             continue
                         tried.add(key)
                         began = bool(start_project(p["id"], p["name"], p.get("note") or ""))
@@ -557,7 +583,7 @@ class Builds:
 
     def _pr_for_build(self, build):
         try:
-            return self.pr_state({"pull_request": build["pull_request"], "branch": ""})
+            return self.pr_state({"pull_request": build["pull_request"], "branch": "", "repo": build.get("repo") or ""})
         except Exception:
             return None
 
@@ -621,6 +647,8 @@ class Builds:
                 "earlier_builds": [dict(r) for r in earlier]}
         if project:
             data["project"] = project
+        if build.get("repo"):
+            data["repo"] = build["repo"]  # the repository this run is in (the project's own, not Dieter's)
         if work:  # continue this branch and pull request
             data["work"] = {"branch": work["branch"], "pull_request": work["pull_request"], "notes": work["notes"],
                             "continue": True}
@@ -664,8 +692,9 @@ class Builds:
         else:
             origin, origin_id = ("project", build["project_id"]) if build.get("project_id") else ("chat", build["chat_id"])
             cur = conn.execute("INSERT INTO dieter_build_work (user_id, origin, origin_id, branch, pull_request, notes, "
-                               "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                               (build["user_id"], origin, origin_id, branch, pull_request, notes, now, now))
+                               "created_at, updated_at, repo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                               (build["user_id"], origin, origin_id, branch, pull_request, notes, now, now,
+                                build.get("repo") or ""))
             work_id = cur.lastrowid
             conn.execute("UPDATE dieter_chat_builds SET work_id = ? WHERE id = ?", (work_id, build["id"]))
         self.db._commit()
