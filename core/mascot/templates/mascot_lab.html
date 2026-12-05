@@ -59,6 +59,7 @@
   <div class="card section"><strong>Not in the lab</strong>
     <ul>{% for m in lab.missing %}<li>{{ m.name }}: {{ m.why }}</li>{% endfor %}</ul></div>
   {% endif %}
+  <p class="section"><a href="/media/lab/frames">Frame library</a> <span class="small muted">single frames, lined up on the master pose</span></p>
   <form method="post" action="/media/lab/rebuild" class="section"><button class="quiet" type="submit">Rebuild from Media</button>
     <span class="small muted">after you keep a new or fixed clip</span></form>
   {% endcall %}
