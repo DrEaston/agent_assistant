@@ -46,6 +46,7 @@ DEFAULTS = {
     "strides": 2,            # easy runs with strides per week
     "strides_text": "6 × 20 s relaxed fast, full recovery",
     "water_goal": 8,         # glasses a day
+    "pace_unit": "mi",       # rep paces per mile, or "km"
     "run_time": "06:30",     # default calendar slot for runs
     "gym_time": "17:30",     # default slot for weights and Pilates
     # Recent race or time-trial times ("m:ss"): his real maximal efforts, for critical speed (speed.py).
@@ -246,6 +247,10 @@ class PlanStore:
                 current[key] = value
             elif key.endswith("_time"):
                 current[key] = _clock(value, current[key])
+            elif key == "pace_unit":
+                if value not in ("mi", "km"):
+                    raise Invalid("Pace is per mile (mi) or per km (km).")
+                current[key] = value
             elif key == "speed_advantage":
                 text = str(value).strip().removesuffix("m").strip()
                 if text and not (text.isdigit() and 50 <= int(text) <= 400):

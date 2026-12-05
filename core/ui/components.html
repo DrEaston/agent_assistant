@@ -148,3 +148,20 @@
   <div class="heat-ticks">{% for t in key.ticks %}<span class="heat-tick{% if t.label %} labelled{% endif %}">{% if t.label %}<span class="heat-pace">{{ t.label }}</span>{% if t.note %}<span class="heat-note">{{ t.note }}</span>{% endif %}{% endif %}</span>{% endfor %}</div>
 </{{ tag }}>
 {%- endmacro %}
+
+{# A fuel gauge: a ring that empties as it's used. left / total; planned (optional): the part that things already
+   lined up will use, drawn faded at the end of what's left. over_by: how far past the total (the ring is empty and
+   marked). #}
+{% macro tank(left, total, planned=0, over_by=0, unit="left", label="Tank") -%}
+{%- set solid = ([[(left - (planned or 0)), 0]|max, total]|min / total * 100) if total else 0 -%}
+{%- set soft = ([[planned or 0, left]|min, 0]|max / total * 100) if total else 0 -%}
+<figure class="tank{% if over_by %} tank-over{% endif %}" aria-label="{{ label }}: {{ '{:,}'.format(left) }} of {{ '{:,}'.format(total) }} {{ unit }}{% if planned %}, {{ '{:,}'.format(planned) }} already planned{% endif %}{% if over_by %}, over by {{ '{:,}'.format(over_by) }}{% endif %}">
+  <svg viewBox="0 0 120 120" aria-hidden="true">
+    <circle class="tank-track" cx="60" cy="60" r="50" pathLength="100"></circle>
+    {% if soft > 0 %}<circle class="tank-planned" cx="60" cy="60" r="50" pathLength="100" stroke-dasharray="{{ soft|round(2) }} 100" stroke-dashoffset="{{ (-solid)|round(2) }}" transform="rotate(-90 60 60)"></circle>{% endif %}
+    {% if solid > 0 %}<circle class="tank-fill" cx="60" cy="60" r="50" pathLength="100" stroke-dasharray="{{ solid|round(2) }} 100" transform="rotate(-90 60 60)"></circle>{% endif %}
+    <text class="tank-number" x="60" y="62" text-anchor="middle">{{ '{:,}'.format(left) }}</text>
+    <text class="tank-unit" x="60" y="80" text-anchor="middle">{{ "over by " ~ '{:,}'.format(over_by) if over_by else unit }}</text>
+  </svg>
+</figure>
+{%- endmacro %}

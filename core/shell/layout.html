@@ -8,10 +8,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{% block title %}{{ app.nav_label if app else "Dieter" }}{% endblock %} · Dieter</title>
 <link rel="stylesheet" href="{{ css_url }}">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/ui/dieter-icon.svg" type="image/svg+xml">
 {% block head %}{% endblock %}
 </head>
 <body class="has-dock">
-{% block dock %}{% if not runner_view %}{% include "dock.html" %}{% endif %}{% endblock %}
+{% block dock %}{% if not runner_view or ask_only %}{% include "dock.html" %}{% endif %}{% endblock %}
 {% if runner_view %}<div class="runner-bar row spread small"><a href="/apps/trainer">Dieter Trainer</a><form method="post" action="/logout"><button type="submit" class="quiet small">Log out</button></form></div>{% endif %}
 {% if trainer_viewing %}<div class="banner warn row spread" role="status"><span>Viewing {{ trainer_viewing.name }}'s Trainer, read-only.</span><form method="post" action="/apps/trainer/view-as/stop"><button type="submit" class="quiet">Stop viewing</button></form></div>{% endif %}
 {% if preview_label %}<p class="banner warn" role="status">Preview of {{ preview_label }}. This is a copy; nothing you do here reaches the live site.</p>{% endif %}

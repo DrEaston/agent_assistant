@@ -143,3 +143,30 @@ class TypicalAdvantageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpeedTankTests(unittest.TestCase):
+    """This week's speed points as a fuel gauge: what's left under the safe limit, and what lined-up workouts use."""
+
+    def test_left_planned_and_over(self):
+        from unittest import mock
+        from apps.trainer import routes
+
+        class Coach:
+            def __init__(self, workouts):
+                self.workouts = workouts
+
+            def for_me(self):
+                return [dict(w) for w in self.workouts]
+
+        today = routes.clock.today().isoformat()
+        lined_up = [{"id": 1, "day": today, "title": "300s and 1200s", "status": "sent", "sets": [], "rounds": 1}]
+        fit = {"load": 546, "near": 0, "week": None}
+        with mock.patch.object(routes, "_fit", side_effect=lambda ws, m: [w.update(fit=fit) for w in ws] or ws):
+            tank = routes._speed_tank({"work_line": 834, "speed_work": 0}, Coach(lined_up), {})
+            self.assertEqual((tank["left"], tank["planned"], tank["after_planned"], tank["over_by"]),
+                             (834, 546, 288, 0))
+            self.assertEqual(tank["planned_names"], ["300s and 1200s"])
+            over = routes._speed_tank({"work_line": 834, "speed_work": 954}, Coach([]), {})
+            self.assertEqual((over["left"], over["over_by"]), (0, 120))
+            self.assertIsNone(routes._speed_tank({"work_line": None, "speed_work": 10}, Coach([]), {}))

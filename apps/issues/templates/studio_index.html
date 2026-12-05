@@ -9,16 +9,27 @@
   <a class="button primary" href="/apps/issues/new">New request</a>
 {% endcall %}
 <main class="wrap">
+  {% if questions and show == "active" %}
+  {% call ui.section() %}
+  {% call ui.banner("warn") %}
+    <div class="row">
+      <div class="grow">{{ questions }} question{{ "s" if questions != 1 }} waiting on you.</div>
+      <a class="button primary" href="/apps/issues/questions">Answer my questions</a>
+    </div>
+  {% endcall %}
+  {% endcall %}
+  {% endif %}
   {% call ui.section() %}
     <div class="card">
       {% for r in reports %}
       <div class="list-row">
         <div class="grow">
           <a class="title" href="/apps/issues/{{ r.id }}">{{ r.title }}</a>
-          <div class="muted small">{{ r.area or "Dieter" }} · {{ r.created }}{% if r.reporter_name %} · {{ r.reporter_name }}{% endif %}</div>
+          <div class="muted small">#{{ r.id }} · {{ r.area or "Dieter" }} · {{ r.created }}{% if r.reporter_name %} · {{ r.reporter_name }}{% endif %}{% if r.blocked_by %} · after {% for n in r.blocked_by %}#{{ n }}{{ ", " if not loop.last }}{% endfor %}{% endif %}{% if r.open_questions %} · {{ r.open_questions }} question{{ "s" if r.open_questions != 1 }} for you{% endif %}</div>
         </div>
+        {% if r.priority == "high" and r.status != "done" %}{{ ui.tag("High", "warn") }}{% elif r.priority == "low" and r.status != "done" %}{{ ui.tag("Low") }}{% endif %}
         {% if r.stale %}{{ ui.tag("Untouched " ~ r.age_days ~ " days", "warn") }}{% endif %}
-        {{ ui.tag(r.status_label, "ok" if r.status == "done" else "info" if r.status == "ready_for_review" else None) }}
+        {{ ui.tag(r.status_label, "ok" if r.status == "done" else "info" if r.status == "ready_for_review" else "warn" if r.status == "waiting" else None) }}
       </div>
       {% else %}
       {{ ui.empty("Nothing here." if show == "done" else "No open requests. Use Report a problem on any page, or New request.") }}

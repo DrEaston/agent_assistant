@@ -168,18 +168,173 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(store.report(fixed)["status"], "done")
         self.assertNotIn("Does it work now?", self.client.get(f"/apps/issues/{fresh}").text)
 
-    def test_today_card_shows_reports(self):
-        from apps.launcher import today
+    def test_today_shows_reports_under_for_you(self):
+        """Reports now reach Today through For you (core/notify): api._notify_studio turns the summary into lines."""
         from datetime import datetime
+        from unittest import mock
+
+        import api
+        from apps.launcher import today
+        summary = {"to_check": 1, "open": 2, "oldest_days": 9, "stale": 1}
+        with mock.patch.object(api.studio_routes.store(), "summary", return_value=summary):
+            items = api._notify_studio(1, admin=True)
+            self.assertEqual(api._notify_studio(1, admin=False), [])  # reports are for admins
+        self.assertEqual([i["title"] for i in items], ["2 reports waiting"])  # no "ready for you to check"
+        self.assertEqual(items[0]["sub"], "oldest 9 days")
         html = today.render(user_name="Curtis", now=datetime(2026, 11, 23, 9),
-                            studio={"to_check": 1, "open": 2, "oldest_days": 9, "stale": 1}).body.decode()
-        self.assertIn("1 ready for you to check", html)
-        self.assertIn("2 reports waiting · 1 untouched a week", html)
-        self.assertIn("oldest 9 days", html)
-        quiet = today.render(user_name="Curtis", now=datetime(2026, 11, 23, 9),
-                             studio={"to_check": 0, "open": 0, "oldest_days": 0, "stale": 0}).body.decode()
-        self.assertNotIn("Studio reports", quiet)
-        self.assertNotIn("Studio reports", today.render(user_name="Curtis", now=datetime(2026, 11, 23, 9)).body.decode())
+                            for_you=[dict(i, app_label="Studio", posted=False) for i in items]).body.decode()
+        self.assertIn("2 reports waiting", html)
+        self.assertIn("Studio · oldest 9 days", html)
+        self.assertNotIn('aria-label="For you"', today.render(user_name="Curtis",
+                                                               now=datetime(2026, 11, 23, 9)).body.decode())
+
+    # ---------------------------------------------------------------- questions, Waiting on you, priority
+
+    def notify_store(self):
+        from core.notify.store import NotifyStore
+
+        notify = NotifyStore(self.db)
+        notify.after_post = None  # no push in tests
+        return notify
+
+    def test_a_question_makes_the_report_wait_on_him_and_his_answer_sends_it_back(self):
+        from unittest import mock
+
+        report_id = self.add_report()
+        store = routes.store()
+        store.set_status(report_id, "in_progress")
+        notify = self.notify_store()
+        admin = self.db.create_user("curtis@example.com", "Curtis", "x", "admin")
+        token = set_current_user_id(admin)
+        try:
+            with mock.patch.object(routes, "_notify", return_value=notify):
+                asked = connector.ask({"report_id": report_id, "question": "Own page or top of the Board?",
+                                       "options": ["Own page", "Top of the Board"], "recommended": "Own page",
+                                       "context": "Where the Now screen lives.", "assistant": "claude"})
+                self.assertEqual(asked["report"]["status"], "Waiting on you")
+                self.assertEqual(asked["report"]["questions_for_him"], 1)
+                item = notify.item(admin, routes.question_key(asked["question_id"]))
+                self.assertEqual((item["kind"], item["app"]), ("question", "studio"))
+                self.assertIn("/apps/issues/questions?first=", item["url"])
+                waiting = connector.open_questions({})["questions"]
+                self.assertEqual([q["question"] for q in waiting], ["Own page or top of the Board?"])
+                self.assertEqual(waiting[0]["recommended"], "Own page")
+                self.assertEqual(store.summary()["questions"], 1)
+                self.assertEqual(store.summary()["open"], 0)  # waiting on him isn't "waiting to be worked on"
+                with self.assertRaises(ToolError):  # recommended must be one of the options
+                    connector.ask({"report_id": report_id, "question": "Q?", "options": ["A", "B"],
+                                   "recommended": "C", "assistant": "claude"})
+                saved = connector.answer({"question_id": asked["question_id"], "answer": "Own page"})
+                self.assertEqual(saved["report"]["status"], "In progress")
+                self.assertEqual(saved["questions_left_on_report"], 0)
+                self.assertIsNotNone(notify.item(admin, routes.question_key(asked["question_id"]))["done_at"])
+                report = connector.get_report({"report_id": report_id})
+                self.assertEqual(report["questions"][0]["answer"], "Own page")
+                self.assertIn("Curtis: Own page", report["history"][-2]["note"])
+                with self.assertRaises(ToolError):
+                    connector.answer({"question_id": asked["question_id"], "answer": "again"})
+        finally:
+            reset_current_user_id(token)
+
+    def test_answer_my_questions_walks_through_them_one_at_a_time(self):
+        first, second = self.add_report(title="First"), self.add_report(title="Second")
+        store = routes.store()
+        store.set_order(second, priority="high")
+        q1 = store.ask(first, "Start step 1 now?", ["Yes", "No"], "Yes", asked_by="claude")
+        q2 = store.ask(second, "Which order rule?", [], asked_by="chatgpt")
+        self.assertEqual([q["id"] for q in store.open_questions()], [q2["id"], q1["id"]])  # high priority first
+        page = self.client.get("/apps/issues/questions").text
+        self.assertIn("Question 1 of 2", page)
+        self.assertIn("Which order rule?", page)
+        self.assertIn("ChatGPT asks", page)
+        self.assertIn("Your answer", page)
+        # Skip it: the next one shows, with its tap-to-answer options.
+        page = self.client.get(f"/apps/issues/questions?skip={q2['id']}").text
+        self.assertIn("Start step 1 now?", page)
+        self.assertIn("Yes (recommended)", page)
+        r = self.client.post(f"/apps/issues/questions/{q1['id']}/answer",
+                             data={"choice": "Yes", "skip": str(q2["id"])}, follow_redirects=False)
+        self.assertEqual(r.headers["location"], f"/apps/issues/questions?answered=1&ready={first}&skip={q2['id']}")
+        page = self.client.get(r.headers["location"]).text
+        self.assertIn("except the 1 you skipped", page)
+        self.assertIn(f"last question on #{first}", page)
+        self.assertEqual(store.report(first)["status"], "in_progress")
+        # Back to the skipped one; an empty answer is refused; a typed one is saved.
+        self.assertIn("Which order rule?", self.client.get("/apps/issues/questions").text)
+        self.assertEqual(self.client.post(f"/apps/issues/questions/{q2['id']}/answer", data={}).status_code, 400)
+        self.client.post(f"/apps/issues/questions/{q2['id']}/answer", data={"text": "Most unblocking first"})
+        self.assertIn("All caught up.", self.client.get("/apps/issues/questions").text)
+        self.assertEqual(store.question(q2["id"])["answer"], "Most unblocking first")
+        page = self.client.get(f"/apps/issues/{first}").text
+        self.assertIn("Answered", page)
+        self.assertIn("You: Yes", page)
+
+    def test_answering_on_the_report_page(self):
+        report_id = self.add_report()
+        q = routes.store().ask(report_id, "Keep the old page?", ["Keep", "Remove"], "Keep")
+        page = self.client.get(f"/apps/issues/{report_id}").text
+        self.assertIn("Questions for you", page)
+        self.assertIn("Waiting on you", page)
+        self.assertIn("1 question waiting on you", self.client.get("/apps/issues").text)
+        r = self.client.post(f"/apps/issues/questions/{q['id']}/answer",
+                             data={"choice": "Remove", "text": "nobody uses it", "back": "report"},
+                             follow_redirects=False)
+        self.assertEqual(r.headers["location"], f"/apps/issues/{report_id}")
+        self.assertEqual(routes.store().question(q["id"])["answer"], "Remove (nobody uses it)")
+        self.assertEqual(routes.store().report(report_id)["status"], "in_progress")  # back to Claude
+        self.assertNotIn("Questions for you", self.client.get(f"/apps/issues/{report_id}").text)
+
+    def test_priority_and_order(self):
+        low, first, then = self.add_report(title="Low"), self.add_report(title="First"), self.add_report(title="Then")
+        store = routes.store()
+        store.set_order(low, priority="low")
+        store.set_order(first, priority="high")
+        store.set_order(then, priority="high", after=[first])
+        listed = [r["id"] for r in store.reports("active")]
+        self.assertEqual(listed, [first, then, low])  # high first; one waiting on another after it
+        self.assertEqual(store.report(then)["blocked_by"], [first])
+        store.set_status(first, "done")
+        self.assertEqual(store.report(then)["blocked_by"], [])
+        self.assertEqual(store.report(then)["after"], [first])
+        with self.assertRaises(Exception):
+            store.set_order(low, priority="urgent")
+        with self.assertRaises(Exception):
+            store.set_order(low, after=[9999])
+        # From his phone: one tap, and the after box.
+        self.client.post(f"/apps/issues/{low}/order", data={"priority": "high"})
+        self.assertEqual(store.report(low)["priority"], "high")
+        self.client.post(f"/apps/issues/{low}/order", data={"after": f"#{then}, {first}"})
+        self.assertEqual(store.report(low)["after"], sorted([then, first]))
+        self.assertEqual(store.report(low)["priority"], "high")  # the after box leaves priority alone
+        self.assertEqual(self.client.post(f"/apps/issues/{low}/order", data={"priority": "urgent"}).status_code, 400)
+        page = self.client.get(f"/apps/issues/{low}").text
+        self.assertIn("High priority", page)
+        self.assertIn("Do it after reports", page)
+        self.assertIn("Priority: High.", page)  # in the history
+        listing = self.client.get("/apps/issues").text
+        self.assertIn(f"after #{then}", listing)
+
+    def test_assistants_set_priority_and_order(self):
+        first = self.add_report(title="First")
+        admin = self.db.create_user("curtis@example.com", "Curtis", "x", "admin")
+        token = set_current_user_id(admin)
+        try:
+            sent = connector.request_change({"title": "Now screen", "what": "x", "done_when": "y",
+                                             "assistant": "claude", "priority": "low", "after": [first]})
+            brief = connector.get_report({"report_id": sent["report_id"]})
+            self.assertEqual((brief["priority"], brief["after"], brief["blocked_by"]), ("low", [first], [first]))
+            changed = connector.set_priority({"report_id": sent["report_id"], "priority": "high", "after": []})
+            self.assertEqual(changed["priority"], "high")
+            self.assertNotIn("after", changed)
+            with self.assertRaises(ToolError):
+                connector.set_priority({"report_id": first, "priority": "urgent"})
+            with self.assertRaises(ToolError):
+                connector.request_change({"title": "x", "what": "x", "done_when": "y", "assistant": "claude",
+                                          "priority": "urgent"})
+            started = connector.start_now({"report_id": first})  # not set up in tests: says why, starts nothing
+            self.assertFalse(started["started"])
+        finally:
+            reset_current_user_id(token)
 
     def test_old_addresses_redirect(self):
         for old, new in (("/apps/assistant/feedback", "/apps/issues"), ("/apps/assistant/feedback/7", "/apps/issues/7"),
@@ -201,6 +356,99 @@ def served_paths(routes, prefix=""):
         elif getattr(route, "path", None) is not None:
             paths.add(prefix + route.path)
     return paths
+
+class StartNowTests(unittest.TestCase):
+    """Start now: one tap hands a report to Claude Code (the Chat page's builds) instead of the twice-a-day run."""
+
+    def setUp(self):
+        import os
+        from unittest import mock
+
+        from core.chat import routes as chat_routes
+
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "start.db"))
+        self.db.init()
+        self.saved = dict(routes._state)
+        self.chat_routes = chat_routes
+        self.saved_chat = dict(chat_routes._setup)
+        routes.configure(self.db, require_admin=lambda request: None)
+        self.dispatched = []
+        chat_routes.configure(self.db, answer=None, dispatch=self.dispatched.append)
+        self.token = set_current_user_id(1)
+        self.env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        self.env.start()
+        app = FastAPI()
+        app.include_router(routes.router)
+        self.client = TestClient(app)
+        self.report_id = self.db.add_app_feedback_report(
+            title="Timer", area="Kitchen / Recipes", page_url="/apps/recipes", page_title="Kitchen",
+            reporter_name="Curtis", reporter_email="", raw_feedback="The timer didn't ring.")
+
+    def tearDown(self):
+        self.env.stop()
+        reset_current_user_id(self.token)
+        routes._state.clear()
+        routes._state.update(self.saved)
+        self.chat_routes._setup.clear()
+        self.chat_routes._setup.update(self.saved_chat)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def start(self):
+        return self.client.post(f"/apps/issues/{self.report_id}/start", follow_redirects=False)
+
+    def test_start_now_starts_one_build_with_the_report_in_its_conversation(self):
+        page = self.client.get(f"/apps/issues/{self.report_id}")
+        self.assertIn(f"/apps/issues/{self.report_id}/start", page.text)
+        self.assertIn("Start now", page.text)
+        self.assertEqual(self.start().status_code, 303)
+        self.assertEqual(len(self.dispatched), 1)  # only the build number goes to GitHub
+        self.assertIsInstance(self.dispatched[0], int)
+        report = StudioStore(self.db).report(self.report_id)
+        self.assertEqual(report["status"], "in_progress")
+        chat_id = routes._chat_id(report)
+        run = self.chat_routes.builds().for_run(self.dispatched[0])
+        self.assertIn(f"Studio report #{self.report_id}", run["request"])
+        self.assertIn("docs/claude_runs.md", run["request"])
+        self.assertIn("The timer didn't ring.", run["conversation"][0]["text"])
+        page = self.client.get(f"/apps/issues/{self.report_id}")
+        self.assertIn("Starting", page.text)
+        self.assertIn(f"/chat/{chat_id}", page.text)
+        self.assertNotIn(f"/apps/issues/{self.report_id}/start", page.text)
+
+        # A second tap while it's running starts nothing.
+        self.start()
+        self.assertEqual(len(self.dispatched), 1)
+
+        # Claude replies: the page says so, and he can start again in the same conversation.
+        self.chat_routes.builds().update(self.dispatched[0], reply="Opened #200.", pull_request=200)
+        page = self.client.get(f"/apps/issues/{self.report_id}")
+        self.assertIn("Claude replied", page.text)
+        self.assertIn("Start again", page.text)
+        self.start()
+        self.assertEqual(len(self.dispatched), 2)
+        self.assertEqual(routes._chat_id(StudioStore(self.db).report(self.report_id)), chat_id)
+
+    def test_not_set_up_shows_why_and_starts_nothing(self):
+        import os
+
+        os.environ["DIETER_GITHUB_TOKEN"] = ""
+        page = self.client.get(f"/apps/issues/{self.report_id}")
+        self.assertIn("isn't set up yet (DIETER_GITHUB_TOKEN missing", page.text)
+        self.assertNotIn(f"/apps/issues/{self.report_id}/start", page.text)
+        self.start()
+        self.assertEqual(self.dispatched, [])
+        report = StudioStore(self.db).report(self.report_id)
+        self.assertEqual((report["status"], routes._chat_id(report)), ("open", None))
+
+    def test_done_reports_have_no_button(self):
+        StudioStore(self.db).set_status(self.report_id, "done")
+        self.assertNotIn("Start now", self.client.get(f"/apps/issues/{self.report_id}").text)
+        self.start()
+        self.assertEqual(self.dispatched, [])
+
 
 class CodexRetiredTests(unittest.TestCase):
     def test_main_app_has_no_codex_worker_routes(self):

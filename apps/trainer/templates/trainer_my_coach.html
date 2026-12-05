@@ -5,7 +5,26 @@
 {% call ui.page_header("My coach", crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
     sub="Your coach sends workouts in plain terms, like 6 × 1 mile at threshold. Dieter fills in your times from your own runs, and only you see them.") %}{% endcall %}
 <main class="wrap">
+  {% call ui.section("Enter a workout your coach gave you", id="enter") %}
+  <form method="post" action="/apps/trainer/my-coach/enter" class="card stack">
+    {% if error %}{% call ui.banner("warn") %}{{ error }}{% endcall %}{% endif %}
+    <div class="field"><label for="enter-workout">Paste or type it the way your coach wrote it</label>
+      <textarea id="enter-workout" name="workout" rows="4" maxlength="1500" required placeholder="3 sets of 4 × 300 m sprints, 2 × 1,000 m at threshold. Complete each set before beginning the next.">{{ entry.workout }}</textarea></div>
+    <div class="cols">
+      {{ ui.field("Day", "day", value=entry.day, type="date", required=True) }}
+      <div class="field"><label for="enter-coach">From</label>
+        <select id="enter-coach" name="coach_id">{% for c in coaches %}<option value="{{ c.coach_id }}"{% if entry.coach_id == c.coach_id|string %} selected{% endif %}>{{ c.name }}</option>{% endfor %}<option value="0"{% if entry.coach_id == "0" %} selected{% endif %}>A coach who isn't on Dieter</option></select></div>
+    </div>
+    <div class="row"><button type="submit" class="primary">Get my paces</button></div>
+    <p class="small muted">Dieter reads it into sets and works out your times and speed load from your own runs. It shows up below, where you can change it or put it on your plan.</p>
+  </form>
+  {% endcall %}
+
   {% call ui.section("Workouts from your coach") %}
+  <form method="post" action="/apps/trainer/my-coach/pace-unit" class="row">
+    <span class="small muted">Paces per</span>
+    <span class="seg" role="group" aria-label="Pace unit">{% for key, name in (("mi", "mile"), ("km", "km")) %}<button type="submit" name="unit" value="{{ key }}" aria-pressed="{{ 'true' if pace_unit == key else 'false' }}">{{ name }}</button>{% endfor %}</span>
+  </form>
   {% if not workouts %}{{ ui.empty("Nothing yet. Workouts your coach sends show up here.") }}{% endif %}
   {% if workouts and not has_model %}{% call ui.banner("warn") %}Dieter can't set your times yet: it needs a few hard runs, or a race time on <a href="/apps/trainer/usual">Usual week</a>.{% endcall %}{% endif %}
   <div class="stack">
@@ -15,7 +34,7 @@
         <strong>{{ w.title }}</strong>
         {% if w.status == "sent" %}{{ ui.tag("New", "info") }}{% elif w.status == "accepted" %}{{ ui.tag("On your plan", "ok") }}{% elif w.status == "done" %}{{ ui.tag("Done", "ok") }}{% else %}{{ ui.tag("Declined") }}{% endif %}
       </div>
-      <p class="small muted">{{ w.day }} · from {{ w.coach }}</p>
+      <p class="small muted">{{ w.day }} · from {{ w.coach }}{% if w.entered %} · you entered it{% endif %}</p>
       {% if w.rounds_text %}<p class="small"><strong>{{ w.rounds_text }}:</strong></p>{% endif %}
       <ul class="steps">
         {% for s in w.sets %}<li><span>{{ s.text }}</span>{% if s.target %}<br><strong class="num">{{ s.target }}</strong>{% endif %}{% if s.was and (not show_paces is defined or show_paces) %}<br><span class="small muted">was {{ s.was }}</span>{% endif %}{% if s.basis and s.target and (not show_paces is defined or show_paces) %}<br><span class="small muted">{{ s.basis }}</span>{% endif %}</li>{% endfor %}
@@ -44,6 +63,8 @@
                   <select id="effort-{{ w.id }}-{{ o.index }}" name="intensity_{{ o.index }}">{% for key, name in intensities.items() %}<option value="{{ key }}"{% if key == (m.intensity if m else o.intensity) %} selected{% endif %}>{{ name | capitalize }}</option>{% endfor %}</select></div>
                 <div class="field"><label for="nudge-{{ w.id }}-{{ o.index }}">Seconds per rep (+ slower, − faster)</label>
                   <input type="number" id="nudge-{{ w.id }}-{{ o.index }}" name="nudge_{{ o.index }}" min="-30" max="30" value="{{ m.nudge if m and m.nudge else '' }}" placeholder="0"></div>
+                <div class="field"><label for="seconds-{{ w.id }}-{{ o.index }}">Or my own time per rep</label>
+                  <input type="text" inputmode="decimal" id="seconds-{{ w.id }}-{{ o.index }}" name="seconds_{{ o.index }}" value="{{ m.seconds if m and m.seconds else '' }}" placeholder="like 56 or 4:24"></div>
               </div>
               <label class="small"><input type="checkbox" name="remove_{{ o.index }}" value="1"{% if not m %} checked{% endif %}> Remove this set</label>
             </fieldset>

@@ -1,0 +1,91 @@
+# Builds from Dieter's Chat page (core/chat/builds.py, docs/chat_plan.md): Dieter starts this when he asks for
+# something built, fixed, approved or merged. Claude Code runs on his Claude subscription, reads the conversation from
+# Dieter, does the work, and replies in the same conversation.
+#
+# The repository is public, and so are these runs' pages: the only input is a build number; the conversation comes
+# from Dieter with DIETER_BUILD_TOKEN (a secret, masked), and Claude's transcript isn't printed (show_full_output off).
+# Secrets: CLAUDE_CODE_OAUTH_TOKEN (claude setup-token), DIETER_BUILD_TOKEN (the same value Dieter has).
+name: claude-chat
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: Dieter chat build number
+        required: true
+
+concurrency:
+  group: claude-chat-${{ inputs.build_id }}
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  actions: write
+  checks: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DIETER_URL: https://askdieter.ai
+      BUILD_ID: ${{ inputs.build_id }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Read the conversation from Dieter
+        env:
+          DIETER_BUILD_TOKEN: ${{ secrets.DIETER_BUILD_TOKEN }}
+        run: python .github/scripts/dieter_chat.py fetch
+      - name: Claude Code
+        id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          additional_permissions: |
+            actions: write
+          claude_args: '--max-turns 150 --allowedTools "Bash,Read,Write,Edit,Glob,Grep"'
+          prompt: |
+            You're Claude Code, answering Curtis in Dieter's Chat page (askdieter.ai/chat). This run is one reply
+            in that conversation. Read .dieter-chat.json: "request" is what he just asked, "conversation" is the
+            chat so far (oldest first), "earlier_builds" are earlier requests from this chat and their pull requests.
+            Follow CLAUDE.md. Do what he asked, as you would in a Claude chat with him:
+            - A change to Dieter: a branch from main named chat-<build_id>-<a few words>, make it, add or update
+              tests, run `python -m unittest discover -s tests` until it passes, commit, push, and open a pull
+              request against main with `gh pr create` (title in his words; the description says in plain English
+              what changes for him and how to check it). One pull request. Continuing an earlier build's pull
+              request (he approved or asked for changes): push to its branch instead.
+            - A question, an idea to talk over, or a plan: answer it; change nothing.
+            - Merging (Curtis, Dec 4: Claude merges everything once its tests pass): after opening or updating
+              the pull request, wait for its `ci` check (`gh pr checks <n> --watch`). Green: `gh pr merge <n>
+              --squash --delete-branch`, then make sure a `deploy` run started (`gh run list -w deploy.yml -L 1`;
+              if none started within a minute, `gh workflow run deploy.yml`), and leave "pull_request" null in
+              your reply (it's merged; say it's going live). Failing and you can't fix it: don't merge; leave
+              "pull_request" set and say what fails. Also merge when he says merge and it's clear which pull
+              request (he names it, or there's exactly one open from this conversation), with the same checks.
+              Never push straight to main.
+            - If it's unclear what he wants, or it would change how a page looks in a way he hasn't described,
+              don't guess: ask one short question as your reply.
+            Rules: this repository is public. Never put anything personal from the conversation into code,
+            commits, branch names or pull requests. Never commit .dieter-chat.json or .dieter-reply.json. Never
+            spend money, change secrets or cloud settings, delete his data, or touch another repository. Don't
+            change apps/kitchen/thanksgiving/ unless the request is about Thanksgiving.
+            Finish by writing .dieter-reply.json: {"reply": "<what you did or your answer, for his phone: lead with
+            the answer, a few short paragraphs or a list at most, markdown ok>", "pull_request": <number or null>,
+            "title": "<the change in a few words, his words>", "what": "<one sentence: what he'll see>"}.
+      - name: Send Claude's reply to Dieter
+        if: always()
+        env:
+          DIETER_BUILD_TOKEN: ${{ secrets.DIETER_BUILD_TOKEN }}
+          GH_TOKEN: ${{ steps.claude.outputs.github_token || github.token }}
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+        run: python .github/scripts/dieter_chat.py reply

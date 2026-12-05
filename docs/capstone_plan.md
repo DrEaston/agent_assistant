@@ -1,18 +1,20 @@
 # Capstone: Sprint / Intensity Load Score
 
-Dieter project 11. Reviewed with `docs/review_process.md`. This file is the brief (steps 1 and 2): Curtis signs
-it off before data work starts. Numbers marked *(proposed)* are his to confirm or change.
+Dieter project 11. Reviewed with `docs/review_process.md`. This file is the brief (steps 1 and 2). Curtis signed it off on
+Dec 2, 2026, with the amendments in the review log (made before any capstone results were looked at).
 
 ## Brief
 
 - **Question**: Does Strava's Relative Effort underrate short, intense sessions (strides, hill sprints, short
-  reps) compared with how hard they are on the legs, and can a simple score from the activity streams do better?
-- **Claim (if it holds)**: A rule-based Sprint / Intensity Load Score, built from pace, grade and HR streams,
-  tracks next-day leg fatigue after short intense sessions better than Relative Effort or an HR-only load score.
+  reps), and can simple rules on the activity streams find those efforts reliably?
+- **Claim (if it holds)**: Rule-based detection from pace streams finds strides, reps and sprints (H1), and
+  Relative Effort per minute scores short intense sessions no higher than easy runs of similar length (H2). The
+  Sprint / Intensity Load Score summarises what was found. Its leg load number is descriptive: it is **not**
+  validated against how his legs feel, and the write-up doesn't claim it predicts fatigue.
 - **Deliverable**: the score inside Dieter Trainer (on the run page and in the weekly load), plus a short
   write-up: method, results, charts, limitations.
 - **Out of scope**: replacing TrainingPeaks or Relative Effort, whole-training-load modelling, injury
-  prediction, cycling power (no bike data yet), any machine learning on Strava data (see Data rules).
+  prediction, fatigue prediction, cycling power (no bike data yet), any machine learning on Strava data (see Data rules).
 
 ## Data rules (Strava terms)
 
@@ -36,34 +38,33 @@ Data comes from Strava for now. The write-up stays within Strava's API Agreement
 
 - Runs from Strava (pace, HR, elevation/grade, cadence, laps), kept in Dieter's training log. Relative Effort is
   the `suffer_score` field already stored.
-- **Session labels** *(retrospective)*: Curtis labels 30-50 past runs: easy, long, tempo, threshold, strides,
-  hill sprints, short reps, track reps, race. Labels come from his memory and the workout title or laps, and are
-  given before he sees any Dieter score.
-- **Next-day legs** *(prospective)*: after each run, Dieter asks "how are your legs today?" (0-10) the next
-  morning, like the shoes prompt. Target: 40 rated days *(proposed)*, about 6-8 weeks. Old runs can't be rated
-  reliably from memory, so the fatigue result rests on these new ratings.
+- **Session labels**: Curtis labels 30-50 runs on a blind page (`/apps/trainer/labels`, `apps/trainer/labels.py`):
+  session type (easy, long, tempo, threshold, strides, hill sprints, short reps, track reps, race) and how many
+  strides or reps, with "not sure" allowed. The page never shows Dieter's efforts, counts or scores. Edits are kept
+  (`tr_run_labels` is append-only). The first queue is the 19 runs in Dieter whose Strava title or description
+  mentions strides, plus the Nov 28, 2026 18x400 as a control. He adds other runs by date.
+- **Detector**: frozen at speed.py VERSION 13 (commit `ee7126e`), kept as `apps/trainer/capstone_v13.py`.
+  `tests/test_capstone.py` fails if that file changes. Trainer's live detector can keep improving.
 
 **Split**
 
-- Detection rules are designed on the first half of the labelled runs (by date), then frozen.
-- They are scored once on the second half. Next-day ratings are only analysed after the score is frozen.
+- The v13 detector was tuned on his past runs, so H1 on labelled past runs is **exploratory**. The
+  **confirmatory** H1 test uses only runs from Dec 2, 2026 on, labelled the same way, scored with the frozen v13.
+- Leg load weights are set on past runs only, then frozen before the forward runs are scored.
 
 **Hypotheses and measures**
 
 | | Hypothesis | Measure | Counts against it |
 | --- | --- | --- | --- |
-| H1 | The rules find the hard efforts (strides, reps, sprints) | Per-effort recall and precision against the laps and labels on held-out runs | Recall or precision below 0.85 *(proposed)* |
+| H1 | The rules find the hard efforts (strides, reps, sprints) | Per-effort recall and precision: frozen v13's count of strides/reps vs his labelled count, on runs from Dec 2, 2026 on | Recall or precision below 0.85 |
 | H2 | Relative Effort underrates short intense sessions | Relative Effort per minute: short intense sessions vs easy runs of similar length | Short intense sessions already score clearly higher |
-| H3 | The new score tracks next-day legs better | Rank correlation with next-day legs: new score vs Relative Effort vs HR-only load (TRIMP) vs duration | New score no better than the best baseline |
 
-The baselines include Dieter's own HR load score and plain duration, not just Strava's number, so the comparison
-isn't set up to win.
+H2 is also checked against Dieter's own HR load score, so the result isn't only about Strava's number.
 
-**Acceptance checks** *(proposed)*
+**Acceptance checks** (signed off Dec 2, 2026)
 
-1. H1 holds on held-out runs (recall and precision ≥ 0.85).
-2. H3: the new score's correlation with next-day legs beats the best baseline, with the interval reported. If it
-   doesn't, the write-up says so and narrows the claim.
+1. H1 holds on runs from Dec 2, 2026 on (recall and precision ≥ 0.85), with the frozen v13 detector.
+2. H2 is reported with its effect size and interval, whichever way it comes out.
 3. Every number and chart in the write-up is rebuilt by one command from the stored data.
 4. The write-up passes the Strava data rules above (reviewer checks).
 5. The score shows on the run page and in weekly load, and the 18x400 track session (Nov 28, 2026) is flagged as
@@ -80,17 +81,18 @@ From each run's streams, after smoothing GPS pace and adjusting for grade:
   count for more than their few minutes suggest.
 - **HR lag**: short efforts don't raise HR much, which is why HR-based scores miss them. Effort detection uses
   pace, not HR.
-- **Next-day warning** when leg load is high, compared with his own recent sessions.
+- **High leg load flag** when leg load is high compared with his own recent sessions. It's a guide, not a
+  validated fatigue warning (no fatigue data is collected).
 
 Weights are set on the design half only, then frozen.
 
 ## Steps
 
-1. Curtis signs off this brief (acceptance checks and targets).
-2. Add the next-day legs prompt, so ratings start building now.
-3. Curtis labels past runs (a quick labelling page in Trainer).
-4. Build detection and the score on the design half, then freeze.
-5. Score the held-out half and, once there are enough ratings, run the H2/H3 analysis.
+1. ~~Curtis signs off this brief.~~ Done Dec 2, 2026.
+2. ~~Next-day legs prompt.~~ Dropped Dec 2, 2026 (see review log).
+3. Curtis labels runs on `/apps/trainer/labels`.
+4. Build the leg load score on labelled past runs, then freeze it. Run H1 (exploratory) and H2 on past runs.
+5. Keep labelling new runs; run the confirmatory H1 on runs from Dec 2, 2026 on.
 6. Write up: method, results, limitations, data note.
 7. Independent review, fixes, Curtis's sign-off (review process steps 4-6).
 
@@ -99,3 +101,8 @@ Weights are set on the design half only, then frozen.
 | Date | Step | Who | Outcome |
 | --- | --- | --- | --- |
 | 2026-11-28 | Brief drafted | Claude | Waiting for Curtis's sign-off |
+| 2026-12-02 | Sign-off | Curtis | Signed off as written (recall/precision ≥ 0.85) |
+| 2026-12-02 | Amendment 1 | Curtis | H1 tested forward: speed.py v13 was tuned on his past runs, so it's frozen (`capstone_v13.py`, commit `ee7126e`) and H1 is confirmatory only on runs from Dec 2 on; past runs are exploratory |
+| 2026-12-02 | Amendment 2 | Curtis | Labels include strides/rep counts, entered on a blind page |
+| 2026-12-02 | Amendment 3 | Curtis | H3 and the next-day legs prompt dropped: he doesn't want a daily question. Claim narrowed to H1 + H2; leg load not validated against fatigue |
+| 2026-12-02 | Disclosure | Claude | While building the label queue, Claude saw v13's stride counts on the 19 seed runs (not shown to Curtis). Nothing was tuned on them |

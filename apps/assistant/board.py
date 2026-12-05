@@ -1,0 +1,166 @@
+"""The work board (docs/work_board_plan.md): every active project as a panel, with where it stands, its next action
+and who it's waiting on, so the kitchen screen prompts him to continue and Claude's scheduled sessions know what
+to pick up.
+
+Built from Assistant's projects (database.py: projects, notes, recommended_actions) plus two additive tables:
+- assistant_board: per project, who it's waiting on (you / claude / nobody) and why, and the open question if
+  Claude asked him one.
+- assistant_claude_runs: each scheduled Claude session's report (when, what it did, what's next).
+
+A question Claude asks goes to his For you list (core/notify) with a push; tapping it opens the project with Ask
+Dieter already asking it. His answer is saved on the project as a note and the project goes back to Claude.
+"""
+
+import hashlib
+import time
+from urllib.parse import quote
+
+from database import get_current_user_id
+
+WAITING = {"you": "Waiting on you", "claude": "Claude's on it", "nobody": "Ready to pick up"}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS assistant_board (
+    user_id INTEGER NOT NULL,
+    project_id INTEGER NOT NULL,
+    waiting_on TEXT DEFAULT 'nobody',
+    waiting_note TEXT DEFAULT '',
+    question TEXT DEFAULT '',
+    updated_at REAL,
+    PRIMARY KEY (user_id, project_id)
+);
+CREATE TABLE IF NOT EXISTS assistant_claude_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    at REAL,
+    summary TEXT DEFAULT '',
+    project_id INTEGER
+);
+"""
+
+
+class Invalid(ValueError):
+    pass
+
+
+class Board:
+    def __init__(self, db):
+        self.db, self._ready = db, False
+
+    def _conn(self):
+        """The connection, with the tables made on first use (after the live database is restored, not before)."""
+        conn = self.db.connect()
+        if not self._ready:
+            conn.executescript(SCHEMA)
+            self.db._commit()
+            self._ready = True
+        return conn
+
+    def _user(self):
+        user = get_current_user_id()
+        if not user:
+            raise Invalid("Sign in first.")
+        return user
+
+    def _project(self, project_id):
+        """One of his projects (get_project_by_id only finds his own, or ones shared with him)."""
+        try:
+            project = self.db.get_project_by_id(int(project_id))
+        except (TypeError, ValueError):
+            project = None
+        if not project:
+            raise Invalid(f"There's no project {project_id}.")
+        return dict(project)
+
+    def state(self, project_id):
+        row = self._conn().execute("SELECT * FROM assistant_board WHERE user_id = ? AND project_id = ?",
+                                        (self._user(), project_id)).fetchone()
+        return dict(row) if row else {"waiting_on": "nobody", "waiting_note": "", "question": "", "updated_at": None}
+
+    def set_waiting(self, project_id, waiting_on, note="", question=""):
+        project = self._project(project_id)
+        if waiting_on not in WAITING:
+            raise Invalid("waiting_on is you, claude or nobody.")
+        conn = self._conn()
+        conn.execute(
+            "INSERT INTO assistant_board (user_id, project_id, waiting_on, waiting_note, question, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, project_id) DO UPDATE SET waiting_on = excluded.waiting_on, "
+            "waiting_note = excluded.waiting_note, question = excluded.question, updated_at = excluded.updated_at",
+            (self._user(), project["id"], waiting_on, " ".join(str(note or "").split())[:300],
+             " ".join(str(question or "").split())[:500], time.time()))
+        self.db._commit()
+        return project
+
+    def ask(self, notify, project_id, question):
+        """Claude needs him: the project waits on him, and the question goes to For you with a push."""
+        question = " ".join(str(question or "").split())[:500]
+        if not question:
+            raise Invalid("What's the question?")
+        project = self.set_waiting(project_id, "you", f"A question from Claude", question)
+        key = "ask:%s:%s" % (project["id"], hashlib.sha1(question.encode()).hexdigest()[:10])
+        notify.post(self._user(), "assistant", key, f"{project['name']}: {question}"[:200],
+                    url=f"/projects/{project['id']}?dieter_asks={quote(question)}", kind="question", push=True,
+                    body="Claude is waiting on this. Tap to answer.")
+        return project
+
+    def answer(self, notify, project_id, answer):
+        """His answer: a note on the project, the question closed, and the project back to Claude."""
+        answer = " ".join(str(answer or "").split())[:2000]
+        if not answer:
+            raise Invalid("What did he say?")
+        project = self._project(project_id)
+        asked = self.state(project["id"]).get("question") or ""
+        self.db.add_note(project["id"], (f"Claude asked: {asked}\nCurtis: {answer}" if asked else f"Curtis: {answer}"))
+        # Every question of this project's leaves For you, not only the latest (an earlier one could be left behind).
+        notify.done_prefix(self._user(), "ask:%s:" % project["id"])
+        self.set_waiting(project["id"], "claude", "He answered; Claude picks it up next.")
+        return project
+
+    def report(self, summary, project_id=None):
+        """A scheduled Claude session says what it did (and on which project), for "Claude is on ..."."""
+        summary = " ".join(str(summary or "").split())[:600]
+        if not summary:
+            raise Invalid("What did you do?")
+        if project_id is not None:
+            self._project(project_id)
+        conn = self._conn()
+        conn.execute("INSERT INTO assistant_claude_runs (user_id, at, summary, project_id) VALUES (?, ?, ?, ?)",
+                     (self._user(), time.time(), summary, project_id))
+        self.db._commit()
+
+    def last_runs(self, limit=3):
+        rows = self._conn().execute(
+            "SELECT * FROM assistant_claude_runs WHERE user_id = ? ORDER BY at DESC LIMIT ?",
+            (self._user(), limit)).fetchall()
+        return [dict(r, ago=_ago(r["at"])) for r in rows]
+
+    def panels(self):
+        """Every active project as a panel, waiting-on-you first, then Claude's, then the rest."""
+        out = []
+        for project in (dict(r) for r in self.db.get_all_projects()):
+            actions = [dict(a) for a in self.db.get_open_recommended_actions(project["id"])]
+            notes = sorted((dict(n) for n in self.db.get_notes(project["id"])),  # newest first, ties by id
+                           key=lambda n: (str(n.get("created_at") or ""), n.get("id") or 0), reverse=True)
+            st = self.state(project["id"])
+            out.append({
+                "id": project["id"], "name": project["name"],
+                "next": actions[0]["action"] if actions else "",
+                "open": len(actions),
+                "latest": (notes[0].get("content") or "").strip().splitlines()[0][:240] if notes else "",
+                "latest_when": str(notes[0].get("created_at") or "")[:10] if notes else "",
+                "waiting_on": st["waiting_on"], "waiting_label": WAITING.get(st["waiting_on"], ""),
+                "waiting_note": st["waiting_note"], "question": st["question"],
+                "url": (f"/projects/{project['id']}?dieter_asks={quote(st['question'])}"
+                        if st["waiting_on"] == "you" and st["question"] else f"/projects/{project['id']}"),
+            })
+        order = {"you": 0, "claude": 1, "nobody": 2}
+        return sorted(out, key=lambda p: (order.get(p["waiting_on"], 3), -p["open"]))
+
+
+def _ago(at):
+    minutes = int((time.time() - (at or 0)) / 60)
+    if minutes < 60:
+        return f"{max(minutes, 1)} min ago"
+    if minutes < 48 * 60:
+        return f"{minutes // 60} h ago"
+    return f"{minutes // (24 * 60)} days ago"

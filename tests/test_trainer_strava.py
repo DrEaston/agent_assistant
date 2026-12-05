@@ -732,6 +732,11 @@ class StrideTests(SyncTests):
         conn.commit()
         picture = connector.speed_picture({"weeks": 8})
         self.assertEqual(len(picture["weeks"]), 8)
+        week = picture["this_week"]
+        self.assertEqual(week["monday"], monday.isoformat())
+        if week["safe_limit"]:
+            self.assertEqual(week["speed_points_left"], max(0, round(week["safe_limit"] - (week["speed_points_so_far"]
+                                                                                              or 0))))
         self.assertTrue(picture["recent_runs"])
         run_id = picture["recent_runs"][0]["run_id"]
         one = connector.run({"run_id": run_id})
@@ -740,3 +745,29 @@ class StrideTests(SyncTests):
         day = one["runs"][0]["date"]
         self.assertTrue(connector.run({"date": day})["runs"])
         self.assertEqual(connector.run({"date": (monday + timedelta(days=30)).isoformat()})["runs"], [])
+        # A workout he hasn't run yet: paces and speed points from the formulas, and his own planned times scored
+        planned = connector.workout_paces({"rounds": 3, "sets": [
+            {"reps": 4, "metres": 300, "intensity": "sprint", "seconds": 50},
+            {"reps": 2, "metres": 1000, "intensity": "threshold"}]})
+        self.assertEqual(len(planned["dieters_targets"]["sets"]), 2)
+        self.assertIn("3 ×", planned["workout"])
+        self.assertEqual(planned["paces_per"], "mile")
+        if planned["threshold_pace"]:
+            self.assertIsNotNone(planned["dieters_targets"]["speed_points"])
+            self.assertTrue(planned["at_your_times"]["sets"][0]["target"].startswith("50 s each ("))
+            km = connector.workout_paces({"unit": "km", "sets": [{"reps": 4, "metres": 300, "intensity": "mile"}]})
+            self.assertIn("/km", km["dieters_targets"]["sets"][0]["target"])
+        self.assertIn("trainer_workout_paces", [t["name"] for t in connector.tools().list()])
+        added = connector.add_coach_workout({"title": "300s and 1000s", "rounds": 3, "date": "2026-12-02",
+                                             "sets": [{"reps": 4, "metres": 300, "intensity": "sprint"},
+                                                      {"reps": 2, "metres": 1000, "intensity": "threshold"}]})
+        self.assertEqual((added["title"], added["date"], added["from"]), ("300s and 1000s", "2026-12-02",
+                                                                           "your coach"))
+        self.assertIn("/apps/trainer/my-coach#workout-", added["url"])
+        timed = connector.set_rep_times({"times": [{"set_number": 1, "seconds": 56}]})
+        self.assertEqual(timed["workout_id"], added["workout_id"])
+        self.assertTrue(timed["sets"][0]["target"].startswith("56 s each"))
+        self.assertIn("own pace", timed["his_changes"])
+        from core.connector.tools import ToolError
+        with self.assertRaises(ToolError):
+            connector.add_coach_workout({"sets": []})

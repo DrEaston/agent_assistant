@@ -58,6 +58,8 @@ The script deploys with:
 - Cloud Storage bucket: `<project-id>-dieter-data` by default
 - Cloud Storage prefix: `dieter` by default
 - OpenAI API key: Secret Manager secret `dieter-openai-api-key`
+- Memory key (encrypts restricted memory notes): Secret Manager secret `dieter-memory-key`, mounted as
+  `DIETER_MEMORY_KEY` (see "Dieter's memory key" below)
 - optional account registration code: `DIETER_REGISTRATION_CODE`
 
 If `OPENAI_API_KEY` is set in your terminal, it is passed to Cloud Run.
@@ -123,3 +125,89 @@ For heavier production use, move:
 
 - database from SQLite snapshots to Cloud SQL or Firestore
 - file serving from local restored files to direct Cloud Storage-backed URLs
+
+## Dieter's memory key
+
+Restricted memory notes (core/memory, docs/dieter_memory_plan.md) are encrypted with `DIETER_MEMORY_KEY`. The database
+and its backups hold only the encrypted text. Set it up once, in Cloud Shell:
+
+```bash
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '\n' > memory-key.txt
+gcloud secrets create dieter-memory-key --project recipes-442702 --data-file=memory-key.txt
+rm memory-key.txt
+SA=$(gcloud run services describe dieter --region us-central1 --project recipes-442702 \
+  --format 'value(spec.template.spec.serviceAccountName)')
+SA=${SA:-406739570356-compute@developer.gserviceaccount.com}
+gcloud secrets add-iam-policy-binding dieter-memory-key --project recipes-442702 \
+  --member "serviceAccount:$SA" --role roles/secretmanager.secretAccessor
+gcloud run services update dieter --region us-central1 --project recipes-442702 \
+  --update-secrets DIETER_MEMORY_KEY=dieter-memory-key:latest
+```
+
+Never change or delete this secret: restricted notes saved with one key can't be read with another, and there is no
+way to get them back. Preview copies of the site don't get the key, so restricted notes stay locked there.
+
+## Push notifications and the hourly clock
+
+Push to his phone (core/notify/push.py) needs a VAPID key, `DIETER_PUSH_KEY`. The hourly clock is a Cloud Scheduler
+job that calls `/cron/notify-tick` with `DIETER_CRON_TOKEN`: it reads new runs, posts recovery check-ins and to-dos
+due today, takes merged pull requests off For you, and sends pushes (quiet 9 pm to 7 am). Set both up once, in Cloud
+Shell:
+
+```bash
+P=recipes-442702; R=us-central1
+openssl ecparam -name prime256v1 -genkey -noout -out push-key.pem
+gcloud secrets create dieter-push-key --project $P --data-file=push-key.pem && rm push-key.pem
+openssl rand -hex 32 | tr -d '\n' > cron-token.txt
+gcloud secrets create dieter-cron-token --project $P --data-file=cron-token.txt
+SA=$(gcloud run services describe dieter --region $R --project $P --format 'value(spec.template.spec.serviceAccountName)')
+SA=${SA:-406739570356-compute@developer.gserviceaccount.com}
+for S in dieter-push-key dieter-cron-token; do
+  gcloud secrets add-iam-policy-binding $S --project $P --member "serviceAccount:$SA" \
+    --role roles/secretmanager.secretAccessor
+done
+gcloud run services update dieter --region $R --project $P \
+  --update-secrets DIETER_PUSH_KEY=dieter-push-key:latest,DIETER_CRON_TOKEN=dieter-cron-token:latest
+gcloud services enable cloudscheduler.googleapis.com --project $P
+gcloud scheduler jobs create http dieter-notify-tick --project $P --location $R --schedule "0 * * * *" \
+  --time-zone America/Phoenix --http-method POST --uri https://askdieter.ai/cron/notify-tick \
+  --headers "X-Dieter-Cron=$(cat cron-token.txt)"
+rm cron-token.txt
+```
+
+Then on his phone, in Chrome: askdieter.ai/notifications, "Turn on for this phone", and "Send a test". Changing the
+push key later turns push off on every phone until it's turned on again there.
+
+## Builds from the Chat page
+
+The Chat page's Build (core/chat/builds.py, `.github/workflows/claude-chat.yml`) needs three things, once:
+`DIETER_GITHUB_TOKEN` (Dieter starts the workflow with it), `DIETER_BUILD_TOKEN` (the workflow's calls back to
+Dieter; Dieter and GitHub both have it) and `CLAUDE_CODE_OAUTH_TOKEN` (Claude Code on his Claude subscription).
+
+1. On github.com: Settings → Developer settings → Fine-grained tokens → Generate new token. Name "Dieter builds",
+   expiry a year, Repository access: only `DrEaston/agent_assistant`, Permissions: Actions "Read and write". Copy it.
+2. In Cloud Shell (it has `gh`, `npx` and `gcloud`):
+
+```bash
+P=recipes-442702; R=us-central1; REPO=DrEaston/agent_assistant
+read -rsp "Paste the GitHub token: " GHT; echo
+printf %s "$GHT" | gcloud secrets create dieter-github-token --project $P --data-file=-
+openssl rand -hex 32 | tr -d '\n' > build-token.txt
+gcloud secrets create dieter-build-token --project $P --data-file=build-token.txt
+SA=$(gcloud run services describe dieter --region $R --project $P --format 'value(spec.template.spec.serviceAccountName)')
+SA=${SA:-406739570356-compute@developer.gserviceaccount.com}
+for S in dieter-github-token dieter-build-token; do
+  gcloud secrets add-iam-policy-binding $S --project $P --member "serviceAccount:$SA" \
+    --role roles/secretmanager.secretAccessor
+done
+gcloud run services update dieter --region $R --project $P \
+  --update-secrets DIETER_GITHUB_TOKEN=dieter-github-token:latest,DIETER_BUILD_TOKEN=dieter-build-token:latest
+gh auth login   # GitHub.com, HTTPS, log in with a web browser
+gh secret set DIETER_BUILD_TOKEN -R $REPO < build-token.txt && rm build-token.txt
+npx -y @anthropic-ai/claude-code setup-token   # sign in with his Claude account; it prints a long token
+read -rsp "Paste the Claude token: " CT; echo
+printf %s "$CT" | gh secret set CLAUDE_CODE_OAUTH_TOKEN -R $REPO
+unset GHT CT
+```
+
+To check: a Chat conversation, type "say hello from Claude Code", tap Build. A reply arrives in a minute or two.

@@ -1,0 +1,248 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}{{ chat.title or "New chat" }}{% endblock %}
+{% block content %}
+{% call ui.page_header(chat.title or "New chat", crumbs=[("Chat", "/chat")]) %}
+<form method="post" action="/chat/new"><button type="submit">New chat</button></form>
+{{ ui.delete_button("/chat/" ~ chat.id ~ "/delete", prompt="Delete this conversation? It can't be brought back.") }}
+{% endcall %}
+<main class="wrap">
+  <div class="ask-lock row spread" id="chat-lock" hidden>
+    <span class="small muted" id="chat-lock-text"></span>
+    <button type="button" class="quiet" id="chat-lock-button"></button>
+  </div>
+  <div class="chat-log" id="chat-log" aria-live="polite">
+    <p class="muted small" id="chat-hint"{% if messages %} hidden{% endif %}>Ask anything, think out loud, or tell Dieter what to change. Dieter uses your apps and what it remembers about you.</p>
+  </div>
+  <p class="small muted" id="chat-building" role="status" hidden></p>
+  <form class="chat-compose" id="chat-form">
+    <label class="visually-hidden" for="chat-input">Message to Dieter</label>
+    <textarea id="chat-input" rows="1" placeholder="Message Dieter…"></textarea>
+    <div class="stack">
+      <button type="submit" class="primary" id="chat-send">Send</button>
+      <button type="button" id="chat-build" title="Send straight to Claude Code: build, fix, approve or merge">Build</button>
+    </div>
+  </form>
+  {% if not builds_ready %}<p class="small muted">Build sends a message straight to Claude Code once it's set up (docs/chat_plan.md).</p>{% endif %}
+</main>
+{% endblock %}
+{% block after %}
+<script>
+(function () {
+  const CHAT_ID = {{ chat.id | tojson }};
+  const SAVED = {{ messages | tojson }};
+  let running = {{ running | tojson }};
+  let lastId = SAVED.reduce((n, m) => Math.max(n, m.id || 0), 0);
+  const $ = (id) => document.getElementById(id);
+  const log = $("chat-log"), input = $("chat-input"), form = $("chat-form"), send = $("chat-send");
+  // Phones: the box sits in the dock where Ask Dieter's bar usually is (wide screens keep it under the conversation).
+  const slot = $("dock-compose");
+  if (slot && !window.matchMedia("(min-width: 900px)").matches) { slot.appendChild(form); document.body.classList.add("chat-docked"); }
+  const UNSENT = "dieter-chat-unsent-" + CHAT_ID;   // a message on its way: resent if the page reloads (a deploy)
+  const UNLOCK_KEY = "dieter-memory-unlock";        // the same grant as Ask Dieter's Unlock button
+
+  function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+  function inline(s) {
+    return s.replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
+      .replace(/\[([^\]]+)\]\(((?:https?:\/\/|\/)[^)\s]+)\)/g, (m, t, u) => `<a href="${u}"${u.startsWith("/") ? "" : ' target="_blank" rel="noopener"'}>${t}</a>`);
+  }
+  // Simple formatting: paragraphs, lists, headings, bold, links, code. Escaped first, so nothing else gets through.
+  function format(text) {
+    const out = [], lines = esc(text).split("\n");
+    let list = null, para = [], code = null;
+    const flushPara = () => { if (para.length) out.push("<p>" + inline(para.join("<br>")) + "</p>"); para = []; };
+    const flushList = () => { if (list) out.push(`<${list.tag}>` + list.items.map((i) => "<li>" + inline(i) + "</li>").join("") + `</${list.tag}>`); list = null; };
+    for (const line of lines) {
+      if (code !== null) {
+        if (/^```/.test(line)) { out.push("<pre><code>" + code.join("\n") + "</code></pre>"); code = null; } else code.push(line);
+        continue;
+      }
+      if (/^```/.test(line)) { flushPara(); flushList(); code = []; continue; }
+      const bullet = line.match(/^\s*[-*•]\s+(.*)$/), num = line.match(/^\s*\d+[.)]\s+(.*)$/), head = line.match(/^#{1,4}\s+(.*)$/);
+      if (bullet || num) {
+        flushPara();
+        const tag = bullet ? "ul" : "ol";
+        if (!list || list.tag !== tag) { flushList(); list = { tag, items: [] }; }
+        list.items.push((bullet || num)[1]);
+      } else if (head) { flushPara(); flushList(); out.push("<h3>" + inline(head[1]) + "</h3>"); }
+      else if (!line.trim()) { flushPara(); flushList(); }
+      else { flushList(); para.push(line); }
+    }
+    if (code !== null) out.push("<pre><code>" + code.join("\n") + "</code></pre>");
+    flushPara(); flushList();
+    return out.join("");
+  }
+
+  function follow() { window.scrollTo(0, document.body.scrollHeight); }
+  function bubble(role, text) {
+    $("chat-hint").hidden = true;
+    const el = document.createElement("div");
+    el.className = "chat-msg " + (role === "user" ? "me" : "dieter");
+    if (role === "user") el.textContent = text; else el.innerHTML = format(text);
+    log.appendChild(el);
+    return el;
+  }
+  function extras(actions) {
+    for (const a of actions || []) {
+      if (a.type === "proposal" && a.card) {
+        const box = document.createElement("div");
+        box.className = "chat-msg card-msg";
+        box.innerHTML = DieterActions.proposalCard(a.card);
+        log.appendChild(box);
+      } else if (a.type === "build" && (a.pull_request || a.run_url)) {
+        const p = document.createElement("div");
+        p.className = "chat-msg dieter";
+        const pr = a.pull_request ? `<a class="ask-link" href="https://github.com/DrEaston/agent_assistant/pull/${Number(a.pull_request)}" target="_blank" rel="noopener">Pull request #${Number(a.pull_request)} ›</a>` : "";
+        p.innerHTML = pr || `<a class="ask-link" href="${esc(a.run_url)}" target="_blank" rel="noopener">What Claude did ›</a>`;
+        if (a.run_url && !/^https:\/\/github\.com\//.test(a.run_url)) p.innerHTML = pr;
+        if (p.innerHTML) log.appendChild(p);
+      } else if (a.type === "navigate" && a.url && a.url.startsWith("/") && !a.url.startsWith("//")) {
+        const p = document.createElement("div");
+        p.className = "chat-msg dieter";
+        p.innerHTML = `<a class="ask-link" href="${esc(a.url)}">Open ${esc(a.title || "the page")} ›</a>`;
+        log.appendChild(p);
+      }
+    }
+  }
+
+  function grant() {
+    try {
+      const g = JSON.parse(sessionStorage.getItem(UNLOCK_KEY) || "null");
+      if (g && g.until > Date.now()) return g;
+      sessionStorage.removeItem(UNLOCK_KEY);
+    } catch (e) {}
+    return null;
+  }
+  let memory = { restricted: 0, minutes: 30 };
+  function showLock() {
+    const g = grant();
+    $("chat-lock").hidden = !memory.restricted && !g;
+    $("chat-lock-text").textContent = g ? "Restricted memories unlocked for this chat."
+      : memory.restricted + " restricted " + (memory.restricted === 1 ? "memory" : "memories") + " hidden from Dieter.";
+    $("chat-lock-button").textContent = g ? "Lock" : "Unlock for " + memory.minutes + " min";
+  }
+  $("chat-lock-button").addEventListener("click", async () => {
+    const g = grant();
+    try {
+      if (g) {
+        sessionStorage.removeItem(UNLOCK_KEY);
+        await fetch("/memory/api/lock", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: g.token }) });
+      } else {
+        const r = await fetch("/memory/api/unlock", { method: "POST" });
+        const data = await r.json();
+        if (r.ok) sessionStorage.setItem(UNLOCK_KEY, JSON.stringify({ token: data.token, until: Date.now() + data.minutes * 60000 }));
+      }
+    } catch (e) {}
+    showLock();
+  });
+  fetch("/memory/api/status").then((r) => r.ok ? r.json() : null).then((d) => { if (d) Object.assign(memory, d); showLock(); }).catch(() => {});
+
+  // Sending: each message has an id, so sending it again (after a lost connection or a deploy) is safe.
+  let busy = false;
+  // Claude Code's replies arrive on their own (core/chat/builds.py): look for them while a build is running.
+  let polling = false;
+  function take(messages) {  // new messages: show Claude Code's replies (the rest are already on screen)
+    for (const m of messages) {
+      lastId = Math.max(lastId, m.id);
+      if ((m.do || []).some((a) => a.type === "build")) { bubble(m.role, m.text); extras(m.do); follow(); }
+    }
+  }
+  async function poll() {
+    if (polling) return;
+    polling = true;
+    const status = $("chat-building");
+    while (true) {
+      try {
+        const r = await fetch(`/chat/api/${CHAT_ID}/since?after=${lastId}`);
+        if (r.ok) {
+          const data = await r.json();
+          take(data.messages);
+          running = data.running.length;
+          status.hidden = !running;
+          status.textContent = running ? (running > 1 ? running + " builds: " : "") + data.running.map((b) => b.status).join(", ") + "… (it'll reply here)" : "";
+          if (!running) break;
+        }
+      } catch (e) {}
+      await new Promise((ok) => setTimeout(ok, 6000));
+    }
+    polling = false;
+  }
+
+  async function deliver(msg, waiting) {
+    busy = true; send.disabled = true; $("chat-build").disabled = true;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const g = grant();
+        const r = await fetch(`/chat/api/${CHAT_ID}/send`, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: msg.text, client_id: msg.id, memory_unlock: g ? g.token : "", build: !!msg.build }) });
+        const data = await r.json().catch(() => ({}));
+        if (r.ok) {
+          waiting.classList.remove("waiting"); waiting.innerHTML = format(data.reply);
+          extras(data.do);
+          if (data.building) setTimeout(poll, 3000);
+          break;
+        }
+        if (r.status < 500 && r.status !== 429) { waiting.classList.add("failed"); waiting.textContent = data.error || "That didn't go through."; break; }
+        if (attempt >= 2) { waiting.classList.add("failed"); waiting.textContent = (data.error || "Dieter didn't answer.") + " It's saved; send it again when you're ready."; break; }
+      } catch (e) {  // offline, or Dieter is restarting: wait and try again
+        waiting.textContent = attempt ? "Still trying… (Dieter may be updating)" : "Reconnecting…";
+        if (attempt >= 20) { waiting.classList.add("failed"); waiting.textContent = "Couldn't reach Dieter. Your message is kept and will send when you reload."; return finish(false); }
+      }
+      await new Promise((ok) => setTimeout(ok, Math.min(2000 * (attempt + 1), 10000)));
+    }
+    finish(true);
+  }
+  function finish(done) {
+    if (done) { try { localStorage.removeItem(UNSENT); } catch (e) {} }
+    busy = false; send.disabled = false; $("chat-build").disabled = false; follow();
+    fetch(`/chat/api/${CHAT_ID}/since?after=${lastId}`).then((r) => r.ok ? r.json() : null).then((d) => {
+      if (d) take(d.messages);  // what this exchange saved (and any reply that came meanwhile)
+    }).catch(() => {});
+  }
+  function start(msg) {
+    bubble("user", msg.text);
+    const waiting = bubble("assistant", "…");
+    waiting.classList.add("waiting");
+    follow();
+    deliver(msg, waiting);
+  }
+
+  function submit(build) {
+    const text = input.value.trim();
+    if (!text || busy) return;
+    const msg = { id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 64), text, build };
+    try { localStorage.setItem(UNSENT, JSON.stringify(msg)); } catch (e) {}
+    input.value = "";
+    start(msg);
+  }
+  form.addEventListener("submit", (e) => { e.preventDefault(); submit(false); });
+  $("chat-build").addEventListener("click", () => submit(true));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(min-width: 900px)").matches) { e.preventDefault(); form.requestSubmit(); }
+  });
+
+  // What's saved, then anything still on its way when the page last closed.
+  const savedIds = new Set();
+  for (const m of SAVED) {
+    if (m.role === "user" && m.client_id) savedIds.add(m.client_id);
+    bubble(m.role, m.text);
+    if (m.role === "assistant") extras(m.do);
+  }
+  let unsent = null;
+  try { unsent = JSON.parse(localStorage.getItem(UNSENT) || "null"); } catch (e) {}
+  const last = SAVED[SAVED.length - 1];
+  if (unsent && unsent.text) {
+    if (savedIds.has(unsent.id) && last && last.role === "assistant" && last.client_id !== unsent.id) {
+      try { localStorage.removeItem(UNSENT); } catch (e) {}  // answered already
+    } else if (savedIds.has(unsent.id)) {
+      const waiting = bubble("assistant", "…"); waiting.classList.add("waiting"); deliver(unsent, waiting);  // saved, not answered
+    } else start(unsent);
+  }
+  follow();
+  if (running) poll();
+  if (!SAVED.length) input.focus();
+})();
+</script>
+{% endblock %}

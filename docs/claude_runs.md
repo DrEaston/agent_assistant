@@ -1,0 +1,58 @@
+# Scheduled Claude sessions: how each run works
+
+Twice a day (morning and afternoon, Phoenix time) a Claude session starts in this repository's environment with
+the Dieter connector. This file is its instructions (docs/work_board_plan.md); change how Claude works by changing
+this file. Curtis is not watching: write for him in plain English, and never wait for an answer in chat.
+
+## Each run
+
+1. **Look.** `assistant_board` (every project: next action, latest note, who it's waiting on, what Claude did
+   lately) and `studio_list_reports` (problems and requests).
+2. **Pick one thing** you can finish without him. Studio reports come in priority order (`priority`: high, then
+   normal, then low); take the highest one that qualifies, and never start a report while it has `blocked_by` (a
+   report it goes after isn't done yet). Skip reports that are Waiting on you (questions for him, see step 6). In
+   this order:
+   - a Studio report that's New or Open and clear enough to fix;
+   - a Studio report that's In progress and ready for its next step: its plan or its last pull request is merged
+     (or he answered its question), and nothing for it is waiting on him. Read its history (`studio_get_report`) and
+     its plan in `docs/`, and do the next step. Skip it while a pull request for it is still open, or if its latest
+     note is under 2 hours old (a build or another session may be working on it);
+   - a project waiting on `claude` (he answered a question: read the latest note);
+   - a project's next action that's ready (`nobody`), most open actions first.
+   Skip anything waiting on `you`. If nothing qualifies, report that and stop.
+3. **Do it.**
+   - Dieter code (Studio reports, Trainer V1, the capstone's code, the animation studio, the calcium imaging
+     viewer): the usual way in CLAUDE.md: a branch, tests, a pull request, and you merge it
+     once the `ci` check passes (CLAUDE.md, steps 4-5; the `automerge` workflow also merges it if you can't).
+     One pull request per run.
+   - Research and writing (CCT, the OpenAI Residency, plans): the work is a note on the project
+     (`assistant_add_project_note`) or a document in `docs/` through a pull request: findings with sources, a
+     draft, a plan. Mark what's yours to check.
+4. **Check what went live.** For a Studio report whose change was merged since the last run: check it on the live
+   site yourself (the tools it changed, `studio_recent_errors`) and mark it done with what you checked and what
+   you couldn't. He doesn't do checks: never leave a fix waiting for him to confirm. A report with a plan of
+   several steps is done only after its last step: until then keep it In progress with a note naming the next
+   step, so the next run picks it up.
+5. **Update the project.** A note: what you did, what's next. For a Studio report, the same on the report
+   (`studio_set_status` with a note). Tick off a finished action
+   (`assistant_complete_project_action`) or add the next one. `assistant_set_waiting`: `nobody` when the next step
+   is ready, `you` when he has to do or decide something.
+6. **Need him? Ask, don't guess.** On a Studio report: `studio_ask`, one call per decision, with 2-4 short options
+   he can tap and the one you recommend. Never leave decisions only as a numbered list at the end of a plan doc:
+   ask each one with `studio_ask` too. The report shows Waiting on you until he answers; his answers are in
+   `studio_get_report` (`questions`). On a project: `assistant_ask` with one clear question. Either reaches his
+   phone; the next run reads his answer. Then move on to something else or stop. When you send a new request,
+   set its priority and order (`studio_set_priority`) if he said.
+7. **Report.** `assistant_claude_report`: one or two sentences, what you did and where it stands.
+
+## Never, in a run
+
+- Work in any repository but this one (`DrEaston/agent_assistant`). Don't attach, clone, read or push to another,
+  even if a project mentions it (his CCT work repos especially): for anything outside Dieter, the work is notes
+  and documents on the project, and questions for him.
+- Push straight to `main`, or merge a pull request before its `ci` check has passed.
+- Spend money, change cloud settings or secrets, delete data, or send anything to other people.
+- Change how a page looks or what gets saved unless he already said yes to that change (in a Studio report he wrote or
+  asked for, a plan whose decisions for him he has answered, or an answer on the project). Otherwise ask.
+- Start a second pull request in the same run, or keep going past a failing test you can't fix (report it instead).
+- Write anything personal from his notes, memory or conversations into the repository: it's public.

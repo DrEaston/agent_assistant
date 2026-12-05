@@ -11,7 +11,8 @@ from fastapi.responses import HTMLResponse
 from core import ui
 
 APP = {"id": "today", "title": "Dieter", "nav_label": "Today", "accent": "today"}
-_templates = ui.templates(Path(__file__).parent / "templates")
+# core/notify/templates: the "For you" list (shared with /notifications).
+_templates = ui.templates(Path(__file__).parent / "templates", Path(__file__).parents[2] / "core" / "notify" / "templates")
 
 
 def greeting(now):
@@ -67,7 +68,7 @@ def short_date(value):
 
 def render(*, user_name, now, thanksgiving=None, planned_meals=(), shopping=None, todos=(), focus=None,
            last_workout=None, playlist_drafts=0, report_url=None, studio=None, logbook=None,
-           media=None, training=None):
+           media=None, training=None, for_you=()):
     workout = None
     if last_workout:
         bits = [short_date(last_workout.get("started_at")), miles(last_workout.get("distance_meters"))]
@@ -91,6 +92,8 @@ def render(*, user_name, now, thanksgiving=None, planned_meals=(), shopping=None
         "logbook": logbook,
         # Media (core/media): pictures ChatGPT or Claude sent, waiting for his OK.
         "media": media,
+        # Everything waiting on him, from every app (core/notify): replaces the separate prompts that were here.
+        "for_you": list(for_you or []),
         # Trainer (apps/trainer/plan.py): today's planned sessions, if any.
         "training": training if training and (training.get("lines") or training.get("coach_new")) else None,
         "page_url": "/",

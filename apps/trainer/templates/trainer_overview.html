@@ -109,11 +109,19 @@
   </div>
   {% endcall %}
   {% endif %}
-  {% if checked and not trainer_viewing %}{% call ui.banner("ok") %}{{ "Saved. Thanks: it's on the run now." if checked == "saved" else "Skipped: Dieter won't ask about that run again." }}{% if after_run %} One more below.{% endif %}{% endcall %}{% endif %}
-  {% if after_run and not trainer_viewing %}
-  {% call ui.section("After your run", id="after-run") %}
-  {{ after.checkin(after_run[0], shoe_list, feels, "/apps/trainer") }}
-  {% if after_run | length > 1 %}<p class="small gap-above"><a href="/apps/trainer/shoes">{{ after_run | length - 1 }} more run{{ "s" if after_run | length > 2 }} waiting</a></p>{% endif %}
+  {% if recovery %}
+  {% call ui.section("How you've felt", id="recovery") %}
+  <div class="card flush">
+    {% for r in recovery %}
+    <div class="link-row">
+      <span class="label-stack">
+        <span class="small muted">{{ r.label }}{% if r.read %} · {{ r.read }}{% endif %}{% if r.where %} · {{ r.where }}{% endif %}</span>
+        <span>{{ r.answer }}</span>
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="small muted gap-above">Dieter asks after speed and threshold sessions, and every couple of days. Tell it any time in Ask Dieter.</p>
   {% endcall %}
   {% endif %}
     {% if getting.on %}
@@ -199,6 +207,17 @@
       <div class="spread"><h3 class="group-title">This week</h3>
         {% if sp.load_status %}<span class="monitor monitor-{{ 'over' if sp.work_over or sp.top_over else sp.load_status | replace(' ', '-') }}">{{ sp.load_status | capitalize }}{% if sp.speed_work is not none and sp.work_line %} · {{ "{:,}".format(sp.speed_work) }} of {{ "{:,}".format(sp.work_line) }}{% endif %}</span>{% endif %}</div>
       {% if (sp.work_over or sp.top_over) and wk.how_over %}{% call ui.banner("warn" if wk.how_over == "well over" else "info") %}{{ wk.times_line }}× the safe limit, {{ wk.how_over }}{% if wk.cause and wk.cause.id %}: mostly <a href="/apps/trainer/run/{{ wk.cause.id }}">{{ wk.cause.summary }}</a>{% endif %}.{% if wk.how_over == "well over" %} A jump like that is where injuries tend to come from; ease off and build up over a few weeks.{% endif %}{% endcall %}{% endif %}
+    {% if tank %}
+    <div class="tank-row">
+      {{ ui.tank(tank.left, tank.limit, planned=tank.planned, over_by=tank.over_by, unit="points left", label="Speed points left this week") }}
+      <div class="tank-text stack">
+        <p><strong>{{ "{:,}".format(tank.left) }}</strong> of <strong>{{ "{:,}".format(tank.limit) }}</strong> speed points left this week{% if tank.used %} <span class="muted">({{ "{:,}".format(tank.used) }} used)</span>{% endif %}.</p>
+        {% if tank.planned %}<p class="small">{{ tank.planned_names | join(", ") }} would use about <strong>{{ "{:,}".format(tank.planned) }}</strong> (the faded part){% if tank.after_planned >= 0 %}, leaving <strong>{{ "{:,}".format(tank.after_planned) }}</strong>{% else %}: <strong>{{ "{:,}".format(-tank.after_planned) }} over</strong> the safe limit{% endif %}.</p>{% endif %}
+        {% if tank.over_by %}<p class="small">Over the safe limit by {{ "{:,}".format(tank.over_by) }}: keep the rest of the week easy.</p>{% endif %}
+        <p class="small muted">The ring empties as you run faster than threshold pace this week. It refills on Monday.</p>
+      </div>
+    </div>
+    {% endif %}
     {% if sp.figure %}{% set g = sp.figure %}
     <figure class="speed-figure" aria-label="This week's speed load against your speed fitness, safe limit and speed advantage">
       <svg viewBox="0 0 300 70" role="img" aria-label="Speed load {{ sp.speed_work or 0 }}; speed fitness {{ sp.speed_fitness or 'not yet' }}; safe limit {{ sp.work_line or 'not yet' }}; speed advantage {{ sp.advantage_m or 'not yet' }} m">
@@ -278,7 +297,7 @@
     {% endif %}
     {% set bars = [] %}{% for w in sp.weeks %}{% set _ = bars.append({"label": w.label, "value": w.speed_work or 0, "current": loop.last, "limit": w.work_line}) %}{% endfor %}
     {{ ui.bar_chart(bars, sp.work_max, unit=" points", label="Speed load per week, last 16 weeks") }}
-    <p class="small muted">Speed load per week. The dashed mark over each week is its safe limit (2 × speed fitness); bars past it are marked.</p>
+    <p class="small muted">Speed load per week. The dashed mark over each week is its safe limit (1.5 × speed fitness); bars past it are marked.</p>
     {% set tbars = [] %}{% for w in sp.weeks %}{% set _ = tbars.append({"label": w.label, "value": w.near_top, "current": loop.last, "limit": w.top_line}) %}{% endfor %}
     {{ ui.bar_chart(tbars, sp.top_max, unit=" m", label="Near-sprint running per week, last 16 weeks") }}
     <p class="small muted">Near-sprint running per week (metres), with its safe limit.</p>

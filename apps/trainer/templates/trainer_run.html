@@ -17,7 +17,7 @@
     {% if r.groups %}<p><strong>{% for g in r.groups %}{{ g.text }}{{ "; " if not loop.last }}{% endfor %}</strong></p>
     {% elif r.has_series %}<p class="muted">An easy run: nothing faster than your fast-running line.</p>{% endif %}
     {% if r.map %}<div class="row"><a class="button quiet" href="/apps/trainer/run/{{ r.id }}/share">Screenshot</a></div>{% endif %}
-    {% if not r.has_series %}{% call ui.banner("info") %}The details for this run haven't been read from Strava yet. Tap Sync now on the Log page.{% endcall %}{% endif %}
+    {% if not r.has_series %}{% call ui.banner("info") %}The details for this run couldn't be read from Strava just now. Try again in a few minutes.{% endcall %}{% endif %}
   </div>
 
   {% if checkin_run and not trainer_viewing %}
@@ -34,10 +34,14 @@
 
   {% if r.samples %}
   {% call ui.section("Route and speed") %}
-  <div class="explore" id="explore">
+  <div class="explore" id="explore" aria-label="Route and speed">
+    <div class="explore-top">
+      <strong>{{ r.title }}</strong>
+      <button type="button" id="ex-close">Done</button>
+    </div>
     {% if r.map %}
     <figure class="card explore-map" aria-label="Route">
-      <svg viewBox="0 0 {{ r.map.w }} {{ r.map.h }}" role="img" aria-label="Route of the run; the dot shows where you were">
+      <svg id="ex-map" viewBox="0 0 {{ r.map.w }} {{ r.map.h }}" role="img" aria-label="Route of the run; the dot shows where you were">
         {# faster colours drawn last, so they sit on top of slower running over the same ground #}
         {% if r.map.heat %}<polyline class="route-casing" points="{{ r.map.path }}"></polyline>
         {% for seg in r.map.heat|sort(attribute="step") %}<polyline class="route-heat heat-{{ seg.step }}" points="{{ seg.points }}"></polyline>{% endfor %}
@@ -48,7 +52,7 @@
         <circle class="route-finish" cx="{{ r.map.finish[0] }}" cy="{{ r.map.finish[1] }}" r="6"><title>Finish</title></circle>
         <circle class="route-dot" id="ex-dot" cx="0" cy="0" r="9" visibility="hidden"></circle>
       </svg>
-      <figcaption class="small muted">{% if r.map.key %}Coloured by pace: read any stretch's pace off the key below. {% else %}Fast stretches are highlighted. {% endif %}Green dot is the start, the outlined dot the finish.
+      <figcaption class="small muted"><span class="explore-hint">{% if r.map.key %}Coloured by pace: read any stretch's pace off the key below. {% else %}Fast stretches are highlighted. {% endif %}Green dot is the start, the outlined dot the finish.</span>
       {% if r.map.key %}{{ ui.heat_key(r.map.key, tag="div") }}{% endif %}</figcaption>
     </figure>
     {% endif %}
@@ -69,8 +73,9 @@
       <div class="row">
         <button type="button" id="ex-zoom">Zoom in</button>
         <button type="button" id="ex-all" disabled>Whole run</button>
+        <button type="button" class="explore-expand" id="ex-full">Full screen</button>
       </div>
-      <p class="small muted">Tap a fast stretch's number below to zoom to it. On a computer you can also drag across the graph.</p>
+      <p class="small muted explore-hint">Tap the map or Full screen to see the map and graph together. Tap a fast stretch's number below to zoom to it. On a computer you can also drag across the graph.</p>
     </div>
   </div>
   <script type="application/json" id="ex-data">{{ {"samples": r.samples, "cs": r.cs, "stretches": r.stretches}|tojson }}</script>
@@ -80,12 +85,15 @@
   {% if r.efforts %}
   {% call ui.section("Fast stretches") %}
   <div class="table-scroll card"><table class="data-table">
-    <tr><th class="num">#</th><th>What</th><th class="num">Distance</th><th class="num">Time</th><th class="num">Pace</th><th class="num">Top</th><th class="num">Rest after</th></tr>
+    <tr><th class="num">#</th><th>What</th><th class="num">Distance</th><th class="num">Time</th><th class="num">Pace</th><th class="num">Top</th><th class="num">Rest after</th>{% if r.hill_reps %}<th>Hill</th>{% endif %}</tr>
     {% for e in r.efforts %}
     <tr><td class="num">{% if r.samples %}<button type="button" class="quiet" data-at="{{ e.at }}" data-seconds="{{ e.seconds }}" aria-label="Show fast stretch {{ e.n }} on the graph">#{{ e.n }}</button>{% else %}{{ e.n }}{% endif %}</td><td>{{ e.kind }}</td><td class="num">{{ e.metres }} m</td><td class="num">{{ e.time }}</td>
-      <td class="num">{{ e.pace }}/mi</td><td class="num">{{ e.top_pace }}</td><td class="num">{{ e.rest_text or "–" }}</td></tr>
+      <td class="num">{{ e.pace }}/mi</td><td class="num">{{ e.top_pace }}</td><td class="num">{{ e.rest_text or "–" }}</td>
+      {% if r.hill_reps %}<td class="small">{% if e.hill and e.hill.flat_pace %}+{{ e.hill.grade }}% · scored as {{ e.hill.flat_pace }}/mi flat{% if e.hill.capped %} (your best flat){% endif %}
+        {% elif e.hill %}{{ e.hill.grade }}% · near-sprint ×{{ e.hill.near_factor }}{% else %}–{% endif %}</td>{% endif %}</tr>
     {% endfor %}
   </table></div>
+  {% if r.hill_reps %}<p class="small muted">Uphill reps (3% or steeper) score speed load at their flat-equivalent pace: pace ÷ (1 + 0.03 × grade), held to your best flat pace for a rep that long. Their near-sprint metres use your real speed. Downhill reps' near-sprint metres count extra (× 1 + 0.03 × grade).</p>{% endif %}
   {% endcall %}
   {% endif %}
 
@@ -227,8 +235,38 @@
     const a = +btn.dataset.at, s = +btn.dataset.seconds, pad = Math.max(15, s * 0.25);
     focus = a + s / 2;
     zoomTo(a - pad, a + s + pad);
-    $("explore").scrollIntoView({behavior: "smooth", block: "start"});
+    if (!isFull()) $("explore").scrollIntoView({behavior: "smooth", block: "start"});
   }));
+
+  // Full screen: the same map and graph, fixed over the page so both fit on a phone.
+  // Close with Done, Escape, the phone's back gesture, or a swipe down on the map.
+  const box = $("explore"), map = $("ex-map"), root = document.documentElement;
+  const isFull = () => box.classList.contains("is-full");
+  function openFull() {
+    if (isFull()) return;
+    box.classList.add("is-full"); root.classList.add("explore-open");
+    history.pushState({explore: true}, "");
+    $("ex-close").focus();
+  }
+  function shutFull() {
+    box.classList.remove("is-full"); root.classList.remove("explore-open");
+    $("ex-full").focus();
+  }
+  const closeFull = () => { if (history.state && history.state.explore) history.back(); else shutFull(); };
+  window.addEventListener("popstate", () => { if (isFull()) shutFull(); });
+  document.addEventListener("keydown", ev => { if (ev.key === "Escape" && isFull()) closeFull(); });
+  $("ex-full").addEventListener("click", openFull);
+  $("ex-close").addEventListener("click", closeFull);
+  if (map) {
+    let swipe = null;
+    map.addEventListener("click", () => { if (!isFull()) openFull(); });
+    map.addEventListener("pointerdown", ev => { swipe = isFull() ? [ev.clientX, ev.clientY] : null; });
+    map.addEventListener("pointerup", ev => {
+      if (swipe && ev.clientY - swipe[1] > 90 && Math.abs(ev.clientX - swipe[0]) < 60) closeFull();
+      swipe = null;
+    });
+    map.addEventListener("pointercancel", () => { swipe = null; });
+  }
   draw();
 })();
 </script>

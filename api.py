@@ -13,7 +13,7 @@ load_dotenv()
 
 from fastapi import FastAPI, Request, Form, HTTPException, File, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from database import Database, set_current_user_id, reset_current_user_id, get_current_user_id
@@ -48,7 +48,8 @@ from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normaliz
 from apps.kitchen.thanksgiving.router import configure as configure_thanksgiving, router as thanksgiving_router
 from core import internal as core_internal, proxy as core_proxy, ui as core_ui
 from apps.kitchen.shopping import router as shopping
-from apps.trainer import coach as trainer_coach, connector as trainer_connector, routes as trainer_routes
+from apps.trainer import coach as trainer_coach, coach_chat as trainer_coach_chat, connector as trainer_connector, \
+    routes as trainer_routes
 from apps.trainer import invites as trainer_invites
 from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
@@ -246,18 +247,128 @@ from core.mascot import routes as mascot_routes  # noqa: E402  (the animation la
 app.include_router(mascot_routes.router)
 app.include_router(media_routes.router)
 media_routes.configure_api(lambda request: connector_auth.authenticate(request))
+# Dieter's memory (core/memory, docs/dieter_memory_plan.md): notes every chat reads, one person's notes each.
+from core.memory import connector as memory_connector, learn as memory_learn, routes as memory_routes  # noqa: E402
+
+memory_connector.configure(db)
+app.include_router(memory_routes.router)
+MEMORY_TOOLS = memory_connector.tools()
+# Notifications (core/notify, docs/notifications_plan.md): everything waiting on him, from every app.
+from core.notify import routes as notify_routes, store as notify_store  # noqa: E402
+
+notify_routes.configure(db, is_admin=lambda request: current_user_is_admin(request))
+from core import errors as core_errors  # noqa: E402
+
+core_errors.configure(db)
+
+
+@app.exception_handler(Exception)
+async def _log_unhandled(request: Request, exc: Exception):
+    """A page that crashed: noted for Claude (core/errors.py: never form values), then the usual 500."""
+    core_errors.record(f"{request.method} {request.url.path}", exc)
+    return PlainTextResponse("Internal Server Error", status_code=500)
+app.include_router(notify_routes.router)
+
+
+def _notify_studio(user_id, admin):
+    """Reports still waiting to be worked on. (Fixes waiting for him to check aren't listed: he doesn't do checks;
+    Claude checks and closes them, CLAUDE.md.)"""
+    if not admin:
+        return []
+    summary = studio_routes.store().summary() or {}
+    items = []
+    if summary.get("questions"):  # questions Claude or ChatGPT asked on reports (each is also posted with a push)
+        n = summary["questions"]
+        items.append({"title": f"Answer {n} question{'s' if n != 1 else ''} for Claude",
+                      "url": "/apps/issues/questions", "sub": "one at a time"})
+    if summary.get("open"):
+        n = summary["open"]
+        items.append({"title": f"{n} report{'s' if n != 1 else ''} waiting", "url": "/apps/issues",
+                      "sub": f"oldest {summary['oldest_days']} day{'s' if summary['oldest_days'] != 1 else ''}"
+                      if summary.get("oldest_days") else ""})
+    return items
+
+
+def _notify_logbook(user_id, admin):
+    today = logbook_connector.store().today()
+    if not today:
+        return []
+    items = []
+    if today["pending"]:
+        first = today["first"]
+        who = "ChatGPT" if first.get("made_by") == "chatgpt" else "Claude"
+        items.append({"title": f"{who} proposes a change to {first['table_name']}" if today["pending"] == 1
+                      else f"{today['pending']} proposed changes", "sub": "Waiting for your OK",
+                      "url": f"/logbook/proposals/{first['id']}" if today["pending"] == 1 else "/logbook"})
+    if today["unverified"]:
+        n = today["unverified"]
+        items.append({"title": f"{n} table{'s' if n != 1 else ''} to verify", "sub": "Not checked yet",
+                      "url": "/logbook"})
+    return items
+
+
+def _notify_media(user_id, admin):
+    today = media_connector.store().today()
+    if not today:
+        return []
+    first = today["first"]
+    who = "ChatGPT" if first.get("made_by") == "chatgpt" else "Claude"
+    return [{"title": f"{who} sent \u201c{first['title']}\u201d" if today["waiting"] == 1
+             else f"{today['waiting']} pictures to keep or discard", "sub": "Waiting for your OK",
+             "url": first["page"] if today["waiting"] == 1 else "/media"}]
+
+
+def _notify_memory(user_id, admin):
+    with memory_connector.access("page"):
+        waiting = memory_connector.store().notes(to_check=True)
+    n = len(waiting)
+    return [{"title": f"{n} imported note{'s' if n != 1 else ''} to check", "sub": "Dieter won't use them until you do",
+             "url": "/memory"}] if n else []
+
+
+for _app, _source in (("studio", _notify_studio), ("logbook", _notify_logbook), ("media", _notify_media),
+                      ("memory", _notify_memory)):
+    notify_store.add_source(_app, _source)
+
+
+def _tick_todos(user_id):
+    """To-dos due today (Assistant's scheduler) go to For you, with a push in the morning."""
+    for item in prepare_scheduler_items_for_display(dicts_from_rows(db.get_scheduler_items(status="open", limit=50))):
+        if item.get("is_today"):
+            notify_routes.store().post(user_id, "assistant", f"todo:{item['id']}:{app_today().isoformat()}",
+                                       f"Today: {item.get('title') or 'a to-do'}", url="/apps/assistant",
+                                       kind="todo", push=True)
+
+
+def _tick_merges(user_id):
+    from apps.issues import merges
+    merges.watch(notify_routes.store(), user_id)
+
+
+for _app, _tick in (("trainer", trainer_routes.tick), ("assistant", _tick_todos), ("studio", _tick_merges)):
+    notify_store.add_tick(_app, _tick)
+# "Ready to merge" shows only while the change is still waiting: merged or closed ones leave before he sees the list
+notify_store.add_refresh("studio", _tick_merges, wait=2)
 TRAINER_TOOLS = trainer_connector.tools()  # this week, the log, Strava sync, a run, the speed picture
+from core.connector import lookup as data_lookup  # noqa: E402  (read-only look-ups over all his data, owner only)
+data_lookup.configure(db)
+DATA_TOOLS = data_lookup.tools()
+STUDIO_TOOLS = studio_connector.tools()
+MEDIA_TOOLS = media_connector.tools()
 CONNECTOR_TOOLSETS = [
     KITCHEN_TOOLS,
     THANKSGIVING_TOOLS,
     # Every app's pages (apps/<app>/nav.py): links Claude can hand over. Dieter's own chat opens them instead.
     ToolSet("dieter", [open_page_tool([kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES,
-                                       logbook_connector.PAGES, media_connector.PAGES, trainer_nav.PAGES])]),
-    studio_connector.tools(),  # Studio reports, for the admin
+                                       logbook_connector.PAGES, media_connector.PAGES, trainer_nav.PAGES,
+                                       memory_connector.PAGES])]),
+    STUDIO_TOOLS,  # Studio reports, for the admin
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,
-    media_connector.tools(),
+    MEDIA_TOOLS,
     TRAINER_TOOLS,
+    DATA_TOOLS,
+    MEMORY_TOOLS,
 ]
 
 
@@ -290,14 +401,17 @@ from apps.kitchen import recipe_changes as kitchen_recipe_changes  # noqa: E402
 
 SITE_PAGES = [Page("today.home", "Today", "Dieter's home page: today across every app.", "/")]
 DIETER_CHAT = dieter_chat.ChatSetup(
-    toolsets=[KITCHEN_TOOLS, THANKSGIVING_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS],
+    toolsets=[KITCHEN_TOOLS, THANKSGIVING_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS, MEDIA_TOOLS,
+              STUDIO_TOOLS, DATA_TOOLS, MEMORY_TOOLS],
     page_lists=[SITE_PAGES, kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES, logbook_connector.PAGES,
-                trainer_nav.PAGES],
+                trainer_nav.PAGES, memory_connector.PAGES],
     notes=[kitchen_connector.CHAT_NOTES, assistant_connector.CHAT_NOTES, logbook_connector.CHAT_NOTES,
-           trainer_connector.CHAT_NOTES],
+           trainer_connector.CHAT_NOTES, data_lookup.CHAT_NOTES, memory_connector.CHAT_NOTES],
+    memory=memory_connector.context,
     savers=kitchen_connector.savers(),
     pending=kitchen_connector.pending,
-    offer=lambda schema: not schema["name"].startswith("thanksgiving_")
+    # Thanksgiving has its own chat, and Media's saves need a picture attached: read-only here.
+    offer=lambda schema: not schema["name"].startswith(("thanksgiving_", "media_"))
     or schema.get("annotations", {}).get("readOnlyHint", False),
 )
 def dieter_chat_log(summary, said, page_url):
@@ -308,9 +422,59 @@ def dieter_chat_log(summary, said, page_url):
                                reporter_email="", raw_feedback=f"Asked Dieter: {said}\n\nWhat it couldn't do: {summary}")
 
 
-DIETER_CHAT.log_for_later = dieter_chat_log
+def _dieter_chat_log_unless_private(summary, said, page_url):
+    """While restricted memories are unlocked, what he said may hold one: the report says only that it was private."""
+    from core.memory import store as memory_store
+    if memory_store.UNLOCKED.get():
+        summary, said = "(something asked in a private chat; not saved)", "(private chat)"
+    dieter_chat_log(summary, said, page_url)
+
+
+DIETER_CHAT.log_for_later = _dieter_chat_log_unless_private
+
+# The Chat page (core/chat, docs/chat_plan.md): Dieter's chat with room, saved conversations. Household only.
+from core.chat import routes as chat_routes  # noqa: E402
+
+
+def _chat_page_answer(text, history, page_url, unlock, extra=None):
+    user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
+
+    def answer():
+        with memory_connector.access("chat", unlock):
+            return dieter_chat.answer(DIETER_CHAT, text, history, page_url, "Chat", room=True, extra=extra)
+    return connector_run_as(user, answer)
+
+
+def _chat_page_allowed(request):
+    user_row = db.get_user_by_id(get_current_user_id()) if get_current_user_id() else None
+    return bool(user_row) and not is_runner(user_row) and not is_passcode_coach(user_row)
+
+
+def _chat_page_logged(said, reply, page_url, private):
+    """Like Ask Dieter's log: the memory pass learns from it; while unlocked, only kept encrypted until it's read."""
+    core_conversations.add(db, user_id=get_current_user_id(),
+                           said="(private: restricted memories were unlocked; not saved)" if private else said,
+                           reply="" if private else reply, answered_by="claude", page_url=page_url, page_title="Chat",
+                           actions=[])
+    if private:
+        memory_learn.record_private(db, get_current_user_id(), said, reply)
+    memory_learn.maybe_start(db, memory_connector.store(), get_current_user_id())
+
+
+def _chat_build_ready(user_id, number, title, what):
+    """A build's pull request passed its tests: Ready to merge in his For you list (apps/issues/merges.py)."""
+    from apps.issues import merges
+    merges.post(notify_routes.store(), user_id, number, title, what)
+
+
+chat_routes.configure(db, _chat_page_answer, allowed=_chat_page_allowed,
+                      private=lambda unlock: memory_connector.store().is_unlocked(unlock), after=_chat_page_logged,
+                      post_ready=_chat_build_ready)
+app.include_router(chat_routes.router)
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
-DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer")
+DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",
+                     "/logbook", "/media", "/apps/studio", "/apps/issues", "/memory",
+                     "/notifications", "/chat")
 app.include_router(connector_auth.router())
 app.include_router(connector_server.make_router(CONNECTOR_TOOLSETS, connector_auth.authenticate, connector_run_as,
                                                 signer=core_proxy.signer_user))
@@ -492,8 +656,11 @@ def passcode_coach_allowed(request):
     if path.startswith(PASSCODE_COACH_PATHS):
         return True
     # Full view (the athlete's switch on My coach): their Trainer pages, read-only (apps/trainer/routes.py view_as).
-    return (path.startswith("/apps/trainer") and request.method in READ_ONLY_METHODS
-            and request.cookies.get(trainer_routes.VIEW_COOKIE, "").isdigit())
+    viewing = request.cookies.get(trainer_routes.VIEW_COOKIE, "").isdigit()
+    # Ask Dieter about the athlete they're viewing (apps/trainer/coach_chat.py checks full view on every message).
+    if viewing and path in ("/api/dieter/action", "/api/dieter/warm") and request.method == "POST":
+        return True
+    return path.startswith("/apps/trainer") and request.method in READ_ONLY_METHODS and viewing
 
 
 # Runners (friends invited to Dieter Trainer, apps/trainer/invites.py) open Trainer and nothing else of the household's
@@ -542,6 +709,10 @@ async def load_authenticated_user(request: Request, call_next):
         "/media/api/",  # Claude Code's picture upload: checks its own bearer token too
         "/oauth/",  # its sign-in; /oauth/authorize sends people to /login itself
         "/.well-known/oauth-",
+        "/cron/",  # Cloud Scheduler's hourly clock: checks its own token (core/notify/routes.py)
+        "/chat/api/builds/",  # the claude-chat workflow: checks DIETER_BUILD_TOKEN (core/chat/builds.py)
+        "/sw.js",  # the service worker that shows push notifications
+        "/manifest.webmanifest",
     )
     if path.startswith("/internal/"):
         # Another Dieter service (e.g. Thanksgiving) calling back as a user: signed header instead of a cookie.
@@ -589,7 +760,10 @@ async def load_authenticated_user(request: Request, call_next):
             if request.url.path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
                 return JSONResponse({"detail": "This coach sign-in only opens the coach pages."}, status_code=403)
             return RedirectResponse(url="/coach", status_code=303)
-        if is_runner(user) and not path.startswith(RUNNER_PATHS) and not shared_recipe:
+        # A runner who coaches someone may Ask Dieter about the athlete they're viewing (apps/trainer/coach_chat.py).
+        coach_asking = (path in ("/api/dieter/action", "/api/dieter/warm") and request.method == "POST"
+                        and request.cookies.get(trainer_routes.VIEW_COOKIE, "").isdigit())
+        if is_runner(user) and not path.startswith(RUNNER_PATHS) and not shared_recipe and not coach_asking:
             if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
                 return JSONResponse({"detail": "Runner accounts open Dieter Trainer only."}, status_code=403)
             return RedirectResponse(url="/apps/trainer", status_code=303)
@@ -721,6 +895,7 @@ class DieterActionMessage(BaseModel):
     confirmation_token: str = ""
     previous_action_plan: str = ""
     conversation_history: Optional[List[dict]] = None
+    memory_unlock: str = ""  # Ask Dieter's unlock grant for restricted memories (core/memory), from his browser only
 
 class CctRoadmapUpdateMessage(BaseModel):
     author_name: str = ""
@@ -4499,7 +4674,8 @@ async def transcribe_upload(audio, prompt):
         tmp_path.unlink(missing_ok=True)
 
 def dieter_chat_handles(message):
-    """Dieter's chat (Claude) answers on Kitchen and Assistant pages and on Today (to-dos and reminders included)."""
+    """Dieter's chat (Claude) answers on Today and every app's pages: Kitchen, Assistant, Trainer, Music, Logbook, Media
+    and Studio. (Music's playlist edits and Trainer's shoe and run notes are caught first by their own handlers.)"""
     if not claude_agent.available() or (message.previous_action_plan or "").strip() or message.confirmation_token:
         return False
     path = (message.page_url or "").split("#")[0].split("?")[0]
@@ -4525,11 +4701,30 @@ def dieter_chat_warm():
     return {"ok": True}
 
 
+def coach_view_reply(message, athlete_id):
+    """Ask Dieter for a coach viewing an athlete: read-only answers about the athlete. Not kept in the coach's chat
+    log or memory (it's the athlete's training, and their recovery words)."""
+    user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
+    try:
+        result = connector_run_as(user, lambda: trainer_coach_chat.answer(
+            db, athlete_id, message.content, message.conversation_history or [], message.page_url, message.page_title))
+    except Exception as exc:
+        core_errors.record("Ask Dieter (coach view)", exc)
+        return {"assistant_message": "Sorry, I lost my train of thought. Try that again?", "do": [],
+                "changed_fields": [], "model": "claude"}
+    core_conversations.add(db, user_id=get_current_user_id(), said="(coach view: not saved)", reply="",
+                           answered_by="claude coach view", page_url=message.page_url, page_title="")
+    return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [], "model": "claude"}
+
+
 def dieter_chat_reply(message):
     user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
     try:
-        result = connector_run_as(user, lambda: dieter_chat.answer(
-            DIETER_CHAT, message.content, message.conversation_history or [], message.page_url, message.page_title))
+        def answer():
+            with memory_connector.access("chat", message.memory_unlock):
+                return dieter_chat.answer(DIETER_CHAT, message.content, message.conversation_history or [],
+                                          message.page_url, message.page_title)
+        result = connector_run_as(user, answer)
     except Exception as exc:
         print(f"Warning: Dieter's chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I lost my train of thought. Try that again?", "changed_fields": [],
@@ -4564,22 +4759,41 @@ def kitchen_recipe_restore(meal_id: int, change_id: int):
 
 
 @app.post("/api/dieter/action")
-def api_dieter_action(message: DieterActionMessage):
-    """Ask Dieter: answer, then save the exchange (core/conversations.py) so Claude can see what went wrong."""
+def api_dieter_action(message: DieterActionMessage, request: Request):
+    """Ask Dieter: answer, then save the exchange (core/conversations.py) so Claude can see what went wrong.
+    While he has restricted memories unlocked, the words aren't saved (they may repeat a restricted note).
+    A coach viewing an athlete's Trainer gets Ask Dieter about that athlete (apps/trainer/coach_chat.py)."""
+    if (message.page_url or "").startswith("/apps/trainer"):
+        athlete_id = trainer_coach_chat.viewing(db, request)
+        if athlete_id:
+            return coach_view_reply(message, athlete_id)
+    user_row = db.get_user_by_id(get_current_user_id()) if get_current_user_id() else None
+    if is_runner(user_row) or is_passcode_coach(user_row):  # only coach view's Ask Dieter, never the household's
+        return {"assistant_message": "Ask Dieter works here while you're viewing an athlete's Trainer.", "do": [],
+                "changed_fields": [], "model": "none"}
+    private = memory_connector.store().is_unlocked(message.memory_unlock)
+    said = "(private: restricted memories were unlocked; not saved)" if private else message.content
+    # Learn from his earlier chats that have gone quiet, in the background (core/memory/learn.py).
+    memory_learn.maybe_start(db, memory_connector.store(), get_current_user_id())
     try:
         result = dieter_action_route(message)
     except Exception as exc:
-        core_conversations.add(db, user_id=get_current_user_id(), said=message.content, page_url=message.page_url,
+        core_conversations.add(db, user_id=get_current_user_id(), said=said, page_url=message.page_url,
                                page_title=message.page_title, answered_by="error", error=repr(exc))
         raise
     if isinstance(result, dict):
         handled_by = result.get("model") or next((key for key in result if key.endswith("_context")), "") or "other"
-        core_conversations.add(db, user_id=get_current_user_id(), said=message.content,
-                               reply=str(result.get("assistant_message") or ""), answered_by=handled_by,
+        core_conversations.add(db, user_id=get_current_user_id(),
+                               said=said,
+                               reply="" if private else str(result.get("assistant_message") or ""),
+                               answered_by=handled_by,
                                page_url=message.page_url, page_title=message.page_title,
                                actions=[a.get("type", "") for a in result.get("do") or [] if isinstance(a, dict)])
+        if private:  # kept encrypted until the memory pass reads it, then deleted
+            memory_learn.record_private(db, get_current_user_id(), message.content,
+                                        str(result.get("assistant_message") or ""))
     else:
-        core_conversations.add(db, user_id=get_current_user_id(), said=message.content, page_url=message.page_url,
+        core_conversations.add(db, user_id=get_current_user_id(), said=said, page_url=message.page_url,
                                page_title=message.page_title, answered_by=type(result).__name__)
     return result
 
@@ -5636,6 +5850,7 @@ def render_today_page(request: Request):
         logbook=_quietly("Logbook", lambda: logbook_connector.store().today()),
         media=_quietly("Media", lambda: media_connector.store().today()),
         training=_quietly("Trainer", lambda: (trainer_routes.catch_up(3), trainer_routes.today())[1]),
+        for_you=_quietly("notifications", lambda: notify_routes.for_you(request), []),
     )
 
 

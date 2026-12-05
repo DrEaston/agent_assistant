@@ -1,0 +1,140 @@
+"""The work board (apps/assistant/board.py): panels per project, who each waits on, Claude's questions and his
+answers, Claude's reports. Made-up projects only."""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from apps.assistant import board
+from core.notify.store import NotifyStore
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+class BoardTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "board.db"))
+        self.db.init()
+        self.notify = NotifyStore(self.db)
+        self.token = set_current_user_id(1)
+        self.board = board.Board(self.db)
+        self.alpha = self.db.add_project("Alpha", "First project")
+        self.beta = self.db.add_project("Beta", "Second project")
+        self.db.add_recommended_action(self.alpha, "Write the outline", "high")
+        self.db.add_note(self.beta, "Drafted the intro\nmore detail")
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        self.tmp.cleanup()
+
+    def test_panels_show_next_step_and_latest_note(self):
+        panels = {p["name"]: p for p in self.board.panels()}
+        self.assertEqual(panels["Alpha"]["next"], "Write the outline")
+        self.assertEqual(panels["Beta"]["latest"], "Drafted the intro")
+        self.assertEqual(panels["Alpha"]["waiting_label"], "Ready to pick up")
+
+    def test_a_question_waits_on_him_until_he_answers(self):
+        self.board.ask(self.notify, self.beta, "Which journal should the draft target?")
+        first = self.board.panels()[0]
+        self.assertEqual((first["name"], first["waiting_on"]), ("Beta", "you"))
+        self.assertIn("dieter_asks=Which%20journal", first["url"])
+        posted = self.notify.posted(1)
+        self.assertEqual(posted[0]["title"], "Beta: Which journal should the draft target?")
+        self.assertEqual(posted[0]["push"], 1)
+
+        self.board.answer(self.notify, self.beta, "Journal of Neuroscience")
+        self.assertEqual(self.notify.posted(1), [])
+        self.assertEqual(self.board.state(self.beta)["waiting_on"], "claude")
+        self.assertTrue(next(p for p in self.board.panels() if p["name"] == "Beta")["latest"].startswith("Claude asked"))
+        note = max((dict(n) for n in self.db.get_notes(self.beta)), key=lambda n: n["id"])["content"]
+        self.assertEqual(note, "Claude asked: Which journal should the draft target?\nCurtis: Journal of Neuroscience")
+
+    def test_an_answer_clears_every_question_of_that_project(self):
+        self.board.ask(self.notify, self.beta, "Is the checklist right?")
+        self.board.set_waiting(self.beta, "claude", "He said something on the page")  # the question left behind
+        self.board.ask(self.notify, self.alpha, "Ship it?")
+        self.board.answer(self.notify, self.beta, "Merged it")
+        self.assertEqual([p["title"] for p in self.notify.posted(1)], ["Alpha: Ship it?"])
+
+    def test_claude_reports_and_bad_input(self):
+        self.board.report("Opened #103: the board page.", self.alpha)
+        self.assertEqual(self.board.last_runs()[0]["summary"], "Opened #103: the board page.")
+        for bad in (lambda: self.board.report(""), lambda: self.board.ask(self.notify, self.alpha, " "),
+                    lambda: self.board.set_waiting(self.alpha, "someone"), lambda: self.board.set_waiting(999, "you")):
+            with self.assertRaises(board.Invalid):
+                bad()
+
+    def test_another_persons_board_is_their_own(self):
+        self.board.ask(self.notify, self.alpha, "Ship it?")
+        reset_current_user_id(self.token)
+        self.token = set_current_user_id(2)
+        self.assertEqual(self.board.panels(), [])
+        with self.assertRaises(board.Invalid):
+            self.board.answer(self.notify, self.alpha, "Yes")
+        self.assertEqual(self.board.last_runs(), [])
+
+
+class BoardPageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import secrets
+        import uuid
+        import warnings
+        from datetime import datetime, timedelta
+
+        from fastapi.testclient import TestClient
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import api
+        cls.api = api
+        user_id = api.db.create_user(f"board-{uuid.uuid4().hex[:8]}@example.com", "Boarder", "x", "member")
+        conn = api.db.connect()
+        conn.execute("UPDATE users SET status = 'active' WHERE id = ?", (user_id,))
+        conn.commit()
+        session = secrets.token_urlsafe(16)
+        api.db.create_session(user_id, api.hash_session_token(session),
+                              (datetime.utcnow() + timedelta(days=1)).isoformat())
+        cls.client = TestClient(api.app)
+        cls.client.cookies.set(api.SESSION_COOKIE_NAME, session)
+        cls.user_id = user_id
+
+    def test_board_and_kitchen_screen(self):
+        token = set_current_user_id(self.user_id)
+        try:
+            project = self.api.db.add_project("Gamma", "A test project")
+            self.api.assistant_routes.board_store().ask(self.api.notify_routes.store(), project, "Pick a name?")
+        finally:
+            reset_current_user_id(token)
+        page = self.client.get("/apps/assistant/board")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Gamma", page.text)
+        self.assertIn("Pick a name?", page.text)
+        self.assertIn('class="dock"', page.text)
+        kitchen = self.client.get("/apps/assistant/board?kitchen=1").text
+        self.assertIn("board-kitchen", kitchen)
+        self.assertIn('http-equiv="refresh"', kitchen)
+        self.assertNotIn('class="dock"', kitchen)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class ProjectStatusTests(unittest.TestCase):
+    def test_archiving_takes_a_project_off_the_board(self):
+        from apps.assistant import connector
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db = Database(str(Path(tmp.name) / "status.db"))
+        db.init()
+        token = set_current_user_id(1)
+        self.addCleanup(reset_current_user_id, token)
+        old = dict(connector._state)
+        self.addCleanup(connector._state.update, old)
+        connector.configure(db)
+        project = db.add_project("Old prep", "From when he was hiring")
+        self.assertIn("Old prep", [p["name"] for p in connector.board().panels()])
+        out = connector.update_project({"project_id": project, "status": "archived"})
+        self.assertEqual(out["status"], "archived")
+        self.assertNotIn("Old prep", [p["name"] for p in connector.board().panels()])
