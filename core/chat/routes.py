@@ -245,6 +245,28 @@ def build_read(build_id: int, x_dieter_build: str = Header("")):
     return data if data else JSONResponse({"error": "No such build."}, status_code=404)
 
 
+def _apply_project_reply(build, project):
+    """A project build ended: put its result on the project (apps/assistant/project_builds.py). Never raises."""
+    from database import reset_current_user_id, set_current_user_id
+
+    token = set_current_user_id(build["user_id"])
+    try:
+        from apps.assistant import connector, project_builds
+        from core.notify import routes as notify_routes
+
+        project_builds.apply_reply(_setup["db"], connector.board(), notify_routes.store(), build["project_id"],
+                                   project, failed=build["status"] == "failed")
+    except Exception as exc:
+        try:
+            from core import errors
+
+            errors.record("project build reply", exc)
+        except Exception:
+            pass
+    finally:
+        reset_current_user_id(token)
+
+
 @router.post("/chat/api/builds/{build_id}")
 def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = Header("")):
     if not chat_builds.token_ok(x_dieter_build):
@@ -258,4 +280,6 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            title=str(body.get("title") or ""), what=str(body.get("what") or ""),
                            post_ready=_setup["post_ready"] if body.get("tests_passed") else None,
                            branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""))
+    if done and done.get("project_id") and done["status"] in ("replied", "failed"):
+        _apply_project_reply(done, body.get("project"))
     return {"ok": True, "status": done["status"]} if done else JSONResponse({"error": "No such build."}, status_code=404)
