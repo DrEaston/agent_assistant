@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from core import ui
 
 from .manifest import APP
-from .store import StudioStore
+from .store import PRIORITIES, Invalid, StudioStore
 
 router = APIRouter()
 BASE = "/apps/issues"
@@ -90,7 +90,8 @@ def _draft_title(text, page_url, page_title, area):
 def studio_home(request: Request, show: str = "active"):
     admin(request)
     which = show if show in ("active", "done", "all") else "active"
-    return render("studio_index.html", request, reports=store().reports(which), show=which, counts=store().counts())
+    return render("studio_index.html", request, reports=store().reports(which), show=which, counts=store().counts(),
+                  questions=len(store().open_questions()))
 
 
 @router.get(BASE + "/new")
@@ -118,6 +119,106 @@ def studio_create(request: Request, text: str = Form(...), area: str = Form(""),
     return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
 
 
+# ---------------------------------------------------------------- questions for him
+
+# Assistants ask with studio_ask (apps/issues/connector.py): the question is saved on the report, the report waits on
+# him, and it goes to For you with a push. "Answer my questions" walks through every open one, one card at a time.
+
+def _user_id():
+    from database import get_current_user_id
+
+    return get_current_user_id()
+
+
+def _notify():
+    try:
+        from core.notify import routes as notify_routes
+
+        return notify_routes.store()
+    except Exception:
+        return None
+
+
+def question_key(question_id):
+    return f"studio-q:{int(question_id)}"
+
+
+def post_question(question, user_id=None):
+    """Put a new question in his For you list, with a push. Quietly does nothing where notifications aren't set up."""
+    notify, user_id = _notify(), user_id or _user_id()
+    if not notify or not user_id:
+        return
+    try:
+        notify.post(user_id, "studio", question_key(question["id"]),
+                    f"#{question['report_id']}: {question['question']}"[:200],
+                    url=f"{BASE}/questions?first={question['id']}", kind="question", push=True,
+                    body="Claude is waiting on this. Tap to answer.")
+    except Exception as exc:
+        print(f"Warning: could not post a Studio question to For you: {exc!r}")
+
+
+def answer_question(question_id, answer, user_id=None):
+    """Save his answer (store.answer) and take the question off For you."""
+    saved = store().answer(question_id, answer)
+    notify, user_id = _notify(), user_id or _user_id()
+    if notify and user_id:
+        try:
+            notify.done(user_id, question_key(question_id))
+        except Exception as exc:
+            print(f"Warning: could not close a Studio question in For you: {exc!r}")
+    return saved
+
+
+def _skipped(skip):
+    return [int(n) for n in str(skip or "").split(",") if n.strip().isdigit()][:100]
+
+
+def _project_questions(user_id):
+    """Questions Claude asked on Assistant projects (in For you): shown as links, answered on the project."""
+    notify = _notify()
+    if not notify or not user_id:
+        return []
+    try:
+        return [i for i in notify.posted(user_id) if i.get("kind") == "question" and i.get("app") != "studio"]
+    except Exception:
+        return []
+
+
+@router.get(BASE + "/questions")
+def studio_questions(request: Request, skip: str = "", first: int = 0, answered: int = 0, ready: int = 0):
+    admin(request)
+    skipped = _skipped(skip)
+    waiting = store().open_questions()
+    if first:  # opened from a push: that one first
+        waiting.sort(key=lambda q: q["id"] != first)
+    fresh = [q for q in waiting if q["id"] not in skipped]
+    card = fresh[0] if fresh else None
+    return render("studio_questions.html", request, card=card, position=len(waiting) - len(fresh) + 1,
+                  total=len(waiting), skip=",".join(str(n) for n in skipped), skipped=len(waiting) - len(fresh),
+                  answered=answered, projects=_project_questions(_user_id()),
+                  ready=store().report(ready) if ready else None)
+
+
+@router.post(BASE + "/questions/{question_id}/answer")
+def studio_answer(request: Request, question_id: int, choice: str = Form(""), text: str = Form(""),
+                  skip: str = Form(""), back: str = Form(""), answered: int = Form(0)):
+    admin(request)
+    choice, text = choice.strip(), text.strip()
+    answer = f"{choice} ({text})" if choice and text else (choice or text)
+    try:
+        saved = answer_question(question_id, answer)
+    except Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if back == "report":
+        return RedirectResponse(url=f"{BASE}/{saved['report_id']}", status_code=303)
+    target = f"{BASE}/questions?answered={answered + 1}"
+    if not saved["left_on_report"]:
+        target += f"&ready={saved['report_id']}"  # its last question: offer Start now
+    if _skipped(skip):
+        target += "&skip=" + ",".join(str(n) for n in _skipped(skip))
+    return RedirectResponse(url=target, status_code=303)
+
+
 # Old Studio addresses (under Assistant) and the old worker page keep working.
 @router.get("/apps/assistant/feedback")
 @router.get("/apps/assistant/feedback/{rest:path}")
@@ -132,7 +233,7 @@ def studio_old_links(rest: str = ""):
 # "Start now" hands a report to Claude Code straight away instead of waiting for the twice-a-day run: the Chat page's
 # builds (core/chat/builds.py) in a conversation of the report's own, so Claude's reply lands there. Only a build
 # number goes to GitHub; the run reads the report from that conversation.
-STARTABLE = ("open", "triaged", "in_progress")
+STARTABLE = ("open", "triaged", "in_progress")  # not while it waits on him
 STARTED = "claude_started"
 
 
@@ -173,14 +274,21 @@ def _report_message(report):
     return "\n".join(lines).strip()
 
 
-@router.post(BASE + "/{report_id}/start")
-def studio_start(request: Request, report_id: int):
-    admin(request)
-    report = require_report(report_id)
-    back = RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
+def start_report(report_id):
+    """Hand a report to Claude Code now (the page's Start now button, and the studio_start_now tool). Returns
+    {"started": bool, "say": why or what happened, "chat_id"}."""
+    report = store().report(report_id)
+    if not report:
+        raise Invalid(f"There's no report {report_id}.")
     state = claude_state(report)
-    if state["missing"] or not state["startable"] or (state["build"] and state["build"]["running"]):
-        return back  # the page says why (not set up, already done, or already working)
+    if state["missing"]:
+        return {"started": False, "chat_id": state["chat_id"],
+                "say": f"Start now isn't set up on the site ({', '.join(state['missing'])} missing)."}
+    if not state["startable"]:
+        return {"started": False, "chat_id": state["chat_id"],
+                "say": f"It's {report['status_label']}: Start now is for reports that are New or In progress."}
+    if state["build"] and state["build"]["running"]:
+        return {"started": False, "chat_id": state["chat_id"], "say": "Claude Code is already working on it."}
     from core.chat import routes as chat_routes
 
     chats = chat_routes.store()
@@ -188,8 +296,10 @@ def studio_start(request: Request, report_id: int):
     if not chat_id:
         chat_id = chats.create(f"Studio #{report_id}: {report['title']}")["id"]
         chats.add(chat_id, "user", _report_message(report))
-    request_text = (f"Work on Studio report #{report_id} (what was said is in this conversation), following the "
-                    "Dieter code part of docs/claude_runs.md: if it needs a plan, plan first; one pull request.")
+    request_text = (f"Work on Studio report #{report_id} (what was said is in this conversation; his answers to "
+                    "questions are on the report: studio_get_report), following the Dieter code part of "
+                    "docs/claude_runs.md: if it needs a plan, plan first; one pull request. If you need him to "
+                    "decide something, ask with studio_ask and stop.")
     chats.add(chat_id, "user", f"Start now: work on Studio report #{report_id}.")
     build = chat_routes.builds().start(chat_id, request_text)
     chats.add(chat_id, "assistant", build["say"], actions=[{"type": "build_started"}])
@@ -198,7 +308,15 @@ def studio_start(request: Request, report_id: int):
         details={"chat_id": chat_id, "build_id": build["id"]})
     if build["status"] == "starting" and report["status"] != "in_progress":
         store().set_status(report_id, "in_progress", "Claude Code is working on it (Start now).")
-    return back
+    return {"started": build["status"] == "starting", "chat_id": chat_id, "say": build["say"]}
+
+
+@router.post(BASE + "/{report_id}/start")
+def studio_start(request: Request, report_id: int, then: str = ""):
+    admin(request)
+    require_report(report_id)
+    start_report(report_id)  # the page says why when it didn't start (not set up, done, or already working)
+    return RedirectResponse(url=f"{BASE}/questions" if then == "questions" else f"{BASE}/{report_id}", status_code=303)
 
 
 @router.get(BASE + "/{report_id}")
@@ -212,7 +330,20 @@ def studio_report(request: Request, report_id: int):
 
         errors.record("/apps/issues (start now)", exc)
         claude = None
-    return render("studio_report.html", request, report=report, claude=claude)
+    return render("studio_report.html", request, report=report, claude=claude,
+                  questions=store().questions(report_id), priorities=PRIORITIES)
+
+
+@router.post(BASE + "/{report_id}/order")
+def studio_order(request: Request, report_id: int, priority: str = Form(""), after: str = Form(None)):
+    admin(request)
+    require_report(report_id)
+    numbers = None if after is None else re.findall(r"\d+", after)
+    try:
+        store().set_order(report_id, priority=priority or None, after=numbers)
+    except Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
 
 
 @router.post(BASE + "/{report_id}/status")

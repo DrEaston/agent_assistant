@@ -277,6 +277,10 @@ def _notify_studio(user_id, admin):
         return []
     summary = studio_routes.store().summary() or {}
     items = []
+    if summary.get("questions"):  # questions Claude or ChatGPT asked on reports (each is also posted with a push)
+        n = summary["questions"]
+        items.append({"title": f"Answer {n} question{'s' if n != 1 else ''} for Claude",
+                      "url": "/apps/issues/questions", "sub": "one at a time"})
     if summary.get("open"):
         n = summary["open"]
         items.append({"title": f"{n} report{'s' if n != 1 else ''} waiting", "url": "/apps/issues",

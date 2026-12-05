@@ -13,7 +13,8 @@
 {% block content %}
 {% call ui.page_header(report.title, crumbs=[("Dieter", "/"), ("Studio", "/apps/issues")],
     sub=(report.area or "Dieter") ~ " · " ~ report.created ~ (" · " ~ report.reporter_name if report.reporter_name else "")) %}
-  {{ ui.tag(report.status_label, "ok" if report.status == "done" else None) }}
+  {{ ui.tag(report.status_label, "ok" if report.status == "done" else "warn" if report.status == "waiting" else None) }}
+  {% if report.priority != "normal" %}{{ ui.tag(report.priority_label ~ " priority", "warn" if report.priority == "high" else None) }}{% endif %}
 {% endcall %}
 <main class="wrap">
   {% call ui.section("What was said") %}
@@ -22,6 +23,46 @@
     {% if report.page_url %}<p class="muted small">Page: <a href="{{ report.page_url }}">{{ report.page_title or report.page_url }}</a></p>{% endif %}
   </div>
   {% endcall %}
+
+  {% set open_qs = questions|selectattr("open")|list %}
+  {% set answered_qs = questions|rejectattr("open")|list %}
+  {% if open_qs %}
+  {% call ui.section("Questions for you") %}
+  {% for q in open_qs %}
+  <div class="card stack">
+    <p class="title">{{ q.question }}</p>
+    {% if q.context %}<p class="muted small">{{ q.context }}</p>{% endif %}
+    <form method="post" action="/apps/issues/questions/{{ q.id }}/answer" class="stack">
+      <input type="hidden" name="back" value="report">
+      {% for option in q.options %}
+      <button type="submit" name="choice" value="{{ option }}" class="{{ 'primary' if option == q.recommended else '' }}">
+        {{ option }}{% if option == q.recommended %} (recommended){% endif %}
+      </button>
+      {% endfor %}
+      <div class="field">
+        <label for="answer-{{ q.id }}">{{ "Or say it your way" if q.options else "Your answer" }}</label>
+        <textarea class="short" id="answer-{{ q.id }}" name="text" maxlength="2000"></textarea>
+      </div>
+      <div class="row"><button type="submit">Send</button></div>
+    </form>
+  </div>
+  {% endfor %}
+  {% endcall %}
+  {% endif %}
+  {% if answered_qs %}
+  {% call ui.section("Answered") %}
+  <div class="card">
+    {% for q in answered_qs %}
+    <div class="list-row">
+      <div class="grow">
+        <div>{{ q.question }}</div>
+        <div class="muted small">You: {{ q.answer }} · {{ (q.answered_at or "")[:10] }}</div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
 
   {% if report.status == "ready_for_review" %}
   {% call ui.section("Does it work now?") %}
@@ -73,9 +114,30 @@
   </div>
   {% endcall %}
 
+  {% call ui.section("Priority") %}
+  <div class="card stack">
+    <div class="row">
+      {% for value in priorities %}
+      <form method="post" action="/apps/issues/{{ report.id }}/order">
+        <input type="hidden" name="priority" value="{{ value }}">
+        <button type="submit" class="{{ 'primary' if report.priority == value else 'quiet' }}"{% if report.priority == value %} aria-pressed="true"{% endif %}>{{ value|capitalize }}</button>
+      </form>
+      {% endfor %}
+    </div>
+    <form method="post" action="/apps/issues/{{ report.id }}/order" class="row">
+      <div class="field grow">
+        <label for="after">Do it after reports</label>
+        <input type="text" id="after" name="after" value="{{ report.after|join(', ') }}" placeholder="e.g. 63, 61" inputmode="numeric">
+      </div>
+      <button type="submit">Save</button>
+    </form>
+    {% if report.blocked_by %}<p class="muted small">Waiting for {% for n in report.blocked_by %}<a href="/apps/issues/{{ n }}">#{{ n }}</a>{{ ", " if not loop.last }}{% endfor %} to be done first.</p>{% endif %}
+  </div>
+  {% endcall %}
+
   {% call ui.section("Status") %}
   <div class="card row">
-    {% for value, label in [("open", "New"), ("in_progress", "In progress"), ("ready_for_review", "Ready to check"), ("done", "Done")] %}
+    {% for value, label in [("open", "New"), ("in_progress", "In progress"), ("waiting", "Waiting on you"), ("ready_for_review", "Ready to check"), ("done", "Done")] %}
     <form method="post" action="/apps/issues/{{ report.id }}/status">
       <input type="hidden" name="status" value="{{ value }}">
       <button type="submit" class="{{ 'primary' if report.status == value else 'quiet' }}"{% if report.status == value %} aria-pressed="true"{% endif %}>{{ label }}</button>
