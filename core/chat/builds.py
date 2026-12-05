@@ -120,6 +120,20 @@ class Builds:
             "status IN ('starting', 'working') AND created_at > ? ORDER BY id", (int(chat_id), time.time() - STALE_SECONDS))
         return [dict(r) for r in rows.fetchall()]
 
+    def latest(self, chat_id):
+        """This conversation's newest build, with its status in words (a run that never called back: didn't finish)."""
+        row = self._conn().execute(
+            "SELECT id, status, pull_request, run_url, created_at FROM dieter_chat_builds WHERE chat_id = ? "
+            "ORDER BY id DESC LIMIT 1", (int(chat_id),)).fetchone()
+        if not row:
+            return None
+        build = dict(row)
+        if build["status"] in ("starting", "working") and build["created_at"] <= time.time() - STALE_SECONDS:
+            build["status"] = "failed"
+        build["running"] = build["status"] in ("starting", "working")
+        build["label"] = STATUSES.get(build["status"], build["status"])
+        return build
+
     def for_run(self, build_id):
         """What the workflow reads (it has checked DIETER_BUILD_TOKEN): the request and the conversation so far,
         without anything sent while restricted memories were unlocked."""
