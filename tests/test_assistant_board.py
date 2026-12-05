@@ -116,6 +116,23 @@ class BoardPageTests(unittest.TestCase):
         self.assertIn('http-equiv="refresh"', kitchen)
         self.assertNotIn('class="dock"', kitchen)
 
+    def test_board_links_a_project_with_a_build_running(self):
+        from core.chat import routes as chat_routes
+        token = set_current_user_id(self.user_id)
+        try:
+            project = self.api.db.add_project("Delta build-link test", "Another test project")
+            builds = chat_routes.builds()
+            chat_id = builds._project_chat(project, "Delta build-link test")
+            cur = builds._queue_project(self.user_id, chat_id, "work on it", project)
+            builds._conn().execute("UPDATE dieter_chat_builds SET status = 'working' WHERE id = ?", (cur.lastrowid,))
+            builds.db._commit()
+        finally:
+            reset_current_user_id(token)
+        page = self.client.get("/apps/assistant/board")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(f'href="/chat/{chat_id}"', page.text)
+        self.assertIn("Claude's working on it now", page.text)
+
 
 if __name__ == "__main__":
     unittest.main()
