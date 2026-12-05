@@ -11,7 +11,9 @@
   {% call ui.banner("ok") %}
     <div class="row">
       <div class="grow">That was the last question on #{{ ready.id }}, {{ ready.title }}.</div>
-      {% if ready.status in ("open", "in_progress") %}
+      {% if began %}
+      <div class="muted small">Claude's started on it (or it's waiting its turn).</div>
+      {% elif ready.status in ("open", "in_progress") %}
       <form method="post" action="/apps/issues/{{ ready.id }}/start?then=questions">
         <button type="submit" class="primary">Start Claude on it now</button>
       </form>

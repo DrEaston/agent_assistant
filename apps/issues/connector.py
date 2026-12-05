@@ -116,7 +116,8 @@ def answer(args):
     question_id = whole_number(args.get("question_id"), "question_id")
     saved = _store_call(lambda: routes.answer_question(question_id, args.get("answer")))
     report = routes.store().report(saved["report_id"])
-    return {"saved": True, "report": _brief(report), "questions_left_on_report": saved["left_on_report"]}
+    return {"saved": True, "report": _brief(report), "questions_left_on_report": saved["left_on_report"],
+            "claude_started": saved["build"]["started"], "waiting_its_turn": saved["build"]["queued"]}
 
 
 def set_priority(args):
