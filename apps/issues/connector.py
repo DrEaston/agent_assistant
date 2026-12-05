@@ -73,7 +73,7 @@ def set_status(args):
     status = args.get("status") or "done"
     if status not in STATUSES:
         raise ToolError(f"status is one of: {', '.join(STATUSES)}.")
-    routes.store().set_status(report["id"], status, (args.get("note") or "").strip()[:500])
+    routes.store().set_status(report["id"], status, (args.get("note") or "").strip()[:3000])
     return _brief(routes.store().report(report["id"]))
 
 
