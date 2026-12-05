@@ -66,6 +66,53 @@ def claude_report(args):
     return {"reported": True}
 
 
+def log_session(args):
+    """One step for "log this on <project>": a note, the next action, who it's waiting on, and the Board line."""
+    done = " ".join(str(args.get("done") or "").split())[:1500]
+    if not done:
+        raise ToolError("What was done?")
+    following = " ".join(str(args.get("next") or "").split())[:300]
+    waiting = args.get("waiting_on")
+    if waiting not in (None, "", "you", "claude", "nobody"):
+        raise ToolError("waiting_on is you, claude or nobody.")
+    question = " ".join(str(args.get("question") or "").split())[:500]
+    project = _find_project(args.get("project"))
+    when = date.today().strftime("%b %-d")
+    note = f"From a Claude chat, {when}: Done: {done}" + (f" Next: {following}" if following else "")
+    db().add_note(project["id"], note)
+    if following:
+        db().add_recommended_action(project["id"], following, "medium")
+    if question:
+        _board_call(lambda: board().ask(_notify(), project["id"], question))
+    elif waiting:
+        _board_call(lambda: board().set_waiting(project["id"], waiting, ""))
+    _board_call(lambda: board().report(f"{project['name']}: {done}"[:600], project["id"]))
+    return {"logged": True, "project": project["name"], "url": site_url(f"/projects/{project['id']}"),
+            "next_action_added": bool(following),
+            "waiting_on": "you" if question else (waiting or "unchanged")}
+
+
+def _find_project(ref):
+    """A project from its name (or id): exact name first, then part of a name; two matches are asked about."""
+    text = str(ref or "").strip()
+    if not text:
+        raise ToolError("Which project? Give its name.")
+    projects = [dict(r) for r in db().get_all_projects()]
+    if text.isdigit():
+        found = [p for p in projects if p["id"] == int(text)]
+        if found:
+            return found[0]
+    wanted = text.lower()
+    for found in ([p for p in projects if p["name"].lower() == wanted],
+                  [p for p in projects if wanted in p["name"].lower()]):
+        if len(found) == 1:
+            return found[0]
+        if found:
+            raise ToolError("More than one project matches: " + "; ".join(f"{p['name']} (id {p['id']})" for p in found[:5])
+                            + ". Ask which, then call again with its name or id.")
+    raise ToolError(f"No project matches {text!r}. assistant_list_projects shows them.")
+
+
 def db():
     if _state["db"] is None:
         raise ToolError("The Assistant isn't set up.")
@@ -381,6 +428,16 @@ def tools():
              "At the end of a scheduled Claude session: what you did, in one or two sentences (and the project). "
              "Shows on his board under Claude.", claude_report,
              {"summary": {"type": "string"}, "project_id": {"type": "integer"}}, ("summary",)),
+        Tool("assistant_log_session", "Log a Claude session on a project",
+             "Save work done in this chat onto one of his projects in one step: a note (what was done, what's next), "
+             "the next action, who it's waiting on, and a line on his Board. project is its name (or id). Use it when "
+             "he says 'log this on <project>' and at the end of a piece of work. question (optional) goes to his For "
+             "you list and makes the project wait on him.", log_session,
+             {"project": {"type": "string", "description": "A name like 'Trainer', or its id."},
+              "done": {"type": "string", "description": "What was done."},
+              "next": {"type": "string", "description": "What's next (optional)."},
+              "waiting_on": {"type": "string", "enum": ["you", "claude", "nobody"]},
+              "question": {"type": "string"}}, ("project", "done"), claude_only=True),
         Tool("assistant_add_todo", "Add a to-do", "A to-do or reminder, optionally on a date.", add_todo,
              {"title": {"type": "string"}, "date": DATE, "notes": {"type": "string"}}, ("title",)),
         Tool("assistant_update_todo", "Change a to-do", "New title, date (empty clears it) or notes.", update_todo,

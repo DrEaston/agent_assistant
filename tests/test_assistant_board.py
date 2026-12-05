@@ -138,3 +138,48 @@ class ProjectStatusTests(unittest.TestCase):
         out = connector.update_project({"project_id": project, "status": "archived"})
         self.assertEqual(out["status"], "archived")
         self.assertNotIn("Old prep", [p["name"] for p in connector.board().panels()])
+
+
+class LogSessionTests(unittest.TestCase):
+    def setUp(self):
+        from apps.assistant import connector
+        self.connector = connector
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "log.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        connector.configure(self.db)
+        self.trainer = self.db.add_project("Trainer", "Workouts")
+        self.db.add_project("Music", "Playlists")
+        self.db.add_project("Music research", "More")
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        self.tmp.cleanup()
+
+    def test_logs_note_action_waiting_and_board_line(self):
+        out = self.connector.log_session({"project": "trainer", "done": "Added rides", "next": "Try it on a run",
+                                          "waiting_on": "claude"})
+        self.assertTrue(out["logged"])
+        notes = [dict(n)["content"] for n in self.db.get_notes(self.trainer)]
+        self.assertTrue(any("Done: Added rides" in n and "Next: Try it on a run" in n for n in notes))
+        self.assertEqual([a["action"] for a in self.db.get_open_recommended_actions(self.trainer)], ["Try it on a run"])
+        self.assertEqual(self.connector.board().state(self.trainer)["waiting_on"], "claude")
+        self.assertEqual(self.connector.board().last_runs()[0]["project_id"], self.trainer)
+
+    def test_leaves_waiting_alone_when_not_given(self):
+        self.connector.board().set_waiting(self.trainer, "you", "x")
+        self.connector.log_session({"project": "Trainer", "done": "Did a thing"})
+        self.assertEqual(self.connector.board().state(self.trainer)["waiting_on"], "you")
+
+    def test_two_matches_are_asked_about_not_guessed(self):
+        with self.assertRaises(self.connector.ToolError) as cm:
+            self.connector.log_session({"project": "mus", "done": "x"})
+        self.assertIn("More than one", str(cm.exception))
+        # an exact name still wins over a longer one
+        self.assertEqual(self.connector.log_session({"project": "Music", "done": "x"})["project"], "Music")
+
+    def test_is_claude_only(self):
+        from core.connector.tools import CLAUDE_ONLY
+        schema = next(t for t in self.connector.tools().list() if t["name"] == "assistant_log_session")
+        self.assertTrue(schema["_meta"][CLAUDE_ONLY])
