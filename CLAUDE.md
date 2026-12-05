@@ -25,9 +25,17 @@ will see differently, and how to try it.
    in a few sentences, what changes for him and how to check it in the preview.
 3. The `ci` workflow runs the tests. The `preview` workflow posts a preview link (a copy of the site with a
    copy of his data; nothing there reaches the live site). Fix anything that fails.
-   Once the tests pass, tell him with `studio_ready_to_merge` (the pull request's number, a title in his words, one
-   line on what he'll see): it goes in his For you list with a push to his phone, and leaves by itself once merged.
-4. He merges from his phone. The `deploy` workflow puts `main` live. He can undo with the `undo` workflow.
+4. **Claude merges once the tests pass** (Curtis, Dec 4: "everything passing"). Wait for the `ci` check on the pull
+   request to finish (`gh pr checks <n> --watch`); when it's green, `gh pr merge <n> --squash --delete-branch`.
+   Never merge with a failing or unfinished `ci` check, and never push straight to `main`. If the tests fail and
+   you can't fix them, don't merge: tell him with `studio_ready_to_merge` instead, saying what fails.
+   Plans merge the same way: a plan in `docs/` changes nothing live, and any decisions it lists for him still wait
+   for his answer (ask with `assistant_ask`) before the steps that depend on them are built.
+5. Merging to `main` starts the `deploy` workflow, which puts it live. Check that a `deploy` run started for the
+   merge (`gh run list -w deploy.yml -L 1`); a merge made inside a GitHub workflow may not start one, so if none
+   started within a minute, start it with `gh workflow run deploy.yml`. Once it's live, check the change on the
+   live site and tell him what went live in one line (on the Studio report or project, or in the chat reply).
+   He can undo with the `undo` workflow.
 
 ## Intake: where a new feature goes
 

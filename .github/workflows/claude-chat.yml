@@ -22,7 +22,7 @@ permissions:
   pull-requests: write
   issues: write
   id-token: write
-  actions: read
+  actions: write
   checks: read
 
 jobs:
@@ -52,7 +52,7 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           additional_permissions: |
-            actions: read
+            actions: write
           claude_args: '--max-turns 150 --allowedTools "Bash,Read,Write,Edit,Glob,Grep"'
           prompt: |
             You're Claude Code, answering Curtis in Dieter's Chat page (askdieter.ai/chat). This run is one reply
@@ -65,9 +65,14 @@ jobs:
               what changes for him and how to check it). One pull request. Continuing an earlier build's pull
               request (he approved or asked for changes): push to its branch instead.
             - A question, an idea to talk over, or a plan: answer it; change nothing.
-            - Merging: only when his request plainly says merge and it's clear which pull request (he names it, or
-              there's exactly one open from this conversation): `gh pr merge <n> --squash`, and leave
-              "pull_request" null in your reply (it's merged, nothing to wait for).
+            - Merging (Curtis, Dec 4: Claude merges everything once its tests pass): after opening or updating
+              the pull request, wait for its `ci` check (`gh pr checks <n> --watch`). Green: `gh pr merge <n>
+              --squash --delete-branch`, then make sure a `deploy` run started (`gh run list -w deploy.yml -L 1`;
+              if none started within a minute, `gh workflow run deploy.yml`), and leave "pull_request" null in
+              your reply (it's merged; say it's going live). Failing and you can't fix it: don't merge; leave
+              "pull_request" set and say what fails. Also merge when he says merge and it's clear which pull
+              request (he names it, or there's exactly one open from this conversation), with the same checks.
+              Never push straight to main.
             - If it's unclear what he wants, or it would change how a page looks in a way he hasn't described,
               don't guess: ask one short question as your reply.
             Rules: this repository is public. Never put anything personal from the conversation into code,
