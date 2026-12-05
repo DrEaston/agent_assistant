@@ -155,3 +155,11 @@ the last one, and in quiet hours (9 pm to 7 am). This step waits for his answer 
   changed since the last push.
 - Since `automerge` (Dec 5), "pull requests to merge" are rare: the Needs you list shows only ones whose tests failed
   or that are on hold (label `hold`), and Running shows open draft pull requests of running builds.
+
+## Built so far
+
+- Step 1 (Now page), step 2 (minutes from Claude), and the top of the Board (Dec 5): the Board shows a "Now"
+  block (the first 3 things that need him and the first 3 running builds, with the total minutes) linking to the
+  Now page. The kitchen screen keeps its plain For you list.
+- Waiting on #63 steps 3-5 (progress lines, Stop) and #61: progress lines, Stop and Start now on projects.
+- Waiting on his go: the three daily pushes.
