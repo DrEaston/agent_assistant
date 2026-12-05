@@ -67,6 +67,11 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
     revoked INTEGER DEFAULT 0,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS oauth_tool_lists (
+    client_id TEXT PRIMARY KEY,
+    tools_json TEXT NOT NULL,
+    seen_at REAL NOT NULL
+);
 """
 
 _templates = ui.templates(Path(__file__).parent / "templates")
@@ -168,6 +173,22 @@ class OAuth:
         return {"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_SECONDS,
                 "refresh_token": refresh, "scope": scope}
 
+    def record_tools(self, client_id, names):
+        """The tool names this sign-in was last given (its tools/list), to tell when its list has gone out of date."""
+        if not client_id:
+            return
+        self._conn().execute(
+            "INSERT INTO oauth_tool_lists (client_id, tools_json, seen_at) VALUES (?, ?, ?) ON CONFLICT(client_id) "
+            "DO UPDATE SET tools_json = excluded.tools_json, seen_at = excluded.seen_at",
+            (client_id, json.dumps(sorted(names)), time.time()))
+        self._commit()
+
+    def tools_seen(self, client_id):
+        """The names it was last given, or None if it has never fetched a list."""
+        row = self._conn().execute("SELECT tools_json FROM oauth_tool_lists WHERE client_id = ?",
+                                   (client_id,)).fetchone() if client_id else None
+        return set(json.loads(row["tools_json"])) if row else None
+
     def user_for_token(self, token):
         """The active, non-guest user an access token belongs to, or None."""
         if not token:
@@ -181,6 +202,7 @@ class OAuth:
         if user:
             client = self.client(row["client_id"])
             uris = (client or {}).get("redirect_uris") or []
+            user["connector_client"] = row["client_id"]
             user["connector_app"] = "ChatGPT" if any(app_name(u) == "ChatGPT" for u in uris) else "Claude"
         return user
 

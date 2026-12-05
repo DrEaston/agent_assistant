@@ -491,8 +491,19 @@ DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/tra
                      "/logbook", "/media", "/apps/studio", "/apps/issues", "/memory",
                      "/notifications", "/chat")
 app.include_router(connector_auth.router())
+
+
+def _remind_claude_reconnect(user, missing):
+    """Claude's Dieter tool list is older than Dieter: one For you reminder per deploy, naming the new tools."""
+    names = ", ".join(missing[:6]) + (" and more" if len(missing) > 6 else "")
+    notify_routes.store().post(user["id"], "assistant", "claude-tools:" + (os.getenv("K_REVISION") or "local"),
+                               "Claude's Dieter tools are out of date: Settings, Connectors, Dieter, reconnect",
+                               body=f"Claude can't see: {names}.", kind="reminder")
+
+
 app.include_router(connector_server.make_router(CONNECTOR_TOOLSETS, connector_auth.authenticate, connector_run_as,
-                                                signer=core_proxy.signer_user))
+                                                signer=core_proxy.signer_user, lists=connector_auth,
+                                                remind=_remind_claude_reconnect))
 
 # Initialize LLM service
 try:
