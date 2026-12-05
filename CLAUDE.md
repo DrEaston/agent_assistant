@@ -30,7 +30,8 @@ will see differently, and how to try it.
    Never merge with a failing or unfinished `ci` check, and never push straight to `main`. If the tests fail and
    you can't fix them, don't merge: tell him with `studio_ready_to_merge` instead, saying what fails.
    Plans merge the same way: a plan in `docs/` changes nothing live, and any decisions it lists for him still wait
-   for his answer (ask with `assistant_ask`) before the steps that depend on them are built.
+   for his answer before the steps that depend on them are built: ask each decision with `studio_ask` on the report
+   (options he can tap, your recommendation), not only as a list in the doc.
 5. Merging to `main` starts the `deploy` workflow, which puts it live. Check that a `deploy` run started for the
    merge (`gh run list -w deploy.yml -L 1`); a merge made inside a GitHub workflow may not start one, so if none
    started within a minute, start it with `gh workflow run deploy.yml`. Once it's live, check the change on the
