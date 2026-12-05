@@ -63,3 +63,25 @@ def score_run(packed, easy_mps):
     efforts, _ = capstone_v13.find_efforts(series["t"], series["v"], series["d"], easy_mps, series.get("laps"))
     speed.add_grades(efforts, series["t"], series["v"], series.get("a"))
     return score(efforts, easy_mps)
+
+
+def week_scores(db, user_id, run_ids, easy_mps):
+    """Leg load for a week's runs, for the weekly page: {"runs": {run id: score}, "leg_load", "hard_efforts",
+    "hard_seconds"} (the week's totals). Runs with no saved series are left out; {} when easy speed is unknown."""
+    if not run_ids or not easy_mps:
+        return {}
+    rows = db.connect().execute(
+        f"SELECT external_id, series FROM tr_run_speed WHERE user_id = ? AND COALESCE(series, '') != '' "
+        f"AND external_id IN ({', '.join('?' * len(run_ids))})", [user_id, *run_ids]).fetchall()
+    runs = {}
+    for r in rows:
+        try:
+            got = score_run(r["series"], easy_mps)
+        except Exception as exc:   # one unreadable run shouldn't blank the page
+            print(f"Warning: leg load for run {r['external_id']} failed: {exc}")
+            continue
+        if got:
+            runs[r["external_id"]] = got
+    return {"runs": runs, "leg_load": round(sum(s["leg_load"] for s in runs.values()), 1),
+            "hard_efforts": sum(s["hard_efforts"] for s in runs.values()),
+            "hard_seconds": sum(s["hard_seconds"] for s in runs.values())}

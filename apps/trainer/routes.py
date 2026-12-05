@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import analysis, clock, coach, coach_reader, coros, invites, labels, plan, recovery, rides, runpage, shoes, speed, strava
+from . import analysis, clock, coach, coach_reader, coros, invites, labels, legload, plan, recovery, rides, runpage, shoes, speed, strava
 from .manifest import APP
 
 _state = {"db": None}
@@ -426,7 +426,9 @@ def speed_week(monday: str):
         raise HTTPException(status_code=404, detail="No such week.") from None
     week = speed.week_runs(_state["db"], get_current_user_id(), start, races=plan.race_bests(store().settings()))
     label = f"Week of {start:%b} {start.day}"
-    return render("trainer_speed_week.html", title=label, label=label, w=week, start=start,
+    load = legload.week_scores(_state["db"], get_current_user_id(), [r["id"] for r in week["runs"]],
+                               speed.easy_speed(_state["db"], get_current_user_id(), start + timedelta(days=6)))
+    return render("trainer_speed_week.html", title=label, label=label, w=week, start=start, leg=load,
                   prev=(start - timedelta(weeks=1)).isoformat(), next=(start + timedelta(weeks=1)).isoformat(),
                   current=BASE, page_url=f"{BASE}/speed/{start.isoformat()}")
 
