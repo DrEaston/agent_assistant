@@ -8,6 +8,17 @@
   <div class="card stack">{% for line in project.description.splitlines() if line.strip() %}<p>{{ line }}</p>{% endfor %}</div>
   {% endif %}
 
+  {% if home.lives_in != "dieter" %}
+  <div class="card stack">
+    <div><strong>Work happens on your PC</strong>{% if home.label %} · {{ home.label }}{% endif %}</div>
+    {% if activity %}
+    <div class="small">Lately in {{ activity.repo }} ({{ activity.when }}): {{ activity.subjects|join("; ") }}</div>
+    {% else %}
+    <div class="small muted">Nothing seen there yet. Install the hook with scripts/track_repo.</div>
+    {% endif %}
+  </div>
+  {% endif %}
+
   {% call ui.section("Next actions") %}
   <div class="card flush">
     {% for a in actions if not a.done %}
@@ -105,6 +116,16 @@
       <div class="field"><label for="edit-description">Description</label>
         <textarea id="edit-description" name="description">{{ project.description or "" }}</textarea></div>
       <input type="hidden" name="priority_score" value="{{ project.priority_score or 3 }}">
+      <button type="submit" class="primary">Save</button>
+    </form>
+  </details>
+  <details class="card gap-above">
+    <summary>Where this project's work lives</summary>
+    <form method="post" action="/projects/{{ project.id }}/lives-in" class="stack gap-above">
+      <div class="field"><label for="lives-in">Lives in</label>
+        <input type="text" id="lives-in" name="lives_in" maxlength="140" value="{{ home.lives_in }}"
+               placeholder="dieter, local:repo-name or github:owner/repo"></div>
+      <p class="small muted">"dieter" means Claude builds it here. A repo elsewhere is only followed (its commits show up as notes), and Claude doesn't start builds on it by itself.</p>
       <button type="submit" class="primary">Save</button>
     </form>
   </details>

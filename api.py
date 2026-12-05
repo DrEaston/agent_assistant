@@ -742,6 +742,7 @@ async def load_authenticated_user(request: Request, call_next):
         "/dashboard",
         "/api/cct-roadmap",
         "/mcp",  # Claude's connector: checks its own bearer token
+        "/api/projects/activity",  # the git hooks on his PC: a device token (apps/assistant/repos.py)
         "/media/api/",  # Claude Code's picture upload: checks its own bearer token too
         "/oauth/",  # its sign-in; /oauth/authorize sends people to /login itself
         "/.well-known/oauth-",

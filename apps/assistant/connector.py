@@ -8,6 +8,7 @@ from datetime import date, datetime
 from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
 
 from . import board as board_module
+from . import repos
 from . import project_builds
 from .reading import STATUS_LABELS, STATUSES, ReadingStore
 
@@ -216,6 +217,7 @@ def get_project(args):
                         "done": a.get("status") == "done",
                         "steps": [{"id": s["id"], "step": s.get("step") or "", "done": s.get("status") == "done"} for s in steps]})
     return {"id": project["id"], "name": project["name"], "description": project.get("description") or "",
+            "lives_in": repos.Repos(db()).lives_in(project["id"]),
             "actions": actions,
             "goals": [{"id": g["id"], "goal": g.get("goal") or "", "done": bool(g.get("completed"))}
                       for g in (dict(r) for r in db().get_weekly_goals(project["id"]))],
@@ -266,16 +268,23 @@ def update_project(args):
     name = " ".join(str(args.get("name") or "").split())[:120] or None
     description = args.get("description")
     status = args.get("status")
+    lives_in = args.get("lives_in")
     if status is not None and status not in PROJECT_STATUSES:
         raise ToolError("status is active, paused, done or archived.")
-    if name is None and description is None and status is None:
-        raise ToolError("Give a new name, description or status.")
+    if name is None and description is None and status is None and lives_in is None:
+        raise ToolError("Give a new name, description, status or lives_in.")
+    if lives_in is not None:
+        try:
+            lives_in = repos.Repos(db()).set_lives_in(project["id"], lives_in)
+        except repos.Invalid as exc:
+            raise ToolError(str(exc)) from None
     if name is not None or description is not None:
         db().update_project_details(project["id"], name=name,
                                     description=None if description is None else str(description).strip()[:20000])
     if status is not None:
         db().update_project_status(project["id"], status)  # anything but active leaves his board and project list
     return {"id": project["id"], "name": name or project["name"], "status": status or project.get("status") or "active",
+            "lives_in": lives_in or repos.Repos(db()).lives_in(project["id"]),
             "url": site_url(f"/projects/{project['id']}")}
 
 
@@ -465,8 +474,11 @@ def tools():
         Tool("assistant_update_project", "Change a project",
              "Rename a project, replace its description, or set its status. Read it first (assistant_get_project): "
              "the description is replaced whole. status: active, paused, done or archived; anything but active takes "
-             "it off his board and project list (only when he says so).", update_project,
-             dict(PROJECT_ID, name={"type": "string"}, description={"type": "string"},
+             "it off his board and project list (only when he says so). lives_in says where the project's work lives: "
+             "dieter (the default), local:<repo folder> for a repo on his PC, or github:<owner>/<repo>. Projects that live "
+             "elsewhere are followed through git hooks (commits become notes) and Always on never starts builds on them.",
+             update_project,
+             dict(PROJECT_ID, name={"type": "string"}, description={"type": "string"}, lives_in={"type": "string"},
                   status={"type": "string", "enum": ["active", "paused", "done", "archived"]}), ("project_id",)),
         Tool("assistant_add_action_step", "Add a step to an action",
              "Break a project's next action into checklist steps.", add_action_step,
