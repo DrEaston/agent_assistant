@@ -267,6 +267,31 @@ def _apply_project_reply(build, project):
         reset_current_user_id(token)
 
 
+def _apply_report_reply(build, reply):
+    """A build started from a Studio report replied: leave its result (pull request, what changed, next step) as a
+    note on that report, so the report shows it without opening the chat. Never raises."""
+    try:
+        from database import reset_current_user_id, set_current_user_id
+
+        text = " ".join(str(reply or "").split())
+        if not text:
+            return
+        failed = build["status"] == "failed"
+        pr = build.get("pull_request")
+        head = "Claude Code couldn't finish" if failed else "Claude Code replied"
+        head += f" (pull request #{pr})" if pr else ""
+        room = 480 - len(head)
+        text = text if len(text) <= room else text[:room - 1].rstrip() + "…"
+        token = set_current_user_id(build["user_id"])
+        try:
+            _setup["db"].append_app_feedback_report_action(build["report_id"], "claude_replied", f"{head}: {text}",
+                                                           details={"build_id": build["id"]})
+        finally:
+            reset_current_user_id(token)
+    except Exception as exc:
+        _log("report note from build", exc)
+
+
 def sweep_chain(user_id):
     """Start the next step of any Studio report whose build's pull request has merged (apps/issues chain_next).
     Never raises."""
@@ -294,6 +319,8 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            progress=str(body.get("progress") or ""))
     if done and done.get("project_id") and done["status"] in ("replied", "failed"):
         _apply_project_reply(done, body.get("project"))
+    if done and done.get("report_id") and body.get("reply") and done["status"] in ("replied", "failed"):
+        _apply_report_reply(done, body.get("reply"))
     if done and done["status"] in ("replied", "failed"):
         sweep_chain(done["user_id"])
     return {"ok": True, "status": done["status"]} if done else JSONResponse({"error": "No such build."}, status_code=404)
