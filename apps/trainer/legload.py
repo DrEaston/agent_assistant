@@ -1,0 +1,42 @@
+"""Sprint / Intensity Load Score v1 (docs/capstone_plan.md, "Score v1"): what a run's hard efforts add up to.
+
+Input is the efforts the frozen v13 detector found (capstone_v13.find_efforts: {at, seconds, metres, avg_mps,
+top_mps, kind}) and his easy speed. Rule-based, no model training. Output:
+
+- hard efforts (6 s to 3 min), how many, total seconds, longest (peak effort length);
+- leg load: each effort counts seconds x (how far above easy speed it ran)^2, so ten 20-second strides count for
+  more than their few minutes suggest, and a harder effort counts more than a longer easy-ish one;
+- a high-load flag when leg load is well above his own recent sessions.
+
+Leg load is descriptive. It is NOT validated against how his legs feel (the capstone dropped that claim), and the
+weights below are set by hand and frozen: they are not fitted to Strava data.
+"""
+
+import statistics
+
+MIN_SECONDS, MAX_SECONDS = 6, 180
+HIGH_RATIO = 1.5      # "high" = at least 1.5 x the middle of his recent sessions' leg load
+MIN_HISTORY = 3       # needs this many recent sessions with efforts before it calls anything high
+
+
+def effort_load(effort, easy_mps):
+    """Leg load of one effort: seconds x (average speed / easy speed - 1)^2. 0 when it wasn't faster than easy."""
+    if not easy_mps or easy_mps <= 0:
+        return 0.0
+    excess = effort["avg_mps"] / easy_mps - 1
+    return effort["seconds"] * excess * excess if excess > 0 else 0.0
+
+
+def score(efforts, easy_mps):
+    """{hard_efforts, hard_seconds, peak_seconds, leg_load} for one run (efforts outside 6 s to 3 min are left out:
+    long tempo runs and races are endurance load, which Relative Effort already sees)."""
+    hard = [e for e in efforts or [] if MIN_SECONDS <= e["seconds"] <= MAX_SECONDS]
+    return {"hard_efforts": len(hard), "hard_seconds": sum(e["seconds"] for e in hard),
+            "peak_seconds": max((e["seconds"] for e in hard), default=0),
+            "leg_load": round(sum(effort_load(e, easy_mps) for e in hard), 1)}
+
+
+def is_high(leg_load, recent_loads):
+    """True when leg_load is at least 1.5 x the median of his recent sessions that had hard efforts (needs 3)."""
+    past = [x for x in recent_loads if x and x > 0]
+    return len(past) >= MIN_HISTORY and leg_load >= HIGH_RATIO * statistics.median(past)
