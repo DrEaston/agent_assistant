@@ -19,6 +19,13 @@ class LegLoadTests(unittest.TestCase):
         self.assertEqual(legload.effort_load({"seconds": 30, "avg_mps": 2.5}, 2.8), 0)
         self.assertEqual(legload.effort_load(fast, None), 0)
 
+    def test_uphill_effort_counts_at_its_flat_equivalent(self):
+        flat = {"seconds": 20, "avg_mps": 3.6}
+        hill = dict(flat, grade=8.0)
+        downhill = dict(flat, grade=-8.0)
+        self.assertGreater(legload.effort_load(hill, 2.8), legload.effort_load(flat, 2.8))
+        self.assertEqual(legload.effort_load(downhill, 2.8), legload.effort_load(flat, 2.8))
+
     def test_long_efforts_are_endurance_not_leg_load(self):
         out = legload.score([{"seconds": 1200, "avg_mps": 4.5}, {"seconds": 20, "avg_mps": 5.3}], 2.8)
         self.assertEqual((out["hard_efforts"], out["hard_seconds"], out["peak_seconds"]), (1, 20, 20))
