@@ -95,6 +95,7 @@ def now_list(request):
 
 
 def _now_for(user, admin, for_you):
+    from core.chat import builds as chat_builds
     from core.chat import routes as chat_routes
     from core.notify.store import startables
 
@@ -105,7 +106,8 @@ def _now_for(user, admin, for_you):
                      ("for_you", for_you),
                      ("questions", lambda: board_store().open_questions()),
                      ("startables", lambda: startables(user, admin)),
-                     ("runs", lambda: board_store().last_runs(1))):
+                     ("runs", lambda: board_store().last_runs(1)),
+                     ("pulls", chat_builds.open_pull_requests)):
         try:
             parts[name] = fn()
         except Exception as exc:  # one part's trouble never hides the rest

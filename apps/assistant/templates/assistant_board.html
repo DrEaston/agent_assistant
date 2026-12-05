@@ -8,7 +8,7 @@
 <main class="wrap wide{% if kitchen %} board-kitchen{% endif %}">
   {% if kitchen %}<div class="row spread"><h1>What's next</h1><span class="muted">{{ now_label }}</span></div>{% endif %}
 
-  {% if now_top and not kitchen and (now_top.needs or now_top.running) %}
+  {% if now_top and not kitchen and (now_top.needs or now_top.running or now_top.pulls) %}
   <section aria-label="Now">
     <div class="section-head"><h2 class="section-title">Now{% if now_top.needs_summary %} · {{ now_top.needs_summary }}{% endif %}</h2><a href="/apps/assistant/now">Open</a></div>
     <div class="card flush">
@@ -20,6 +20,10 @@
       {% for r in now_top.running[:3] %}
       <div class="list-row"><div class="grow stack"><a href="{{ r.chat_url }}"><strong>{{ r.title }}</strong></a>
         <div class="small muted">{{ r.status }}</div></div></div>
+      {% endfor %}
+      {% for p in now_top.pulls[:3] %}
+      <div class="list-row"><div class="grow stack"><a href="{{ p.url }}"><strong>#{{ p.number }} {{ p.title }}</strong></a>
+        <div class="small muted">Open pull request{% if p.draft %} · draft{% endif %}</div></div></div>
       {% endfor %}
     </div>
   </section>
