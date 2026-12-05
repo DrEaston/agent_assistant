@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from core.media import connector as media
 
-from . import lab, library
+from . import editor, lab, library
 
 APP = {"id": "media", "title": "Media", "nav_label": "Media", "accent": "today"}
 router = APIRouter()
@@ -55,3 +55,21 @@ def frames_page(request: Request):
     page = _templates.get_template("mascot_frames.html").render(
         app=APP, page_url="/media/lab/frames", library=built, frame=request.query_params.get("frame", ""))
     return HTMLResponse(page)
+
+
+@router.get("/media/lab/editor")
+def editor_page(request: Request):
+    built = library.build(media.store())
+    presets = {}
+    for name in editor.PRESETS:
+        got = editor.preset(name, built)
+        if got:
+            presets[name] = {"title": got["title"], "mode": got["mode"], "steps": got["steps"], "missing": got["missing"]}
+    page = _templates.get_template("mascot_editor.html").render(
+        app=APP, page_url="/media/lab/editor", frames=editor.frames_of(built), presets=presets, modes=editor.MODES)
+    return HTMLResponse(page)
+
+
+@router.get("/media/lab/editor/plan")
+def editor_plan(steps: str = "", mode: str = "once"):
+    return JSONResponse(editor.plan(editor.parse_steps(steps), mode))
