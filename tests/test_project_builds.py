@@ -93,5 +93,36 @@ class ProjectBuildTests(unittest.TestCase):
         self.assertEqual(self.board.state(self.projects[0])["waiting_on"], "claude")
 
 
+class ReplyTests(ProjectBuildTests):
+    def finish(self, project, status="replied"):
+        from core.chat import routes
+        build = self.builds.update(self.dispatched[0], reply="Done.", status=status)
+        with mock.patch.object(routes, "_setup", {"db": self.db}), \
+                mock.patch("core.notify.routes.store", lambda: Notify()), \
+                mock.patch("apps.assistant.connector.board", lambda: self.board):
+            routes._apply_project_reply(build, project)
+
+    def test_reply_adds_note_actions_and_hands_back(self):
+        pid = self.projects[0]
+        old = self.db.add_recommended_action(pid, "Pick a dataset")
+        self.answer(0)
+        self.finish({"note": "Chose one.", "done_actions": ["pick a dataset"], "add_actions": ["Clean it"]})
+        self.assertEqual([dict(a)["action"] for a in self.db.get_open_recommended_actions(pid)], ["Clean it"])
+        self.assertTrue(any("Chose one." in dict(n)["content"] for n in self.db.get_notes(pid)))
+        self.assertEqual(self.board.state(pid)["waiting_on"], "nobody")
+        self.assertEqual(self.board.last_runs()[0]["project_id"], pid)
+
+    def test_reply_question_puts_project_on_him(self):
+        self.answer(0)
+        self.finish({"question": "Which one?", "minutes": 2})
+        state = self.board.state(self.projects[0])
+        self.assertEqual((state["waiting_on"], state["question"]), ("you", "Which one?"))
+
+    def test_failed_build_goes_back_to_scheduled_run(self):
+        self.answer(0)
+        self.finish(None, status="failed")
+        self.assertEqual(self.board.state(self.projects[0])["waiting_on"], "claude")
+
+
 if __name__ == "__main__":
     unittest.main()
