@@ -366,6 +366,7 @@ def _tick_chain(user_id):
 
     if not chat_builds.ready():
         chat_routes.sweep_chain(user_id)
+        chat_routes.sweep_idle(user_id)  # always on: the next ready thing, while fewer than 3 builds run (Studio #69)
 
 
 for _app, _tick in (("chain", _tick_chain), ("trainer", trainer_routes.tick), ("assistant", _tick_todos), ("studio", _tick_merges),

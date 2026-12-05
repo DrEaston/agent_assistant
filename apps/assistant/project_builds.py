@@ -51,3 +51,22 @@ def apply_reply(db, board, notify, project_id, reply, failed=False):
     else:
         board.set_waiting(project_id, "nobody", "Claude finished a step. Ready to pick up.")
     board.report(_clean(note or "Worked on this project after his answer.", 600), project_id)
+
+
+def idle_projects(board):
+    """Projects the always-on picker may start, in order ([{id, name, note}]): the ones waiting on Claude (he
+    answered), then the ready ones (nobody) that have a next action. Never one waiting on him."""
+    out = []
+    for p in board.panels():
+        if p["waiting_on"] == "claude" or (p["waiting_on"] == "nobody" and p["open"]):
+            out.append({"id": p["id"], "name": p["name"], "note": p["next"] or p["waiting_note"]})
+    return out
+
+
+def start_idle(builds, project):
+    """Start one of idle_projects (never when restricted memories are unlocked). True when it started or queued."""
+    from core.memory import store as memory_store
+
+    if memory_store.UNLOCKED.get():
+        return False
+    return builds.start_idle_project(project["id"], project["name"], project["note"]) in ("starting", "queued")

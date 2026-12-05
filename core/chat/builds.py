@@ -32,6 +32,11 @@ FRESH = re.compile(r"\b(start fresh|start over|new pull request|new pr|from scra
 NAMED_PR = re.compile(r"(?:\bon|#|pull request|\bpr)\s*#?(\d{1,6})\b", re.I)
 PROGRESS_GAP, PROGRESS_KEEP = 5, 30
 STALE_SECONDS = 2 * 3600  # a run that never called back
+IDLE_PER_DAY = 40  # builds the picker starts by itself in a day, across everything (Studio #69)
+IDLE_PER_PROJECT_DAY = 3
+REPORT_PER_DAY = 6  # builds on one report in a day (chaining and the picker together)
+PAUSE_DEFAULT, PAUSE_MAX = 3600, 8 * 86400  # when the plan limit's reset time is unknown, or absurd
+PICKER_ZONE = "America/Phoenix"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS dieter_chat_builds (
@@ -59,6 +64,12 @@ CREATE TABLE IF NOT EXISTS dieter_build_work (
     updated_at REAL
 );
 CREATE INDEX IF NOT EXISTS dieter_build_work_origin ON dieter_build_work (origin, origin_id, id);
+CREATE TABLE IF NOT EXISTS dieter_chat_settings (
+    user_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT DEFAULT '',
+    PRIMARY KEY (user_id, key)
+);
 """
 
 
@@ -148,7 +159,8 @@ class Builds:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN progress TEXT DEFAULT ''")
             have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}
             for column, kind in (("report_id", "INTEGER"), ("area", "TEXT DEFAULT ''"), ("rank", "INTEGER DEFAULT 1"),
-                                 ("chained", "INTEGER DEFAULT 0"), ("chain_done", "INTEGER DEFAULT 0")):
+                                 ("chained", "INTEGER DEFAULT 0"), ("chain_done", "INTEGER DEFAULT 0"),
+                                 ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0")):
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
             self.db._commit()
@@ -208,7 +220,7 @@ class Builds:
         work, last = self.work_for(origin, origin_id, request, fresh)
         return work, last
 
-    def start(self, chat_id, request, fresh=False, report_id=None, area="", rank=1, chained=False):
+    def start(self, chat_id, request, fresh=False, report_id=None, area="", rank=1, chained=False, idle=False):
         """His request goes to Claude Code (as him: get_current_user_id). Returns the build, with what to tell him.
         A follow-up in a conversation with open work continues that branch and pull request. A Studio report's build
         (report_id) waits its turn instead when 3 builds are going or another build is on the same area."""
@@ -217,12 +229,13 @@ class Builds:
         conn = self._conn()
         work, _ = self.continue_work("chat", chat_id, request, fresh)
         missing = ready()
-        wait = bool(report_id) and not missing and self._must_wait(get_current_user_id(), chat_id, area)
+        wait = bool(report_id) and not missing and (self.paused_until(get_current_user_id())
+                                                    or self._must_wait(get_current_user_id(), chat_id, area))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
-                           "work_id, report_id, area, rank, chained) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (int(chat_id), get_current_user_id(), str(request or "")[:2000],
                             "queued" if wait else "starting", now, now, work["id"] if work else None,
-                            report_id, str(area or "")[:60], int(rank), 1 if chained else 0))
+                            report_id, str(area or "")[:60], int(rank), 1 if chained else 0, 1 if idle else 0))
         self.db._commit()
         build_id = cur.lastrowid
         if missing:
@@ -283,11 +296,7 @@ class Builds:
                    "(\"project\"), then work it the way docs/claude_runs.md says (steps 3 to 6, and all of \"Never, "
                    "in a run\"): one pull request at most, never push to main, and if you need him, ask in your reply. "
                    "In your reply say what you did for the project and what's next.\n\n" + text)
-        now = time.time()
-        cur = self._conn().execute(
-            "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, project_id) "
-            "VALUES (?, ?, ?, 'queued', ?, ?, ?)", (chat_id, user_id, request[:2500], now, now, int(project_id)))
-        self.db._commit()
+        cur = self._queue_project(user_id, chat_id, request, project_id)
         self.drain(user_id)
         status = self._row(cur.lastrowid)["status"]
         say = {"starting": "Saved. Claude's starting on it now.",
@@ -296,11 +305,39 @@ class Builds:
         return {"started": status == "starting", "queued": status == "queued", "say": say, "chat_id": chat_id,
                 "build_id": cur.lastrowid}
 
+    def _queue_project(self, user_id, chat_id, request, project_id, idle=False):
+        now = time.time()
+        cur = self._conn().execute(
+            "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, project_id, idle) "
+            "VALUES (?, ?, ?, 'queued', ?, ?, ?, ?)",
+            (chat_id, user_id, request[:2500], now, now, int(project_id), 1 if idle else 0))
+        self.db._commit()
+        return cur
+
+    def start_idle_project(self, project_id, name, waiting_note=""):
+        """The picker's start on a project nobody asked about today (Studio #69). Returns the build's status."""
+        user_id = get_current_user_id()
+        chat_id = self._project_chat(project_id, name)
+        text = ("Claude's picking this project up on its own" + (f" (where it stands: {waiting_note})" if waiting_note else "")
+                + ".")
+        self.chats.add(chat_id, "user", text)
+        request = (f"Work on project #{int(project_id)}: read the project in this file (\"project\"), take its next "
+                   "action, and work it the way docs/claude_runs.md says (steps 3 to 6, and all of \"Never, in a "
+                   "run\"). Work only in this repository: if the project is research or writing, the result is a "
+                   "note on the project or a document in docs/ through a pull request, never another repository. "
+                   "One pull request at most, never push to main, and if you need him, ask in your reply. In your "
+                   "reply say what you did for the project and what's next.\n\n" + text)
+        cur = self._queue_project(user_id, chat_id, request, project_id, idle=True)
+        self.drain(user_id)
+        return self._row(cur.lastrowid)["status"]
+
     def drain(self, user_id):
         """Start queued project builds, oldest first, while fewer than MAX_RUNNING are going and none is already
         working the same project (it would be two on one branch). Called when an answer arrives and when a build ends."""
         from database import reset_current_user_id, set_current_user_id
 
+        if self.paused_until(user_id):
+            return  # the Claude plan's limit was reached: everything waits for its reset
         token = set_current_user_id(user_id)
         try:
             # report builds by priority (high first), then oldest; project builds by age
@@ -330,6 +367,142 @@ class Builds:
                     self._set(row["id"], status="failed")
         finally:
             reset_current_user_id(token)
+
+    # --- Always on: Claude keeps working within the plan's limits (Studio #69) ---
+
+    def setting(self, user_id, key, default=""):
+        row = self._conn().execute("SELECT value FROM dieter_chat_settings WHERE user_id = ? AND key = ?",
+                                   (int(user_id), key)).fetchone()
+        return row["value"] if row else default
+
+    def set_setting(self, user_id, key, value):
+        self._conn().execute("INSERT INTO dieter_chat_settings (user_id, key, value) VALUES (?, ?, ?) "
+                             "ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
+                             (int(user_id), key, str(value)))
+        self.db._commit()
+
+    def keep_working(self, user_id):
+        """The "Keep Claude working" switch on Now (on unless he turned it off)."""
+        return self.setting(user_id, "keep_working", "1") != "0"
+
+    def paused_until(self, user_id):
+        """When the pause for the plan's limit ends (0 when not paused)."""
+        try:
+            until = float(self.setting(user_id, "paused_until", "0") or 0)
+        except ValueError:
+            until = 0
+        return until if until > time.time() else 0
+
+    def pause_for_limit(self, user_id, reset_at=None):
+        """The plan's limit was reached: nothing starts until its reset (an hour when we don't know when)."""
+        now = time.time()
+        try:
+            reset_at = float(reset_at)
+        except (TypeError, ValueError):
+            reset_at = 0
+        until = reset_at if now < reset_at <= now + PAUSE_MAX else now + PAUSE_DEFAULT
+        self.set_setting(user_id, "paused_until", until)
+        return until
+
+    def always_on(self, user_id):
+        """What the Now screen shows about it: the switch, the pause line and the credits reminder."""
+        until = self.paused_until(user_id)
+        text = ""
+        if until:
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+
+            text = "Paused: Claude plan limit, resumes ~" + datetime.fromtimestamp(until, ZoneInfo(PICKER_ZONE)).strftime("%H:%M")
+        return {"on": self.keep_working(user_id), "paused": text,
+                "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed"}
+
+    def _count(self, where, params):
+        return self._conn().execute(f"SELECT count(*) AS n FROM dieter_chat_builds WHERE {where} AND created_at > ?",
+                                    (*params, time.time() - 86400)).fetchone()["n"]
+
+    def idle_room(self, user_id):
+        """May the picker start another build now: switched on, not paused, fewer than 3 going, under 40 today."""
+        return (self.keep_working(user_id) and not self.paused_until(user_id)
+                and len(self.running(user_id)) < MAX_RUNNING and self._count("user_id = ? AND idle = 1", (user_id,)) < IDLE_PER_DAY)
+
+    def failed_twice(self, report_id=None, project_id=None):
+        """The last two builds on this report or project both failed (a plan limit isn't a failure)."""
+        column, value = ("report_id", report_id) if report_id else ("project_id", project_id)
+        rows = self._conn().execute(f"SELECT status, plan_limit FROM dieter_chat_builds WHERE {column} = ? "
+                                    "AND plan_limit = 0 ORDER BY id DESC LIMIT 2", (int(value),)).fetchall()
+        return len(rows) == 2 and all(r["status"] == "failed" for r in rows)
+
+    def _latest_for(self, column, value):
+        row = self._conn().execute(f"SELECT * FROM dieter_chat_builds WHERE {column} = ? ORDER BY id DESC LIMIT 1",
+                                   (int(value),)).fetchone()
+        return dict(row) if row else None
+
+    def report_eligible(self, report_id):
+        """The picker may start this report: it has no build yet, or its last one didn't finish (and the two before
+        weren't both failures). One that replied (asked him something, or has a pull request still to be decided)
+        isn't started again here: his answer, the merge and the scheduled runs move it on."""
+        if self.failed_twice(report_id=report_id) or self._count("report_id = ?", (int(report_id),)) >= REPORT_PER_DAY:
+            return False
+        last = self._latest_for("report_id", report_id)
+        return last is None or last["status"] == "failed"
+
+    def project_eligible(self, project_id):
+        last = self._latest_for("project_id", project_id)
+        if last and last["status"] in ("queued", "starting", "working") and last["created_at"] > time.time() - STALE_SECONDS:
+            return False
+        return (not self.failed_twice(project_id=project_id)
+                and self._count("project_id = ? AND idle = 1", (int(project_id),)) < IDLE_PER_PROJECT_DAY)
+
+    def stuck(self, user_id):
+        """Titles of the Studio reports and projects the picker skips until he looks: their last two builds failed."""
+        rows = self._conn().execute(
+            "SELECT DISTINCT b.report_id, b.project_id, c.title FROM dieter_chat_builds b LEFT JOIN dieter_chats c "
+            "ON c.id = b.chat_id WHERE b.user_id = ? AND b.status = 'failed' AND b.plan_limit = 0 AND b.created_at > ?",
+            (user_id, time.time() - 7 * 86400)).fetchall()
+        return sorted({r["title"] or "Chat" for r in rows
+                       if (r["report_id"] and self.failed_twice(report_id=r["report_id"]))
+                       or (r["project_id"] and self.failed_twice(project_id=r["project_id"]))})
+
+    def idle_pick(self, user_id, reports, start_report, projects, start_project):
+        """Start the next ready thing while there's room, in docs/claude_runs.md's order: Studio reports (already in
+        priority order: [{id, area}]), then projects waiting on Claude, then ready ones ([{id, name, note}]).
+        start_report(id) and start_project(id, name, note) start one and return whether they did. (Chained next steps
+        come first: chain_sweep.) Never two on one area; never anything with a question for him. Returns how many."""
+        from database import reset_current_user_id, set_current_user_id
+
+        token = set_current_user_id(user_id)
+        started, tried = 0, set()
+        try:
+            self.drain(user_id)
+            while self.idle_room(user_id):
+                going = [self._row(b["id"]) for b in self.running(user_id)]
+                areas = {str(b.get("area") or "").strip().lower() for b in going if b.get("report_id")} - {""}
+                busy_projects = {b["project_id"] for b in going if b.get("project_id")}
+                began = False
+                for r in reports:
+                    key = ("report", r["id"])
+                    area = str(r.get("area") or "").strip().lower()
+                    if key in tried or (area and area in areas) or not self.report_eligible(r["id"]):
+                        continue
+                    tried.add(key)
+                    began = bool(start_report(r["id"]))
+                    if began:
+                        break
+                if not began:
+                    for p in projects:
+                        key = ("project", p["id"])
+                        if key in tried or p["id"] in busy_projects or not self.project_eligible(p["id"]):
+                            continue
+                        tried.add(key)
+                        began = bool(start_project(p["id"], p["name"], p.get("note") or ""))
+                        if began:
+                            break
+                if not began:
+                    break
+                started += 1
+        finally:
+            reset_current_user_id(token)
+        return started
 
     # --- Chaining: a merged step starts the report's next one (docs/answer_restarts_plan.md, step 5) ---
 
@@ -392,6 +565,7 @@ class Builds:
 
     def running(self, user_id):
         """Every build of his still going, newest first, with its conversation's title (the Now screen)."""
+        self.chats._conn()  # the conversations table (the join below) exists even before the first chat
         rows = self._conn().execute(
             "SELECT b.id, b.chat_id, b.status, b.pull_request, b.run_url, b.created_at, b.request, b.progress, c.title "
             "FROM dieter_chat_builds b LEFT JOIN dieter_chats c ON c.id = b.chat_id "
@@ -506,7 +680,7 @@ class Builds:
         return True
 
     def update(self, build_id, status="", reply="", pull_request=None, run_url="", title="", what="",
-               post_ready=None, branch="", notes="", progress=""):
+               post_ready=None, branch="", notes="", progress="", plan_limit=False, limit_reset=None):
         """The workflow calling back: progress, or its reply (added to the conversation as Dieter's). A pull request
         whose tests passed goes in his For you list (post_ready(user_id, number, title, what))."""
         build = self._row(build_id)
@@ -523,6 +697,9 @@ class Builds:
             fields["status"] = "failed" if status == "failed" else "replied"
         elif status in ("working", "failed"):
             fields["status"] = status
+        if plan_limit and fields.get("status") == "failed":
+            fields["plan_limit"] = 1  # not the build's fault: it doesn't count towards "failed twice"
+            self.pause_for_limit(build["user_id"], limit_reset)
         if fields:
             self._set(build_id, **fields)
         if reply and status != "failed":

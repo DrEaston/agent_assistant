@@ -139,8 +139,34 @@ def assistant_now(request: Request):
 
     if not chat_builds.ready():
         chat_routes.sweep_chain(get_current_user_id())  # a merged step starts the next one
+    user = get_current_user_id()
+    builds = chat_routes.builds()
     return pages.render("assistant_now.html", title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
+                        always_on=builds.always_on(user), stuck=builds.stuck(user),
                         current="/apps/assistant/now", page_url="/apps/assistant/now")
+
+
+@router.post("/apps/assistant/now/keep-working")
+def assistant_keep_working(on: str = Form("")):
+    """The "Keep Claude working" switch (Studio #69). Switching it on starts the next ready thing at once."""
+    from core.chat import routes as chat_routes
+    from database import get_current_user_id
+
+    user = get_current_user_id()
+    chat_routes.builds().set_setting(user, "keep_working", "1" if on == "1" else "0")
+    if on == "1":
+        chat_routes.sweep_idle(user)
+    return RedirectResponse(url="/apps/assistant/now", status_code=303)
+
+
+@router.post("/apps/assistant/now/credits-reminder")
+def assistant_credits_reminder():
+    """He has turned usage credits off (or doesn't want the reminder): hide it."""
+    from core.chat import routes as chat_routes
+    from database import get_current_user_id
+
+    chat_routes.builds().set_setting(get_current_user_id(), "credits_reminder", "dismissed")
+    return RedirectResponse(url="/apps/assistant/now", status_code=303)
 
 
 @router.get("/apps/assistant/now/api")

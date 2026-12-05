@@ -82,6 +82,31 @@ def checkout():
         print("The earlier branch is gone: staying on main.")
 
 
+LIMIT_WORDS = re.compile(r"usage limit|plan limit|limit reached|hit your limit|rate limit", re.I)
+LIMIT_RESET = re.compile(r"limit reached\|(\d{9,11})")
+
+
+def limit_info(text):
+    """(hit the Claude plan's limit, when it resets as epoch seconds or None) from the end of the action's output."""
+    tail = str(text or "")[-3000:]
+    if not LIMIT_WORDS.search(tail):
+        return False, None
+    found = LIMIT_RESET.search(tail)
+    return True, int(found.group(1)) if found else None
+
+
+def read_limit():
+    """Did a failed run stop because the plan's usage limit was reached? Reads the action's output file."""
+    if os.environ.get("CLAUDE_OUTCOME") == "success":
+        return False, None
+    path = os.path.join(os.environ.get("RUNNER_TEMP", ""), "claude-execution-output.json")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return limit_info(f.read())
+    except OSError:
+        return False, None
+
+
 def reply():
     run_url = os.environ.get("RUN_URL", "")
     try:
@@ -90,9 +115,11 @@ def reply():
     except Exception:
         out = None
     if not isinstance(out, dict) or not str(out.get("reply") or "").strip():
-        dieter("POST", {"status": "failed", "run_url": run_url,
+        hit, reset = read_limit()
+        dieter("POST", {"status": "failed", "run_url": run_url, "plan_limit": hit, "limit_reset": reset,
                         "reply": "Claude Code didn't finish this one"
-                                 + (" (it ran out of time or hit an error)" if os.environ.get("CLAUDE_OUTCOME") != "success" else "")
+                                 + (" (the Claude plan's limit was reached: builds pause until it resets)" if hit else
+                                    " (it ran out of time or hit an error)" if os.environ.get("CLAUDE_OUTCOME") != "success" else "")
                                  + ". Nothing was merged. Send it again, or say what to change."})
         return
     text, number = str(out["reply"]).strip(), out.get("pull_request")
