@@ -10,8 +10,8 @@ this file. Curtis is not watching: write for him in plain English, and never wai
    lately) and `studio_list_reports` (problems and requests).
 2. **Pick one thing** you can finish without him, in this order:
    - a Studio report that's New or Open and clear enough to fix;
-   - a Studio report that's In progress and ready for its next step: he merged its plan or its last pull request
-     (or answered its question), and nothing for it is waiting on him. Read its history (`studio_get_report`) and
+   - a Studio report that's In progress and ready for its next step: its plan or its last pull request is merged
+     (or he answered its question), and nothing for it is waiting on him. Read its history (`studio_get_report`) and
      its plan in `docs/`, and do the next step. Skip it while a pull request for it is still open, or if its latest
      note is under 2 hours old (a build or another session may be working on it);
    - a project waiting on `claude` (he answered a question: read the latest note);
@@ -19,12 +19,12 @@ this file. Curtis is not watching: write for him in plain English, and never wai
    Skip anything waiting on `you`. If nothing qualifies, report that and stop.
 3. **Do it.**
    - Dieter code (Studio reports, Trainer V1, the capstone's code, the animation studio, the calcium imaging
-     viewer): the usual way in CLAUDE.md: a branch, tests, a pull request, then `studio_ready_to_merge` once the
-     tests pass. One pull request per run.
+     viewer): the usual way in CLAUDE.md: a branch, tests, a pull request, and you merge it
+     once the `ci` check passes (CLAUDE.md, steps 4-5). One pull request per run.
    - Research and writing (CCT, the OpenAI Residency, plans): the work is a note on the project
      (`assistant_add_project_note`) or a document in `docs/` through a pull request: findings with sources, a
      draft, a plan. Mark what's yours to check.
-4. **Check what went live.** For a Studio report whose change he merged since the last run: check it on the live
+4. **Check what went live.** For a Studio report whose change was merged since the last run: check it on the live
    site yourself (the tools it changed, `studio_recent_errors`) and mark it done with what you checked and what
    you couldn't. He doesn't do checks: never leave a fix waiting for him to confirm. A report with a plan of
    several steps is done only after its last step: until then keep it In progress with a note naming the next
@@ -42,9 +42,9 @@ this file. Curtis is not watching: write for him in plain English, and never wai
 - Work in any repository but this one (`DrEaston/agent_assistant`). Don't attach, clone, read or push to another,
   even if a project mentions it (his CCT work repos especially): for anything outside Dieter, the work is notes
   and documents on the project, and questions for him.
-- Merge a pull request, or push to `main`.
+- Push straight to `main`, or merge a pull request before its `ci` check has passed.
 - Spend money, change cloud settings or secrets, delete data, or send anything to other people.
-- Change how a page looks or what gets saved unless he already said yes to that change (in a Studio report he wrote,
-  a plan he merged, or an answer on the project). Otherwise ask.
+- Change how a page looks or what gets saved unless he already said yes to that change (in a Studio report he wrote or
+  asked for, a plan whose decisions for him he has answered, or an answer on the project). Otherwise ask.
 - Start a second pull request in the same run, or keep going past a failing test you can't fix (report it instead).
 - Write anything personal from his notes, memory or conversations into the repository: it's public.
