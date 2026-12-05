@@ -2,6 +2,8 @@
 
 import unittest
 
+import base64, json, zlib
+
 from apps.trainer import capstone_v13, legload
 from tests.test_capstone import stream
 
@@ -35,6 +37,20 @@ class LegLoadTests(unittest.TestCase):
         self.assertFalse(legload.is_high(100, [10, 12]))
         self.assertTrue(legload.is_high(100, [10, 12, 14, 0]))
         self.assertFalse(legload.is_high(15, [10, 12, 14]))
+
+    def test_real_run_uses_its_elevation(self):
+        times, speeds, dists = stream([(600, 2.8)] + [(20, 5.3), (60, 2.2)] * 4)
+
+        def packed(alts):
+            s = {"t": times, "v": [round(v * 100) for v in speeds], "d": [round(d * 10) for d in dists],
+                 "a": [round(a * 10) for a in alts]}
+            return base64.b64encode(zlib.compress(json.dumps(s).encode())).decode()
+
+        flat = legload.score_run(packed([100.0] * len(times)), 2.8)
+        climb = legload.score_run(packed([100.0 + 0.08 * d for d in dists]), 2.8)
+        self.assertEqual(flat["hard_efforts"], climb["hard_efforts"])
+        self.assertGreater(climb["leg_load"], flat["leg_load"])
+        self.assertIsNone(legload.score_run("", 2.8))
 
 
 if __name__ == "__main__":
