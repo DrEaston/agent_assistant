@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS dieter_notifications (
     pushed_at REAL,
     done_at REAL,
     dismissed_at REAL,
+    minutes INTEGER,
     UNIQUE (user_id, key)
 );
 CREATE INDEX IF NOT EXISTS dieter_notifications_open ON dieter_notifications (user_id, done_at, dismissed_at);
@@ -123,11 +124,13 @@ class NotifyStore:
         conn = self.db.connect()
         if not self._ready:
             conn.executescript(SCHEMA)
+            if "minutes" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_notifications)")}:
+                conn.execute("ALTER TABLE dieter_notifications ADD COLUMN minutes INTEGER")  # older tables
             self.db._commit()
             self._ready = True
         return conn
 
-    def post(self, user_id, app, key, title, url="", body="", kind="", push=False, due_at=None):
+    def post(self, user_id, app, key, title, url="", body="", kind="", push=False, due_at=None, minutes=None):
         """Add an item, or refresh one still waiting with the same key. Returns its id, or None when he already
         finished or dismissed that key."""
         if not user_id:
@@ -139,14 +142,14 @@ class NotifyStore:
         if row:
             if row["done_at"] or row["dismissed_at"]:
                 return None
-            conn.execute("UPDATE dieter_notifications SET title = ?, body = ?, url = ? WHERE id = ?",
-                         (title[:200], body[:500], url, row["id"]))
+            conn.execute("UPDATE dieter_notifications SET title = ?, body = ?, url = ?, minutes = COALESCE(?, minutes) "
+                         "WHERE id = ?", (title[:200], body[:500], url, minutes, row["id"]))
             self.db._commit()
             return row["id"]
         cur = conn.execute(
-            "INSERT INTO dieter_notifications (user_id, app, kind, key, title, body, url, created_at, due_at, push) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (user_id, app, kind, key, title[:200], body[:500], url, now, due_at or now, 1 if push else 0))
+            "INSERT INTO dieter_notifications (user_id, app, kind, key, title, body, url, created_at, due_at, push, minutes) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (user_id, app, kind, key, title[:200], body[:500], url, now, due_at or now, 1 if push else 0, minutes))
         self.db._commit()
         if push and self.after_post:
             try:

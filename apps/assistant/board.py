@@ -15,6 +15,7 @@ import hashlib
 import time
 from urllib.parse import quote
 
+from core.connector.tools import whole_minutes
 from database import get_current_user_id
 
 WAITING = {"you": "Waiting on you", "claude": "Claude's on it", "nobody": "Ready to pick up"}
@@ -27,6 +28,7 @@ CREATE TABLE IF NOT EXISTS assistant_board (
     waiting_note TEXT DEFAULT '',
     question TEXT DEFAULT '',
     updated_at REAL,
+    minutes INTEGER,
     PRIMARY KEY (user_id, project_id)
 );
 CREATE TABLE IF NOT EXISTS assistant_claude_runs (
@@ -52,6 +54,8 @@ class Board:
         conn = self.db.connect()
         if not self._ready:
             conn.executescript(SCHEMA)
+            if "minutes" not in {r[1] for r in conn.execute("PRAGMA table_info(assistant_board)")}:
+                conn.execute("ALTER TABLE assistant_board ADD COLUMN minutes INTEGER")  # older tables
             self.db._commit()
             self._ready = True
         return conn
@@ -77,26 +81,27 @@ class Board:
                                         (self._user(), project_id)).fetchone()
         return dict(row) if row else {"waiting_on": "nobody", "waiting_note": "", "question": "", "updated_at": None}
 
-    def set_waiting(self, project_id, waiting_on, note="", question=""):
+    def set_waiting(self, project_id, waiting_on, note="", question="", minutes=None):
         project = self._project(project_id)
         if waiting_on not in WAITING:
             raise Invalid("waiting_on is you, claude or nobody.")
         conn = self._conn()
         conn.execute(
-            "INSERT INTO assistant_board (user_id, project_id, waiting_on, waiting_note, question, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, project_id) DO UPDATE SET waiting_on = excluded.waiting_on, "
-            "waiting_note = excluded.waiting_note, question = excluded.question, updated_at = excluded.updated_at",
+            "INSERT INTO assistant_board (user_id, project_id, waiting_on, waiting_note, question, updated_at, minutes) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, project_id) DO UPDATE SET waiting_on = excluded.waiting_on, "
+            "waiting_note = excluded.waiting_note, question = excluded.question, updated_at = excluded.updated_at, "
+            "minutes = excluded.minutes",
             (self._user(), project["id"], waiting_on, " ".join(str(note or "").split())[:300],
-             " ".join(str(question or "").split())[:500], time.time()))
+             " ".join(str(question or "").split())[:500], time.time(), whole_minutes(minutes)))
         self.db._commit()
         return project
 
-    def ask(self, notify, project_id, question):
+    def ask(self, notify, project_id, question, minutes=None):
         """Claude needs him: the project waits on him, and the question goes to For you with a push."""
         question = " ".join(str(question or "").split())[:500]
         if not question:
             raise Invalid("What's the question?")
-        project = self.set_waiting(project_id, "you", f"A question from Claude", question)
+        project = self.set_waiting(project_id, "you", f"A question from Claude", question, minutes)
         key = "ask:%s:%s" % (project["id"], hashlib.sha1(question.encode()).hexdigest()[:10])
         notify.post(self._user(), "assistant", key, f"{project['name']}: {question}"[:200],
                     url=f"/projects/{project['id']}?dieter_asks={quote(question)}", kind="question", push=True,
@@ -144,7 +149,7 @@ class Board:
             except Invalid:
                 continue
             out.append({"project_id": project["id"], "project": project["name"], "question": row["question"],
-                        "since": row["updated_at"]})
+                        "since": row["updated_at"], "minutes": row["minutes"]})
         return out
 
     def panels(self):

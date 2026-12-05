@@ -12,11 +12,11 @@ def key(number):
     return f"merge:{int(number)}"
 
 
-def post(notify, user_id, number, title, what=""):
+def post(notify, user_id, number, title, what="", minutes=None):
     url = f"https://github.com/{REPO}/pull/{int(number)}"
     return notify.post(user_id, "studio", key(number), f"Ready to merge: {title}"[:200], url=url,
                        body=(what or "Tests passed. Merge it from your phone, or tell Claude \"merge it\".")[:500],
-                       kind="merge", push=True)
+                       kind="merge", push=True, minutes=minutes)
 
 
 def _state(number):

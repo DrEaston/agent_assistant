@@ -59,7 +59,7 @@ def build_now(*, builds, for_you, questions, startables, runs=(), now=None):
 
     needs = []
     for q in questions:
-        needs.append({"kind": "question", "title": q["project"], "detail": q["question"], "minutes": MINUTES["question"],
+        needs.append({"kind": "question", "title": q["project"], "detail": q["question"], "minutes": q.get("minutes") or MINUTES["question"],
                       "priority": "normal", "since": q.get("since") or now, "answer_project": q["project_id"],
                       "url": f"/projects/{q['project_id']}"})
     for item in for_you:
@@ -67,7 +67,7 @@ def build_now(*, builds, for_you, questions, startables, runs=(), now=None):
             continue  # a project question: shown above with its answer box
         kind = _kind(item)
         needs.append({"kind": kind, "title": item.get("title") or "", "detail": item.get("sub") or item.get("body") or "",
-                      "minutes": MINUTES.get(kind) if kind != "recovery" else MINUTES["recovery"],
+                      "minutes": item.get("minutes") or MINUTES.get(kind),
                       "priority": "normal", "since": item.get("created_at") or now, "url": item.get("url") or "/notifications",
                       "merge": kind in ("plan", "change")})
     needs.sort(key=lambda i: (PRIORITY_RANK.get(i["priority"], 1), i["minutes"] is None, i["minutes"] or 0, i["since"]))

@@ -156,3 +156,12 @@ def serve_tools(router, path, toolset):
             return {"result": toolset.call(name, payload.get("arguments") or {})}
         except ToolError as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
+
+
+def whole_minutes(value):
+    """Claude's estimate of how long he needs: a whole number of minutes from 1 to 240, or None (use the default)."""
+    try:
+        minutes = int(value)
+    except (TypeError, ValueError):
+        return None
+    return minutes if 1 <= minutes <= 240 else None
