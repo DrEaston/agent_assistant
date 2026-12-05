@@ -21,6 +21,7 @@
     {% if not connected %}
       <p>Strava isn't connected yet. <a href="/apps/trainer/strava/connect">Connect Strava</a></p>
     {% else %}
+      {% if status.broken %}{% call ui.banner("warn") %}Strava stopped working on {{ status.broken }}: new runs aren't arriving. <a href="/apps/trainer/strava/connect">Reconnect Strava</a>{% endcall %}{% endif %}
       <div class="spread"><span>Live sync</span>{{ ui.tag("On" if status.live else "Off", "ok" if status.live else "warn") }}</div>
       {% if status.live %}
         <p class="small muted">New, changed and deleted Strava activities arrive within a minute or so.{% if status.last_event %} Last one: {{ status.last_event }} UTC.{% endif %}{% if status.pending %} {{ status.pending }} waiting.{% endif %}</p>

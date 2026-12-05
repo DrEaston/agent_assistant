@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+from datetime import date
 import unittest.mock
 import uuid
 import warnings
@@ -129,6 +130,31 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.sync.status()["pending"], 0)
         status = self.db.connect().execute("SELECT status, tries FROM tr_strava_events").fetchone()
         self.assertEqual((status["status"], status["tries"]), ("failed", 5))
+
+    def test_a_warning_when_strava_access_stops_and_it_ends_on_reconnect(self):
+        from core import errors
+        errors.configure(self.db)
+        errors._state["ready"] = False
+        self.addCleanup(errors.configure, None)
+        self.sync.subscribe("https://askdieter.ai/strava/webhook")
+        self.assertEqual(self.sync.status(self.user)["broken"], "")
+        self.sync.receive({"subscription_id": 42, "object_type": "athlete", "object_id": ATHLETE,
+                           "aspect_type": "update", "owner_id": ATHLETE, "updates": {"authorized": "false"}})
+        self.assertEqual(self.sync.process(), 1)
+        self.assertEqual(self.sync.status(self.user)["broken"], date.today().isoformat())
+        self.assertIn("Strava stopped working", errors.recent()[0]["where"])
+        self.db.update_trainer_strava_tokens(ATHLETE, "new", "r-new", 0, "activity:read_all")   # reconnected
+        self.assertEqual(self.sync.status(self.user)["broken"], "")
+
+    def test_a_refused_token_renewal_is_a_warning(self):
+        from core import errors
+        errors.configure(self.db)
+        errors._state["ready"] = False
+        self.addCleanup(errors.configure, None)
+        self.fake.fail = "Strava said 400: bad refresh token"
+        with self.assertRaises(strava.StravaError):
+            self.sync._token(self.user)
+        self.assertNotEqual(self.sync.status(self.user)["broken"], "")
 
     def test_unknown_athletes_are_ignored(self):
         self.sync.subscribe("https://askdieter.ai/strava/webhook")
