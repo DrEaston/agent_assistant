@@ -37,6 +37,7 @@
   <section aria-label="Projects">
     <div class="board-grid">
       {% for p in panels %}
+      <div class="stack">
       <a class="card board-panel{% if p.waiting_on == 'you' %} waiting-you{% endif %}" href="{{ p.url }}">
         <span class="small muted">{{ p.waiting_label }}{% if p.waiting_note and p.waiting_on != 'you' %} · {{ p.waiting_note }}{% endif %}</span>
         <span class="board-title">{{ p.name }}</span>
@@ -48,6 +49,8 @@
         {% if p.away %}<span class="small">Work happens on your PC · {{ p.lives_label }}{% if p.last_activity %} · last change {{ p.last_activity.when }}{% endif %}</span>{% endif %}
         {% if p.latest %}<span class="small muted">{{ p.latest_when }} · {{ p.latest }}</span>{% endif %}
       </a>
+      {% if p.build_url %}<a class="small" href="{{ p.build_url }}">Claude's working on it now · follow it in Chat</a>{% endif %}
+      </div>
       {% endfor %}
     </div>
     {% if not panels %}{{ ui.empty("No projects yet. Add one in Projects.") }}{% endif %}

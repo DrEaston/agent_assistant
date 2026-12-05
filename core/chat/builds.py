@@ -574,7 +574,7 @@ class Builds:
         """Every build of his still going, newest first, with its conversation's title (the Now screen)."""
         self.chats._conn()  # the conversations table (the join below) exists even before the first chat
         rows = self._conn().execute(
-            "SELECT b.id, b.chat_id, b.status, b.pull_request, b.run_url, b.created_at, b.request, b.progress, c.title "
+            "SELECT b.id, b.chat_id, b.status, b.pull_request, b.run_url, b.created_at, b.request, b.progress, b.project_id, c.title "
             "FROM dieter_chat_builds b LEFT JOIN dieter_chats c ON c.id = b.chat_id "
             "WHERE b.user_id = ? AND b.status IN ('starting', 'working') AND b.created_at > ? ORDER BY b.id DESC",
             (user_id, time.time() - STALE_SECONDS))
