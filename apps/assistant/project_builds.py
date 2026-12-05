@@ -7,8 +7,18 @@ def start_after_answer(project, asked, answer):
         from core.chat import routes as chat_routes
         from core.memory import store as memory_store
 
+        from . import other_repos, routes as assistant_routes
+
+        try:
+            repo = other_repos.repo_of(assistant_routes.repo_store().lives_in(project["id"]))
+        except Exception:
+            repo = ""  # can't tell where it lives: build here as before
+        if repo and not other_repos.installed(repo):
+            assistant_routes._db().add_note(project["id"], other_repos.not_set_up_note(repo))
+            return {"started": False, "queued": False,
+                    "say": "Saved. Builds aren't set up in that project's repo yet, so I left a note on the project."}
         return chat_routes.builds().start_project(project["id"], project["name"], asked, answer,
-                                                  unlocked=memory_store.UNLOCKED.get())
+                                                  unlocked=memory_store.UNLOCKED.get(), repo=repo)
     except Exception as exc:
         try:
             from core import errors
@@ -55,14 +65,20 @@ def apply_reply(db, board, notify, project_id, reply, failed=False):
 
 def idle_projects(board):
     """Projects the always-on picker may start, in order ([{id, name, note}]): the ones waiting on Claude (he
-    answered), then the ready ones (nobody) that have a next action. Never one waiting on him, and never one whose
-    work lives outside Dieter's repo (Studio #70): a build can't see it, so Now suggests a Claude Code session there."""
+    answered), then the ready ones (nobody) that have a next action. Never one waiting on him. A project whose work
+    lives outside Dieter (Studio #70) is picked only when it lives in a GitHub repo with the build workflow installed
+    (Studio #71): the build runs there. Others stay on Now as "Work happens on your PC"."""
+    from . import other_repos
+
     out = []
     for p in board.panels():
+        repo = ""
         if p.get("away"):
-            continue
+            repo = other_repos.repo_of(p.get("lives_in"))
+            if not repo or not other_repos.installed(repo):
+                continue
         if p["waiting_on"] == "claude" or (p["waiting_on"] == "nobody" and p["open"]):
-            out.append({"id": p["id"], "name": p["name"], "note": p["next"] or p["waiting_note"]})
+            out.append({"id": p["id"], "name": p["name"], "note": p["next"] or p["waiting_note"], "repo": repo})
     return out
 
 
@@ -72,4 +88,5 @@ def start_idle(builds, project):
 
     if memory_store.UNLOCKED.get():
         return False
-    return builds.start_idle_project(project["id"], project["name"], project["note"]) in ("starting", "queued")
+    return builds.start_idle_project(project["id"], project["name"], project["note"],
+                                 repo=project.get("repo") or "") in ("starting", "queued")
