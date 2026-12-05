@@ -70,6 +70,38 @@ class OpenQuestionsTests(unittest.TestCase):
             finally:
                 reset_current_user_id(token)
 
+    def test_claudes_minutes_are_used_and_added_up(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db = Database(str(Path(tmp) / "m.db"))
+            db.init()
+            token = set_current_user_id(1)
+            try:
+                store, notify = board.Board(db), NotifyStore(db)
+                pid = db.add_project("Alpha", "")
+                store.ask(notify, pid, "Which one?", minutes=7)
+                notify.post(1, "studio", "merge:9", "Ready to merge: a change", kind="merge", minutes=12)
+                data = now.build_now(builds=[], questions=store.open_questions(), for_you=notify.posted(1), startables=[])
+                self.assertEqual(sorted(i["minutes"] for i in data["needs"]), [7, 12])
+                self.assertEqual(data["needs_summary"], "2 things, about 19 min")
+                store.ask(notify, pid, "Another?", minutes="nonsense")
+                self.assertEqual(store.open_questions()[0]["minutes"], None)  # falls back to the default
+            finally:
+                reset_current_user_id(token)
+
+    def test_older_tables_get_the_minutes_column(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db = Database(str(Path(tmp) / "o.db"))
+            db.init()
+            conn = db.connect()
+            conn.execute("CREATE TABLE dieter_notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, "
+                         "app TEXT NOT NULL, kind TEXT DEFAULT '', key TEXT NOT NULL, title TEXT NOT NULL, body TEXT DEFAULT '', "
+                         "url TEXT DEFAULT '', created_at REAL, due_at REAL, push INTEGER DEFAULT 0, pushed_at REAL, "
+                         "done_at REAL, dismissed_at REAL, UNIQUE (user_id, key))")
+            db._commit()
+            notify = NotifyStore(db)
+            notify.post(1, "studio", "merge:1", "x", kind="merge", minutes=4)
+            self.assertEqual(notify.posted(1)[0]["minutes"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

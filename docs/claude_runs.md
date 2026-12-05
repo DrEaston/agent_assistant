@@ -41,7 +41,7 @@ this file. Curtis is not watching: write for him in plain English, and never wai
 6. **Need him? Ask, don't guess.** On a Studio report: `studio_ask`, one call per decision, with 2-4 short options
    he can tap and the one you recommend. Never leave decisions only as a numbered list at the end of a plan doc:
    ask each one with `studio_ask` too. The report shows Waiting on you until he answers; his answers are in
-   `studio_get_report` (`questions`). On a project: `assistant_ask` with one clear question. Either reaches his
+   `studio_get_report` (`questions`). On a project: `assistant_ask` with one clear question. Either reaches his Give `minutes` (how long he will need; whole number) on `assistant_ask`, and on `studio_ready_to_merge` (3 for a change, 10 for a plan), so the Now screen can add them up.
    phone; the next run reads his answer. Then move on to something else or stop. When you send a new request,
    set its priority and order (`studio_set_priority`) if he said.
 7. **Report.** `assistant_claude_report`: one or two sentences, what you did and where it stands.
