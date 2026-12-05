@@ -98,6 +98,14 @@ def app_name(redirect_uri):
     return "ChatGPT" if (urlsplit(redirect_uri or "").hostname or "") == "chatgpt.com" else "Claude"
 
 
+def asker_name(client, redirect_uri):
+    """Who the Allow page says is asking. An app on his own computer (Claude Code, Codex) names itself."""
+    name = str((client or {}).get("client_name") or "").strip()
+    if LOOPBACK.fullmatch(redirect_uri or "") and name:
+        return name[:60]
+    return app_name(redirect_uri)
+
+
 def redirect_matches(registered, given):
     """Exact match, except a loopback address matches on any port (Claude Code picks a fresh one each time)."""
     if given in registered:
@@ -269,7 +277,7 @@ class OAuth:
                 here = request.url.path + "?" + request.url.query
                 return RedirectResponse(url="/login?next=" + quote(here, safe=""), status_code=303)
             return _page("oauth_allow.html", params=params, user=user, client=client,
-                         asker=app_name(params["redirect_uri"]),
+                         asker=asker_name(client, params["redirect_uri"]),
                          destination=urlsplit(params["redirect_uri"]).hostname or params["redirect_uri"])
 
         @router.post("/oauth/authorize")
