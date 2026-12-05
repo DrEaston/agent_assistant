@@ -55,9 +55,12 @@ def apply_reply(db, board, notify, project_id, reply, failed=False):
 
 def idle_projects(board):
     """Projects the always-on picker may start, in order ([{id, name, note}]): the ones waiting on Claude (he
-    answered), then the ready ones (nobody) that have a next action. Never one waiting on him."""
+    answered), then the ready ones (nobody) that have a next action. Never one waiting on him, and never one whose
+    work lives outside Dieter's repo (Studio #70): a build can't see it, so Now suggests a Claude Code session there."""
     out = []
     for p in board.panels():
+        if p.get("away"):
+            continue
         if p["waiting_on"] == "claude" or (p["waiting_on"] == "nobody" and p["open"]):
             out.append({"id": p["id"], "name": p["name"], "note": p["next"] or p["waiting_note"]})
     return out

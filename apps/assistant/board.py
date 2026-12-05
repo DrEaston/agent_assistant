@@ -157,7 +157,11 @@ class Board:
 
     def panels(self):
         """Every active project as a panel, waiting-on-you first, then Claude's, then the rest."""
+        from . import repos
+
         out = []
+        repo_store = repos.Repos(self.db)
+        homes = repo_store.homes()
         for project in (dict(r) for r in self.db.get_all_projects()):
             actions = [dict(a) for a in self.db.get_open_recommended_actions(project["id"])]
             notes = sorted((dict(n) for n in self.db.get_notes(project["id"])),  # newest first, ties by id
@@ -169,6 +173,9 @@ class Board:
                 "open": len(actions),
                 "latest": (notes[0].get("content") or "").strip().splitlines()[0][:240] if notes else "",
                 "latest_when": str(notes[0].get("created_at") or "")[:10] if notes else "",
+                "lives_in": homes.get(project["id"], repos.HOME), "away": project["id"] in homes,
+                "lives_label": repos.label_for(homes.get(project["id"])),
+                "last_activity": repo_store.last_activity(project["id"]) if project["id"] in homes else None,
                 "waiting_on": st["waiting_on"], "waiting_label": WAITING.get(st["waiting_on"], ""),
                 "waiting_note": st["waiting_note"], "question": st["question"],
                 "url": (f"/projects/{project['id']}?dieter_asks={quote(st['question'])}"

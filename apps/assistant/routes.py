@@ -9,7 +9,7 @@ import re
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
-from . import board, pages, project_builds, reading
+from . import board, pages, project_builds, reading, repos
 
 router = APIRouter()
 _state = {"db": None, "board": None}
@@ -22,6 +22,10 @@ def configure(db):
 
 def board_store():
     return _state["board"]
+
+
+def repo_store():
+    return repos.Repos(_state["db"])
 
 
 def _db():
@@ -107,7 +111,9 @@ def _now_for(user, admin, for_you):
                      ("questions", lambda: board_store().open_questions()),
                      ("startables", lambda: startables(user, admin)),
                      ("runs", lambda: board_store().last_runs(1)),
-                     ("pulls", chat_builds.open_pull_requests)):
+                     ("pulls", chat_builds.open_pull_requests),
+                     ("away", lambda: [{"id": p["id"], "name": p["name"], "next": p["next"], "lives_label": p["lives_label"]}
+                                       for p in board_store().panels() if p["away"] and p["next"] and p["waiting_on"] != "you"])):
         try:
             parts[name] = fn()
         except Exception as exc:  # one part's trouble never hides the rest
@@ -299,8 +305,67 @@ def project_detail(request: Request, project_id: int):
     notes = [dict(n, when=str(n.get("created_at") or "")[:10]) for n in dicts_from_rows(_db().get_notes(project_id))]
     todos = [pages.todo_view(dict(r)) for r in _db().get_scheduler_items(status="open", limit=100)
              if dict(r).get("project_id") == project_id]
+    lives_in = repo_store().lives_in(project_id)
     return pages.project_page(project=project, actions=actions, goals=dicts_from_rows(_db().get_weekly_goals(project_id)),
-                                        blockers=dicts_from_rows(_db().get_blockers(project_id)), notes=notes, todos=todos)
+                              blockers=dicts_from_rows(_db().get_blockers(project_id)), notes=notes, todos=todos,
+                              home={"lives_in": lives_in, "label": repos.label_for(lives_in)},
+                              activity=repo_store().last_activity(project_id) if lives_in != repos.HOME else None)
+
+
+@router.post("/projects/{project_id}/lives-in")
+def project_lives_in(project_id: int, lives_in: str = Form("")):
+    """Where this project's work lives: dieter, local:<repo> or github:<owner>/<repo> (Studio #70)."""
+    try:
+        repo_store().set_lives_in(project_id, lives_in)
+    except repos.Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url=f"/projects/{project_id}", status_code=303)
+
+
+@router.get("/apps/assistant/repos")
+def repos_page(request: Request):
+    """Device tokens for the git hooks on his PC (scripts/track_repo.ps1 and .sh)."""
+    return pages.repos_page(tokens=repo_store().tokens())
+
+
+@router.post("/apps/assistant/repos/token")
+def repos_create_token(label: str = Form("")):
+    """A new device token, shown once on the page that answers (only its hash is kept)."""
+    store = repo_store()
+    token = store.create_token(label)
+    return pages.repos_page(tokens=store.tokens(), new_token=token)
+
+
+@router.post("/apps/assistant/repos/token/{token_id}/revoke")
+def repos_revoke_token(token_id: int):
+    repo_store().revoke_token(token_id)
+    return RedirectResponse(url="/apps/assistant/repos", status_code=303)
+
+
+@router.post("/api/projects/activity")
+async def projects_activity(request: Request):
+    """A git hook on his PC says what happened in a repo (subjects, branch, number of files; nothing else). Signed in
+    with a device token (Bearer), not a cookie: api.py lets /api/projects/activity through to here."""
+    from fastapi.responses import JSONResponse
+
+    from database import reset_current_user_id, set_current_user_id
+
+    auth = request.headers.get("authorization", "")
+    store = repo_store()
+    user = store.user_for_token(auth[7:] if auth.lower().startswith("bearer ") else "")
+    if not user:
+        return JSONResponse({"error": "Not allowed."}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "Send JSON."}, status_code=400)
+    token = set_current_user_id(user)
+    try:
+        return store.record(body)
+    except repos.Invalid as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        reset_current_user_id(token)
 
 
 @router.post("/projects/{project_id}/update")

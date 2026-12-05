@@ -94,3 +94,13 @@ picker builds a day on one project, 40 picker builds a day overall. When a build
 limit, everything pauses until its reset (an hour when unknown), shown on Now. "Keep Claude working" on Now turns it
 off. Dieter can't read the usage-credits setting: he turns credits off at claude.ai (Settings, Usage), and Now
 reminds him until he taps Done. The scheduled runs skip anything a build is on.
+
+## Projects that live outside Dieter (Studio #70)
+
+A project can say where its work lives (`assistant_update_project` with `lives_in`: `dieter`, `local:<repo>` or
+`github:<owner>/<repo>`). For those, Always on never starts a build (Dieter's builds can't see the repo), and Now lists
+them under "Work happens on your PC". Git hooks on his PC (`scripts/track_repo.ps1` / `.sh`, optionally
+`scripts/dieter-claude-stop-hook.sh`) post each commit's subject to `/api/projects/activity` with a device token from
+the Tracked repos page (`/apps/assistant/repos`); Dieter adds them to the project as a note ("repo: 3 commits: ...").
+Read that note before planning anything on the project: the work may already exist. Installing the hooks on his PC is
+done from a local Claude Code session, not a build.
