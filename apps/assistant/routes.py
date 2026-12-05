@@ -76,7 +76,12 @@ def assistant_board(request: Request, kitchen: int = 0):
         print(f"Warning: the board couldn't load For you: {exc!r}")
         waiting = []
     now = datetime.now()
-    return pages.render("assistant_board.html", panels=board_store().panels(), for_you=waiting,
+    try:
+        now_top = now_list(request)
+    except Exception as exc:
+        print(f"Warning: the board couldn't load the Now list: {exc!r}")
+        now_top = None
+    return pages.render("assistant_board.html", panels=board_store().panels(), for_you=waiting, now_top=now_top,
                         runs=board_store().last_runs(), kitchen=bool(kitchen), current="/apps/assistant/board",
                         now_label=f"{now.strftime('%A')} {now.strftime('%-I:%M %p')}", page_url="/apps/assistant/board")
 
