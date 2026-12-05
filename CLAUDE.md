@@ -29,6 +29,10 @@ will see differently, and how to try it.
    request to finish (`gh pr checks <n> --watch`); when it's green, `gh pr merge <n> --squash --delete-branch`.
    Never merge with a failing or unfinished `ci` check, and never push straight to `main`. If the tests fail and
    you can't fix them, don't merge: tell him with `studio_ready_to_merge` instead, saying what fails.
+   The `automerge` workflow does this too: when `ci` passes on an open pull request, it merges it and starts the
+   deploy. So where you can't run `gh` (a Claude session on his phone or in the cloud), just leave the pull request
+   open: it merges itself once green. If `gh pr merge` says it's already merged, that was `automerge`. To keep a
+   pull request from merging (a draft, something he wants to look at first), open it as a draft or label it `hold`.
    Plans merge the same way: a plan in `docs/` changes nothing live, and any decisions it lists for him still wait
    for his answer before the steps that depend on them are built: ask each decision with `studio_ask` on the report
    (options he can tap, your recommendation), not only as a list in the doc.
