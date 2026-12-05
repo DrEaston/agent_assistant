@@ -30,6 +30,7 @@ CONTEXT_MESSAGES = 30
 BRANCH_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
 FRESH = re.compile(r"\b(start fresh|start over|new pull request|new pr|from scratch)\b", re.I)
 NAMED_PR = re.compile(r"(?:\bon|#|pull request|\bpr)\s*#?(\d{1,6})\b", re.I)
+PROGRESS_GAP, PROGRESS_KEEP = 5, 30
 STALE_SECONDS = 2 * 3600  # a run that never called back
 
 SCHEMA = """
@@ -97,7 +98,12 @@ FOLLOW_UP_NOTE = (
     "takes \"project\": {\"note\": what you did, a sentence or two; \"add_actions\": [next steps]; \"done_actions\": "
     "[exact text of open actions you finished]; \"waiting_on\": \"nobody\" (or \"claude\" if more is coming); "
     "\"question\": only if you need him, one short question (it goes to him with a push); \"minutes\": about how long "
-    "it takes him}. Dieter applies it to the project.")
+    "it takes him}. Dieter applies it to the project. "
+    "Progress lines: he sees them on the Now screen while "
+    "you work. Post one with `python .github/scripts/dieter_chat.py progress \"<line>\"` (one plain sentence under "
+    "100 characters, no code, nothing personal): first the plan, before you change any file (what you understood, "
+    "where the change goes, what you're leaving out); then when you choose between two ways or leave something out, "
+    "when tests fail and what you try, and when you open or update the pull request.")
 
 
 def _pr_state(work):
@@ -138,6 +144,8 @@ class Builds:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN work_id INTEGER")
             if "project_id" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN project_id INTEGER")
+            if "progress" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}:
+                conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN progress TEXT DEFAULT ''")
             self.db._commit()
             self._ready = True
         return conn
@@ -301,7 +309,7 @@ class Builds:
     def running(self, user_id):
         """Every build of his still going, newest first, with its conversation's title (the Now screen)."""
         rows = self._conn().execute(
-            "SELECT b.id, b.chat_id, b.status, b.pull_request, b.run_url, b.created_at, b.request, c.title "
+            "SELECT b.id, b.chat_id, b.status, b.pull_request, b.run_url, b.created_at, b.request, b.progress, c.title "
             "FROM dieter_chat_builds b LEFT JOIN dieter_chats c ON c.id = b.chat_id "
             "WHERE b.user_id = ? AND b.status IN ('starting', 'working') AND b.created_at > ? ORDER BY b.id DESC",
             (user_id, time.time() - STALE_SECONDS))
@@ -395,13 +403,33 @@ class Builds:
         self.db._commit()
         self._refresh(self._work(work_id))
 
+    def add_progress(self, build_id, line):
+        """One short line on what Claude is deciding (docs/build_followups_plan.md, part 3). Keeps the last 30, at
+        most one every 5 seconds. Returns whether it was kept."""
+        line = " ".join(str(line or "").split())[:200]
+        build = self._row(build_id)
+        if not line or not build:
+            return False
+        try:
+            lines = json.loads(build.get("progress") or "[]")
+        except ValueError:
+            lines = []
+        now = time.time()
+        if lines and now - lines[-1]["at"] < PROGRESS_GAP:
+            return False
+        lines.append({"at": now, "line": line})
+        self._set(build_id, progress=json.dumps(lines[-PROGRESS_KEEP:]))
+        return True
+
     def update(self, build_id, status="", reply="", pull_request=None, run_url="", title="", what="",
-               post_ready=None, branch="", notes=""):
+               post_ready=None, branch="", notes="", progress=""):
         """The workflow calling back: progress, or its reply (added to the conversation as Dieter's). A pull request
         whose tests passed goes in his For you list (post_ready(user_id, number, title, what))."""
         build = self._row(build_id)
         if not build:
             return None
+        if progress and build["status"] in ("starting", "working"):
+            self.add_progress(build_id, progress)
         fields = {}
         if run_url:
             fields["run_url"] = str(run_url)[:300]
