@@ -69,7 +69,7 @@ def store():
 
 
 def builds():
-    return chat_builds.Builds(_setup["db"], store(), dispatch=_setup["dispatch"])
+    return chat_builds.Builds(_setup["db"], store(), dispatch=_setup["dispatch"], pr_state=_setup.get("pr_state"))
 
 
 def _render(template, request, **context):
@@ -256,5 +256,6 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
     done = builds().update(build_id, status=str(body.get("status") or ""), reply=str(body.get("reply") or ""),
                            pull_request=number, run_url=str(body.get("run_url") or ""),
                            title=str(body.get("title") or ""), what=str(body.get("what") or ""),
-                           post_ready=_setup["post_ready"] if body.get("tests_passed") else None)
+                           post_ready=_setup["post_ready"] if body.get("tests_passed") else None,
+                           branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""))
     return {"ok": True, "status": done["status"]} if done else JSONResponse({"error": "No such build."}, status_code=404)
