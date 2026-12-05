@@ -6,6 +6,14 @@
 <form method="post" action="/chat/new"><button class="primary" type="submit">New chat</button></form>
 {% endcall %}
 <main class="wrap">
+  <form class="chat-compose" id="home-form">
+    <label class="visually-hidden" for="home-input">Message to Dieter</label>
+    <textarea id="home-input" rows="2" placeholder="Message Dieter…"></textarea>
+    <div class="stack">
+      <button type="submit" class="primary" id="home-send">Send</button>
+      <button type="button" id="home-build" title="Send straight to Claude Code: build, fix, approve or merge">Build</button>
+    </div>
+  </form>
   {% if chats is none %}
   {% call ui.banner("warn") %}Your conversations couldn't load. It's logged for Claude to fix; nothing was lost.{% endcall %}
   {% elif not chats %}
@@ -27,6 +35,31 @@
 {% endblock %}
 {% block after %}
 <script>
+// Start a conversation with what he typed: it opens as /chat/<id>, which sends the message (its resend-after-a-lost-connection logic).
+(function () {
+  const input = document.getElementById("home-input"), form = document.getElementById("home-form");
+  let busy = false;
+  async function begin(build) {
+    const text = input.value.trim();
+    if (!text || busy) return;
+    busy = true;
+    try {
+      const r = await fetch("/chat/api/start", { method: "POST" });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error);
+      const id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()).slice(0, 64);
+      localStorage.setItem("dieter-chat-unsent-" + data.url.split("/").pop(), JSON.stringify({ id, text, build }));
+      location.href = data.url;
+    } catch (e) {
+      busy = false;
+      input.setCustomValidity("That didn't start. Try again.");
+      input.reportValidity();
+      input.setCustomValidity("");
+    }
+  }
+  form.addEventListener("submit", (e) => { e.preventDefault(); begin(false); });
+  document.getElementById("home-build").addEventListener("click", () => begin(true));
+})();
 document.querySelectorAll("[data-at]").forEach(function (el) {
   const at = new Date(parseFloat(el.dataset.at) * 1000);
   el.textContent = at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
