@@ -38,8 +38,10 @@ def github(path):
         return json.loads(r.read())
 
 
-def tests_result(number, wait_minutes=20):
-    """'passed', 'failed', or '' (still running or unknown)."""
+def tests_result(number, wait_minutes=None):
+    """'passed', 'failed', or '' (still running or unknown). Another repo's build waits only a little
+    (DIETER_TESTS_WAIT_MINUTES): it may have no `tests` check at all."""
+    wait_minutes = wait_minutes or float(os.environ.get("DIETER_TESTS_WAIT_MINUTES") or 20)
     deadline = time.time() + wait_minutes * 60
     while time.time() < deadline:
         try:

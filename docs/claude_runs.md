@@ -53,9 +53,14 @@ instead of the four separate calls. Dieter's tools are deferred: search for the 
 
 ## Never, in a run
 
-- Work in any repository but this one (`DrEaston/agent_assistant`). Don't attach, clone, read or push to another,
-  even if a project mentions it (his CCT work repos especially): for anything outside Dieter, the work is notes
-  and documents on the project, and questions for him.
+- Work in any repository except those listed in a project's `lives_in` (`github:owner/repo`; the build runs inside that
+  repo's own `claude-build` workflow, never from here) and `DrEaston/agent_assistant`. Never his other repos: don't
+  attach, clone, read or push to one, even if a project mentions it (his CCT work repos especially); for anything
+  outside Dieter and those repos, the work is notes and documents on the project, and questions for him.
+- Commit raw data (`data/`, `runs/`, weights, recordings) or print file contents from his private repos into logs.
+- When work is blocked on something only he can do (a token, a setting, a sign-in, a purchase), ask it with
+  `studio_ask` (or the reply's numbered question), saying exactly what to click and what it unblocks, so it reaches For
+  you and Now with a push the same day. Don't end silently or retry in 1-minute builds.
 - Push straight to `main`, or merge a pull request before its `ci` check has passed.
 - Spend money, change cloud settings or secrets, delete data, or send anything to other people.
 - Change how a page looks or what gets saved unless he already said yes to that change (in a Studio report he wrote or
@@ -98,9 +103,15 @@ reminds him until he taps Done. The scheduled runs skip anything a build is on.
 ## Projects that live outside Dieter (Studio #70)
 
 A project can say where its work lives (`assistant_update_project` with `lives_in`: `dieter`, `local:<repo>` or
-`github:<owner>/<repo>`). For those, Always on never starts a build (Dieter's builds can't see the repo), and Now lists
-them under "Work happens on your PC". Git hooks on his PC (`scripts/track_repo.ps1` / `.sh`, optionally
-`scripts/dieter-claude-stop-hook.sh`) post each commit's subject to `/api/projects/activity` with a device token from
-the Tracked repos page (`/apps/assistant/repos`); Dieter adds them to the project as a note ("repo: 3 commits: ...").
-Read that note before planning anything on the project: the work may already exist. Installing the hooks on his PC is
+`github:<owner>/<repo>`). For `local:` ones, Always on never starts a build (Dieter's builds can't see the repo), and Now
+lists them under "Work happens on your PC". A `github:` project whose repo has the `claude-build` workflow builds
+there (Studio #71): Start now, an answer on the project, and Always on dispatch that workflow in that repo (logs stay
+private), never two builds in one repo at once. Install it from his PC: `python scripts/install_claude_build.py
+owner/repo` (needs `CLAUDE_CODE_OAUTH_TOKEN` and `DIETER_BUILD_TOKEN` in the environment; Dieter's
+`DIETER_GITHUB_TOKEN` also needs the repo, with Contents, Pull requests and Actions read/write). Without the workflow
+the project gets a note saying so. Pull requests there stay open for him (automerge is only for this repo). Reading
+those repos' text files is `assistant_repo_files` / `assistant_repo_read`. Git hooks on his PC (`scripts/track_repo.ps1`
+/ `.sh`, optionally `scripts/dieter-claude-stop-hook.sh`) post each commit's subject to `/api/projects/activity` with a
+device token from the Tracked repos page (`/apps/assistant/repos`); Dieter adds them to the project as a note ("repo: 3
+commits: ..."). Read that note before planning anything on the project: the work may already exist. Installing the hooks on his PC is
 done from a local Claude Code session, not a build.

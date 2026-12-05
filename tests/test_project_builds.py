@@ -22,7 +22,7 @@ class Notify:
         pass
 
 
-class ProjectBuildTests(unittest.TestCase):
+class _Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = Database(str(Path(self.tmp.name) / "p.db"))
@@ -49,6 +49,8 @@ class ProjectBuildTests(unittest.TestCase):
     def answer(self, i, text="Yes, go ahead"):
         return self.board.answer(Notify(), self.projects[i], text, start=project_builds.start_after_answer)
 
+
+class ProjectBuildTests(_Base):
     def test_an_answer_starts_a_build_and_the_project_says_so(self):
         project = self.answer(0)
         self.assertTrue(project["build"]["started"])
@@ -126,3 +128,93 @@ class ReplyTests(ProjectBuildTests):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OtherRepoBuildTests(_Base):
+    """Studio #71: a project that lives in a GitHub repo builds in that repo."""
+
+    def setUp(self):
+        super().setUp()
+        self.sent = []
+        self.builds = chat_builds.Builds(self.db, ChatStore(self.db),
+                                         dispatch=lambda *a: self.sent.append(a), pr_state=lambda work: "open")
+        patch = mock.patch("core.chat.routes.builds", lambda: self.builds)
+        patch.start()
+        self.addCleanup(patch.stop)
+        from apps.assistant import routes
+
+        self.routes = routes
+
+    def test_answer_dispatches_to_the_projects_repo(self):
+        from apps.assistant import other_repos
+
+        with mock.patch.object(self.routes, "repo_store") as rs, \
+                mock.patch.object(other_repos, "installed", return_value=True):
+            rs.return_value.lives_in.return_value = "github:Owner/some-repo"
+            project = self.answer(0)
+        self.assertTrue(project["build"]["started"])
+        self.assertEqual(self.sent, [(project["build"]["build_id"], "Owner/some-repo")])
+        run = self.builds.for_run(project["build"]["build_id"])
+        self.assertEqual(run["repo"], "Owner/some-repo")
+        self.assertNotIn("claude_runs.md", run["request"])
+
+    def test_a_project_in_dieter_dispatches_here(self):
+        with mock.patch.object(self.routes, "repo_store") as rs:
+            rs.return_value.lives_in.return_value = "dieter"
+            project = self.answer(1)
+        self.assertEqual(self.sent, [(project["build"]["build_id"],)])
+
+    def test_no_workflow_installed_says_so_on_the_project(self):
+        from apps.assistant import other_repos
+
+        with mock.patch.object(self.routes, "repo_store") as rs, \
+                mock.patch.object(other_repos, "installed", return_value=False), \
+                mock.patch.object(self.routes, "_db", return_value=self.db):
+            rs.return_value.lives_in.return_value = "github:Owner/some-repo"
+            project = self.answer(2)
+        self.assertFalse(project["build"]["started"])
+        self.assertEqual(self.sent, [])
+        notes = [dict(n)["content"] for n in self.db.get_notes(self.projects[2])]
+        self.assertTrue(any("isn't installed" in n for n in notes))
+
+    def test_never_two_builds_in_one_repo(self):
+        from apps.assistant import other_repos
+
+        with mock.patch.object(self.routes, "repo_store") as rs, \
+                mock.patch.object(other_repos, "installed", return_value=True):
+            rs.return_value.lives_in.return_value = "github:Owner/some-repo"
+            first = self.answer(0)
+            second = self.answer(1)
+        self.assertTrue(first["build"]["started"])
+        self.assertTrue(second["build"]["queued"])
+        self.assertEqual(len(self.sent), 1)
+
+    def test_dispatch_url_and_workflow(self):
+        with mock.patch("httpx.post") as post:
+            post.return_value.status_code = 204
+            chat_builds._dispatch(5, "Owner/some-repo")
+            chat_builds._dispatch(6)
+        self.assertIn("/repos/Owner/some-repo/actions/workflows/claude-build.yml/", post.call_args_list[0].args[0])
+        self.assertIn("/actions/workflows/claude-chat.yml/", post.call_args_list[1].args[0])
+
+    def test_pull_request_state_asks_the_other_repo(self):
+        with mock.patch("httpx.get") as get:
+            get.return_value.status_code = 200
+            get.return_value.json.return_value = {"merged_at": None, "state": "open"}
+            chat_builds._pr_state({"pull_request": 3, "repo": "Owner/some-repo"})
+        self.assertIn("/repos/Owner/some-repo/pulls/3", get.call_args.args[0])
+
+    def test_the_picker_starts_a_github_project_only_with_the_workflow(self):
+        from apps.assistant import other_repos
+
+        board = mock.Mock()
+        board.panels.return_value = [
+            {"id": 1, "name": "A", "away": True, "lives_in": "github:Owner/some-repo", "waiting_on": "claude",
+             "open": 1, "next": "n", "waiting_note": ""},
+            {"id": 2, "name": "B", "away": True, "lives_in": "local:thing", "waiting_on": "claude", "open": 1,
+             "next": "n", "waiting_note": ""}]
+        with mock.patch.object(other_repos, "installed", return_value=False):
+            self.assertEqual(project_builds.idle_projects(board), [])
+        with mock.patch.object(other_repos, "installed", return_value=True):
+            self.assertEqual([p["id"] for p in project_builds.idle_projects(board)], [1])
+            self.assertEqual(project_builds.idle_projects(board)[0]["repo"], "Owner/some-repo")
