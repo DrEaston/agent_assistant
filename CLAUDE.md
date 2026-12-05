@@ -1,5 +1,8 @@
 # Dieter: notes for Claude Code
 
+These instructions are for any coding agent, Codex included (`AGENTS.md` points here and says how to connect it).
+Keep anything the next agent needs here, in `docs/`, or in Dieter, never only in one agent's own memory.
+
 Dieter is Curtis's personal assistant site (askdieter.ai): Kitchen (recipes, meal plan, shopping lists, the
 Thanksgiving planner), Assistant (projects, scheduler), Trainer (workouts, Strava), Music (playlists, Spotify)
 and Studio (problem reports and change requests). FastAPI, Jinja2 and SQLite, on Google Cloud Run.

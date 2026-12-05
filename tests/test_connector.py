@@ -316,6 +316,17 @@ class ConnectorFlowTests(unittest.TestCase):
         self.assertEqual(made.status_code, 201)
         self.assertEqual(made.json()["token_endpoint_auth_method"], "none")
 
+    def test_app_on_his_computer_names_itself_on_the_allow_page(self):
+        local = "http://127.0.0.1:5123/callback"
+        client_id = self.client.post("/oauth/register", json={"client_name": "Codex",
+                                                              "redirect_uris": [local]}).json()["client_id"]
+        _, challenge = pkce()
+        self.sign_in()
+        page = self.client.get("/oauth/authorize", params={
+            "response_type": "code", "client_id": client_id, "redirect_uri": "http://127.0.0.1:6001/callback",
+            "state": "s", "code_challenge": challenge, "code_challenge_method": "S256"})
+        self.assertIn("Let Codex use your Dieter?", page.text)
+
     def test_sign_in_needs_dieter_login_then_allow(self):
         client_id = self.client.post("/oauth/register", json={"redirect_uris": [CALLBACK]}).json()["client_id"]
         verifier, challenge = pkce()

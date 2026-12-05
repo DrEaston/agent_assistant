@@ -3,6 +3,7 @@
 Twice a day (morning and afternoon, Phoenix time) a Claude session starts in this repository's environment with
 the Dieter connector. This file is its instructions (docs/work_board_plan.md); change how Claude works by changing
 this file. Curtis is not watching: write for him in plain English, and never wait for an answer in chat.
+When Claude's plan is out, Codex (or any agent) can do a run by these same steps; see `AGENTS.md`.
 
 ## Each run
 
