@@ -20,6 +20,7 @@ APP = {
     "home_label": "Assistant Home",
     "nav_items": (
         {"label": "To-dos", "url": "/apps/assistant"},
+        {"label": "Now", "url": "/apps/assistant/now"},
         {"label": "Projects", "url": "/apps/assistant/projects"},
         {"label": "Reading", "url": "/apps/assistant/reading"},
     ),

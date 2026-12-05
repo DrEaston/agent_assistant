@@ -316,7 +316,8 @@ def studio_start(request: Request, report_id: int, then: str = ""):
     admin(request)
     require_report(report_id)
     start_report(report_id)  # the page says why when it didn't start (not set up, done, or already working)
-    return RedirectResponse(url=f"{BASE}/questions" if then == "questions" else f"{BASE}/{report_id}", status_code=303)
+    back = {"questions": f"{BASE}/questions", "now": "/apps/assistant/now"}.get(then, f"{BASE}/{report_id}")
+    return RedirectResponse(url=back, status_code=303)
 
 
 @router.get(BASE + "/{report_id}")

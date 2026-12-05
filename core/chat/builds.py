@@ -120,6 +120,15 @@ class Builds:
             "status IN ('starting', 'working') AND created_at > ? ORDER BY id", (int(chat_id), time.time() - STALE_SECONDS))
         return [dict(r) for r in rows.fetchall()]
 
+    def running(self, user_id):
+        """Every build of his still going, newest first, with its conversation's title (the Now screen)."""
+        rows = self._conn().execute(
+            "SELECT b.id, b.chat_id, b.status, b.pull_request, b.run_url, b.created_at, b.request, c.title "
+            "FROM dieter_chat_builds b LEFT JOIN dieter_chats c ON c.id = b.chat_id "
+            "WHERE b.user_id = ? AND b.status IN ('starting', 'working') AND b.created_at > ? ORDER BY b.id DESC",
+            (user_id, time.time() - STALE_SECONDS))
+        return [dict(r) for r in rows.fetchall()]
+
     def latest(self, chat_id):
         """This conversation's newest build, with its status in words (a run that never called back: didn't finish)."""
         row = self._conn().execute(

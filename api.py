@@ -289,6 +289,20 @@ def _notify_studio(user_id, admin):
     return items
 
 
+def _startable_studio(user_id, admin):
+    """Reports Claude could start on now (the Now screen's Ready to start): New or In progress, not waiting on him."""
+    if not admin:
+        return []
+    from apps.issues.routes import STARTABLE
+
+    return [{"id": r["id"], "title": f"Studio #{r['id']}: {r['title']}", "status": r["status_label"],
+             "priority": r["priority"], "start_url": f"/apps/issues/{r['id']}/start?then=now"}
+            for r in studio_routes.store().reports("active") if r["status"] in STARTABLE and not r["blocked_by"]]
+
+
+notify_store.add_startable("studio", _startable_studio)
+
+
 def _notify_logbook(user_id, admin):
     today = logbook_connector.store().today()
     if not today:
