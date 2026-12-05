@@ -2,18 +2,29 @@
 them slowly, and (next) the player's states. Signed-in only, like the rest of Media."""
 
 from pathlib import Path
+from urllib.parse import urlencode
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from core import ui
 from core.media import connector as media
 
 from . import editor, lab, library
+from .store import ClipStore, Invalid
 
 APP = {"id": "media", "title": "Media", "nav_label": "Media", "accent": "today"}
 router = APIRouter()
 _templates = ui.templates(Path(__file__).parent / "templates")
+_clips = {}
+
+
+def clips():
+    """The saved-clips store on Media's database (made on first use)."""
+    db = media.store().db
+    if _clips.get("db") is not db:
+        _clips["db"], _clips["store"] = db, ClipStore(db)
+    return _clips["store"]
 
 
 def _public(built):
@@ -66,10 +77,30 @@ def editor_page(request: Request):
         if got:
             presets[name] = {"title": got["title"], "mode": got["mode"], "steps": got["steps"], "missing": got["missing"]}
     page = _templates.get_template("mascot_editor.html").render(
-        app=APP, page_url="/media/lab/editor", frames=editor.frames_of(built), presets=presets, modes=editor.MODES)
+        app=APP, page_url="/media/lab/editor", frames=editor.frames_of(built), presets=presets, modes=editor.MODES,
+        saved=clips().list(), message=request.query_params.get("done", ""), error=request.query_params.get("error", ""))
     return HTMLResponse(page)
 
 
 @router.get("/media/lab/editor/plan")
 def editor_plan(steps: str = "", mode: str = "once"):
     return JSONResponse(editor.plan(editor.parse_steps(steps), mode))
+
+
+def _back(**what):
+    return RedirectResponse("/media/lab/editor?" + urlencode(what), status_code=303)
+
+
+@router.post("/media/lab/editor/save")
+def editor_save(name: str = Form(""), mode: str = Form("once"), steps: str = Form(""), clip_id: str = Form("")):
+    try:
+        clip = clips().save(name, mode, editor.parse_steps(steps), clip_id or None)
+    except Invalid as exc:
+        return _back(error=str(exc))
+    return _back(done=f"Saved {clip['name']}.", open=clip["id"])
+
+
+@router.post("/media/lab/editor/delete")
+def editor_delete(clip_id: str = Form("")):
+    clips().delete(clip_id)
+    return _back(done="Deleted that clip.")

@@ -2,8 +2,10 @@
 {% import "components.html" as ui %}
 {% block title %}Clip editor · Media{% endblock %}
 {% block content %}
-{{ ui.page_header("Clip editor", crumbs=(("Media", "/media"), ("Animation lab", "/media/lab"), ("Frame library", "/media/lab/frames")), sub="String frames into a clip and watch it. Nothing is saved yet.") }}
+{{ ui.page_header("Clip editor", crumbs=(("Media", "/media"), ("Animation lab", "/media/lab"), ("Frame library", "/media/lab/frames")), sub="String frames into a clip, watch it, and save it.") }}
 <main class="wrap">
+  {% if message %}<p class="small" role="status">{{ message }}</p>{% endif %}
+  {% if error %}<p class="small" role="alert">{{ error }}</p>{% endif %}
   {% if not frames %}
   {{ ui.empty("No frames yet. Keep pictures in Media named like sit_eyes-half.png and they show up here.") }}
   {% else %}
@@ -32,10 +34,31 @@
   <div class="row"><button type="button" id="add">Add a frame</button></div>
   <p class="small muted" id="presetnote"></p>
   {% endcall %}
+
+  {% call ui.section("Save") %}
+  <form method="post" action="/media/lab/editor/save" class="card stack" id="saveform">
+    <input type="hidden" name="steps" id="f-steps"><input type="hidden" name="mode" id="f-mode"><input type="hidden" name="clip_id" id="f-id">
+    <label class="field"><span>Name</span><input type="text" name="name" id="f-name" maxlength="60" placeholder="blink" required></label>
+    <div class="row"><button type="submit" class="primary">Save clip</button></div>
+  </form>
+  {% if saved %}
+  <div class="stack">
+    {% for c in saved %}
+    <div class="card spread">
+      <div><strong>{{ c.name }}</strong><div class="small muted num">{{ c.steps|length }} frames · {{ c.total_ms }} ms · {{ c.mode }}</div></div>
+      <div class="row">
+        <button type="button" class="quiet" data-load="{{ c.id }}">Edit</button>
+        <form method="post" action="/media/lab/editor/delete"><input type="hidden" name="clip_id" value="{{ c.id }}"><button type="submit" class="quiet">Delete</button></form>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% endcall %}
   {% endif %}
 </main>
 {% if frames %}
-<script type="application/json" id="data">{{ {"frames": frames, "presets": presets}|tojson }}</script>
+<script type="application/json" id="data">{{ {"frames": frames, "presets": presets, "saved": saved}|tojson }}</script>
 <script>
 (function () {
   const $ = (id) => document.getElementById(id);
@@ -70,7 +93,7 @@
     sel.value = step.id;
     const ms = document.createElement("input"); ms.type = "number"; ms.min = 20; ms.max = 5000; ms.step = 10; ms.value = step.ms; ms.setAttribute("aria-label", "Milliseconds");
     const rm = document.createElement("button"); rm.type = "button"; rm.className = "quiet"; rm.textContent = "Remove";
-    sel.addEventListener("change", () => { step.id = Number(sel.value); stop(); image(step.id); });
+    sel.addEventListener("change", () => { step.id = sel.value; stop(); image(step.id); });
     ms.addEventListener("change", () => { step.ms = Math.max(20, Math.min(5000, Number(ms.value) || 100)); stop(); });
     rm.addEventListener("click", () => { steps = steps.filter((s) => s !== step); stop(); render(); });
     div.append(sel, ms, rm); return div;
@@ -112,6 +135,17 @@
     const p = data.presets[b.dataset.preset];
     steps = p.steps.map(([id, ms]) => ({ id, ms })); $("mode").value = p.mode; stop(); render();
     $("presetnote").textContent = p.missing.length ? "Frames not in the library yet: " + p.missing.join(", ") : "";
+  }));
+  $("saveform").addEventListener("submit", (e) => {
+    if (!steps.length) { e.preventDefault(); $("now").textContent = "Add some frames first"; return; }
+    $("f-steps").value = steps.map((s) => s.id + ":" + s.ms).join(","); $("f-mode").value = $("mode").value;
+  });
+  document.querySelectorAll("[data-load]").forEach((b) => b.addEventListener("click", () => {
+    const c = data.saved.find((x) => x.id === b.dataset.load); if (!c) return;
+    steps = c.steps.filter((s) => byId[s.id]).map((s) => ({ id: s.id, ms: s.ms }));
+    $("mode").value = c.mode; $("f-name").value = c.name; $("f-id").value = c.id; stop(); render();
+    $("presetnote").textContent = steps.length < c.steps.length ? "Some frames of this clip are no longer kept in Media." : "";
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }));
   render();
 })();
