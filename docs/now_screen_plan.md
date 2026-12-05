@@ -144,3 +144,14 @@ the last one, and in quiet hours (9 pm to 7 am). This step waits for his answer 
 4. **Minutes**: Claude estimates when it asks, with the defaults above when it doesn't. OK?
 5. **Asks for his time** (step 4): how many pushes a day, and at what times? Suggested: up to 3, at 9:00, 12:30 and
    17:30 Phoenix time, only when something needs him and the list changed since the last one.
+
+## Decided (Curtis, Dec 5)
+
+- **Where:** both, its own page and the top of the Board.
+- **When:** build step 1 now with what's live; it no longer waits for #61 and #63 (their parts show up as they land).
+- **Order: priority, then quickest** (not "unblocks the most"; reports now have a priority, so it leads).
+- **Minutes:** Claude estimates when it asks; defaults otherwise.
+- **Pushes:** up to 3 a day, at 9:00, 12:30 and 17:30 Phoenix time, only when something needs him and the list
+  changed since the last push.
+- Since `automerge` (Dec 5), "pull requests to merge" are rare: the Needs you list shows only ones whose tests failed
+  or that are on hold (label `hold`), and Running shows open draft pull requests of running builds.

@@ -284,3 +284,21 @@ No cost beyond his Claude subscription; GitHub Actions minutes are free on a pub
    Recommended: yes. The alternative is to send them to Dieter unless he taps a "Tell Claude" button.
 8. **Claude pushes small work-in-progress commits after each step** so Stop never loses work (they're squashed into
    one on merge). Recommended: yes.
+
+## Decided (Curtis, Dec 5) and changes since
+
+All eight decisions went the recommended way: read the branch and notes (B); anything addressed to Claude goes to
+Claude Code; several open pull requests continue the newest unless he names one; wait 10 minutes for an answer;
+progress lines kept folded and the plan always stated first; redirect between steps with stop-and-restart after 3
+minutes; while a build runs his messages go to Claude (with "Ask Dieter instead"); work-in-progress commits.
+
+Since this plan was written, the `automerge` workflow (Dec 5) merges any open pull request as soon as its tests
+pass. That changes two things:
+
+- **A build's pull request is a draft until the build is finished.** Claude opens it with `gh pr create --draft`
+  and runs `gh pr ready` only in its last step, once the request is done. Otherwise a work-in-progress commit (part
+  5), a build waiting for his answer (part 4) or a stopped build would be merged half-done the moment its tests
+  pass. A stopped or `asked` build leaves its pull request as a draft; the follow-up that finishes it marks it ready.
+- **Most pull requests are merged within minutes**, so a follow-up ("now make it darker") usually comes after the
+  merge. Part 2 then starts new work, but it still reads the notes and branch summary of the conversation's last
+  piece of work (merged or not), so Claude knows what "it" is.
