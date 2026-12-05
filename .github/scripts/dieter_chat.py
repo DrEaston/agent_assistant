@@ -1,12 +1,15 @@
 """The claude-chat workflow's calls to Dieter (core/chat/builds.py). Standard library only.
 
 fetch: mark the build as working and save the conversation to .dieter-chat.json (never printed).
+checkout (part of fetch): when the build continues earlier work, switch to that work's branch.
 reply: send .dieter-reply.json back as Dieter's reply in the conversation. With a pull request, first wait for its
 tests (the `tests` check) so the reply can say whether they passed; a passing one goes in his For you list.
 """
 
 import json
 import os
+import re
+import subprocess
 import sys
 import time
 import urllib.request
@@ -57,6 +60,25 @@ def fetch():
         json.dump(data, f)
     dieter("POST", {"status": "working", "run_url": os.environ.get("RUN_URL", "")})
     print(f"Build {BUILD}: {len(data.get('conversation') or [])} messages read.")
+    checkout()
+
+
+def checkout():
+    """A follow-up carries on the earlier work: switch to its branch (when it's still there)."""
+    try:
+        with open(CHAT_FILE, encoding="utf-8") as f:
+            work = json.load(f).get("work") or {}
+    except Exception:
+        work = {}
+    branch = str(work.get("branch") or "")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,100}", branch):
+        print("New work: staying on main.")
+        return
+    fetched = subprocess.run(["git", "fetch", "origin", branch], capture_output=True).returncode == 0
+    if fetched and subprocess.run(["git", "checkout", "-B", branch, "FETCH_HEAD"], capture_output=True).returncode == 0:
+        print("Continuing earlier work: on its branch.")
+    else:
+        print("The earlier branch is gone: staying on main.")
 
 
 def reply():
@@ -81,7 +103,8 @@ def reply():
                  "failed": f"\n\nThe tests failed on #{number}. Say \"fix the tests on {number}\" and I'll sort it out.",
                  "": f"\n\nThe tests on #{number} are still running."}[result]
     dieter("POST", {"status": "replied", "reply": text, "pull_request": number, "run_url": run_url,
-                    "title": out.get("title") or "", "what": out.get("what") or "", "tests_passed": passed})
+                    "title": out.get("title") or "", "what": out.get("what") or "", "tests_passed": passed,
+                    "branch": out.get("branch") or "", "notes": out.get("notes") or ""})
     print(f"Build {BUILD}: replied" + (f", pull request #{number}" if number else "") + ".")
 
 
