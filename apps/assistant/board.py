@@ -134,6 +134,19 @@ class Board:
             (self._user(), limit)).fetchall()
         return [dict(r, ago=_ago(r["at"])) for r in rows]
 
+    def open_questions(self):
+        """Questions Claude asked that he hasn't answered: [{project_id, project, question, since}], oldest first."""
+        out = []
+        for row in self._conn().execute("SELECT * FROM assistant_board WHERE user_id = ? AND waiting_on = 'you' "
+                                        "AND question != '' ORDER BY updated_at", (self._user(),)).fetchall():
+            try:
+                project = self._project(row["project_id"])
+            except Invalid:
+                continue
+            out.append({"project_id": project["id"], "project": project["name"], "question": row["question"],
+                        "since": row["updated_at"]})
+        return out
+
     def panels(self):
         """Every active project as a panel, waiting-on-you first, then Claude's, then the rest."""
         out = []

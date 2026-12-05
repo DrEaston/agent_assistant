@@ -20,6 +20,7 @@ REPORT_URL = "/apps/assistant/feedback"
 
 TABS = (
     ("To-dos", "/apps/assistant"),
+    ("Now", "/apps/assistant/now"),
     ("Board", "/apps/assistant/board"),
     ("Projects", "/apps/assistant/projects"),
     ("Reading", "/apps/assistant/reading"),

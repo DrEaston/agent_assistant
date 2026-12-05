@@ -89,6 +89,25 @@ def ticks():
     return list(_ticks)
 
 
+_startables = []
+
+
+def add_startable(app, fn):
+    """fn(user_id, admin) -> [{"id", "title", "status", "priority", "start_url"}]: things Claude could start on now
+    (the Now screen's "Ready to start"; start_url is the address its Start now button posts to)."""
+    _startables.append((app, fn))
+
+
+def startables(user_id, admin=False):
+    out = []
+    for app, fn in _startables:
+        try:
+            out += [dict(i, app=app, app_label=APPS.get(app, app.title())) for i in fn(user_id, admin) or []]
+        except Exception as exc:
+            print(f"Warning: startable items from {app} unavailable: {exc!r}")
+    return out
+
+
 def add_source(app, fn):
     """fn(user_id, admin) -> [{"title", "sub", "url"}]: live items. Errors are ignored (logged)."""
     _sources.append((app, fn))
