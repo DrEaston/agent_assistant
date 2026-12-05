@@ -59,10 +59,15 @@ class AlwaysOnTests(unittest.TestCase):
         n = self.pick(reports)
         self.assertEqual((n, self.log), (2, [("report", 5), ("report", 7)]))
 
-    def test_a_report_with_a_finished_build_is_not_started_again_but_a_failed_one_is_once(self):
+    def test_a_replied_report_is_picked_up_again_unless_its_pull_request_is_waiting(self):
         done = self.builds.start(self.chats.create("x")["id"], "w", report_id=5)
-        self.builds.update(done["id"], reply="Asked him something.")
-        self.assertEqual(self.pick([{"id": 5, "area": ""}]), 0)
+        self.builds.update(done["id"], reply="Did a step, nothing to decide.")
+        self.assertEqual(self.pick([{"id": 5, "area": ""}]), 1)  # replied, no pull request: next thing
+        waiting = self.builds.start(self.chats.create("w")["id"], "w", report_id=8)
+        self.builds.update(waiting["id"], reply="Opened it.", pull_request=90)
+        self.assertEqual(self.pick([{"id": 8, "area": ""}]), 0)  # pull request still open
+        self.builds.pr_state = lambda w: "merged"
+        self.assertEqual(self.pick([{"id": 8, "area": ""}]), 1)  # merged: on to the next step
         for _ in range(2):
             b = self.builds.start(self.chats.create("y")["id"], "w", report_id=6)
             self.builds.update(b["id"], status="failed", reply="Broke.")

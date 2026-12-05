@@ -438,13 +438,20 @@ class Builds:
         return dict(row) if row else None
 
     def report_eligible(self, report_id):
-        """The picker may start this report: it has no build yet, or its last one didn't finish (and the two before
-        weren't both failures). One that replied (asked him something, or has a pull request still to be decided)
-        isn't started again here: his answer, the merge and the scheduled runs move it on."""
+        """The picker may start this report: not 6 builds on it today, the last two not both failures, nothing of
+        it running, and its last build didn't leave a pull request still waiting to be decided (or one GitHub can't
+        say about). A build that replied with a question is kept out earlier (idle_reports); one that replied with
+        nothing more to decide, or whose pull request has gone in, is picked up again to do the next thing."""
         if self.failed_twice(report_id=report_id) or self._count("report_id = ?", (int(report_id),)) >= REPORT_PER_DAY:
             return False
         last = self._latest_for("report_id", report_id)
-        return last is None or last["status"] == "failed"
+        if last is None or last["status"] == "failed":
+            return True
+        if last["status"] != "replied":
+            return False
+        if last.get("pull_request"):
+            return self._pr_for_build(last) in ("merged", "closed")
+        return True
 
     def project_eligible(self, project_id):
         last = self._latest_for("project_id", project_id)
