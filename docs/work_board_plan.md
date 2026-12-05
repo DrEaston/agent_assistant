@@ -35,7 +35,7 @@ projects or reach into Assistant's folder, which apps don't do.)
    push, and marks the project waiting on him. His answer (in Ask Dieter, from the card) goes back on the
    project, and the next run picks it up.
 
-**Limits, every run**: never merges, never spends money or deletes data, never changes how a page looks without his
+**Limits, every run**: merges only once the tests pass (Dec 4), never spends money or deletes data, never changes how a page looks without his
 OK on that change, never touches secrets or cloud settings, and stops after one pull request. Anything like that
 becomes a question on the board.
 
