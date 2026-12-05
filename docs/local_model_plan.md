@@ -81,8 +81,11 @@ arguments?
 3. Report exact-match tool, argument accuracy, and latency, with the code and data version.
 This sets up the evaluation harness every later stage uses, for about a day of work and no spending.
 
-## Decisions for Curtis
+## Decisions (answered Dec 5)
 
-- OK to start the separate research repository (private), and the first experiment above?
-- Which machine runs it until a workstation: his laptop, or rented GPUs with a monthly cap?
-- Which real examples (if any) he'd ever opt in to training, beyond synthetic ones.
+- Separate private research repository and the first experiment: **yes**. The repository exists; the experiment code and
+  data live there, not in Dieter.
+- Machine until a workstation exists: **his laptop** (no rented GPUs, no spending).
+- Real examples in training: **decide later**. Synthetic only for now.
+
+Next: the first experiment runs from a Claude Code session on his PC in the research repository, not as a Dieter build.
