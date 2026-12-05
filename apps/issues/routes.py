@@ -166,7 +166,35 @@ def answer_question(question_id, answer, user_id=None):
             notify.done(user_id, question_key(question_id))
         except Exception as exc:
             print(f"Warning: could not close a Studio question in For you: {exc!r}")
+    saved["build"] = _start_after_last_answer(saved)
     return saved
+
+
+def _start_after_last_answer(saved):
+    """His answer was the last open question on a report: start it the way Start now does (docs/answer_restarts_plan.md,
+    "Decided"), with the same checks. Never when restricted memories are unlocked (nothing from then leaves Dieter),
+    and never raises: a build that can't start leaves the report for Start now or the next run."""
+    if saved.get("left_on_report"):
+        return {"started": False, "queued": False}
+    try:
+        from core.memory import store as memory_store
+
+        if memory_store.UNLOCKED.get():
+            return {"started": False, "queued": False, "say": "Restricted memories are unlocked, so Claude doesn't start now."}
+        report = store().report(saved["report_id"])
+        if not report or report["status"] not in STARTABLE or report["blocked_by"]:
+            return {"started": False, "queued": False}
+        result = start_report(report["id"])
+        return {"started": bool(result.get("started")), "queued": bool(result.get("queued")),
+                "say": result.get("say", "")}
+    except Exception as exc:
+        try:
+            from core import errors
+
+            errors.record("studio answer (start build)", exc)
+        except Exception:
+            pass
+        return {"started": False, "queued": False}
 
 
 def _skipped(skip):
@@ -185,7 +213,7 @@ def _project_questions(user_id):
 
 
 @router.get(BASE + "/questions")
-def studio_questions(request: Request, skip: str = "", first: int = 0, answered: int = 0, ready: int = 0):
+def studio_questions(request: Request, skip: str = "", first: int = 0, answered: int = 0, ready: int = 0, began: int = 0):
     admin(request)
     skipped = _skipped(skip)
     waiting = store().open_questions()
@@ -196,7 +224,7 @@ def studio_questions(request: Request, skip: str = "", first: int = 0, answered:
     return render("studio_questions.html", request, card=card, position=len(waiting) - len(fresh) + 1,
                   total=len(waiting), skip=",".join(str(n) for n in skipped), skipped=len(waiting) - len(fresh),
                   answered=answered, projects=_project_questions(_user_id()),
-                  ready=store().report(ready) if ready else None)
+                  ready=store().report(ready) if ready else None, began=bool(began))
 
 
 @router.post(BASE + "/questions/{question_id}/answer")
@@ -213,7 +241,9 @@ def studio_answer(request: Request, question_id: int, choice: str = Form(""), te
         return RedirectResponse(url=f"{BASE}/{saved['report_id']}", status_code=303)
     target = f"{BASE}/questions?answered={answered + 1}"
     if not saved["left_on_report"]:
-        target += f"&ready={saved['report_id']}"  # its last question: offer Start now
+        target += f"&ready={saved['report_id']}"  # its last question: Claude started it, or offer Start now
+        if saved["build"]["started"] or saved["build"]["queued"]:
+            target += "&began=1"
     if _skipped(skip):
         target += "&skip=" + ",".join(str(n) for n in _skipped(skip))
     return RedirectResponse(url=target, status_code=303)
