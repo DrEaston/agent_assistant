@@ -1,0 +1,120 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Clip editor · Media{% endblock %}
+{% block content %}
+{{ ui.page_header("Clip editor", crumbs=(("Media", "/media"), ("Animation lab", "/media/lab"), ("Frame library", "/media/lab/frames")), sub="String frames into a clip and watch it. Nothing is saved yet.") }}
+<main class="wrap">
+  {% if not frames %}
+  {{ ui.empty("No frames yet. Keep pictures in Media named like sit_eyes-half.png and they show up here.") }}
+  {% else %}
+  {% call ui.section("Watch") %}
+  <div class="card stack">
+    <canvas class="stage" id="stage" width="512" height="512" aria-label="Dieter"></canvas>
+    <div class="spread"><strong id="now">Add some frames below</strong><span class="small muted num" id="total"></span></div>
+    <div class="row">
+      <button type="button" class="primary" id="play">Play</button>
+      <button type="button" class="quiet" id="stop">Stop</button>
+    </div>
+    <div class="row">
+      <div class="seg" role="group" aria-label="Speed">
+        <button type="button" data-speed="0.25">¼×</button><button type="button" data-speed="0.5">½×</button><button type="button" data-speed="1" aria-pressed="true">1×</button>
+      </div>
+      <label class="row small"><input type="checkbox" id="onion"> Onion skin (last frame shows faintly)</label>
+    </div>
+    <label class="field"><span>Play</span>
+      <select id="mode">{% for m in modes %}<option value="{{ m }}">{{ {"once": "Once", "loop": "Loop", "pingpong": "Ping-pong (forward, then back)"}[m] }}</option>{% endfor %}</select></label>
+  </div>
+  {% endcall %}
+
+  {% call ui.section("Frames in order") %}
+  {% if presets %}<div class="row">{% for key, p in presets.items() %}<button type="button" class="quiet" data-preset="{{ key }}">Start from {{ p.title|lower }}</button>{% endfor %}</div>{% endif %}
+  <div class="stack" id="steps"></div>
+  <div class="row"><button type="button" id="add">Add a frame</button></div>
+  <p class="small muted" id="presetnote"></p>
+  {% endcall %}
+  {% endif %}
+</main>
+{% if frames %}
+<script type="application/json" id="data">{{ {"frames": frames, "presets": presets}|tojson }}</script>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const data = JSON.parse($("data").textContent);
+  const byId = {}; data.frames.forEach((f) => { byId[f.id] = f; });
+  const images = {};
+  function image(id) {
+    if (!images[id]) { const im = new Image(); im.src = byId[id].file; im.onload = () => draw(); images[id] = im; }
+    return images[id];
+  }
+  const canvas = $("stage"), ctx = canvas.getContext("2d");
+  let steps = [], seq = [], at = -1, timer = null, speed = 1, token = 0;
+
+  function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const cur = seq[at]; if (!cur) return;
+    function put(id, alpha) {
+      const im = image(id); if (!im.complete || !im.naturalWidth) return;
+      const k = Math.min(canvas.width / im.naturalWidth, canvas.height / im.naturalHeight);
+      ctx.globalAlpha = alpha;
+      ctx.drawImage(im, (canvas.width - im.naturalWidth * k) / 2, (canvas.height - im.naturalHeight * k) / 2, im.naturalWidth * k, im.naturalHeight * k);
+      ctx.globalAlpha = 1;
+    }
+    if ($("onion").checked && at > 0) put(seq[at - 1].id, 0.35);
+    put(cur.id, 1);
+  }
+
+  function row(step) {
+    const div = document.createElement("div"); div.className = "step-row";
+    const sel = document.createElement("select"); sel.setAttribute("aria-label", "Frame");
+    data.frames.forEach((f) => { const o = document.createElement("option"); o.value = f.id; o.textContent = f.label; sel.appendChild(o); });
+    sel.value = step.id;
+    const ms = document.createElement("input"); ms.type = "number"; ms.min = 20; ms.max = 5000; ms.step = 10; ms.value = step.ms; ms.setAttribute("aria-label", "Milliseconds");
+    const rm = document.createElement("button"); rm.type = "button"; rm.className = "quiet"; rm.textContent = "Remove";
+    sel.addEventListener("change", () => { step.id = Number(sel.value); stop(); image(step.id); });
+    ms.addEventListener("change", () => { step.ms = Math.max(20, Math.min(5000, Number(ms.value) || 100)); stop(); });
+    rm.addEventListener("click", () => { steps = steps.filter((s) => s !== step); stop(); render(); });
+    div.append(sel, ms, rm); return div;
+  }
+  function render() {
+    $("steps").replaceChildren(...steps.map(row));
+    const ms = steps.reduce((a, s) => a + s.ms, 0);
+    $("total").textContent = steps.length ? `${steps.length} frames · ${ms} ms` : "";
+  }
+  function stop() { token++; clearTimeout(timer); $("play").textContent = "Play"; }
+
+  async function play() {
+    if (!steps.length) { $("now").textContent = "Add some frames below"; return; }
+    stop(); const mine = token;
+    const q = new URLSearchParams({ steps: steps.map((s) => s.id + ":" + s.ms).join(","), mode: $("mode").value });
+    const plan = await (await fetch("/media/lab/editor/plan?" + q)).json();
+    if (mine !== token) return;
+    seq = plan.sequence; at = -1; $("play").textContent = "Pause";
+    seq.forEach((s) => image(s.id));
+    (function tick() {
+      at += 1;
+      if (at >= seq.length) { if (!plan.loops) { at = seq.length - 1; stop(); return; } at = 0; }
+      $("now").textContent = `${byId[seq[at].id].label} · ${seq[at].ms} ms`;
+      draw();
+      timer = setTimeout(tick, seq[at].ms / speed);
+    })();
+  }
+
+  $("play").addEventListener("click", () => { if (token && timer && $("play").textContent === "Pause") stop(); else play(); });
+  $("stop").addEventListener("click", () => { stop(); at = -1; draw(); });
+  $("mode").addEventListener("change", stop);
+  $("onion").addEventListener("change", draw);
+  $("add").addEventListener("click", () => { steps.push({ id: (steps[steps.length - 1] || data.frames[0]).id, ms: 100 }); stop(); render(); });
+  document.querySelectorAll("[data-speed]").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll("[data-speed]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    speed = Number(b.dataset.speed);
+  }));
+  document.querySelectorAll("[data-preset]").forEach((b) => b.addEventListener("click", () => {
+    const p = data.presets[b.dataset.preset];
+    steps = p.steps.map(([id, ms]) => ({ id, ms })); $("mode").value = p.mode; stop(); render();
+    $("presetnote").textContent = p.missing.length ? "Frames not in the library yet: " + p.missing.join(", ") : "";
+  }));
+  render();
+})();
+</script>
+{% endif %}
+{% endblock %}
