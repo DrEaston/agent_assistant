@@ -421,6 +421,11 @@ html.explore-open { overflow: hidden; }
                     linear-gradient(45deg, var(--line) 25%, transparent 25%, transparent 75%, var(--line) 75%); }
 .stage.plain { background-image: none; background-color: transparent; }
 
+/* Frame library (core/mascot): one still per card on the checkerboard */
+.frame-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: var(--s3); }
+.frame-grid .stage { max-width: none; object-fit: contain; }
+.frame-grid .card.flagged { border-color: var(--warn); }
+
 /* ---------- Inline confirm (details that swaps its button for the form) ---------- */
 .confirm > summary { list-style: none; }
 .confirm > summary::-webkit-details-marker { display: none; }
