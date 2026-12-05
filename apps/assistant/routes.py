@@ -85,7 +85,19 @@ def assistant_board(request: Request, kitchen: int = 0):
     except Exception as exc:
         print(f"Warning: the board couldn't load the Now list: {exc!r}")
         now_top = None
-    return pages.render("assistant_board.html", panels=board_store().panels(), for_you=waiting, now_top=now_top,
+    panels = board_store().panels()
+    try:
+        from core.chat import routes as chat_routes
+        from database import get_current_user_id
+
+        working = {b["project_id"]: f"/chat/{b['chat_id']}" for b in chat_routes.builds().running(get_current_user_id())
+                   if b.get("project_id")}
+    except Exception as exc:
+        print(f"Warning: the board couldn't load running builds: {exc!r}")
+        working = {}
+    for p in panels:
+        p["build_url"] = working.get(p["id"], "")
+    return pages.render("assistant_board.html", panels=panels, for_you=waiting, now_top=now_top,
                         runs=board_store().last_runs(), kitchen=bool(kitchen), current="/apps/assistant/board",
                         now_label=f"{now.strftime('%A')} {now.strftime('%-I:%M %p')}", page_url="/apps/assistant/board")
 
