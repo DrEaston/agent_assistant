@@ -1,0 +1,38 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Tracked repos{% endblock %}
+{% block content %}
+{{ ui.page_header("Tracked repos", crumbs=(("Assistant", "/apps/assistant"), ("Projects", "/apps/assistant/projects")),
+    sub="Projects whose work lives in a repo on your PC: Dieter sees each commit's subject, never the files.") }}
+<main class="wrap">
+  {% if new_token %}
+  <div class="card stack">
+    <strong>Your new token. Copy it now: it is shown only once.</strong>
+    <code>{{ new_token }}</code>
+    <p class="small muted">Save it as a one-line file named .dieter/token in your user folder (scripts/track_repo does this when you pass it).</p>
+  </div>
+  {% endif %}
+
+  {% call ui.section("Device tokens") %}
+  <div class="card flush">
+    {% for t in tokens %}
+    <div class="list-row"><div class="grow stack"><strong>{{ t.label }}</strong><div class="small muted">{{ t.last }}</div></div>
+      {{ ui.remove_button("/apps/assistant/repos/token/" ~ t.id ~ "/revoke", "Revoke token " ~ t.label) }}</div>
+    {% else %}{{ ui.empty("No tokens yet.") }}{% endfor %}
+  </div>
+  <form method="post" action="/apps/assistant/repos/token" class="row gap-above">
+    <label class="visually-hidden" for="token-label">Name</label>
+    <input class="grow" type="text" id="token-label" name="label" maxlength="60" placeholder="Name, like My PC">
+    <button type="submit" class="primary">Make a token</button>
+  </form>
+  {% endcall %}
+
+  {% call ui.section("How to track a repo") %}
+  <div class="card stack">
+    <p>1. Make a token above and save it to <code>.dieter/token</code> in your user folder.</p>
+    <p>2. In Dieter, open the project and set "Where this project's work lives" to <code>local:&lt;repo folder name&gt;</code>.</p>
+    <p>3. Run <code>scripts/track_repo.ps1 &lt;path to the repo&gt;</code> (Windows) or <code>scripts/track_repo.sh</code> once.</p>
+  </div>
+  {% endcall %}
+</main>
+{% endblock %}

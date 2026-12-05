@@ -16,6 +16,7 @@
     {{ ui.empty("No projects yet.") }}
     {% endfor %}
   </div>
+  <p class="small muted"><a href="/apps/assistant/repos">Tracked repos</a>: follow projects whose work lives on your PC.</p>
   {% call ui.section("New project") %}
   <form method="post" action="/projects/create" class="card stack">
     {{ ui.field("Name", "name", required=True, maxlength=120) }}

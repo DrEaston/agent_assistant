@@ -66,9 +66,10 @@ def projects_page(*, projects):
                   page_url="/apps/assistant/projects")
 
 
-def project_page(*, project, actions, goals, blockers, notes, todos):
+def project_page(*, project, actions, goals, blockers, notes, todos, home=None, activity=None):
     return render("assistant_project.html", title=project["name"], project=project, actions=actions, goals=goals,
-                  blockers=blockers, notes=notes, todos=todos, current="/apps/assistant/projects",
+                  blockers=blockers, notes=notes, todos=todos, home=home or {"lives_in": "dieter", "label": ""},
+                  activity=activity, current="/apps/assistant/projects",
                   page_url=f"/projects/{project['id']}")
 
 
@@ -95,3 +96,8 @@ def bookstore_page(*, checklist):
     return render("assistant_bookstore.html", title="At the bookstore", checklist=checklist,
                   checked=sum(1 for g in checklist if g["checked"]), current="/apps/assistant/reading",
                   page_url="/apps/assistant/reading/bookstore")
+
+
+def repos_page(*, tokens, new_token="", error=""):
+    return render("assistant_repos.html", title="Tracked repos", tokens=tokens, new_token=new_token, error=error,
+                  current="/apps/assistant/projects", page_url="/apps/assistant/repos")
