@@ -1,0 +1,75 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Now{% endblock %}
+{% block content %}
+{{ ui.page_header("Now", crumbs=(("Dieter", "/"),), tabs=tabs, current=current,
+    sub="What needs you, what Claude is working on, and what's ready to start.") }}
+<main class="wrap">
+  {% call ui.section("Needs you" ~ (" · " ~ now.needs_summary if now.needs_summary else "")) %}
+  {% if now.needs %}
+  <div class="card flush">
+    {% for n in now.needs %}
+    <div class="list-row">
+      <div class="grow stack">
+        <a href="{{ n.url }}"><strong>{{ n.title }}</strong></a>
+        {% if n.detail %}<div class="small muted">{{ n.detail }}</div>{% endif %}
+        {% if n.minutes %}<div class="small muted">about {{ n.minutes }} min</div>{% endif %}
+        {% if n.answer_project %}
+        <form method="post" action="/apps/assistant/now/answer" class="row">
+          <input type="hidden" name="project_id" value="{{ n.answer_project }}">
+          <label class="visually-hidden" for="answer-{{ n.answer_project }}">Your answer</label>
+          <input class="grow" type="text" id="answer-{{ n.answer_project }}" name="answer" required maxlength="2000" placeholder="Your answer">
+          <button type="submit" class="primary">Answer</button>
+        </form>
+        {% elif n.merge %}
+        <a class="button" href="{{ n.url }}">Open pull request</a>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  {{ ui.empty("Nothing needs you right now.") }}
+  {% endif %}
+  {% endcall %}
+
+  {% call ui.section("Running" ~ (" · " ~ now.running|length if now.running else "")) %}
+  {% if now.running %}
+  <div class="card flush">
+    {% for r in now.running %}
+    <div class="list-row">
+      <div class="grow stack">
+        <a href="{{ r.chat_url }}"><strong>{{ r.title }}</strong></a>
+        <div class="small muted">{{ r.status }}</div>
+      </div>
+      <a class="button" href="{{ r.chat_url }}">Open</a>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  {{ ui.empty("Nothing is running.") }}
+  {% endif %}
+  {% for run in now.runs %}<p class="small muted">Claude's last scheduled session, {{ run.ago }}: {{ run.summary }}</p>{% endfor %}
+  {% endcall %}
+
+  {% call ui.section("Ready to start" ~ (" · " ~ now.ready|length if now.ready else "")) %}
+  {% if now.ready %}
+  <div class="card flush">
+    {% for s in now.ready %}
+    <div class="list-row">
+      <div class="grow stack">
+        <strong>{{ s.title }}</strong>
+        <div class="small muted">{{ s.status }}{% if s.priority == 'high' %} · High priority{% endif %}</div>
+      </div>
+      {% if builds_ready %}
+      <form method="post" action="{{ s.start_url }}"><button type="submit" class="primary">Start now</button></form>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  {{ ui.empty("Nothing is waiting to be started.") }}
+  {% endif %}
+  {% endcall %}
+</main>
+{% endblock %}

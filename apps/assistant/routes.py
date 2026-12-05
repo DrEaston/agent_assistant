@@ -81,6 +81,56 @@ def assistant_board(request: Request, kitchen: int = 0):
                         now_label=f"{now.strftime('%A')} {now.strftime('%-I:%M %p')}", page_url="/apps/assistant/board")
 
 
+def now_list(request):
+    """The Now screen's list (apps/assistant/now.py), for the page, the Board's top and the data address."""
+    from core.chat import routes as chat_routes
+    from core.notify import routes as notify_routes
+    from core.notify.store import startables
+    from database import get_current_user_id
+
+    from . import now
+
+    user = get_current_user_id()
+    admin = bool(notify_routes._state["is_admin"](request))
+    parts = {}
+    for name, fn in (("builds", lambda: chat_routes.builds().running(user)),
+                     ("for_you", lambda: notify_routes.for_you(request)),
+                     ("questions", lambda: board_store().open_questions()),
+                     ("startables", lambda: startables(user, admin)),
+                     ("runs", lambda: board_store().last_runs(1))):
+        try:
+            parts[name] = fn()
+        except Exception as exc:  # one part's trouble never hides the rest
+            print(f"Warning: the Now screen couldn't load {name}: {exc!r}")
+            parts[name] = []
+    return now.build_now(**parts)
+
+
+@router.get("/apps/assistant/now")
+def assistant_now(request: Request):
+    from core.chat import builds as chat_builds
+
+    return pages.render("assistant_now.html", title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
+                        current="/apps/assistant/now", page_url="/apps/assistant/now")
+
+
+@router.get("/apps/assistant/now/api")
+def assistant_now_api(request: Request):
+    return now_list(request)
+
+
+@router.post("/apps/assistant/now/answer")
+def assistant_now_answer(project_id: int = Form(...), answer: str = Form("")):
+    """Answer a project's question from the Now screen (the same path as Ask Dieter and assistant_answer)."""
+    from core.notify import routes as notify_routes
+
+    try:
+        board_store().answer(notify_routes.store(), project_id, answer)
+    except board.Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url="/apps/assistant/now", status_code=303)
+
+
 @router.get("/apps/assistant/projects")
 def assistant_projects_page(request: Request):
     return pages.projects_page(projects=assistant_project_rows())

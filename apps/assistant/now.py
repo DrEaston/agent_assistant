@@ -1,0 +1,78 @@
+"""The Now screen (docs/now_screen_plan.md, step 1): what's running, what needs him, how long, in one list.
+
+Built from what already exists: running Chat builds (core/chat/builds.py), For you (core/notify), the Board's
+questions, and the things Claude could start on (core/notify add_startable). Nothing new is saved. The order is
+priority, then quickest, then oldest (his answer, Dec 5); the minutes are estimates by kind of item.
+"""
+
+import re
+import time
+
+PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
+# Rough minutes by kind of item (the plan's table); a to-do is his own work, not a hand-off, so it has none.
+MINUTES = {"question": 2, "question_buttons": 1, "recovery": 1, "approval": 1, "change": 3, "plan": 10, "report": 2,
+           "todo": None}
+STUDIO_TITLE = re.compile(r"Studio #(\d+)")
+
+
+def _minutes_text(items):
+    total = sum(i["minutes"] or 0 for i in items)
+    count = len(items)
+    head = f"{count} thing{'s' if count != 1 else ''}"
+    return f"{head}, about {total} min" if total else head
+
+
+def _kind(item):
+    """What kind of thing a For you item is, for its minutes and its action."""
+    kind = item.get("kind") or ""
+    title = (item.get("title") or "").lower()
+    if kind == "merge":
+        return "plan" if "plan" in title else "change"
+    if kind == "recovery":
+        return "recovery"
+    if kind == "todo":
+        return "todo"
+    if item.get("app") in ("logbook", "media", "memory"):
+        return "approval"
+    if kind == "question":
+        return "question"
+    return "report"
+
+
+def _running(builds, now):
+    rows = []
+    for b in builds:
+        title = b.get("title") or "Chat"
+        mins = max(int((now - (b.get("created_at") or now)) / 60), 0)
+        rows.append({"title": title, "chat_url": f"/chat/{b['chat_id']}", "pull_request": b.get("pull_request"),
+                     "status": "starting" if b["status"] == "starting" else f"working {mins} min" if mins else "working",
+                     "report_id": int(m.group(1)) if (m := STUDIO_TITLE.match(title)) else None})
+    return rows
+
+
+def build_now(*, builds, for_you, questions, startables, runs=(), now=None):
+    """The three sections. builds: running Chat builds; for_you: For you items; questions: the Board's open
+    questions ([{project_id, project, question, since}]); startables: add_startable items."""
+    now = now or time.time()
+    running = _running(builds, now)
+    running_reports = {r["report_id"] for r in running if r["report_id"]}
+
+    needs = []
+    for q in questions:
+        needs.append({"kind": "question", "title": q["project"], "detail": q["question"], "minutes": MINUTES["question"],
+                      "priority": "normal", "since": q.get("since") or now, "answer_project": q["project_id"],
+                      "url": f"/projects/{q['project_id']}"})
+    for item in for_you:
+        if (item.get("key") or "").startswith("ask:"):
+            continue  # a project question: shown above with its answer box
+        kind = _kind(item)
+        needs.append({"kind": kind, "title": item.get("title") or "", "detail": item.get("sub") or item.get("body") or "",
+                      "minutes": MINUTES.get(kind) if kind != "recovery" else MINUTES["recovery"],
+                      "priority": "normal", "since": item.get("created_at") or now, "url": item.get("url") or "/notifications",
+                      "merge": kind in ("plan", "change")})
+    needs.sort(key=lambda i: (PRIORITY_RANK.get(i["priority"], 1), i["minutes"] is None, i["minutes"] or 0, i["since"]))
+
+    ready = [dict(s, minutes=None) for s in startables if s.get("id") not in running_reports]
+    ready.sort(key=lambda s: PRIORITY_RANK.get(s.get("priority"), 1))
+    return {"running": running, "needs": needs, "needs_summary": _minutes_text(needs) if needs else "",
+            "ready": ready, "runs": list(runs)}
