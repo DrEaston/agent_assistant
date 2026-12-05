@@ -7,6 +7,7 @@ priority, then quickest, then oldest (his answer, Dec 5); the minutes are estima
 
 import hashlib
 import re
+import json
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -47,7 +48,11 @@ def _running(builds, now):
     for b in builds:
         title = b.get("title") or "Chat"
         mins = max(int((now - (b.get("created_at") or now)) / 60), 0)
-        rows.append({"title": title, "chat_url": f"/chat/{b['chat_id']}", "pull_request": b.get("pull_request"),
+        try:
+            last = (json.loads(b.get("progress") or "[]") or [{}])[-1].get("line", "")
+        except (ValueError, AttributeError, IndexError):
+            last = ""
+        rows.append({"title": title, "progress": last, "chat_url": f"/chat/{b['chat_id']}", "pull_request": b.get("pull_request"),
                      "status": "starting" if b["status"] == "starting" else f"working {mins} min" if mins else "working",
                      "report_id": int(m.group(1)) if (m := STUDIO_TITLE.match(title)) else None})
     return rows
