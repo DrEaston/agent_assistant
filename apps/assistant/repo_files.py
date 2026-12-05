@@ -1,0 +1,95 @@
+"""Read-only access to the text files of the GitHub repos his projects live in (Studio #71, step 1).
+
+Only a repo named in some project's `lives_in` (github:owner/repo) can be read. Text files up to about 200 KB; never
+`data/`, `runs/` or weights and other binary files. File contents and private paths are never logged.
+"""
+
+import base64
+import os
+import re
+
+import httpx
+
+MAX_BYTES = 200_000
+BLOCKED_FOLDERS = ("data", "runs")
+BLOCKED_SUFFIXES = (".pt", ".pth", ".ckpt", ".safetensors", ".onnx", ".h5", ".npy", ".npz", ".pkl", ".pickle", ".bin",
+                    ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".gif", ".zip", ".gz", ".tar", ".mp4", ".avi", ".mov",
+                    ".pdf", ".parquet", ".mat", ".nwb", ".czi", ".lif")
+
+
+class Refused(ValueError):
+    """The message is safe to show: it never contains file contents."""
+
+
+def allowed_repos(repo_store, projects):
+    """The lower-cased owner/repo of every project that lives on GitHub."""
+    out = {}
+    for project in projects:
+        lives_in = repo_store.lives_in(project["id"])
+        if lives_in.startswith("github:"):
+            out[lives_in.partition(":")[2].lower()] = lives_in.partition(":")[2]
+    return out
+
+
+def _clean_path(path):
+    path = (path or "").strip().strip("/")
+    parts = path.split("/") if path else []
+    if any(p in ("", ".", "..") for p in parts) or "\\" in path:
+        raise Refused("That isn't a path inside the repo.")
+    if parts and parts[0].lower() in BLOCKED_FOLDERS:
+        raise Refused("Dieter doesn't read data/ or runs/.")
+    return "/".join(parts)
+
+
+def _get(repo, path):
+    token = os.getenv("DIETER_GITHUB_TOKEN", "").strip()
+    if not token:
+        raise Refused("Dieter has no GitHub token set.")
+    try:
+        r = httpx.get(f"https://api.github.com/repos/{repo}/contents/{path}", timeout=15,
+                      headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                               "X-GitHub-Api-Version": "2022-11-28"})
+    except httpx.HTTPError:
+        raise Refused("GitHub didn't answer.") from None
+    if r.status_code in (401, 403, 404):
+        raise Refused("GitHub can't see that repo or file. The token may not include this repo yet.")
+    if r.status_code != 200:
+        raise Refused(f"GitHub said {r.status_code}.")
+    return r.json()
+
+
+def _repo(allowed, repo):
+    wanted = re.sub(r"^github:", "", (repo or "").strip(), flags=re.I).lower()
+    if wanted not in allowed:
+        raise Refused("That repo isn't named in any project's lives_in, so Dieter won't read it.")
+    return allowed[wanted]
+
+
+def list_folder(allowed, repo, path=""):
+    repo, path = _repo(allowed, repo), _clean_path(path)
+    data = _get(repo, path)
+    if not isinstance(data, list):
+        raise Refused("That's a file, not a folder. Use repo_read.")
+    return [{"name": e["name"], "type": "folder" if e["type"] == "dir" else "file", "size": e.get("size", 0)}
+            for e in data if not (e["type"] == "dir" and not path and e["name"].lower() in BLOCKED_FOLDERS)]
+
+
+def read_file(allowed, repo, path):
+    repo, path = _repo(allowed, repo), _clean_path(path)
+    if not path:
+        raise Refused("Give a file path.")
+    if path.lower().endswith(BLOCKED_SUFFIXES):
+        raise Refused("That kind of file isn't text.")
+    data = _get(repo, path)
+    if not isinstance(data, dict) or data.get("type") != "file":
+        raise Refused("That's a folder. Use repo_files.")
+    if data.get("size", 0) > MAX_BYTES:
+        raise Refused(f"That file is over {MAX_BYTES // 1000} KB.")
+    try:
+        raw = base64.b64decode(data.get("content") or "")
+        text = raw.decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        raise Refused("That file isn't text.") from None
+    if "\x00" in text:
+        raise Refused("That file isn't text.")
+    return {"repo": repo, "path": path, "bytes": len(raw), "text": text}
