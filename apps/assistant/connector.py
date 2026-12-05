@@ -45,7 +45,7 @@ def board_view(args):
 
 
 def ask(args):
-    project = _board_call(lambda: board().ask(_notify(), args.get("project_id"), args.get("question")))
+    project = _board_call(lambda: board().ask(_notify(), args.get("project_id"), args.get("question"), args.get("minutes")))
     return {"asked": True, "project": project["name"],
             "message": "It's in his For you list with a push, and the project shows as waiting on him."}
 

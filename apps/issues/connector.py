@@ -3,7 +3,7 @@ problem" inside Dieter, mark them done once they're fixed, and pass on a build r
 Admins only, like the Studio pages."""
 
 from core import conversations
-from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
+from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_minutes, whole_number
 from database import get_current_user_id
 
 from . import merges, routes
@@ -203,7 +203,8 @@ def ready_to_merge(args):
     title = " ".join(str(args.get("title") or "").split())
     if not title:
         raise ToolError("Give the change a short title, as he'd say it.")
-    merges.post(notify_routes.store(), get_current_user_id(), number, title, args.get("what") or "")
+    merges.post(notify_routes.store(), get_current_user_id(), number, title, args.get("what") or "",
+                whole_minutes(args.get("minutes")))
     return {"posted": True, "message": "It's in For you, with a push to his phone (outside quiet hours). It goes "
                                        "away by itself once the pull request is merged or closed."}
 
@@ -234,8 +235,10 @@ def tools():
              "Claude Code: after a pull request you opened passes its tests, tell Curtis it's ready to merge. It goes "
              "in For you with a push to his phone, and leaves by itself once merged or closed. pull_request: its "
              "number. title: what changes, in his words. what: one or two sentences on what he'll see and how to "
-             "check it.", ready_to_merge,
-             {"pull_request": {"type": "integer"}, "title": {"type": "string"}, "what": {"type": "string"}},
+             "check it. minutes: roughly how long he'll need (3 for a change, 10 for a plan to read; whole "
+             "number, leave out if unsure).", ready_to_merge,
+             {"pull_request": {"type": "integer"}, "title": {"type": "string"}, "what": {"type": "string"},
+              "minutes": {"type": "integer"}},
              ("pull_request", "title")),
         Tool("studio_set_status", "Update a Studio report",
              "Once the fix is live, check it yourself on the live site (the tools it changed, studio_recent_errors), "
