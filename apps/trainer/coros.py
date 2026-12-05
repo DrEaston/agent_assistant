@@ -260,7 +260,7 @@ class Coros:
         conn = self._conn()
         conn.execute("INSERT INTO tr_coros_sync (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET "
                      "value = excluded.value", (key, str(value)))
-        conn.commit()
+        self.db._commit()
 
     # ------------------------------------------------------------ OAuth
 
@@ -311,7 +311,7 @@ class Coros:
         conn.execute("DELETE FROM tr_coros_pending WHERE created_at < ?", (time.time() - 3600,))
         conn.execute("INSERT INTO tr_coros_pending (state, user_id, verifier, redirect_uri, client_id, created_at) "
                      "VALUES (?, ?, ?, ?, ?, ?)", (state, user_id, verifier, redirect_uri, client, time.time()))
-        conn.commit()
+        self.db._commit()
         return meta["authorization_endpoint"] + "?" + urlencode({
             "response_type": "code", "client_id": client, "redirect_uri": redirect_uri, "scope": SCOPES,
             "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
@@ -336,7 +336,7 @@ class Coros:
             "connected_at = excluded.connected_at, error = ''",
             (user_id, row["client_id"], row["redirect_uri"], tokens["access_token"], tokens.get("refresh_token", ""),
              time.time() + float(tokens.get("expires_in") or 3600), datetime.utcnow().isoformat(timespec="seconds")))
-        conn.commit()
+        self.db._commit()
         if not self.get(f"since_{user_id}"):
             now = datetime.utcnow()
             if self._has_strava_history(user_id):   # Strava brought in his past: from now on, COROS
@@ -392,7 +392,7 @@ class Coros:
         conn.execute("DELETE FROM tr_coros_tokens WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM tr_coros_sync WHERE key IN (?, ?)",   # Strava brings them in again
                      (f"since_{user_id}", f"history_until_{user_id}"))
-        conn.commit()
+        self.db._commit()
 
     def _access(self, user_id, force=False):
         row = self.connected(user_id)
@@ -409,7 +409,7 @@ class Coros:
         conn.execute("UPDATE tr_coros_tokens SET access_token = ?, refresh_token = ?, expires_at = ?, error = '' "
                      "WHERE user_id = ?", (tokens["access_token"], tokens.get("refresh_token") or row["refresh_token"],
                                             time.time() + float(tokens.get("expires_in") or 3600), user_id))
-        conn.commit()
+        self.db._commit()
         return tokens["access_token"]
 
     # ------------------------------------------------------------ MCP
@@ -472,7 +472,7 @@ class Coros:
                  float(r["distance"]) if str(r["distance"] or "").replace(".", "", 1).isdigit() else None,
                  float(r["seconds"]) if str(r["seconds"] or "").replace(".", "", 1).isdigit() else None,
                  json.dumps(r["raw"], default=str)[:8000]))
-        conn.commit()
+        self.db._commit()
         return len(found)
 
     def used_today(self, user_id):
@@ -490,7 +490,7 @@ class Coros:
         conn.execute("UPDATE tr_coros_activities SET fit_key = ?, fit_bytes = ?, fit_at = ?, fit_error = '' "
                      "WHERE user_id = ? AND label_id = ?", (key, len(data), datetime.utcnow().isoformat(timespec="seconds"),
                                                            user_id, row["label_id"]))
-        conn.commit()
+        self.db._commit()
         try:
             return fit.read(data)
         except fit.FitError as exc:
@@ -520,7 +520,7 @@ class Coros:
                 conn.execute("UPDATE tr_coros_activities SET fit_error = ?, fit_at = ? WHERE user_id = ? AND "
                              "label_id = ?", (str(exc)[:300], datetime.utcnow().isoformat(timespec="seconds"),
                                               user_id, row["label_id"]))
-                conn.commit()
+                self.db._commit()
                 continue
             if run["start"] and run["start"].replace(tzinfo=None).isoformat() < cutoff:
                 continue  # recorded before the switch: that one came from Strava
@@ -593,7 +593,7 @@ class Coros:
     def note_error(self, user_id, message):
         conn = self._conn()
         conn.execute("UPDATE tr_coros_tokens SET error = ? WHERE user_id = ?", (message[:300], user_id))
-        conn.commit()
+        self.db._commit()
 
     def due(self, user_id):
         """Connected and not looked at for PASS_EVERY: the next page should start a look (sync)."""
