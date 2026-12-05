@@ -6,23 +6,35 @@
 {% set here = app.id if app else "today" %}
 <div class="dock">
   <a class="dock-brand" href="/">Dieter</a>
+  <a class="dock-count" id="dock-count" href="/notifications" hidden aria-label="Waiting for you"></a>
   <nav class="dock-apps" aria-label="Apps">
     {% for id, label, url in nav_apps %}
     <a href="{{ url }}" data-app="{{ id }}"{% if id == here %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>
+{% if chat_compose %}
+  <div class="dock-compose" id="dock-compose"></div>{# the Chat page puts its own box here: one box, not two #}
+  {% else %}
   <button type="button" class="ask-open" id="ask-open" aria-haspopup="dialog">
     <span class="ask-open-text">Ask Dieter…</span>
     <span class="ask-open-mic" aria-hidden="true">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
     </span>
   </button>
+  {% endif %}
 </div>
 
 <dialog class="ask-sheet" id="ask-sheet" aria-labelledby="ask-title">
   <div class="ask-head">
     <h2 id="ask-title">Ask Dieter</h2>
-    <button type="button" class="quiet icon-button" id="ask-close" aria-label="Close">✕</button>
+    <div class="row">
+      {% if not runner_view %}<button type="button" class="quiet small" id="ask-to-chat">Open as a chat</button>{% endif %}
+      <button type="button" class="quiet icon-button" id="ask-close" aria-label="Close">✕</button>
+    </div>
+  </div>
+  <div class="ask-lock row spread" id="ask-lock" hidden>
+    <span class="small muted" id="ask-lock-text"></span>
+    <button type="button" class="quiet" id="ask-lock-button"></button>
   </div>
   <div class="ask-log" id="ask-log" aria-live="polite">
     <p class="muted small" id="ask-hint">Ask a question or tell Dieter what to change. Dieter can see this page.</p>
@@ -52,6 +64,62 @@
   const confirmBox = $("ask-confirm"), mic = $("ask-mic"), micLabel = $("ask-mic-label");
   const KEEP_CHAT_ON = ["/apps/recipes", "/apps/assistant", "/projects"];  // pages with Dieter's chat: the conversation follows you there
   const history = [];
+  // How many things are waiting for him (core/notify): a small count by the Dieter name, linking to For you.
+  fetch("/notifications/api/count").then((r) => r.ok ? r.json() : null).then((data) => {
+    const badge = $("dock-count");
+    if (badge && data && data.count) {
+      badge.textContent = data.count > 9 ? "9+" : String(data.count);
+      badge.setAttribute("aria-label", data.count + " waiting for you");
+      badge.hidden = false;
+    }
+  }).catch(() => {});
+  // Restricted memories (core/memory): only this browser can unlock them, for a while; the grant never reaches a model.
+  const UNLOCK_KEY = "dieter-memory-unlock";
+  let memory = { restricted: 0, minutes: 30, checked: false };
+  function unlockGrant() {
+    try {
+      const grant = JSON.parse(sessionStorage.getItem(UNLOCK_KEY) || "null");
+      if (grant && grant.until > Date.now()) return grant;
+      sessionStorage.removeItem(UNLOCK_KEY);
+    } catch (e) {}
+    return null;
+  }
+  function showLock() {
+    const bar = $("ask-lock"), grant = unlockGrant();
+    bar.hidden = !memory.restricted && !grant;
+    if (grant) {
+      $("ask-lock-text").textContent = "Restricted memories unlocked for this chat.";
+      $("ask-lock-button").textContent = "Lock";
+    } else {
+      $("ask-lock-text").textContent = memory.restricted + " restricted " + (memory.restricted === 1 ? "memory" : "memories") + " hidden from Dieter.";
+      $("ask-lock-button").textContent = "Unlock for " + memory.minutes + " min";
+    }
+  }
+  async function checkMemory() {
+    if (memory.checked) return showLock();
+    memory.checked = true;
+    try {
+      const r = await fetch("/memory/api/status");
+      if (r.ok) Object.assign(memory, await r.json());
+    } catch (e) {}
+    showLock();
+  }
+  async function toggleLock() {
+    const grant = unlockGrant();
+    try {
+      if (grant) {
+        sessionStorage.removeItem(UNLOCK_KEY);
+        await fetch("/memory/api/lock", { method: "POST", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ token: grant.token }) });
+      } else {
+        const r = await fetch("/memory/api/unlock", { method: "POST" });
+        const data = await r.json();
+        if (!r.ok) { say("dieter", data.error || "I couldn't unlock them."); return; }
+        sessionStorage.setItem(UNLOCK_KEY, JSON.stringify({ token: data.token, until: Date.now() + data.minutes * 60000 }));
+      }
+    } catch (e) {}
+    showLock();
+  }
   const shown = [];        // what's in the log, to bring back on the next page: {role, text} or {card}
   let pending = null;      // {content, token, plan} while Dieter waits for a yes
   let recorder = null, chunks = [], stream = null;
@@ -59,6 +127,7 @@
   function open(startListening) {
     if (!sheet.open) fetch("/api/dieter/warm", { method: "POST" }).catch(() => {});  // get Dieter ready
     if (!sheet.open) sheet.showModal();
+    checkMemory();
     if (startListening) toggleMic(); else input.focus();
     follow();
   }
@@ -104,6 +173,7 @@
           confirmation_token: confirming ? pending.token : "",
           previous_action_plan: confirming ? (pending.previous || "") : (pending ? pending.plan : ""),
           conversation_history: history.slice(-8),
+          memory_unlock: (unlockGrant() || {}).token || "",
         }),
       });
       const data = await r.json();
@@ -166,8 +236,19 @@
     mic.setAttribute("aria-pressed", "true"); micLabel.textContent = "Stop and send";
   }
 
-  $("ask-open").addEventListener("click", () => open(false));
+  if ($("ask-open")) $("ask-open").addEventListener("click", () => open(false));
   $("ask-close").addEventListener("click", () => sheet.close());
+  // "Open as a chat": this conversation moves to the Chat page (core/chat), where it's kept and has room.
+  if ($("ask-to-chat")) $("ask-to-chat").addEventListener("click", async () => {
+    try {
+      const r = await fetch("/chat/api/from-sheet", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: shown.filter((m) => m.role && m.text), private: !!unlockGrant() }) });
+      const data = await r.json();
+      if (r.ok && data.url) { try { sessionStorage.removeItem("dieter-chat-resume"); } catch (e) {} location.href = data.url; return; }
+    } catch (e) {}
+    location.href = "/chat";
+  });
+  $("ask-lock-button").addEventListener("click", toggleLock);
   sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.close(); });
   form.addEventListener("submit", (e) => { e.preventDefault(); send(input.value.trim(), false); });
   input.addEventListener("keydown", (e) => {
@@ -195,6 +276,22 @@
     if (resumed.open) open(false);
   }
 
-  window.dieterAsk = { open, send: (text) => { open(false); send(text, false); } };
+  // Dieter starts the conversation (a recovery check-in from For you): ?dieter_asks=<question> opens the chat
+  // with Dieter's question already asked; he answers in his own words.
+  function ask(question) {
+    if (!question) return;
+    open(false);
+    say("dieter", question);
+    history.push({ role: "assistant", content: question, opened: true });
+  }
+  const asked = new URLSearchParams(location.search).get("dieter_asks");
+  if (asked) {
+    const url = new URL(location.href);
+    url.searchParams.delete("dieter_asks");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    ask(asked.slice(0, 300));
+  }
+
+  window.dieterAsk = { open, ask, send: (text) => { open(false); send(text, false); } };
 })();
 </script>

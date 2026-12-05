@@ -1,0 +1,51 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Import memories{% endblock %}
+{% block content %}
+{{ ui.page_header("Import memories", crumbs=[("Memory", "/memory")], sub="Bring in notes from a ChatGPT memory export. You see what would happen before anything is saved.") }}
+<main class="wrap">
+  {% if error %}{% call ui.banner("warn") %}{{ error }}{% endcall %}{% endif %}
+
+  {% if planned %}
+  {% call ui.section("What importing would do") %}
+  <p>{{ counts.new }} new{% if counts.to_check %}, {{ counts.to_check }} to check first{% endif %}{% if counts.already %}, {{ counts.already }} already here{% endif %}{% if counts.deleted %}, {{ counts.deleted }} you deleted before (skipped){% endif %}{% if counts.problem %}, {{ counts.problem }} with a problem (skipped){% endif %}.</p>
+  <div class="card flush">
+    {% for r in planned %}
+    <div class="link-row">
+      <span class="label-stack">
+        <span>{{ r.text or "(no text)" }}</span>
+        <span class="small muted">{{ kinds.get(r.kind, r.kind) }} · {{ levels.get(r.level, r.level) }}{% if r.date %} · {{ r.date }}{% endif %}{% if r.historical %} · true then{% endif %}{% if r.problem %} · {{ r.problem }}{% endif %}</span>
+      </span>
+      {% if r.action == "new" %}{{ ui.tag("New", "ok") }}
+      {% elif r.action == "to_check" %}{{ ui.tag("Check", "info") }}
+      {% elif r.action == "already" %}{{ ui.tag("Already here") }}
+      {% elif r.action == "deleted" %}{{ ui.tag("You deleted it") }}
+      {% else %}{{ ui.tag("Skipped", "warn") }}{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% if counts.new or counts.to_check %}
+  <form class="row" method="post" action="/memory/import/save">
+    <input type="hidden" name="export_text" value="{{ export_text }}">
+    <button class="primary" type="submit">Import {{ counts.new + counts.to_check }}</button>
+    <a class="button quiet" href="/memory">Cancel</a>
+  </form>
+  {% else %}
+  <div class="row"><a class="button quiet" href="/memory">Nothing new to import. Back to Memory</a></div>
+  {% endif %}
+  {% endcall %}
+  {% else %}
+  {% call ui.section("Choose the export") %}
+  <form class="card stack" method="post" action="/memory/import" enctype="multipart/form-data">
+    <div class="field">
+      <label for="file">Memory export (JSON)</label>
+      <input type="file" id="file" name="file" accept="application/json,.json" required>
+    </div>
+    <p class="small muted">Notes that look sensitive (health, money, family and the like) come in as restricted unless the export says otherwise; you can change any note's level afterwards.{% if not key_ready() %} Restricted notes can't be imported until Dieter's memory key is set up; they're skipped.{% endif %}</p>
+    <p class="small muted">The file stays private: Dieter keeps the notes, never the file. Importing the same file again adds nothing twice, and a note you deleted doesn't come back.</p>
+    <div class="row"><button class="primary" type="submit">Preview</button></div>
+  </form>
+  {% endcall %}
+  {% endif %}
+</main>
+{% endblock %}

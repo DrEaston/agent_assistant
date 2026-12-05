@@ -1,0 +1,17 @@
+{#- The "For you" list: Today's top section and /notifications. items: from NotifyStore.for_you(). -#}
+<div class="card flush">
+  {% for n in items %}
+  <div class="link-row">
+    <a class="label-stack grow" href="{{ n.url or '/notifications' }}">
+      <span class="small muted">{{ n.app_label }}{% if n.sub %} · {{ n.sub }}{% endif %}</span>
+      <span class="title">{{ n.title }}</span>
+      {% if n.body %}<span class="small muted">{{ n.body }}</span>{% endif %}
+    </a>
+    {% if n.posted %}
+    <form method="post" action="/notifications/{{ n.id }}/dismiss"><button type="submit" class="quiet small" aria-label="Dismiss: {{ n.title }}">Dismiss</button></form>
+    {% else %}
+    <span class="chev" aria-hidden="true">›</span>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>

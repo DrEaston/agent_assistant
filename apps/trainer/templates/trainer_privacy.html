@@ -1,0 +1,62 @@
+{% extends "layout.html" %}
+{#- askdieter.ai/privacy: what Dieter Trainer keeps, why, who sees it, and how to have it deleted. Public. Keep it
+    true to the code: update it when Trainer starts keeping or sharing something new. -#}
+{% block title %}Privacy · Dieter Trainer{% endblock %}
+{% block dock %}{% endblock %}
+{% block report %}{% endblock %}
+{% block content %}
+<main class="landing">
+  <section class="landing-hero">
+    <p class="landing-kicker">askdieter.ai/privacy</p>
+    <h1>Privacy</h1>
+    <p class="landing-lead">Dieter Trainer keeps your training so it can analyse it for you. It's never sold, never
+      shown to anyone you haven't chosen, and you can have it deleted at any time.</p>
+    <p class="landing-note">Last updated {{ updated }}.</p>
+  </section>
+
+  <section class="landing-features">
+    <h2>What Dieter keeps</h2>
+    <ul>
+      <li><strong>Your account</strong><span>Your name, email address and a hashed password.</span></li>
+      <li><strong>Your activities</strong><span>From the services you connect (COROS, Strava, and in future
+        Garmin): each activity's summary and its second-by-second data, meaning time, distance, speed, GPS route,
+        heart rate, cadence, power and laps, plus the original activity files from COROS.</span></li>
+      <li><strong>What you add</strong><span>Your training plan, shoes, notes and how a run felt, and what you
+        ask Dieter in the app (kept so problems with its answers can be fixed).</span></li>
+      <li><strong>Sign-in tokens</strong><span>The keys COROS and Strava give Dieter to read your activities.
+        Dieter only reads; it never posts to them for you.</span></li>
+    </ul>
+  </section>
+
+  <section class="landing-features">
+    <h2>Who sees it</h2>
+    <ul>
+      <li><strong>You</strong><span>Your activities are shown only to you.</span></li>
+      <li><strong>Your coach, if you choose</strong><span>When you connect with a coach, they see what coach mode
+        shows them. You can end that connection at any time.</span></li>
+      <li><strong>Services that run Dieter</strong><span>Dieter runs on Google Cloud, which stores its data.
+        When you ask Dieter something, the question and the training data it needs are sent to Anthropic (Claude)
+        to write the answer; voice messages are turned into text by OpenAI. Under their API terms, these services
+        process the data for Dieter and don't use it to train their models.</span></li>
+      <li><strong>Nobody else</strong><span>Dieter doesn't sell your data, show ads, or share it with anyone
+        else. Data from Strava is never used to train AI models.</span></li>
+    </ul>
+  </section>
+
+  <section class="landing-features">
+    <h2>Your choices</h2>
+    <ul>
+      <li><strong>Disconnect</strong><span>Disconnect COROS or Strava in Trainer → Log at any time, or revoke
+        Dieter from their own settings. Dieter then stops reading new activities.</span></li>
+      <li><strong>Delete</strong><span>{% if contact %}Email <a href="mailto:{{ contact }}">{{ contact }}</a>{% else %}Ask Dieter's owner{% endif %}
+        to delete your account and everything kept for it. It's deleted within 30 days, backups included.</span></li>
+      <li><strong>Questions</strong><span>{% if contact %}Write to <a href="mailto:{{ contact }}">{{ contact }}</a>.{% else %}Ask Dieter's owner.{% endif %}</span></li>
+    </ul>
+  </section>
+
+  <footer class="landing-foot">
+    <span><a href="/trainer">Dieter Trainer</a> · askdieter.ai</span>
+    <span><a href="/login?next=/apps/trainer">Log in</a></span>
+  </footer>
+</main>
+{% endblock %}

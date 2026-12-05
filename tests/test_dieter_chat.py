@@ -240,16 +240,18 @@ class MainSiteChatTests(unittest.TestCase):
         self.assertEqual(back.status_code, 303)
         self.assertIn('<span class="name">8 tortillas</span>', self.client.get(page).text)
 
-    def test_other_pages_keep_the_older_handlers(self):
+    def test_every_apps_pages_use_the_chat(self):
         claude = script("unused")
         with mock.patch.object(self.api, "message_requests_planner_action", return_value=True):
             msg = self.api.DieterActionMessage(content="remind me to call mom", page_url="/")
             self.assertFalse(self.api.dieter_chat_handles(msg))
         with mock.patch.object(self.api.claude_agent, "available", return_value=True):
+            for page in ("/apps/music/playlists", "/logbook/3", "/media", "/apps/issues", "/",
+                         "/apps/recipes/grocery-lists/3"):
+                self.assertTrue(self.api.dieter_chat_handles(self.api.DieterActionMessage(content="hi",
+                                                                                          page_url=page)), page)
             self.assertFalse(self.api.dieter_chat_handles(self.api.DieterActionMessage(content="hi",
-                                                                                       page_url="/apps/music")))
-            self.assertTrue(self.api.dieter_chat_handles(self.api.DieterActionMessage(
-                content="add milk to my list", page_url="/apps/recipes/grocery-lists/3")))
+                                                                                       page_url="/apps/planner")))
         self.assertEqual(claude.seen, [])
 
     def test_trainer_questions_go_to_the_chat_and_notes_to_the_reflection(self):
@@ -283,6 +285,17 @@ class MainSiteChatTests(unittest.TestCase):
         saved = conversations.recent(self.api.db, contains="Analyze my run", limit=1)[0]
         self.assertEqual((saved["answered_by"], saved["page"]), ("claude", "/apps/trainer/run/21156284815"))
         self.assertIn("good work", saved["reply"])
+
+    def test_without_an_ai_key_dieter_says_so(self):
+        # Nov 29, 2026: "What do you think about this run" got a canned planner answer ("tell me the card title...")
+        # because the chat wasn't available and an old placeholder answered every /apps page.
+        with mock.patch.object(self.api.claude_agent, "available", return_value=False):
+            data = self.client.post("/api/dieter/action", json={
+                "content": "What do you think about this run", "page_url": "/apps/trainer/run/21156284815",
+                "page_title": "Morning Run"}).json()
+        self.assertEqual(data["model"], "no-ai-key")
+        self.assertIn("Anthropic key", data["assistant_message"])
+        self.assertNotIn("card title", data["assistant_message"])
 
     def test_thanksgiving_chat_does_not_get_the_review_card_tools(self):
         # Signed calls need the services' shared key; CI has none set, so the test brings its own.

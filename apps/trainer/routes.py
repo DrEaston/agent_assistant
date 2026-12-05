@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import contextvars
+import threading
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -21,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import analysis, clock, coach, coach_reader, coros, plan, runpage, shoes, speed, strava
+from . import analysis, clock, coach, coach_reader, coros, invites, labels, plan, recovery, rides, runpage, shoes, speed, strava
 from .manifest import APP
 
 _state = {"db": None}
@@ -46,7 +47,7 @@ async def view_as(request: Request):
     if request.method not in ("GET", "HEAD"):
         raise HTTPException(status_code=403, detail="You're viewing someone else's Trainer: it's read-only.")
     name = coach.CoachStore(_state["db"])._name(athlete_id)
-    _viewing.set({"athlete_id": athlete_id, "name": name})
+    _viewing.set({"athlete_id": athlete_id, "name": name, "viewer_id": get_current_user_id()})
     set_current_user_id(athlete_id)   # this request only (the sign-in middleware resets it afterwards)
 
 
@@ -57,6 +58,7 @@ REPORT_URL = BASE + "/feedback"
 TABS = (
     ("Overview", BASE),
     ("This week", BASE + "/week"),
+    ("My coach", BASE + "/my-coach"),
     ("Sunday check-in", BASE + "/checkin"),
     ("Usual week", BASE + "/usual"),
     ("Log", BASE + "/log"),
@@ -92,14 +94,41 @@ def shoe_store():
     return shoes.ShoeStore(_state["db"])
 
 
-def today():
-    """Trainer's Today card: today's sessions, and runs waiting for the after-run check-in."""
-    card = store().today()
+def check_in():
+    """Shoes from Strava onto new runs, and a recovery check-in if one is due (apps/trainer/recovery.py, posted to
+    For you). Quiet on errors: never breaks a page."""
+    from core.notify import routes as notify_routes
+
     try:
-        card["after_run"] = shoe_store().count_waiting()
-    except Exception as exc:   # the card must never break Today
-        print(f"Warning: after-run count failed: {exc!r}")
-        card["after_run"] = 0
+        shoe_store().from_strava()
+    except Exception as exc:
+        print(f"Warning: shoes from Strava failed: {exc!r}")
+    try:
+        if not _viewing.get():
+            recovery.check(_state["db"], notify_routes.store(), get_current_user_id(),
+                           races=plan.race_bests(store().settings()))
+    except Exception as exc:
+        print(f"Warning: recovery check-in failed: {exc!r}")
+
+
+def tick(user_id):
+    """The hourly clock (core/notify): take in Strava's new runs, read them, then a recovery check-in if one's due,
+    so a big effort gets its question (and push) soon after he finishes, not when he next opens Dieter."""
+    try:
+        s = sync()
+        if s.status()["pending"]:
+            s.process(10)
+        speed.fill(s, user_id, limit=5)
+    except Exception as exc:
+        print(f"Warning: Trainer tick couldn't read new runs: {exc!r}")
+    check_in()
+
+
+def today():
+    """Trainer's Today card: today's sessions. (Recovery check-ins reach Today through For you.)"""
+    card = store().today()
+    check_in()
+    card["after_run"] = 0
     try:
         new = coaching().new_for_me()
         card["coach_new"] = {"count": len(new), "first": new[0]} if new else None
@@ -113,22 +142,62 @@ def sync():
     return strava.Sync(_state["db"], os.getenv("STRAVA_CLIENT_ID", ""), os.getenv("STRAVA_CLIENT_SECRET", ""))
 
 
+_catching_up = threading.Lock()
+
+
 def catch_up(limit=5):
-    """Handle Strava events still waiting (if the background step after the webhook was cut short). Quiet on errors."""
+    """Look for new activities (Strava events still waiting, then COROS, at most every 10 minutes) without making
+    the page wait: it runs alongside, and anything new shows on the next page. Quiet on errors."""
+    user_id = get_current_user_id()
+    try:   # only start a look when there is one to do (two quick database reads)
+        waiting = sync().status()["pending"] or (user_id and coros_client().due(user_id))
+    except Exception as exc:
+        print(f"Warning: catch-up check failed: {exc!r}")
+        return
+    if not waiting or not _catching_up.acquire(blocking=False):   # one look at a time
+        return
     try:
-        s = sync()
-        if s.status()["pending"]:
-            s.process(limit)
-    except Exception as exc:
-        print(f"Warning: Strava catch-up failed: {exc!r}")
-    try:   # COROS has no push: new activities are fetched when Trainer or Today opens (at most every 10 minutes)
-        if get_current_user_id():
-            coros_client().sync(get_current_user_id())
-    except Exception as exc:
-        print(f"Warning: COROS catch-up failed: {exc!r}")
+        threading.Thread(target=_catch_up, args=(user_id, limit), daemon=True).start()
+    except Exception:
+        _catching_up.release()
+        raise
+
+
+def _catch_up(user_id, limit):
+    try:
+        try:
+            s = sync()
+            if s.status()["pending"]:
+                s.process(limit)
+        except Exception as exc:
+            print(f"Warning: Strava catch-up failed: {exc!r}")
+        try:   # COROS has no push: new activities are fetched when Trainer or Today opens
+            if user_id:
+                coros_client().sync(user_id)
+        except Exception as exc:
+            print(f"Warning: COROS catch-up failed: {exc!r}")
+    finally:
+        _catching_up.release()
+
+
+def _is_runner():
+    """Signed in with a runner account (apps/trainer/invites.py): Trainer only, no household dock or Studio. While
+    viewing an athlete, it's whoever is viewing (the request runs as the athlete)."""
+    viewing = _viewing.get()
+    user_id = viewing["viewer_id"] if viewing and viewing.get("viewer_id") else get_current_user_id()
+    if not user_id or "db" not in _state:
+        return False
+    row = _state["db"].connect().execute("SELECT role FROM users WHERE id = ?", (user_id,)).fetchone()
+    return bool(row and row["role"] == invites.RUNNER_ROLE)
 
 
 def render(name, **context):
+    if _is_runner():
+        context.setdefault("runner_view", True)
+        context.setdefault("report_url", None)
+        if _viewing.get():   # a runner who coaches: Ask Dieter about the athlete (coach_chat.py), no household menu
+            context.setdefault("ask_only", True)
+            context.setdefault("nav_apps", ())
     context.setdefault("trainer_viewing", _viewing.get())
     context.setdefault("app", APP)
     context.setdefault("tabs", TABS)
@@ -161,11 +230,23 @@ def _guard(fn, *args, **kwargs):
 
 
 @router.get(BASE)
-def overview(request: Request, week: str = "", checked: str = ""):
-    """The landing page: this week at a glance, weekly mileage, fitness and speed. (?week=... is This week.)"""
+def overview(request: Request, week: str = "", checked: str = "", show: str = "run"):
+    """The landing page: this week at a glance, weekly mileage, fitness and speed. (?week=... is This week.)
+    show: run (the running overview), ride (rides week by week and the ride list) or all (every workout)."""
     if week:
         return this_week(request, week)
     catch_up()
+    check_in()
+    if show in ("ride", "all"):
+        db, user = _state["db"], get_current_user_id()
+        view = store().week_view(clock.today())
+        numbers = analysis.overview(db, user, miles_target=view["totals"]["miles_target"])
+        goals = store().settings()
+        return render("trainer_overview.html", title="Trainer", current=BASE, page_url=f"{BASE}?show={show}",
+                      show=show, view=view, o=numbers, getting={"on": False},
+                      ride_goal=float(goals["ride_miles"]), combined_goal=float(goals["combined_miles"]),
+                      rides_data=rides.recent(db, user, weeks=16) if show == "ride" else None,
+                      everything=analysis.all_workouts(db, user) if show == "all" else None)
     s = store()
     view = s.week_view(clock.today())
     numbers = analysis.overview(_state["db"], get_current_user_id(), miles_target=view["totals"]["miles_target"],
@@ -184,9 +265,11 @@ def overview(request: Request, week: str = "", checked: str = ""):
     coach_new = (c.new_for_me() if not _viewing.get()
                  else [w for w in c.for_me() if w["day"] >= clock.today().isoformat()][:5])
     _fit(coach_new, model)
-    return render("trainer_overview.html", title="Trainer", current=BASE, page_url=BASE, view=view, coach_new=coach_new,
+    return render("trainer_overview.html", title="Trainer", current=BASE, page_url=BASE, show="run", view=view,
+                  coach_new=coach_new, tank=_speed_tank(numbers["speed"], c, model),
                   checked=checked if checked in ("saved", "skipped") else "",
-                  guidance=analysis.week_guidance(view), o=numbers, getting=getting, after_run=sh.waiting(),
+                  guidance=analysis.week_guidance(view), o=numbers, getting=getting, after_run=[],
+                  recovery=recovery.recent(_state["db"], get_current_user_id(), limit=3) if not _viewing.get() else [],
                   shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS,
                   today=[s for d in view["days"] if d["is_today"] for s in d["sessions"]])
 
@@ -195,9 +278,13 @@ def overview(request: Request, week: str = "", checked: str = ""):
 def run_page(external_id: str):
     """One run in detail: what was fast, the route map and speed graph together (slide along the graph to read any
     moment, zoom in), speed work, best steady efforts."""
-    if not external_id.isdigit():
+    if not external_id.isalnum():  # a Strava id, or a COROS label id
         raise HTTPException(status_code=404, detail="No such run.")
     s = store()
+    try:   # a run older than a year was never read (speed.fill goes back a year): read it now, once
+        speed.read_now(sync(), get_current_user_id(), external_id)
+    except Exception as exc:
+        print(f"Warning: couldn't read run {external_id} now: {exc}")
     r = runpage.explore(_state["db"], get_current_user_id(), external_id, races=plan.race_bests(s.settings()))
     if not r:
         raise HTTPException(status_code=404, detail="That run isn't in your log.")
@@ -208,6 +295,79 @@ def run_page(external_id: str):
     return render("trainer_run.html", title=r["title"], r=r, current=BASE, page_url=f"{BASE}/run/{external_id}",
                   checkin_run=checkin_run, saved=sh.for_run(workout_id) if workout_id else None,
                   shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS)
+
+
+# ---------------------------------------------------------------- inviting runners (apps/trainer/invites.py)
+
+
+def join_page(token, invite, error="", name="", email=""):
+    """A friend's invite link (api.py /join/<token> makes the account)."""
+    return render("trainer_join.html", title="Join Dieter Trainer", page_url="/join", token=token, invite=invite,
+                  error=error, runner_name=name, email=email)
+
+
+@router.get(BASE + "/invites")
+def invites_page(request: Request):
+    if not _is_admin(request):
+        raise HTTPException(status_code=404, detail="Not found.")
+    store = invites.Invites(_state["db"])
+    current = store.current()
+    link = f"{_here(request, '/join/')}{current['token']}" if current else ""
+    return render("trainer_invites.html", title="Invite runners", current=BASE + "/invites",
+                  page_url=BASE + "/invites", link=link, joined=store.joined())
+
+
+@router.post(BASE + "/invites")
+def invites_new_link(request: Request):
+    if not _is_admin(request):
+        raise HTTPException(status_code=404, detail="Not found.")
+    invites.Invites(_state["db"]).new_link(get_current_user_id())
+    return back(BASE + "/invites")
+
+
+@router.post(BASE + "/invites/off")
+def invites_off(request: Request):
+    if not _is_admin(request):
+        raise HTTPException(status_code=404, detail="Not found.")
+    invites.Invites(_state["db"]).turn_off()
+    return back(BASE + "/invites")
+
+
+@router.get(BASE + "/welcome")
+def welcome_page():
+    """A new runner's first stop: connect COROS, what happens next, what Trainer will show."""
+    status = coros_client().status(get_current_user_id())
+    return render("trainer_welcome.html", title="Welcome", current=BASE, page_url=BASE + "/welcome",
+                  coros_status=status)
+
+
+PRIVACY_UPDATED = "November 28, 2026"   # change with the page's content (trainer_privacy.html)
+
+
+@router.get("/privacy")
+def privacy_page():
+    """askdieter.ai/privacy: public (api.py lists it). People write to privacy@askdieter.ai (a Namecheap email
+    forward to Curtis), or DIETER_CONTACT_EMAIL when that's set."""
+    return render("trainer_privacy.html", title="Privacy", page_url="/privacy", updated=PRIVACY_UPDATED,
+                  contact=os.getenv("DIETER_CONTACT_EMAIL", "").strip() or "privacy@askdieter.ai")
+
+
+@router.get(BASE + "/rides")
+def rides_page():
+    """Rides moved to the Overview's Ride view."""
+    return back(BASE + "?show=ride")
+
+
+@router.get(BASE + "/ride/{external_id}")
+def ride_page(external_id: str):
+    """One ride: speed, heart rate, the route coloured by speed (outdoors) or power over the ride (Zwift), laps,
+    heart-rate zones (apps/trainer/rides.py)."""
+    if not external_id.isalnum():
+        raise HTTPException(status_code=404, detail="No such ride.")
+    r = rides.detail(_state["db"], get_current_user_id(), external_id, sync=sync())
+    if not r:
+        raise HTTPException(status_code=404, detail="That ride isn't in your log.")
+    return render("trainer_ride.html", title=r["title"], r=r, current=BASE, page_url=f"{BASE}/ride/{external_id}")
 
 
 @router.get("/trainer")
@@ -221,7 +381,7 @@ def landing_page(request: Request):
 def run_share(external_id: str):
     """Screenshot view: the run as one card (heat map, pace, speed points, the week's speed load) to post on Strava.
     No app chrome, so a phone screenshot is just the card."""
-    if not external_id.isdigit():
+    if not external_id.isalnum():  # a Strava id, or a COROS label id
         raise HTTPException(status_code=404, detail="No such run.")
     s = store()
     races = plan.race_bests(s.settings())
@@ -237,7 +397,7 @@ def run_share(external_id: str):
 @router.get(BASE + "/run/{external_id}/explore")
 def run_explore(external_id: str):
     """The old Explore page: its map and graph are on the run page now, so old links land there."""
-    if not external_id.isdigit():
+    if not external_id.isalnum():  # a Strava id, or a COROS label id
         raise HTTPException(status_code=404, detail="No such run.")
     return RedirectResponse(f"{BASE}/run/{external_id}#explore", status_code=301)
 
@@ -396,6 +556,41 @@ def after_run(workout_id: int, shoe_id: str = Form(""), feel: str = Form(""), no
     return back(target, BASE)
 
 
+# ---------------------------------------------------------------- Capstone run labels (labels.py): blind on purpose
+
+
+def label_store():
+    return labels.LabelStore(_state["db"])
+
+
+def _labels(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except labels.Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.get(BASE + "/labels")
+def labels_page(request: Request, saved: str = "", added: str = ""):
+    st = label_store()
+    view = _labels(st.page)
+    return render("trainer_labels.html", title="Label runs", current=BASE + "/labels", page_url=BASE + "/labels",
+                  view=view, types=labels.SESSION_TYPES, saved=saved, added=added)
+
+
+@router.post(BASE + "/labels/add-day")
+def labels_add_day(day: str = Form("")):
+    count = _labels(label_store().queue_day, day)
+    return back(f"{BASE}/labels?added={count}")
+
+
+@router.post(BASE + "/labels/{workout_id}")
+def labels_save(workout_id: int, session_type: str = Form(""), reps: str = Form(""), rep_metres: str = Form(""),
+                reps_unsure: str = Form(""), note: str = Form("")):
+    _labels(label_store().save, workout_id, session_type, reps, rep_metres, bool(reps_unsure), note)
+    return back(f"{BASE}/labels?saved=1")
+
+
 # ---------------------------------------------------------------- Coach mode (apps/trainer/coach.py)
 # The athlete's pages (my-coach) show their own target times; the coach's pages (athletes) show only what the coach
 # wrote and what the athlete answered. Coach pages never read the athlete's runs.
@@ -425,10 +620,42 @@ def _week_numbers(day):
                         races=plan.race_bests(store().settings())).get(monday)
 
 
+def _speed_tank(sp, c, model):
+    """This week's speed points as a fuel gauge: what's left under the safe limit, and the part the coach workouts
+    lined up for the rest of the week (on My coach or already on the plan, not run yet) would use. None until the
+    limit is ready."""
+    limit, used = sp.get("work_line"), sp.get("speed_work") or 0
+    if not limit:
+        return None
+    today = clock.today()
+    sunday = (today + timedelta(days=6 - today.weekday())).isoformat()
+    planned, names = 0, []
+    if not _viewing.get():
+        try:
+            ahead = [w for w in c.for_me() if w["status"] in ("sent", "accepted")
+                     and today.isoformat() <= w["day"] <= sunday]
+            _fit(ahead, model)
+            planned = sum(w["fit"]["load"] or 0 for w in ahead)
+            names = [w["title"] for w in ahead if w["fit"]["load"]]
+        except Exception as exc:
+            print(f"Warning: planned workouts for the speed tank failed: {exc!r}")
+    left = max(0, round(limit - used))
+    return {"limit": limit, "used": round(used), "left": left, "planned": round(planned), "planned_names": names,
+            "after_planned": left - round(planned), "over_by": max(0, round(used - limit))}
+
+
+def _pace_unit():
+    """'mi' or 'km': how he likes rep paces shown (My coach)."""
+    try:
+        return store().settings().get("pace_unit") or "mi"
+    except Exception:
+        return "mi"
+
+
 def _fit(workouts, model):
     """Each coach workout with the athlete's targets. One not yet answered is eased to fit that week's limits
     (coach.fitted); one already taken keeps the plain targets and says it was eased when it went on the plan."""
-    weeks = {}
+    weeks, unit = {}, _pace_unit()
     for w in workouts:
         week = None
         if w["status"] == "sent":
@@ -440,13 +667,13 @@ def _fit(workouts, model):
                     print(f"Warning: week numbers for coach workout failed: {exc!r}")
                     weeks[key] = None
             week = weeks[key]
-        fit = coach.fitted(w["sets"], model, w.get("rounds") or 1, week)
+        fit = coach.fitted(w["sets"], model, w.get("rounds") or 1, week, unit)
         w["sets"], w["fit"] = fit["sets"], fit
     return workouts
 
 
 @router.get(BASE + "/my-coach")
-def my_coach(request: Request):
+def my_coach(request: Request, error: str = "", workout: str = "", day: str = "", coach_id: str = ""):
     c = coaching()
     _coach(c._user)
     model = _my_model()
@@ -456,7 +683,34 @@ def my_coach(request: Request):
     return render("trainer_my_coach.html", title="My coach", current=BASE + "/my-coach", page_url=BASE + "/my-coach",
                   coaches=c.my_coaches(), workouts=workouts, invite=invite, invite_url=invite_url,
                   has_model=bool(model.get("cs")), is_owner=c.is_owner(), full_view_days=coach.FULL_VIEW_DAYS,
-                  intensities=coach.INTENSITIES)
+                  intensities=coach.INTENSITIES, error=error, pace_unit=_pace_unit(),
+                  entry={"workout": workout, "day": day or clock.today().isoformat(), "coach_id": coach_id})
+
+
+@router.post(BASE + "/my-coach/pace-unit")
+def my_coach_pace_unit(unit: str = Form("mi")):
+    """Rep paces per mile (the default) or per km."""
+    try:
+        store().save_settings(pace_unit=unit)
+    except plan.Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return back(BASE + "/my-coach")
+
+
+@router.post(BASE + "/my-coach/enter")
+async def enter_coach_workout(request: Request):
+    """A workout his coach gave him outside Dieter (a text, a chat), pasted or spoken: Dieter reads it into sets, and
+    it lands with his coach workouts with his own target times and speed load, ready to change or put on the plan."""
+    form = await request.form()
+    text, day, coach_id = str(form.get("workout") or ""), str(form.get("day") or ""), str(form.get("coach_id") or "0")
+    c = coaching()
+    try:
+        workout = await run_in_threadpool(coach_reader.read, text)
+        new_id = c.enter_for_me(day, workout["title"], workout["sets"], workout["notes"], workout["rounds"],
+                                workout["round_rest"], int(coach_id) if coach_id.isdigit() else 0)
+    except coach.Invalid as exc:
+        return my_coach(request, error=str(exc), workout=text, day=day, coach_id=coach_id)
+    return back(f"{BASE}/my-coach#workout-{new_id}")
 
 
 @router.post(BASE + "/my-coach/invite")
@@ -478,7 +732,7 @@ def take_workout(prescription_id: int):
         week = _week_numbers(c._mine(prescription_id)["day"])
     except Exception:
         week = None     # c.take below says what's wrong (not yours, already answered)
-    session = _coach(c.take, prescription_id, _my_model(), week)
+    session = _coach(c.take, prescription_id, _my_model(), week, _pace_unit())
     return back(f"{BASE}?week={plan.week_start(session['day']).isoformat()}#day-{session['day']}")
 
 
@@ -487,7 +741,8 @@ async def change_workout(request: Request, prescription_id: int):
     """The athlete's own version of a coach workout before taking it: reps, effort, +/- seconds, remove, rounds."""
     form = await request.form()
     edits = {i: {"reps": form.get(f"reps_{i}"), "intensity": form.get(f"intensity_{i}"),
-                 "nudge": form.get(f"nudge_{i}"), "remove": form.get(f"remove_{i}")} for i in range(coach.MAX_SETS)}
+                 "nudge": form.get(f"nudge_{i}"), "seconds": form.get(f"seconds_{i}"),
+                 "remove": form.get(f"remove_{i}")} for i in range(coach.MAX_SETS)}
     _coach(coaching().change, prescription_id, edits, form.get("rounds"))
     return back(f"{BASE}/my-coach#workout-{prescription_id}")
 

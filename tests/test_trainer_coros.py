@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from apps.trainer import coros, fit, strava
+from apps.trainer import coros, fit, speed, strava
 from database import Database
 
 MCP = "https://mcpus.coros.com/mcp"
@@ -20,7 +20,8 @@ AS = "https://mcpus.coros.com"
 EPOCH = datetime(1989, 12, 31, tzinfo=timezone.utc)
 
 
-def fit_file(start, seconds=1800, rep_every=None, sport=1, offset=-7 * 3600, burst=30, flat_speed=False, laps=()):
+def fit_file(start, seconds=1800, rep_every=None, sport=1, offset=-7 * 3600, burst=30, flat_speed=False, laps=(),
+             watts=None, sub_sport=0):
     """A FIT file: one record a second (time, position, distance, speed, heart rate), then session and activity.
     Easy running at 3 m/s; with rep_every, 30 seconds at 6 m/s every rep_every seconds."""
     t0 = int((start - EPOCH).total_seconds())
@@ -31,16 +32,19 @@ def fit_file(start, seconds=1800, rep_every=None, sport=1, offset=-7 * 3600, bur
         for num, size, base in fields:
             body.extend(struct.pack("<BBB", num, size, base))
 
-    define(0, 20, [(253, 4, 0x86), (0, 4, 0x85), (1, 4, 0x85), (5, 4, 0x86), (73, 4, 0x86), (3, 1, 0x02)])
+    define(0, 20, [(253, 4, 0x86), (0, 4, 0x85), (1, 4, 0x85), (5, 4, 0x86), (73, 4, 0x86), (3, 1, 0x02),
+                   (7, 2, 0x84), (4, 1, 0x02)])
     lat, lon, d = int(33.35 / fit.SEMICIRCLE), int(-111.79 / fit.SEMICIRCLE), 0.0
     for s in range(seconds):
         v = 6.0 if rep_every and s % rep_every < burst and s > 60 else 3.0
         d += v
         shown = 3.0 if flat_speed else v   # flat_speed: the watch's own speed field smoothed flat
-        body.extend(struct.pack("<BIiiIIB", 0, t0 + s, lat + s * 300, lon, int(d * 100), int(shown * 1000), 140))
-    define(1, 18, [(253, 4, 0x86), (2, 4, 0x86), (5, 1, 0x00), (7, 4, 0x86), (8, 4, 0x86), (9, 4, 0x86),
-                   (16, 1, 0x02), (17, 1, 0x02)])
-    body.extend(struct.pack("<BIIBIIIBB", 1, t0 + seconds, t0, sport, seconds * 1000, seconds * 1000,
+        power = watts(s) if watts else 0xFFFF   # 0xFFFF: no power meter (FIT's "invalid")
+        body.extend(struct.pack("<BIiiIIBHB", 0, t0 + s, lat + s * 300, lon, int(d * 100), int(shown * 1000), 140,
+                                power, 85 if watts else 0xFF))
+    define(1, 18, [(253, 4, 0x86), (2, 4, 0x86), (5, 1, 0x00), (6, 1, 0x00), (7, 4, 0x86), (8, 4, 0x86),
+                   (9, 4, 0x86), (16, 1, 0x02), (17, 1, 0x02)])
+    body.extend(struct.pack("<BIIBBIIIBB", 1, t0 + seconds, t0, sport, sub_sport, seconds * 1000, seconds * 1000,
                             int(d * 100), 140, 165))
     if laps:   # laps pressed on the watch: (start second, timer seconds, metres)
         define(3, 19, [(253, 4, 0x86), (2, 4, 0x86), (7, 4, 0x86), (8, 4, 0x86), (9, 4, 0x86)])
@@ -103,6 +107,44 @@ class MemoryBlobs:
         self.files[key] = data
 
 
+class NewRunnerHistoryTests(unittest.TestCase):
+    """A runner invited in (no Strava): his past year comes from COROS too, newest first, within COROS's daily limit."""
+
+    def setUp(self):
+        self.db = Database(str(Path(tempfile.mkdtemp()) / "t.db"))
+        self.db.init()
+        self.user = self.db.create_user("friend@example.com", "Friend", "x", "runner")
+        self.fake, self.blobs = FakeCoros(), MemoryBlobs()
+        self.c = coros.Coros(self.db, self.blobs, call=self.fake, mcp_url=MCP)
+
+    def test_past_year_comes_in_newest_first(self):
+        CorosTests.connect(self)
+        since = datetime.fromisoformat(self.c.since(self.user))
+        self.assertLess(since, datetime.utcnow() - timedelta(days=360))   # a year back, not "from now on"
+        today = datetime.utcnow().date()
+        now = datetime.utcnow().replace(tzinfo=timezone.utc, minute=0, second=0, microsecond=0)
+        for days_ago in (2, 20, 40, 100, 200, 300, 400):   # the 400-day one is past the year
+            CorosTests.add(self, f"R{days_ago}", now - timedelta(days=days_ago) + timedelta(hours=12), seconds=900)
+        self.assertTrue(self.c.status(self.user)["history_left"])
+        first = self.c.bring_in(self.user, today=today)
+        self.assertGreaterEqual(first, 2)   # the last two weeks and the month before
+        got = []
+        for _ in range(15):   # one older month listed per pass
+            self.c.bring_in(self.user, today=today)
+        rows = self.db.connect().execute("SELECT external_id FROM trainer_imported_workouts WHERE source = 'coros' "
+                                         "ORDER BY id").fetchall()
+        got = [r[0] for r in rows]
+        self.assertEqual(got[:2], ["R2", "R20"])                           # newest first
+        self.assertEqual(sorted(got), sorted(["R2", "R20", "R40", "R100", "R200", "R300"]))
+        self.assertFalse(self.c.status(self.user)["history_left"])
+        self.assertEqual(self.c.get(f"history_done_{self.user}"), "1")
+
+    def test_disconnect_forgets_the_history_plan(self):
+        CorosTests.connect(self)
+        self.c.disconnect(self.user)
+        self.assertEqual((self.c.since(self.user), self.c.get(f"history_until_{self.user}")), ("", ""))
+
+
 class FitReaderTests(unittest.TestCase):
     def test_reads_records_session_and_local_time(self):
         start = datetime(2026, 11, 28, 15, 10, tzinfo=timezone.utc)
@@ -151,6 +193,9 @@ class CorosTests(unittest.TestCase):
         self.db = Database(str(Path(tempfile.mkdtemp()) / "t.db"))
         self.db.init()
         self.user = self.db.create_user("runner@example.com", "Runner", "x", "member")
+        # Like Curtis: his past came from Strava, so COROS brings in new activities only
+        self.db.add_trainer_imported_workout(external_id="2019", activity_type="Run", workout_category="run",
+                                             title="Long ago", started_at="2019-01-01", user_id=self.user)
         self.fake, self.blobs = FakeCoros(), MemoryBlobs()
         self.c = coros.Coros(self.db, self.blobs, call=self.fake, mcp_url=MCP)
 
@@ -202,23 +247,42 @@ class CorosTests(unittest.TestCase):
         self.assertTrue(strava.from_coros({"description": "81 Training Load\n-- from COROS"}))
         self.assertFalse(strava.from_coros({"device_name": "Zwift", "description": "Watopia"}))
 
-    def test_a_ride_that_reaches_both_is_kept_once(self):
-        # A Zwift ride syncs to COROS and to Strava: whichever arrives first is kept.
+    def test_coros_copy_replaces_strava_copy(self):
+        # A ride that reached Dieter from Strava first: COROS's copy takes over, keeping his title and his shoes.
         self.connect()
         since = datetime.fromisoformat(self.c.since(self.user)).replace(tzinfo=timezone.utc)
         start = since + timedelta(hours=1)
         local = (start - timedelta(hours=7)).replace(tzinfo=None)
-        self.db.add_trainer_imported_workout(external_id="555", activity_type="VirtualRide", workout_category="bike",
-                                             title="Zwift - Tempo", started_at=local.date().isoformat(), user_id=self.user)
+        self.db.add_trainer_imported_workout(external_id="555", activity_type="Run", workout_category="run",
+                                             title="Track Tuesday", started_at=local.date().isoformat(), user_id=self.user)
         sync = strava.Sync(self.db)
-        sync._conn().execute("UPDATE trainer_imported_workouts SET started_at_local = ? WHERE external_id = '555'",
-                             ((local + timedelta(seconds=40)).isoformat(),))
-        self.add("ZW", start, sport=2, seconds=1200)
-        self.assertEqual(self.c.bring_in(self.user, today=(since + timedelta(days=1)).date()), 0)
-        self.assertEqual(self.c.added(self.user), 0)
-        # and the other way round: COROS first, then Strava's copy is skipped
-        self.assertTrue(coros.already_logged(self.db, self.user, local))
-        self.db.connect().execute("UPDATE trainer_imported_workouts SET source = 'coros' WHERE external_id = '555'")
+        conn = sync._conn()
+        conn.execute("UPDATE trainer_imported_workouts SET started_at_local = ? WHERE external_id = '555'",
+                     ((local + timedelta(seconds=40)).isoformat(),))
+        old_id = conn.execute("SELECT id FROM trainer_imported_workouts WHERE external_id = '555'").fetchone()[0]
+        shoe = self.db.connect().execute("INSERT INTO trainer_shoes (user_id, name) VALUES (?, 'Pegasus')",
+                                         (self.user,)).lastrowid
+        self.db.connect().execute("INSERT INTO trainer_workout_shoes (user_id, imported_workout_id, shoe_id) "
+                                  "VALUES (?, ?, ?)", (self.user, old_id, shoe))
+        speed.ensure(self.db)
+        self.db.connect().execute("INSERT INTO tr_run_speed (user_id, external_id, day, version) VALUES (?, '555', ?, 1)",
+                                  (self.user, local.date().isoformat()))
+        self.db._commit()
+        self.add("ZW", start, seconds=1200, rep_every=200)
+        self.assertEqual(self.c.bring_in(self.user, today=(since + timedelta(days=1)).date()), 1)
+        rows = {r["external_id"]: r for r in conn.execute("SELECT * FROM trainer_imported_workouts").fetchall()}
+        self.assertEqual(rows["ZW"]["title"], "Track Tuesday")
+        self.assertEqual(rows["555"]["strava_deleted_at"], coros.REPLACED)
+        moved = conn.execute("SELECT imported_workout_id FROM trainer_workout_shoes").fetchone()[0]
+        self.assertEqual(moved, rows["ZW"]["id"])
+        kept = [r[0] for r in conn.execute("SELECT external_id FROM tr_run_speed").fetchall()]
+        self.assertEqual(kept, ["ZW"])
+        # a later update to the Strava copy doesn't bring it back
+        sync._store(self.user, {"id": 555, "name": "Track Tuesday", "sport_type": "Run",
+                                "start_date_local": local.isoformat()})
+        self.assertEqual(conn.execute("SELECT strava_deleted_at FROM trainer_imported_workouts WHERE external_id = "
+                                      "'555'").fetchone()[0], coros.REPLACED)
+        # and once COROS has it, Strava's copy of the same activity is skipped
         self.assertTrue(sync._in_log_from_coros(self.user, (local - timedelta(minutes=2)).isoformat()))
         self.assertFalse(sync._in_log_from_coros(self.user, (local + timedelta(hours=2)).isoformat()))
 

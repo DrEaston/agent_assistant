@@ -38,7 +38,10 @@ on the person's screen. Say in a sentence what you're proposing and ask them to 
 when their latest message plainly says to save it ("save it", "yes, save the change"). A bare "yes", "ok" or "sure"
 is not enough: ask them to tap Save or say "save it".
 
-Your reply: 1-3 short sentences of plain text, no markdown or lists (it may be read aloud)."""
+Your reply: plain text, no markdown (it may be read aloud); when you give options, short lines starting with "- "
+are fine. For a task or a question about their stuff,
+1-3 short sentences. When they're just talking (how their day went, an idea, a thought), you can say a bit more,
+up to about 5 sentences, and ask one follow-up question if you're curious; still no padding."""
 
 # Asked for something no tool can do: say so kindly and log it (a Studio report) instead of pretending or dropping it.
 # Any app's chat can use these (Thanksgiving's brain.py does too).
@@ -50,6 +53,14 @@ LOG_NOTE = """Things you can't do: if they ask for something none of your tools 
 feature, something about how the site itself works), don't pretend and don't just refuse. Call log_for_later with one
 short line on what they wanted, then tell them kindly that you can't do that yet and you've logged it to review later.
 Don't log questions you answered or things you did."""
+
+
+# The Chat page (core/chat): room to think. Added after the persona, so it wins over its short-reply rules.
+ROOM_NOTE = """On the Chat page (not the pop-up): this is a full conversation he'll scroll and come back to, not
+read aloud. Answer at whatever length the question needs and no longer: lead with the answer, then the detail.
+Simple markdown is fine and shown formatted: short paragraphs, "- " lists, numbered steps, **bold**, [links](url),
+`code`. No tables. When he's thinking something through, think it through with him: say what you'd do and why,
+point out what he might be missing, and disagree when you do."""
 
 
 def log_reply(text):
@@ -74,6 +85,7 @@ class ChatSetup:
     pending: Callable[[], list] = lambda: []  # cards waiting for an OK (this person's)
     offer: Callable[[dict], bool] = lambda schema: True  # which tools (schemas) this chat offers
     log_for_later: Callable = None  # (summary, what they said, page_url) -> None: files it for review (LOG_TOOL)
+    memory: Callable[[], str] = None  # the signed-in person's notes (core/memory) for the context, "" if none
     persona: str = PERSONA
 
     def pages(self):
@@ -100,8 +112,8 @@ def _schemas(setup):
     return schemas
 
 
-def _system(setup):
-    notes = list(setup.notes) + ([LOG_NOTE] if setup.log_for_later else [])
+def _system(setup, room=False, more=()):
+    notes = list(setup.notes) + ([LOG_NOTE] if setup.log_for_later else []) + ([ROOM_NOTE] if room else []) + list(more)
     return agent.cached_system(setup.persona + "".join("\n\n" + n.strip() for n in notes if n))
 
 
@@ -116,8 +128,12 @@ def prime(setup):
     agent.prime(_system(setup), _tools(setup, _schemas(setup)))
 
 
-def answer(setup, text, history=(), page_url="", page_title="", model_call=None):
-    text = str(text or "").strip()[:1000]
+def answer(setup, text, history=(), page_url="", page_title="", model_call=None, room=False, extra=None):
+    """room: the Chat page (more history, longer formatted answers); otherwise the Ask Dieter sheet.
+    extra: {"tools": [schemas], "notes": [text], "call": {name: fn(args)}}, tools for this page only."""
+    extra = extra or {}
+    keep, each, reply_chars = (30, 8000, 12000) if room else (8, 2000, 1200)
+    text = str(text or "").strip()[:4000 if room else 1000]
     state = {"do": []}
 
     def opened(url, page):
@@ -128,7 +144,7 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None)
     open_page = open_page_tool(setup.page_lists, on_open=opened)
     schemas = _schemas(setup)
     names = {s["name"] for s in schemas}
-    tools = _tools(setup, schemas)
+    tools = _tools(setup, schemas) + list(extra.get("tools") or [])
     pending = []
     try:
         pending = list(setup.pending() or [])
@@ -136,6 +152,8 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None)
         print(f"Warning: pending proposals unavailable: {exc}")
 
     def call_tool(name, args):
+        if name in (extra.get("call") or {}):
+            return extra["call"][name](args)
         if name == open_page.name:
             return open_page.handler(args)
         if name == "save_change":
@@ -165,9 +183,14 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None)
                 state["do"].append({"type": "navigate", "url": out["open_url"], "title": out.get("title", "")})
         return out
 
-    system = _system(setup)
-    messages = [{"role": h["role"], "content": str(h["content"])[:2000]} for h in list(history)[-8:]
-                if isinstance(h, dict) and h.get("role") in ("user", "assistant") and str(h.get("content") or "").strip()]
+    system = _system(setup, room, extra.get("notes") or ())
+    kept = [h for h in list(history)[-keep:]
+            if isinstance(h, dict) and h.get("role") in ("user", "assistant") and str(h.get("content") or "").strip()]
+    messages = [{"role": h["role"], "content": str(h["content"])[:each]} for h in kept]
+    if kept and kept[0]["role"] == "assistant" and kept[0].get("opened"):
+        # Dieter started this conversation (a check-in it asked, core/shell/dock.html ?dieter_asks=): keep its
+        # question; the API wants a user turn first.
+        messages.insert(0, {"role": "user", "content": "(Dieter opened the conversation with a question.)"})
     while messages and messages[0]["role"] != "user":
         messages.pop(0)
     while messages and messages[-1]["role"] == "user":  # an unanswered message (e.g. it failed): drop it
@@ -175,10 +198,18 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None)
     context = f"They're looking at: {setup.where(page_url, page_title)}."
     if pending:
         context += "\nWaiting for their OK: " + "; ".join(f"{c['title']} (proposal_id {c['id']})" for c in pending[:5])
+    if setup.memory:
+        try:
+            remembered = setup.memory() or ""
+        except Exception as exc:  # memory must never break a chat
+            print(f"Warning: memory unavailable: {exc!r}")
+            remembered = ""
+        if remembered:
+            context += "\n\n" + remembered  # after the cached instructions, so the cache still works
     messages.append({"role": "user", "content": f"{context}\n\n---\nThey say: {text}"})
     token = REQUEST.set(text)
     try:
-        reply = agent.run(system, messages, tools, call_tool, effort="low", model_call=model_call)
+        reply = agent.run(system, messages, tools, call_tool, effort="medium" if room else "low", model_call=model_call)
     finally:
         REQUEST.reset(token)
-    return {"reply": (reply or "Done.")[:1200], "do": state["do"]}
+    return {"reply": (reply or "Done.")[:reply_chars], "do": state["do"]}

@@ -1,12 +1,13 @@
 ---
 name: firefly-intake
-description: Take an Adobe Firefly (or other) mascot video of Dieter apart into transparent key stills and web animations, and upload them to Dieter Media. Use when Curtis has a Firefly MP4 / video of the dragon to "take in", "pull frames from", "make stills or an animation from", or upload to Dieter, or says "check Media" (he uploads Firefly videos to Media from his phone).
+description: Take a mascot video of Dieter (Google Flow / Veo, or Adobe Firefly) apart into transparent key stills and web animations, and upload them to Dieter Media; also how to make the video in Google Flow from two Dieter frames. Use when Curtis has a Flow, Veo or Firefly MP4 / video of the dragon to "take in", "pull frames from", "make stills or an animation from", or upload to Dieter, says "check Media" (he uploads the videos to Media from his phone), or wants a new Dieter animation made.
 ---
 
-# Firefly intake
+# Mascot video intake (Google Flow / Veo, or Firefly)
 
-Curtis makes short videos of Dieter (the orange spiky lizard-dragon) in Adobe Firefly: ~8 s, 1280x720, 24 fps, on a
-**pure black background**. This turns one into (a) a handful of key stills for other uses and (b) as much of the
+Curtis makes short videos of Dieter (the orange spiky lizard-dragon): now in **Google Flow (Veo)** on his Google AI
+Pro plan, earlier in Adobe Firefly. Either way: ~8 s, 1280x720 (or 1920x1080), 24 fps, on a **pure black
+background**. This turns one into (a) a handful of key stills for other uses and (b) as much of the
 motion as possible as animations, all with transparent backgrounds, then uploads them to askdieter.ai/media where
 they wait for his OK (he taps **Keep all**).
 
@@ -24,6 +25,22 @@ python -m venv "$LOCALAPPDATA/dieter-firefly/venv"
 
 Below, `PY` is that python and `FF` is `.claude/skills/firefly-intake/scripts/firefly.py`. Pass Windows paths
 (`cygpath -w`) to it from Git Bash.
+
+## Making a clip in Google Flow (Veo)
+
+Flow's **Frames to Video** takes a first and a last frame and makes the motion between them, which is how Dieter's
+animations are built (start pose → end pose). To set one up for him:
+
+1. **Frames on black.** Flow needs JPEG/PNG with no transparency: put the Media stills on pure black, 1280x720
+   (Media's PNGs share one canvas, so the frames line up). New poses: Gemini (Nano Banana), giving it the existing
+   stills as references and asking for the same dragon, same lighting and framing, on pure black.
+2. **A loop:** use the SAME frame as first and last (an idle blink, breathing): the clip starts and ends on one pose,
+   so it loops without a jump. **A transition** (waking, nodding off): two different frames.
+3. **Prompt** (in Flow, 16:9): `Locked-off camera, pure black background. The orange dragon <does one thing>,
+   then returns to the pose. Nothing else moves; no camera movement, no new objects, no text.` Name the one action;
+   Veo adds moves it isn't told to avoid (Firefly did too).
+4. Flow often makes 2 videos per request: he picks one, downloads the MP4 and uploads it to Media from his phone;
+   then follow the Steps below. Veo adds sound; ignore it.
 
 ## Steps
 
@@ -62,6 +79,7 @@ Below, `PY` is that python and `FF` is `.claude/skills/firefly-intake/scripts/fi
 
 ## Notes
 
+- Veo clips come out 16:9; a 1080p download works the same as 720p (the script takes any size).
 - Stills stay on the full 1280x720 canvas so every frame lines up with every other (important for animation).
 - 24 fps at 640x360 is ~10 MB for 8 s: too heavy for a page. 12 fps at 480x270 is ~3 MB and looks fine.
 - The first video's picks, as an example: stills at frames 1, 25, 37, 97, 143, 176, 192; `going_to_sleep:1-180`,

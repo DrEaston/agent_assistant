@@ -1,0 +1,76 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{#- One ride (apps/trainer/rides.py): numbers, route coloured by speed (outdoors) or power over the ride (with a
+    power meter or Zwift), laps, heart-rate zones. -#}
+{% block title %}{{ r.title }} · Trainer{% endblock %}
+{% block content %}
+{% call ui.page_header(r.title, crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer"), ("Rides", "/apps/trainer?show=ride")), tabs=tabs, current=current,
+    sub=(r.day.strftime("%A, %b ") ~ r.day.day ~ (" · " ~ r.time if r.time else "") ~ (" · Zwift / indoor" if r.virtual else ""))) %}{% endcall %}
+<main class="wrap">
+  <div class="card stack">
+    <div class="stat-grid">
+      <div class="stat"><span class="small muted">Distance</span><strong>{{ r.miles }} mi</strong><span class="small">{{ r.moving }}{% if r.mph %} · {{ r.mph }} mph{% endif %}</span></div>
+      {% if r.avg_hr %}<div class="stat"><span class="small muted">Heart rate</span><strong>{{ r.avg_hr }}</strong><span class="small">average{% if r.max_hr %} · max {{ r.max_hr }}{% endif %}</span></div>{% endif %}
+      {% if r.power %}<div class="stat"><span class="small muted">Power</span><strong>{{ r.power.avg }} W</strong><span class="small">average{% if r.power.np %} · normalized {{ r.power.np }} W{% endif %}</span></div>
+      <div class="stat"><span class="small muted">Best power</span><strong>{% if r.power.best20 %}{{ r.power.best20 }} W{% else %}{{ r.power.best5 or "–" }}{% if r.power.best5 %} W{% endif %}{% endif %}</strong><span class="small">{% if r.power.best20 %}20 min{% if r.power.best5 %} · 5 min {{ r.power.best5 }} W{% endif %}{% else %}5 min{% endif %}</span></div>{% endif %}
+      {% if r.climb_ft and not r.virtual %}<div class="stat"><span class="small muted">Climbing</span><strong>{{ "{:,}".format(r.climb_ft) }} ft</strong><span class="small">&nbsp;</span></div>{% endif %}
+      {% if r.cadence %}<div class="stat"><span class="small muted">Cadence</span><strong>{{ r.cadence }}</strong><span class="small">rpm average</span></div>{% endif %}
+    </div>
+    {% if r.problem %}{% call ui.banner("warn") %}{{ r.problem }}{% endcall %}{% endif %}
+    {% if not r.has_series and not r.problem %}<p class="small muted">Only the summary is in your log for this ride.</p>{% endif %}
+  </div>
+
+  {% if r.map %}
+  {% call ui.section("Route and speed") %}
+  <figure class="card explore-map" aria-label="Route">
+    <svg viewBox="0 0 {{ r.map.w }} {{ r.map.h }}" role="img" aria-label="Route of the ride, coloured by speed">
+      {% if r.map.heat %}<polyline class="route-casing" points="{{ r.map.path }}"></polyline>
+      {% for seg in r.map.heat|sort(attribute="step") %}<polyline class="route-heat heat-{{ seg.step }}" points="{{ seg.points }}"></polyline>{% endfor %}
+      {% else %}<polyline class="route-path" points="{{ r.map.path }}"></polyline>{% endif %}
+      <circle class="route-start" cx="{{ r.map.start[0] }}" cy="{{ r.map.start[1] }}" r="6"><title>Start</title></circle>
+      <circle class="route-finish" cx="{{ r.map.finish[0] }}" cy="{{ r.map.finish[1] }}" r="6"><title>Finish</title></circle>
+    </svg>
+    <figcaption class="small muted">{% if r.map.key %}Coloured by speed, from this ride's slow end to its fast end. {% endif %}Green dot is the start, the outlined dot the finish.
+      {% if r.map.key %}{{ ui.heat_key(r.map.key, title="Speed (mph)", tag="div") }}{% endif %}</figcaption>
+  </figure>
+  {% endcall %}
+  {% endif %}
+
+  {% if r.chart %}
+  {% call ui.section("Power") %}
+  <figure class="card chart" aria-label="Power over the ride">
+    <svg viewBox="0 0 {{ r.chart.w }} {{ r.chart.h }}" preserveAspectRatio="none" role="img" aria-label="Power over the ride, averaged every few seconds">
+      {% for m in r.chart.marks %}{% if loop.index is odd %}<rect class="trace-mark" x="{{ m.x }}" y="0" width="{{ m.w }}" height="{{ r.chart.h }}"></rect>{% endif %}{% endfor %}
+      <polyline class="trace-line" points="{{ r.chart.points }}"></polyline>
+    </svg>
+    <figcaption class="chart-axis small muted"><span>0:00</span><span>top {{ r.chart.top }} W{% if r.chart.marks %} · shaded: odd laps{% endif %}</span><span>{{ r.chart.minutes }} min</span></figcaption>
+  </figure>
+  {% endcall %}
+  {% endif %}
+
+  {% if r.laps %}
+  {% call ui.section("Laps") %}
+  <div class="card">
+    {% for l in r.laps %}
+    <div class="list-row"><span class="grow">Lap {{ loop.index }} · {{ l.minutes }}{% if l.miles and not r.virtual %} · {{ l.miles }} mi{% endif %}</span>
+      <span class="num small">{% if l.watts %}{{ l.watts }} W{% endif %}{% if l.watts and l.hr %} · {% endif %}{% if l.hr %}{{ l.hr }} bpm{% endif %}</span></div>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
+
+  {% if r.zones %}
+  {% call ui.section("Heart-rate zones") %}
+  <div class="card stack">
+    {% for z in r.zones %}
+    <div>
+      <div class="row spread small"><span>{{ z.name }} <span class="muted">({{ z.range }} bpm)</span></span><span class="num">{{ z.minutes }} min</span></div>
+      <progress class="zone-bar" max="100" value="{{ z.share }}">{{ z.share }}%</progress>
+    </div>
+    {% endfor %}
+    <p class="small muted">Zones are shares of your max heart rate ({{ r.max_hr_used }} bpm, from your recent sessions).</p>
+  </div>
+  {% endcall %}
+  {% endif %}
+</main>
+{% endblock %}

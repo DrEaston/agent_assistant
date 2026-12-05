@@ -223,7 +223,7 @@ def detail(db, user_id, external_id, races=None):
     runs = speed._rows(db, user_id, day - timedelta(weeks=speed.FIT_WEEKS))
     model = speed.model_at(runs, day, races)
     hist = json.loads(row.get("hist_json") or "{}")
-    used = speed.d_prime_used(hist, model["cs"]) if model["cs"] else None
+    used = speed.run_load(hist, efforts, model)[0]
     hr = [h for h in series.get("hr") or [] if h]
     distance = workout.get("distance_meters") or 0
     moving = workout.get("moving_time_seconds") or 0
@@ -237,8 +237,10 @@ def detail(db, user_id, external_id, races=None):
         "max_hr": max(hr) if hr else (round(workout["max_heartrate"]) if workout.get("max_heartrate") else None),
         "groups": [dict(g, text=speed.describe(g)) for g in speed.groups(efforts)],
         "efforts": [dict(e, n=i + 1, pace=speed.pace(e["avg_mps"]), top_pace=speed.pace(e["top_mps"]),
-                         time=speed.clock(e["seconds"]), rest_text=speed.clock(e["rest"]) if e.get("rest") else "")
+                         time=speed.clock(e["seconds"]), rest_text=speed.clock(e["rest"]) if e.get("rest") else "",
+                         hill=speed.hill_view(e, model))
                     for i, e in enumerate(efforts)],
+        "hill_reps": sum(1 for e in efforts if speed.uphill(e) or speed.downhill(e)),
         "speed_work": round(used) if used is not None else None,
         "tanks": round(used / model["d_prime"], 1) if used and model["d_prime"] else None,
         "cs_pace": speed.pace(model["cs"]), "top_pace": speed.pace(row.get("best5_mps")),

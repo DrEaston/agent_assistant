@@ -6,6 +6,78 @@
 {% set t = view.totals %}
 {% call ui.page_header("Trainer", crumbs=(("Dieter", "/"),), tabs=tabs, current=current, sub=view.label) %}{% endcall %}
 <main class="wrap">
+  <nav class="seg overview-switch" aria-label="Show">
+    <a href="/apps/trainer"{% if show == "run" %} aria-current="page"{% endif %}>Run</a>
+    <a href="/apps/trainer?show=ride"{% if show == "ride" %} aria-current="page"{% endif %}>Ride</a>
+    <a href="/apps/trainer?show=all"{% if show == "all" %} aria-current="page"{% endif %}>Combined</a>
+  </nav>
+
+  {% if show == "ride" %}
+  {% set rw = rides_data.weeks %}
+  {% call ui.section("This week") %}
+  <div class="card">
+    <div class="stat-grid">
+      <div class="stat"><span class="small muted">Ride miles</span><strong>{{ rw[0].miles }} / {{ ride_goal|round|int }}</strong><span class="small">{{ rw[0].rides }} ride{{ "s" if rw[0].rides != 1 }} · {{ rw[0].hours }} h</span></div>
+      <div class="stat"><span class="small muted">Last 4 weeks</span><strong>{{ (rw[:4]|sum(attribute="miles") / 4)|round(1) }} mi</strong><span class="small">a week on average</span></div>
+    </div>
+  </div>
+  {% endcall %}
+  {% call ui.section("Ride miles") %}
+  <div class="card stack">
+    {% set bars = [] %}{% for w in rw|reverse %}{% set _ = bars.append({"label": w.monday.strftime("%b ") ~ w.monday.day, "value": w.miles, "current": loop.last}) %}{% endfor %}
+    {{ ui.bar_chart(bars, [rw|map(attribute="miles")|max, ride_goal]|max, target=ride_goal, unit=" mi", label="Ride miles per week, last 16 weeks") }}
+    <p class="small muted">Ride miles per week. Dashed line: your {{ ride_goal|round|int }} mi riding goal; green bars reached it; blue is this week.</p>
+  </div>
+  {% endcall %}
+  {% call ui.section("Recent rides") %}
+  <div class="card">
+    {% for r in rides_data.rides %}
+    <div class="list-row">
+      <span class="grow">{% if r.url %}<a class="title" href="{{ r.url }}">{{ r.title }}</a>{% else %}<span class="title">{{ r.title }}</span>{% endif %}
+        <span class="small muted"><br>{{ r.day.strftime("%a %b ") ~ r.day.day }}{% if r.virtual %} · Zwift / indoor{% endif %}</span></span>
+      <span class="num small">{{ r.miles }} mi · {{ r.moving }}{% if r.mph %}<br>{{ r.mph }} mph{% endif %}{% if r.avg_hr %} · {{ r.avg_hr }} bpm{% endif %}</span>
+    </div>
+    {% else %}
+    <p class="muted">No rides in the last 16 weeks.</p>
+    {% endfor %}
+  </div>
+  {% endcall %}
+
+  {% elif show == "all" %}
+  {% set ew = everything.weeks %}{% set now = ew[-1] %}
+  {% call ui.section("This week") %}
+  <div class="card stack">
+    <div class="stat-grid">
+      <div class="stat"><span class="small muted">Run + ride miles</span><strong>{{ now.miles }} / {{ combined_goal|round|int }}</strong><span class="small">{{ now.run_miles }} run · {{ now.ride_miles }} ride</span></div>
+      <div class="stat"><span class="small muted">Training time</span><strong>{{ now.hours }} h</strong><span class="small">{{ now.count }} workout{{ "s" if now.count != 1 }}</span></div>
+    </div>
+    {% for w in everything.this_week %}
+    <div class="list-row">
+      <span class="grow">{% if w.url %}<a class="title" href="{{ w.url }}">{{ w.title }}</a>{% else %}<span class="title">{{ w.title }}</span>{% endif %}
+        <span class="small muted"><br>{{ w.day.strftime("%a") }} · {{ w.kind|capitalize if w.kind != "other" else "Other" }}</span></span>
+      <span class="num small">{% if w.miles %}{{ w.miles }} mi · {% endif %}{{ w.moving }}</span>
+    </div>
+    {% else %}
+    <p class="muted small">Nothing yet this week.</p>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% call ui.section("Run + ride miles") %}
+  <div class="card stack">
+    {% set bars = [] %}{% for w in ew %}{% set _ = bars.append({"label": w.label, "value": w.miles, "current": w.current}) %}{% endfor %}
+    {{ ui.bar_chart(bars, [everything.max_miles, combined_goal]|max, target=combined_goal, unit=" mi", label="Run and ride miles per week, last 16 weeks") }}
+    <p class="small muted">Run and ride miles together per week. Dashed line: your {{ combined_goal|round|int }} mi goal; green bars reached it; blue is this week.</p>
+    {% set f = o.fitness %}
+    <div class="stat-grid">
+      <div class="stat"><span class="small muted">Fitness</span><strong>{{ f.fitness }}</strong>
+        <span class="small">{{ "+" if f.fitness_change >= 0 }}{{ f.fitness_change }} vs 4 weeks ago</span></div>
+      <div class="stat"><span class="small muted">Form</span><strong>{{ "+" if f.form > 0 }}{{ f.form }}</strong><span class="small">{{ f.form_label }}</span></div>
+    </div>
+    <p class="small muted">Fitness and form count every workout, weighted by heart rate.</p>
+  </div>
+  {% endcall %}
+
+  {% else %}
   {% if coach_new %}
   {% call ui.section("Coming up from the coach" if trainer_viewing else "New from your coach") %}
   <div class="stack">
@@ -37,11 +109,19 @@
   </div>
   {% endcall %}
   {% endif %}
-  {% if checked and not trainer_viewing %}{% call ui.banner("ok") %}{{ "Saved. Thanks: it's on the run now." if checked == "saved" else "Skipped: Dieter won't ask about that run again." }}{% if after_run %} One more below.{% endif %}{% endcall %}{% endif %}
-  {% if after_run and not trainer_viewing %}
-  {% call ui.section("After your run", id="after-run") %}
-  {{ after.checkin(after_run[0], shoe_list, feels, "/apps/trainer") }}
-  {% if after_run | length > 1 %}<p class="small gap-above"><a href="/apps/trainer/shoes">{{ after_run | length - 1 }} more run{{ "s" if after_run | length > 2 }} waiting</a></p>{% endif %}
+  {% if recovery %}
+  {% call ui.section("How you've felt", id="recovery") %}
+  <div class="card flush">
+    {% for r in recovery %}
+    <div class="link-row">
+      <span class="label-stack">
+        <span class="small muted">{{ r.label }}{% if r.read %} · {{ r.read }}{% endif %}{% if r.where %} · {{ r.where }}{% endif %}</span>
+        <span>{{ r.answer }}</span>
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="small muted gap-above">Dieter asks after speed and threshold sessions, and every couple of days. Tell it any time in Ask Dieter.</p>
   {% endcall %}
   {% endif %}
     {% if getting.on %}
@@ -127,6 +207,17 @@
       <div class="spread"><h3 class="group-title">This week</h3>
         {% if sp.load_status %}<span class="monitor monitor-{{ 'over' if sp.work_over or sp.top_over else sp.load_status | replace(' ', '-') }}">{{ sp.load_status | capitalize }}{% if sp.speed_work is not none and sp.work_line %} · {{ "{:,}".format(sp.speed_work) }} of {{ "{:,}".format(sp.work_line) }}{% endif %}</span>{% endif %}</div>
       {% if (sp.work_over or sp.top_over) and wk.how_over %}{% call ui.banner("warn" if wk.how_over == "well over" else "info") %}{{ wk.times_line }}× the safe limit, {{ wk.how_over }}{% if wk.cause and wk.cause.id %}: mostly <a href="/apps/trainer/run/{{ wk.cause.id }}">{{ wk.cause.summary }}</a>{% endif %}.{% if wk.how_over == "well over" %} A jump like that is where injuries tend to come from; ease off and build up over a few weeks.{% endif %}{% endcall %}{% endif %}
+    {% if tank %}
+    <div class="tank-row">
+      {{ ui.tank(tank.left, tank.limit, planned=tank.planned, over_by=tank.over_by, unit="points left", label="Speed points left this week") }}
+      <div class="tank-text stack">
+        <p><strong>{{ "{:,}".format(tank.left) }}</strong> of <strong>{{ "{:,}".format(tank.limit) }}</strong> speed points left this week{% if tank.used %} <span class="muted">({{ "{:,}".format(tank.used) }} used)</span>{% endif %}.</p>
+        {% if tank.planned %}<p class="small">{{ tank.planned_names | join(", ") }} would use about <strong>{{ "{:,}".format(tank.planned) }}</strong> (the faded part){% if tank.after_planned >= 0 %}, leaving <strong>{{ "{:,}".format(tank.after_planned) }}</strong>{% else %}: <strong>{{ "{:,}".format(-tank.after_planned) }} over</strong> the safe limit{% endif %}.</p>{% endif %}
+        {% if tank.over_by %}<p class="small">Over the safe limit by {{ "{:,}".format(tank.over_by) }}: keep the rest of the week easy.</p>{% endif %}
+        <p class="small muted">The ring empties as you run faster than threshold pace this week. It refills on Monday.</p>
+      </div>
+    </div>
+    {% endif %}
     {% if sp.figure %}{% set g = sp.figure %}
     <figure class="speed-figure" aria-label="This week's speed load against your speed fitness, safe limit and speed advantage">
       <svg viewBox="0 0 300 70" role="img" aria-label="Speed load {{ sp.speed_work or 0 }}; speed fitness {{ sp.speed_fitness or 'not yet' }}; safe limit {{ sp.work_line or 'not yet' }}; speed advantage {{ sp.advantage_m or 'not yet' }} m">
@@ -206,7 +297,7 @@
     {% endif %}
     {% set bars = [] %}{% for w in sp.weeks %}{% set _ = bars.append({"label": w.label, "value": w.speed_work or 0, "current": loop.last, "limit": w.work_line}) %}{% endfor %}
     {{ ui.bar_chart(bars, sp.work_max, unit=" points", label="Speed load per week, last 16 weeks") }}
-    <p class="small muted">Speed load per week. The dashed mark over each week is its safe limit (2 × speed fitness); bars past it are marked.</p>
+    <p class="small muted">Speed load per week. The dashed mark over each week is its safe limit (1.5 × speed fitness); bars past it are marked.</p>
     {% set tbars = [] %}{% for w in sp.weeks %}{% set _ = tbars.append({"label": w.label, "value": w.near_top, "current": loop.last, "limit": w.top_line}) %}{% endfor %}
     {{ ui.bar_chart(tbars, sp.top_max, unit=" m", label="Near-sprint running per week, last 16 weeks") }}
     <p class="small muted">Near-sprint running per week (metres), with its safe limit.</p>
@@ -229,6 +320,7 @@
   </script>
   {% endcall %}
   {% endif %}
+  {% endif %}{# show #}
 
 </main>
 {% if getting.on %}

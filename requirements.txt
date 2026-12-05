@@ -1,4 +1,5 @@
 fastapi==0.165.0
+opentelemetry-api<1.46  # FastAPI's telemetry; 1.46.0 (Dec 4, 2026) breaks it (get_logger() TypeError on every request)
 starlette==1.10.0  # comes with fastapi; pinned so the preview and the live site run the same version
 uvicorn==0.54.0
 jinja2==3.1.2
@@ -10,3 +11,5 @@ Pillow>=12.2.0
 google-cloud-storage>=2.19.0
 PyMuPDF>=1.24.0
 httpx>=0.28,<1  # TestClient and signed calls between Dieter services
+cryptography>=42.0
+pywebpush>=2.0  # push notifications to his phone (core/notify/push.py)

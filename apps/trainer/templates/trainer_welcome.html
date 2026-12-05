@@ -1,0 +1,30 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{#- A new runner's first stop after joining (apps/trainer/routes.py welcome_page). -#}
+{% block title %}Welcome · Trainer{% endblock %}
+{% block content %}
+{% call ui.page_header("Welcome to Dieter Trainer", crumbs=(("Trainer", "/apps/trainer"),), tabs=tabs, current=current,
+    sub="Two minutes to set up. After that, Dieter reads every run on its own.") %}{% endcall %}
+<main class="wrap">
+  <ol class="card stack welcome-steps">
+    <li>
+      <strong>Connect COROS</strong>
+      {% if coros_status.connected %}
+        <p>{{ ui.tag("Connected", "ok") }} {% if coros_status.history_left %}Your past runs are coming in: {{ coros_status.added }} so far. COROS sends {{ coros_status.per_day }} a day, newest first, so a year of running takes about a week.{% else %}{{ coros_status.added }} activities read.{% endif %}</p>
+      {% else %}
+        <p>Sign in with your COROS account. Dieter reads your runs and rides, past and future, and shows them only to you.</p>
+        <p><a class="button primary" href="/apps/trainer/coros/connect">Connect COROS</a></p>
+      {% endif %}
+    </li>
+    <li>
+      <strong>Look at a run</strong>
+      <p>Open <a href="/apps/trainer/week">This week</a> and tap a run: its route coloured by pace, every stride and rep picked out, and its speed points. Press lap on your watch for each rep and Dieter uses your watch's own times.</p>
+    </li>
+    <li>
+      <strong>Give it a few weeks</strong>
+      <p>Your threshold pace and weekly speed limit come from your own running, so they settle once a few weeks of runs are in. The <a href="/apps/trainer">Overview</a> shows them.</p>
+    </li>
+  </ol>
+  <p class="small muted">Rides are under <a href="/apps/trainer?show=ride">Overview → Ride</a>. <a href="/privacy">Privacy</a></p>
+</main>
+{% endblock %}

@@ -97,7 +97,9 @@ def read(data):
     for number, v in messages(data):
         if number == RECORD and v.get(253) is not None:
             speed = v.get(73) if v.get(73) is not None else v.get(6)
+            alt = v.get(78) if v.get(78) is not None else v.get(2)   # enhanced altitude, else altitude (m x 5 + 500)
             records.append({"t": v[253], "d": v[5] / 100 if v.get(5) is not None else None,
+                            "alt": alt / 5 - 500 if alt is not None else None,
                             "v": speed / 1000 if speed is not None else None, "hr": v.get(3),
                             "watts": v.get(7), "cadence": v.get(4),
                             "lat": v[0] * SEMICIRCLE if v.get(0) is not None else None,
@@ -113,7 +115,7 @@ def read(data):
         raise FitError("The FIT file has no activity in it.")
     start = session.get(2) if session.get(2) is not None else (records[0]["t"] if records else None)
     scale = lambda key, by: session[key] / by if session.get(key) is not None else None
-    return {"start": _when(start), "local_offset": offset or 0, "sport": session.get(5),
+    return {"start": _when(start), "local_offset": offset or 0, "sport": session.get(5), "sub_sport": session.get(6),
             "distance_m": scale(9, 100) or (records[-1]["d"] if records and records[-1]["d"] else None),
             "elapsed_s": scale(7, 1000), "moving_s": scale(8, 1000), "avg_hr": session.get(16),
             "max_hr": session.get(17), "ascent_m": session.get(22), "records": records, "laps": laps}
@@ -132,6 +134,10 @@ def streams(run):
                      for lap in run.get("laps") or [] if len(run.get("laps") or []) > 1],
             "distance": {"data": [r["d"] for r in records]},
             "heartrate": {"data": [r["hr"] for r in records]} if any(r["hr"] for r in records) else {},
+            "altitude": {"data": [r.get("alt") for r in records]}
+            if any(r.get("alt") is not None for r in records) else {},
+            "watts": {"data": [r.get("watts") for r in records]} if any(r.get("watts") for r in records) else {},
+            "cadence": {"data": [r.get("cadence") for r in records]} if any(r.get("cadence") for r in records) else {},
             "latlng": {"data": [[r["lat"], r["lon"]] if r["lat"] is not None else None for r in records]}
             if any(r["lat"] is not None for r in records) else {}}
 

@@ -14,11 +14,13 @@ from core import ui
 from .manifest import APP
 from .reading import SHELF, STATUS_LABELS, STATUSES
 
-_templates = ui.templates(Path(__file__).parent / "templates")
+# core/notify/templates: the For you list, shown on the Board.
+_templates = ui.templates(Path(__file__).parent / "templates", Path(__file__).parents[2] / "core" / "notify" / "templates")
 REPORT_URL = "/apps/assistant/feedback"
 
 TABS = (
     ("To-dos", "/apps/assistant"),
+    ("Board", "/apps/assistant/board"),
     ("Projects", "/apps/assistant/projects"),
     ("Reading", "/apps/assistant/reading"),
 )

@@ -178,7 +178,11 @@ class CoachStoreTests(unittest.TestCase):
         self.assertIn(speed.pace(4.5) + "/mi", k["target"])       # pace per mile for longer reps that aren't a mile
         # 8 x 200 "sprint" = 1600 m in total: 1600 m race pace, not near-max
         v1600 = 1600 / ((1600 - 200) / 4.5)
-        self.assertEqual(rows[1]["target"], f"about {speed.clock(200 / v1600)} each")
+        self.assertEqual(rows[1]["target"], f"about {speed.clock(200 / v1600)} each ({speed.pace(v1600)}/mi)")
+        self.assertNotIn("/mi", rows[0]["target"])                # a mile rep's time is its pace already
+        km = coach.targets(sets, MODEL, unit="km")
+        self.assertEqual(km[1]["target"], f"about {speed.clock(200 / v1600)} each ({speed.clock(round(1000 / v1600))}/km)")
+        self.assertIn("/km", km[0]["target"])
         # 5K pace from d = CS·t + D': faster than threshold, slower than mile pace
         self.assertGreater(coach.target_speed("5k", MODEL), 4.5)
         self.assertGreater(coach.target_speed("mile", MODEL), coach.target_speed("5k", MODEL))
@@ -255,6 +259,65 @@ class CoachStoreTests(unittest.TestCase):
             pid2 = self.store.prescribe(self.athlete, "2026-12-03", "", [{"reps": 4, "metres": 800}])
             self.store.withdraw(pid2)
             self.assertEqual([w["id"] for w in self.store.sent_to(self.athlete)[1]], [pid])
+
+
+class EnteredWorkoutTests(CoachStoreTests):
+    """He types in a workout his coach gave him outside Dieter: it lands with his coach workouts, with his times."""
+
+    SETS = [{"reps": 4, "metres": 300, "intensity": "sprint"}, {"reps": 2, "metres": 1000, "intensity": "threshold"}]
+
+    def test_entered_from_a_linked_coach_or_one_not_on_dieter(self):
+        self.link()
+        with As(self.athlete):
+            pid = self.store.enter_for_me("2026-12-02", "Daniel's 300s and 1000s", self.SETS, "", 3, "",
+                                          coach_id=self.coach_user)
+            mine = {w["id"]: w for w in self.store.for_me()}
+            self.assertEqual((mine[pid]["status"], mine[pid]["coach"], mine[pid]["entered"], mine[pid]["rounds"]),
+                             ("sent", "Coach Kim", True, 3))
+            alone = self.store.enter_for_me("2026-12-03", "", self.SETS, coach_id=0)
+            entered = {w["id"]: w for w in self.store.for_me()}[alone]
+            self.assertEqual((entered["coach"], entered["title"]), ("your coach", "Workout from your coach"))
+            with self.assertRaises(coach.Invalid):
+                self.store.enter_for_me("2026-12-03", "", self.SETS, coach_id=self.other)   # not his coach
+            session = self.store.take(pid, MODEL)                     # like any coach workout: onto his plan
+            self.assertEqual(session["day"], "2026-12-02")
+        with As(self.coach_user):
+            self.assertEqual([w["id"] for w in self.store.sent_by_me()], [pid])   # the linked coach sees theirs
+        with As(self.athlete):
+            self.assertEqual(self.store.sent_by_me(), [])            # his own entries aren't "sent" by him
+
+    def test_his_own_rep_times(self):
+        self.link()
+        with As(self.athlete):
+            sets = [dict(self.SETS[0], seconds="56"), self.SETS[1]]
+            pid = self.store.enter_for_me("2026-12-02", "", sets, "", 3, "", coach_id=self.coach_user)
+            w = {w["id"]: w for w in self.store.for_me()}[pid]
+            self.assertEqual(w["sets"][0]["seconds"], 56.0)           # his version carries his time
+            fit = coach.fitted(w["sets"], MODEL, 3)
+            self.assertEqual(fit["sets"][0]["target"], f"56 s each ({speed.pace(300 / 56)}/mi)")
+            self.assertEqual(fit["load"], round(12 * (300 - 4.5 * 56)))
+            # never eased, even when the week can't take it: flagged instead
+            tight = coach.fitted(w["sets"], MODEL, 3, week={"speed_work": 800, "work_line": 834})
+            self.assertEqual(tight["sets"][0]["target"], fit["sets"][0]["target"])
+            self.store.set_my_times(pid, {0: "55"})
+            w = {w["id"]: w for w in self.store.for_me()}[pid]
+            self.assertEqual(w["sets"][0]["seconds"], 55.0)
+            self.assertIn("their own pace", w["changes"])
+            self.store.set_my_times(pid, {0: None})                    # back to Dieter's target
+            w = {w["id"]: w for w in self.store.for_me()}[pid]
+            self.assertNotIn("seconds", w["sets"][0])
+            with self.assertRaises(coach.Invalid):
+                self.store.set_my_times(pid, {0: "5"})                 # 300 m in 5 s
+        with As(self.coach_user):
+            self.assertNotIn("56", repr(self.store.sent_by_me()))     # the coach never sees his times
+
+    def test_the_speed_load_of_an_entered_workout(self):
+        sets = coach.clean_sets(self.SETS)
+        fit = coach.fitted(sets, MODEL, rounds=3)
+        # 1000s at threshold score nothing; the 300s score (v - CS) x time each, 12 of them
+        v, _ = coach.set_speed(sets[0], MODEL)
+        self.assertEqual(fit["load"], round(12 * (300 - 4.5 * 300 / v)))
+        self.assertGreater(fit["load"], 0)
 
 
 class FullViewTests(CoachStoreTests):
@@ -341,6 +404,29 @@ class CoachPageTests(unittest.TestCase):
         conn.execute("UPDATE users SET status = 'active' WHERE id = ?", (user,))
         conn.commit()
         return user
+
+    def test_he_pastes_a_coachs_workout_and_gets_his_paces(self):
+        import json as _json
+        from unittest import mock
+        athlete = self.make_user("Runner")
+        runner = self.client_for(athlete)
+        reply = _json.dumps({"title": "300s and 1000s", "rounds": 3, "notes": "Complete each set first",
+                             "sets": [{"reps": 4, "metres": 300, "intensity": "sprint"},
+                                      {"reps": 2, "metres": 1000, "intensity": "threshold"}]})
+        with mock.patch.object(coach, "athlete_model", return_value=dict(MODEL)), \
+                mock.patch.object(coach_reader, "get_llm_provider", return_value=FakeAI(reply)):
+            page = runner.get("/apps/trainer/my-coach")
+            self.assertIn("Get my paces", page.text)
+            done = runner.post("/apps/trainer/my-coach/enter", data={
+                "workout": "3 sets of 4 x 300 m sprints, 2 x 1000 m at threshold", "day": "2026-12-02",
+                "coach_id": "0"}, follow_redirects=True)
+            self.assertEqual(done.status_code, 200)
+            self.assertIn("300s and 1000s", done.text)
+            self.assertIn("you entered it", done.text)
+            self.assertIn(speed.clock(round(1000 / 4.5)), done.text)     # his threshold 1000 time
+            self.assertIn("speed load", done.text)
+            empty = runner.post("/apps/trainer/my-coach/enter", data={"workout": " ", "day": "2026-12-02"})
+            self.assertIn("Write the workout first", empty.text)
 
     def test_the_coach_pages_never_show_the_athletes_times(self):
         from unittest import mock

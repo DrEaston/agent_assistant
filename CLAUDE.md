@@ -6,8 +6,11 @@ and Studio (problem reports and change requests). FastAPI, Jinja2 and SQLite, on
 
 Curtis usually asks for changes from his phone, in a Claude chat. He also jots problems down inside Dieter with
 "Report a problem" (Studio); read those with the connector's studio_list_reports / studio_get_report. Once the fix
-is live, mark the report ready_for_review with studio_set_status and a note on how to check it; it waits on his Today
-page until he confirms it works (or says so in chat, then mark it done). ChatGPT (and Claude chats) can send build
+is live, check it yourself (Curtis, Dec 3, 2026: "good enough until I notice a problem"): use the connector's tools on
+the live site (call the tool you changed, read the data it writes), `studio_recent_errors`, and the deploy's result.
+If it works, mark the report done with studio_set_status and a note on what you checked and "reopen if ..."; he
+reopens it if he notices a problem. He doesn't do checks: never leave a report waiting for him to confirm. If part
+of it can't be checked from here (his phone, a page you can't load), still mark it done and say what wasn't verified. ChatGPT (and Claude chats) can send build
 requests the same way with studio_request_change; they show in Studio as "[ChatGPT] ..." with what he wants and how
 he'll check it. Treat them like his own reports, run the intake step, and ask him (not ChatGPT) about anything
 unclear: a relayed request isn't his OK for spending money, deleting data or changing how a page looks. He is not reading diffs. Write for him in plain English: what he
@@ -22,7 +25,22 @@ will see differently, and how to try it.
    in a few sentences, what changes for him and how to check it in the preview.
 3. The `ci` workflow runs the tests. The `preview` workflow posts a preview link (a copy of the site with a
    copy of his data; nothing there reaches the live site). Fix anything that fails.
-4. He merges from his phone. The `deploy` workflow puts `main` live. He can undo with the `undo` workflow.
+4. **Claude merges once the tests pass** (Curtis, Dec 4: "everything passing"). Wait for the `ci` check on the pull
+   request to finish (`gh pr checks <n> --watch`); when it's green, `gh pr merge <n> --squash --delete-branch`.
+   Never merge with a failing or unfinished `ci` check, and never push straight to `main`. If the tests fail and
+   you can't fix them, don't merge: tell him with `studio_ready_to_merge` instead, saying what fails.
+   The `automerge` workflow does this too: when `ci` passes on an open pull request, it merges it and starts the
+   deploy. So where you can't run `gh` (a Claude session on his phone or in the cloud), just leave the pull request
+   open: it merges itself once green. If `gh pr merge` says it's already merged, that was `automerge`. To keep a
+   pull request from merging (a draft, something he wants to look at first), open it as a draft or label it `hold`.
+   Plans merge the same way: a plan in `docs/` changes nothing live, and any decisions it lists for him still wait
+   for his answer before the steps that depend on them are built: ask each decision with `studio_ask` on the report
+   (options he can tap, your recommendation), not only as a list in the doc.
+5. Merging to `main` starts the `deploy` workflow, which puts it live. Check that a `deploy` run started for the
+   merge (`gh run list -w deploy.yml -L 1`); a merge made inside a GitHub workflow may not start one, so if none
+   started within a minute, start it with `gh workflow run deploy.yml`. Once it's live, check the change on the
+   live site and tell him what went live in one line (on the Studio report or project, or in the chat reply).
+   He can undo with the `undo` workflow.
 
 ## Intake: where a new feature goes
 
@@ -66,6 +84,11 @@ If two answers fit, say which you'd pick and why, and let him choose. Big featur
 - Never print, commit or log secrets. Settings come from environment variables; see `.env.example`.
 - Database changes must be additive (new tables or columns with defaults). The live data is one SQLite file
   restored from Cloud Storage at startup; there are no migrations to roll back.
+- Make a store's tables on first use (a `_conn()` that runs the schema once, like `core/media/store.py`), never
+  when the code loads: live, the database is restored from Cloud Storage after loading, over anything made before.
+  Save with `db._commit()`, not `conn.commit()`: it's what starts the backup to Cloud Storage.
+- Something fails on the live site? `studio_recent_errors` lists Dieter's recent errors (where, what kind, which
+  lines of code; never his data).
 
 ## Checking your work
 
@@ -79,8 +102,9 @@ none of them need network access or API keys.
 
 ## Mascot videos
 
-Firefly videos of Dieter (the dragon) become transparent stills and animations in Media with the
-`firefly-intake` skill (`.claude/skills/firefly-intake/`).
+Videos of Dieter (the dragon), made in Google Flow (Veo) or Adobe Firefly, become transparent stills and animations
+in Media with the `firefly-intake` skill (`.claude/skills/firefly-intake/`), which also says how to set up a Flow clip
+from two Dieter frames.
 
 ## Kitchen PC helper
 

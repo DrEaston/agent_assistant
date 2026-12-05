@@ -1,0 +1,79 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Answer my questions · Studio{% endblock %}
+{% block content %}
+{% call ui.page_header("Answer my questions", crumbs=[("Dieter", "/"), ("Studio", "/apps/issues")],
+    sub="What Claude and ChatGPT are waiting on you for, one at a time.") %}
+{% endcall %}
+<main class="wrap">
+  {% if ready %}
+  {% call ui.section() %}
+  {% call ui.banner("ok") %}
+    <div class="row">
+      <div class="grow">That was the last question on #{{ ready.id }}, {{ ready.title }}.</div>
+      {% if ready.status in ("open", "in_progress") %}
+      <form method="post" action="/apps/issues/{{ ready.id }}/start?then=questions">
+        <button type="submit" class="primary">Start Claude on it now</button>
+      </form>
+      {% endif %}
+    </div>
+  {% endcall %}
+  {% endcall %}
+  {% endif %}
+
+  {% if card %}
+  {% call ui.section("Question " ~ position ~ " of " ~ total) %}
+  <div class="card stack">
+    <div class="muted small">
+      <a href="/apps/issues/{{ card.report_id }}">#{{ card.report_id }} {{ card.report_title }}</a>
+      {% if card.asked_by_label %} · {{ card.asked_by_label }} asks{% endif %}
+      {% if card.priority == "high" %} · {{ ui.tag("High", "warn") }}{% endif %}
+    </div>
+    <p class="title">{{ card.question }}</p>
+    {% if card.context %}<p class="muted small">{{ card.context }}</p>{% endif %}
+    <form method="post" action="/apps/issues/questions/{{ card.id }}/answer" class="stack">
+      <input type="hidden" name="skip" value="{{ skip }}">
+      <input type="hidden" name="answered" value="{{ answered }}">
+      {% for option in card.options %}
+      <button type="submit" name="choice" value="{{ option }}" class="{{ 'primary' if option == card.recommended else '' }}">
+        {{ option }}{% if option == card.recommended %} (recommended){% endif %}
+      </button>
+      {% endfor %}
+      <div class="field">
+        <label for="answer-text">{{ "Or say it your way" if card.options else "Your answer" }}</label>
+        <textarea class="short" id="answer-text" name="text" maxlength="2000"></textarea>
+      </div>
+      <div class="row">
+        <button type="submit" class="{{ '' if card.options else 'primary' }}">Send</button>
+        <a class="button quiet" href="/apps/issues/questions?skip={{ (skip ~ ',' if skip else '') ~ card.id }}&answered={{ answered }}">Skip for now</a>
+      </div>
+    </form>
+  </div>
+  {% endcall %}
+  {% else %}
+  {% call ui.section() %}
+  <div class="card stack">
+    {% if skipped %}
+      <p class="title">That's all of them except the {{ skipped }} you skipped.</p>
+      <div class="row"><a class="button primary" href="/apps/issues/questions">Go back to them</a></div>
+    {% else %}
+      <p class="title">All caught up.</p>
+      <p class="muted">{% if answered %}You answered {{ answered }}. {% endif %}Nothing in Studio is waiting on you.</p>
+    {% endif %}
+  </div>
+  {% endcall %}
+  {% endif %}
+
+  {% if projects %}
+  {% call ui.section("On projects") %}
+  <div class="card">
+    {% for item in projects %}
+    <div class="list-row">
+      <div class="grow"><a class="title" href="{{ item.url }}">{{ item.title }}</a></div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
+</main>
+{% endblock %}

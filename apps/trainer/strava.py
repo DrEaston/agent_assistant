@@ -276,7 +276,8 @@ class Sync:
         self.db.add_trainer_imported_workout(**payload, user_id=user_id)
         merged = {**(activity or {}), **(detail or {})}
         self._conn().execute(
-            "UPDATE trainer_imported_workouts SET started_at_local = ?, needs_detail = ?, strava_deleted_at = '' "
+            "UPDATE trainer_imported_workouts SET started_at_local = ?, needs_detail = ?, strava_deleted_at = "
+            "CASE WHEN strava_deleted_at = 'replaced by COROS' THEN strava_deleted_at ELSE '' END "  # COROS's copy won
             "WHERE source = 'strava' AND external_id = ? AND user_id = ?",
             (str(merged.get("start_date_local") or merged.get("start_date") or "")[:19], 1 if needs_detail else 0,
              payload["external_id"], user_id))
@@ -406,8 +407,17 @@ class Sync:
                     break
                 continue
             self._store(user_id, detail, detail)
+            self._laps_arrived(user_id, row["external_id"])
             done += 1
         return done
+
+    def _laps_arrived(self, user_id, external_id):
+        """A run's laps came in after its speed was read: work its summary out again with them (speed.refresh)."""
+        try:
+            self.db.connect().execute("UPDATE tr_run_speed SET version = 0 WHERE user_id = ? AND external_id = ?",
+                                      (user_id, str(external_id)))
+        except Exception:   # speed not read for this one yet
+            pass
 
 
 # ---------------------------------------------------------------- his training log (Dieter's own record)

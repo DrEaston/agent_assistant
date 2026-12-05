@@ -6,8 +6,8 @@ from core import conversations
 from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
 from database import get_current_user_id
 
-from . import routes
-from .store import STATUSES
+from . import merges, routes
+from .store import PRIORITIES, STATUSES, Invalid
 
 
 def _admin():
@@ -17,9 +17,29 @@ def _admin():
 
 
 def _brief(report):
-    return {"id": report["id"], "title": report.get("title") or "", "status": report["status_label"],
-            "area": report.get("area") or "", "page": report.get("page_url") or "",
-            "created": report["created"], "url": site_url(f"{routes.BASE}/{report['id']}")}
+    brief = {"id": report["id"], "title": report.get("title") or "", "status": report["status_label"],
+             "area": report.get("area") or "", "page": report.get("page_url") or "",
+             "created": report["created"], "url": site_url(f"{routes.BASE}/{report['id']}"),
+             "priority": report.get("priority", "normal")}
+    if report.get("after"):
+        brief["after"] = report["after"]
+    if report.get("blocked_by"):
+        brief["blocked_by"] = report["blocked_by"]  # not done yet: don't start this one before them
+    if report.get("open_questions"):
+        brief["questions_for_him"] = report["open_questions"]
+    return brief
+
+
+def _question_view(q):
+    view = {"question_id": q["id"], "report_id": q["report_id"], "question": q["question"]}
+    for name in ("options", "recommended", "context"):
+        if q.get(name):
+            view[name] = q[name]
+    if q.get("report_title"):
+        view["report_title"] = q["report_title"]
+    if q.get("answered_at"):
+        view.update(answer=q["answer"], answered=q["answered_at"])
+    return view
 
 
 def list_reports(args):
@@ -42,6 +62,7 @@ def get_report(args):
     report = _report(args.get("report_id"))
     return dict(_brief(report), text=report.get("raw_feedback") or "", page_title=report.get("page_title") or "",
                 reporter=report.get("reporter_name") or "",
+                questions=[_question_view(q) for q in routes.store().questions(report["id"])],
                 history=[{"what": h.get("action") or "", "note": h.get("summary") or "", "when": h.get("created_at") or ""}
                          for h in report["history"] if isinstance(h, dict)][-10:])
 
@@ -49,11 +70,73 @@ def get_report(args):
 def set_status(args):
     _admin()
     report = _report(args.get("report_id"))
-    status = args.get("status") or "ready_for_review"
+    status = args.get("status") or "done"
     if status not in STATUSES:
         raise ToolError(f"status is one of: {', '.join(STATUSES)}.")
     routes.store().set_status(report["id"], status, (args.get("note") or "").strip()[:500])
     return _brief(routes.store().report(report["id"]))
+
+
+def _store_call(fn):
+    try:
+        return fn()
+    except Invalid as exc:
+        raise ToolError(str(exc))
+
+
+def ask(args):
+    """An assistant needs Curtis to decide something on a report: one question, saved on the report, with a push."""
+    _admin()
+    report = _report(args.get("report_id"))
+    who = str(args.get("assistant") or "").strip().lower()
+    if who not in ASSISTANTS:
+        raise ToolError("assistant should be chatgpt or claude (who is asking).")
+    options = args.get("options") or []
+    if not isinstance(options, list):
+        raise ToolError("options is a list of short answers he can tap.")
+    q = _store_call(lambda: routes.store().ask(report["id"], args.get("question"), options,
+                                               args.get("recommended") or "", args.get("context") or "", who))
+    routes.post_question(q)
+    return {"asked": True, "question_id": q["id"], "report": _brief(routes.store().report(report["id"])),
+            "message": "Saved on the report, which now shows Waiting on you. It's in his For you list with a push and "
+                       "in Answer my questions; his answer goes in the report's history and the report goes back to "
+                       "In progress. Don't wait for it: move on or stop."}
+
+
+def open_questions(args):
+    _admin()
+    waiting = routes.store().open_questions()
+    return {"questions": [_question_view(q) for q in waiting],
+            "walk_through": site_url(f"{routes.BASE}/questions")}
+
+
+def answer(args):
+    """He answered a Studio question in a chat: save it (only what he said)."""
+    _admin()
+    question_id = whole_number(args.get("question_id"), "question_id")
+    saved = _store_call(lambda: routes.answer_question(question_id, args.get("answer")))
+    report = routes.store().report(saved["report_id"])
+    return {"saved": True, "report": _brief(report), "questions_left_on_report": saved["left_on_report"]}
+
+
+def set_priority(args):
+    _admin()
+    report = _report(args.get("report_id"))
+    after = args.get("after")
+    if after is not None and not isinstance(after, list):
+        raise ToolError("after is a list of report numbers, e.g. [63].")
+    _store_call(lambda: routes.store().set_order(report["id"], priority=args.get("priority") or None, after=after))
+    return _brief(routes.store().report(report["id"]))
+
+
+def start_now(args):
+    """Only when he asks: hand a report to Claude Code now (Studio's Start now button)."""
+    _admin()
+    report = _report(args.get("report_id"))
+    result = _store_call(lambda: routes.start_report(report["id"]))
+    if result.get("chat_id"):
+        result["conversation"] = site_url(f"/chat/{result['chat_id']}")
+    return dict(result, report=_brief(routes.store().report(report["id"])))
 
 
 def list_conversations(args):
@@ -90,9 +173,16 @@ def request_change(args):
         parts += ["", "## Details (data, examples, constraints)", details]
     area = " ".join(_text(args, "area", 60, required=False).split()) or "Not sure"
     db = routes._state["db"]
+    priority, after = args.get("priority") or None, args.get("after")
+    if priority is not None and priority not in PRIORITIES:
+        raise ToolError(f"priority is one of: {', '.join(PRIORITIES)}.")
+    if after is not None and not isinstance(after, list):
+        raise ToolError("after is a list of report numbers, e.g. [63].")
     report_id = db.add_app_feedback_report(title=f"[{who}] {title}", area=area, page_url="",
                                            page_title=f"Request from {who}", reporter_name=f"{who} (for Curtis)",
                                            reporter_email="", raw_feedback="\n".join(parts))
+    if priority or after:
+        _store_call(lambda: routes.store().set_order(report_id, priority=priority, after=after))
     return {"report_id": report_id, "status": "open", "url": site_url(f"{routes.BASE}/{report_id}"),
             "message": "Sent to Dieter Studio. Claude Code builds from Studio: it works out where the change goes, "
                        "asks Curtis if anything is unclear, and opens a pull request he merges. studio_get_report "
@@ -100,6 +190,30 @@ def request_change(args):
 
 
 REPORT_ID = {"report_id": {"type": "integer", "description": "From studio_list_reports."}}
+AFTER = {"type": "array", "items": {"type": "integer"},
+         "description": "Optional: report numbers this one goes after (not started until they're done). [] clears."}
+
+
+def ready_to_merge(args):
+    """Claude Code: a change it opened passed its tests; put it in For you (with a push) until it's merged."""
+    _admin()
+    from core.notify import routes as notify_routes
+
+    number = whole_number(args.get("pull_request"), "pull_request")
+    title = " ".join(str(args.get("title") or "").split())
+    if not title:
+        raise ToolError("Give the change a short title, as he'd say it.")
+    merges.post(notify_routes.store(), get_current_user_id(), number, title, args.get("what") or "")
+    return {"posted": True, "message": "It's in For you, with a push to his phone (outside quiet hours). It goes "
+                                       "away by itself once the pull request is merged or closed."}
+
+
+def recent_errors(args):
+    """Dieter's own recent errors (core/errors.py): where, what kind, which code. Never his data."""
+    _admin()
+    from core import errors
+
+    return {"errors": errors.recent(max(1, min(int(args.get("limit") or 30), 200)))}
 
 
 def tools():
@@ -112,10 +226,22 @@ def tools():
         Tool("studio_get_report", "Read a Studio report",
              "One report in full: what he wrote, the page he was on, and its history.", get_report, REPORT_ID,
              ("report_id",), read_only=True),
+        Tool("studio_recent_errors", "Dieter's recent errors",
+             "Errors on the live site (pages and tools), newest first: when, where, the kind of error, a code-level "
+             "message, and the lines of code it went through. Use it to find why something failed.", recent_errors,
+             {"limit": {"type": "integer", "minimum": 1, "maximum": 200}}, read_only=True),
+        Tool("studio_ready_to_merge", "Tell him a change is ready to merge",
+             "Claude Code: after a pull request you opened passes its tests, tell Curtis it's ready to merge. It goes "
+             "in For you with a push to his phone, and leaves by itself once merged or closed. pull_request: its "
+             "number. title: what changes, in his words. what: one or two sentences on what he'll see and how to "
+             "check it.", ready_to_merge,
+             {"pull_request": {"type": "integer"}, "title": {"type": "string"}, "what": {"type": "string"}},
+             ("pull_request", "title")),
         Tool("studio_set_status", "Update a Studio report",
-             "Once the fix is live, mark the report ready_for_review with a short note: what changed and how to check "
-             "it. Curtis confirms it works on the report page (it waits on his Today page until then). Use done only "
-             "when he has said it works; in_progress while working on it; open to put it back.", set_status,
+             "Once the fix is live, check it yourself on the live site (the tools it changed, studio_recent_errors), "
+             "then mark it done with a short note: what changed, what you checked, and \"reopen if ...\". Curtis "
+             "doesn't do checks (Dec 3, 2026): if part of it can't be checked from here, still mark it done and say "
+             "what wasn't verified. in_progress while working on it; open to put it back.", set_status,
              dict(REPORT_ID, status={"type": "string", "enum": list(STATUSES)}, note={"type": "string"}),
              ("report_id",)),
         Tool("studio_list_conversations", "Ask Dieter conversations",
@@ -141,6 +267,42 @@ def tools():
               "details": {"type": "string", "description": "Optional: data, examples, inputs/outputs you need."},
               "area": {"type": "string", "description": "Optional: Kitchen, Assistant, Trainer, Music, Logbook, "
                                                         "Animation, Connector, or Not sure."},
-              "assistant": {"type": "string", "enum": list(ASSISTANTS), "description": "Who is sending: you."}},
+              "assistant": {"type": "string", "enum": list(ASSISTANTS), "description": "Who is sending: you."},
+              "priority": {"type": "string", "enum": list(PRIORITIES), "description": "Optional, if he said: high, "
+                                                                                       "normal (default) or low."},
+              "after": AFTER},
              ("title", "what", "done_when", "assistant")),
+        Tool("studio_ask", "Ask Curtis a question on a Studio report",
+             "When a report needs him to decide something (a plan's open decisions, a choice that changes how a page "
+             "looks or what gets saved), ask here instead of listing decisions in a doc or guessing. One question per "
+             "call; ask each decision separately. The report shows Waiting on you; it goes to his phone and to "
+             "Answer my questions; his answer lands in the report's history (studio_get_report) and the report goes "
+             "back to In progress. Give 2-4 short options he can tap when there are clear choices, with the one you "
+             "recommend.", ask,
+             dict(REPORT_ID,
+                  question={"type": "string", "description": "One plain question, readable on a phone."},
+                  options={"type": "array", "items": {"type": "string"},
+                           "description": "Optional: 2-4 short answers he can tap."},
+                  recommended={"type": "string", "description": "Optional: the option you'd pick, word for word."},
+                  context={"type": "string", "description": "Optional: one or two sentences he needs to decide."},
+                  assistant={"type": "string", "enum": list(ASSISTANTS), "description": "Who is asking: you."}),
+             ("report_id", "question", "assistant")),
+        Tool("studio_open_questions", "Questions waiting on Curtis",
+             "Every unanswered question on Studio reports, in the order to answer them (report priority, then oldest). "
+             "Use it to walk him through them in a chat, one at a time; save each answer with studio_answer.",
+             open_questions, {}, read_only=True),
+        Tool("studio_answer", "Save his answer to a Studio question",
+             "He answered a Studio question in this chat: save his answer, in his words. Only what he said; never "
+             "answer for him.", answer,
+             {"question_id": {"type": "integer", "description": "From studio_open_questions or studio_get_report."},
+              "answer": {"type": "string"}}, ("question_id", "answer")),
+        Tool("studio_set_priority", "Set a Studio report's priority and order",
+             "Priority (high, normal, low) and which reports it goes after. Runs pick high first and never start a "
+             "report while one it goes after isn't done. Change it when he asks, or set it when you send a request.",
+             set_priority,
+             dict(REPORT_ID, priority={"type": "string", "enum": list(PRIORITIES)}, after=AFTER), ("report_id",)),
+        Tool("studio_start_now", "Start Claude Code on a report now",
+             "Only when he asks to start something now: hands the report to Claude Code right away (Studio's Start "
+             "now button) instead of waiting for the twice-a-day run. Claude replies in a conversation in Dieter's "
+             "Chat. Works on reports that are New or In progress.", start_now, REPORT_ID, ("report_id",)),
     ])

@@ -1,0 +1,27 @@
+{#- One run's capstone label: what it was and how many strides or reps. No Dieter numbers on purpose. -#}
+{% macro label_form(run, types, saved=None) -%}
+<form method="post" action="/apps/trainer/labels/{{ run.workout_id }}" class="card stack">
+  <strong>{{ run.day_label }} · {{ run.title }}</strong>
+  <span class="small muted num">{{ run.miles }} mi · {{ run.minutes }} min</span>
+  {% if run.chart %}
+  <figure class="chart" aria-label="Speed over the run">
+    <svg viewBox="0 0 {{ run.chart.w }} {{ run.chart.h }}" preserveAspectRatio="none" role="img" aria-label="Speed over the run, higher is faster">
+      <polyline class="trace-line" points="{{ run.chart.points }}"></polyline>
+    </svg>
+    <figcaption class="chart-axis small muted"><span>0:00</span><span>higher is faster</span><span>{{ run.chart.minutes }} min</span></figcaption>
+  </figure>
+  {% else %}<span class="small muted">No speed data kept for this run.</span>{% endif %}
+  <div class="cols">
+    <div class="field"><label for="type-{{ run.workout_id }}">What was it?</label>
+      <select id="type-{{ run.workout_id }}" name="session_type" required><option value="">Pick one</option>{% for key, name in types.items() %}<option value="{{ key }}"{% if saved and saved.session_type == key %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
+    <div class="field"><label for="reps-{{ run.workout_id }}">Strides or reps (0 if none)</label>
+      <input type="number" id="reps-{{ run.workout_id }}" name="reps" min="0" max="60" inputmode="numeric" value="{{ saved.reps if saved and saved.reps is not none else '' }}"></div>
+    <div class="field"><label for="metres-{{ run.workout_id }}">Rep length in metres (optional)</label>
+      <input type="number" id="metres-{{ run.workout_id }}" name="rep_metres" min="0" max="5000" inputmode="numeric" value="{{ saved.rep_metres if saved and saved.rep_metres else '' }}"></div>
+  </div>
+  <label class="row"><input type="checkbox" name="reps_unsure" value="1"{% if saved and saved.reps_unsure %} checked{% endif %}> Not sure of the count</label>
+  <div class="field"><label for="note-{{ run.workout_id }}">Note (optional)</label>
+    <input type="text" id="note-{{ run.workout_id }}" name="note" maxlength="300" value="{{ saved.note if saved else '' }}"></div>
+  <button type="submit" class="primary">{{ "Save change" if saved else "Save" }}</button>
+</form>
+{%- endmacro %}
