@@ -1,0 +1,98 @@
+"""Read-only access to the repos his projects live in (Studio #71 step 1). Made-up repos only."""
+
+import base64
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from apps.assistant import connector, repo_files
+from apps.assistant.repos import Repos
+from core.connector.tools import ToolError
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+class Resp:
+    def __init__(self, data, status=200):
+        self.data, self.status_code = data, status
+
+    def json(self):
+        return self.data
+
+
+def file_resp(text, size=None):
+    raw = text.encode() if isinstance(text, str) else text
+    return Resp({"type": "file", "size": len(raw) if size is None else size, "content": base64.b64encode(raw).decode()})
+
+
+class RepoFilesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "r.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh"})
+        env.start()
+        self.addCleanup(env.stop)
+        connector.configure(self.db)
+        project = self.db.add_project("Made-up viewer", "x")
+        Repos(self.db).set_lives_in(project, "github:Someone/made-up-repo")
+        self.allowed = {"someone/made-up-repo": "Someone/made-up-repo"}
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def read(self, repo, path, resp):
+        with mock.patch("httpx.get", return_value=resp) as get:
+            return repo_files.read_file(self.allowed, repo, path), get
+
+    def test_reads_a_text_file_of_a_listed_repo(self):
+        out, get = self.read("someone/made-up-repo", "metadata/results.csv", file_resp("id,drift\n1,0.2\n"))
+        self.assertEqual(out["text"], "id,drift\n1,0.2\n")
+        self.assertIn("Someone/made-up-repo/contents/metadata/results.csv", get.call_args[0][0])
+
+    def test_refuses_a_repo_no_project_lives_in(self):
+        with mock.patch("httpx.get") as get:
+            with self.assertRaises(repo_files.Refused):
+                repo_files.read_file(self.allowed, "other/private", "README.md")
+            with self.assertRaises(repo_files.Refused):
+                repo_files.list_folder(self.allowed, "other/private")
+        get.assert_not_called()
+
+    def test_refuses_data_runs_weights_big_and_binary_files(self):
+        with mock.patch("httpx.get") as get:
+            for path in ("data/a.csv", "runs/x/log.txt", "a/../data/x", "model.pt"):
+                with self.assertRaises(repo_files.Refused):
+                    repo_files.read_file(self.allowed, "someone/made-up-repo", path)
+        get.assert_not_called()
+        with self.assertRaises(repo_files.Refused):
+            self.read("someone/made-up-repo", "big.txt", file_resp("x", size=300_000))
+        with self.assertRaises(repo_files.Refused):
+            self.read("someone/made-up-repo", "odd.txt", file_resp(b"\xff\xfe\x00"))
+
+    def test_folder_listing_hides_data_and_runs(self):
+        listing = Resp([{"name": "data", "type": "dir"}, {"name": "metadata", "type": "dir"},
+                        {"name": "README.md", "type": "file", "size": 5}])
+        with mock.patch("httpx.get", return_value=listing):
+            out = repo_files.list_folder(self.allowed, "someone/made-up-repo")
+        self.assertEqual([e["name"] for e in out], ["metadata", "README.md"])
+
+    def test_tools_use_the_project_repos_and_never_log_contents(self):
+        with mock.patch("httpx.get", return_value=file_resp("secret-looking,values\n")), \
+                self.assertNoLogs(level="DEBUG"):
+            out = connector.repo_read({"repo": "Someone/made-up-repo", "path": "metadata/results.csv"})
+        self.assertIn("secret-looking", out["text"])
+        with self.assertRaises(ToolError):
+            connector.repo_read({"repo": "other/private", "path": "README.md"})
+
+    def test_no_token_is_a_plain_refusal(self):
+        with mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": ""}), self.assertRaises(repo_files.Refused):
+            repo_files.read_file(self.allowed, "someone/made-up-repo", "README.md")
+
+
+if __name__ == "__main__":
+    unittest.main()

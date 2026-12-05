@@ -10,6 +10,7 @@ from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_numbe
 from . import board as board_module
 from . import repos
 from . import project_builds
+from . import repo_files
 from .reading import STATUS_LABELS, STATUSES, ReadingStore
 
 _state = {"db": None, "board": None}
@@ -412,6 +413,24 @@ Borne" sets that book's status to found. Give the bookstore checklist compactly:
 Work board: when you opened the chat with a question Claude asked about a project (he's on /projects/<id>), and he
 answers it, save it with assistant_answer (that project_id, his words), then thank him briefly."""
 
+def _allowed_repos():
+    return repo_files.allowed_repos(repos.Repos(db()), [dict(p) for p in db().get_all_projects()])
+
+
+def repo_files_tool(args):
+    try:
+        return {"files": repo_files.list_folder(_allowed_repos(), args.get("repo"), args.get("path") or "")}
+    except repo_files.Refused as e:
+        raise ToolError(str(e)) from None
+
+
+def repo_read(args):
+    try:
+        return repo_files.read_file(_allowed_repos(), args.get("repo"), args.get("path"))
+    except repo_files.Refused as e:
+        raise ToolError(str(e)) from None
+
+
 TODO_ID = {"todo_id": {"type": "integer", "description": "From assistant_list_todos."}}
 PROJECT_ID = {"project_id": {"type": "integer", "description": "From assistant_list_projects."}}
 DATE = {"type": "string", "description": "YYYY-MM-DD, or empty for no date."}
@@ -457,6 +476,14 @@ def tools():
              dict(TODO_ID, title={"type": "string"}, date=DATE, notes={"type": "string"}), ("todo_id",)),
         Tool("assistant_complete_todo", "Finish a to-do", "Mark a to-do done (done false reopens it).", complete_todo,
              dict(TODO_ID, done={"type": "boolean"}), ("todo_id",)),
+        Tool("assistant_repo_files", "List a project repo's folder",
+             "List a folder in a GitHub repo a project lives in (its lives_in, github:owner/repo), read-only. Use it "
+             "to find the text files that answer a question (e.g. metadata/).", repo_files_tool,
+             {"repo": {"type": "string", "description": "owner/repo, from a project's lives_in."},
+              "path": {"type": "string", "description": "Folder, or empty for the top."}}, ("repo",), read_only=True),
+        Tool("assistant_repo_read", "Read a text file from a project repo",
+             "One text file (up to about 200 KB) from a GitHub repo a project lives in, read-only. Not data/ or runs/.",
+             repo_read, {"repo": {"type": "string"}, "path": {"type": "string"}}, ("repo", "path"), read_only=True),
         Tool("assistant_list_projects", "Projects", "Active projects with how many actions are open.", list_projects,
              read_only=True),
         Tool("assistant_get_project", "Read a project", "A project's description, actions (with steps), goals, "
