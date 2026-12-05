@@ -303,6 +303,41 @@ def sweep_chain(user_id):
         _log("chain next step", exc)
 
 
+def sweep_idle(user_id):
+    """Always on (Studio #69): while fewer than 3 builds run, start the next ready report, then project. Never raises."""
+    try:
+        if chat_builds.ready():
+            return 0
+        from apps.assistant import project_builds
+        from apps.assistant import routes as assistant_routes
+        from apps.issues import routes as issues_routes
+
+        b = builds()
+        if not b.idle_room(user_id):
+            b.drain(user_id)
+            return 0
+        from database import reset_current_user_id, set_current_user_id
+
+        token = set_current_user_id(user_id)
+        try:
+            reports = issues_routes.idle_reports()
+            projects = project_builds.idle_projects(assistant_routes.board_store())
+        finally:
+            reset_current_user_id(token)
+
+        def start_report(report_id):
+            result = issues_routes.start_report(report_id, idle=True)
+            return bool(result.get("started") or result.get("queued"))
+
+        def start_project(project_id, name, note):
+            return project_builds.start_idle(b, {"id": project_id, "name": name, "note": note})
+
+        return b.idle_pick(user_id, reports, start_report, projects, start_project)
+    except Exception as exc:
+        _log("always on", exc)
+        return 0
+
+
 @router.post("/chat/api/builds/{build_id}")
 def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = Header("")):
     if not chat_builds.token_ok(x_dieter_build):
@@ -316,11 +351,13 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            title=str(body.get("title") or ""), what=str(body.get("what") or ""),
                            post_ready=_setup["post_ready"] if body.get("tests_passed") else None,
                            branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""),
-                           progress=str(body.get("progress") or ""))
+                           progress=str(body.get("progress") or ""), plan_limit=bool(body.get("plan_limit")),
+                           limit_reset=body.get("limit_reset"))
     if done and done.get("project_id") and done["status"] in ("replied", "failed"):
         _apply_project_reply(done, body.get("project"))
     if done and done.get("report_id") and body.get("reply") and done["status"] in ("replied", "failed"):
         _apply_report_reply(done, body.get("reply"))
     if done and done["status"] in ("replied", "failed"):
         sweep_chain(done["user_id"])
+        sweep_idle(done["user_id"])
     return {"ok": True, "status": done["status"]} if done else JSONResponse({"error": "No such build."}, status_code=404)

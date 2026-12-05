@@ -1,0 +1,151 @@
+"""Always on: Claude keeps working within the plan's limits (Studio #69)."""
+
+import importlib.util
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from core.chat import builds as chat_builds
+from core.chat.store import ChatStore
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+class AlwaysOnTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "c.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.chats = ChatStore(self.db)
+        self.dispatched = []
+        self.builds = chat_builds.Builds(self.db, self.chats, dispatch=self.dispatched.append, pr_state=lambda w: "open")
+        self.log, self.areas = [], {}
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def start_report(self, report_id):
+        area = self.areas.get(report_id, "")
+        self.log.append(("report", report_id))
+        chat = self.chats.create(f"Report {report_id}")["id"]
+        return self.builds.start(chat, "work", report_id=report_id, area=area, idle=True)["status"] == "starting"
+
+    def start_project(self, project_id, name, note):
+        self.log.append(("project", project_id))
+        return self.builds.start_idle_project(project_id, name, note) == "starting"
+
+    def pick(self, reports=(), projects=()):
+        self.areas.update({r["id"]: r["area"] for r in reports})
+        return self.builds.idle_pick(1, list(reports), self.start_report, list(projects), self.start_project)
+
+    def test_reports_first_in_order_then_projects_and_never_more_than_three(self):
+        reports = [{"id": 5, "area": "A"}, {"id": 6, "area": "B"}]
+        projects = [{"id": 1, "name": "P1"}, {"id": 2, "name": "P2"}]
+        self.assertEqual(self.pick(reports, projects), 3)
+        self.assertEqual(self.log, [("report", 5), ("report", 6), ("project", 1)])
+        self.assertEqual(self.pick(reports, projects), 0)  # full
+
+    def test_never_two_on_the_same_area(self):
+        reports = [{"id": 5, "area": "Assistant"}, {"id": 6, "area": "assistant"}, {"id": 7, "area": "Kitchen"}]
+        n = self.pick(reports)
+        self.assertEqual((n, self.log), (2, [("report", 5), ("report", 7)]))
+
+    def test_a_report_with_a_finished_build_is_not_started_again_but_a_failed_one_is_once(self):
+        done = self.builds.start(self.chats.create("x")["id"], "w", report_id=5)
+        self.builds.update(done["id"], reply="Asked him something.")
+        self.assertEqual(self.pick([{"id": 5, "area": ""}]), 0)
+        for _ in range(2):
+            b = self.builds.start(self.chats.create("y")["id"], "w", report_id=6)
+            self.builds.update(b["id"], status="failed", reply="Broke.")
+        self.assertTrue(self.builds.failed_twice(report_id=6))
+        self.assertEqual(self.pick([{"id": 6, "area": ""}]), 0)
+        self.assertEqual(len(self.builds.stuck(1)), 1)
+        one = self.builds.start(self.chats.create("z")["id"], "w", report_id=7)
+        self.builds.update(one["id"], status="failed", reply="Broke.")
+        self.assertEqual(self.pick([{"id": 7, "area": ""}]), 1)
+
+    def test_a_plan_limit_pauses_everything_until_its_reset(self):
+        b = self.builds.start(self.chats.create("x")["id"], "w", report_id=5)
+        reset = time.time() + 7200
+        self.builds.update(b["id"], status="failed", reply="Limit.", plan_limit=True, limit_reset=reset)
+        self.assertAlmostEqual(self.builds.paused_until(1), reset, delta=1)
+        self.assertIn("Paused: Claude plan limit, resumes ~", self.builds.always_on(1)["paused"])
+        self.assertEqual(self.pick([{"id": 9, "area": ""}]), 0)
+        self.assertFalse(self.builds.failed_twice(report_id=5))  # a limit isn't a failure
+        later = self.builds.start(self.chats.create("y")["id"], "w", report_id=8)  # report builds wait too
+        self.assertEqual(later["status"], "queued")
+        with mock.patch("time.time", return_value=time.time() + 8000):
+            self.assertEqual(self.builds.paused_until(1), 0)
+
+    def test_unknown_or_silly_reset_pauses_an_hour(self):
+        for reset in (None, "soon", time.time() - 5, time.time() + 90 * 86400):
+            until = self.builds.pause_for_limit(1, reset)
+            self.assertAlmostEqual(until - time.time(), chat_builds.PAUSE_DEFAULT, delta=5)
+
+    def test_the_off_switch_and_the_daily_cap(self):
+        self.builds.set_setting(1, "keep_working", "0")
+        self.assertEqual(self.pick([{"id": 5, "area": ""}]), 0)
+        self.builds.set_setting(1, "keep_working", "1")
+        self.assertTrue(self.builds.always_on(1)["on"])
+        with mock.patch.object(chat_builds, "IDLE_PER_DAY", 1):
+            self.assertEqual(self.pick([{"id": 5, "area": "A"}, {"id": 6, "area": "B"}]), 1)
+
+    def test_a_project_is_picked_three_times_a_day_at_most(self):
+        with mock.patch.object(chat_builds, "MAX_RUNNING", 9):
+            for _ in range(5):
+                self.pick(projects=[{"id": 1, "name": "P"}])
+                for b in list(self.builds.running(1)):
+                    self.builds.update(b["id"], reply="Done.")
+        self.assertEqual(self.log.count(("project", 1)), chat_builds.IDLE_PER_PROJECT_DAY)
+
+    def test_credits_reminder_can_be_dismissed(self):
+        self.assertTrue(self.builds.always_on(1)["credits_reminder"])
+        self.builds.set_setting(1, "credits_reminder", "dismissed")
+        self.assertFalse(self.builds.always_on(1)["credits_reminder"])
+
+
+class PlanLimitDetectionTests(unittest.TestCase):
+    def script(self):
+        spec = importlib.util.spec_from_file_location("dieter_chat_script", Path(".github/scripts/dieter_chat.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_limit_message_and_reset_time(self):
+        script = self.script()
+        self.assertEqual(script.limit_info("x" * 9000 + "Claude AI usage limit reached|1790000000"), (True, 1790000000))
+        self.assertEqual(script.limit_info("You've hit your usage limit."), (True, None))
+        self.assertEqual(script.limit_info("Error: tests failed"), (False, None))
+
+
+class PickerSourcesTests(unittest.TestCase):
+    def test_reports_waiting_on_him_are_left_out(self):
+        from apps.issues import routes
+
+        with mock.patch.object(routes, "ready_reports", return_value=[{"id": 1, "area": "A", "open_questions": 1},
+                                                                       {"id": 2, "area": "B", "open_questions": 0}]):
+            self.assertEqual(routes.idle_reports(), [{"id": 2, "area": "B"}])
+
+    def test_projects_waiting_on_claude_come_before_ready_ones_and_never_waiting_on_him(self):
+        from apps.assistant import project_builds
+
+        board = mock.Mock()
+        board.panels.return_value = [
+            {"id": 1, "name": "Q", "waiting_on": "you", "open": 3, "next": "", "waiting_note": ""},
+            {"id": 2, "name": "C", "waiting_on": "claude", "open": 0, "next": "", "waiting_note": "answered"},
+            {"id": 3, "name": "N", "waiting_on": "nobody", "open": 2, "next": "do it", "waiting_note": ""},
+            {"id": 4, "name": "E", "waiting_on": "nobody", "open": 0, "next": "", "waiting_note": ""}]
+        self.assertEqual([p["id"] for p in project_builds.idle_projects(board)], [2, 3])
+
+
+if __name__ == "__main__":
+    unittest.main()

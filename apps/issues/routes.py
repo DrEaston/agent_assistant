@@ -298,7 +298,7 @@ def _report_now(report_id, report):
 RANK = {"high": 0, "normal": 1, "low": 2}
 
 
-def start_report(report_id, chained=False):
+def start_report(report_id, chained=False, idle=False):
     """Hand a report to Claude Code now (the page's Start now button, and the studio_start_now tool). Returns
     {"started": bool, "say": why or what happened, "chat_id"}."""
     report = store().report(report_id)
@@ -338,7 +338,8 @@ def start_report(report_id, chained=False):
         request_text += (" This is the next step of its plan: do it, and if no steps are left, check the change live "
                          "and mark the report done (docs/claude_runs.md, step 4).")
     build = chat_routes.builds().start(chat_id, request_text, report_id=report_id, area=report.get("area") or "",
-                                       rank=RANK.get(report.get("priority"), 1), chained=chained)
+                                       rank=RANK.get(report.get("priority"), 1), chained=chained,
+                                       idle=idle)
     chats.add(chat_id, "assistant", build["say"], actions=[{"type": "build_started"}])
     _state["db"].append_app_feedback_report_action(
         report_id, STARTED, "Started Claude Code from Studio." if build["status"] == "starting" else build["say"],
@@ -372,6 +373,12 @@ def ready_reports():
             continue
         out.append(r)
     return sorted(out, key=lambda r: (RANK.get(r.get("priority"), 1), r["id"]))
+
+
+def idle_reports():
+    """What the always-on picker may start, in order ([{id, area}]): ready_reports without any that wait on a
+    question for him."""
+    return [{"id": r["id"], "area": r.get("area") or ""} for r in ready_reports() if not r.get("open_questions")]
 
 
 def start_ready(everything=False):
