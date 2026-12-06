@@ -50,9 +50,30 @@ def prompt_text(worktree):
     return text.split("\n---\n", 1)[-1].strip()
 
 
+def codex_exe():
+    """Where Codex's command-line tool is: DIETER_CODEX, then `codex` on the PATH, then the one inside the Codex
+    desktop app on Windows (its folder changes with every app update, so it's looked up each time)."""
+    if os.environ.get("DIETER_CODEX"):
+        return os.environ["DIETER_CODEX"]
+    found = shutil.which("codex")
+    if found:
+        return found
+    if os.name == "nt":
+        try:
+            folder = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                     "(Get-AppxPackage OpenAI.Codex).InstallLocation"],
+                                    capture_output=True, text=True, timeout=30).stdout.strip()
+            exe = Path(folder) / "app" / "resources" / "codex.exe"
+            if folder and exe.exists():
+                return str(exe)
+        except Exception:
+            pass
+    return "codex"
+
+
 def codex_command(worktree):
     # The worktree is the sandbox: it needs the network (git push, gh), so Codex runs without its own sandbox.
-    return ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "-C", str(worktree), "-"]
+    return [codex_exe(), "exec", "--dangerously-bypass-approvals-and-sandbox", "-C", str(worktree), "-"]
 
 
 def run(cmd, cwd, env=None, **kw):
