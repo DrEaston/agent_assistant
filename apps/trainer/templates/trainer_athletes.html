@@ -3,7 +3,7 @@
 {% block title %}Coach · Trainer{% endblock %}
 {% block content %}
 {% set solo = coach_home == "/coach" %}
-{% call ui.page_header("Coach", crumbs=(() if solo else (("Dieter", "/"), ("Trainer", "/apps/trainer"))), tabs=(() if solo else tabs), current=current,
+{% call ui.page_header("My athletes", crumbs=(() if solo else (("Dieter", "/"), ("Trainer", "/apps/trainer"))), tabs=(() if solo else tabs), current=current,
     sub="Open an athlete's profile, or send a workout in plain terms. Dieter turns it into each athlete's own paces.") %}{% endcall %}
 <main class="wrap">
   {% if not athletes %}

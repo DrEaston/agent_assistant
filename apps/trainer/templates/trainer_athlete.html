@@ -3,7 +3,7 @@
 {% block title %}{{ athlete.name }} · Coach{% endblock %}
 {% block content %}
 {% set solo = coach_home == "/coach" %}
-{% call ui.page_header(athlete.name, crumbs=((("Coach", coach_home),) if solo else (("Trainer", "/apps/trainer"), ("Coach", coach_home))), tabs=(() if solo else tabs), current=current,
+{% call ui.page_header(athlete.name, crumbs=((("My athletes", coach_home),) if solo else (("Trainer", "/apps/trainer"), ("My athletes", coach_home))), tabs=(() if solo else tabs), current=current,
     sub="Athlete profile: the workouts you sent, whether they took them, their notes" ~ (", and the paces Dieter picked." if show_paces else ".")) %}{% endcall %}
 <main class="wrap">
   {% if sent %}{% call ui.banner("ok") %}Sent to {{ athlete.name }}.{% if show_paces %} The paces Dieter picked are below.{% endif %}{% endcall %}{% endif %}
