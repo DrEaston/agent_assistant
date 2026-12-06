@@ -54,6 +54,22 @@ def record(place, exc):
         print(f"Warning: couldn't log an error: {inner!r}")
 
 
+def note(place, message):
+    """Note something that isn't an error (like why Always on started nothing), so studio_recent_errors shows it
+    too. Plain text with ids only, never his data. Never raises."""
+    print(f"Note at {place}: {message}")
+    if _state["db"] is None:
+        return
+    try:
+        conn = _conn()
+        conn.execute("INSERT INTO dieter_errors (at, place, kind, message, code) VALUES (?, ?, 'Note', ?, '')",
+                     (time.time(), str(place)[:200], str(message)[:200]))
+        conn.execute("DELETE FROM dieter_errors WHERE id <= (SELECT MAX(id) FROM dieter_errors) - ?", (KEEP,))
+        _state["db"]._commit()
+    except Exception as inner:
+        print(f"Warning: couldn't log a note: {inner!r}")
+
+
 def recent(limit=30):
     rows = _conn().execute("SELECT * FROM dieter_errors ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
     return [{"when": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(r["at"])) + " UTC", "where": r["place"],
