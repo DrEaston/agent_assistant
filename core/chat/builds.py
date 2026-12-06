@@ -84,16 +84,29 @@ def token_ok(given):
     return bool(secret) and hmac.compare_digest(secret.encode(), str(given or "").encode())
 
 
+def _default_branch(repo, headers):
+    """The branch a repo's workflows run from (some of his repos use master); main if GitHub doesn't say."""
+    import httpx
+
+    try:
+        r = httpx.get(f"https://api.github.com/repos/{repo}", headers=headers, timeout=10)
+        branch = r.json().get("default_branch") if r.status_code == 200 else None
+    except Exception:
+        branch = None
+    return branch if isinstance(branch, str) and branch else "main"
+
+
 def _dispatch(build_id, repo=None):
     """Start the workflow for this build: claude-chat here, or claude-build in the project's own repo (`repo` is
     owner/repo). Raises with a short reason when GitHub says no."""
     import httpx
 
     target, workflow = (repo, REPO_WORKFLOW) if repo else (REPO, WORKFLOW)
+    headers = {"Authorization": f"Bearer {os.getenv('DIETER_GITHUB_TOKEN', '').strip()}",
+               "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
     r = httpx.post(f"https://api.github.com/repos/{target}/actions/workflows/{workflow}/dispatches", timeout=10,
-                   headers={"Authorization": f"Bearer {os.getenv('DIETER_GITHUB_TOKEN', '').strip()}",
-                            "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
-                   json={"ref": "main", "inputs": {"build_id": str(int(build_id))}})
+                   headers=headers, json={"ref": _default_branch(target, headers) if repo else "main",
+                                          "inputs": {"build_id": str(int(build_id))}})
     if r.status_code != 204:
         raise RuntimeError(f"GitHub said {r.status_code}")
 
