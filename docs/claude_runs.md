@@ -56,7 +56,7 @@ When Claude's plan is out, Codex (or any agent) can do a run by these same steps
 ## Logging a session
 
 A run on one of his projects can end with one `assistant_log_session` (project name, what was done, what's next)
-instead of the four separate calls. Dieter's tools are deferred: search for the tool before deciding it's missing.
+instead of the four separate calls. At the start of a run on a project, call it once with `status: "started"` so the Now screen shows it running; the closing call clears it. Dieter's tools are deferred: search for the tool before deciding it's missing.
 
 ## Never, in a run
 

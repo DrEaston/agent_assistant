@@ -122,6 +122,7 @@ def _now_for(user, admin, for_you):
                      ("for_you", for_you),
                      ("questions", lambda: board_store().open_questions()),
                      ("startables", lambda: startables(user, admin)),
+                     ("sessions", lambda: board_store().running_sessions()),
                      ("runs", lambda: board_store().last_runs(1)),
                      ("pulls", chat_builds.open_pull_requests),
                      ("away", lambda: [{"id": p["id"], "name": p["name"], "next": p["next"], "lives_label": p["lives_label"]}
