@@ -180,6 +180,18 @@ def assistant_keep_working(on: str = Form("")):
     return RedirectResponse(url="/apps/assistant/now", status_code=303)
 
 
+@router.post("/apps/assistant/now/codex-handoff")
+def assistant_codex_handoff(build_id: int = Form(...)):
+    from core.chat import routes as chat_routes
+    from database import get_current_user_id
+
+    try:
+        chat_routes.builds().handoff_after_limit(get_current_user_id(), build_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url="/apps/assistant/now", status_code=303)
+
+
 @router.post("/apps/assistant/now/credits-reminder")
 def assistant_credits_reminder():
     """He has turned usage credits off (or doesn't want the reminder): hide it."""
