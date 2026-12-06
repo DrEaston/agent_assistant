@@ -3,6 +3,7 @@
 fetch: mark the build as working and save the conversation to .dieter-chat.json (never printed).
 checkout (part of fetch): when the build continues earlier work, switch to that work's branch.
 progress "<line>": tell Dieter what Claude is deciding (one short line; prints only "progress sent").
+ask "<question>" ["choice", ...]: post a question to him and wait up to 10 minutes; prints his answer, or "no answer".
 reply: send .dieter-reply.json back as Dieter's reply in the conversation. With a pull request, first wait for its
 tests (the `tests` check) so the reply can say whether they passed; a passing one goes in his For you list.
 """
@@ -21,8 +22,8 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "DrEaston/agent_assistant")
 CHAT_FILE, REPLY_FILE = ".dieter-chat.json", ".dieter-reply.json"
 
 
-def dieter(method, data=None):
-    req = urllib.request.Request(f"{DIETER}/chat/api/builds/{BUILD}", method=method,
+def dieter(method, data=None, path=""):
+    req = urllib.request.Request(f"{DIETER}/chat/api/builds/{BUILD}{path}", method=method,
                                  data=json.dumps(data).encode() if data is not None else None,
                                  headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
                                           "Content-Type": "application/json"})
@@ -169,5 +170,31 @@ def progress():
     print("progress sent")
 
 
+def ask():
+    """Post a question to him, then check every 15 seconds for his answer (up to DIETER_ASK_MINUTES, 10)."""
+    question = sys.argv[2].strip() if len(sys.argv) > 2 else ""
+    if not BUILD.isdigit() or not question:
+        print("no answer")
+        return
+    try:
+        if not dieter("POST", {"ask": {"question": question, "options": sys.argv[3:7]}}).get("ok"):
+            print("no answer")
+            return
+    except Exception:
+        print("no answer")
+        return
+    deadline = time.time() + float(os.environ.get("DIETER_ASK_MINUTES") or 10) * 60
+    while time.time() < deadline:
+        time.sleep(float(os.environ.get("DIETER_ASK_POLL") or 15))
+        try:
+            answer = dieter("GET", path="/answer").get("answer")
+        except Exception:
+            continue
+        if answer:
+            print(f"His answer: {answer}")
+            return
+    print("no answer")
+
+
 if __name__ == "__main__":
-    {"fetch": fetch, "reply": reply, "progress": progress}[sys.argv[1]]()
+    {"fetch": fetch, "reply": reply, "progress": progress, "ask": ask}[sys.argv[1]]()

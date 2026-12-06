@@ -193,6 +193,33 @@ class ChatPageTests(unittest.TestCase):
         # Someone else can't see his conversation's news.
         self.assertEqual(self.browser(1).get(f"/chat/api/{chat_id}/since").status_code, 404)
 
+    def test_a_question_from_a_running_build_is_answered_by_his_next_message(self):
+        me = self.browser(0)
+        chat_id = self.new_chat(me)
+        started = []
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "build-secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        setup = mock.patch.dict(chat_routes._setup, {"dispatch": started.append})
+        setup.start()
+        self.addCleanup(setup.stop)
+        me.post(f"/chat/api/{chat_id}/send", json={"text": "Add a toggle", "client_id": "q1", "build": True})
+        build_id = started[0]
+        run = TestClient(self.api.app)
+        head = {"X-Dieter-Build": "build-secret"}
+        run.post(f"/chat/api/builds/{build_id}", headers=head, json={"status": "working"})
+        run.post(f"/chat/api/builds/{build_id}", headers=head, json={"progress": "Plan: add it to Settings."})
+        self.assertTrue(run.post(f"/chat/api/builds/{build_id}", headers=head,
+                                 json={"ask": {"question": "Where?", "options": ["Settings", "Home"]}}).json()["ok"])
+        self.assertIsNone(run.get(f"/chat/api/builds/{build_id}/answer", headers=head).json()["answer"])
+        self.assertEqual(run.get(f"/chat/api/builds/{build_id}/answer").status_code, 401)
+        since = me.get(f"/chat/api/{chat_id}/since?after=0").json()["running"][0]
+        self.assertEqual((since["progress"], since["waiting_answer"]), (["Plan: add it to Settings."], True))
+        before = len(self.replies)
+        me.post(f"/chat/api/{chat_id}/send", json={"text": "Settings", "client_id": "q2"})
+        self.assertEqual(len(self.replies), before)  # the model never saw it
+        self.assertEqual(run.get(f"/chat/api/builds/{build_id}/answer", headers=head).json()["answer"], "Settings")
+
     def test_dieters_model_can_hand_over_and_private_chats_stay_in_dieter(self):
         me = self.browser(0)
         chat_id = self.new_chat(me)

@@ -105,3 +105,26 @@ class ProgressLineTests(FollowUpTests):
         self.finish(build)
         self.builds.update(build["id"], progress="late")
         self.assertEqual(self.builds._row(build["id"])["progress"] or "", "")
+
+
+class AskAndProgressTests(FollowUpTests):
+    def test_progress_lines_are_listed_and_a_question_waits_for_his_answer(self):
+        build = self.builds.start(self.chat_id, "make the list darker")
+        self.builds._set(build["id"], status="working")
+        self.builds.add_progress(build["id"], "Plan: darken the list page.")
+        self.assertEqual([l["line"] for l in self.builds.progress_lines(self.builds._row(build["id"]))],
+                         ["Plan: darken the list page."])
+        self.assertIsNone(self.builds.waiting(self.chat_id))
+        self.assertTrue(self.builds.ask(build["id"], "Just the background?", ["Yes", "Headings too"]))
+        self.assertEqual(self.builds.waiting(self.chat_id)["id"], build["id"])
+        self.assertIsNone(self.builds.answer_for(build["id"]))
+        self.builds.answer(build["id"], "Headings too")
+        self.assertEqual(self.builds.answer_for(build["id"]), "Headings too")
+        self.assertIsNone(self.builds.waiting(self.chat_id))
+        last = self.chats.messages(self.chat_id)[-1]
+        self.assertEqual(last["actions"][0]["options"], ["Yes", "Headings too"])
+
+    def test_only_a_running_build_can_ask(self):
+        build = self.builds.start(self.chat_id, "x")
+        self.builds.update(build["id"], reply="Done.")
+        self.assertFalse(self.builds.ask(build["id"], "Still there?"))
