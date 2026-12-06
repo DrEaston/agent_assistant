@@ -61,7 +61,7 @@ instead of the four separate calls. At the start of a run on a project, call it 
 ## Never, in a run
 
 - Work in any repository except those listed in a project's `lives_in` (`github:owner/repo`; the build runs inside that
-  repo's own `claude-build` workflow, never from here) and `DrEaston/agent_assistant`. Never his other repos: don't
+  repo's own `claude-build` workflow, or by the Codex worker on his PC while Claude is paused, never from here) and `DrEaston/agent_assistant`. Never his other repos: don't
   attach, clone, read or push to one, even if a project mentions it (his CCT work repos especially); for anything
   outside Dieter and those repos, the work is notes and documents on the project, and questions for him.
 - Commit raw data (`data/`, `runs/`, weights, recordings) or print file contents from his private repos into logs.
