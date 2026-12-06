@@ -27,10 +27,33 @@ class WorkerTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         (root / "clone" / ".git").mkdir(parents=True)
+        env = mock.patch.dict(os.environ, {"DIETER_CODEX": "codex"})  # the fake runner answers for "codex"
+        env.start()
+        self.addCleanup(env.stop)
         self.calls = []
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_codex_is_found_on_the_path_or_inside_the_desktop_app(self):
+        with mock.patch.dict(os.environ, {"DIETER_CODEX": ""}), mock.patch.object(worker.shutil, "which",
+                                                                                 return_value="/bin/codex"):
+            self.assertEqual(worker.codex_exe(), "/bin/codex")
+        folder = Done(out=str(Path(self.tmp.name)) + "\n")
+        with mock.patch.dict(os.environ, {"DIETER_CODEX": ""}), \
+                mock.patch.object(worker.shutil, "which", return_value=None), \
+                mock.patch.object(worker.sys, "platform", "win32"), \
+                mock.patch.object(worker.subprocess, "run", return_value=folder):
+            exe = Path(self.tmp.name) / "app" / "resources" / "codex.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_text("")
+            self.assertEqual(worker.codex_exe(), str(exe))
+
+    def test_the_installer_runs_past_the_script_policy_and_reads_the_token_right(self):
+        text = (Path(__file__).parent.parent / "scripts" / "install_codex_worker.ps1").read_text()
+        self.assertIn("-ExecutionPolicy Bypass", text)
+        self.assertIn("ReadInt32($p,32)", text)
+        self.assertIn("ReadIntPtr($p,40)", text)
 
     def runner(self, reply=True, codex_out=""):
         def run(cmd, cwd, env=None, **kw):
