@@ -264,7 +264,8 @@ def chat_since(chat_id: int, request: Request, after: int = 0):
         lines = b.progress_lines(row)
         age = time.time() - float(r["created_at"] or time.time())
         unseen, got = b.message_state(r["id"])
-        out.append({"id": r["id"], "message_waiting": unseen, "message_got": got, "status": chat_builds.STATUSES.get(r["status"], r["status"]),
+        out.append({"id": r["id"], "runner": "Codex" if row.get("model") == "codex" else "Claude",
+                    "message_waiting": unseen, "message_got": got, "status": chat_builds.build_label(row or r),
                     "progress": [l["line"] for l in lines],
                     "waiting_answer": bool(row.get("question") and not row.get("answer")),
                     "no_plan_yet": not lines and age > NO_PLAN_SECONDS})

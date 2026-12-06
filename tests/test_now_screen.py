@@ -10,6 +10,12 @@ from database import Database, reset_current_user_id, set_current_user_id
 
 
 class NowTests(unittest.TestCase):
+    def test_running_builds_show_the_assigned_runner(self):
+        data = now.build_now(builds=[{"chat_id": 1, "status": "working", "model": "codex"},
+                                     {"chat_id": 2, "status": "working", "model": "claude"}],
+                             questions=[], for_you=[], startables=[])
+        self.assertEqual([item["runner"] for item in data["running"]], ["Codex", "Claude"])
+
     def test_needs_you_goes_quickest_first_with_a_total(self):
         data = now.build_now(builds=[], questions=[{"project_id": 1, "project": "Alpha", "question": "Ship it?", "since": 5}],
                              for_you=[{"title": "Ready to merge: a plan for X", "kind": "merge", "url": "/p", "created_at": 1},

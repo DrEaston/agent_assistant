@@ -84,6 +84,12 @@ CREATE TABLE IF NOT EXISTS dieter_chat_settings (
 """
 
 
+def build_label(build):
+    status = build["status"]
+    label = STATUSES.get(status, status)
+    return label.replace("Claude", "Codex") if build.get("model") == "codex" else label
+
+
 def ready():
     """What's missing before builds can start ([] when they can)."""
     return [name for name in ("DIETER_GITHUB_TOKEN", "DIETER_BUILD_TOKEN") if not (os.getenv(name) or "").strip()]
@@ -819,7 +825,7 @@ class Builds:
         """Every build of his still going, newest first, with its conversation's title (the Now screen)."""
         self.chats._conn()  # the conversations table (the join below) exists even before the first chat
         rows = self._conn().execute(
-            "SELECT b.id, b.chat_id, b.status, b.pull_request, b.run_url, b.created_at, b.request, b.progress, b.project_id, c.title "
+            "SELECT b.id, b.chat_id, b.status, b.model, b.pull_request, b.run_url, b.created_at, b.request, b.progress, b.project_id, c.title "
             "FROM dieter_chat_builds b LEFT JOIN dieter_chats c ON c.id = b.chat_id "
             "WHERE b.user_id = ? AND b.status IN ('starting', 'working') AND b.created_at > ? ORDER BY b.id DESC",
             (user_id, time.time() - STALE_SECONDS))
@@ -828,7 +834,7 @@ class Builds:
     def latest(self, chat_id):
         """This conversation's newest build, with its status in words (a run that never called back: didn't finish)."""
         row = self._conn().execute(
-            "SELECT id, status, pull_request, run_url, created_at FROM dieter_chat_builds WHERE chat_id = ? "
+            "SELECT id, status, model, pull_request, run_url, created_at FROM dieter_chat_builds WHERE chat_id = ? "
             "ORDER BY id DESC LIMIT 1", (int(chat_id),)).fetchone()
         if not row:
             return None
@@ -836,7 +842,7 @@ class Builds:
         if build["status"] in ("starting", "working") and build["created_at"] <= time.time() - STALE_SECONDS:
             build["status"] = "failed"
         build["running"] = build["status"] in ("starting", "working")
-        build["label"] = STATUSES.get(build["status"], build["status"])
+        build["label"] = build_label(build)
         return build
 
     def for_run(self, build_id):
