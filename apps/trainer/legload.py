@@ -19,6 +19,7 @@ from . import capstone_v13, speed
 MIN_SECONDS, MAX_SECONDS = 6, 180
 HIGH_RATIO = 1.5      # "high" = at least 1.5 x the middle of his recent sessions' leg load
 HILL_PER_PERCENT = 0.03   # same rule as speed.py: an uphill effort runs this much harder per % of grade
+SET_REST_SECONDS = 120   # efforts with at most this much rest between them are one set of repeated surges
 MIN_HISTORY = 3       # needs this many recent sessions with efforts before it calls anything high
 
 
@@ -38,12 +39,23 @@ def effort_load(effort, easy_mps):
     return effort["seconds"] * excess * excess if excess > 0 else 0.0
 
 
+def longest_set(hard):
+    """Most hard efforts in a row with at most 2 minutes of rest between them (repeated surges: 10 strides = 10)."""
+    best = run = 0
+    prev_end = None
+    for e in sorted(hard, key=lambda e: e.get("at", 0)):
+        run = run + 1 if prev_end is not None and e.get("at", 0) - prev_end <= SET_REST_SECONDS else 1
+        best = max(best, run)
+        prev_end = e.get("at", 0) + e["seconds"]
+    return best
+
+
 def score(efforts, easy_mps):
-    """{hard_efforts, hard_seconds, peak_seconds, leg_load} for one run (efforts outside 6 s to 3 min are left out:
+    """{hard_efforts, hard_seconds, peak_seconds, longest_set, leg_load} for one run (efforts outside 6 s to 3 min are left out:
     long tempo runs and races are endurance load, which Relative Effort already sees)."""
     hard = [e for e in efforts or [] if MIN_SECONDS <= e["seconds"] <= MAX_SECONDS]
     return {"hard_efforts": len(hard), "hard_seconds": sum(e["seconds"] for e in hard),
-            "peak_seconds": max((e["seconds"] for e in hard), default=0),
+            "peak_seconds": max((e["seconds"] for e in hard), default=0), "longest_set": longest_set(hard),
             "leg_load": round(sum(effort_load(e, easy_mps) for e in hard), 1)}
 
 

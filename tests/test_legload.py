@@ -28,6 +28,13 @@ class LegLoadTests(unittest.TestCase):
         self.assertGreater(legload.effort_load(hill, 2.8), legload.effort_load(flat, 2.8))
         self.assertEqual(legload.effort_load(downhill, 2.8), legload.effort_load(flat, 2.8))
 
+    def test_repeated_surges_count_the_longest_set(self):
+        e = lambda at: {"at": at, "seconds": 20, "avg_mps": 5.0}
+        out = legload.score([e(0), e(60), e(120), e(1000), e(1060)], 2.8)
+        self.assertEqual(out["longest_set"], 3)
+        self.assertEqual(legload.score([e(0), e(500)], 2.8)["longest_set"], 1)
+        self.assertEqual(legload.score([], 2.8)["longest_set"], 0)
+
     def test_long_efforts_are_endurance_not_leg_load(self):
         out = legload.score([{"seconds": 1200, "avg_mps": 4.5}, {"seconds": 20, "avg_mps": 5.3}], 2.8)
         self.assertEqual((out["hard_efforts"], out["hard_seconds"], out["peak_seconds"]), (1, 20, 20))
