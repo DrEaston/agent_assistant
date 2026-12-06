@@ -330,8 +330,8 @@ class Builds:
         missing = ready()
         me = get_current_user_id()
         codex = self.paused_until(me) and self.keep_working(me) and self.codex_alive(me) and not self.codex_paused_until(me)
-        wait = not missing and (bool(codex) or (bool(report_id) and (self.paused_until(me)
-                                                                     or self._must_wait(me, chat_id, area))))
+        paused = self.paused_until(me)
+        wait = not missing and (bool(paused) or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
                            "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (int(chat_id), get_current_user_id(), str(request or "")[:2000],
@@ -348,6 +348,8 @@ class Builds:
             if codex:
                 return {**self._row(build_id), "say": "Claude is paused for its plan limit, so Codex takes this one "
                                                       "within a minute or two."}
+            if paused:
+                return {**self._row(build_id), "say": "Claude is paused. This build is queued until a runner is available."}
             return {**self._row(build_id), "say": "Claude is busy on other work (at most 3 builds at once, and never "
                     "two on the same area). This one waits its turn and starts by itself."}
         try:
@@ -618,6 +620,28 @@ class Builds:
         until = reset_at if now < reset_at <= now + PAUSE_MAX else now + PAUSE_DEFAULT
         self.set_setting(user_id, "paused_until", until)
         return until
+
+    def handoff_after_limit(self, user_id, build_id):
+        """Retry one failed Claude build after its owner confirms a plan limit."""
+        if user_id is None:
+            raise ValueError("Sign in to Dieter first.")
+        conn = self._conn()
+        updated = conn.execute(
+            "UPDATE dieter_chat_builds AS b SET status = 'queued', plan_limit = 1, "
+            "run_url = '', updated_at = ? WHERE b.id = ? AND b.user_id = ? "
+            "AND b.model = 'claude' AND b.status = 'failed' "
+            "AND NOT EXISTS (SELECT 1 FROM dieter_chat_builds AS newer "
+            "WHERE newer.user_id = b.user_id AND newer.id > b.id AND "
+            "(newer.chat_id = b.chat_id OR newer.report_id = b.report_id OR newer.project_id = b.project_id))",
+            (time.time(), int(build_id), user_id))
+        if updated.rowcount != 1:
+            raise ValueError("Choose the latest failed Claude build for this chat, report or project.")
+        until = self.paused_until(user_id) or self.pause_for_limit(user_id)
+        self.db._commit()
+        self.drain(user_id)
+        row = self._row(build_id)
+        return {"build_id": row["id"], "status": row["status"], "model": row["model"],
+                "claude_paused_until": until}
 
     def always_on(self, user_id):
         """What the Now screen shows about it: the switch, the pause line and the credits reminder."""

@@ -53,6 +53,11 @@
   {% endcall %}
 
   {% call ui.section("Running" ~ (" · " ~ now.running|length if now.running else "")) %}
+  <form method="post" action="/apps/assistant/now/codex-handoff" class="row">
+    <label for="codex-handoff-build">Claude out of credits? Failed build ID</label>
+    <input id="codex-handoff-build" name="build_id" type="number" min="1" required>
+    <button type="submit">Hand off to Codex</button>
+  </form>
   {% if now.running %}
   <div class="card flush">
     {% for r in now.running %}

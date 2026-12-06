@@ -57,6 +57,16 @@ def codex_status(args):
     return chat_routes.builds().codex_status(user_id)
 
 
+def codex_handoff(args):
+    from core.chat import routes as chat_routes
+    from database import get_current_user_id
+
+    try:
+        return chat_routes.builds().handoff_after_limit(get_current_user_id(), whole_number(args.get("build_id"), "build_id"))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+
+
 def ask(args):
     project = _board_call(lambda: board().ask(_notify(), args.get("project_id"), args.get("question"), args.get("minutes")))
     return {"asked": True, "project": project["name"],
@@ -456,6 +466,10 @@ DATE = {"type": "string", "description": "YYYY-MM-DD, or empty for no date."}
 
 def tools():
     return ToolSet("assistant", [
+        Tool("assistant_codex_handoff", "Hand a failed Claude build to Codex",
+             "Use only when Curtis confirms Claude is out of usage and wants this failed build handed off. "
+             "Pauses Claude and queues the same build ID for the worker.", codex_handoff,
+             {"build_id": {"type": "integer"}}, ("build_id",)),
         Tool("assistant_codex_status", "Codex worker and builds",
              "Read when the PC worker last checked in, its paused state, and recent Codex builds with their "
              "status and pull request. A check-in does not mean it claimed a build.", codex_status, {}, read_only=True),

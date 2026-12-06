@@ -99,6 +99,19 @@ class CodexLaneTests(unittest.TestCase):
         self.assertIn("Paused: Claude plan limit", self.b.always_on(1)["paused"])
         self.assertNotIn("Codex is building", self.b.always_on(1)["paused"])
 
+    def test_confirmed_limit_requeues_a_generic_failure(self):
+        build = self.queue("a")
+        self.b.update(build, status="failed", reply="Generic Claude error")
+        with self.assertRaises(ValueError):
+            self.b.handoff_after_limit(2, build)
+        result = self.b.handoff_after_limit(1, build)
+        self.assertEqual(result["status"], "queued")
+        self.assertTrue(result["claude_paused_until"])
+        later = self.queue("b")
+        self.assertEqual(self.dispatched, [build])
+        self.assertEqual(self.b._row(later)["status"], "queued")
+        self.assertEqual(self.b.codex_checkin(), build)
+
     def test_nothing_goes_to_codex_while_claude_is_running(self):
         self.b.set_setting(1, "codex_seen", time.time())
         self.assertIsNone(self.b.codex_checkin())
