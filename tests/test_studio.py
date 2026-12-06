@@ -57,6 +57,28 @@ class StudioTests(unittest.TestCase):
         self.assertIn("Earlier Codex attempts (2)", page.text)
         self.assertIn("Added the timer chime.", page.text)
 
+    def test_several_pictures_are_kept_on_the_report_in_order(self):
+        files = [("pictures", (f"shot{n}.png", b"png%d" % n, "image/png")) for n in range(1, 7)]
+        r = self.client.post("/apps/issues/create", data={"text": "Trainer home looks off"}, files=files,
+                             follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        report_id = int(r.headers["location"].rsplit("/", 1)[1])
+        pics = StudioStore(self.db).pictures(report_id)
+        self.assertEqual([p["filename"] for p in pics], [f"shot{n}.png" for n in range(1, 7)])
+        page = self.client.get(f"/apps/issues/{report_id}")
+        self.assertEqual(page.text.count(f"/apps/issues/{report_id}/pictures/"), 12)
+        got = self.client.get(f"/apps/issues/{report_id}/pictures/{pics[2]['id']}")
+        self.assertEqual((got.content, got.headers["content-type"]), (b"png3", "image/png"))
+        self.assertIn("shot1.png, shot2.png", routes._report_message(StudioStore(self.db).report(report_id)))
+
+    def test_no_picture_and_too_many_pictures(self):
+        r = self.client.post("/apps/issues/create", data={"text": "No pictures"}, follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        files = [("pictures", (f"s{n}.png", b"x", "image/png")) for n in range(11)]
+        r = self.client.post("/apps/issues/create", data={"text": "Too many"}, files=files)
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(len(self.db.connect().execute("SELECT id FROM app_feedback_reports").fetchall()), 1)
+
     def test_heartbeat_table_is_gone(self):
         row = self.db.connect().execute(
             "SELECT 1 FROM sqlite_master WHERE name = 'app_feedback_codex_worker_heartbeats'").fetchone()

@@ -11,13 +11,15 @@ The main app calls configure() at startup and includes `router`.
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from typing import List
+
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from core import ui
 
 from .manifest import APP
-from .store import PRIORITIES, Invalid, StudioStore
+from .store import MAX_PICTURE_BYTES, MAX_PICTURES, PRIORITIES, Invalid, StudioStore
 
 router = APIRouter()
 BASE = "/apps/issues"
@@ -101,12 +103,19 @@ def studio_new(request: Request, area: str = "", page: str = ""):
 
 
 @router.post(BASE + "/create")
-def studio_create(request: Request, text: str = Form(...), area: str = Form(""), page: str = Form(""),
-                  page_title: str = Form("")):
+async def studio_create(request: Request, text: str = Form(...), area: str = Form(""), page: str = Form(""),
+                        page_title: str = Form(""), pictures: List[UploadFile] = File(default=[])):
     admin(request)
     text = (text or "").strip()
     if not text:
         raise HTTPException(status_code=400, detail="Describe the problem or change.")
+    files = []
+    for f in pictures:
+        if not f.filename:  # an empty picker sends one blank part
+            continue
+        files.append((f.filename, f.content_type or "", await f.read(MAX_PICTURE_BYTES + 1)))
+    if len(files) > MAX_PICTURES:
+        raise HTTPException(status_code=400, detail=f"Up to {MAX_PICTURES} pictures at a time.")
     title, area = _draft_title(text, page, page_title, area)
     db = _state["db"]
     duplicate = db.find_recent_duplicate_app_feedback_report(text, area or "Dieter")
@@ -116,6 +125,13 @@ def studio_create(request: Request, text: str = Form(...), area: str = Form(""),
                                            page_title=page_title[:200] or "Studio", raw_feedback=text[:4000],
                                            **_user_fields(request))
     db.append_app_feedback_report_action(report_id, "created", "Report created in Studio.")
+    if files:
+        try:
+            store().add_pictures(report_id, files)
+        except Invalid as exc:
+            db.append_app_feedback_report_action(report_id, "note", f"Pictures not saved: {exc}")
+        else:
+            db.append_app_feedback_report_action(report_id, "note", f"{len(files)} picture(s) attached.")
     return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
 
 
@@ -303,6 +319,11 @@ def _report_message(report):
         lines += ["", f"Page: {report['page_url']}"]
     if report.get("area"):
         lines.append(f"Area: {report['area']}")
+    pics = store().pictures(report["id"])
+    if pics:
+        lines.append(f"Pictures attached to the report ({len(pics)}), in order: " +
+                     ", ".join(p["filename"] or f"picture {i}" for i, p in enumerate(pics, 1)) +
+                     f". View them at {BASE}/{report['id']}/pictures/<n> (Studio, signed in).")
     return "\n".join(lines).strip()
 
 
@@ -459,7 +480,17 @@ def studio_report(request: Request, report_id: int):
         errors.record("/apps/issues (start now)", exc)
         claude = None
     return render("studio_report.html", request, report=report, claude=claude,
-                  questions=store().questions(report_id), priorities=PRIORITIES)
+                  questions=store().questions(report_id), priorities=PRIORITIES,
+                  pictures=store().pictures(report_id))
+
+
+@router.get(BASE + "/{report_id}/pictures/{picture_id}")
+def studio_picture(request: Request, report_id: int, picture_id: int):
+    admin(request)
+    pic = store().picture(report_id, picture_id)
+    if not pic:
+        raise HTTPException(status_code=404, detail="Picture not found")
+    return Response(content=pic["data"], media_type=pic["content_type"] or "application/octet-stream")
 
 
 @router.post(BASE + "/{report_id}/order")

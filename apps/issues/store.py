@@ -49,7 +49,19 @@ CREATE TABLE IF NOT EXISTS studio_report_order (
     after_json TEXT DEFAULT '[]',
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS studio_pictures (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL,
+    position INTEGER DEFAULT 0,
+    filename TEXT DEFAULT '',
+    content_type TEXT DEFAULT '',
+    data BLOB NOT NULL,
+    added_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
 """
+
+MAX_PICTURES = 10  # per send
+MAX_PICTURE_BYTES = 25 * 1024 * 1024  # the same per-file limit as Media
 
 
 class Invalid(ValueError):
@@ -178,8 +190,38 @@ class StudioStore:
         self._commit()
         self.db.append_app_feedback_report_action(report_id, "status", note or f"Marked {STATUS_LABELS[status]}.")
 
+    def add_pictures(self, report_id, files):
+        """Keep pictures on the report, in order. files: [(filename, content_type, bytes)]. Returns how many."""
+        files = list(files)
+        if len(files) > MAX_PICTURES:
+            raise Invalid(f"Up to {MAX_PICTURES} pictures at a time.")
+        conn = self._conn()
+        start = conn.execute("SELECT COALESCE(MAX(position), 0) FROM studio_pictures WHERE report_id = ?",
+                             (report_id,)).fetchone()[0]
+        for n, (name, kind, data) in enumerate(files, start + 1):
+            if not str(kind or "").startswith("image/"):
+                raise Invalid(f"{name or 'That file'} isn't a picture.")
+            if len(data) > MAX_PICTURE_BYTES:
+                raise Invalid(f"{name or 'A picture'} is too big (the limit is {MAX_PICTURE_BYTES // 1048576} MB).")
+            conn.execute("INSERT INTO studio_pictures (report_id, position, filename, content_type, data) "
+                         "VALUES (?, ?, ?, ?, ?)", (report_id, n, _clean(name, 120), kind, data))
+        self._commit()
+        return len(files)
+
+    def pictures(self, report_id):
+        """[{id, filename, content_type, position}] in the order they were attached (no picture data)."""
+        rows = self._conn().execute("SELECT id, filename, content_type, position FROM studio_pictures "
+                                    "WHERE report_id = ? ORDER BY position, id", (report_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def picture(self, report_id, picture_id):
+        row = self._conn().execute("SELECT filename, content_type, data FROM studio_pictures "
+                                   "WHERE report_id = ? AND id = ?", (report_id, picture_id)).fetchone()
+        return dict(row) if row else None
+
     def delete(self, report_id):
         conn = self._conn()
+        conn.execute("DELETE FROM studio_pictures WHERE report_id = ?", (report_id,))
         conn.execute("DELETE FROM app_feedback_reports WHERE id = ?", (report_id,))
         conn.execute("DELETE FROM studio_questions WHERE report_id = ?", (report_id,))
         conn.execute("DELETE FROM studio_report_order WHERE report_id = ?", (report_id,))

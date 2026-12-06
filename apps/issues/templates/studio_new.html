@@ -6,7 +6,7 @@
 {{ ui.page_header("New request", crumbs=[("Dieter", "/"), ("Studio", "/apps/issues")]) }}
 <main class="wrap">
   {% call ui.section() %}
-  <form method="post" action="/apps/issues/create" class="card stack">
+  <form method="post" action="/apps/issues/create" enctype="multipart/form-data" class="card stack">
     <div class="field">
       <label for="text">What's wrong, or what should change?</label>
       <textarea id="text" name="text" required placeholder="Say it the way you'd tell a friend. Which page, what you tried, what you expected."></textarea>
@@ -18,6 +18,11 @@
         {% for a in areas %}<option value="{{ a }}"{% if a == area %} selected{% endif %}>{{ a }}</option>{% endfor %}
       </select>
     </div>
+    <div class="field">
+      <label for="pictures">Pictures (optional, up to 10)</label>
+      <input type="file" id="pictures" name="pictures" accept="image/*" multiple data-picture-picker>
+      <div class="picture-thumbs" data-picture-thumbs></div>
+    </div>
     {{ ui.field("Page (optional)", "page", value=page, placeholder="/apps/recipes") }}
     <div class="row">
       <button type="submit" class="primary">Save</button>
@@ -26,3 +31,4 @@
   {% endcall %}
 </main>
 {% endblock %}
+{% block after %}<script src="/static/ui/dieter-pictures.js"></script>{% endblock %}
