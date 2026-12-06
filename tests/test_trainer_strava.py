@@ -85,6 +85,26 @@ class SyncTests(unittest.TestCase):
     def entries(self, **kw):
         return strava.log(self.db, self.user, **kw)
 
+    def test_connecting_keeps_the_tokens_and_ends_a_stopped_warning(self):
+        self.sync.mark_broken(self.user, "access was removed on Strava")
+        self.assertTrue(self.sync.broken(self.user))
+        url = self.sync.authorize_url("https://askdieter.ai/apps/trainer/strava/callback", "s1")
+        self.assertTrue(url.startswith(strava.AUTHORIZE_URL + "?"))
+        self.assertIn("scope=read%2Cactivity%3Aread_all", url)
+        self.assertIn("state=s1", url)
+        self.sync.connect("the-code", "read,activity:read_all")
+        profile = dict(self.db.get_trainer_profile(self.user))
+        self.assertEqual((profile["strava_access_token"], profile["strava_refresh_token"]), ("fresh", "r2"))
+        self.assertEqual(self.sync.broken(self.user), "")      # a new token: the warning ends
+        self.sync.disconnect()
+        self.assertFalse(dict(self.db.get_trainer_profile(self.user))["strava_refresh_token"])
+
+    def test_the_sign_in_state_belongs_to_one_person(self):
+        state = strava.oauth_state(5, "secret")
+        self.assertTrue(strava.check_oauth_state(state, 5, "secret"))
+        self.assertFalse(strava.check_oauth_state(state, 6, "secret"))
+        self.assertFalse(strava.check_oauth_state("", 5, "secret"))
+
     def test_subscribe_and_the_callback_check(self):
         self.assertEqual(self.sync.subscribe("https://askdieter.ai/strava/webhook"), 42)
         self.assertTrue(self.sync.status()["live"])
@@ -221,6 +241,59 @@ class WebhookPageTests(unittest.TestCase):
         posted = client.post("/strava/webhook", json={"object_type": "athlete", "object_id": 1,
                                                       "aspect_type": "update", "owner_id": uuid.uuid4().int % 10**6})
         self.assertEqual(posted.status_code, 200)
+
+    def test_connect_callback_and_disconnect_live_in_the_trainer_app(self):
+        import os
+        import secrets
+        from datetime import datetime, timedelta
+        from apps.trainer import routes
+        def every_path(found):   # newer FastAPI keeps included routers nested
+            out = []
+            for r in found:
+                inner = getattr(r, "original_router", None)
+                out += every_path(inner.routes) if inner is not None else [getattr(r, "path", "")]
+            return out
+        served, trainer = every_path(self.api.app.routes), [r.path for r in routes.router.routes]
+        for path in ("/apps/trainer/strava/connect", "/apps/trainer/strava/callback", "/apps/trainer/strava/disconnect"):
+            self.assertEqual((served.count(path), trainer.count(path)), (1, 1), path)   # only Trainer's, not api.py's
+        db = self.api.db
+        user = db.create_user(f"connect-{uuid.uuid4().hex[:8]}@example.com", "Connect User", "x", "member")
+        conn = db.connect()
+        conn.execute("UPDATE users SET status = 'active' WHERE id = ?", (user,))
+        conn.commit()
+        session = secrets.token_urlsafe(16)
+        db.create_session(user, self.api.hash_session_token(session), (datetime.utcnow() + timedelta(days=1)).isoformat())
+        client = TestClient(self.api.app)
+        client.cookies.set(self.api.SESSION_COOKIE_NAME, session)
+        env = {"STRAVA_CLIENT_ID": "cid", "STRAVA_CLIENT_SECRET": "csecret", "STRAVA_REDIRECT_URI": ""}
+        swapped = []
+
+        def fake_http(url, method="GET", data=None, access_token="", opener=None):
+            swapped.append((url, data["code"], data["grant_type"]))
+            return {"access_token": "a1", "refresh_token": "r1", "expires_at": 9999999999, "athlete": {"id": 4242}}
+
+        with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(strava, "http_json", fake_http):
+            went = client.get("/apps/trainer/strava/connect", follow_redirects=False)
+            self.assertEqual(went.status_code, 303)
+            self.assertTrue(went.headers["location"].startswith(strava.AUTHORIZE_URL))
+            self.assertIn("client_id=cid", went.headers["location"])
+            self.assertIn("strava%2Fcallback", went.headers["location"])
+            state = went.headers["location"].split("state=")[1].split("&")[0].replace("%3A", ":")
+            refused = client.get("/apps/trainer/strava/callback", params={"code": "c", "state": "1:bad"},
+                                 follow_redirects=False)
+            self.assertEqual(refused.status_code, 400)
+            back = client.get("/apps/trainer/strava/callback", params={"code": "c", "state": state,
+                                                                       "scope": "read,activity:read_all"},
+                              follow_redirects=False)
+            self.assertEqual((back.status_code, back.headers["location"]), (303, "/apps/trainer/log?strava_connected=1"))
+            self.assertEqual(swapped, [(strava.TOKEN_URL, "c", "authorization_code")])
+            profile = dict(db.get_trainer_profile(user))
+            self.assertEqual((profile["strava_athlete_id"], profile["strava_refresh_token"]), ("4242", "r1"))
+            gone = client.post("/apps/trainer/strava/disconnect", follow_redirects=False)
+            self.assertEqual((gone.status_code, gone.headers["location"]), (303, "/apps/trainer/log"))
+            self.assertFalse(dict(db.get_trainer_profile(user))["strava_refresh_token"])
+        with unittest.mock.patch.dict(os.environ, {"STRAVA_CLIENT_ID": "", "STRAVA_CLIENT_SECRET": ""}):
+            self.assertEqual(client.get("/apps/trainer/strava/connect", follow_redirects=False).status_code, 400)
 
     def test_log_page_and_export(self):
         import secrets
