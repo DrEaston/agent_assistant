@@ -174,3 +174,9 @@ Merging this plan says yes to steps 1-4. Steps 5 and 6 wait for his answers to 2
   `tests/test_robin_isolation.py` checks, in one temporary database, that notes, search, chat context, the access log and
   conversations stay with one person, that Robin's chat opens with Robin's persona, and that apps not on for Robin are off.
   Robin is test data only. Still open from step 2: hiding apps per person on the live site.
+- Step 4 (evaluation fixtures and runner): `evals/memory/` holds invented cases (`cases.py`, one or more per set:
+  continuity, retrieval, conflict, deletion, privacy, autonomy), a runner for the three set-ups (none, recent, memory)
+  with rule-based grading, leak and irrelevant-recall counts, latency and tokens (`runner.py`), and
+  `python -m evals.memory anthropic openai` for real runs (step 6; costs money, not run by the tests).
+  `tests/test_memory_eval.py` runs it against the fake provider. Not yet covered: a grading model for free-text
+  answers, cross-model continuity compared side by side, and a run of the autonomy cases against Dieter's real tools.
