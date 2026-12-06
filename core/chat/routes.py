@@ -453,7 +453,7 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            post_ready=_setup["post_ready"] if body.get("tests_passed") else None,
                            branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""),
                            progress=str(body.get("progress") or ""), plan_limit=bool(body.get("plan_limit")),
-                           limit_reset=body.get("limit_reset"))
+                           limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"))
     if done and done.get("project_id") and done["status"] in ("replied", "failed"):
         _apply_project_reply(done, body.get("project"))
     if done and done.get("report_id") and body.get("reply") and done["status"] in ("replied", "failed"):
