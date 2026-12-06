@@ -166,6 +166,30 @@ class MemoryFlowTests(unittest.TestCase):
             reset_current_user_id(token)
 
 
+    def test_export_downloads_notes_and_reads_back_in(self):
+        mine = self.browser(0)
+        mine.post("/memory/add", data={"text": "Likes oat milk", "kind": "about", "level": "standard"})
+        mine.post("/memory/add", data={"text": "Sees a specialist for his knee", "kind": "about",
+                                       "level": "restricted"})
+        other = self.browser(1)
+        other.post("/memory/add", data={"text": "Visitor secret", "kind": "about", "level": "standard"})
+        answer = mine.post("/memory/export")
+        self.assertIn("attachment", answer.headers["content-disposition"])
+        texts = [n["text"] for n in answer.json()["notes"]]
+        self.assertEqual(texts, ["Likes oat milk"])  # restricted left out, nobody else's notes
+        self.assertNotIn("specialist", answer.text)
+        self.assertEqual(mine.post("/memory/export", data={"unlock_token": "wrong"}).json()["notes"].__len__(), 1)
+        grant = mine.post("/memory/api/unlock").json()
+        full = mine.post("/memory/export", data={"unlock_token": grant["token"]}).json()
+        self.assertEqual(sorted(n["text"] for n in full["notes"]),
+                         ["Likes oat milk", "Sees a specialist for his knee"])
+        from core.memory.store import read_export
+        self.assertFalse([r for r in read_export(json.dumps(full)) if r.get("problem")])
+        # The other person's grant is no use to this one, and a connector tool can't start an export.
+        self.assertEqual(len(other.post("/memory/export", data={"unlock_token": grant["token"]}).json()["notes"]), 1)
+        signed_out = TestClient(self.api.app, follow_redirects=False).post("/memory/export")
+        self.assertNotIn("notes", signed_out.text[:200] if signed_out.status_code == 200 else "")
+
     def test_restricted_notes_open_only_with_his_unlock(self):
         mine = self.browser(0)
         mine.post("/memory/add", data={"text": "Sees a specialist for his knee", "kind": "about",

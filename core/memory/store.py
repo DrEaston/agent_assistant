@@ -531,6 +531,22 @@ class MemoryStore:
         return planned
 
 
+def export_notes(store, include_restricted=False):
+    """His notes as a file the import reads back (same fields as read_export). Restricted notes only when asked
+    for, and only readable ones. Notes waiting for his check and forgotten notes are left out. Page use only."""
+    notes = [n for n in store.notes() if include_restricted or n["level"] != "restricted"]
+    out = []
+    for n in sorted((n for n in notes if not n.get("locked")), key=lambda n: n["id"]):
+        item = {"id": n.get("external_id") or f"dieter-{n['id']}", "text": n["text"], "kind": n["kind"],
+                "level": n["level"], "source": n["source_label"]}
+        if n.get("observed_on"):
+            item["date"] = n["observed_on"]
+        if n.get("historical"):
+            item["current"] = False
+        out.append(item)
+    return {"format": "dieter-memory-export", "notes": out}
+
+
 def read_export(data):
     """Parse an export: JSON, either a list of notes or {"notes": [...]}. Each note: id (stable), text, kind
     (about / ongoing / moment), and optionally date (YYYY-MM-DD or YYYY-MM), current (false: true then, maybe not

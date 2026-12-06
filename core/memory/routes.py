@@ -17,7 +17,7 @@ from core import ui
 
 from . import connector
 from . import crypto
-from .store import KINDS, LEVELS, MAX_IMPORT_BYTES, MAX_TEXT, UNLOCK_MINUTES, Invalid, read_export
+from .store import KINDS, export_notes, LEVELS, MAX_IMPORT_BYTES, MAX_TEXT, UNLOCK_MINUTES, Invalid, read_export
 
 APP = {"id": "memory", "title": "Memory", "nav_label": "Memory", "accent": "today"}
 
@@ -116,6 +116,18 @@ def memory_add(text: str = Form(""), kind: str = Form("about"), level: str = For
     except Invalid as exc:
         return back(error=str(exc))
     return back("Already remembered." if note.get("already") else "Saved.", anchor=f"#note-{note['id']}")
+
+
+@router.post("/memory/export")
+@on_page
+def memory_export(unlock_token: str = Form("")):
+    """Download his notes as a file. A tap in his browser (a form post; no chat or connector tool reaches this).
+    Restricted notes come only with a live unlock grant from this browser."""
+    store = connector.store()
+    with_restricted = store.is_unlocked(unlock_token)
+    data = export_notes(store, include_restricted=with_restricted)
+    return JSONResponse(data, headers={"Content-Disposition": 'attachment; filename="dieter-memory.json"',
+                                       "Cache-Control": "no-store"})
 
 
 @router.get("/memory/import")
