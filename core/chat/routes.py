@@ -194,6 +194,15 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
             say = "Got it, passing that to Claude."
         chats.add(chat_id, "assistant", say)
         return {"reply": say, "do": [], "building": True}
+    running = builds().active(chat_id)
+    if running and not body.get("ask_dieter") and not body.get("build"):  # a message for the build that's working
+        if private:
+            say = "That was sent while restricted memories were unlocked, so it stays in Dieter. Lock them and send it again so Claude gets it."
+        else:
+            builds().add_message(running[-1]["id"], text)
+            say = "Passing that to Claude; you'll see \"Claude got it\" when it picks it up."
+        chats.add(chat_id, "assistant", say)
+        return {"reply": say, "do": [], "building": True}
     if body.get("build") or addressed_to_claude(text):  # the Build button, or a message to Claude: straight to Claude Code, no model in between
         if private:
             say = "That was sent while restricted memories were unlocked, so it stays in Dieter. Lock them and send it again to hand it to Claude."
@@ -238,6 +247,11 @@ def chat_since(chat_id: int, request: Request, after: int = 0):
     if not _setup["allowed"](request):
         return JSONResponse({"error": "Not available here."}, status_code=403)
     try:
+        store().chat(chat_id)
+        try:
+            builds().restart_overdue(chat_id)
+        except Exception as exc:
+            _log("/chat (redirect)", exc)
         new = [m for m in store().messages(chat_id) if m["id"] > after]
         running = builds().active(chat_id)
     except NotFound:
@@ -248,12 +262,24 @@ def chat_since(chat_id: int, request: Request, after: int = 0):
         row = b._row(r["id"]) or {}
         lines = b.progress_lines(row)
         age = time.time() - float(r["created_at"] or time.time())
-        out.append({"id": r["id"], "status": chat_builds.STATUSES.get(r["status"], r["status"]),
+        unseen, got = b.message_state(r["id"])
+        out.append({"id": r["id"], "message_waiting": unseen, "message_got": got, "status": chat_builds.STATUSES.get(r["status"], r["status"]),
                     "progress": [l["line"] for l in lines],
                     "waiting_answer": bool(row.get("question") and not row.get("answer")),
                     "no_plan_yet": not lines and age > NO_PLAN_SECONDS})
     return {"messages": [{"id": m["id"], "role": m["role"], "text": m["text"], "do": m["actions"]} for m in new],
             "running": out}
+
+
+@router.post("/chat/api/builds/{build_id}/stop")
+def build_stop(build_id: int, request: Request):
+    """The Stop button (his session): cancel the run; what it pushed stays on its branch."""
+    if not _setup["allowed"](request):
+        return JSONResponse({"error": "Not available here."}, status_code=403)
+    build, say = builds().stop(build_id)
+    if not build:
+        return JSONResponse({"error": say}, status_code=404)
+    return {"ok": True, "say": say}
 
 
 # The claude-chat workflow's calls (public paths: they check DIETER_BUILD_TOKEN, never a session).
@@ -465,6 +491,15 @@ def build_answer(build_id: int, x_dieter_build: str = Header("")):
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
     return {"answer": builds().answer_for(build_id)}
+
+
+@router.get("/chat/api/builds/{build_id}/messages")
+def build_messages(build_id: int, x_dieter_build: str = Header("")):
+    """The run asks what he has said since it last looked (marks them delivered)."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    row = builds()._row(build_id) or {}
+    return {"messages": builds().take_messages(build_id), "stopped": row.get("status") == "stopped"}
 
 
 @router.post("/chat/api/builds/{build_id}")
