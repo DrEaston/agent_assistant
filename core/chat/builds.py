@@ -492,7 +492,8 @@ class Builds:
                 return
 
     def codex_checkin(self):
-        """The worker on his PC says it's alive and asks for work. Returns the number of the build to do, or None."""
+        """The worker on his PC says it's alive and asks for work. Returns the number of the build to do, or None.
+        `codex_work()` also says which repository it runs in."""
         from database import reset_current_user_id, set_current_user_id
 
         users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
@@ -518,6 +519,11 @@ class Builds:
             finally:
                 reset_current_user_id(token)
         return None
+
+    def codex_work(self):
+        """checkin plus where the build runs: {"build": number or None, "repo": owner/repo, "" for Dieter's own}."""
+        number = self.codex_checkin()
+        return {"build": number, "repo": ((self._row(number) or {}).get("repo") or "") if number else ""}
 
     def drain(self, user_id):
         """Start queued project builds, oldest first, while fewer than MAX_RUNNING are going and none is already
@@ -708,8 +714,6 @@ class Builds:
                 if not began:
                     for p in projects:
                         key = ("project", p["id"])
-                        if self.paused_until(user_id) and p.get("repo"):
-                            continue  # Codex builds only in Dieter's own repository for now
                         if (key in tried or p["id"] in busy_projects or (p.get("repo") or "").lower() in busy_repos
                                 or not self.project_eligible(p["id"])):
                             continue

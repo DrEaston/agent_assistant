@@ -289,7 +289,7 @@ def codex_checkin(x_dieter_build: str = Header("")):
     """The Codex worker on his PC: "I'm alive; anything for me?" (docs/codex_fallback_plan.md)."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
-    return {"build": builds().codex_checkin()}
+    return builds().codex_work()
 
 
 @router.get("/chat/api/builds/{build_id}")

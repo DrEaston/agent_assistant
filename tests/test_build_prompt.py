@@ -23,6 +23,13 @@ class BuildPromptTests(unittest.TestCase):
         self.assertIn("docs/build_prompt.md", workflow)
         self.assertNotIn("Never commit .dieter-chat.json", workflow)  # no second copy to drift
 
+    def test_other_repo_prompt_matches_the_workflow_template(self):
+        norm = lambda t: " ".join(t.split())
+        doc = norm((ROOT / "docs/build_prompt_repo.md").read_text().split("\n---\n", 1)[1])
+        template = norm((ROOT / "scripts/claude-build.yml").read_text())
+        self.assertNotIn("You're Claude Code", doc)
+        self.assertIn(doc[doc.index("Read .dieter-chat.json"):], template)
+
 
 if __name__ == "__main__":
     unittest.main()
