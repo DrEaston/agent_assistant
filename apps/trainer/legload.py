@@ -6,7 +6,9 @@ top_mps, kind}) and his easy speed. Rule-based, no model training. Output:
 - hard efforts (6 s to 3 min), how many, total seconds, longest (peak effort length);
 - leg load: each effort counts seconds x (how far above easy speed it ran)^2, so ten 20-second strides count for
   more than their few minutes suggest, and a harder effort counts more than a longer easy-ish one;
-- a high-load flag when leg load is well above his own recent sessions.
+- a high-load flag when leg load is well above his own recent sessions;
+- for a real run, peak acceleration: the sharpest 3-second speed rise going into a hard effort (m/s per second), the
+  push-off that GPS pace and Relative Effort both smooth away.
 
 Leg load is descriptive. It is NOT validated against how his legs feel (the capstone dropped that claim), and the
 weights below are set by hand and frozen: they are not fitted to Strava data.
@@ -21,6 +23,8 @@ HIGH_RATIO = 1.5      # "high" = at least 1.5 x the middle of his recent session
 HILL_PER_PERCENT = 0.03   # same rule as speed.py: an uphill effort runs this much harder per % of grade
 SET_REST_SECONDS = 120   # efforts with at most this much rest between them are one set of repeated surges
 FAST_RATIO = 1.3      # "sprint-grade": an effort at 1.3 x easy speed (flat-equivalent) or faster
+ACCEL_SECONDS = 3     # acceleration is the speed rise over this many seconds
+ACCEL_LEAD = 5        # look this many seconds before an effort starts, where the push-off begins
 MIN_HISTORY = 3       # needs this many recent sessions with efforts before it calls anything high
 
 
@@ -59,6 +63,20 @@ def fast_seconds(hard, easy_mps):
     return sum(e["seconds"] for e in hard if flat_speed(e) >= FAST_RATIO * easy_mps)
 
 
+def peak_accel(hard, times, speeds):
+    """Sharpest speed rise (m/s per second, over 3 s) from 5 s before each hard effort to its end; 0.0 when there
+    is none (no efforts, no speed data or only slowing down). Uses the run's smoothed speed, so a single GPS jump
+    doesn't count as a sprint start."""
+    at = {t: v for t, v in zip(times or [], speeds or []) if v is not None}
+    best = 0.0
+    for e in hard:
+        start = int(e.get("at", 0))
+        for t in range(start - ACCEL_LEAD, start + int(e["seconds"]) - ACCEL_SECONDS + 1):
+            if t in at and t + ACCEL_SECONDS in at:
+                best = max(best, (at[t + ACCEL_SECONDS] - at[t]) / ACCEL_SECONDS)
+    return round(best, 2)
+
+
 def score(efforts, easy_mps):
     """{hard_efforts, hard_seconds, peak_seconds, fast_seconds, longest_set, leg_load} for one run (efforts outside 6 s to 3 min are left out:
     long tempo runs and races are endurance load, which Relative Effort already sees)."""
@@ -78,13 +96,16 @@ def is_high(leg_load, recent_loads):
 def score_run(packed, easy_mps):
     """Leg load for a real run from its saved second-by-second series (speed.pack text): the frozen v13 detector
     finds the efforts, speed.add_grades gives each its grade from the run's elevation (none if the run has no
-    elevation: those count as flat), then score(). None when the run has no series."""
+    elevation: those count as flat), then score() plus peak_accel. None when the run has no series."""
     series = speed.unpack(packed)
     if not series.get("t"):
         return None
     efforts, _ = capstone_v13.find_efforts(series["t"], series["v"], series["d"], easy_mps, series.get("laps"))
     speed.add_grades(efforts, series["t"], series["v"], series.get("a"))
-    return score(efforts, easy_mps)
+    out = score(efforts, easy_mps)
+    hard = [e for e in efforts if MIN_SECONDS <= e["seconds"] <= MAX_SECONDS]
+    out["peak_accel"] = peak_accel(hard, series["t"], series["v"])
+    return out
 
 
 def week_scores(db, user_id, run_ids, easy_mps):
