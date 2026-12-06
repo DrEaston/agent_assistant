@@ -38,6 +38,7 @@ IDLE_PER_PROJECT_DAY = 3
 REPORT_PER_DAY = 6  # builds on one report in a day (chaining and the picker together)
 PAUSE_DEFAULT, PAUSE_MAX = 3600, 8 * 86400  # when the plan limit's reset time is unknown, or absurd
 PICKER_ZONE = "America/Phoenix"
+CODEX_ALIVE = 300  # a Codex worker that checked in this recently counts as running (docs/codex_fallback_plan.md)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS dieter_chat_builds (
@@ -192,7 +193,7 @@ class Builds:
             for column, kind in (("report_id", "INTEGER"), ("area", "TEXT DEFAULT ''"), ("rank", "INTEGER DEFAULT 1"),
                                  ("chained", "INTEGER DEFAULT 0"), ("chain_done", "INTEGER DEFAULT 0"),
                                  ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0"),
-                                 ("nothing_built", "INTEGER DEFAULT 0")):
+                                 ("nothing_built", "INTEGER DEFAULT 0"), ("model", "TEXT DEFAULT 'claude'")):
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
             self.db._commit()
@@ -269,8 +270,10 @@ class Builds:
         conn = self._conn()
         work, _ = self.continue_work("chat", chat_id, request, fresh)
         missing = ready()
-        wait = bool(report_id) and not missing and (self.paused_until(get_current_user_id())
-                                                    or self._must_wait(get_current_user_id(), chat_id, area))
+        me = get_current_user_id()
+        codex = self.paused_until(me) and self.keep_working(me) and self.codex_alive(me) and not self.codex_paused_until(me)
+        wait = not missing and (bool(codex) or (bool(report_id) and (self.paused_until(me)
+                                                                     or self._must_wait(me, chat_id, area))))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
                            "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (int(chat_id), get_current_user_id(), str(request or "")[:2000],
@@ -284,6 +287,9 @@ class Builds:
                     + " missing), so Claude can't start this now. It's saved here; the twice-a-day Claude run picks "
                       "up Studio requests in the meantime."}
         if wait:
+            if codex:
+                return {**self._row(build_id), "say": "Claude is paused for its plan limit, so Codex takes this one "
+                                                      "within a minute or two."}
             return {**self._row(build_id), "say": "Claude is busy on other work (at most 3 builds at once, and never "
                     "two on the same area). This one waits its turn and starts by itself."}
         try:
@@ -377,32 +383,113 @@ class Builds:
         self.drain(user_id)
         return self._row(cur.lastrowid)["status"]
 
+    def _blocked(self, row, going):
+        """A queued build can't start now: another going build is on its project, conversation, repo or area."""
+        rows = [self._row(b["id"]) for b in going]
+        if row["project_id"] and any(b.get("project_id") == row["project_id"] for b in rows):
+            return True
+        if any(b["chat_id"] == row["chat_id"] for b in rows):
+            return True
+        if row.get("repo") and any((b.get("repo") or "").lower() == row["repo"].lower() for b in rows):
+            return True  # never two builds in one repo at once
+        area = str(row.get("area") or "").strip().lower()
+        return bool(row["report_id"] and area and any(str(b.get("area") or "").strip().lower() == area
+                                                      for b in rows if b.get("report_id")))
+
+    # --- The Codex lane: while Claude is paused, a worker on his PC builds one at a time (docs/codex_fallback_plan.md) ---
+
+    def codex_alive(self, user_id):
+        try:
+            return float(self.setting(user_id, "codex_seen", "0") or 0) > time.time() - CODEX_ALIVE
+        except ValueError:
+            return False
+
+    def codex_paused_until(self, user_id):
+        try:
+            until = float(self.setting(user_id, "codex_paused_until", "0") or 0)
+        except ValueError:
+            until = 0
+        return until if until > time.time() else 0
+
+    def pause_codex(self, user_id, reset_at=None):
+        """Codex's own limit was reached: only the Codex lane waits (an hour when its reset isn't known)."""
+        now = time.time()
+        try:
+            reset_at = float(reset_at)
+        except (TypeError, ValueError):
+            reset_at = 0
+        until = reset_at if now < reset_at <= now + PAUSE_MAX else now + PAUSE_DEFAULT
+        self.set_setting(user_id, "codex_paused_until", until)
+        return until
+
+    def _hand_to_codex(self, user_id):
+        """Claude is paused: mark the next ready queued build for Codex (left queued; the worker's check-in takes it)
+        when a worker is alive, Codex isn't paused, and none is going or already marked."""
+        if not (self.keep_working(user_id) and self.codex_alive(user_id)) or self.codex_paused_until(user_id):
+            return
+        conn = self._conn()
+        if conn.execute("SELECT 1 FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' AND (status = 'queued' "
+                        "OR (status IN ('starting', 'working') AND created_at > ?))",
+                        (user_id, time.time() - STALE_SECONDS)).fetchone():
+            return
+        going = self.running(user_id)
+        queued = conn.execute("SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
+                              "ORDER BY rank, id", (user_id,)).fetchall()
+        for row in (dict(r) for r in queued):
+            if not self._blocked(row, going):
+                self._set(row["id"], model="codex")
+                return
+
+    def codex_checkin(self):
+        """The worker on his PC says it's alive and asks for work. Returns the number of the build to do, or None."""
+        from database import reset_current_user_id, set_current_user_id
+
+        users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
+        users.add(get_current_user_id())
+        for user_id in users:
+            self.set_setting(user_id, "codex_seen", time.time())
+            token = set_current_user_id(user_id)
+            try:
+                self.drain(user_id)
+                if not self.paused_until(user_id) or self.codex_paused_until(user_id):
+                    continue
+                row = self._conn().execute("SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
+                                           "AND model = 'codex' ORDER BY rank, id LIMIT 1", (user_id,)).fetchone()
+                if row:
+                    build = self._row(row["id"])
+                    if build["project_id"]:
+                        work, _ = self.continue_work("project", build["project_id"], build["request"])
+                    else:
+                        work, _ = self.continue_work("chat", build["chat_id"], build["request"])
+                    self._set(row["id"], work_id=work["id"] if work else None, status="starting", created_at=time.time())
+                    return row["id"]
+            finally:
+                reset_current_user_id(token)
+        return None
+
     def drain(self, user_id):
         """Start queued project builds, oldest first, while fewer than MAX_RUNNING are going and none is already
         working the same project (it would be two on one branch). Called when an answer arrives and when a build ends."""
         from database import reset_current_user_id, set_current_user_id
 
         if self.paused_until(user_id):
-            return  # the Claude plan's limit was reached: everything waits for its reset
+            self._hand_to_codex(user_id)  # Claude's plan limit was reached: Codex may take the next one
+            return
+        self._conn().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE user_id = ? AND status = 'queued' "
+                             "AND model = 'codex'", (user_id,))  # Claude is back: queued builds return to it
+        self.db._commit()
         token = set_current_user_id(user_id)
         try:
             # report builds by priority (high first), then oldest; project builds by age
             queued = self._conn().execute("SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
                                           "ORDER BY rank, id", (user_id,)).fetchall()
             for row in (dict(r) for r in queued):
+                if row.get("model") == "codex":
+                    continue  # waiting for the Codex worker
                 going = self.running(user_id)
                 if len(going) >= MAX_RUNNING:
                     break
-                rows = [self._row(b["id"]) for b in going]
-                if row["project_id"] and any(b.get("project_id") == row["project_id"] for b in rows):
-                    continue
-                if any(b["chat_id"] == row["chat_id"] for b in rows):
-                    continue
-                if row.get("repo") and any((b.get("repo") or "").lower() == row["repo"].lower() for b in rows):
-                    continue  # never two builds in one repo at once
-                area = str(row.get("area") or "").strip().lower()
-                if row["report_id"] and area and any(str(b.get("area") or "").strip().lower() == area
-                                                     for b in rows if b.get("report_id")):
+                if self._blocked(row, going):
                     continue
                 if row["project_id"]:
                     work, _ = self.continue_work("project", row["project_id"], row["request"])
@@ -460,7 +547,16 @@ class Builds:
             from datetime import datetime
             from zoneinfo import ZoneInfo
 
-            text = "Paused: Claude plan limit, resumes ~" + datetime.fromtimestamp(until, ZoneInfo(PICKER_ZONE)).strftime("%H:%M")
+            def at(t):
+                return datetime.fromtimestamp(t, ZoneInfo(PICKER_ZONE)).strftime("%H:%M")
+
+            text = "Paused: Claude plan limit, resumes ~" + at(until)
+            if self.keep_working(user_id) and self.codex_alive(user_id):
+                text = ("Claude paused until ~" + at(until) + " - Codex's limit is reached too, resumes ~"
+                        + at(self.codex_paused_until(user_id))) if self.codex_paused_until(user_id) else \
+                       "Claude paused until ~" + at(until) + " - Codex is building"
+            elif self.keep_working(user_id) and self.setting(user_id, "codex_seen", "0") != "0":
+                text += " (the Codex worker on your PC isn't running, so builds wait)"
         return {"on": self.keep_working(user_id), "paused": text,
                 "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed"}
 
@@ -763,7 +859,10 @@ class Builds:
             fields["nothing_built"] = 1  # the picker leaves this report alone until he starts it himself
         if plan_limit and fields.get("status") == "failed":
             fields["plan_limit"] = 1  # not the build's fault: it doesn't count towards "failed twice"
-            self.pause_for_limit(build["user_id"], limit_reset)
+            if build.get("model") == "codex":
+                self.pause_codex(build["user_id"], limit_reset)  # only the Codex lane waits
+            else:
+                self.pause_for_limit(build["user_id"], limit_reset)
         if fields:
             self._set(build_id, **fields)
         if reply and status != "failed":
@@ -773,7 +872,10 @@ class Builds:
 
             token = set_current_user_id(build["user_id"])
             try:
-                self.chats.add(build["chat_id"], "assistant", str(reply)[:8000],
+                said = str(reply)[:8000]
+                if build.get("model") == "codex" and status != "failed":
+                    said += "\n\n(Built by Codex.)"
+                self.chats.add(build["chat_id"], "assistant", said,
                                actions=[{"type": "build", "pull_request": fields.get("pull_request"),
                                          "run_url": fields.get("run_url", build["run_url"])}])
                 if pull_request and title and post_ready:
