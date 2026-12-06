@@ -107,7 +107,18 @@ class StudioStore:
 
     # ------------------------------------------------------------ reading
 
+    def settle_waiting(self):
+        """Waiting on you only while a report has an open question for him: any Waiting report without one goes back
+        to In progress (a next step that's a Claude session isn't his to do)."""
+        rows = self._conn().execute(
+            "SELECT id FROM app_feedback_reports WHERE status = 'waiting' AND id NOT IN "
+            "(SELECT report_id FROM studio_questions WHERE answered_at IS NULL)").fetchall()
+        for row in rows:
+            self.set_status(row["id"], "in_progress", "No open question for Curtis, so back to In progress.")
+        return len(rows)
+
     def reports(self, which="active"):
+        self.settle_waiting()
         sql = "SELECT * FROM app_feedback_reports"
         params = ()
         if which == "active":
@@ -127,6 +138,7 @@ class StudioStore:
         return shaped
 
     def report(self, report_id):
+        self.settle_waiting()
         row = self._conn().execute("SELECT * FROM app_feedback_reports WHERE id = ?", (report_id,)).fetchone()
         return self._shape(row, self._order_map(), self._open_question_counts(), self._done_ids()) if row else None
 

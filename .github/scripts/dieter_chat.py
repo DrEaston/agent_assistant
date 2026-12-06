@@ -136,6 +136,7 @@ def reply():
                     "title": out.get("title") or "", "what": out.get("what") or "", "tests_passed": passed,
                     "branch": out.get("branch") or "", "notes": out.get("notes") or "",
                     "project": out.get("project") if isinstance(out.get("project"), dict) else None,
+                    "report_status": out.get("report_status") or "", "status_note": out.get("status_note") or "",
                     "question": out.get("question") if isinstance(out.get("question"), (dict, str)) else None})
     print(f"Build {BUILD}: replied" + (f", pull request #{number}" if number else "") + ".")
 
