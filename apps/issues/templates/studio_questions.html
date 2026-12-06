@@ -33,6 +33,7 @@
     </div>
     <p class="title">{{ card.question }}</p>
     {% if card.context %}<p class="muted small">{{ card.context }}</p>{% endif %}
+    {% if card.preview %}<p><a href="{{ card.preview }}">Open preview</a></p>{% endif %}
     <form method="post" action="/apps/issues/questions/{{ card.id }}/answer" class="stack">
       <input type="hidden" name="skip" value="{{ skip }}">
       <input type="hidden" name="answered" value="{{ answered }}">

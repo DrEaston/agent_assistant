@@ -197,3 +197,10 @@ class OpenPullRequestsTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": ""}):
             self.assertEqual(builds.open_pull_requests(now=5000), [])
         builds._PR_CACHE.update(at=0.0, items=[])
+class PreviewQuestionTests(unittest.TestCase):
+    def test_existing_studio_question_links_to_preview(self):
+        item = {"app": "studio", "kind": "question",
+                "title": "#68: Look at the Trainer preview for PR #206: OK to merge?"}
+        result = now.build_now(builds=[], questions=[], for_you=[item], startables=[])
+        self.assertEqual(result["needs"][0]["preview"],
+                         "https://pr-206---dieter-preview-2hu6ba6ata-uc.a.run.app")
