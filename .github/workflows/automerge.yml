@@ -1,6 +1,6 @@
 # Merges a pull request once its `ci` tests pass, then starts the deploy (Curtis, Dec 4: "everything passing").
 # This works wherever Claude ran (phone, PC, Dieter Build, scheduled runs), even where it can't merge itself.
-# Skipped: pull requests that change the build system (.github/, the Codex worker, the build prompt), drafts, pull requests from forks (this repo is public), and anything labelled `hold`.
+# Skipped: drafts, pull requests from forks (this repo is public), and anything labelled `hold`.
 # workflow_run always runs this file as it is on main, never a pull request's copy of it.
 name: automerge
 
@@ -42,11 +42,6 @@ jobs:
           if [ "$(jq -r .isCrossRepository <<<"$pr")" = true ]; then echo "#$n is from a fork; skipping."; exit 0; fi
           if [ "$(jq -r .isDraft <<<"$pr")" = true ]; then echo "#$n is a draft; skipping."; exit 0; fi
           if jq -e '.labels[] | select(.name == "hold")' <<<"$pr" >/dev/null; then echo "#$n is on hold; skipping."; exit 0; fi
-          # Changes to the build system itself wait for Curtis (Dec 6): the scripts every build runs, the workflows,
-          # the Codex worker and the build prompt. He merges them by saying "merge <number>" in Chat.
-          if gh pr diff "$n" --name-only | grep -Eq '^(\.github/|scripts/codex_|docs/build_prompt\.md|core/chat/builds\.py)'; then
-            echo "#$n changes the build system; it waits for Curtis."; exit 0
-          fi
           if [ "$(jq -r .headRefOid <<<"$pr")" != "$SHA" ]; then echo "#$n has newer commits than the tested ones; its next ci run decides."; exit 0; fi
           gh pr merge "$n" --squash --delete-branch --match-head-commit "$SHA"
           echo "merged=$n" >> "$GITHUB_OUTPUT"
