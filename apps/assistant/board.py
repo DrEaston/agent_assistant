@@ -38,7 +38,15 @@ CREATE TABLE IF NOT EXISTS assistant_claude_runs (
     summary TEXT DEFAULT '',
     project_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS assistant_claude_sessions (
+    user_id INTEGER NOT NULL,
+    project_id INTEGER NOT NULL,
+    started_at REAL,
+    PRIMARY KEY (user_id, project_id)
+);
 """
+
+SESSION_MAX_AGE = 3 * 3600  # a session that never said it finished stops showing as running after this
 
 
 class Invalid(ValueError):
@@ -135,6 +143,31 @@ class Board:
         conn.execute("INSERT INTO assistant_claude_runs (user_id, at, summary, project_id) VALUES (?, ?, ?, ?)",
                      (self._user(), time.time(), summary, project_id))
         self.db._commit()
+
+    def start_session(self, project_id):
+        """A Claude session says it started on a project, so Now shows it as running."""
+        self._project(project_id)
+        self._conn().execute("INSERT OR REPLACE INTO assistant_claude_sessions (user_id, project_id, started_at) "
+                             "VALUES (?, ?, ?)", (self._user(), project_id, time.time()))
+        self.db._commit()
+
+    def finish_session(self, project_id):
+        self._conn().execute("DELETE FROM assistant_claude_sessions WHERE user_id = ? AND project_id = ?",
+                             (self._user(), project_id))
+        self.db._commit()
+
+    def running_sessions(self):
+        """Claude sessions that started and haven't finished: [{project_id, project, started_at}]."""
+        rows = self._conn().execute("SELECT * FROM assistant_claude_sessions WHERE user_id = ? AND started_at > ? "
+                                    "ORDER BY started_at DESC", (self._user(), time.time() - SESSION_MAX_AGE)).fetchall()
+        out = []
+        for r in rows:
+            try:
+                name = self._project(r["project_id"])["name"]
+            except Invalid:
+                continue
+            out.append({"project_id": r["project_id"], "project": name, "started_at": r["started_at"]})
+        return out
 
     def last_runs(self, limit=3):
         rows = self._conn().execute(

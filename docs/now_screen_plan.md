@@ -168,4 +168,6 @@ the last one, and in quiet hours (9 pm to 7 am). This step waits for his answer 
 - Open pull requests (Dec 5): every open pull request in the repository, read from GitHub with `DIETER_GITHUB_TOKEN`
   (cached a minute, `core/chat/builds.py` `open_pull_requests`), listed on Now and as the first 3 in the Board's Now
   block. If the token can't read pull requests (it needs "Pull requests: read"), the section is left out.
-- Still to do: Claude sessions log "started"/"finished" so they show as running.
+- Claude sessions (Dec 6): `assistant_log_session` with `status: "started"` shows "Claude session: <project>" under
+  Running on Now (table `assistant_claude_sessions`, additive); the finishing call clears it, and a session that never
+  finishes drops off after 3 hours.

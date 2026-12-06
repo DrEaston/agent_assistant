@@ -184,6 +184,17 @@ class LogSessionTests(unittest.TestCase):
         self.assertEqual(self.connector.board().state(self.trainer)["waiting_on"], "claude")
         self.assertEqual(self.connector.board().last_runs()[0]["project_id"], self.trainer)
 
+    def test_started_session_shows_running_until_finished(self):
+        out = self.connector.log_session({"project": "Trainer", "status": "started"})
+        self.assertTrue(out["started"])
+        self.assertEqual([r["project"] for r in self.connector.board().running_sessions()], ["Trainer"])
+        from apps.assistant import now
+        data = now.build_now(builds=[], for_you=[], questions=[], startables=[],
+                             sessions=self.connector.board().running_sessions())
+        self.assertEqual(data["running"][0]["title"], "Claude session: Trainer")
+        self.connector.log_session({"project": "Trainer", "done": "Did it"})
+        self.assertEqual(self.connector.board().running_sessions(), [])
+
     def test_leaves_waiting_alone_when_not_given(self):
         self.connector.board().set_waiting(self.trainer, "you", "x")
         self.connector.log_session({"project": "Trainer", "done": "Did a thing"})

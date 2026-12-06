@@ -74,6 +74,13 @@ def claude_report(args):
 
 def log_session(args):
     """One step for "log this on <project>": a note, the next action, who it's waiting on, and the Board line."""
+    status = args.get("status") or "finished"
+    if status not in ("started", "finished"):
+        raise ToolError("status is started or finished.")
+    if status == "started":
+        project = _find_project(args.get("project"))
+        _board_call(lambda: board().start_session(project["id"]))
+        return {"started": True, "project": project["name"], "note": "Shows as running on Now until you log it finished."}
     done = " ".join(str(args.get("done") or "").split())[:1500]
     if not done:
         raise ToolError("What was done?")
@@ -93,6 +100,7 @@ def log_session(args):
     elif waiting:
         _board_call(lambda: board().set_waiting(project["id"], waiting, ""))
     _board_call(lambda: board().report(f"{project['name']}: {done}"[:600], project["id"]))
+    _board_call(lambda: board().finish_session(project["id"]))
     return {"logged": True, "project": project["name"], "url": site_url(f"/projects/{project['id']}"),
             "next_action_added": bool(following),
             "waiting_on": "you" if question else (waiting or "unchanged")}
@@ -464,12 +472,15 @@ def tools():
              "Save work done in this chat onto one of his projects in one step: a note (what was done, what's next), "
              "the next action, who it's waiting on, and a line on his Board. project is its name (or id). Use it when "
              "he says 'log this on <project>' and at the end of a piece of work. question (optional) goes to his For "
-             "you list and makes the project wait on him.", log_session,
+             "you list and makes the project wait on him. At the start of a session on a project, call it with status "
+             "'started' (nothing else needed) so Now shows it running; the finishing call clears it.", log_session,
              {"project": {"type": "string", "description": "A name like 'Trainer', or its id."},
               "done": {"type": "string", "description": "What was done."},
               "next": {"type": "string", "description": "What's next (optional)."},
               "waiting_on": {"type": "string", "enum": ["you", "claude", "nobody"]},
-              "question": {"type": "string"}}, ("project", "done"), claude_only=True),
+              "question": {"type": "string"},
+              "status": {"type": "string", "enum": ["started", "finished"], "description": "started = show it running."}},
+             ("project",), claude_only=True),
         Tool("assistant_add_todo", "Add a to-do", "A to-do or reminder, optionally on a date.", add_todo,
              {"title": {"type": "string"}, "date": DATE, "notes": {"type": "string"}}, ("title",)),
         Tool("assistant_update_todo", "Change a to-do", "New title, date (empty clears it) or notes.", update_todo,
