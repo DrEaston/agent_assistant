@@ -35,6 +35,12 @@ class LegLoadTests(unittest.TestCase):
         self.assertEqual(legload.score([e(0), e(500)], 2.8)["longest_set"], 1)
         self.assertEqual(legload.score([], 2.8)["longest_set"], 0)
 
+    def test_fast_seconds_counts_only_sprint_grade_efforts(self):
+        efforts = [{"at": 0, "seconds": 10, "avg_mps": 5.0}, {"at": 100, "seconds": 30, "avg_mps": 3.6}]
+        got = legload.score(efforts, 3.0)
+        self.assertEqual(got["fast_seconds"], 10)
+        self.assertEqual(legload.score(efforts, None)["fast_seconds"], 0)
+
     def test_long_efforts_are_endurance_not_leg_load(self):
         out = legload.score([{"seconds": 1200, "avg_mps": 4.5}, {"seconds": 20, "avg_mps": 5.3}], 2.8)
         self.assertEqual((out["hard_efforts"], out["hard_seconds"], out["peak_seconds"]), (1, 20, 20))

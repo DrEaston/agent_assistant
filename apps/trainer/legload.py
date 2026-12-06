@@ -20,6 +20,7 @@ MIN_SECONDS, MAX_SECONDS = 6, 180
 HIGH_RATIO = 1.5      # "high" = at least 1.5 x the middle of his recent sessions' leg load
 HILL_PER_PERCENT = 0.03   # same rule as speed.py: an uphill effort runs this much harder per % of grade
 SET_REST_SECONDS = 120   # efforts with at most this much rest between them are one set of repeated surges
+FAST_RATIO = 1.3      # "sprint-grade": an effort at 1.3 x easy speed (flat-equivalent) or faster
 MIN_HISTORY = 3       # needs this many recent sessions with efforts before it calls anything high
 
 
@@ -50,12 +51,21 @@ def longest_set(hard):
     return best
 
 
+def fast_seconds(hard, easy_mps):
+    """Seconds spent in efforts at sprint-grade speed (1.3 x easy speed or more, flat-equivalent): the time at
+    the top end, apart from moderate hard efforts."""
+    if not easy_mps or easy_mps <= 0:
+        return 0
+    return sum(e["seconds"] for e in hard if flat_speed(e) >= FAST_RATIO * easy_mps)
+
+
 def score(efforts, easy_mps):
-    """{hard_efforts, hard_seconds, peak_seconds, longest_set, leg_load} for one run (efforts outside 6 s to 3 min are left out:
+    """{hard_efforts, hard_seconds, peak_seconds, fast_seconds, longest_set, leg_load} for one run (efforts outside 6 s to 3 min are left out:
     long tempo runs and races are endurance load, which Relative Effort already sees)."""
     hard = [e for e in efforts or [] if MIN_SECONDS <= e["seconds"] <= MAX_SECONDS]
     return {"hard_efforts": len(hard), "hard_seconds": sum(e["seconds"] for e in hard),
-            "peak_seconds": max((e["seconds"] for e in hard), default=0), "longest_set": longest_set(hard),
+            "peak_seconds": max((e["seconds"] for e in hard), default=0),
+            "fast_seconds": fast_seconds(hard, easy_mps), "longest_set": longest_set(hard),
             "leg_load": round(sum(effort_load(e, easy_mps) for e in hard), 1)}
 
 
