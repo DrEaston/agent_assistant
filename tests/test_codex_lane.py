@@ -51,6 +51,26 @@ class CodexLaneTests(unittest.TestCase):
         self.assertEqual(self.b.codex_checkin(), second)
         self.assertEqual(self.dispatched, [])  # the workflow never started
 
+    def test_the_build_that_hits_claudes_limit_is_requeued_for_codex(self):
+        self.alive()
+        build = self.queue("a")
+        self.assertEqual(self.dispatched, [build])
+
+        self.b.update(build, status="failed", reply="Claude's plan limit was reached.", plan_limit=True,
+                      limit_reset=time.time() + 7200)
+
+        row = self.b._row(build)
+        self.assertEqual((row["status"], row["model"], row["plan_limit"]), ("queued", "codex", 1))
+        self.assertEqual(self.b.codex_checkin(), build)
+
+    def test_a_claude_limit_build_waits_queued_until_the_worker_checks_in(self):
+        build = self.queue("a")
+        self.b.update(build, status="failed", reply="Claude's plan limit was reached.", plan_limit=True,
+                      limit_reset=time.time() + 7200)
+
+        self.assertEqual(self.b._row(build)["status"], "queued")
+        self.assertEqual(self.b.codex_checkin(), build)
+
     def test_a_project_in_another_repo_goes_to_codex_with_its_repo(self):
         self.alive()
         self.b.pause_for_limit(1, time.time() + 7200)
