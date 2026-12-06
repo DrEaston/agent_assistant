@@ -81,6 +81,28 @@ class LegLoadTests(unittest.TestCase):
         speeds = [2.0, 2.0, 2.0, 6.0] + [3.0] * 96   # a jump at the start, no effort there
         self.assertEqual(legload.peak_accel([{"at": 50, "seconds": 20, "avg_mps": 3.0}], times, speeds), 0.0)
 
+    def test_hr_response_reads_past_the_end_of_a_short_effort(self):
+        times = list(range(80))
+        hr = [140] * 20 + [141 + i for i in range(40)] + [180] * 20   # HR climbs through and after a 20 s effort
+        effort = [{"at": 20, "seconds": 20, "avg_mps": 5.5}]
+        got = legload.hr_response(effort, times, hr)
+        self.assertEqual(got["hr_rise"], 40.0)   # 140 before, 180 at the peak
+        self.assertEqual(got["hr_lag"], 50)   # peaked 30 s after it ended, not at its end
+        self.assertGreater(got["hr_rise"], legload.hr_response(effort, times[:41], hr[:41])["hr_rise"])
+        self.assertIsNone(legload.hr_response(effort, times, [None] * 80))
+        self.assertIsNone(legload.hr_response([], times, hr))
+
+    def test_real_run_with_heart_rate_gets_hr_response(self):
+        times, speeds, dists = stream([(600, 2.8)] + [(20, 5.3), (60, 2.2)] * 4)
+        s = {"t": times, "v": [round(v * 100) for v in speeds], "d": [round(d * 10) for d in dists],
+             "hr": [140 + i // 20 for i in range(len(times))]}
+        packed = base64.b64encode(zlib.compress(json.dumps(s).encode())).decode()
+        got = legload.score_run(packed, 2.8)
+        self.assertGreater(got["hr_rise"], 0)
+        s.pop("hr")
+        packed = base64.b64encode(zlib.compress(json.dumps(s).encode())).decode()
+        self.assertNotIn("hr_rise", legload.score_run(packed, 2.8))
+
 
 if __name__ == "__main__":
     unittest.main()
