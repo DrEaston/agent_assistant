@@ -58,12 +58,16 @@ def _running(builds, now):
     return rows
 
 
-def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away=(), now=None):
+def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away=(), sessions=(), now=None):
     """The three sections. builds: running Chat builds; for_you: For you items; questions: the Board's open
     questions ([{project_id, project, question, since}]); startables: add_startable items; away: projects whose
     work lives on his PC and have a next action ([{id, name, next, lives_label}]): Claude's builds can't reach them."""
     now = now or time.time()
     running = _running(builds, now)
+    for s in sessions:
+        mins = max(int((now - (s.get("started_at") or now)) / 60), 0)
+        running.append({"title": f"Claude session: {s['project']}", "progress": "", "chat_url": f"/projects/{s['project_id']}",
+                        "pull_request": None, "status": f"working {mins} min" if mins else "working", "report_id": None})
     running_reports = {r["report_id"] for r in running if r["report_id"]}
 
     needs = []
