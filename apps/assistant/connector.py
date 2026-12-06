@@ -47,6 +47,16 @@ def board_view(args):
             "board": site_url("/apps/assistant/board")}
 
 
+def codex_status(args):
+    from core.chat import routes as chat_routes
+    from database import get_current_user_id
+
+    user_id = get_current_user_id()
+    if user_id is None:
+        raise ToolError("Sign in to Dieter first.")
+    return chat_routes.builds().codex_status(user_id)
+
+
 def ask(args):
     project = _board_call(lambda: board().ask(_notify(), args.get("project_id"), args.get("question"), args.get("minutes")))
     return {"asked": True, "project": project["name"],
@@ -446,6 +456,9 @@ DATE = {"type": "string", "description": "YYYY-MM-DD, or empty for no date."}
 
 def tools():
     return ToolSet("assistant", [
+        Tool("assistant_codex_status", "Codex worker and builds",
+             "Read when the PC worker last checked in, its paused state, and recent Codex builds with their "
+             "status and pull request. A check-in does not mean it claimed a build.", codex_status, {}, read_only=True),
         Tool("assistant_list_todos", "To-dos", "Open to-dos (date, notes), and today's date. include_done adds recently "
              "finished ones.", list_todos, {"include_done": {"type": "boolean"}}, read_only=True),
         Tool("assistant_board", "The work board",
