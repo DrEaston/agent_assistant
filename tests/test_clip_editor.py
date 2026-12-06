@@ -159,3 +159,40 @@ class SavedClipTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExportTests(unittest.TestCase):
+    @staticmethod
+    def dot(colour):
+        from PIL import Image
+        image = Image.new("RGBA", (40, 40), (0, 0, 0, 0))
+        image.paste(Image.new("RGBA", (20, 20), colour), (10, 15))
+        return image
+
+    def test_sprite_sheet_and_timing(self):
+        from core.mascot import export
+        pics = {"a": self.dot((255, 0, 0, 255)), "b": self.dot((0, 255, 0, 255))}
+        clip = {"name": "Blink", "mode": "pingpong", "steps": [
+            {"id": "a", "ms": 30}, {"id": "b", "ms": 40}, {"id": "a", "ms": 50}, {"id": "mix__a__b__1__1", "ms": 20}]}
+        timing, pages = export.build(clip, pics.__getitem__)
+        self.assertEqual(timing["pages"], 1)
+        self.assertEqual(len(pages), 1)
+        self.assertEqual([s["ms"] for s in timing["sequence"]], [30, 40, 50, 20, 50, 40])
+        self.assertEqual((timing["sequence"][0]["x"], timing["sequence"][1]["x"]), (0, timing["frame_size"]))
+        self.assertEqual(timing["sequence"][0], {**timing["sequence"][4], "ms": 30})  # same sprite reused
+        self.assertEqual(timing["total_ms"], 230)
+
+    def test_empty_picture_is_explained(self):
+        from PIL import Image
+        from core.mascot import export
+        blank = Image.new("RGBA", (10, 10), (0, 0, 0, 0))
+        with self.assertRaises(ValueError):
+            export.build({"name": "x", "mode": "once", "steps": [{"id": "a", "ms": 30}]}, lambda i: blank)
+
+    def test_saved_clip_page_links_to_the_export(self):
+        env = ui.templates(Path(editor.__file__).parent / "templates")
+        saved = [{"id": "clip-1", "name": "B", "mode": "once", "steps": [{"id": "med-a", "ms": 50}], "total_ms": 50}]
+        page = env.get_template("mascot_editor.html").render(
+            app=mascot_routes.APP, page_url="/media/lab/editor", frames=editor.frames_of(LIBRARY), presets={},
+            modes=editor.MODES, saved=saved, message="", error="")
+        self.assertIn("/media/lab/editor/export/clip-1.json", page)
