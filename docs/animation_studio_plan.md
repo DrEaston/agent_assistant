@@ -27,6 +27,7 @@ only the eyes, mouth or head changed), and Dieter lines them up and strings them
    in-between by cross-fading a chosen number of steps, and shows the new score. Nothing is saved over kept art.
 4. **Export.** A saved clip downloads as a sprite sheet + timing file (what the player draws) and as an animated
    WebP, so it can go anywhere else Dieter needs him.
+4b. **Player (built).** `core/ui/static/dieter-clip-player.js`: `DieterClip.load(id)` then `.play(canvas)` draws a saved clip from its timing file and sprite sheet.
 5. **Put them in the app** (the project's later action): idle blink, kitchen wake-up and talking use the same player
    through the existing signals. Not part of this plan's first steps.
 
