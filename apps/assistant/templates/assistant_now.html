@@ -13,6 +13,7 @@
       <div class="grow stack">
         <a href="{{ n.url }}"><strong>{{ n.title }}</strong></a>
         {% if n.detail %}<div class="small muted">{{ n.detail }}</div>{% endif %}
+        {% if n.preview %}<a href="{{ n.preview }}">Open preview</a>{% endif %}
         {% if n.minutes %}<div class="small muted">about {{ n.minutes }} min</div>{% endif %}
         {% if n.answer_project %}
         <form method="post" action="/apps/assistant/now/answer" class="row">
