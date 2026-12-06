@@ -114,9 +114,9 @@ class AlwaysOnTests(unittest.TestCase):
         with mock.patch.object(chat_builds, "IDLE_PER_DAY", 1):
             self.assertEqual(self.pick([{"id": 5, "area": "A"}, {"id": 6, "area": "B"}]), 1)
 
-    def test_a_project_is_picked_three_times_a_day_at_most(self):
+    def test_a_project_is_picked_at_most_its_daily_limit(self):
         with mock.patch.object(chat_builds, "MAX_RUNNING", 9):
-            for _ in range(5):
+            for _ in range(chat_builds.IDLE_PER_PROJECT_DAY + 2):
                 self.pick(projects=[{"id": 1, "name": "P"}])
                 for b in list(self.builds.running(1)):
                     self.builds.update(b["id"], reply="Done.")

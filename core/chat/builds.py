@@ -34,8 +34,8 @@ NAMED_PR = re.compile(r"(?:\bon|#|pull request|\bpr)\s*#?(\d{1,6})\b", re.I)
 PROGRESS_GAP, PROGRESS_KEEP = 5, 30
 STALE_SECONDS = 2 * 3600  # a run that never called back
 IDLE_PER_DAY = 100  # builds the picker starts by itself in a day, across everything (Studio #69; 100 from Dec 6, his call)
-IDLE_PER_PROJECT_DAY = 3
-REPORT_PER_DAY = 6  # builds on one report in a day (chaining and the picker together)
+IDLE_PER_PROJECT_DAY = 6  # doubled Dec 6, his call
+REPORT_PER_DAY = 12  # builds on one report in a day (chaining and the picker together; doubled Dec 6, his call)
 PAUSE_DEFAULT, PAUSE_MAX = 3600, 8 * 86400  # when the plan limit's reset time is unknown, or absurd
 PICKER_ZONE = "America/Phoenix"
 CODEX_ALIVE = 300  # a Codex worker that checked in this recently counts as running (docs/codex_fallback_plan.md)
@@ -662,7 +662,7 @@ class Builds:
 
     # --- Chaining: a merged step starts the report's next one (docs/answer_restarts_plan.md, step 5) ---
 
-    CHAIN_PER_DAY = 6
+    CHAIN_PER_DAY = 12  # doubled Dec 6, his call
 
     def chain_sweep(self, user_id, next_step):
         """Look at finished report builds whose pull request has gone in. next_step(report_id) starts that report's
