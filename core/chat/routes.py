@@ -71,7 +71,8 @@ def store():
 
 
 def builds():
-    return chat_builds.Builds(_setup["db"], store(), dispatch=_setup["dispatch"], pr_state=_setup.get("pr_state"))
+    return chat_builds.Builds(_setup["db"], store(), dispatch=_setup["dispatch"], pr_state=_setup.get("pr_state"),
+                              cancel=_setup.get("cancel"), find_branch=_setup.get("find_branch"))
 
 
 def _render(template, request, **context):

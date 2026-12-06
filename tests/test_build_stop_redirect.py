@@ -111,11 +111,13 @@ class RouteTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.answered = []
-        routes.configure(self.db, lambda *a, **k: self.answered.append(a) or {"reply": "Dieter says hi"})
+        patch = mock.patch.dict(routes._setup, {
+            "db": self.db, "answer": lambda *a, **k: self.answered.append(a) or {"reply": "Dieter says hi"},
+            "dispatch": lambda *a: None, "cancel": lambda *a, **k: None, "find_branch": lambda *a, **k: "",
+            "allowed": lambda request: True, "private": lambda unlock: False, "pr_state": lambda work: "open"})
+        patch.start()
+        self.addCleanup(patch.stop)
         self.routes = routes
-        routes.builds().dispatch = lambda *a: None
-        routes.builds().cancel = lambda *a, **k: None
-        routes.builds().find_branch = lambda *a, **k: ""
         app = FastAPI()
         app.include_router(routes.router)
         self.client = TestClient(app)
