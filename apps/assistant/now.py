@@ -52,7 +52,8 @@ def _running(builds, now):
             last = (json.loads(b.get("progress") or "[]") or [{}])[-1].get("line", "")
         except (ValueError, AttributeError, IndexError):
             last = ""
-        rows.append({"title": title, "progress": last, "chat_url": f"/chat/{b['chat_id']}", "pull_request": b.get("pull_request"),
+        rows.append({"title": title, "runner": "Codex" if b.get("model") == "codex" else "Claude",
+                     "progress": last, "chat_url": f"/chat/{b['chat_id']}", "pull_request": b.get("pull_request"),
                      "status": "starting" if b["status"] == "starting" else f"working {mins} min" if mins else "working",
                      "report_id": int(m.group(1)) if (m := STUDIO_TITLE.match(title)) else None})
     return rows
