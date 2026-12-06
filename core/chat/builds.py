@@ -40,6 +40,11 @@ REPORT_PER_DAY = 12  # builds on one report in a day (chaining and the picker to
 PAUSE_DEFAULT, PAUSE_MAX = 3600, 8 * 86400  # when the plan limit's reset time is unknown, or absurd
 PICKER_ZONE = "America/Phoenix"
 CODEX_ALIVE = 300  # a Codex worker that checked in this recently counts as running (docs/codex_fallback_plan.md)
+# Claude's limit doesn't always say so in words (Dec 6: ten builds failed in under a minute each, all read as ordinary
+# failures, so nothing went to Codex). This many Claude builds in a row failing this fast counts as the limit.
+QUICK_FAIL_SECONDS, LIMIT_STREAK, LIMIT_STREAK_WINDOW = 180, 3, 3600
+GENERIC_FAIL = "didn't finish this one"  # the run's own words when Claude produced nothing (.github/scripts/dieter_chat.py)
+FORGIVE_WINDOW = 24 * 3600  # how far back "Claude was out" clears quick failures from "failed twice"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS dieter_chat_builds (
@@ -621,6 +626,50 @@ class Builds:
         self.set_setting(user_id, "paused_until", until)
         return until
 
+    def _looks_like_limit(self, build):
+        """This Claude build just failed fast, and so did the LIMIT_STREAK - 1 Claude builds before it, all within the
+        last LIMIT_STREAK_WINDOW, with no Claude build finishing in between: that's the plan's limit."""
+        now = time.time()
+        if now - float(build["created_at"] or now) > QUICK_FAIL_SECONDS:
+            return False
+        rows = self._conn().execute(
+            "SELECT status, plan_limit, created_at, updated_at FROM dieter_chat_builds WHERE user_id = ? AND id < ? "
+            "AND model = 'claude' AND status IN ('replied', 'failed') ORDER BY id DESC LIMIT ?",
+            (build["user_id"], build["id"], LIMIT_STREAK - 1)).fetchall()
+        return len(rows) == LIMIT_STREAK - 1 and all(
+            r["status"] == "failed" and r["created_at"] > now - LIMIT_STREAK_WINDOW
+            and (r["updated_at"] or 0) - (r["created_at"] or 0) <= QUICK_FAIL_SECONDS for r in rows)
+
+    def forgive_quick_failures(self, user_id, within=FORGIVE_WINDOW):
+        """Claude was out: its fast failures in this window were the limit, not the work. Marked as plan-limit runs so
+        they don't make anything "failed twice" (stuck). Returns how many."""
+        cur = self._conn().execute(
+            "UPDATE dieter_chat_builds SET plan_limit = 1 WHERE user_id = ? AND model = 'claude' AND status = 'failed' "
+            "AND plan_limit = 0 AND created_at > ? AND updated_at - created_at <= ?",
+            (user_id, time.time() - within, QUICK_FAIL_SECONDS))
+        self.db._commit()
+        return cur.rowcount
+
+    def handoff_all(self, user_id):
+        """"Claude's out" (one tap on Now, or the connector): pause Claude, clear its fast failures from "stuck", and
+        queue the latest failed Claude build of each report, project or chat from the last day for Codex. Returns
+        {"queued": [build ids], "forgiven": n, "claude_paused_until": t}."""
+        if user_id is None:
+            raise ValueError("Sign in to Dieter first.")
+        forgiven = self.forgive_quick_failures(user_id)
+        until = self.paused_until(user_id) or self.pause_for_limit(user_id)
+        rows = self._conn().execute(
+            "SELECT id FROM dieter_chat_builds WHERE user_id = ? AND model = 'claude' AND status = 'failed' "
+            "AND created_at > ? ORDER BY id DESC", (user_id, time.time() - FORGIVE_WINDOW)).fetchall()
+        queued = []
+        for r in rows:
+            try:
+                self.handoff_after_limit(user_id, r["id"])
+                queued.append(r["id"])
+            except ValueError:
+                continue  # a newer build on the same thing exists: that one is the one to continue
+        return {"queued": queued, "forgiven": forgiven, "claude_paused_until": until}
+
     def handoff_after_limit(self, user_id, build_id):
         """Retry one failed Claude build after its owner confirms a plan limit."""
         if user_id is None:
@@ -718,6 +767,8 @@ class Builds:
         last = self._latest_for("project_id", project_id)
         if last and last["status"] in ("queued", "starting", "working") and last["created_at"] > time.time() - STALE_SECONDS:
             return False
+        if last and last["status"] == "replied" and last.get("pull_request") and                 self._pr_for_build(last) not in ("merged", "closed"):
+            return False  # its pull request is still open (or GitHub can't say): wait for it, don't build on it again
         return (not self.failed_twice(project_id=project_id)
                 and self._count("project_id = ? AND idle = 1", (int(project_id),)) < IDLE_PER_PROJECT_DAY)
 
@@ -1128,6 +1179,10 @@ class Builds:
         if reply and status != "failed" and not pull_request and not build["pull_request"] and nothing_to_build(reply):
             fields["nothing_built"] = 1  # the picker leaves this report alone until he starts it himself
         handoff_to_codex = False
+        if (not plan_limit and fields.get("status") == "failed" and build.get("model") != "codex"
+                and GENERIC_FAIL in str(reply or "") and self._looks_like_limit(build)):
+            plan_limit = True  # three quick failures in a row: Claude's limit, whatever the run's output said
+            self.forgive_quick_failures(build["user_id"], within=LIMIT_STREAK_WINDOW)
         if plan_limit and fields.get("status") == "failed":
             fields["plan_limit"] = 1  # not the build's fault: it doesn't count towards "failed twice"
             if build.get("model") == "codex":
