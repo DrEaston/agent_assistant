@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from core.media import connector as media
 
-from . import editor, frames as fr, lab, library
+from . import editor, export, frames as fr, lab, library
 from .store import ClipStore, Invalid
 
 APP = {"id": "media", "title": "Media", "nav_label": "Media", "accent": "today"}
@@ -148,3 +148,37 @@ def editor_save(name: str = Form(""), mode: str = Form("once"), steps: str = For
 def editor_delete(clip_id: str = Form("")):
     clips().delete(clip_id)
     return _back(done="Deleted that clip.")
+
+
+def _exported(clip_id):
+    clip = clips().get(clip_id)
+    if not clip:
+        return None, None, None
+    try:
+        timing, pages = export.build(clip, _image)
+    except Exception as exc:
+        return clip, None, str(exc)
+    return clip, (timing, pages), None
+
+
+@router.get("/media/lab/editor/export/{clip_id}.json")
+def export_timing(clip_id: str):
+    """The clip's timing file: where each sprite is and how long it shows."""
+    clip, got, error = _exported(clip_id)
+    if not clip:
+        return Response(status_code=404)
+    if not got:
+        return JSONResponse({"error": error}, status_code=422)
+    timing, _ = got
+    timing["sheets"] = [f"/media/lab/editor/export/{clip_id}-{n}.webp" for n in range(timing["pages"])]
+    return JSONResponse(timing, headers={"Content-Disposition": f'attachment; filename="{clip_id}.json"'})
+
+
+@router.get("/media/lab/editor/export/{clip_id}-{page}.webp")
+def export_sheet(clip_id: str, page: int):
+    """One page of the clip's sprite sheet (up to 16 sprites, 4 across)."""
+    clip, got, _ = _exported(clip_id)
+    if not got or not 0 <= page < len(got[1]):
+        return Response(status_code=404)
+    return Response(got[1][page], media_type="image/webp",
+                    headers={"Content-Disposition": f'attachment; filename="{clip_id}-{page}.webp"'})
