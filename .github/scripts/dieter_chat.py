@@ -75,13 +75,13 @@ def checkout():
         work = {}
     branch = str(work.get("branch") or "")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,100}", branch):
-        print("New work: staying on main.")
+        print("New work: staying on the default branch.")
         return
     fetched = subprocess.run(["git", "fetch", "origin", branch], capture_output=True).returncode == 0
     if fetched and subprocess.run(["git", "checkout", "-B", branch, "FETCH_HEAD"], capture_output=True).returncode == 0:
         print("Continuing earlier work: on its branch.")
     else:
-        print("The earlier branch is gone: staying on main.")
+        print("The earlier branch is gone: staying on the default branch.")
 
 
 LIMIT_WORDS = re.compile(r"usage limit|plan limit|limit reached|hit your limit|rate limit", re.I)
