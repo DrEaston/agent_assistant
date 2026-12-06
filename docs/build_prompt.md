@@ -1,7 +1,7 @@
 # The build prompt (any model)
 
 Every build Dieter starts from Chat, Start now or Always on is done by following this file: Claude Code today
-(`.github/workflows/claude-chat.yml` still carries its own copy until the workflow is pointed here), and Codex when it carries on while the Claude plan is out
+(`.github/workflows/claude-chat.yml` points here), and Codex when it carries on while the Claude plan is out
 (`docs/codex_fallback_plan.md`). The reply format below is what `.github/scripts/dieter_chat.py` reads, so change
 them together.
 
