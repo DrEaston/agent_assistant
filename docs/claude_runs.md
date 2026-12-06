@@ -39,7 +39,8 @@ When Claude's plan is out, Codex (or any agent) can do a run by these same steps
    (`studio_set_status` with a note). Tick off a finished action
    (`assistant_complete_project_action`) or add the next one. `assistant_set_waiting`: `nobody` when the next step
    is ready, `you` when he has to do or decide something.
-6. **Need him? Ask, don't guess.** On a Studio report: `studio_ask`, one call per decision, with 2-4 short options
+6. **Need him? Ask, don't guess.** On a Studio report: `studio_ask` (in a build: `"question"` in
+   `.dieter-reply.json`; a question only in the reply text is caught as a fallback, but loses its options), one call per decision, with 2-4 short options
    he can tap and the one you recommend. Never leave decisions only as a numbered list at the end of a plan doc:
    ask each one with `studio_ask` too. The report shows Waiting on you until he answers; his answers are in
    `studio_get_report` (`questions`). On a project: `assistant_ask` with one clear question. Either reaches his Give `minutes` (how long he will need; whole number) on `assistant_ask`, and on `studio_ready_to_merge` (3 for a change, 10 for a plan), so the Now screen can add them up.
@@ -60,7 +61,8 @@ instead of the four separate calls. Dieter's tools are deferred: search for the 
   outside Dieter and those repos, the work is notes and documents on the project, and questions for him.
 - Commit raw data (`data/`, `runs/`, weights, recordings) or print file contents from his private repos into logs.
 - When work is blocked on something only he can do (a token, a setting, a sign-in, a purchase), ask it with
-  `studio_ask` (or the reply's numbered question), saying exactly what to click and what it unblocks, so it reaches For
+  `studio_ask` (in a build, which has no `studio_ask`: the reply file's `"question"`, which Dieter turns into the
+  same For you question), saying exactly what to click and what it unblocks, so it reaches For
   you and Now with a push the same day. Don't end silently or retry in 1-minute builds.
 - Push straight to `main`, or merge a pull request before its `ci` check has passed.
 - Spend money, change cloud settings or secrets, delete data, or send anything to other people.
