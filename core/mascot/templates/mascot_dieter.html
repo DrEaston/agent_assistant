@@ -1,0 +1,66 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Dieter · Media{% endblock %}
+{% block content %}
+{{ ui.page_header("Dieter", crumbs=(("Media", "/media"), ("Animation lab", "/media/lab")), sub="Dieter's own page: watch the clips you've saved, as they get made.") }}
+<main class="wrap">
+  {% if not saved %}
+  {{ ui.empty("No clips yet. Save one in the Clip editor and it shows up here.") }}
+  <p class="section"><a href="/media/lab/editor">Open the Clip editor</a></p>
+  {% else %}
+  {% call ui.section("Watch") %}
+  <div class="card stack">
+    <canvas class="stage" id="stage" width="512" height="512" aria-label="Dieter"></canvas>
+    <div class="spread"><strong id="now">Pick a clip</strong><span class="small muted" id="status"></span></div>
+    <div class="row">
+      <button type="button" class="primary" id="play">Play</button>
+      <button type="button" class="quiet" id="stop">Stop</button>
+      <label class="row small"><input type="checkbox" id="loop"> Keep looping</label>
+    </div>
+  </div>
+  {% endcall %}
+  {% call ui.section("Clips") %}
+  <div class="stack">
+    {% for c in saved %}
+    <div class="card row spread">
+      <span><strong>{{ c.name }}</strong> <span class="small muted num">{{ c.total_ms }} ms</span></span>
+      <button type="button" class="quiet" data-clip="{{ c.id }}" data-name="{{ c.name }}" data-loops="{{ 'yes' if c.mode != 'once' else '' }}">Watch</button>
+    </div>
+    {% endfor %}
+  </div>
+  <p class="small"><a href="/media/lab/editor">Clip editor</a> <span class="muted">make or change a clip</span></p>
+  {% endcall %}
+  {% endif %}
+</main>
+<script src="{{ asset_url("dieter-clip-player.js") }}"></script>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const buttons = document.querySelectorAll("[data-clip]");
+  if (!buttons.length) return;
+  const loaded = {};
+  let current = null, active = null;
+  async function pick(button) {
+    const id = button.dataset.clip;
+    $("status").textContent = "Loading…";
+    try {
+      loaded[id] = loaded[id] || await DieterClip.load(id);
+    } catch (e) { $("status").textContent = "Couldn't load that clip."; return; }
+    if (current) current.stop();
+    current = loaded[id]; active = button;
+    $("now").textContent = button.dataset.name;
+    $("loop").checked = !!button.dataset.loops;
+    $("status").textContent = "";
+    play();
+  }
+  function play() {
+    if (!current) return;
+    current.play($("stage"), { loop: $("loop").checked });
+  }
+  buttons.forEach((b) => b.addEventListener("click", () => pick(b)));
+  $("play").addEventListener("click", play);
+  $("stop").addEventListener("click", () => { if (current) current.stop(); });
+  $("loop").addEventListener("change", () => { if (current) play(); });
+})();
+</script>
+{% endblock %}

@@ -69,6 +69,13 @@ def frames_page(request: Request):
     return HTMLResponse(page)
 
 
+@router.get("/media/dieter")
+def dieter_page():
+    """Dieter's own page: watch the saved clips (Curtis, Dec 6: start with his own page while he's made)."""
+    page = _templates.get_template("mascot_dieter.html").render(app=APP, page_url="/media/dieter", saved=clips().list())
+    return HTMLResponse(page)
+
+
 @router.get("/media/lab/editor")
 def editor_page(request: Request):
     built = library.build(media.store())
