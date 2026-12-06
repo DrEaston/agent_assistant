@@ -247,10 +247,15 @@ class WebhookPageTests(unittest.TestCase):
         import secrets
         from datetime import datetime, timedelta
         from apps.trainer import routes
-        paths = [getattr(r, "path", "") for r in self.api.app.routes]
+        def every_path(found):   # newer FastAPI keeps included routers nested
+            out = []
+            for r in found:
+                inner = getattr(r, "original_router", None)
+                out += every_path(inner.routes) if inner is not None else [getattr(r, "path", "")]
+            return out
+        served, trainer = every_path(self.api.app.routes), [r.path for r in routes.router.routes]
         for path in ("/apps/trainer/strava/connect", "/apps/trainer/strava/callback", "/apps/trainer/strava/disconnect"):
-            self.assertEqual(paths.count(path), 1, path)
-            self.assertIn(path, [r.path for r in routes.router.routes])
+            self.assertEqual((served.count(path), trainer.count(path)), (1, 1), path)   # only Trainer's, not api.py's
         db = self.api.db
         user = db.create_user(f"connect-{uuid.uuid4().hex[:8]}@example.com", "Connect User", "x", "member")
         conn = db.connect()
