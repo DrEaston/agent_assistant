@@ -42,7 +42,7 @@ class WorkerTests(unittest.TestCase):
         folder = Done(out=str(Path(self.tmp.name)) + "\n")
         with mock.patch.dict(os.environ, {"DIETER_CODEX": ""}), \
                 mock.patch.object(worker.shutil, "which", return_value=None), \
-                mock.patch.object(worker.os, "name", "nt"), \
+                mock.patch.object(worker.sys, "platform", "win32"), \
                 mock.patch.object(worker.subprocess, "run", return_value=folder):
             exe = Path(self.tmp.name) / "app" / "resources" / "codex.exe"
             exe.parent.mkdir(parents=True)
