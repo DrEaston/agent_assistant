@@ -220,6 +220,37 @@ class StudioTests(unittest.TestCase):
         notify.after_post = None  # no push in tests
         return notify
 
+    def test_a_waiting_report_with_no_open_question_goes_back_to_in_progress(self):
+        report_id = self.add_report()
+        store = routes.store()
+        store.set_status(report_id, "waiting", "Next is a session on his PC.")
+        self.assertEqual(store.report(report_id)["status"], "in_progress")
+        q = store.ask(report_id, "Which?", ["A", "B"])
+        self.assertEqual(store.report(report_id)["status"], "waiting")
+        store.answer(q["id"], "A")
+        self.assertEqual(store.report(report_id)["status"], "in_progress")
+
+    def test_a_builds_reply_can_close_a_report_or_ask(self):
+        from core.chat import routes as chat_routes
+
+        report_id = self.add_report()
+        store = routes.store()
+        store.set_status(report_id, "in_progress")
+        build = {"id": 1, "user_id": 1, "report_id": report_id, "pull_request": None}
+        with mock.patch.object(chat_routes, "_log"):
+            self.assertIsNone(chat_routes._apply_report_status(build, "", "ignored", None))
+            self.assertEqual(store.report(report_id)["status"], "in_progress")
+            # waiting without a question stays In progress
+            chat_routes._apply_report_status(build, "waiting", "Needs a PC session.", None)
+            self.assertEqual(store.report(report_id)["status"], "in_progress")
+            # done with its own open pull request is refused
+            chat_routes._apply_report_status(dict(build, pull_request=5), "done", "x", None)
+            self.assertEqual(store.report(report_id)["status"], "in_progress")
+            chat_routes._apply_report_status(build, "done", "PRs merged, deploy ok. Reopen if it breaks.", None)
+        report = store.report(report_id)
+        self.assertEqual(report["status"], "done")
+        self.assertIn("Reopen if it breaks", json.dumps(report, default=str))
+
     def test_a_question_makes_the_report_wait_on_him_and_his_answer_sends_it_back(self):
         from unittest import mock
 

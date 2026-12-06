@@ -41,7 +41,12 @@ When Claude's plan is out, Codex (or any agent) can do a run by these same steps
    is ready, `you` when he has to do or decide something.
 6. **Need him? Ask, don't guess.** On a Studio report: `studio_ask` (in a build: `"question"` in
    `.dieter-reply.json`; a question only in the reply text is caught as a fallback, but loses its options), one call per decision, with 2-4 short options
-   he can tap and the one you recommend. Never leave decisions only as a numbered list at the end of a plan doc:
+   he can tap and the one you recommend. A report is Waiting on you only while it has an open question for him: if the next step is a Claude session
+   on his PC, keep it In progress and say so in the note (Studio also flips a Waiting report with no open question
+   back to In progress). A build with no Dieter tools sets a report's state in `.dieter-reply.json`:
+   `"report_status"`: `done` (everything live: check the pull requests are merged and the last deploy succeeded; the
+   `"status_note"` says what you checked and "reopen if ..."), `waiting` (with a `"question"`) or `in_progress`.
+   Never leave decisions only as a numbered list at the end of a plan doc:
    ask each one with `studio_ask` too. The report shows Waiting on you until he answers; his answers are in
    `studio_get_report` (`questions`). On a project: `assistant_ask` with one clear question. Either reaches his Give `minutes` (how long he will need; whole number) on `assistant_ask`, and on `studio_ready_to_merge` (3 for a change, 10 for a plan), so the Now screen can add them up.
    phone; the next run reads his answer. Then move on to something else or stop. When you send a new request,
