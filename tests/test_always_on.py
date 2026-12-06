@@ -135,6 +135,16 @@ class PlanLimitDetectionTests(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
+    def test_the_merged_pull_request_is_found_from_the_branch(self):
+        script = self.script()
+        with mock.patch.object(script, "github", return_value=[{"number": 9, "merged_at": None},
+                                                               {"number": 8, "merged_at": "2026-12-06T03:00:00Z"}]) as gh:
+            self.assertEqual(script.merged_pull_request("chat-79-codex-lane"), 8)
+        self.assertIn("head=DrEaston:chat-79-codex-lane", gh.call_args.args[0])
+        self.assertIsNone(script.merged_pull_request("bad branch;rm"))
+        with mock.patch.object(script, "github", side_effect=OSError):
+            self.assertIsNone(script.merged_pull_request("chat-1-x"))
+
     def test_limit_message_and_reset_time(self):
         script = self.script()
         self.assertEqual(script.limit_info("x" * 9000 + "Claude AI usage limit reached|1790000000"), (True, 1790000000))

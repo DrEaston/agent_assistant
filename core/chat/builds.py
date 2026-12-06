@@ -838,7 +838,8 @@ class Builds:
         return True
 
     def update(self, build_id, status="", reply="", pull_request=None, run_url="", title="", what="",
-               post_ready=None, branch="", notes="", progress="", plan_limit=False, limit_reset=None):
+               post_ready=None, branch="", notes="", progress="", plan_limit=False, limit_reset=None,
+               merged_pull_request=None):
         """The workflow calling back: progress, or its reply (added to the conversation as Dieter's). A pull request
         whose tests passed goes in his For you list (post_ready(user_id, number, title, what))."""
         build = self._row(build_id)
@@ -851,6 +852,11 @@ class Builds:
             fields["run_url"] = str(run_url)[:300]
         if pull_request:
             fields["pull_request"] = int(pull_request)
+        elif merged_pull_request and reply and status != "failed":
+            try:  # merged by the run itself: kept so chaining starts the next step (no "ready to merge" for it)
+                fields["pull_request"] = int(merged_pull_request)
+            except (TypeError, ValueError):
+                pass
         if reply:
             fields["status"] = "failed" if status == "failed" else "replied"
         elif status in ("working", "failed"):
