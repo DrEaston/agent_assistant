@@ -174,3 +174,17 @@ def relative_effort_gap(runs):
     for r in rows:
         r["missed"] = bool(r.get("leg_load") and r["leg_load"] > med_load and r["re_per_min"] <= med_re)
     return {"runs": rows, "median_re_per_min": med_re, "median_leg_load": med_load}
+
+
+def week_relative_effort(db, user_id, leg):
+    """The Relative Effort comparison for a week's page. leg: the week_scores result. Returns the relative_effort_gap
+    result with each run's id, or {} when the week has too few runs with a Relative Effort."""
+    if not leg or not leg.get("runs"):
+        return {}
+    ids = list(leg["runs"])
+    rows = db.connect().execute(
+        f"SELECT external_id, suffer_score, moving_time_seconds FROM trainer_imported_workouts WHERE user_id = ? "
+        f"AND external_id IN ({', '.join('?' * len(ids))})", [user_id, *ids]).fetchall()
+    runs = [{"id": r["external_id"], "minutes": (r["moving_time_seconds"] or 0) / 60, "suffer_score": r["suffer_score"],
+             "leg_load": leg["runs"][r["external_id"]]["leg_load"]} for r in rows]
+    return relative_effort_gap(runs)

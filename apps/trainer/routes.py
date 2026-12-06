@@ -429,6 +429,7 @@ def speed_week(monday: str):
     load = legload.week_scores(_state["db"], get_current_user_id(), [r["id"] for r in week["runs"]],
                                speed.easy_speed(_state["db"], get_current_user_id(), start + timedelta(days=6)))
     return render("trainer_speed_week.html", title=label, label=label, w=week, start=start, leg=load,
+                  gap=legload.week_relative_effort(_state["db"], get_current_user_id(), load),
                   prev=(start - timedelta(weeks=1)).isoformat(), next=(start + timedelta(weeks=1)).isoformat(),
                   current=BASE, page_url=f"{BASE}/speed/{start.isoformat()}")
 

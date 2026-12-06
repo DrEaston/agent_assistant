@@ -18,6 +18,16 @@
     {% if w.how_over %}{% call ui.banner("warn" if w.how_over == "well over" else "info") %}<strong>{{ w.times_line }}× the safe limit, {{ w.how_over }}.</strong>{% if w.how_over == "well over" %} A jump like that is where injuries tend to come from; build up to it over a few weeks.{% endif %}{% endcall %}{% endif %}
   </div>
 
+  {% if gap and gap.runs|selectattr("missed")|list %}
+  {% call ui.section("Strava may have missed these") %}
+  <div class="card stack">
+    <p class="small muted">Your legs got a lot from these runs, but Strava's Relative Effort rated them like an easy run.</p>
+    {% for r in gap.runs if r.missed %}<a class="link-row" href="/apps/trainer/run/{{ r.id }}"><span class="label-stack"><span class="title">Leg load {{ r.leg_load }}</span>
+      <span class="small">Relative Effort {{ r.suffer_score|round|int }} ({{ r.re_per_min }} a minute)</span></span><span class="chev" aria-hidden="true">›</span></a>{% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
+
   {% call ui.section("Runs") %}
   {% if w.runs %}
   <div class="card flush">
