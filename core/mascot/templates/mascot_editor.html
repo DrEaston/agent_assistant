@@ -65,8 +65,12 @@
   const data = JSON.parse($("data").textContent);
   const byId = {}; data.frames.forEach((f) => { byId[f.id] = f; });
   const images = {};
+  function info(id) {
+    if (!byId[id] && /^mix__/.test(id)) byId[id] = { id, label: "in-between (cross-fade)", file: "/media/lab/editor/mix/" + id + ".webp" };
+    return byId[id];
+  }
   function image(id) {
-    if (!images[id]) { const im = new Image(); im.src = byId[id].file; im.onload = () => draw(); images[id] = im; }
+    if (!images[id]) { const im = new Image(); im.src = info(id).file; im.onload = () => draw(); images[id] = im; }
     return images[id];
   }
   const canvas = $("stage"), ctx = canvas.getContext("2d");
@@ -89,6 +93,7 @@
   function row(step) {
     const div = document.createElement("div"); div.className = "step-row";
     const sel = document.createElement("select"); sel.setAttribute("aria-label", "Frame");
+    if (/^mix__/.test(step.id)) { const o = document.createElement("option"); o.value = step.id; o.textContent = info(step.id).label; sel.appendChild(o); }
     data.frames.forEach((f) => { const o = document.createElement("option"); o.value = f.id; o.textContent = f.label; sel.appendChild(o); });
     sel.value = step.id;
     const ms = document.createElement("input"); ms.type = "number"; ms.min = 20; ms.max = 5000; ms.step = 10; ms.value = step.ms; ms.setAttribute("aria-label", "Milliseconds");
@@ -98,8 +103,36 @@
     rm.addEventListener("click", () => { steps = steps.filter((s) => s !== step); stop(); render(); });
     div.append(sel, ms, rm); return div;
   }
+  function join(a, b, at) {
+    const note = document.createElement("div"); note.className = "small muted";
+    note.textContent = "Checking the join…";
+    fetch("/media/lab/editor/seams?ids=" + encodeURIComponent(a.id + "," + b.id)).then((r) => r.json()).then(([j]) => {
+      if (!document.body.contains(note)) return;
+      if (!j || j.seam === null) { note.textContent = "Couldn't score this join."; return; }
+      const word = { ok: "smooth", look: "worth a look", jump: "a visible jump" }[j.verdict];
+      note.textContent = `Join score ${j.seam}: ${word}.`;
+      if (j.verdict === "ok") return;
+      const n = document.createElement("select"); n.setAttribute("aria-label", "In-betweens");
+      [1, 2, 3, 4].forEach((k) => { const o = document.createElement("option"); o.value = k; o.textContent = k + (k === 1 ? " in-between" : " in-betweens"); n.appendChild(o); });
+      n.value = 2;
+      const add = document.createElement("button"); add.type = "button"; add.className = "quiet"; add.textContent = "Cross-fade";
+      add.addEventListener("click", async () => {
+        const q = new URLSearchParams({ a: a.id, b: b.id, n: n.value, ms: 40 });
+        const extra = await (await fetch("/media/lab/editor/between?" + q)).json();
+        steps.splice(at + 1, 0, ...extra.map((e) => ({ id: e.id, ms: e.ms }))); stop(); render();
+      });
+      note.append(" ", n, " ", add);
+    }).catch(() => { note.textContent = ""; });
+    return note;
+  }
   function render() {
-    $("steps").replaceChildren(...steps.map(row));
+    const rows = [];
+    steps.forEach((s, i) => {
+      rows.push(row(s));
+      const next = steps[i + 1];
+      if (next && s.id !== next.id && !/^mix__/.test(s.id) && !/^mix__/.test(next.id)) rows.push(join(s, next, i));
+    });
+    $("steps").replaceChildren(...rows);
     const ms = steps.reduce((a, s) => a + s.ms, 0);
     $("total").textContent = steps.length ? `${steps.length} frames · ${ms} ms` : "";
   }
@@ -116,7 +149,7 @@
     (function tick() {
       at += 1;
       if (at >= seq.length) { if (!plan.loops) { at = seq.length - 1; stop(); return; } at = 0; }
-      $("now").textContent = `${byId[seq[at].id].label} · ${seq[at].ms} ms`;
+      $("now").textContent = `${info(seq[at].id).label} · ${seq[at].ms} ms`;
       draw();
       timer = setTimeout(tick, seq[at].ms / speed);
     })();
@@ -142,7 +175,7 @@
   });
   document.querySelectorAll("[data-load]").forEach((b) => b.addEventListener("click", () => {
     const c = data.saved.find((x) => x.id === b.dataset.load); if (!c) return;
-    steps = c.steps.filter((s) => byId[s.id]).map((s) => ({ id: s.id, ms: s.ms }));
+    steps = c.steps.filter((s) => info(s.id)).map((s) => ({ id: s.id, ms: s.ms }));
     $("mode").value = c.mode; $("f-name").value = c.name; $("f-id").value = c.id; stop(); render();
     $("presetnote").textContent = steps.length < c.steps.length ? "Some frames of this clip are no longer kept in Media." : "";
     window.scrollTo({ top: 0, behavior: "smooth" });
