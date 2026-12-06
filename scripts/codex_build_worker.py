@@ -58,7 +58,7 @@ def codex_exe():
     found = shutil.which("codex")
     if found:
         return found
-    if os.name == "nt":
+    if sys.platform == "win32":
         try:
             folder = subprocess.run(["powershell", "-NoProfile", "-Command",
                                      "(Get-AppxPackage OpenAI.Codex).InstallLocation"],
