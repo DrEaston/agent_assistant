@@ -7,6 +7,7 @@ dropped signal); a message already answered gets the same answer back, one alrea
 """
 
 import re
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, Body, Header, Request
@@ -20,6 +21,7 @@ from .store import ChatStore, NotFound
 APP = {"id": "chat", "title": "Chat", "nav_label": "Chat", "accent": "today"}
 HISTORY = 30  # messages the model sees
 
+NO_PLAN_SECONDS = 180  # no plan line this long into a build: the page says so
 router = APIRouter()
 _templates = ui.templates(Path(__file__).parent / "templates")
 _setup = {"db": None, "answer": None, "allowed": lambda request: True, "private": lambda unlock: False,
@@ -183,6 +185,15 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
     private = bool(_setup["private"](unlock))
     if not done:
         chats.add(chat_id, "user", text, private=private, client_id=client_id)
+    waiting = builds().waiting(chat_id)
+    if waiting:  # a running build asked him something: this message is the answer, not a new request
+        if private:
+            say = "That was sent while restricted memories were unlocked, so it stays in Dieter. Lock them and answer again so Claude gets it."
+        else:
+            builds().answer(waiting["id"], text)
+            say = "Got it, passing that to Claude."
+        chats.add(chat_id, "assistant", say)
+        return {"reply": say, "do": [], "building": True}
     if body.get("build") or addressed_to_claude(text):  # the Build button, or a message to Claude: straight to Claude Code, no model in between
         if private:
             say = "That was sent while restricted memories were unlocked, so it stays in Dieter. Lock them and send it again to hand it to Claude."
@@ -231,9 +242,18 @@ def chat_since(chat_id: int, request: Request, after: int = 0):
         running = builds().active(chat_id)
     except NotFound:
         return JSONResponse({"error": "That conversation isn't here any more."}, status_code=404)
+    b = builds()
+    out = []
+    for r in running:
+        row = b._row(r["id"]) or {}
+        lines = b.progress_lines(row)
+        age = time.time() - float(r["created_at"] or time.time())
+        out.append({"id": r["id"], "status": chat_builds.STATUSES.get(r["status"], r["status"]),
+                    "progress": [l["line"] for l in lines],
+                    "waiting_answer": bool(row.get("question") and not row.get("answer")),
+                    "no_plan_yet": not lines and age > NO_PLAN_SECONDS})
     return {"messages": [{"id": m["id"], "role": m["role"], "text": m["text"], "do": m["actions"]} for m in new],
-            "running": [{"id": b["id"], "status": chat_builds.STATUSES.get(b["status"], b["status"])}
-                        for b in running]}
+            "running": out}
 
 
 # The claude-chat workflow's calls (public paths: they check DIETER_BUILD_TOKEN, never a session).
@@ -439,10 +459,21 @@ def sweep_idle(user_id):
         return 0
 
 
+@router.get("/chat/api/builds/{build_id}/answer")
+def build_answer(build_id: int, x_dieter_build: str = Header("")):
+    """The run waiting for his answer to its question asks here."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    return {"answer": builds().answer_for(build_id)}
+
+
 @router.post("/chat/api/builds/{build_id}")
 def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = Header("")):
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
+    if isinstance(body.get("ask"), dict):
+        ok = builds().ask(build_id, body["ask"].get("question"), body["ask"].get("options"))
+        return {"ok": ok}
     try:
         number = int(body.get("pull_request") or 0) or None
     except (TypeError, ValueError):

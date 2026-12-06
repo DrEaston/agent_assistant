@@ -141,7 +141,12 @@ FOLLOW_UP_NOTE = (
     "you work. Post one with `python .github/scripts/dieter_chat.py progress \"<line>\"` (one plain sentence under "
     "100 characters, no code, nothing personal): first the plan, before you change any file (what you understood, "
     "where the change goes, what you're leaving out); then when you choose between two ways or leave something out, "
-    "when tests fail and what you try, and when you open or update the pull request.")
+    "when tests fail and what you try, and when you open or update the pull request. "
+    "Asking him mid-build: if you need his decision to go on (not for passwords, keys or spending money), run "
+    "`python .github/scripts/dieter_chat.py ask \"<one short question>\" \"<choice>\" \"<choice>\"` (choices "
+    "optional). It waits up to 10 minutes and prints his answer: carry on with it. If it prints \"no answer\", "
+    "write your notes (asked what, stopped before what), push your branch, and finish with the question as your "
+    "reply; his answer will continue this same work in a new run.")
 
 
 def _pr_state(work):
@@ -190,7 +195,8 @@ class Builds:
             if "progress" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN progress TEXT DEFAULT ''")
             have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}
-            for column, kind in (("report_id", "INTEGER"), ("area", "TEXT DEFAULT ''"), ("rank", "INTEGER DEFAULT 1"),
+            for column, kind in (("question", "TEXT DEFAULT ''"), ("answer", "TEXT DEFAULT ''"),
+                                 ("report_id", "INTEGER"), ("area", "TEXT DEFAULT ''"), ("rank", "INTEGER DEFAULT 1"),
                                  ("chained", "INTEGER DEFAULT 0"), ("chain_done", "INTEGER DEFAULT 0"),
                                  ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0"),
                                  ("nothing_built", "INTEGER DEFAULT 0"), ("model", "TEXT DEFAULT 'claude'")):
@@ -837,6 +843,54 @@ class Builds:
         lines.append({"at": now, "line": line})
         self._set(build_id, progress=json.dumps(lines[-PROGRESS_KEEP:]))
         return True
+
+    def progress_lines(self, build):
+        """The lines Claude posted, as [{at, line}] (oldest first)."""
+        try:
+            lines = json.loads((build or {}).get("progress") or "[]")
+        except ValueError:
+            return []
+        return [l for l in lines if isinstance(l, dict) and l.get("line")]
+
+    def ask(self, build_id, question, options=None):
+        """Claude asks him something mid-build (docs/build_followups_plan.md, part 4): the question goes in the
+        conversation, and his next message there is the answer. Returns whether it was posted."""
+        question = " ".join(str(question or "").split())[:600]
+        build = self._row(build_id)
+        if not question or not build or build["status"] not in ("starting", "working"):
+            return False
+        options = [" ".join(str(o).split())[:80] for o in (options or []) if str(o).strip()][:4]
+        self._set(build_id, question=question, answer="")
+        from database import reset_current_user_id, set_current_user_id
+
+        token = set_current_user_id(build["user_id"])
+        try:
+            self.chats.add(build["chat_id"], "assistant", "Claude asks: " + question,
+                           actions=[{"type": "question", "build": int(build_id), "options": options}])
+        finally:
+            reset_current_user_id(token)
+        return True
+
+    def waiting(self, chat_id):
+        """A running build of this conversation that's waiting for his answer, or None."""
+        for b in self.active(chat_id):
+            row = self._row(b["id"])
+            if row and row.get("question") and not row.get("answer"):
+                return row
+        return None
+
+    def answer(self, build_id, text):
+        """His answer to the question a running build asked."""
+        text = str(text or "").strip()[:2000]
+        if not text:
+            return False
+        self._set(build_id, answer=text)
+        return True
+
+    def answer_for(self, build_id):
+        """What the run is waiting for: his answer, or None while there's none."""
+        row = self._row(build_id)
+        return (row.get("answer") or None) if row else None
 
     def update(self, build_id, status="", reply="", pull_request=None, run_url="", title="", what="",
                post_ready=None, branch="", notes="", progress="", plan_limit=False, limit_reset=None,
