@@ -109,13 +109,34 @@ def checkout():
         print("The earlier branch is gone: staying on the default branch.")
 
 
-LIMIT_WORDS = re.compile(r"usage limit|plan limit|limit reached|hit your limit|rate limit", re.I)
+LIMIT_WORDS = re.compile(r"usage limit|plan limit|limit reached|hit your limit|rate limit|"
+                         r"credit balance is too low|out of (?:extra usage )?credits", re.I)
 LIMIT_RESET = re.compile(r"limit reached\|(\d{9,11})")
 
 
 def limit_info(text):
     """(hit the Claude plan's limit, when it resets as epoch seconds or None) from the end of the action's output."""
-    tail = str(text or "")[-3000:]
+    text = str(text or "")
+    try:
+        transcript = json.loads(text)
+    except ValueError:
+        transcript = []
+        for line in text.splitlines():
+            try:
+                transcript.append(json.loads(line))
+            except ValueError:
+                continue
+    events = transcript if isinstance(transcript, list) else [transcript]
+    for event in reversed(events):
+        if not isinstance(event, dict) or event.get("type") != "rate_limit_event":
+            continue
+        info = event.get("rate_limit_info")
+        if isinstance(info, dict) and info.get("status") == "rejected":
+            reset = info.get("resetsAt")
+            return True, reset if type(reset) is int else None
+        if isinstance(info, dict) and info.get("status") in ("allowed", "allowed_warning"):
+            break
+    tail = text[-3000:]
     if not LIMIT_WORDS.search(tail):
         return False, None
     found = LIMIT_RESET.search(tail)
@@ -143,6 +164,7 @@ def reply():
         out = None
     if not isinstance(out, dict) or not str(out.get("reply") or "").strip():
         hit, reset = read_limit()
+        print("Claude fallback: plan limit detected" if hit else "Claude fallback: no plan-limit signal detected")
         dieter("POST", {"status": "failed", "run_url": run_url, "plan_limit": hit, "limit_reset": reset,
                         "reply": "Claude Code didn't finish this one"
                                  + (" (the Claude plan's limit was reached: builds pause until it resets)" if hit else

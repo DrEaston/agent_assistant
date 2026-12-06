@@ -181,6 +181,10 @@ class PlanLimitDetectionTests(unittest.TestCase):
 
     def test_limit_message_and_reset_time(self):
         script = self.script()
+        rejected = '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1790000000}}'
+        self.assertEqual(script.limit_info(rejected + '\n' + 'x' * 4000), (True, 1790000000))
+        self.assertEqual(script.limit_info(rejected.replace("rejected", "allowed_warning")), (False, None))
+        self.assertEqual(script.limit_info("Credit balance is too low"), (True, None))
         self.assertEqual(script.limit_info("x" * 9000 + "Claude AI usage limit reached|1790000000"), (True, 1790000000))
         self.assertEqual(script.limit_info("You've hit your usage limit."), (True, None))
         self.assertEqual(script.limit_info("Error: tests failed"), (False, None))
