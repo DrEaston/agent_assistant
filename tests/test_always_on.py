@@ -54,6 +54,26 @@ class AlwaysOnTests(unittest.TestCase):
         self.assertEqual(self.log, [("report", 5), ("report", 6), ("project", 1)])
         self.assertEqual(self.pick(reports, projects), 0)  # full
 
+    def test_while_claude_is_paused_codex_gets_one_build_at_a_time(self):
+        self.builds.pause_for_limit(1)
+        reports = [{"id": 5, "area": "A"}, {"id": 6, "area": "B"}]
+
+        def start(report_id):  # as sweep_idle does: a queued build counts as started
+            self.log.append(("report", report_id))
+            chat = self.chats.create(f"Report {report_id}")["id"]
+            return self.builds.start(chat, "work", report_id=report_id, idle=True)["status"] in ("starting", "queued")
+
+        def pick():
+            return self.builds.idle_pick(1, reports, start, [{"id": 1, "name": "P", "repo": "o/r"}], self.start_project)
+
+        self.assertEqual(pick(), 0)  # no Codex worker: nothing is picked
+        self.builds.set_setting(1, "codex_seen", time.time())
+        self.assertEqual(pick(), 1)
+        self.assertEqual(self.log, [("report", 5)])
+        self.assertEqual(pick(), 0)  # one is waiting for Codex: no more
+        self.assertEqual(self.builds.codex_checkin(), self.builds._latest_for("report_id", 5)["id"])  # the worker takes it
+        self.assertEqual(self.dispatched, [])  # Claude's workflow isn't started while paused
+
     def test_never_two_on_the_same_area(self):
         reports = [{"id": 5, "area": "Assistant"}, {"id": 6, "area": "assistant"}, {"id": 7, "area": "Kitchen"}]
         n = self.pick(reports)

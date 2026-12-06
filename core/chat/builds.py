@@ -566,9 +566,20 @@ class Builds:
                                     (*params, time.time() - 86400)).fetchone()["n"]
 
     def idle_room(self, user_id):
-        """May the picker start another build now: switched on, not paused, fewer than 3 going, under 40 today."""
-        return (self.keep_working(user_id) and not self.paused_until(user_id)
-                and len(self.running(user_id)) < MAX_RUNNING and self._count("user_id = ? AND idle = 1", (user_id,)) < IDLE_PER_DAY)
+        """May the picker start another build now: switched on, under the daily count, and either Claude isn't paused
+        and fewer than 3 are going, or Claude is paused and a live Codex worker has nothing queued or going (Codex
+        builds one at a time, so the picker hands it the next thing as each one ends)."""
+        if not self.keep_working(user_id) or self._count("user_id = ? AND idle = 1", (user_id,)) >= IDLE_PER_DAY:
+            return False
+        if self.paused_until(user_id):
+            return self.codex_alive(user_id) and not self.codex_paused_until(user_id) and not self._codex_busy(user_id)
+        return len(self.running(user_id)) < MAX_RUNNING
+
+    def _codex_busy(self, user_id):
+        """Something is already queued, or a Codex build is going."""
+        return bool(self._conn().execute(
+            "SELECT 1 FROM dieter_chat_builds WHERE user_id = ? AND (status = 'queued' OR (model = 'codex' AND "
+            "status IN ('starting', 'working') AND created_at > ?))", (user_id, time.time() - STALE_SECONDS)).fetchone())
 
     def failed_twice(self, report_id=None, project_id=None):
         """The last two builds on this report or project both failed (a plan limit isn't a failure)."""
@@ -646,6 +657,8 @@ class Builds:
                 if not began:
                     for p in projects:
                         key = ("project", p["id"])
+                        if self.paused_until(user_id) and p.get("repo"):
+                            continue  # Codex builds only in Dieter's own repository for now
                         if (key in tried or p["id"] in busy_projects or (p.get("repo") or "").lower() in busy_repos
                                 or not self.project_eligible(p["id"])):
                             continue
