@@ -18,6 +18,7 @@ and stored here; nothing new to configure.
 """
 
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -33,6 +34,7 @@ from . import clock
 
 API = "https://www.strava.com/api/v3"
 TOKEN_URL = "https://www.strava.com/oauth/token"
+AUTHORIZE_URL = "https://www.strava.com/oauth/authorize"
 DETAILS_PER_RUN = 20  # activity details fetched per pass, to stay well inside Strava's 15-minute limit
 
 SCHEMA = (
@@ -146,6 +148,17 @@ def http_json(url, method="GET", data=None, access_token="", opener=None):
         raise StravaError(f"Couldn't reach Strava: {exc.reason}") from None
 
 
+def oauth_state(user_id, secret):
+    """A state for Strava's sign-in tied to the signed-in Dieter user, so the callback can't be replayed for another."""
+    payload = str(user_id or 0)
+    signature = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{payload}:{signature}"
+
+
+def check_oauth_state(state, user_id, secret):
+    return bool(state and hmac.compare_digest(state, oauth_state(user_id, secret)))
+
+
 class Sync:
     """Live sync and the whole-history import. `call(url, method, data, token)` talks to Strava (swapped in tests)."""
 
@@ -193,6 +206,34 @@ class Sync:
         if not done and not count and self.get(f"history_after_{user_id}"):
             done, count = self.get("history_done"), self.get("history_count")
         return done == "1", int(count or 0)
+
+    # ------------------------------------------------------------ connecting (Log page: Connect / Disconnect Strava)
+
+    def configured(self):
+        return bool(self.client_id and self.client_secret)
+
+    def authorize_url(self, redirect_uri, state):
+        """Strava's sign-in page; it comes back to redirect_uri with a code (and the same state)."""
+        return f"{AUTHORIZE_URL}?" + urlencode({
+            "client_id": self.client_id, "redirect_uri": redirect_uri, "response_type": "code",
+            "approval_prompt": "auto", "scope": "read,activity:read_all", "state": state})
+
+    def connect(self, code, scope=""):
+        """Swap Strava's code for tokens and keep them for the signed-in person. A new token also ends any
+        "Strava stopped working" warning (broken() compares against the token)."""
+        payload = self.call(TOKEN_URL, method="POST", data={
+            "client_id": self.client_id, "client_secret": self.client_secret, "code": code,
+            "grant_type": "authorization_code"})
+        athlete = payload.get("athlete") or {}
+        self.db.update_trainer_strava_tokens(
+            athlete_id=athlete.get("id", ""), access_token=payload.get("access_token", ""),
+            refresh_token=payload.get("refresh_token", ""), expires_at=payload.get("expires_at", 0),
+            scope=scope or payload.get("scope", ""))
+        return payload
+
+    def disconnect(self):
+        """Forget the signed-in person's Strava tokens. Runs already in their log stay."""
+        self.db.clear_trainer_strava_tokens()
 
     # ------------------------------------------------------------ Strava access stopped working
 

@@ -30,7 +30,8 @@ VIEW_COOKIE = "trainer_view_as"
 _viewing = contextvars.ContextVar("trainer_viewing", default=None)
 # Pages that always belong to the person signed in, even while a coach is viewing an athlete's Trainer.
 OWN_PAGES = ("/apps/trainer/athletes", "/apps/trainer/my-coach", "/apps/trainer/coach-invite",
-             "/apps/trainer/coaching-links", "/apps/trainer/view-as", "/strava/", "/trainer-calendar/",
+             "/apps/trainer/coaching-links", "/apps/trainer/view-as", "/apps/trainer/strava/", "/strava/",
+             "/trainer-calendar/",
              "/coach")   # the coach page and its forms: sending a workout works while viewing an athlete
 
 
@@ -1155,6 +1156,47 @@ def log_page(request: Request, kind: str = "", year: str = "", live: int = 0, hi
                   totals=totals, status=sync().status(get_current_user_id()), connected=connected,
                   is_admin=_is_admin(request), live=live, history=history, problem=problem,
                   today=clock.today().isoformat(), coros_status=coros_client().status(user))
+
+
+# ---------------------------------------------------------------- connecting Strava (apps/trainer/strava.py)
+
+
+def _strava_state_secret():
+    return os.getenv("SECRET_KEY") or os.getenv("DIETER_REGISTRATION_CODE", "") or "dieter-local-secret"
+
+
+@router.get(BASE + "/strava/connect")
+def trainer_strava_connect(request: Request):
+    """Send the athlete to Strava's sign-in."""
+    client = sync()
+    if not client.configured():
+        raise HTTPException(status_code=400, detail="Strava is not configured. Set STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET.")
+    redirect_uri = os.getenv("STRAVA_REDIRECT_URI", "") or str(request.url_for("trainer_strava_callback"))
+    state = strava.oauth_state(get_current_user_id(), _strava_state_secret())
+    return RedirectResponse(url=client.authorize_url(redirect_uri, state), status_code=303)
+
+
+@router.get(BASE + "/strava/callback")
+def trainer_strava_callback(code: str = "", scope: str = "", state: str = "", error: str = ""):
+    """Strava's sign-in comes back here with a code to swap for tokens."""
+    if error:
+        raise HTTPException(status_code=400, detail=f"Strava authorization failed: {error}")
+    if not code:
+        raise HTTPException(status_code=400, detail="Missing Strava authorization code.")
+    if not strava.check_oauth_state(state, get_current_user_id(), _strava_state_secret()):
+        raise HTTPException(status_code=400, detail="Strava authorization state did not match.")
+    try:
+        sync().connect(code, scope)
+    except strava.StravaError as exc:
+        raise HTTPException(status_code=502, detail=f"Strava request failed: {exc}")
+    return RedirectResponse(url=BASE + "/log?strava_connected=1", status_code=303)
+
+
+@router.post(BASE + "/strava/disconnect")
+def trainer_strava_disconnect():
+    """Disconnect the signed-in athlete's Strava."""
+    sync().disconnect()
+    return RedirectResponse(url=BASE + "/log", status_code=303)
 
 
 # ---------------------------------------------------------------- COROS (apps/trainer/coros.py)

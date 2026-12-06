@@ -21,7 +21,7 @@ Status key: **built** (live and in use), **check** (built, needs one look to be 
 | 1.2 | The Log page says, in one line, whether sync is on and when the last activity arrived. | built (`trainer_log.html` "Live sync" card) |
 | 1.3 | Whole history is in (a year or more), with laps and splits filled in over time. | built (history import finished) |
 | 1.4 | When sync breaks (token expired, Strava down), it shows on the Log page and in `studio_recent_errors`, not silently. | check: confirm an expired token produces a visible message, not just an empty week |
-| 1.5 | Strava connect/disconnect live in `apps/trainer/`, not the old shared app. | to do (three routes still in `api.py`; move them, no visible change) |
+| 1.5 | Strava connect/disconnect live in `apps/trainer/`, not the old shared app. | built (Dec 6: connect, callback and disconnect moved to `apps/trainer/routes.py`, token swap in `strava.py`) |
 | 1.6 | COROS as the source for new runs works end to end, or is clearly marked "not yet". | check (`docs/coros_plan.md` step 2: compare one run from both sources) |
 
 ### 2. The week he actually uses

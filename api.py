@@ -548,12 +548,6 @@ REGISTRATION_CODE = os.getenv("DIETER_REGISTRATION_CODE", "")
 # New sign-ups are closed unless this is on (the very first account, which owns the data, can always be made).
 SIGNUPS_OPEN = os.getenv("DIETER_SIGNUPS_OPEN", "").lower() in {"1", "true", "yes", "on"}
 READ_ONLY_METHODS = {"GET", "HEAD", "OPTIONS"}
-STRAVA_CLIENT_ID = os.getenv("STRAVA_CLIENT_ID", "")
-STRAVA_CLIENT_SECRET = os.getenv("STRAVA_CLIENT_SECRET", "")
-STRAVA_API_BASE = "https://www.strava.com/api/v3"
-STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token"
-STRAVA_AUTHORIZE_URL = "https://www.strava.com/oauth/authorize"
-STRAVA_REDIRECT_URI = os.getenv("STRAVA_REDIRECT_URI", "")
 OPENAI_TRANSCRIPTION_MODEL = os.getenv("OPENAI_TRANSCRIPTION_MODEL", "gpt-4o-mini-transcribe")
 jinja_env.globals["preview_label"] = os.getenv("PREVIEW_LABEL", "")
 
@@ -5997,66 +5991,6 @@ TRAINER_CATEGORY_LABELS = {
 jinja_env.globals["trainer_category_labels"] = TRAINER_CATEGORY_LABELS
 
 
-def strava_configured():
-    """Return true when Strava OAuth credentials are available."""
-    return bool(STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET)
-
-
-def strava_callback_url(request):
-    """Build the OAuth callback URL for the current deployment."""
-    if STRAVA_REDIRECT_URI:
-        return STRAVA_REDIRECT_URI
-    return str(request.url_for("trainer_strava_callback"))
-
-
-def strava_oauth_state(user_id):
-    """Create a simple state token tied to the active Dieter user."""
-    payload = str(user_id or 0)
-    secret = (os.getenv("SECRET_KEY") or REGISTRATION_CODE or "dieter-local-secret").encode("utf-8")
-    signature = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
-    return f"{payload}:{signature}"
-
-
-def verify_strava_oauth_state(state, user_id):
-    """Validate the Strava OAuth state token."""
-    return bool(state and hmac.compare_digest(state, strava_oauth_state(user_id)))
-
-
-def strava_http_json(url, method="GET", data=None, access_token=""):
-    """Call Strava and return decoded JSON."""
-    body = None
-    headers = {"Accept": "application/json"}
-    if data is not None:
-        body = urlencode(data).encode("utf-8")
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
-    if access_token:
-        headers["Authorization"] = f"Bearer {access_token}"
-    request = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            payload = response.read().decode("utf-8")
-            return json.loads(payload) if payload else {}
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise HTTPException(status_code=502, detail=f"Strava request failed: {exc.code} {detail[:300]}")
-    except urllib.error.URLError as exc:
-        raise HTTPException(status_code=502, detail=f"Could not reach Strava: {exc.reason}")
-
-
-def exchange_strava_code(code, request):
-    """Exchange a Strava authorization code for tokens."""
-    return strava_http_json(
-        STRAVA_TOKEN_URL,
-        method="POST",
-        data={
-            "client_id": STRAVA_CLIENT_ID,
-            "client_secret": STRAVA_CLIENT_SECRET,
-            "code": code,
-            "grant_type": "authorization_code",
-        },
-    )
-
-
 def trainer_run_page_target(page_url):
     """The imported workout id behind a run page (/apps/trainer/run/<Strava id>) for the signed-in athlete."""
     match = re.match(r"^/apps/trainer/run/([A-Za-z0-9]+)", urlsplit(page_url or "").path)
@@ -6538,52 +6472,6 @@ def scan_trainer_audit_insights(user_id=None, minimum_total=2, minimum_bad=2):
         )
         saved.append({"signal_type": signal_type, "signal_name": signal_name, "bad_count": bad_count, "total_count": total, "bad_rate": bad_rate})
     return saved
-
-
-@app.get("/apps/trainer/strava/connect")
-def trainer_strava_connect(request: Request):
-    """Send the athlete to Strava OAuth."""
-    if not strava_configured():
-        raise HTTPException(status_code=400, detail="Strava is not configured. Set STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET.")
-    user_id = get_current_user_id()
-    params = {
-        "client_id": STRAVA_CLIENT_ID,
-        "redirect_uri": strava_callback_url(request),
-        "response_type": "code",
-        "approval_prompt": "auto",
-        "scope": "read,activity:read_all",
-        "state": strava_oauth_state(user_id),
-    }
-    return RedirectResponse(url=f"{STRAVA_AUTHORIZE_URL}?{urlencode(params)}", status_code=303)
-
-
-@app.get("/apps/trainer/strava/callback")
-def trainer_strava_callback(request: Request, code: str = "", scope: str = "", state: str = "", error: str = ""):
-    """Handle Strava OAuth callback."""
-    user_id = get_current_user_id()
-    if error:
-        raise HTTPException(status_code=400, detail=f"Strava authorization failed: {error}")
-    if not code:
-        raise HTTPException(status_code=400, detail="Missing Strava authorization code.")
-    if not verify_strava_oauth_state(state, user_id):
-        raise HTTPException(status_code=400, detail="Strava authorization state did not match.")
-    payload = exchange_strava_code(code, request)
-    athlete = payload.get("athlete") or {}
-    db.update_trainer_strava_tokens(
-        athlete_id=athlete.get("id", ""),
-        access_token=payload.get("access_token", ""),
-        refresh_token=payload.get("refresh_token", ""),
-        expires_at=payload.get("expires_at", 0),
-        scope=scope or payload.get("scope", ""),
-    )
-    return RedirectResponse(url="/apps/trainer/log?strava_connected=1", status_code=303)
-
-
-@app.post("/apps/trainer/strava/disconnect")
-def trainer_strava_disconnect():
-    """Disconnect the active athlete's Strava tokens."""
-    db.clear_trainer_strava_tokens()
-    return RedirectResponse(url="/apps/trainer/log", status_code=303)
 
 
 @app.get("/projects")
