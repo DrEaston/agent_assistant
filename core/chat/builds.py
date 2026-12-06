@@ -1082,17 +1082,22 @@ class Builds:
             fields["status"] = status
         if reply and status != "failed" and not pull_request and not build["pull_request"] and nothing_to_build(reply):
             fields["nothing_built"] = 1  # the picker leaves this report alone until he starts it himself
+        handoff_to_codex = False
         if plan_limit and fields.get("status") == "failed":
             fields["plan_limit"] = 1  # not the build's fault: it doesn't count towards "failed twice"
             if build.get("model") == "codex":
                 self.pause_codex(build["user_id"], limit_reset)  # only the Codex lane waits
             else:
                 self.pause_for_limit(build["user_id"], limit_reset)
+                # Claude stopped before completing this build. Keep the same request queued so the Codex worker
+                # continues it, instead of losing it and hoping the picker happens to choose the same item again.
+                fields["status"] = "queued"
+                handoff_to_codex = True
         if fields:
             self._set(build_id, **fields)
         if reply and status != "failed":
             self._save_work(build, branch, pull_request, notes)
-        if reply:
+        if reply and not handoff_to_codex:
             from database import reset_current_user_id, set_current_user_id
 
             token = set_current_user_id(build["user_id"])
