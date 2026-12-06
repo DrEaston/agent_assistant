@@ -217,6 +217,7 @@ def _find_branch(build_id, repo=None):
 
 class Builds:
     def __init__(self, db, chats, dispatch=None, pr_state=None, cancel=None, find_branch=None):
+        self.why_not = []  # why the last Always on pick started nothing
         self.db = db
         self.chats = chats  # ChatStore
         self.dispatch = dispatch or _dispatch
@@ -694,6 +695,7 @@ class Builds:
 
         token = set_current_user_id(user_id)
         started, tried = 0, set()
+        self.why_not = []
         try:
             self.drain(user_id)
             while self.idle_room(user_id):
@@ -705,7 +707,13 @@ class Builds:
                 for r in reports:
                     key = ("report", r["id"])
                     area = str(r.get("area") or "").strip().lower()
-                    if key in tried or (area and area in areas) or not self.report_eligible(r["id"]):
+                    if key in tried:
+                        continue
+                    if area and area in areas:
+                        self.why_not.append(f"report {r['id']}: area {area} already has a build")
+                        continue
+                    if not self.report_eligible(r["id"]):
+                        self.why_not.append(f"report {r['id']}: not eligible (limit, failures, open pull request or nothing to build)")
                         continue
                     tried.add(key)
                     began = bool(start_report(r["id"]))
@@ -714,8 +722,13 @@ class Builds:
                 if not began:
                     for p in projects:
                         key = ("project", p["id"])
-                        if (key in tried or p["id"] in busy_projects or (p.get("repo") or "").lower() in busy_repos
-                                or not self.project_eligible(p["id"])):
+                        if key in tried:
+                            continue
+                        if p["id"] in busy_projects or (p.get("repo") or "").lower() in busy_repos:
+                            self.why_not.append(f"project {p['id']}: it or its repo already has a build")
+                            continue
+                        if not self.project_eligible(p["id"]):
+                            self.why_not.append(f"project {p['id']}: not eligible (daily limit or failures)")
                             continue
                         tried.add(key)
                         began = bool(start_project(p["id"], p["name"], p.get("note") or ""))

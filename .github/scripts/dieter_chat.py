@@ -41,19 +41,26 @@ def github(path):
 
 
 def merged_pull_request(branch):
-    """The pull request this run merged from its branch (the reply leaves "pull_request" null once merged), so
-    Dieter can start the report's next step. None when there isn't one or GitHub can't say."""
+    """The pull request this run merged (the reply leaves "pull_request" null once merged), so Dieter can start the
+    report's next step. Found by the reply's branch, or, when the reply left it out, by this build's branch name
+    (chat-<build id>-...). None when there isn't one or GitHub can't say."""
     branch = str(branch or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,100}", branch):
-        return None
     owner = REPO.split("/")[0]
     try:
-        pulls = github(f"pulls?state=closed&head={owner}:{branch}&per_page=5")
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,100}", branch):
+            pulls = github(f"pulls?state=closed&head={owner}:{branch}&per_page=5")
+            merged = [p["number"] for p in pulls if p.get("merged_at")]
+            if merged:
+                return merged[0]
+        if BUILD.isdigit():
+            pulls = github("pulls?state=closed&sort=updated&direction=desc&per_page=30")
+            merged = [p["number"] for p in pulls if p.get("merged_at")
+                      and str((p.get("head") or {}).get("ref") or "").startswith(f"chat-{BUILD}-")]
+            if merged:
+                return merged[0]
     except Exception as exc:
         print(f"Looking up the merged pull request: {type(exc).__name__}")
-        return None
-    merged = [p["number"] for p in pulls if p.get("merged_at")]
-    return merged[0] if merged else None
+    return None
 
 
 def tests_result(number, wait_minutes=None):
