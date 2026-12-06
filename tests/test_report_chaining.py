@@ -73,6 +73,23 @@ class ChainingTests(unittest.TestCase):
         self.states[51] = "closed"
         self.assertEqual(self.builds.chain_sweep(1, lambda rid: started.append(rid) or True), 0)
 
+    def test_a_step_that_merged_itself_still_chains_without_asking_him_to_merge(self):
+        build = self.report_build(12)
+        ready = []
+        self.builds.update(build["id"], reply="Merged, going live.", pull_request=None, merged_pull_request=70,
+                           title="Step 1", post_ready=lambda *a: ready.append(a))
+        self.assertEqual(self.builds._row(build["id"])["pull_request"], 70)
+        self.assertEqual(ready, [])  # already merged: nothing for his For you list
+        self.states[70] = "merged"
+        started = []
+        self.assertEqual(self.builds.chain_sweep(1, lambda rid: started.append(rid) or True), 1)
+        self.assertEqual(started, [12])
+
+    def test_a_failed_run_ignores_a_merged_pull_request(self):
+        build = self.report_build(13)
+        self.builds.update(build["id"], status="failed", reply="Broke.", merged_pull_request=71)
+        self.assertIsNone(self.builds._row(build["id"])["pull_request"])
+
     def test_failed_build_and_daily_limit_stop_the_chain(self):
         failed = self.report_build(9)
         self.builds.update(failed["id"], status="failed", reply="Broke.", pull_request=60)

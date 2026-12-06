@@ -38,6 +38,22 @@ def github(path):
         return json.loads(r.read())
 
 
+def merged_pull_request(branch):
+    """The pull request this run merged from its branch (the reply leaves "pull_request" null once merged), so
+    Dieter can start the report's next step. None when there isn't one or GitHub can't say."""
+    branch = str(branch or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,100}", branch):
+        return None
+    owner = REPO.split("/")[0]
+    try:
+        pulls = github(f"pulls?state=closed&head={owner}:{branch}&per_page=5")
+    except Exception as exc:
+        print(f"Looking up the merged pull request: {type(exc).__name__}")
+        return None
+    merged = [p["number"] for p in pulls if p.get("merged_at")]
+    return merged[0] if merged else None
+
+
 def tests_result(number, wait_minutes=None):
     """'passed', 'failed', or '' (still running or unknown). Another repo's build waits only a little
     (DIETER_TESTS_WAIT_MINUTES): it may have no `tests` check at all."""
@@ -132,7 +148,9 @@ def reply():
         text += {"passed": f"\n\nTests passed. #{number} is in your For you list: say \"merge {number}\" when you want it.",
                  "failed": f"\n\nThe tests failed on #{number}. Say \"fix the tests on {number}\" and I'll sort it out.",
                  "": f"\n\nThe tests on #{number} are still running."}[result]
+    merged = None if number else merged_pull_request(out.get("branch"))
     dieter("POST", {"status": "replied", "reply": text, "pull_request": number, "run_url": run_url,
+                    "merged_pull_request": merged,
                     "title": out.get("title") or "", "what": out.get("what") or "", "tests_passed": passed,
                     "branch": out.get("branch") or "", "notes": out.get("notes") or "",
                     "project": out.get("project") if isinstance(out.get("project"), dict) else None,

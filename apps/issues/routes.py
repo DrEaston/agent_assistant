@@ -380,7 +380,8 @@ def start_report(report_id, chained=False, idle=False):
                     f"\"Studio report #{report_id} now\" message has his answers and the report's latest notes: you "
                     "have no Studio tools, so trust it), following the Dieter code part of docs/claude_runs.md: if "
                     "it needs a plan, plan first; one pull request. If you need him to decide something, end your "
-                    "reply with the question and numbered options, and stop.")
+                    "reply with the question and numbered options, put it in the reply file's \"question\" too (it reaches "
+                    "his For you list), and stop.")
     update = _report_now(report_id, report)
     if update:
         chats.add(chat_id, "user", update)
