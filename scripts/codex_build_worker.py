@@ -12,6 +12,10 @@ read from Dieter's clone. It uses the PC's own git and gh sign-in; the log never
 
 Settings (environment): DIETER_BUILD_TOKEN (required), DIETER_URL, DIETER_REPO (owner/name),
 DIETER_WORKER_HOME (default %LOCALAPPDATA%/Dieter), DIETER_CODEX_MINUTES (time limit per build, default 60).
+
+`--self-test` checks, without taking any build, that this PC can do one: Codex, git and gh run, gh is signed in, and
+Dieter's repository is reachable. It prints and logs "self-test: ok" or the first thing that failed. While running,
+the log says "alive" once an hour, so a quiet log means a quiet queue, not a dead worker.
 """
 
 import json
@@ -186,13 +190,40 @@ def loop_once():
     return number
 
 
+def self_test(runner=run):
+    """Can this PC run a Codex build? Returns "ok" or the first check that failed (never takes a build)."""
+    checks = [("Codex", [codex_exe(), "--version"]), ("git", ["git", "--version"]), ("gh", ["gh", "--version"]),
+              ("gh sign-in", ["gh", "auth", "status"]),
+              ("Dieter's repository", ["git", "ls-remote", "--heads", f"https://github.com/{REPO}.git", "main"])]
+    if not os.environ.get("DIETER_BUILD_TOKEN"):
+        return "failed: DIETER_BUILD_TOKEN isn't set"
+    for name, cmd in checks:
+        try:
+            ok = runner(cmd, HOME, timeout=60).returncode == 0
+        except Exception:
+            ok = False
+        if not ok:
+            return f"failed: {name}"
+    return "ok"
+
+
 def main():
+    if "--self-test" in sys.argv:
+        HOME.mkdir(parents=True, exist_ok=True)
+        result = self_test()
+        log(f"self-test: {result}")
+        print(f"self-test: {result}")
+        sys.exit(0 if result == "ok" else 1)
     if not os.environ.get("DIETER_BUILD_TOKEN"):
         sys.exit("DIETER_BUILD_TOKEN isn't set.")
     log("worker started")
+    last_alive = time.time()
     while True:
         if not loop_once():
             time.sleep(60)
+        if time.time() - last_alive >= 3600:
+            log("alive")
+            last_alive = time.time()
 
 
 if __name__ == "__main__":
