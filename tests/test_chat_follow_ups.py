@@ -124,6 +124,14 @@ class AskAndProgressTests(FollowUpTests):
         last = self.chats.messages(self.chat_id)[-1]
         self.assertEqual(last["actions"][0]["options"], ["Yes", "Headings too"])
 
+    def test_the_reply_carries_the_progress_lines_to_fold_under_it(self):
+        build = self.builds.start(self.chat_id, "make the list darker")
+        self.builds._set(build["id"], status="working")
+        self.builds.add_progress(build["id"], "Plan: darken the list page.")
+        self.builds.update(build["id"], reply="Done.")
+        action = self.chats.messages(self.chat_id)[-1]["actions"][0]
+        self.assertEqual(action["lines"], ["Plan: darken the list page."])
+
     def test_only_a_running_build_can_ask(self):
         build = self.builds.start(self.chat_id, "x")
         self.builds.update(build["id"], reply="Done.")

@@ -91,6 +91,16 @@
   }
   function extras(actions) {
     for (const a of actions || []) {
+      if (a.type === "build" && (a.lines || []).length) {  // what Claude did, folded
+        const d = document.createElement("details");
+        d.className = "chat-msg dieter small muted";
+        const sm = document.createElement("summary");
+        sm.textContent = "What Claude did";
+        const ul = document.createElement("ul");
+        for (const t of a.lines) { const li = document.createElement("li"); li.textContent = t; ul.appendChild(li); }
+        d.append(sm, ul);
+        log.appendChild(d);
+      }
       if (a.type === "proposal" && a.card) {
         const box = document.createElement("div");
         box.className = "chat-msg card-msg";
