@@ -20,6 +20,7 @@
   {% call ui.section("What was said") %}
   <div class="card stack">
     {% for line in report.raw_feedback.splitlines() if line.strip() %}<p>{{ line }}</p>{% endfor %}
+    {% if pictures %}<div class="picture-thumbs">{% for p in pictures %}<a href="/apps/issues/{{ report.id }}/pictures/{{ p.id }}"><img src="/apps/issues/{{ report.id }}/pictures/{{ p.id }}" alt="{{ p.filename or 'Picture ' ~ loop.index }}"></a>{% endfor %}</div>{% endif %}
     {% if report.page_url %}<p class="muted small">Page: <a href="{{ report.page_url }}">{{ report.page_title or report.page_url }}</a></p>{% endif %}
   </div>
   {% endcall %}

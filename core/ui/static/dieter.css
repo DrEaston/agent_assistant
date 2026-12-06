@@ -779,3 +779,10 @@ body.has-dock.chat-docked { padding-bottom: calc(9.5rem + env(safe-area-inset-bo
 
 /* Clip editor (core/mascot): one row per step of the clip */
 .step-row { display: grid; grid-template-columns: 1fr 5.5rem auto; gap: var(--s2); align-items: center; }
+
+/* Picture picker: thumbnails of chosen or attached pictures, each with a remove button before sending. */
+.picture-thumbs { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.picture-thumbs:empty { display: none; }
+.picture-thumbs .thumb { position: relative; }
+.picture-thumbs img { display: block; width: 5.5rem; height: 5.5rem; object-fit: cover; border-radius: var(--radius, .5rem); }
+.picture-thumbs .thumb button { position: absolute; top: .15rem; right: .15rem; min-width: 1.6rem; padding: 0 .35rem; line-height: 1.5rem; }
