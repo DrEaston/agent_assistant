@@ -64,7 +64,7 @@ own `CODEX_HOME`), and it never exposes the PC to the public repository.
 4. **Turn it on and try it.** Install the worker on the PC from a local session, set the Claude lane paused for one
    test build, and check that it opens a pull request that merges and deploys. Then check Now, and resume Claude.
 
-Step 1 and step 2 are done (#181, #182; step 2 in the Codex lane pull request). Steps 2 and 3 change `core/chat/builds.py`, as Studio #71 step 3 (dispatch to other repos) does: this goes after it.
+Steps 1, 2 and 3 are built (#181, #182, #183, and the worker pull request); step 4 needs a session on his PC. Steps 2 and 3 change `core/chat/builds.py`, as Studio #71 step 3 (dispatch to other repos) does: this goes after it.
 
 ## Never
 
