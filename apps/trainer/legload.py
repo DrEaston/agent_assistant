@@ -85,3 +85,21 @@ def week_scores(db, user_id, run_ids, easy_mps):
     return {"runs": runs, "leg_load": round(sum(s["leg_load"] for s in runs.values()), 1),
             "hard_efforts": sum(s["hard_efforts"] for s in runs.values()),
             "hard_seconds": sum(s["hard_seconds"] for s in runs.values())}
+
+
+def relative_effort_gap(runs):
+    """Where Strava's Relative Effort misses the stress (capstone H2, descriptive). runs: [{id, minutes,
+    suffer_score, leg_load}] (suffer_score is Strava's Relative Effort). Returns {"runs": [...], "median_re_per_min",
+    "median_leg_load"}; each run gets re_per_min and "missed": True when its leg load is above the middle of
+    runs with efforts but its Relative Effort per minute is at or below the middle of all runs, i.e. Strava rates
+    it like an easy run. Runs without minutes or a Relative Effort are left out; {} when fewer than 3 are left."""
+    rows = [dict(r, re_per_min=round(r["suffer_score"] / r["minutes"], 2)) for r in runs or []
+            if r.get("minutes") and r["minutes"] > 0 and r.get("suffer_score") is not None]
+    if len(rows) < MIN_HISTORY:
+        return {}
+    med_re = statistics.median(r["re_per_min"] for r in rows)
+    loads = [r["leg_load"] for r in rows if r.get("leg_load")]
+    med_load = statistics.median(loads) if loads else 0
+    for r in rows:
+        r["missed"] = bool(r.get("leg_load") and r["leg_load"] > med_load and r["re_per_min"] <= med_re)
+    return {"runs": rows, "median_re_per_min": med_re, "median_leg_load": med_load}
