@@ -269,6 +269,19 @@ class MediaPageTests(unittest.TestCase):
                                follow_redirects=False)
         self.assertIn("error=", bad.headers["location"])
 
+    def test_upload_several_pictures_at_once(self):
+        files = [("file", (f"p{i}.png", picture(color=(40 + i, 9, 9, 0)), "image/png")) for i in range(12)]
+        r = self.client.post("/media/upload", files=files, follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        self.assertEqual(r.headers["location"].split("?")[0], "/media")
+        page = self.client.get(r.headers["location"]).text
+        self.assertIn("Saved 10 of 10", page)
+        self.assertIn("Only the first 10", page)
+        files = [("file", ("a.png", picture(color=(90, 1, 1, 0)), "image/png")),
+                 ("file", ("b.txt", b"hello", "text/plain"))]
+        r = self.client.post("/media/upload", files=files, follow_redirects=False)
+        self.assertIn("Saved 1 of 2", self.client.get(r.headers["location"]).text)
+
     def test_claude_code_uploads_with_a_token_and_he_keeps_them_all(self):
         anonymous = TestClient(self.api.app)
         files = {"file": ("asleep.png", picture(color=(5, 5, 5, 0)), "image/png")}
