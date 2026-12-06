@@ -79,7 +79,14 @@ def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away
         if (item.get("key") or "").startswith("ask:"):
             continue  # a project question: shown above with its answer box
         kind = _kind(item)
-        needs.append({"kind": kind, "title": item.get("title") or "", "detail": item.get("sub") or item.get("body") or "",
+        title = item.get("title") or ""
+        detail = item.get("sub") or item.get("body") or ""
+        preview = None
+        if item.get("app") == "studio" and kind in ("question", "question_buttons"):
+            from core.preview_links import question_preview
+
+            preview = question_preview(f"{title} {detail}")
+        needs.append({"kind": kind, "title": title, "detail": detail, "preview": preview,
                       "minutes": item.get("minutes") or MINUTES.get(kind),
                       "priority": "normal", "since": item.get("created_at") or now, "url": item.get("url") or "/notifications",
                       "merge": kind in ("plan", "change")})
