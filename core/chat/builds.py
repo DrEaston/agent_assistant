@@ -456,6 +456,21 @@ class Builds:
         except ValueError:
             return False
 
+    def codex_status(self, user_id):
+        """Read the worker heartbeat separately from build activity. Timestamps are Unix seconds."""
+        try:
+            seen = float(self.setting(user_id, "codex_seen", "0") or 0)
+        except ValueError:
+            seen = 0
+        rows = self._conn().execute(
+            "SELECT id AS build_id, status, repo, pull_request, updated_at FROM dieter_chat_builds "
+            "WHERE user_id = ? AND model = 'codex' ORDER BY updated_at DESC, id DESC LIMIT 5", (user_id,)
+        ).fetchall()
+        return {"last_checkin": seen or None, "checked_in_recently": seen > time.time() - CODEX_ALIVE,
+                "claude_paused_until": self.paused_until(user_id) or None,
+                "codex_paused_until": self.codex_paused_until(user_id) or None,
+                "always_on": self.keep_working(user_id), "recent_builds": [dict(row) for row in rows]}
+
     def codex_paused_until(self, user_id):
         try:
             until = float(self.setting(user_id, "codex_paused_until", "0") or 0)
