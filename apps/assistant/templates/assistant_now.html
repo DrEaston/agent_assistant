@@ -3,7 +3,7 @@
 {% block title %}Now{% endblock %}
 {% block content %}
 {{ ui.page_header("Now", crumbs=(("Dieter", "/"),), tabs=tabs, current=current,
-    sub="What needs you, what Claude is working on, and what's ready to start.") }}
+    sub="What needs you, what's running, and what's ready to start.") }}
 <main class="wrap">
   {% call ui.section("Needs you" ~ (" · " ~ now.needs_summary if now.needs_summary else "")) %}
   {% if now.needs %}
@@ -59,7 +59,7 @@
     <div class="list-row">
       <div class="grow stack">
         <a href="{{ r.chat_url }}"><strong>{{ r.title }}</strong></a>
-        <div class="small muted">{{ r.status }}</div>
+        <div class="small muted">{% if r.runner %}{{ r.runner }} · {% endif %}{{ r.status }}</div>
         {% if r.progress %}<div class="small">{{ r.progress }}</div>{% endif %}
       </div>
       <a class="button" href="{{ r.chat_url }}">Open</a>

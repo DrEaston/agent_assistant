@@ -17,7 +17,7 @@
   <p class="small muted" id="chat-building" role="status" hidden></p>
   <ul class="small muted" id="chat-progress" hidden></ul>
   <div class="row" id="chat-running-actions" hidden>
-    <button type="button" class="quiet" id="chat-stop">Stop Claude</button>
+    <button type="button" class="quiet" id="chat-stop">Stop build</button>
     <label class="small muted"><input type="checkbox" id="chat-ask-dieter"> Ask Dieter instead</label>
   </div>
   <form class="chat-compose" id="chat-form">
@@ -169,7 +169,7 @@
   // Claude Code's replies arrive on their own (core/chat/builds.py): look for them while a build is running.
   let polling = false, stopId = null;
   $("chat-stop").addEventListener("click", async () => {
-    if (!stopId || !confirm("Stop Claude? What it has done so far stays on its branch.")) return;
+    if (!stopId || !confirm("Stop this build? Work so far stays on its branch.")) return;
     const r = await fetch(`/chat/api/builds/${stopId}/stop`, { method: "POST" }).catch(() => null);
     if (r && r.ok) { $("chat-running-actions").hidden = true; fetch(`/chat/api/${CHAT_ID}/since?after=${lastId}`).then((x) => x.json()).then((d) => take(d.messages)); }
   });
@@ -195,15 +195,18 @@
           const lines = $("chat-progress");
           const all = data.running.flatMap((b) => b.progress || []);
           const notes = [];
-          if (data.running.some((b) => b.waiting_answer)) notes.push("Claude is waiting for your answer.");
-          else if (data.running.some((b) => b.no_plan_yet)) notes.push("Claude hasn't said its plan yet.");
-          if (data.running.some((b) => b.message_waiting)) notes.push("Waiting for Claude to pick up your message.");
-          else if (data.running.some((b) => b.message_got)) notes.push("Claude got it.");
+          for (const b of data.running) {
+            if (b.waiting_answer) notes.push(b.runner + " is waiting for your answer.");
+            else if (b.no_plan_yet) notes.push(b.runner + " hasn't said its plan yet.");
+            if (b.message_waiting) notes.push("Waiting for " + b.runner + " to pick up your message.");
+            else if (b.message_got) notes.push(b.runner + " got it.");
+          }
           lines.replaceChildren(...all.slice(-8).concat(notes).map((t) => { const li = document.createElement("li"); li.textContent = t; return li; }));
           lines.hidden = !running || !lines.children.length;
           $("chat-running-actions").hidden = !running;
           stopId = running ? data.running[data.running.length - 1].id : null;
-          input.placeholder = running ? "Message Claude (working)…" : "Message Dieter…";
+          input.placeholder = running === 1 ? "Message " + data.running[0].runner + " (working)…"
+            : running ? "Message the running build…" : "Message Dieter…";
           if (!running) break;
         }
       } catch (e) {}
