@@ -292,6 +292,57 @@ def _apply_report_reply(build, reply):
         _log("report note from build", exc)
 
 
+QUESTION_LINE = re.compile(r"[^.!?\n]*\?")
+
+
+def stuck_question(build, reply, question):
+    """The question a report build stopped on, as {question, options, recommended, context}, or None.
+    The reply's own "question" first; failing that, a reply with no pull request that ends on a question (its last
+    one), so a build that only asked in its text still reaches For you. A reply with nothing to build asks nothing."""
+    if isinstance(question, str):
+        question = {"question": question}
+    if isinstance(question, dict) and str(question.get("question") or "").strip():
+        options = question.get("options") if isinstance(question.get("options"), list) else []
+        options = [str(o).strip()[:200] for o in options if str(o).strip()][:4]
+        recommended = str(question.get("recommended") or "").strip()[:200]
+        return {"question": str(question["question"]).strip()[:600], "options": options,
+                "recommended": recommended if recommended in options else "",
+                "context": str(question.get("context") or "").strip()[:1000]}
+    if build.get("pull_request") or build.get("nothing_built"):
+        return None
+    asked = [q.strip() for q in QUESTION_LINE.findall(str(reply or "")) if len(q.strip()) > 8]
+    if not asked:
+        return None
+    return {"question": asked[-1][:600], "options": [], "recommended": "",
+            "context": "Claude stopped on this. Its full reply, with the choices, is in the chat linked on the report."}
+
+
+def _ask_from_report_reply(build, reply, question):
+    """A report build stopped on a question for him: put it on the report (Waiting on you) and in For you with a
+    push, as studio_ask does. Skips it when the report already has that question open. Never raises."""
+    try:
+        from apps.issues import routes as issues_routes
+        from database import reset_current_user_id, set_current_user_id
+
+        ask = stuck_question(build, reply, question)
+        if not ask:
+            return None
+        token = set_current_user_id(build["user_id"])
+        try:
+            store = issues_routes.store()
+            if any(q["open"] and q["question"] == ask["question"] for q in store.questions(build["report_id"])):
+                return None
+            q = store.ask(build["report_id"], ask["question"], ask["options"], ask["recommended"], ask["context"],
+                          "claude")
+            issues_routes.post_question(q, build["user_id"])
+            return q
+        finally:
+            reset_current_user_id(token)
+    except Exception as exc:
+        _log("report question from build", exc)
+        return None
+
+
 def sweep_chain(user_id):
     """Start the next step of any Studio report whose build's pull request has merged (apps/issues chain_next).
     Never raises."""
@@ -358,6 +409,8 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
         _apply_project_reply(done, body.get("project"))
     if done and done.get("report_id") and body.get("reply") and done["status"] in ("replied", "failed"):
         _apply_report_reply(done, body.get("reply"))
+        if done["status"] == "replied":
+            _ask_from_report_reply(done, body.get("reply"), body.get("question"))
     if done and done["status"] in ("replied", "failed"):
         sweep_chain(done["user_id"])
         sweep_idle(done["user_id"])
