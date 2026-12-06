@@ -49,15 +49,15 @@
   {% endif %}
   {% endcall %}
 
-  {% call ui.section("Upload a picture or video") %}
+  {% call ui.section("Upload pictures or videos") %}
   <form class="card stack" method="post" action="/media/upload" enctype="multipart/form-data">
     {{ ui.field("Title", "title", placeholder="Dieter, eyes half closed") }}
     {{ ui.field("Where it came from (optional)", "source", placeholder="ChatGPT, from the sitting pose") }}
     <div class="field">
-      <label for="file">Picture or video</label>
-      <input type="file" id="file" name="file" accept="image/png,image/webp,image/jpeg,image/gif,video/mp4,video/quicktime" required>
+      <label for="file">Pictures or videos (up to 10 at once)</label>
+      <input type="file" id="file" name="file" accept="image/png,image/webp,image/jpeg,image/gif,video/mp4,video/quicktime" multiple required>
     </div>
-    <p class="small muted">PNG, WebP, JPEG or GIF up to 25 MB, or a Firefly MP4 up to 30 MB. What you upload is kept straight away. For a video, then tell Claude "check Media": it turns it into stills and animations, which come back here for your OK.</p>
+    <p class="small muted">Pick up to 10 at once. PNG, WebP, JPEG or GIF up to 25 MB each, or a Firefly MP4 up to 30 MB. What you upload is kept straight away. For a video, then tell Claude "check Media": it turns it into stills and animations, which come back here for your OK.</p>
     <div class="row"><button class="primary" type="submit">Upload</button></div>
   </form>
   {% endcall %}

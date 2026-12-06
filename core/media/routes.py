@@ -55,18 +55,50 @@ def media_home(request: Request):
     return render("media_home.html", request, waiting=s.items("waiting"), kept=s.items("kept"), **_notes(request))
 
 
+MAX_FILES = 10  # pictures taken in one upload
+
+
 @router.post("/media/upload")
-async def media_upload(request: Request, file: UploadFile = File(...), title: str = Form(""), source: str = Form("")):
-    data = await file.read(max(MAX_BYTES, MAX_VIDEO_BYTES) + 1)
-    title = " ".join(title.split()) or Path(file.filename or "").stem.replace("_", " ").strip() or "Picture"
-    try:
-        item = connector.store().add(data, title, "you", source=source, file_name=file.filename or "")
-    except Invalid as exc:
-        return back("/media", error=str(exc))
-    saved = ("Saved. Tell Claude \"check Media\" to turn it into stills and animations." if item["kind"] == "video"
-             else "Saved.")
-    return back(item["page"], message="Already here: this exact file was saved before." if item.get("duplicate")
-                else saved)
+async def media_upload(request: Request, file: list[UploadFile] = File(...), title: str = Form(""),
+                       source: str = Form("")):
+    files = file[:MAX_FILES]
+    skipped = len(file) - len(files)
+    title = " ".join(title.split())
+    store = connector.store()
+    saved, duplicates, problems, last = 0, 0, [], None
+    for n, f in enumerate(files, 1):
+        data = await f.read(max(MAX_BYTES, MAX_VIDEO_BYTES) + 1)
+        name = Path(f.filename or "").stem.replace("_", " ").strip()
+        if len(files) == 1:
+            this = title or name or "Picture"
+        else:  # one title for several pictures: number them; no title: each keeps its own file name
+            this = f"{title} {n}" if title else name or f"Picture {n}"
+        try:
+            item = store.add(data, this, "you", source=source, file_name=f.filename or "")
+        except Invalid as exc:
+            problems.append(f"{f.filename or 'a file'}: {exc}" if len(files) > 1 else str(exc))
+            continue
+        last = item
+        if item.get("duplicate"):
+            duplicates += 1
+        else:
+            saved += 1
+    if len(files) == 1:
+        if problems:
+            return back("/media", error=problems[0])
+        saved_msg = ("Saved. Tell Claude \"check Media\" to turn it into stills and animations."
+                     if last["kind"] == "video" else "Saved.")
+        return back(last["page"], message="Already here: this exact file was saved before." if duplicates
+                    else saved_msg)
+    parts = [f"Saved {saved} of {len(files)}."]
+    if duplicates:
+        parts.append(f"{duplicates} already here.")
+    if skipped:
+        parts.append(f"Only the first {MAX_FILES} were taken; send the other {skipped} again.")
+    if problems:
+        parts.append("Couldn't save " + "; ".join(problems) + ".")
+    msg = " ".join(parts)
+    return back("/media", error=msg) if not (saved or duplicates) else back("/media", message=msg)
 
 
 @router.post("/media/keep-all")
