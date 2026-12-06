@@ -15,6 +15,7 @@
     <p class="muted small" id="chat-hint"{% if messages %} hidden{% endif %}>Ask anything, think out loud, or tell Dieter what to change. Dieter uses your apps and what it remembers about you.</p>
   </div>
   <p class="small muted" id="chat-building" role="status" hidden></p>
+  <ul class="small muted" id="chat-progress" hidden></ul>
   <form class="chat-compose" id="chat-form">
     <label class="visually-hidden" for="chat-input">Message to Dieter</label>
     <textarea id="chat-input" rows="1" placeholder="Message Dieter…"></textarea>
@@ -98,6 +99,16 @@
         p.innerHTML = pr || `<a class="ask-link" href="${esc(a.run_url)}" target="_blank" rel="noopener">What Claude did ›</a>`;
         if (a.run_url && !/^https:\/\/github\.com\//.test(a.run_url)) p.innerHTML = pr;
         if (p.innerHTML) log.appendChild(p);
+      } else if (a.type === "question" && (a.options || []).length) {
+        const p = document.createElement("div");
+        p.className = "chat-msg dieter";
+        for (const o of a.options) {
+          const b = document.createElement("button");
+          b.type = "button"; b.className = "quiet"; b.textContent = o;
+          b.addEventListener("click", () => { input.value = o; form.requestSubmit(); });
+          p.appendChild(b);
+        }
+        log.appendChild(p);
       } else if (a.type === "navigate" && a.url && a.url.startsWith("/") && !a.url.startsWith("//")) {
         const p = document.createElement("div");
         p.className = "chat-msg dieter";
@@ -146,7 +157,7 @@
   function take(messages) {  // new messages: show Claude Code's replies (the rest are already on screen)
     for (const m of messages) {
       lastId = Math.max(lastId, m.id);
-      if ((m.do || []).some((a) => a.type === "build")) { bubble(m.role, m.text); extras(m.do); follow(); }
+      if ((m.do || []).some((a) => a.type === "build" || a.type === "question")) { bubble(m.role, m.text); extras(m.do); follow(); }
     }
   }
   async function poll() {
@@ -162,6 +173,13 @@
           running = data.running.length;
           status.hidden = !running;
           status.textContent = running ? (running > 1 ? running + " builds: " : "") + data.running.map((b) => b.status).join(", ") + "… (it'll reply here)" : "";
+          const lines = $("chat-progress");
+          const all = data.running.flatMap((b) => b.progress || []);
+          const notes = [];
+          if (data.running.some((b) => b.waiting_answer)) notes.push("Claude is waiting for your answer.");
+          else if (data.running.some((b) => b.no_plan_yet)) notes.push("Claude hasn't said its plan yet.");
+          lines.replaceChildren(...all.slice(-8).concat(notes).map((t) => { const li = document.createElement("li"); li.textContent = t; return li; }));
+          lines.hidden = !running || !lines.children.length;
           if (!running) break;
         }
       } catch (e) {}
