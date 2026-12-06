@@ -343,6 +343,47 @@ def _ask_from_report_reply(build, reply, question):
         return None
 
 
+REPORT_STATUSES = ("done", "waiting", "in_progress")
+
+
+def _apply_report_status(build, report_status, note, asked):
+    """A report build says where the report stands: "done" (all of it is live; only when this build has no pull request
+    of its own still open), "waiting" (only if a question for him is open: asked is that question; otherwise the report
+    stays In progress, because a next step that's a Claude session isn't his), or "in_progress". Never raises."""
+    status = str(report_status or "").strip().lower()
+    if status not in REPORT_STATUSES:
+        return None
+    try:
+        from apps.issues import routes as issues_routes
+        from database import reset_current_user_id, set_current_user_id
+
+        note = " ".join(str(note or "").split())[:500]
+        token = set_current_user_id(build["user_id"])
+        try:
+            store = issues_routes.store()
+            report = store.report(build["report_id"])
+            if not report:
+                return None
+            if status == "done":
+                if build.get("pull_request"):
+                    return None  # its own pull request isn't merged yet: not done
+                store.set_status(report["id"], "done", note or "Claude Code found everything on this report live.")
+                return "done"
+            if status == "waiting" and asked:
+                return "waiting"  # ask() already set it
+            if report["status"] == "waiting" and not report.get("open_questions"):
+                store.set_status(report["id"], "in_progress", note or "Next step is Claude's, not his.")
+            elif note:
+                store.set_status(report["id"], report["status"] if report["status"] in ("open", "in_progress")
+                                 else "in_progress", note)
+            return "in_progress"
+        finally:
+            reset_current_user_id(token)
+    except Exception as exc:
+        _log("report status from build", exc)
+        return None
+
+
 def sweep_chain(user_id):
     """Start the next step of any Studio report whose build's pull request has merged (apps/issues chain_next).
     Never raises."""
@@ -410,7 +451,10 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
     if done and done.get("report_id") and body.get("reply") and done["status"] in ("replied", "failed"):
         _apply_report_reply(done, body.get("reply"))
         if done["status"] == "replied":
-            _ask_from_report_reply(done, body.get("reply"), body.get("question"))
+            says = str(body.get("report_status") or "").strip().lower()
+            asked = None if says in ("done", "in_progress") else \
+                _ask_from_report_reply(done, body.get("reply"), body.get("question"))
+            _apply_report_status(done, says, body.get("status_note"), asked)
     if done and done["status"] in ("replied", "failed"):
         sweep_chain(done["user_id"])
         sweep_idle(done["user_id"])
