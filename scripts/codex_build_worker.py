@@ -6,12 +6,17 @@ worktree from origin/main in its own clone (never his working folder), runs `.gi
 then `codex exec` with docs/build_prompt.md, then sends the reply back. It never prints the conversation or Codex's
 transcript; the log (codex-worker.log) holds build numbers and outcomes only.
 
+A build for a project that lives in one of his other repositories (Studio #76) runs the same way in its own clone of
+that repository (one per repository, under the worker's folder), with Dieter's script and docs/build_prompt_repo.md
+read from Dieter's clone. It uses the PC's own git and gh sign-in; the log never names the repository.
+
 Settings (environment): DIETER_BUILD_TOKEN (required), DIETER_URL, DIETER_REPO (owner/name),
 DIETER_WORKER_HOME (default %LOCALAPPDATA%/Dieter), DIETER_CODEX_MINUTES (time limit per build, default 60).
 """
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +31,8 @@ HOME = Path(os.environ.get("DIETER_WORKER_HOME") or
 CLONE = HOME / "codex-clone"
 LOG = HOME / "codex-worker.log"
 SCRIPT = ".github/scripts/dieter_chat.py"
+OTHER_PROMPT = "docs/build_prompt_repo.md"  # the prompt for a build in one of his other repositories
+REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def log(line):
@@ -35,13 +42,14 @@ def log(line):
 
 
 def checkin():
-    """The next build number waiting for Codex, or None."""
+    """(the next build number waiting for Codex or None, the repository it runs in: owner/repo, or "" for Dieter's
+    own)."""
     req = urllib.request.Request(f"{DIETER}/chat/api/codex/checkin", method="POST", data=b"{}",
                                  headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
                                           "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
-        build = json.loads(r.read() or b"{}").get("build")
-    return int(build) if build else None
+        got = json.loads(r.read() or b"{}")
+    return (int(got["build"]) if got.get("build") else None), str(got.get("repo") or "")
 
 
 def prompt_text(worktree):
@@ -80,41 +88,71 @@ def run(cmd, cwd, env=None, **kw):
     return subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True, text=True, errors="replace", **kw)
 
 
-def ensure_clone(runner=run):
-    if not (CLONE / ".git").exists():
-        CLONE.parent.mkdir(parents=True, exist_ok=True)
-        runner(["git", "clone", f"https://github.com/{REPO}.git", str(CLONE)], CLONE.parent)
-    runner(["git", "fetch", "origin", "main"], CLONE)
+def ensure_clone(runner=run, repo=""):
+    """The worker's own clone (Dieter's, or one per other repository) and the branch builds start from. Returns
+    (clone folder, its default branch)."""
+    clone = CLONE if not repo else HOME / "codex-repos" / repo.replace("/", "__")
+    if not (clone / ".git").exists():
+        clone.parent.mkdir(parents=True, exist_ok=True)
+        runner(["git", "clone", f"https://github.com/{repo or REPO}.git", str(clone)], clone.parent)
+    if not repo:
+        runner(["git", "fetch", "origin", "main"], clone)
+        return clone, "main"
+    runner(["git", "fetch", "origin"], clone)
+    runner(["git", "remote", "set-head", "origin", "-a"], clone)
+    head = runner(["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], clone)
+    branch = (getattr(head, "stdout", "") or "").strip()
+    return clone, branch if branch.startswith("origin/") else "origin/main"
 
 
-def build(number, runner=run, token=None):
-    """One build, start to finish. Returns a one-word outcome for the log."""
+def dieter_file(path, runner=run):
+    """A file from Dieter's own clone at origin/main: another repository has no copy of Dieter's script or prompt."""
+    return runner(["git", "show", f"origin/main:{path}"], CLONE).stdout or ""
+
+
+def build(number, runner=run, token=None, repo=""):
+    """One build, start to finish. Returns a one-word outcome for the log (never the repository's name)."""
     token = token or os.environ["DIETER_BUILD_TOKEN"]
-    ensure_clone(runner)
+    repo = repo or ""
+    if repo and not REPO_NAME.match(repo):
+        return "bad-repo"
+    ensure_clone(runner)  # Dieter's clone: its script and prompts come from here
+    clone, base = ensure_clone(runner, repo) if repo else (CLONE, "origin/main")
     worktree = HOME / f"codex-build-{number}"
     env = {**os.environ, "BUILD_ID": str(number), "DIETER_BUILD_TOKEN": token, "DIETER_URL": DIETER,
-           "GITHUB_REPOSITORY": REPO}
+           "GITHUB_REPOSITORY": repo or REPO}
+    script = SCRIPT
     try:
-        if runner(["git", "worktree", "add", "--detach", str(worktree), "origin/main"], CLONE).returncode != 0:
+        if runner(["git", "worktree", "add", "--detach", str(worktree), base], clone).returncode != 0:
             return "no-worktree"
-        if runner([sys.executable, SCRIPT, "fetch"], worktree, env).returncode != 0:
+        if repo:
+            script = str(HOME / f"dieter_chat-{number}.py")
+            Path(script).write_text(dieter_file(SCRIPT, runner), encoding="utf-8")
+            env["DIETER_TESTS_WAIT_MINUTES"] = "2"  # another repository may have no `tests` check
+            token_out = runner(["gh", "auth", "token"], worktree)
+            if token_out.returncode == 0 and (token_out.stdout or "").strip():
+                env["GH_TOKEN"] = token_out.stdout.strip()
+        if runner([sys.executable, script, "fetch"], worktree, env).returncode != 0:
             return "fetch-failed"
         env["RUN_URL"] = ""
         minutes = float(os.environ.get("DIETER_CODEX_MINUTES") or 60)
         try:
-            out = runner(codex_command(worktree), worktree, env, input=prompt_text(worktree), timeout=minutes * 60)
+            prompt = prompt_text(worktree) if not repo else dieter_file(OTHER_PROMPT, runner).split("\n---\n", 1)[-1].strip()
+            out = runner(codex_command(worktree), worktree, env, input=prompt, timeout=minutes * 60)
             tail = ((out.stdout or "") + (out.stderr or ""))[-3000:]
         except subprocess.TimeoutExpired:
             tail = ""
         reply_file = Path(worktree) / ".dieter-reply.json"
         if reply_file.exists():
-            runner([sys.executable, SCRIPT, "reply"], worktree, env)
+            runner([sys.executable, script, "reply"], worktree, env)
             return "replied"
         report_failure(number, tail, token)
         return "failed"
     finally:
-        runner(["git", "worktree", "remove", "--force", str(worktree)], CLONE)
+        runner(["git", "worktree", "remove", "--force", str(worktree)], clone)
         shutil.rmtree(worktree, ignore_errors=True)
+        if repo:
+            Path(script).unlink(missing_ok=True)
 
 
 def report_failure(number, tail, token, post=None):
@@ -134,14 +172,14 @@ def report_failure(number, tail, token, post=None):
 
 def loop_once():
     try:
-        number = checkin()
+        number, repo = checkin()
     except Exception as exc:
         log(f"check-in failed: {type(exc).__name__}")
         return None
     if number:
         log(f"build {number}: started")
         try:
-            outcome = build(number)
+            outcome = build(number, repo=repo)
         except Exception as exc:
             outcome = f"error {type(exc).__name__}"
         log(f"build {number}: {outcome}")

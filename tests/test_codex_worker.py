@@ -81,6 +81,41 @@ class WorkerTests(unittest.TestCase):
         self.assertFalse((worker.HOME / "codex-build-7").exists())
         self.assertTrue(all(str(worker.CLONE) not in c[0][-1] or c[0][0] == "git" for c in self.calls if c[0][0] == "codex"))
 
+    def test_a_build_in_another_repo_uses_its_own_clone_and_dieters_prompt(self):
+        def run(cmd, cwd, env=None, **kw):
+            self.calls.append((cmd, env, kw))
+            if cmd[:3] == ["git", "symbolic-ref", "--short"]:
+                return Done(out="origin/master\n")
+            if cmd[:2] == ["git", "show"]:
+                return Done(out="x\n---\nOther repo prompt.\n" if cmd[2].endswith(".md") else "print('script')")
+            if cmd[:3] == ["gh", "auth", "token"]:
+                return Done(out="gho_x\n")
+            if cmd[:3] == ["git", "worktree", "add"]:
+                Path(cmd[-2]).mkdir(parents=True)
+            if cmd[0] == "codex":
+                (Path(cmd[cmd.index("-C") + 1]) / ".dieter-reply.json").write_text("{}")
+            return Done()
+        self.assertEqual(worker.build(11, run, "t", repo="Owner/some-repo"), "replied")
+        add = next(c for c in self.calls if c[0][:3] == ["git", "worktree", "add"])
+        self.assertEqual(add[0][-1], "origin/master")
+        clones = [c[0][-1] for c in self.calls if c[0][:2] == ["git", "clone"]]
+        self.assertTrue(any("Owner__some-repo" in c for c in clones))
+        codex = next(c for c in self.calls if c[0][0] == "codex")
+        self.assertEqual(codex[2]["input"], "Other repo prompt.")
+        self.assertEqual(codex[1]["GITHUB_REPOSITORY"], "Owner/some-repo")
+        self.assertEqual(codex[1]["GH_TOKEN"], "gho_x")
+        fetch = next(c for c in self.calls if c[0][-1] == "fetch")
+        self.assertIn("dieter_chat-11.py", fetch[0][1])  # Dieter's script, since that repo may not have one
+        self.assertFalse((worker.HOME / "dieter_chat-11.py").exists())
+        self.assertFalse((worker.HOME / "codex-build-11").exists())
+
+    def test_a_bad_repo_name_is_refused_and_the_log_never_names_a_repo(self):
+        self.assertEqual(worker.build(12, self.runner(), "t", repo="../evil"), "bad-repo")
+        with mock.patch.object(worker, "checkin", return_value=(13, "Owner/private")), \
+                mock.patch.object(worker, "build", return_value="replied"):
+            worker.loop_once()
+        self.assertNotIn("private", worker.LOG.read_text())
+
     def test_no_reply_file_reports_a_failure_and_a_limit(self):
         sent = []
         with mock.patch.object(worker, "report_failure", lambda n, tail, token: sent.append((n, tail))):
@@ -97,7 +132,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual([b["plan_limit"] for b in bodies], [False, True])
 
     def test_log_holds_outcomes_only(self):
-        with mock.patch.object(worker, "checkin", return_value=9), mock.patch.object(worker, "build", return_value="replied"):
+        with mock.patch.object(worker, "checkin", return_value=(9, "")), mock.patch.object(worker, "build", return_value="replied"):
             self.assertEqual(worker.loop_once(), 9)
         text = worker.LOG.read_text()
         self.assertIn("build 9: replied", text)

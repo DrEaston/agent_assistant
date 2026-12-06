@@ -51,6 +51,26 @@ class CodexLaneTests(unittest.TestCase):
         self.assertEqual(self.b.codex_checkin(), second)
         self.assertEqual(self.dispatched, [])  # the workflow never started
 
+    def test_a_project_in_another_repo_goes_to_codex_with_its_repo(self):
+        self.alive()
+        self.b.pause_for_limit(1, time.time() + 7200)
+        chat = self.chats.create("p")["id"]
+        number = self.b._queue_project(1, chat, "work", 13, repo="Owner/lab").lastrowid
+        self.b.drain(1)
+        self.assertEqual(self.b.codex_work(), {"build": number, "repo": "Owner/lab"})
+        self.assertEqual(self.dispatched, [])
+        self.assertEqual(self.b.codex_work(), {"build": None, "repo": ""})
+
+    def test_the_picker_no_longer_skips_repo_projects_while_claude_is_paused(self):
+        self.alive()
+        self.b.pause_for_limit(1, time.time() + 7200)
+        started = []
+        def start_project(pid, name, note):
+            started.append(pid)
+            return self.b.start_idle_project(pid, name, note, repo="Owner/lab") == "queued"
+        self.b.idle_pick(1, [], lambda r: False, [{"id": 13, "name": "Viewer", "repo": "Owner/lab"}], start_project)
+        self.assertEqual(started, [13])
+
     def test_no_worker_means_builds_wait(self):
         self.b.pause_for_limit(1, time.time() + 7200)
         build = self.b.start(self.chats.create("a")["id"], "work", report_id=5)["id"]
