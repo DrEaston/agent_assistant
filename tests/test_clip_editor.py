@@ -54,6 +54,44 @@ class PresetTests(unittest.TestCase):
         self.assertIsNone(editor.preset("nope", LIBRARY))
 
 
+class TransitionTests(unittest.TestCase):
+    @staticmethod
+    def dot(colour, size=40):
+        from PIL import Image
+        image = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
+        image.paste(Image.new("RGBA", (size, size), colour), (30, 40))
+        return image
+
+    def test_mix_ids_round_trip_and_reject_nonsense(self):
+        ident = editor.mix_id("med-1a", "med-2b", 2, 3)
+        self.assertEqual(editor.parse_mix(ident), ("med-1a", "med-2b", 2, 3))
+        self.assertEqual(editor.parse_steps(f"{ident}:40"), [(ident, 40)])
+        for bad in ("mix__a__b__4__3", "mix__a__b__1__99", "mix__a__b__x__2", "med-1a"):
+            self.assertIsNone(editor.parse_mix(bad))
+
+    def test_in_betweens_are_numbered_and_limited(self):
+        steps = editor.in_betweens("a", "b", 2, 40)
+        self.assertEqual([i for i, _ in steps], ["mix__a__b__1__2", "mix__a__b__2__2"])
+        self.assertEqual(len(editor.in_betweens("a", "b", 99, 40)), editor.MAX_FADE)
+        self.assertEqual(editor.in_betweens("a", "b", 0, 40), [])
+
+    def test_blend_sits_between_the_two_frames(self):
+        a, b = self.dot((255, 0, 0, 255)), self.dot((0, 0, 255, 255))
+        mid = editor.blend(a, b, 1, 1)
+        x, y = mid.size[0] // 2, mid.size[1] - 40
+        r, _, bl, alpha = mid.getpixel((x, y))
+        self.assertGreater(r, 60)
+        self.assertGreater(bl, 60)
+        self.assertGreater(alpha, 200)
+
+    def test_seam_between_same_is_smooth_and_different_is_a_jump(self):
+        same = editor.seam_between(self.dot((255, 0, 0, 255)), self.dot((255, 0, 0, 255)))
+        self.assertEqual(same[1], "ok")
+        far = editor.seam_between(self.dot((255, 0, 0, 255), 20), self.dot((0, 0, 255, 255), 60))
+        self.assertIn(far[1], ("look", "jump"))
+        self.assertEqual(editor.seam_between(self.dot((0, 0, 0, 0)), self.dot((255, 0, 0, 255)))[1], "jump")
+
+
 class PageTests(unittest.TestCase):
     def render(self, frames):
         env = ui.templates(Path(editor.__file__).parent / "templates")
