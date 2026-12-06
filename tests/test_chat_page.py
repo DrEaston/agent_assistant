@@ -263,7 +263,7 @@ class ChatPageTests(unittest.TestCase):
             self.assertTrue(sent["building"])
             self.assertEqual(len(started), 1)
             self.assertEqual(self.replies, [])
-            me.post(f"/chat/api/{chat_id}/send", json={"text": "what's for dinner", "client_id": "h2"})
+            me.post(f"/chat/api/{chat_id}/send", json={"text": "what's for dinner", "client_id": "h2", "ask_dieter": True})
             self.assertEqual(len(started), 1)
             self.assertEqual(len(self.replies), 1)
 

@@ -16,6 +16,10 @@
   </div>
   <p class="small muted" id="chat-building" role="status" hidden></p>
   <ul class="small muted" id="chat-progress" hidden></ul>
+  <div class="row" id="chat-running-actions" hidden>
+    <button type="button" class="quiet" id="chat-stop">Stop Claude</button>
+    <label class="small muted"><input type="checkbox" id="chat-ask-dieter"> Ask Dieter instead</label>
+  </div>
   <form class="chat-compose" id="chat-form">
     <label class="visually-hidden" for="chat-input">Message to Dieter</label>
     <textarea id="chat-input" rows="1" placeholder="Message Dieter…"></textarea>
@@ -153,7 +157,12 @@
   // Sending: each message has an id, so sending it again (after a lost connection or a deploy) is safe.
   let busy = false;
   // Claude Code's replies arrive on their own (core/chat/builds.py): look for them while a build is running.
-  let polling = false;
+  let polling = false, stopId = null;
+  $("chat-stop").addEventListener("click", async () => {
+    if (!stopId || !confirm("Stop Claude? What it has done so far stays on its branch.")) return;
+    const r = await fetch(`/chat/api/builds/${stopId}/stop`, { method: "POST" }).catch(() => null);
+    if (r && r.ok) { $("chat-running-actions").hidden = true; fetch(`/chat/api/${CHAT_ID}/since?after=${lastId}`).then((x) => x.json()).then((d) => take(d.messages)); }
+  });
   function take(messages) {  // new messages: show Claude Code's replies (the rest are already on screen)
     for (const m of messages) {
       lastId = Math.max(lastId, m.id);
@@ -178,8 +187,13 @@
           const notes = [];
           if (data.running.some((b) => b.waiting_answer)) notes.push("Claude is waiting for your answer.");
           else if (data.running.some((b) => b.no_plan_yet)) notes.push("Claude hasn't said its plan yet.");
+          if (data.running.some((b) => b.message_waiting)) notes.push("Waiting for Claude to pick up your message.");
+          else if (data.running.some((b) => b.message_got)) notes.push("Claude got it.");
           lines.replaceChildren(...all.slice(-8).concat(notes).map((t) => { const li = document.createElement("li"); li.textContent = t; return li; }));
           lines.hidden = !running || !lines.children.length;
+          $("chat-running-actions").hidden = !running;
+          stopId = running ? data.running[data.running.length - 1].id : null;
+          input.placeholder = running ? "Message Claude (working)…" : "Message Dieter…";
           if (!running) break;
         }
       } catch (e) {}
@@ -194,7 +208,7 @@
       try {
         const g = grant();
         const r = await fetch(`/chat/api/${CHAT_ID}/send`, { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: msg.text, client_id: msg.id, memory_unlock: g ? g.token : "", build: !!msg.build }) });
+          body: JSON.stringify({ text: msg.text, client_id: msg.id, memory_unlock: g ? g.token : "", build: !!msg.build, ask_dieter: !$("chat-running-actions").hidden && $("chat-ask-dieter").checked }) });
         const data = await r.json().catch(() => ({}));
         if (r.ok) {
           waiting.classList.remove("waiting"); waiting.innerHTML = format(data.reply);

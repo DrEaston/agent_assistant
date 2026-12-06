@@ -3,6 +3,7 @@
 fetch: mark the build as working and save the conversation to .dieter-chat.json (never printed).
 checkout (part of fetch): when the build continues earlier work, switch to that work's branch.
 progress "<line>": tell Dieter what Claude is deciding (one short line; prints only "progress sent").
+(progress and ask also print "He says: ..." for a message he sent while the build runs)
 ask "<question>" ["choice", ...]: post a question to him and wait up to 10 minutes; prints his answer, or "no answer".
 reply: send .dieter-reply.json back as Dieter's reply in the conversation. With a pull request, first wait for its
 tests (the `tests` check) so the reply can say whether they passed; a passing one goes in his For you list.
@@ -160,6 +161,19 @@ def reply():
     print(f"Build {BUILD}: replied" + (f", pull request #{number}" if number else "") + ".")
 
 
+def heard():
+    """What he has said to this running build since it last looked; prints it for Claude. A stopped build exits."""
+    try:
+        got = dieter("GET", path="/messages")
+    except Exception:
+        return
+    if got.get("stopped"):
+        print("He stopped this build. Finish nothing more: stop now.")
+        return
+    for text in got.get("messages") or []:
+        print(f"He says: {text}")
+
+
 def progress():
     line = " ".join(sys.argv[2:]).strip()
     if BUILD.isdigit() and line:
@@ -168,6 +182,8 @@ def progress():
         except Exception:
             pass  # a missed line never stops the build
     print("progress sent")
+    if BUILD.isdigit():
+        heard()
 
 
 def ask():
@@ -193,6 +209,7 @@ def ask():
         if answer:
             print(f"His answer: {answer}")
             return
+        heard()
     print("no answer")
 
 
