@@ -36,6 +36,10 @@ def load(person_id=DEFAULT_ID):
     path = _DIR / "profiles" / f"{safe}.json"
     if not safe or not all(c.isalnum() or c in "-_" for c in safe) or not path.is_file():
         raise KeyError(f"No persona for {person_id!r}")
-    data = json.loads(path.read_text())
+    return from_dict(json.loads(path.read_text()))
+
+
+def from_dict(data):
+    """A persona from its settings (what a profile file holds). Tests build made-up people this way."""
     return Persona(name=data["name"], owner=data["owner"], personality=data["personality"],
                    reply_rules=data["reply_rules"], apps=tuple(data.get("apps") or ()))

@@ -170,3 +170,7 @@ Merging this plan says yes to steps 1-4. Steps 5 and 6 wait for his answers to 2
   opening text from it, word for word as before. An apps-on list exists (`Persona.app_enabled`) but nothing hides apps
   by it yet. Still to do: Thanksgiving's and the coach's personas, connector tool descriptions saying "the person",
   and hiding apps per person.
+- Step 3 (Robin): `tests/fixtures/robin.py` holds a made-up second person (own persona, two apps, 40 invented notes) and
+  `tests/test_robin_isolation.py` checks, in one temporary database, that notes, search, chat context, the access log and
+  conversations stay with one person, that Robin's chat opens with Robin's persona, and that apps not on for Robin are off.
+  Robin is test data only. Still open from step 2: hiding apps per person on the live site.
