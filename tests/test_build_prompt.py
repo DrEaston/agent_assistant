@@ -18,6 +18,11 @@ class BuildPromptTests(unittest.TestCase):
         text = (ROOT / "docs/build_prompt.md").read_text()
         self.assertNotIn("You're Claude Code", text)
 
+    def test_the_claude_workflow_follows_the_shared_prompt(self):
+        workflow = (ROOT / ".github/workflows/claude-chat.yml").read_text()
+        self.assertIn("docs/build_prompt.md", workflow)
+        self.assertNotIn("Never commit .dieter-chat.json", workflow)  # no second copy to drift
+
 
 if __name__ == "__main__":
     unittest.main()
