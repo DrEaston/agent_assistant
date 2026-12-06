@@ -79,3 +79,19 @@ class WeekScoresTest(unittest.TestCase):
             with mock.patch.object(legload, "score_run", side_effect=lambda packed, easy: fake[{"x": "a", "y": "b"}[packed]]):
                 out = legload.week_scores(db, 1, ["a", "b"], 2.8)
         self.assertEqual((out["leg_load"], out["hard_efforts"], out["hard_seconds"]), (4.5, 3, 50))
+
+
+class RelativeEffortGapTests(unittest.TestCase):
+    def test_flags_high_leg_load_with_easy_looking_relative_effort(self):
+        runs = [{"id": "stride", "minutes": 30, "suffer_score": 15, "leg_load": 9.0},
+                {"id": "easy1", "minutes": 30, "suffer_score": 30, "leg_load": 0},
+                {"id": "easy2", "minutes": 30, "suffer_score": 36, "leg_load": 1.0},
+                {"id": "tempo", "minutes": 30, "suffer_score": 90, "leg_load": 6.0}]
+        out = legload.relative_effort_gap(runs)
+        missed = {r["id"] for r in out["runs"] if r["missed"]}
+        self.assertEqual(missed, {"stride"})
+        self.assertEqual(out["runs"][0]["re_per_min"], 0.5)
+
+    def test_needs_three_runs_with_relative_effort(self):
+        self.assertEqual(legload.relative_effort_gap([{"id": "a", "minutes": 30, "suffer_score": 10, "leg_load": 2}]), {})
+        self.assertEqual(legload.relative_effort_gap([{"id": "a", "minutes": 0, "suffer_score": 10}] * 5), {})
