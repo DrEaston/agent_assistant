@@ -64,6 +64,22 @@ class LegLoadTests(unittest.TestCase):
         self.assertEqual(flat["hard_efforts"], climb["hard_efforts"])
         self.assertGreater(climb["leg_load"], flat["leg_load"])
         self.assertIsNone(legload.score_run("", 2.8))
+        self.assertGreater(flat["peak_accel"], 0)
+
+    def test_peak_accel_is_the_sharpest_push_off_into_an_effort(self):
+        times = list(range(40))
+        sharp = [3.0] * 10 + [3.0, 4.5, 6.0, 6.0] + [6.0] * 16 + [3.0] * 10   # +3 m/s in 2 s, at second 10
+        gentle = [3.0] * 10 + [3.0 + 0.1 * i for i in range(20)] + [3.0] * 10
+        effort = [{"at": 11, "seconds": 20, "avg_mps": 5.5}]
+        self.assertEqual(legload.peak_accel(effort, times, sharp), 1.0)
+        self.assertLess(legload.peak_accel(effort, times, gentle), legload.peak_accel(effort, times, sharp))
+        self.assertEqual(legload.peak_accel([], times, sharp), 0.0)
+        self.assertEqual(legload.peak_accel(effort, times, [None] * 40), 0.0)
+
+    def test_peak_accel_ignores_speed_rises_outside_hard_efforts(self):
+        times = list(range(100))
+        speeds = [2.0, 2.0, 2.0, 6.0] + [3.0] * 96   # a jump at the start, no effort there
+        self.assertEqual(legload.peak_accel([{"at": 50, "seconds": 20, "avg_mps": 3.0}], times, speeds), 0.0)
 
 
 if __name__ == "__main__":
