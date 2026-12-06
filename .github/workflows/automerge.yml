@@ -1,6 +1,8 @@
 # Merges a pull request once its `ci` tests pass, then starts the deploy (Curtis, Dec 4: "everything passing").
 # This works wherever Claude ran (phone, PC, Dieter Build, scheduled runs), even where it can't merge itself.
 # Skipped: drafts, pull requests from forks (this repo is public), and anything labelled `hold`.
+# Held for Curtis (Dec 6, his call): a pull request that changes the build system itself (the paths in BUILD_SYSTEM)
+# gets the `hold` label and a comment, whichever agent opened it (Claude, Codex, ChatGPT). He merges it himself.
 # workflow_run always runs this file as it is on main, never a pull request's copy of it.
 name: automerge
 
@@ -31,6 +33,8 @@ jobs:
       GH_REPO: ${{ github.repository }}
       BRANCH: ${{ github.event.workflow_run.head_branch }}
       SHA: ${{ github.event.workflow_run.head_sha }}
+      # The build system: the workflows and the script every build runs, the build queue, the Codex worker, the prompts.
+      BUILD_SYSTEM: '^(\.github/|core/chat/builds\.py$|scripts/codex_build_worker\.py$|scripts/install_codex_worker\.ps1$|docs/build_prompt[^/]*\.md$)'
     steps:
       - name: Merge if ready
         id: merge
@@ -42,6 +46,12 @@ jobs:
           if [ "$(jq -r .isCrossRepository <<<"$pr")" = true ]; then echo "#$n is from a fork; skipping."; exit 0; fi
           if [ "$(jq -r .isDraft <<<"$pr")" = true ]; then echo "#$n is a draft; skipping."; exit 0; fi
           if jq -e '.labels[] | select(.name == "hold")' <<<"$pr" >/dev/null; then echo "#$n is on hold; skipping."; exit 0; fi
+          held=$(gh pr diff "$n" --name-only | grep -E "$BUILD_SYSTEM" || true)
+          if [ -n "$held" ]; then
+            gh pr edit "$n" --add-label hold
+            gh pr comment "$n" --body "Held for Curtis: this changes Dieter's build system ($(echo $held | tr ' ' ',')). Merge it yourself when you're happy with it."
+            echo "#$n changes the build system; held."; exit 0
+          fi
           if [ "$(jq -r .headRefOid <<<"$pr")" != "$SHA" ]; then echo "#$n has newer commits than the tested ones; its next ci run decides."; exit 0; fi
           gh pr merge "$n" --squash --delete-branch --match-head-commit "$SHA"
           echo "merged=$n" >> "$GITHUB_OUTPUT"

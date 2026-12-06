@@ -14,6 +14,16 @@ never only in one agent's private memory or chat history.
 - **`.claude/skills/<name>/SKILL.md`** are plain written instructions (Mascot videos, kitchen PC helper). Any agent
   can follow them; open the file when CLAUDE.md points to one.
 
+## When you're standing in for Claude
+
+- If Claude is out of usage, the queue carries on through the Codex worker on his PC: `assistant_codex_handoff` (no
+  build_id) or "Hand everything to Codex" on Now pauses Claude and queues what it couldn't finish. Prefer that to
+  starting the same work again in a chat, so nothing is done twice and each build keeps its report or project.
+- A pull request that changes the build system (`.github/`, `core/chat/builds.py`, `scripts/codex_build_worker.py`,
+  `scripts/install_codex_worker.ps1`, `docs/build_prompt*.md`) waits for him with the `hold` label. Don't merge one
+  yourself, even when `gh pr merge` works for you, unless he says "merge <number>".
+- When you stop, leave where you got to on the report (`studio_set_status`) or project (`assistant_log_session`).
+
 ## Where the state lives
 
 - **In Dieter**, through its connector (MCP at `https://askdieter.ai/mcp`, OAuth sign-in): Studio reports and their
