@@ -197,6 +197,20 @@ class OtherRepoBuildTests(_Base):
         self.assertIn("/repos/Owner/some-repo/actions/workflows/claude-build.yml/", post.call_args_list[0].args[0])
         self.assertIn("/actions/workflows/claude-chat.yml/", post.call_args_list[1].args[0])
 
+    def test_dispatch_runs_on_the_repos_default_branch(self):
+        with mock.patch("httpx.post") as post, mock.patch("httpx.get") as get:
+            post.return_value.status_code = 204
+            get.return_value.status_code = 200
+            get.return_value.json.return_value = {"default_branch": "master"}
+            chat_builds._dispatch(5, "Owner/some-repo")
+            get.return_value.status_code = 404
+            chat_builds._dispatch(6, "Owner/other")
+            chat_builds._dispatch(7)
+        self.assertEqual(post.call_args_list[0].kwargs["json"]["ref"], "master")
+        self.assertEqual(post.call_args_list[1].kwargs["json"]["ref"], "main")
+        self.assertEqual(post.call_args_list[2].kwargs["json"]["ref"], "main")
+        self.assertEqual(get.call_count, 2)
+
     def test_pull_request_state_asks_the_other_repo(self):
         with mock.patch("httpx.get") as get:
             get.return_value.status_code = 200
