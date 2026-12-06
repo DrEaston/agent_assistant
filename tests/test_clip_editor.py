@@ -196,3 +196,12 @@ class ExportTests(unittest.TestCase):
             app=mascot_routes.APP, page_url="/media/lab/editor", frames=editor.frames_of(LIBRARY), presets={},
             modes=editor.MODES, saved=saved, message="", error="")
         self.assertIn("/media/lab/editor/export/clip-1.json", page)
+
+
+class ClipPlayerTests(unittest.TestCase):
+    def test_player_script_reads_the_timing_file_fields(self):
+        from core import ui as core_ui
+        text = (core_ui.STATIC_DIR / "dieter-clip-player.js").read_text()
+        self.assertTrue(core_ui.asset_url("dieter-clip-player.js").startswith(core_ui.STATIC_URL))
+        for key in ("timing.sheets", "timing.sequence", "frame_size", "timing.loops", ".page", ".ms"):
+            self.assertIn(key, text)
