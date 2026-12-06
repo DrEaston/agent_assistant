@@ -7,6 +7,8 @@ top_mps, kind}) and his easy speed. Rule-based, no model training. Output:
 - leg load: each effort counts seconds x (how far above easy speed it ran)^2, so ten 20-second strides count for
   more than their few minutes suggest, and a harder effort counts more than a longer easy-ish one;
 - a high-load flag when leg load is well above his own recent sessions;
+- for a real run with heart rate, how little HR moved: heart-rate lag compensation. Short efforts end before HR
+  catches up, so each effort's HR is read from 10 s before it starts to 30 s after it ends (hr_rise, hr_lag);
 - for a real run, peak acceleration: the sharpest 3-second speed rise going into a hard effort (m/s per second), the
   push-off that GPS pace and Relative Effort both smooth away.
 
@@ -25,6 +27,8 @@ SET_REST_SECONDS = 120   # efforts with at most this much rest between them are 
 FAST_RATIO = 1.3      # "sprint-grade": an effort at 1.3 x easy speed (flat-equivalent) or faster
 ACCEL_SECONDS = 3     # acceleration is the speed rise over this many seconds
 ACCEL_LEAD = 5        # look this many seconds before an effort starts, where the push-off begins
+HR_BASE_SECONDS = 10  # resting-ish HR for an effort: the average over this many seconds before it starts
+HR_LAG_WINDOW = 30    # HR keeps climbing this long after a short effort ends, so look this far past its end
 MIN_HISTORY = 3       # needs this many recent sessions with efforts before it calls anything high
 
 
@@ -77,6 +81,27 @@ def peak_accel(hard, times, speeds):
     return round(best, 2)
 
 
+def hr_response(hard, times, hr):
+    """Heart-rate lag compensation: {"hr_rise", "hr_lag"} or None without heart rate. For each hard effort, HR is
+    read over the effort plus 30 s after it (HR lags pace), against the average of the 10 s before it: hr_rise is
+    the middle rise in beats per minute, hr_lag the middle seconds from the effort's start to that peak. A 20 s
+    stride with a small hr_rise peaking after it ended is the case HR-based scores miss."""
+    at = {t: h for t, h in zip(times or [], hr or []) if h}
+    rises, lags = [], []
+    for e in hard:
+        start, end = int(e.get("at", 0)), int(e.get("at", 0) + e["seconds"])
+        base = [at[t] for t in range(start - HR_BASE_SECONDS, start) if t in at]
+        window = [(at[t], t) for t in range(start, end + HR_LAG_WINDOW + 1) if t in at]
+        if not base or not window:
+            continue
+        peak, peak_t = max(window)
+        rises.append(peak - sum(base) / len(base))
+        lags.append(peak_t - start)
+    if not rises:
+        return None
+    return {"hr_rise": round(statistics.median(rises), 1), "hr_lag": round(statistics.median(lags))}
+
+
 def score(efforts, easy_mps):
     """{hard_efforts, hard_seconds, peak_seconds, fast_seconds, longest_set, leg_load} for one run (efforts outside 6 s to 3 min are left out:
     long tempo runs and races are endurance load, which Relative Effort already sees)."""
@@ -96,7 +121,7 @@ def is_high(leg_load, recent_loads):
 def score_run(packed, easy_mps):
     """Leg load for a real run from its saved second-by-second series (speed.pack text): the frozen v13 detector
     finds the efforts, speed.add_grades gives each its grade from the run's elevation (none if the run has no
-    elevation: those count as flat), then score() plus peak_accel. None when the run has no series."""
+    elevation: those count as flat), then score() plus peak_accel and, with heart rate, hr_response. None when the run has no series."""
     series = speed.unpack(packed)
     if not series.get("t"):
         return None
@@ -105,6 +130,9 @@ def score_run(packed, easy_mps):
     out = score(efforts, easy_mps)
     hard = [e for e in efforts if MIN_SECONDS <= e["seconds"] <= MAX_SECONDS]
     out["peak_accel"] = peak_accel(hard, series["t"], series["v"])
+    got = hr_response(hard, series["t"], series.get("hr"))
+    if got:
+        out.update(got)
     return out
 
 
