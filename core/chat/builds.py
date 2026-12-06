@@ -1083,9 +1083,10 @@ class Builds:
                 said = str(reply)[:8000]
                 if build.get("model") == "codex" and status != "failed":
                     said += "\n\n(Built by Codex.)"
+                did = [l["line"][:200] for l in self.progress_lines(self._row(build_id))][-12:]  # folded under the reply
                 self.chats.add(build["chat_id"], "assistant", said,
                                actions=[{"type": "build", "pull_request": fields.get("pull_request"),
-                                         "run_url": fields.get("run_url", build["run_url"])}])
+                                         "run_url": fields.get("run_url", build["run_url"]), "lines": did}])
                 if pull_request and title and post_ready:
                     post_ready(build["user_id"], int(pull_request), str(title)[:120], str(what or "")[:300])
             finally:
