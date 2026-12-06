@@ -25,13 +25,14 @@ REPO = os.getenv("DIETER_GITHUB_REPO") or "DrEaston/agent_assistant"
 WORKFLOW = "claude-chat.yml"
 REPO_WORKFLOW = "claude-build.yml"  # installed in each other repo a project lives in (scripts/install_claude_build.py)
 STATUSES = {"starting": "Starting", "working": "Claude is working on it", "replied": "Claude replied",
-            "failed": "Didn't finish", "not_set_up": "Not set up yet", "queued": "Waiting its turn"}
+            "failed": "Didn't finish", "stopped": "Stopped", "not_set_up": "Not set up yet", "queued": "Waiting its turn"}
 MAX_RUNNING = 3  # Claude builds at once, across everything (docs/answer_restarts_plan.md, Decided)
 CONTEXT_MESSAGES = 30
 BRANCH_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
 FRESH = re.compile(r"\b(start fresh|start over|new pull request|new pr|from scratch)\b", re.I)
 NAMED_PR = re.compile(r"(?:\bon|#|pull request|\bpr)\s*#?(\d{1,6})\b", re.I)
 PROGRESS_GAP, PROGRESS_KEEP = 5, 30
+REDIRECT_SECONDS = 180  # a message the running build hasn't picked up this long: stop it and start again with it
 STALE_SECONDS = 2 * 3600  # a run that never called back
 IDLE_PER_DAY = 100  # builds the picker starts by itself in a day, across everything (Studio #69; 100 from Dec 6, his call)
 IDLE_PER_PROJECT_DAY = 6  # doubled Dec 6, his call
@@ -66,6 +67,14 @@ CREATE TABLE IF NOT EXISTS dieter_build_work (
     updated_at REAL
 );
 CREATE INDEX IF NOT EXISTS dieter_build_work_origin ON dieter_build_work (origin, origin_id, id);
+CREATE TABLE IF NOT EXISTS dieter_build_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    build_id INTEGER NOT NULL,
+    text TEXT DEFAULT '',
+    created_at REAL,
+    delivered_at REAL
+);
+CREATE INDEX IF NOT EXISTS dieter_build_messages_build ON dieter_build_messages (build_id, id);
 CREATE TABLE IF NOT EXISTS dieter_chat_settings (
     user_id INTEGER NOT NULL,
     key TEXT NOT NULL,
@@ -146,7 +155,12 @@ FOLLOW_UP_NOTE = (
     "`python .github/scripts/dieter_chat.py ask \"<one short question>\" \"<choice>\" \"<choice>\"` (choices "
     "optional). It waits up to 10 minutes and prints his answer: carry on with it. If it prints \"no answer\", "
     "write your notes (asked what, stopped before what), push your branch, and finish with the question as your "
-    "reply; his answer will continue this same work in a new run.")
+    "reply; his answer will continue this same work in a new run. "
+    "He can redirect you while you work: both `progress` and `ask` print \"He says: ...\" when he sent a message. "
+    "Post a progress line after every real step (so you hear him within a minute), change course to what he says, "
+    "and commit and push to your branch after each step (small \"work in progress\" commits; he can stop you any "
+    "time and what's pushed is kept). Notes go in .dieter-reply.json at the end. Open the pull request as a draft "
+    "(`gh pr create --draft`) and run `gh pr ready` only in your last step.")
 
 
 def _pr_state(work):
@@ -172,12 +186,43 @@ def _pr_state(work):
     return "merged" if pr.get("merged_at") else ("open" if pr.get("state") == "open" else "closed")
 
 
+def _github_headers():
+    return {"Authorization": f"Bearer {os.getenv('DIETER_GITHUB_TOKEN', '').strip()}",
+            "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+
+
+def _cancel(run_url, repo=None):
+    """Cancel a GitHub Actions run (its page address ends .../actions/runs/<number>). Raises when GitHub says no."""
+    import httpx
+
+    found = re.search(r"/actions/runs/(\d+)", str(run_url or ""))
+    if not found:
+        raise RuntimeError("no run to cancel")
+    r = httpx.post(f"https://api.github.com/repos/{repo or REPO}/actions/runs/{found.group(1)}/cancel",
+                   headers=_github_headers(), timeout=10)
+    if r.status_code not in (202, 409):  # 409: it had already finished
+        raise RuntimeError(f"GitHub said {r.status_code}")
+
+
+def _find_branch(build_id, repo=None):
+    """The branch a chat build pushed (chat-<build>-...), or '' when GitHub can't say."""
+    import httpx
+
+    r = httpx.get(f"https://api.github.com/repos/{repo or REPO}/git/matching-refs/heads/chat-{int(build_id)}-",
+                  headers=_github_headers(), timeout=10)
+    refs = r.json() if r.status_code == 200 else []
+    names = [str(x.get("ref", ""))[len("refs/heads/"):] for x in refs if isinstance(x, dict)]
+    return next((n for n in names if BRANCH_OK.match(n)), "")
+
+
 class Builds:
-    def __init__(self, db, chats, dispatch=None, pr_state=None):
+    def __init__(self, db, chats, dispatch=None, pr_state=None, cancel=None, find_branch=None):
         self.db = db
         self.chats = chats  # ChatStore
         self.dispatch = dispatch or _dispatch
         self.pr_state = pr_state or _pr_state
+        self.cancel = cancel or _cancel
+        self.find_branch = find_branch or _find_branch
         self._ready = False
 
     def _conn(self):
@@ -884,6 +929,91 @@ class Builds:
             reset_current_user_id(token)
         return True
 
+    # --- Stop and redirect a running build (docs/build_followups_plan.md, part 5) ---
+
+    def stop(self, build_id):
+        """Stop a running build: cancel its GitHub run, keep whatever it pushed as the work follow-ups continue.
+        Returns (build, what to tell him), or (None, reason) when it isn't his or isn't running."""
+        build = self._row(build_id)
+        if not build or build["user_id"] != get_current_user_id():
+            return None, "That build isn't here."
+        if build["status"] not in ("starting", "working", "queued"):
+            return None, "That build isn't running any more."
+        problem = ""
+        if build["run_url"]:
+            try:
+                self.cancel(build["run_url"], build.get("repo") or None)
+            except Exception:
+                try:
+                    self.cancel(build["run_url"], build.get("repo") or None)  # GitHub didn't confirm: once more
+                except Exception:
+                    problem = " GitHub didn't confirm the cancel, so the run may finish on its own; I'll ignore what it says."
+        self._set(build_id, status="stopped")
+        branch = ""
+        try:
+            branch = self.find_branch(build_id, build.get("repo") or None) or ""
+        except Exception:
+            pass
+        if branch:
+            self._save_work(self._row(build_id), branch, None, "Stopped by him part way; look at the branch's commits to see what's done.")
+        say = "Stopped." + (f" What's done so far is on {branch}; your next message carries on from there, or say \"start fresh\"."
+                            if branch else " Nothing had been pushed yet.") + problem
+        self.chats.add(build["chat_id"], "assistant", say, actions=[{"type": "build"}])
+        try:
+            self.drain(build["user_id"])
+        except Exception:
+            pass
+        return self._row(build_id), say
+
+    def add_message(self, build_id, text):
+        """His message for a running build (a redirect, or an answer): the run fetches it between steps."""
+        text = str(text or "").strip()[:2000]
+        if not text:
+            return False
+        self._conn().execute("INSERT INTO dieter_build_messages (build_id, text, created_at) VALUES (?, ?, ?)",
+                             (int(build_id), text, time.time()))
+        self.db._commit()
+        return True
+
+    def take_messages(self, build_id):
+        """What the run hasn't seen yet, oldest first; marks it delivered."""
+        conn = self._conn()
+        rows = conn.execute("SELECT id, text FROM dieter_build_messages WHERE build_id = ? AND delivered_at IS NULL "
+                            "ORDER BY id", (int(build_id),)).fetchall()
+        if rows:
+            conn.execute("UPDATE dieter_build_messages SET delivered_at = ? WHERE build_id = ? AND delivered_at IS NULL",
+                         (time.time(), int(build_id)))
+            self.db._commit()
+        return [r["text"] for r in rows]
+
+    def message_state(self, build_id):
+        """(waiting for the run, picked up by it) message counts."""
+        rows = self._conn().execute("SELECT delivered_at FROM dieter_build_messages WHERE build_id = ?",
+                                    (int(build_id),)).fetchall()
+        got = sum(1 for r in rows if r["delivered_at"])
+        return len(rows) - got, got
+
+    def restart_overdue(self, chat_id):
+        """A message the running build hasn't picked up in 3 minutes: stop it and start again from its branch with
+        the message(s). Returns the new build or None."""
+        for b in self.active(chat_id):
+            rows = self._conn().execute(
+                "SELECT text, created_at FROM dieter_build_messages WHERE build_id = ? AND delivered_at IS NULL "
+                "ORDER BY id", (b["id"],)).fetchall()
+            if not rows or time.time() - rows[0]["created_at"] < REDIRECT_SECONDS:
+                continue
+            build, _ = self.stop(b["id"])
+            if not build:
+                continue
+            text = "\n".join(r["text"] for r in rows)
+            self._conn().execute("UPDATE dieter_build_messages SET delivered_at = ? WHERE build_id = ?",
+                                 (time.time(), b["id"]))
+            self.db._commit()
+            self.chats.add(chat_id, "assistant", "Claude hadn't picked that up in 3 minutes, so I stopped it and "
+                                                 "started it again with your message.", actions=[{"type": "build"}])
+            return self.start(chat_id, text)
+        return None
+
     def waiting(self, chat_id):
         """A running build of this conversation that's waiting for his answer, or None."""
         for b in self.active(chat_id):
@@ -913,6 +1043,10 @@ class Builds:
         build = self._row(build_id)
         if not build:
             return None
+        if build["status"] == "stopped":  # he stopped it: a late call from the run saves its branch, nothing more
+            if reply and status != "failed":
+                self._save_work(build, branch, pull_request, notes)
+            return self._row(build_id)
         if progress and build["status"] in ("starting", "working"):
             self.add_progress(build_id, progress)
         fields = {}
