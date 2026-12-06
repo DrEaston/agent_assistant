@@ -1,0 +1,84 @@
+"""The Codex build worker's command lines and clean-up, with Codex and Dieter faked (Studio #72, step 3)."""
+
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SPEC = importlib.util.spec_from_file_location("codex_build_worker", Path(__file__).parent.parent / "scripts" / "codex_build_worker.py")
+worker = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(worker)
+
+
+class Done:
+    def __init__(self, code=0, out=""):
+        self.returncode, self.stdout, self.stderr = code, out, ""
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        root = Path(self.tmp.name)
+        for name, value in (("HOME", root), ("CLONE", root / "clone"), ("LOG", root / "w.log")):
+            p = mock.patch.object(worker, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        (root / "clone" / ".git").mkdir(parents=True)
+        self.calls = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def runner(self, reply=True, codex_out=""):
+        def run(cmd, cwd, env=None, **kw):
+            self.calls.append((cmd, env, kw))
+            if cmd[:3] == ["git", "worktree", "add"]:
+                wt = Path(cmd[-2])
+                (wt / "docs").mkdir(parents=True)
+                (wt / "docs" / "build_prompt.md").write_text("intro\n\n---\n\nDo the build.\n")
+            if cmd[0] == "codex" and reply:
+                (Path(cmd[cmd.index("-C") + 1]) / ".dieter-reply.json").write_text("{}")
+            return Done(out=codex_out)
+        return run
+
+    def test_a_build_runs_codex_in_its_own_worktree_and_cleans_up(self):
+        with mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "t"}):
+            self.assertEqual(worker.build(7, self.runner(), "t"), "replied")
+        cmds = [c[0] for c in self.calls]
+        codex = next(c for c in self.calls if c[0][0] == "codex")
+        self.assertIn("--dangerously-bypass-approvals-and-sandbox", codex[0])
+        self.assertEqual(codex[2]["input"], "Do the build.")
+        self.assertEqual(codex[1]["BUILD_ID"], "7")
+        self.assertTrue(any(c[-1] == "fetch" for c in cmds))
+        self.assertTrue(any(c[-1] == "reply" for c in cmds))
+        self.assertTrue(any(c[:3] == ["git", "worktree", "remove"] for c in cmds))
+        self.assertFalse((worker.HOME / "codex-build-7").exists())
+        self.assertTrue(all(str(worker.CLONE) not in c[0][-1] or c[0][0] == "git" for c in self.calls if c[0][0] == "codex"))
+
+    def test_no_reply_file_reports_a_failure_and_a_limit(self):
+        sent = []
+        with mock.patch.object(worker, "report_failure", lambda n, tail, token: sent.append((n, tail))):
+            out = worker.build(8, self.runner(reply=False, codex_out="You've hit your usage limit"), "t")
+        self.assertEqual(out, "failed")
+        self.assertIn("usage limit", sent[0][1])
+        self.assertFalse((worker.HOME / "codex-build-8").exists())
+
+    def test_report_failure_says_limit_only_when_it_was_one(self):
+        bodies = []
+        post = lambda req, timeout: bodies.append(json.loads(req.data))
+        worker.report_failure(3, "all good then crash", "t", post)
+        worker.report_failure(3, "You hit your usage limit", "t", post)
+        self.assertEqual([b["plan_limit"] for b in bodies], [False, True])
+
+    def test_log_holds_outcomes_only(self):
+        with mock.patch.object(worker, "checkin", return_value=9), mock.patch.object(worker, "build", return_value="replied"):
+            self.assertEqual(worker.loop_once(), 9)
+        text = worker.LOG.read_text()
+        self.assertIn("build 9: replied", text)
+
+    def test_checkin_failure_is_logged_not_raised(self):
+        with mock.patch.object(worker, "checkin", side_effect=OSError("x")):
+            self.assertIsNone(worker.loop_once())
