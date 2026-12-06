@@ -167,8 +167,9 @@ class PageTests(unittest.TestCase):
     def test_overview_is_the_landing_page(self):
         page = self.client.get("/apps/trainer")
         self.assertEqual(page.status_code, 200)
-        for part in ("Aerobic fitness", "Speed fitness", "Miles per week", "This week"):
-            self.assertIn(part, page.text)
+        self.assertIn("This week", page.text)
+        self.assertIn("No runs yet.", page.text)     # nothing read yet: one note, not pages of zeros
+        self.assertNotIn("Aerobic fitness", page.text)
         self.assertEqual(self.client.get("/apps/trainer/week").status_code, 200)
 
     def test_overview_switch_run_ride_combined(self):
