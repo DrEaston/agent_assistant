@@ -446,6 +446,7 @@ class Builds:
 
         users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
         users.add(get_current_user_id())
+        users.discard(None)  # the worker sends no session, only the build token
         for user_id in users:
             self.set_setting(user_id, "codex_seen", time.time())
             token = set_current_user_id(user_id)

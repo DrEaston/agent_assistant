@@ -1,11 +1,13 @@
 """Projects whose work lives outside Dieter: lives-in, device tokens, the activity endpoint, batching, the picker skip
 (Studio #70)."""
 
+import os
 import secrets
 import unittest
 import uuid
 import warnings
 from datetime import datetime, timedelta
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
@@ -48,6 +50,17 @@ class RepoTrackingTests(unittest.TestCase):
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         self.client.cookies.clear()  # a hook sends no cookie
         return self.client.post("/api/projects/activity", json=body, headers=headers)
+
+    def test_the_codex_worker_reaches_its_check_in_without_a_session(self):
+        self.client.cookies.clear()
+        with mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "worker-secret"}):
+            wrong = self.client.post("/chat/api/codex/checkin", json={}, headers={"X-Dieter-Build": "nope"},
+                                     follow_redirects=False)
+            right = self.client.post("/chat/api/codex/checkin", json={}, headers={"X-Dieter-Build": "worker-secret"},
+                                     follow_redirects=False)
+        self.assertEqual(wrong.status_code, 401)  # its own token check, not the sign-in page
+        self.assertEqual(right.status_code, 200)
+        self.assertIn("build", right.json())
 
     def test_lives_in_is_checked_and_defaults_to_dieter(self):
         self.assertEqual(self.store.lives_in(self.project_id), "dieter")

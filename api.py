@@ -748,6 +748,7 @@ async def load_authenticated_user(request: Request, call_next):
         "/.well-known/oauth-",
         "/cron/",  # Cloud Scheduler's hourly clock: checks its own token (core/notify/routes.py)
         "/chat/api/builds/",  # the claude-chat workflow: checks DIETER_BUILD_TOKEN (core/chat/builds.py)
+        "/chat/api/codex/",  # the Codex worker on his PC: checks DIETER_BUILD_TOKEN too (scripts/codex_build_worker.py)
         "/sw.js",  # the service worker that shows push notifications
         "/manifest.webmanifest",
     )
