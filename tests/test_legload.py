@@ -104,8 +104,6 @@ class LegLoadTests(unittest.TestCase):
         self.assertNotIn("hr_rise", legload.score_run(packed, 2.8))
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class WeekScoresTest(unittest.TestCase):
@@ -146,3 +144,27 @@ class RelativeEffortGapTests(unittest.TestCase):
     def test_needs_three_runs_with_relative_effort(self):
         self.assertEqual(legload.relative_effort_gap([{"id": "a", "minutes": 30, "suffer_score": 10, "leg_load": 2}]), {})
         self.assertEqual(legload.relative_effort_gap([{"id": "a", "minutes": 0, "suffer_score": 10}] * 5), {})
+
+
+class WeekRelativeEffortTests(unittest.TestCase):
+    def test_empty_without_leg_scores(self):
+        self.assertEqual(legload.week_relative_effort(None, 1, {}), {})
+
+    def test_reads_relative_effort_for_the_weeks_runs(self):
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE trainer_imported_workouts (external_id TEXT, user_id INTEGER, suffer_score REAL, moving_time_seconds INTEGER)")
+        data = [("stride", 15, 1800), ("easy1", 30, 1800), ("easy2", 36, 1800), ("tempo", 90, 1800)]
+        conn.executemany("INSERT INTO trainer_imported_workouts VALUES (?, 1, ?, ?)", data)
+
+        class Db:
+            def connect(self):
+                return conn
+        leg = {"runs": {"stride": {"leg_load": 9.0}, "easy1": {"leg_load": 0}, "easy2": {"leg_load": 1.0}, "tempo": {"leg_load": 6.0}}}
+        out = legload.week_relative_effort(Db(), 1, leg)
+        self.assertEqual({r["id"] for r in out["runs"] if r["missed"]}, {"stride"})
+
+
+if __name__ == "__main__":
+    unittest.main()
