@@ -47,6 +47,8 @@
     <div class="card spread">
       <div><strong>{{ c.name }}</strong><div class="small muted num">{{ c.steps|length }} frames · {{ c.total_ms }} ms · {{ c.mode }}</div></div>
       <div class="row">
+        <a class="quiet" href="/media/lab/editor/export/{{ c.id }}.json" download>Timing</a>
+        <a class="quiet" href="/media/lab/editor/export/{{ c.id }}-0.webp" download>Sprite sheet</a>
         <button type="button" class="quiet" data-load="{{ c.id }}">Edit</button>
         <form method="post" action="/media/lab/editor/delete"><input type="hidden" name="clip_id" value="{{ c.id }}"><button type="submit" class="quiet">Delete</button></form>
       </div>
