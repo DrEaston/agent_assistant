@@ -6,6 +6,8 @@
     sub="Your own record of every session, from Strava and entered here, as weekly and monthly totals.") %}
   <a class="button quiet" href="/apps/trainer/log.csv{% if year %}?year={{ year }}{% endif %}">Download CSV</a>
   {% if not runner_view %}<a class="button quiet" href="/apps/trainer/invites">Invite runners</a>{% endif %}
+  <a class="button quiet" href="/apps/trainer/rides">Rides</a>
+  <a class="button quiet" href="/apps/trainer/labels">Labels</a>
 {% endcall %}
 <main class="wrap">
   {% if problem %}{% call ui.banner("warn") %}{{ problem }}{% endcall %}{% endif %}

@@ -809,7 +809,7 @@ def my_athletes(request: Request, athlete: int = 0):
     athletes = c.my_athletes()
     chosen = athlete if any(a["athlete_id"] == athlete for a in athletes) else (
         athletes[0]["athlete_id"] if athletes else 0)
-    return render("trainer_athletes.html", title="Coach", current=BASE + "/athletes", page_url=_coach_home(),
+    return render("trainer_athletes.html", title="My athletes", current=BASE + "/athletes", page_url=_coach_home(),
                   athletes=athletes, chosen=chosen, coach_home=_coach_home(),
                   intensities=coach.INTENSITIES, distances=[(m, coach.distance_name(m)) for m in coach.DISTANCES],
                   set_rows=range(3), tomorrow=(clock.today() + timedelta(days=1)).isoformat())
