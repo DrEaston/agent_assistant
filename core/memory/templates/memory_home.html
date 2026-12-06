@@ -98,6 +98,22 @@
     <div class="row"><button class="primary" type="submit">Save</button></div>
   </form>
   <p class="small muted">Dieter never keeps passwords, keys or card numbers here. Have a memory export from ChatGPT? <a href="/memory/import">Import it</a>.</p>
+  <form method="post" action="/memory/export" id="export-form" class="row">
+    <input type="hidden" name="unlock_token" value="">
+    <button type="submit">Download my notes</button>
+    <span class="small muted" id="export-note">Restricted notes are left out unless you unlock them first (Unlock in Ask Dieter, then download within {{ unlock_minutes }} minutes).</span>
+  </form>
+  <script>
+  (function () {
+    try {
+      const grant = JSON.parse(sessionStorage.getItem("dieter-memory-unlock") || "null");
+      if (grant && grant.until > Date.now()) {
+        document.querySelector("#export-form input[name=unlock_token]").value = grant.token;
+        document.getElementById("export-note").textContent = "Restricted notes are unlocked, so they're included.";
+      }
+    } catch (e) {}
+  })();
+  </script>
   {% endcall %}
 
   {% call ui.section("Who sees what") %}
