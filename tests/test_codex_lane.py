@@ -1,0 +1,111 @@
+"""The Codex lane: while Claude is paused, a worker on his PC builds one at a time (Studio #72, step 2)."""
+
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from core.chat import builds as chat_builds
+from core.chat.store import ChatStore
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+class CodexLaneTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "c.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.chats = ChatStore(self.db)
+        self.dispatched = []
+        self.b = chat_builds.Builds(self.db, self.chats, dispatch=self.dispatched.append, pr_state=lambda w: "open")
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def alive(self):
+        self.assertIsNone(self.b.codex_checkin())  # the worker checks in (nothing waiting yet)
+
+    def queue(self, name):
+        return self.b.start(self.chats.create(name)["id"], "work")["id"]
+
+    def test_paused_claude_and_a_live_worker_hand_builds_to_codex_one_at_a_time(self):
+        self.alive()
+        self.b.pause_for_limit(1, time.time() + 7200)
+        first, second = self.queue("a"), self.queue("b")
+        self.assertEqual(self.dispatched, [])
+        self.assertEqual(self.b.codex_checkin(), first)
+        row = self.b._row(first)
+        self.assertEqual((row["model"], row["status"]), ("codex", "starting"))
+        self.assertIsNone(self.b.codex_checkin())  # one at a time
+        self.b.update(first, reply="Done.")
+        self.assertIn("(Built by Codex.)", self.chats.messages(row["chat_id"])[-1]["text"])
+        self.assertEqual(self.b.codex_checkin(), second)
+        self.assertEqual(self.dispatched, [])  # the workflow never started
+
+    def test_no_worker_means_builds_wait(self):
+        self.b.pause_for_limit(1, time.time() + 7200)
+        build = self.b.start(self.chats.create("a")["id"], "work", report_id=5)["id"]
+        self.assertEqual(self.b._row(build)["status"], "queued")
+        self.assertIsNone(self.b._row(build)["model"] if self.b._row(build)["model"] != "claude" else None)
+        self.assertIn("Paused: Claude plan limit", self.b.always_on(1)["paused"])
+        self.assertNotIn("Codex is building", self.b.always_on(1)["paused"])
+
+    def test_nothing_goes_to_codex_while_claude_is_running(self):
+        self.b.set_setting(1, "codex_seen", time.time())
+        self.assertIsNone(self.b.codex_checkin())
+        self.assertEqual(len(self.dispatched), 0)
+        self.queue("a")
+        self.assertEqual(len(self.dispatched), 1)  # Claude's workflow, as before
+
+    def test_codex_limit_pauses_only_its_lane(self):
+        self.alive()
+        self.b.pause_for_limit(1, time.time() + 7200)
+        first = self.queue("a")
+        self.assertEqual(self.b.codex_checkin(), first)
+        self.b.update(first, status="failed", reply="Limit.", plan_limit=True, limit_reset=time.time() + 3600)
+        self.assertTrue(self.b.codex_paused_until(1))
+        self.assertTrue(self.b.paused_until(1))  # Claude's own pause is unchanged (still its own reset)
+        self.queue("b")
+        self.assertIsNone(self.b.codex_checkin())
+        self.assertIn("Codex's limit is reached too", self.b.always_on(1)["paused"])
+
+    def test_codex_limit_does_not_pause_claude(self):
+        self.alive()
+        self.b.pause_for_limit(1, time.time() + 7200)
+        build = self.queue("a")
+        self.b.codex_checkin()
+        self.b.set_setting(1, "paused_until", "0")
+        self.b.update(build, status="failed", reply="Limit.", plan_limit=True)
+        self.assertEqual(self.b.paused_until(1), 0)
+        self.assertTrue(self.b.codex_paused_until(1))
+
+    def test_claude_reset_sends_new_builds_back_to_claude(self):
+        self.alive()
+        self.b.pause_for_limit(1, time.time() + 7200)
+        build = self.queue("a")
+        self.b.codex_checkin()
+        waiting = self.queue("b")
+        self.b.set_setting(1, "paused_until", "0")
+        self.b.drain(1)
+        self.assertEqual(self.dispatched, [waiting])
+        self.assertEqual(self.b._row(waiting)["model"], "claude")
+        self.assertEqual(self.b._row(build)["model"], "codex")  # the running one finishes where it started
+
+    def test_the_status_line_says_codex_is_building(self):
+        self.alive()
+        self.b.pause_for_limit(1, time.time() + 7200)
+        self.b.codex_checkin()
+        self.assertIn("Codex is building", self.b.always_on(1)["paused"])
+
+
+if __name__ == "__main__":
+    unittest.main()
