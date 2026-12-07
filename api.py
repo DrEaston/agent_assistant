@@ -270,7 +270,11 @@ def _notify_studio(user_id, admin):
         n = summary["questions"]
         items.append({"title": f"Answer {n} question{'s' if n != 1 else ''} for Claude",
                       "url": "/apps/issues/questions", "sub": "one at a time"})
-    # Reports waiting aren't listed: Claude works through them (they're on Studio's Now); only his questions are.
+    for report in studio_routes.store().reports("active"):
+        if report["status"] == "needs_session":
+            items.append({"title": f"Needs a session on your laptop: {report['title']}",
+                          "url": f"/apps/issues/{report['id']}", "sub": f"Studio #{report['id']}"})
+    # Other reports aren't listed: Claude or Codex can work through them without him.
     return items
 
 
