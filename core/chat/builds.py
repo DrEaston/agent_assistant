@@ -257,7 +257,8 @@ class Builds:
                                  ("report_id", "INTEGER"), ("area", "TEXT DEFAULT ''"), ("rank", "INTEGER DEFAULT 1"),
                                  ("chained", "INTEGER DEFAULT 0"), ("chain_done", "INTEGER DEFAULT 0"),
                                  ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0"),
-                                 ("nothing_built", "INTEGER DEFAULT 0"), ("model", "TEXT DEFAULT 'claude'")):
+                                 ("nothing_built", "INTEGER DEFAULT 0"), ("project_state", "TEXT DEFAULT ''"),
+                                 ("model", "TEXT DEFAULT 'claude'")):
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
             self.db._commit()
@@ -795,8 +796,31 @@ class Builds:
             return False
         if last and last["status"] == "replied" and last.get("pull_request") and                 self._pr_for_build(last) not in ("merged", "closed"):
             return False  # its pull request is still open (or GitHub can't say): wait for it, don't build on it again
+        if (last and last["status"] == "replied" and last.get("nothing_built")
+                and last["updated_at"] > time.time() - 86400
+                and last.get("project_state") == self.project_state(project_id)):
+            return False
         return (not self.failed_twice(project_id=project_id)
                 and self._count("project_id = ? AND idle = 1", (int(project_id),)) < IDLE_PER_PROJECT_DAY)
+
+    def project_state(self, project_id):
+        """Fingerprint notes, actions and waiting state so a real change wakes an empty project run."""
+        conn = self._conn()
+        note = conn.execute("SELECT COALESCE(MAX(id), 0) FROM notes WHERE project_id = ?",
+                            (int(project_id),)).fetchone()[0]
+        actions = conn.execute("SELECT COALESCE(MAX(id), 0), COUNT(*), COALESCE(SUM(status = 'done'), 0) "
+                               "FROM recommended_actions WHERE project_id = ?",
+                               (int(project_id),)).fetchone()
+        have_board = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'assistant_board'").fetchone()
+        waiting = (conn.execute("SELECT waiting_on, COALESCE(updated_at, 0) FROM assistant_board "
+                                "WHERE user_id = ? AND project_id = ?",
+                                (get_current_user_id(), int(project_id))).fetchone() if have_board else None)
+        return repr((note, tuple(actions), tuple(waiting) if waiting else ()))
+
+    def remember_project_state(self, build_id):
+        build = self._row(build_id)
+        if build and build.get("project_id") and build.get("nothing_built"):
+            self._set(build_id, project_state=self.project_state(build["project_id"]))
 
     def stuck(self, user_id):
         """Titles of the Studio reports and projects the picker skips until he looks: their last two builds failed."""
@@ -1254,7 +1278,16 @@ class Builds:
                                actions=[{"type": "build", "pull_request": fields.get("pull_request"),
                                          "run_url": fields.get("run_url", build["run_url"]), "lines": did}])
                 if pull_request and title and post_ready:
-                    post_ready(build["user_id"], int(pull_request), str(title)[:120], str(what or "")[:300])
+                    project = ""
+                    if build.get("project_id"):
+                        row = self._conn().execute("SELECT name FROM projects WHERE id = ?",
+                                                   (build["project_id"],)).fetchone()
+                        project = row[0] if row else ""
+                    if build.get("repo"):
+                        post_ready(build["user_id"], int(pull_request), str(title)[:120], str(what or "")[:300],
+                                   repo=build["repo"], project=project)
+                    else:
+                        post_ready(build["user_id"], int(pull_request), str(title)[:120], str(what or "")[:300])
             finally:
                 reset_current_user_id(token)
         if fields.get("status") in ("replied", "failed") or status == "failed":

@@ -312,6 +312,9 @@ def _apply_project_reply(build, project):
 
         project_builds.apply_reply(_setup["db"], connector.board(), notify_routes.store(), build["project_id"],
                                    project, failed=build["status"] == "failed")
+        if build.get("repo") and build.get("pull_request") and build["status"] != "failed":
+            connector.board().set_waiting(build["project_id"], "you",
+                                          f"Waiting for pull request #{build['pull_request']} to merge.")
     except Exception as exc:
         try:
             from core import errors
@@ -554,15 +557,17 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
         number = int(body.get("pull_request") or 0) or None
     except (TypeError, ValueError):
         number = None
+    row = builds()._row(build_id) or {}
     done = builds().update(build_id, status=str(body.get("status") or ""), reply=str(body.get("reply") or ""),
                            pull_request=number, run_url=str(body.get("run_url") or ""),
                            title=str(body.get("title") or ""), what=str(body.get("what") or ""),
-                           post_ready=_setup["post_ready"] if body.get("tests_passed") else None,
+                           post_ready=_setup["post_ready"] if body.get("tests_passed") or row.get("repo") else None,
                            branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""),
                            progress=str(body.get("progress") or ""), plan_limit=bool(body.get("plan_limit")),
                            limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"))
     if done and done.get("project_id") and done["status"] in ("replied", "failed"):
         _apply_project_reply(done, body.get("project"))
+        builds().remember_project_state(done["id"])
     if done and done.get("report_id") and body.get("reply") and done["status"] in ("replied", "failed"):
         _apply_report_reply(done, body.get("reply"))
         if done["status"] == "replied":

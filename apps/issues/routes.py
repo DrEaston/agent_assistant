@@ -68,7 +68,8 @@ def held_merge_page(number: int, request: Request):
     admin(request)
     from . import merges
 
-    pull = merges.detail(number)
+    repo = request.query_params.get("repo") or merges.REPO
+    pull = merges.detail(number, repo=repo)
     if not pull:
         raise HTTPException(status_code=404, detail="Pull request not found")
     return render("held_merge.html", request, title=f"Pull request #{number}", pull=pull,
@@ -81,11 +82,12 @@ def held_merge_action(number: int, request: Request):
     from core.notify import routes as notify_routes
     from . import merges
 
-    result = merges.merge(number)
+    repo = request.query_params.get("repo") or merges.REPO
+    result = merges.merge(number, repo=repo)
     if result["ok"]:
-        notify_routes.store().done(_user_id(), merges.key(number))
+        notify_routes.store().done(_user_id(), merges.key(number, repo))
     message = quote(result["message"], safe="")
-    return RedirectResponse(url=f"{BASE}/merges/{number}?message={message}", status_code=303)
+    return RedirectResponse(url=f"{BASE}/merges/{number}?repo={quote(repo, safe='')}&message={message}", status_code=303)
 
 
 def require_report(report_id):

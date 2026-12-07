@@ -8,11 +8,11 @@
   <div class="card stack">
     <h2>{{ pull.title }}</h2>
     <p>{{ pull.what }}</p>
-    {% if pull.state != "open" or not pull.held %}
+    {% if pull.state != "open" or (not pull.held and not pull.external) %}
     <p class="muted">This is no longer open and held for you.</p>
-    {% elif pull.ci == "passed" %}
-    <p class="small muted">Tests passed. Merge uses squash, removes the branch, and starts the deploy.</p>
-    <form method="post" action="/apps/issues/merges/{{ pull.number }}">
+    {% elif pull.ci == "passed" or pull.external %}
+    <p class="small muted">{% if pull.external %}No tests in this repo. {% else %}Tests passed. {% endif %}Merge uses squash and removes the branch.</p>
+    <form method="post" action="/apps/issues/merges/{{ pull.number }}?repo={{ pull.repo|urlencode }}">
       <button class="primary" type="submit">Merge</button>
     </form>
     {% elif pull.ci == "failed" %}
