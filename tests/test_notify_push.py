@@ -140,6 +140,12 @@ class PushPageTests(unittest.TestCase):
         sw = self.anon.get("/sw.js")
         self.assertEqual(sw.status_code, 200)
         self.assertIn("showNotification", sw.text)
+        # Tapping opens the notification's own page: a failed tab move falls through to a new tab, never just focus.
+        click = sw.text[sw.text.index('"notificationclick"'):]
+        self.assertIn("await w.navigate(target)", click)
+        self.assertIn("catch", click)
+        self.assertIn("openWindow(target)", click)
+        self.assertNotIn("w.navigate(url); return w.focus()", click)
         self.assertEqual(self.anon.get("/manifest.webmanifest").json()["start_url"], "/")
 
     def test_the_clock_needs_its_token(self):

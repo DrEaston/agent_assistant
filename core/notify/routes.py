@@ -140,13 +140,21 @@ self.addEventListener("push", (event) => {
     icon: "/static/ui/dieter-icon.svg", badge: "/static/ui/dieter-icon.svg",
   }));
 });
+// Tapping opens the thing the notification is about. A Dieter tab is reused when the browser lets this worker move
+// it there (only tabs it controls); otherwise a new tab opens on it. Never just focus whatever page was open.
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || "/";
-  event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
-    for (const w of wins) if ("focus" in w) { w.navigate(url); return w.focus(); }
-    return self.clients.openWindow(url);
-  }));
+  const target = new URL((event.notification.data && event.notification.data.url) || "/", self.location.origin).href;
+  event.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const w of wins) {
+      try {
+        const moved = await w.navigate(target);
+        if (moved) return moved.focus();
+      } catch (e) { /* not ours to move: try the next, then open a new tab */ }
+    }
+    return self.clients.openWindow(target);
+  })());
 });
 """
 
