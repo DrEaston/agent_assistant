@@ -184,10 +184,24 @@ def _todo(item):
 
 def list_todos(args):
     open_items = [_todo(dict(r)) for r in db().get_scheduler_items(status="open", limit=100)]
-    answer = {"today": date.today().isoformat(), "open": open_items}
+    answer = {"today": date.today().isoformat(), "open": open_items, "waiting_on_him": _waiting_on_him()}
     if args.get("include_done"):
         answer["recently_done"] = [_todo(dict(r)) for r in db().get_recent_completed_scheduler_items(limit=10)]
     return answer
+
+
+def _waiting_on_him():
+    """His whole To do list (the number on the Ask bar): check-ins, questions, things to check, overdue to-dos."""
+    try:
+        from core.notify import routes as notify_routes
+        from database import get_current_user_id
+        user = dict(db().get_user_by_id(get_current_user_id()) or {})
+        items = notify_routes.store().for_you(user.get("id"), admin=user.get("role") == "admin")
+    except Exception as exc:
+        print(f"Warning: To do list unavailable: {exc!r}")
+        return []
+    return [{"title": i.get("title"), "from": i.get("app_label") or i.get("app"),
+             "url": site_url(i["url"]) if i.get("url") else ""} for i in items]
 
 
 def _owned_todo(todo_id):
@@ -476,8 +490,10 @@ def tools():
         Tool("assistant_codex_status", "Codex worker and builds",
              "Read when the PC worker last checked in, its paused state, and recent Codex builds with their "
              "status and pull request. A check-in does not mean it claimed a build.", codex_status, {}, read_only=True),
-        Tool("assistant_list_todos", "To-dos", "Open to-dos (date, notes), and today's date. include_done adds recently "
-             "finished ones.", list_todos, {"include_done": {"type": "boolean"}}, read_only=True),
+        Tool("assistant_list_todos", "To-dos and everything waiting on him",
+             "Open to-dos (date, notes), today's date, and waiting_on_him: his whole To do list, the same items as "
+             "the number on the Ask bar (check-ins, questions for him, things to check, overdue to-dos). Use it "
+             "when he asks what he has to do. include_done adds recently finished to-dos.", list_todos, {"include_done": {"type": "boolean"}}, read_only=True),
         Tool("assistant_board", "The work board",
              "Every active project: next action, latest note, and who it's waiting on (you = Curtis, claude, nobody), "
              "plus what Claude's scheduled sessions did lately. Start here to pick what to work on.", board_view, {},

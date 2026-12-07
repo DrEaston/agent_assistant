@@ -68,6 +68,17 @@ class RecoveryTests(unittest.TestCase):
         self.runs = []
         self.assertIsNone(recovery.check(self.db, self.notify, 2, today=TODAY))  # no runs: no question
 
+    def test_answering_an_old_question_resets_the_two_days(self):
+        # Dec 7: he answered a 4-day-old question, and the 2-day one came 18 minutes later.
+        self.runs = [run("big", 4, ["1K"] * 8, 191, "8 × 1K")]
+        self.check(now=time.time() - 4 * 86400)
+        self.runs = [run("e1", 0)]
+        recovery.save(self.db, self.notify, 1, "Legs are fine", "fresh")
+        self.assertIsNone(self.check(now=time.time() + 18 * 60))
+        self.assertIsNone(recovery.open_checkin(self.db, 1))
+        self.assertIsNotNone(self.check(now=time.time() + 2 * 86400 + 60))
+        self.assertIsNotNone(recovery.open_checkin(self.db, 1))
+
     def test_a_big_effort_replaces_an_unanswered_question(self):
         self.runs = [run("e1", 0)]
         self.check()
