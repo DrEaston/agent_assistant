@@ -10,8 +10,7 @@ can test the detector (H1) fairly. He counts strides from memory, the title and 
 """
 
 import json
-import time
-from datetime import date, datetime, timedelta
+from datetime import date
 
 from database import get_current_user_id
 
@@ -224,37 +223,5 @@ class LabelStore:
                                     (self._user(),)).fetchone()[0]
 
     def prompt_new(self, notify, now=None):
-        """One For you item (with a push) asking him to label the run(s) that arrived since the last ask, while
-        they're fresh. Skips queued runs (the backlog), runs already asked about and anything older than
-        PROMPT_WITHIN_DAYS; stops at TARGET_LABELS labelled runs. Returns the workout ids asked about."""
-        conn, user = self._conn(), self._user()
-        now = now or time.time()
-        if notify is None or self.labelled_count() >= TARGET_LABELS:
-            return []
-        since = (datetime.fromtimestamp(now) - timedelta(days=PROMPT_WITHIN_DAYS)).strftime("%Y-%m-%d")
-        rows = conn.execute(
-            f"""SELECT w.id, w.title FROM trainer_imported_workouts w
-                WHERE w.user_id = ? AND w.source IN ('strava', 'coros') AND substr(w.started_at, 1, 10) >= ?
-                  AND lower(w.activity_type) IN ({",".join("?" * len(RUN_TYPES))})
-                  AND NOT EXISTS (SELECT 1 FROM tr_label_queue q WHERE q.user_id = w.user_id AND q.workout_id = w.id)
-                  AND NOT EXISTS (SELECT 1 FROM tr_label_prompts p WHERE p.user_id = w.user_id AND p.workout_id = w.id)
-                  AND NOT EXISTS (SELECT 1 FROM tr_run_labels l WHERE l.user_id = w.user_id AND l.workout_id = w.id)
-                ORDER BY w.started_at DESC""", (user, since, *RUN_TYPES)).fetchall()
-        if not rows:
-            return []
-        for r in rows:
-            conn.execute("INSERT OR IGNORE INTO tr_label_queue (user_id, workout_id, reason) VALUES (?, ?, 'new run')",
-                         (user, r["id"]))
-            conn.execute("INSERT OR IGNORE INTO tr_label_prompts (user_id, workout_id, asked_at) VALUES (?, ?, ?)",
-                         (user, r["id"], now))
-        self._commit()
-        first = rows[0]
-        many = len(rows) > 1
-        title = f"Label your {len(rows)} new runs" if many else "Label your new run"
-        key = f"labels:{first['id']}"
-        ids = ",".join(str(r["id"]) for r in sorted(rows, key=lambda r: r["id"]))
-        notify.post(user, "trainer", key, title, url=f"/apps/trainer/labels?runs={ids}#run-{first['id']}", kind="labels",
-                    push=True, body="Tap to say what each was and how many strides" if many
-                    else "Tap to say what it was and how many strides", minutes=1)
-        notify.done_kind(user, "labels", keep_key=key)
-        return [r["id"] for r in rows]
+        """Retained for callers; Studio #96 retired capstone labelling chores and pushes."""
+        return []
