@@ -37,6 +37,22 @@ class ProviderEdgeTests(unittest.TestCase):
         self.assertEqual(learn._model_call("s", [{"role": "user", "content": "m"}]),
                          {"add": [], "update": [], "retire": []})
 
+    def test_claude_is_never_forced_to_use_the_tool(self):
+        # Sonnet 5.5 and Opus 5.5 answer a forced tool_choice with a 400: the tool is offered with "auto".
+        from types import SimpleNamespace
+
+        from core.connector import agent
+        block = SimpleNamespace(type="tool_use", name="answer", input={"ok": True})
+        reply = SimpleNamespace(content=[block], usage=None, stop_reason="tool_use")
+        client = mock.Mock()
+        client.messages.create.return_value = reply
+        with mock.patch.object(agent, "_anthropic", return_value=client), mock.patch.object(agent, "_log_usage"):
+            got, _ = ai.AnthropicProvider("claude-sonnet-5-5").structured("Be brief.", "Hi", {"type": "object"})
+        self.assertEqual(got, {"ok": True})
+        sent = client.messages.create.call_args.kwargs
+        self.assertEqual(sent["tool_choice"], {"type": "auto"})
+        self.assertIn("calling the answer tool", sent["system"])
+
 
 if __name__ == "__main__":
     unittest.main()
