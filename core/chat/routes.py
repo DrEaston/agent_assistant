@@ -323,6 +323,23 @@ def _apply_project_reply(build, project):
         reset_current_user_id(token)
 
 
+def _log_report_outcome(build, failed, has_pr):
+    """Close the decision log row for this report's build (core/executive). Never raises."""
+    from database import reset_current_user_id, set_current_user_id
+
+    token = set_current_user_id(build["user_id"])
+    try:
+        from core.executive import store as executive
+
+        executive.record_outcome(_setup["db"], "report", build["report_id"],
+                                 "failed" if failed else ("pull_request" if has_pr else "finished"),
+                                 "build didn't finish" if failed else "", build["id"])
+    except Exception:
+        pass
+    finally:
+        reset_current_user_id(token)
+
+
 def _apply_report_reply(build, reply):
     """A build started from a Studio report replied: leave its result (pull request, what changed, next step) as a
     note on that report, so the report shows it without opening the chat. Never raises."""
@@ -330,9 +347,10 @@ def _apply_report_reply(build, reply):
         from database import reset_current_user_id, set_current_user_id
 
         text = " ".join(str(reply or "").split())
+        failed = build["status"] == "failed"
+        _log_report_outcome(build, failed, bool(build.get("pull_request")))
         if not text:
             return
-        failed = build["status"] == "failed"
         pr = build.get("pull_request")
         head = "Claude Code couldn't finish" if failed else "Claude Code replied"
         head += f" (pull request #{pr})" if pr else ""
