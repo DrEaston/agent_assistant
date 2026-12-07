@@ -60,7 +60,10 @@ def assistant_app(request: Request):
     done = [pages.todo_view(dict(r)) for r in _db().get_recent_completed_scheduler_items(limit=8)]
     books = reading.ReadingStore(_db()).books()
     counts = {s: sum(1 for b in books if b["status"] == s) for s in reading.STATUSES}
-    return pages.home_page(todos=items, done=done, projects=assistant_project_rows(), reading=counts)
+    from core.executive import store as executive_store
+
+    return pages.home_page(todos=items, done=done, projects=assistant_project_rows(), reading=counts,
+                           decision_count=executive_store.count(_db()))
 
 
 def assistant_project_rows():
