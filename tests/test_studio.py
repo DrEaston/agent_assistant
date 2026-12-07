@@ -212,6 +212,16 @@ class StudioTests(unittest.TestCase):
         self.assertNotIn("reports waiting", today.render(user_name="Curtis",
                                                                now=datetime(2026, 11, 23, 9)).body.decode())
 
+    def test_to_do_lists_reports_that_need_a_laptop_session(self):
+        import api
+
+        report_id = self.add_report(title="Run the local setup")
+        routes.store().set_status(report_id, "needs_session", "Needs a session on your laptop: run setup.")
+        items = api._notify_studio(1, admin=True)
+        self.assertEqual(items[-1]["title"], "Needs a session on your laptop: Run the local setup")
+        self.assertEqual(items[-1]["url"], f"/apps/issues/{report_id}")
+        self.assertEqual(api._notify_studio(1, admin=False), [])
+
     # ---------------------------------------------------------------- questions, Waiting on you, priority
 
     def notify_store(self):
@@ -244,9 +254,16 @@ class StudioTests(unittest.TestCase):
             # waiting without a question stays In progress
             chat_routes._apply_report_status(build, "waiting", "Needs a PC session.", None)
             self.assertEqual(store.report(report_id)["status"], "in_progress")
+            chat_routes._apply_report_status(build, "needs_session",
+                                             "Needs a session on your laptop: install the helper.", None)
+            self.assertEqual(store.report(report_id)["status"], "needs_session")
             # done with its own open pull request is refused
             chat_routes._apply_report_status(dict(build, pull_request=5), "done", "x", None)
-            self.assertEqual(store.report(report_id)["status"], "in_progress")
+            self.assertEqual(store.report(report_id)["status"], "needs_session")
+            # the PR saved from this same merged build does not stop it closing the report
+            chat_routes._apply_report_status(dict(build, pull_request=5), "done", "x", None, merged_pull_request=5)
+            self.assertEqual(store.report(report_id)["status"], "done")
+            store.set_status(report_id, "in_progress")
             chat_routes._apply_report_status(build, "done", "PRs merged, deploy ok. Reopen if it breaks.", None)
         report = store.report(report_id)
         self.assertEqual(report["status"], "done")

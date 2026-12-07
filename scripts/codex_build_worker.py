@@ -250,9 +250,11 @@ def build(number, runner=run, token=None, repo=""):
             script = str(HOME / f"dieter_chat-{number}.py")
             Path(script).write_text(dieter_file(SCRIPT, runner), encoding="utf-8")
             env["DIETER_TESTS_WAIT_MINUTES"] = "2"  # another repository may have no `tests` check
-            token_out = runner(["gh", "auth", "token"], worktree)
-            if token_out.returncode == 0 and (token_out.stdout or "").strip():
-                env["GH_TOKEN"] = token_out.stdout.strip()
+        # The reply helper looks up the pull request after an agent merges it. Give it the same GitHub access for
+        # Dieter's own repository as for outside repositories, otherwise a merged Codex build loses its PR number.
+        token_out = runner(["gh", "auth", "token"], worktree)
+        if token_out.returncode == 0 and (token_out.stdout or "").strip():
+            env["GH_TOKEN"] = token_out.stdout.strip()
         if runner([sys.executable, script, "fetch"], worktree, env).returncode != 0:
             return "fetch-failed"
         env["RUN_URL"] = ""

@@ -417,13 +417,14 @@ def _ask_from_report_reply(build, reply, question):
         return None
 
 
-REPORT_STATUSES = ("done", "waiting", "in_progress")
+REPORT_STATUSES = ("done", "waiting", "in_progress", "needs_session")
 
 
-def _apply_report_status(build, report_status, note, asked):
+def _apply_report_status(build, report_status, note, asked, merged_pull_request=None):
     """A report build says where the report stands: "done" (all of it is live; only when this build has no pull request
     of its own still open), "waiting" (only if a question for him is open: asked is that question; otherwise the report
-    stays In progress, because a next step that's a Claude session isn't his), or "in_progress". Never raises."""
+    stays In progress), "needs_session" (the next step can only run in a laptop session), or "in_progress". Never
+    raises."""
     status = str(report_status or "").strip().lower()
     if status not in REPORT_STATUSES:
         return None
@@ -439,12 +440,16 @@ def _apply_report_status(build, report_status, note, asked):
             if not report:
                 return None
             if status == "done":
-                if build.get("pull_request"):
+                if build.get("pull_request") and str(build["pull_request"]) != str(merged_pull_request or ""):
                     return None  # its own pull request isn't merged yet: not done
                 store.set_status(report["id"], "done", note or "Claude Code found everything on this report live.")
                 return "done"
             if status == "waiting" and asked:
                 return "waiting"  # ask() already set it
+            if status == "needs_session":
+                store.set_status(report["id"], "needs_session",
+                                 note or "Needs a session on your laptop for the next step.")
+                return "needs_session"
             if report["status"] == "waiting" and not report.get("open_questions"):
                 store.set_status(report["id"], "in_progress", note or "Next step is Claude's, not his.")
             elif note:
@@ -564,7 +569,7 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
             says = str(body.get("report_status") or "").strip().lower()
             asked = None if says in ("done", "in_progress") else \
                 _ask_from_report_reply(done, body.get("reply"), body.get("question"))
-            _apply_report_status(done, says, body.get("status_note"), asked)
+            _apply_report_status(done, says, body.get("status_note"), asked, body.get("merged_pull_request"))
     if done and done["status"] in ("replied", "failed"):
         try:
             from apps.issues import merges

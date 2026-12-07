@@ -36,3 +36,8 @@ change apps/kitchen/thanksgiving/ unless the request is about Thanksgiving.
 Finish by writing .dieter-reply.json: {"reply": "<what you did or your answer, for his phone: lead with
 the answer, a few short paragraphs or a list at most, markdown ok>", "pull_request": <number or null>,
 "title": "<the change in a few words, his words>", "what": "<one sentence: what he'll see>"}.
+
+For a Studio report, include `report_status` and `status_note`: use `done` only after everything is merged and live;
+use `waiting` only with a question for Curtis; use `needs_session` when the next step can only run in a Claude Code
+session on his laptop, with a note beginning `Needs a session on your laptop:`; otherwise use `in_progress` only
+when another build can take the next step.
