@@ -177,6 +177,16 @@ def thanksgiving_archive(args):
     return archive.summary(get_current_user_id())
 
 
+def save_thanksgiving_recipe(args):
+    from database import get_current_user_id
+
+    from . import thanksgiving_archive as archive
+    try:
+        return archive.save_to_recipes(get_current_user_id(), args.get("dish"))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+
+
 def savers():
     db = shopping._state["db"]
     return {recipe_changes.KIND: lambda proposal_id: recipe_changes.save(db, proposal_id)}
@@ -221,6 +231,11 @@ def tools():
              "Thanksgiving 2026 is over and archived read-only: the menu by course, dinner time and the page that "
              "shows each dish's recipe and how the days were planned. Nothing in it can be changed.",
              thanksgiving_archive, {}, read_only=True),
+        Tool("kitchen_save_thanksgiving_recipe", "Save a Thanksgiving dish to the recipes",
+             "Copy one dish from the Thanksgiving 2026 archive into the Kitchen recipe library, at the size it was "
+             "cooked. Only when he asks. Saving the same dish again returns the recipe already saved.",
+             save_thanksgiving_recipe, {"dish": {"type": "string", "description": "Dish id or part of its name."}},
+             ("dish",)),
         Tool("kitchen_search_recipes", "Find recipes",
              "Search the recipe library by words in the title (empty query lists them all).", search_recipes,
              {"query": {"type": "string"}}, read_only=True),
