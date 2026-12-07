@@ -27,8 +27,12 @@ def _request(method, path, **kwargs):
 
 def _plain_words(pull):
     body = str(pull.get("body") or "").strip()
-    first = next((line.strip().lstrip("#*- ") for line in body.splitlines() if line.strip()), "")
-    what = first if first and not first.lower().startswith(("studio #", "fixes #")) else "This change is waiting for your approval."
+    paragraphs = [paragraph.strip() for paragraph in body.split("\n\n") if paragraph.strip()]
+    first = next((paragraph.replace("\n", " ") for paragraph in paragraphs
+                  if not paragraph.lstrip().startswith("#")), "")
+    if not first or first.lower().startswith(("studio #", "fixes #")):
+        first = str(pull.get("title") or "").strip()
+    what = first or "This change is waiting for your approval."
     references = []
     for text in (pull.get("title") or "", body):
         for word in str(text).replace("(", " ").replace(")", " ").split():
