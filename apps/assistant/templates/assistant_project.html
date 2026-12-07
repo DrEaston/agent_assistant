@@ -8,6 +8,12 @@
   <div class="card stack">{% for line in project.description.splitlines() if line.strip() %}<p>{{ line }}</p>{% endfor %}</div>
   {% endif %}
 
+  {% if prompt %}
+  {% call ui.banner("info") %}
+  <div class="row"><span class="grow">{{ prompt.message }}</span><a class="button" href="{{ prompt.url }}">{{ prompt.label }}</a></div>
+  {% endcall %}
+  {% endif %}
+
   {% if home.lives_in != "dieter" %}
   <div class="card stack">
     <div><strong>Work happens on your PC</strong>{% if home.label %} · {{ home.label }}{% endif %}</div>

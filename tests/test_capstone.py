@@ -9,6 +9,7 @@ from pathlib import Path
 from database import Database, reset_current_user_id, set_current_user_id
 
 from apps.trainer import capstone_v13, labels
+from core import project_prompts
 
 ROOT = Path(__file__).resolve().parent.parent
 FROZEN_SHA256 = "ac1ee27f376ff607c9f742867a8edb355abe0a93070255ad64718acc2c62e62f"
@@ -157,6 +158,25 @@ class LabelTests(unittest.TestCase):
             self.run_on(today.isoformat(), "d")
             self.assertEqual(self.store.prompt_new(notify), [])
         self.assertNotIn(old, self.store.prompt_new(notify))
+
+    def test_capstone_project_prompt_counts_runs_still_waiting(self):
+        a = self.run_on("2026-01-15", "111")
+        self.run_on("2026-02-12", "222")
+        self.store.queue_runs(["111", "222"])
+        self.store.save(a, "easy", "0")
+
+        prompt = project_prompts.for_project(self.db, {"name": "Dieter Capstone"})
+
+        self.assertEqual(prompt["message"], "1 run needs labelling for the capstone.")
+        self.assertEqual(prompt["url"], "/apps/trainer/labels")
+        self.assertIsNone(project_prompts.for_project(self.db, {"name": "Another project"}))
+
+    def test_capstone_project_prompt_is_hidden_when_labels_are_finished(self):
+        a = self.run_on("2026-01-15", "111")
+        self.store.queue_runs(["111"])
+        self.store.save(a, "easy", "0")
+
+        self.assertIsNone(project_prompts.for_project(self.db, {"name": "Dieter Capstone"}))
 
 
 class LabelPageTests(unittest.TestCase):
