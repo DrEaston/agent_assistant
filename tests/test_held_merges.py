@@ -65,6 +65,26 @@ class HeldMergeTests(unittest.TestCase):
 
         self.assertNotIn("merge:8", notify.done_keys)
 
+    def test_summary_skips_markdown_heading_and_uses_first_prose_paragraph(self):
+        pull = held()
+        pull["body"] = ("## What changes for you\n\n"
+                        "Always on tries the Codex worker first. Work started by hand still uses Claude.\n\n"
+                        "## How to check\n\nTry the next background build.")
+
+        summary = merges._plain_words(pull)
+
+        self.assertTrue(summary.startswith(
+            "Always on tries the Codex worker first. Work started by hand still uses Claude."))
+        self.assertNotIn("What changes for you", summary)
+        self.assertIn("Unblocks #81", summary)
+
+    def test_summary_uses_title_when_body_has_only_headings(self):
+        pull = held()
+        pull["title"] = "Keep background work moving"
+        pull["body"] = "## What changes for you\n\n## How to check"
+
+        self.assertEqual(merges._plain_words(pull), "Keep background work moving")
+
     def test_detail_only_allows_merge_after_tests_pass(self):
         pull = held(conclusion="failure")
 
