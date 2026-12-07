@@ -566,6 +566,12 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                 _ask_from_report_reply(done, body.get("reply"), body.get("question"))
             _apply_report_status(done, says, body.get("status_note"), asked)
     if done and done["status"] in ("replied", "failed"):
+        try:
+            from apps.issues import merges
+            from core.notify import routes as notify_routes
+            merges.sync(notify_routes.store(), done["user_id"])
+        except Exception as exc:
+            _log("held pull request notifications", exc)
         sweep_chain(done["user_id"])
         sweep_idle(done["user_id"])
     return {"ok": True, "status": done["status"]} if done else JSONResponse({"error": "No such build."}, status_code=404)

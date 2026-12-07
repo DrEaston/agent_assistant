@@ -10,6 +10,7 @@ The main app calls configure() at startup and includes `router`.
 
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 from typing import List
 
@@ -59,6 +60,32 @@ def render(name, request, **context):
 
 def admin(request):
     _state["require_admin"](request)
+
+
+@router.get(BASE + "/merges/{number}")
+def held_merge_page(number: int, request: Request):
+    """A phone-sized explanation and safe merge control for a held pull request."""
+    admin(request)
+    from . import merges
+
+    pull = merges.detail(number)
+    if not pull:
+        raise HTTPException(status_code=404, detail="Pull request not found")
+    return render("held_merge.html", request, title=f"Pull request #{number}", pull=pull,
+                  message=request.query_params.get("message") or "")
+
+
+@router.post(BASE + "/merges/{number}")
+def held_merge_action(number: int, request: Request):
+    admin(request)
+    from core.notify import routes as notify_routes
+    from . import merges
+
+    result = merges.merge(number)
+    if result["ok"]:
+        notify_routes.store().done(_user_id(), merges.key(number))
+    message = quote(result["message"], safe="")
+    return RedirectResponse(url=f"{BASE}/merges/{number}?message={message}", status_code=303)
 
 
 def require_report(report_id):
