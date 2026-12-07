@@ -38,11 +38,11 @@ Data comes from Strava for now. The write-up stays within Strava's API Agreement
 
 - Runs from Strava (pace, HR, elevation/grade, cadence, laps), kept in Dieter's training log. Relative Effort is
   the `suffer_score` field already stored.
-- **Session labels**: Curtis labels 30-50 runs on a blind page (`/apps/trainer/labels`, `apps/trainer/labels.py`):
-  session type (easy, long, tempo, threshold, strides, hill sprints, short reps, track reps, race) and how many
-  strides or reps, with "not sure" allowed. The page never shows Dieter's efforts, counts or scores. Edits are kept
-  (`tr_run_labels` is append-only). The first queue is the 19 runs in Dieter whose Strava title or description
-  mentions strides, plus the Nov 28, 2026 18x400 as a control. He adds other runs by date.
+- **Session labels**: derived reproducibly from Strava's workout type, title and description
+  (`apps/trainer/capstone_labels.py`): easy/default, long, tempo, threshold, strides, hills/sprints, short reps,
+  track reps and race. Counts and distances are read from forms such as `4x` and `18x400`; titles such as `100s`
+  supply the rep distance when the count is absent. Default titles such as "Morning Run" are put in the
+  easy/default comparison bucket. The old manual queue is not used and sends no prompts.
 - **Detector**: frozen at speed.py VERSION 13 (commit `ee7126e`), kept as `apps/trainer/capstone_v13.py`.
   `tests/test_capstone.py` fails if that file changes. Trainer's live detector can keep improving.
 
@@ -92,9 +92,9 @@ First code: `apps/trainer/legload.py` (hard efforts of 6 s to 3 min from frozen 
 
 1. ~~Curtis signs off this brief.~~ Done Dec 2, 2026.
 2. ~~Next-day legs prompt.~~ Dropped Dec 2, 2026 (see review log).
-3. Curtis labels runs on `/apps/trainer/labels`.
+3. ~~Create session labels.~~ Done automatically from Strava metadata; the project page shows the live breakdown.
 4. Build the leg load score on labelled past runs, then freeze it. Run H1 (exploratory) and H2 on past runs.
-5. Keep labelling new runs; run the confirmatory H1 on runs from Dec 2, 2026 on.
+5. Run the confirmatory H1 on runs from Dec 2, 2026 on using the Strava-derived labels.
 6. Write up: method, results, limitations, data note.
 7. Independent review, fixes, Curtis's sign-off (review process steps 4-6).
 
@@ -108,3 +108,4 @@ First code: `apps/trainer/legload.py` (hard efforts of 6 s to 3 min from frozen 
 | 2026-12-02 | Amendment 2 | Curtis | Labels include strides/rep counts, entered on a blind page |
 | 2026-12-02 | Amendment 3 | Curtis | H3 and the next-day legs prompt dropped: he doesn't want a daily question. Claim narrowed to H1 + H2; leg load not validated against fatigue |
 | 2026-12-02 | Disclosure | Claude | While building the label queue, Claude saw v13's stride counts on the 19 seed runs (not shown to Curtis). Nothing was tuned on them |
+| 2026-12-07 | Amendment 4 | Curtis | Retired the manual labelling chore. Session types and stated rep counts now come from his existing Strava workout types, titles and descriptions; default run titles are the easy/default bucket. |
