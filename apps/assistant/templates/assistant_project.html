@@ -10,7 +10,7 @@
 
   {% if prompt %}
   {% call ui.banner("info") %}
-  <div class="row"><span class="grow">{{ prompt.message }}</span><a class="button" href="{{ prompt.url }}">{{ prompt.label }}</a></div>
+  <div class="row"><span class="grow">{{ prompt.message }}</span>{% if prompt.url %}<a class="button" href="{{ prompt.url }}">{{ prompt.label }}</a>{% endif %}</div>
   {% endcall %}
   {% endif %}
 

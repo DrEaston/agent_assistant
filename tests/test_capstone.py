@@ -8,7 +8,7 @@ from pathlib import Path
 
 from database import Database, reset_current_user_id, set_current_user_id
 
-from apps.trainer import capstone_v13, labels
+from apps.trainer import capstone_labels, capstone_v13, labels
 from core import project_prompts
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -58,9 +58,11 @@ class LabelTests(unittest.TestCase):
 
     def run_on(self, day, external_id, user=None, kind="Run", title="Morning Run"):
         conn = self.db.connect()
-        cur = conn.execute("INSERT INTO trainer_imported_workouts (source, external_id, user_id, activity_type, title, "
-                           "started_at, distance_meters, moving_time_seconds) VALUES ('strava', ?, ?, ?, ?, ?, ?, ?)",
-                           (external_id, user or self.user, kind, title, f"{day}T07:00:00", 8046.72, 2700))
+        category = "run" if kind.lower() in ("run", "trailrun", "virtualrun") else kind.lower()
+        cur = conn.execute("INSERT INTO trainer_imported_workouts (source, external_id, user_id, activity_type, "
+                           "workout_category, title, started_at, distance_meters, moving_time_seconds) "
+                           "VALUES ('strava', ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (external_id, user or self.user, kind, category, title, f"{day}T07:00:00", 8046.72, 2700))
         conn.commit()
         return cur.lastrowid
 
@@ -132,51 +134,46 @@ class LabelTests(unittest.TestCase):
         with self.assertRaises(labels.Invalid):
             self.store.queue_day("2026-03-04")
 
-    def test_prompts_for_new_runs_only_and_stops_at_target(self):
-        from datetime import date, timedelta
-        from unittest import mock
+    def test_new_runs_do_not_create_labelling_chore_or_push(self):
+        from datetime import date
         from core.notify.store import NotifyStore
         notify = NotifyStore(self.db)
         today = date.today()
-        old = self.run_on((today - timedelta(days=30)).isoformat(), "old")
-        backlog = self.run_on(today.isoformat(), "backlog")
-        self.store.queue_runs(["backlog"])
-        self.run_on(today.isoformat(), "ride", kind="Ride")
+        self.run_on(today.isoformat(), "a")
         self.assertEqual(self.store.prompt_new(notify), [])
-        a = self.run_on(today.isoformat(), "a")
-        self.assertEqual(self.store.prompt_new(notify), [a])
-        posted = notify.posted(self.user)
-        self.assertEqual(len(posted), 1)
-        self.assertEqual(posted[0]["url"], f"/apps/trainer/labels?runs={a}#run-{a}")
-        self.assertEqual(self.store.prompt_new(notify), [])  # same run: not again
-        b = self.run_on(today.isoformat(), "b")
-        c = self.run_on(today.isoformat(), "c")
-        self.assertEqual(sorted(self.store.prompt_new(notify)), sorted([b, c]))  # one prompt for both
-        self.assertEqual(len(notify.posted(self.user)), 1)
-        with mock.patch.object(labels, "TARGET_LABELS", 1):
-            self.store.save(backlog, "easy", "0")
-            self.run_on(today.isoformat(), "d")
-            self.assertEqual(self.store.prompt_new(notify), [])
-        self.assertNotIn(old, self.store.prompt_new(notify))
+        self.assertEqual(notify.posted(self.user), [])
+        self.assertEqual(self.store.page()["total"], 0)
 
-    def test_capstone_project_prompt_counts_runs_still_waiting(self):
-        a = self.run_on("2026-01-15", "111")
-        self.run_on("2026-02-12", "222")
-        self.store.queue_runs(["111", "222"])
-        self.store.save(a, "easy", "0")
+    def test_capstone_project_shows_automatic_strava_label_breakdown(self):
+        self.run_on("2026-01-15", "111", title="Morning Run")
+        self.run_on("2026-02-12", "222", title="Threshold")
 
         prompt = project_prompts.for_project(self.db, {"name": "Dieter Capstone"})
 
-        self.assertEqual(prompt["message"], "1 run needs labelling for the capstone.")
-        self.assertEqual(prompt["url"], "/apps/trainer/labels")
+        self.assertEqual(prompt["message"], "2 Strava runs labelled automatically: 1 easy/default, 1 threshold.")
+        self.assertNotIn("url", prompt)
         self.assertIsNone(project_prompts.for_project(self.db, {"name": "Another project"}))
 
-    def test_capstone_project_prompt_is_hidden_when_labels_are_finished(self):
-        a = self.run_on("2026-01-15", "111")
-        self.store.queue_runs(["111"])
-        self.store.save(a, "easy", "0")
-
+    def test_capstone_project_status_is_hidden_without_runs(self):
         self.assertIsNone(project_prompts.for_project(self.db, {"name": "Dieter Capstone"}))
+
+
+class StravaLabelTests(unittest.TestCase):
+    def test_titles_categories_descriptions_and_reps(self):
+        cases = (
+            ({"title": "Threshold", "workout_category": "run"}, ("threshold", None, None)),
+            ({"title": "2 miles w 4x strides", "workout_category": "run"}, ("strides", 4, None)),
+            ({"title": "Hill sprints", "workout_category": "run"}, ("hill_sprints", None, None)),
+            ({"title": "Hilly 100s", "workout_category": "run"}, ("hill_sprints", None, 100)),
+            ({"title": "Morning Run", "workout_category": "run_speed"}, ("short_reps", None, None)),
+            ({"title": "Lunch Run", "workout_category": "run"}, ("easy", None, None)),
+            ({"title": "Run", "workout_category": "run", "raw_json":
+              '{"detail":{"description":"8x400 track repeats"}}'}, ("track_reps", 8, 400)),
+        )
+        for row, expected in cases:
+            with self.subTest(row=row):
+                result = capstone_labels.classify(row)
+                self.assertEqual((result["session_type"], result["reps"], result["rep_metres"]), expected)
 
 
 class LabelPageTests(unittest.TestCase):
