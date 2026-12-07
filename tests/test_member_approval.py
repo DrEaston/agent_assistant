@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from database import Database, reset_current_user_id, set_current_user_id
+from database import Database
 
 
 class MemberApprovalTests(unittest.TestCase):
@@ -90,45 +90,18 @@ class MemberApprovalTests(unittest.TestCase):
             finally:
                 self.close_db(db)
 
-    def test_active_coaches_are_searchable_by_name_or_email(self):
+    def test_retired_coach_grants_table_stays_for_additive_schema(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             db = Database(Path(tmpdir) / "test.db")
             try:
                 db.init()
-
-                athlete_id = db.create_user("athlete@example.com", "Active Athlete", "hash", status="active")
-                coach_id = db.create_user(
-                    "jane.coach@example.com",
-                    "Jane Fast",
-                    "hash",
-                    status="active",
-                    requested_trainer_mode="coach",
-                )
-                db.update_trainer_mode_for_user(coach_id, "coach")
-
-                noncoach_id = db.create_user("jane.athlete@example.com", "Jane Athlete", "hash", status="active")
-                db.update_trainer_mode_for_user(noncoach_id, "athlete")
-
-                pending_coach_id = db.create_user(
-                    "pending.coach@example.com",
-                    "Pending Coach",
-                    "hash",
-                    status="pending",
-                    requested_trainer_mode="coach",
-                )
-                db.update_trainer_mode_for_user(pending_coach_id, "coach")
-
-                token = set_current_user_id(athlete_id)
-                try:
-                    name_matches = [dict(user) for user in db.search_trainer_coaches("jane")]
-                    email_matches = [dict(user) for user in db.search_trainer_coaches("COACH@EXAMPLE")]
-                finally:
-                    reset_current_user_id(token)
-
-                self.assertEqual([coach_id], [user["id"] for user in name_matches])
-                self.assertEqual([coach_id], [user["id"] for user in email_matches])
-                self.assertEqual("Jane Fast", name_matches[0]["display_name"])
-                self.assertEqual("jane.coach@example.com", name_matches[0]["email"])
+                row = db.connect().execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'trainer_coach_grants'"
+                ).fetchone()
+                self.assertEqual("trainer_coach_grants", row["name"])
+                self.assertFalse(hasattr(db, "search_trainer_coaches"))
+                self.assertFalse(hasattr(db, "grant_trainer_coach"))
+                self.assertFalse(hasattr(db, "can_coach_assign_trainer_user"))
             finally:
                 self.close_db(db)
 
