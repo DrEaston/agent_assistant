@@ -17,9 +17,31 @@ class MemoryDecisionTests(StoreCase):
         self.assertEqual([e["action"] for e in events], ["corrected", "retrieved", "merged", "saved"])
         self.assertEqual(events[-1]["source"], "chatgpt")
         self.assertEqual(events[0]["source"], "you")
+        self.assertEqual(events[0]["corrects_decision_id"], events[2]["id"])
         self.assertNotIn("ridge", events[0]["details"])
         columns = [r[1] for r in self.db.connect().execute("PRAGMA table_info(dieter_memory_decisions)")]
         self.assertNotIn("text", columns)
+
+    def test_model_revision_links_to_the_decision_it_corrects(self):
+        note = self.store.remember("A made-up earlier preference", source="chatgpt")
+        original = decisions.list_events(self.db)[0]
+
+        self.store.revise(note["id"], "A made-up corrected preference")
+
+        correction = decisions.list_events(self.db)[0]
+        self.assertEqual(correction["action"], "replaced")
+        self.assertEqual(correction["corrects_decision_id"], original["id"])
+
+    def test_existing_decision_table_is_upgraded_additively(self):
+        conn = self.db.connect()
+        conn.executescript(decisions.SCHEMA)
+        self.assertNotIn("corrects_decision_id", [r[1] for r in conn.execute(
+            "PRAGMA table_info(dieter_memory_decisions)")])
+
+        decisions.record(self.db, "saved", 1)
+
+        self.assertIn("corrects_decision_id", [r[1] for r in conn.execute(
+            "PRAGMA table_info(dieter_memory_decisions)")])
 
     def test_model_and_conversation_provenance_are_kept_per_user(self):
         provider = decisions.MODEL_PROVIDER.set("anthropic")
