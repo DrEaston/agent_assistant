@@ -6,7 +6,7 @@ from datetime import date
 
 from database import get_current_user_id
 
-from . import crypto
+from . import crypto, decisions
 from .store import Invalid, clean_level, clean_text
 
 SOURCES = {"chatgpt": "ChatGPT", "claude": "Claude"}
@@ -132,6 +132,13 @@ class UpdateStore:
             result = self._save_item(conn, user, cur.lastrowid, item, now)
             results.append(result)
         self.db._commit()
+        for result, item in zip(results, cleaned):
+            decisions.record(
+                self.db, "merged" if result["status"] == "duplicate" else "saved",
+                source=source, via="connector", model_provider=source,
+                details={"update_id": cur.lastrowid, "item_id": result["item_id"], "status": result["status"],
+                         "observed_on": observed_on, "speaker": item["speaker"], "type": item["type"],
+                         "certainty": item["certainty"], "area": item["area"], "level": item["level"]})
         return {"update_id": cur.lastrowid, "source": SOURCES[source], "date": observed_on,
                 "summary": summary, "items": results,
                 "message": "Saved the concise update. Nothing scheduled or confirmed was changed."}
