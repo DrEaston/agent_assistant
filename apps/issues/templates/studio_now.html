@@ -41,6 +41,11 @@
       <div class="grow small muted">{% if always_on.on %}Up to 3 builds run day and night; each picks the next ready thing.{% else %}Claude only works on what you start.{% endif %}</div>
       <button type="submit">{{ "Turn off" if always_on.on else "Turn on" }}</button>
     </form>
+    <form method="post" action="/apps/issues/now/background-runner" class="row">
+      <input type="hidden" name="runner" value="{{ 'claude' if always_on.background_preference == 'codex' else 'codex' }}">
+      <div class="grow small muted">Background work: {{ "Codex first" if always_on.background_preference == "codex" else "Claude first" }}</div>
+      <button type="submit">Use {{ "Claude first" if always_on.background_preference == "codex" else "Codex first" }}</button>
+    </form>
     {% if always_on.paused %}<div class="small">{{ always_on.paused }}</div>{% endif %}
     {% if stuck %}
     <form method="post" action="/apps/issues/now/unstick" class="row">
