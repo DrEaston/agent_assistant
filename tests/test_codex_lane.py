@@ -112,12 +112,30 @@ class CodexLaneTests(unittest.TestCase):
         self.assertEqual(self.b._row(later)["status"], "queued")
         self.assertEqual(self.b.codex_checkin(), build)
 
-    def test_nothing_goes_to_codex_while_claude_is_running(self):
+    def test_start_now_stays_with_claude_while_background_defaults_to_codex(self):
         self.b.set_setting(1, "codex_seen", time.time())
         self.assertIsNone(self.b.codex_checkin())
         self.assertEqual(len(self.dispatched), 0)
         self.queue("a")
         self.assertEqual(len(self.dispatched), 1)  # Claude's workflow, as before
+        background = self.b.start(self.chats.create("background")["id"], "work", report_id=5, idle=True)
+        self.assertEqual((background["status"], background["model"]), ("queued", "codex"))
+        self.assertEqual(self.b.codex_checkin(), background["id"])
+
+    def test_background_falls_back_to_claude_when_codex_is_offline_or_paused(self):
+        offline = self.b.start(self.chats.create("offline")["id"], "work", report_id=5, idle=True)
+        self.assertEqual((offline["status"], offline["model"]), ("starting", "claude"))
+        self.b.set_setting(1, "codex_seen", time.time())
+        self.b.set_setting(1, "codex_paused_until", time.time() + 3600)
+        paused = self.b.start(self.chats.create("paused")["id"], "work", report_id=6, idle=True)
+        self.assertEqual((paused["status"], paused["model"]), ("starting", "claude"))
+
+    def test_claude_first_switch_keeps_background_on_claude(self):
+        self.alive()
+        self.b.set_setting(1, "background_runner", "claude")
+        build = self.b.start(self.chats.create("background")["id"], "work", report_id=5, chained=True)
+        self.assertEqual((build["status"], build["model"]), ("starting", "claude"))
+        self.assertEqual(self.dispatched, [build["id"]])
 
     def test_codex_limit_pauses_only_its_lane(self):
         self.alive()
