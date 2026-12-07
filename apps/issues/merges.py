@@ -7,6 +7,9 @@ import httpx
 
 REPO = os.getenv("DIETER_GITHUB_REPO") or "DrEaston/agent_assistant"
 API = "https://api.github.com"
+BUILD_SYSTEM_PREFIXES = (".github/",)
+BUILD_SYSTEM_FILES = {"core/chat/builds.py", "scripts/codex_build_worker.py",
+                      "scripts/install_codex_worker.ps1"}
 
 
 def key(number, repo=REPO):
@@ -70,6 +73,27 @@ def held_pulls(request=_request):
             if any(label.get("name") == "hold" for label in pull.get("labels") or [])]
 
 
+def _build_system_file(path):
+    return (path in BUILD_SYSTEM_FILES or path.startswith(BUILD_SYSTEM_PREFIXES)
+            or (path.startswith("docs/build_prompt") and path.endswith(".md") and "/" not in path[5:]))
+
+
+def sync_pull(notify, user_id, number, request=_request):
+    """Post one just-finished build immediately, before automerge has time to add hold."""
+    pr = pull(number, request)
+    if not pr or pr.get("state") != "open":
+        return 0
+    held = any(label.get("name") == "hold" for label in pr.get("labels") or [])
+    if not held:
+        response = request("GET", f"/pulls/{int(number)}/files", params={"per_page": 100})
+        held = response.status_code == 200 and any(
+            _build_system_file(str(item.get("filename") or "")) for item in response.json())
+    if not held:
+        return 0
+    return bool(post(notify, user_id, pr["number"], pr.get("title") or "Pull request",
+                     _plain_words(pr), minutes=3, held=True, repo=REPO))
+
+
 def sync(notify, user_id, request=_request):
     """Post newly held PRs and close items that are no longer open and held."""
     pulls = held_pulls(request)
@@ -92,24 +116,35 @@ def pull(number, request=_request, repo=REPO):
     return response.json() if response.status_code == 200 else None
 
 
-def ci_status(pull_request, request=_request):
+def ci_status(pull_request, request=_request, retry=False):
     sha = (pull_request.get("head") or {}).get("sha")
     if not sha:
         return "pending"
-    response = request("GET", f"/commits/{sha}/check-runs")
+    response = request("GET", "/actions/runs", params={"event": "pull_request", "head_sha": sha,
+                                                        "per_page": 100})
     if response.status_code != 200:
         return "pending"
-    tests = [check for check in response.json().get("check_runs") or [] if check.get("name") == "tests"]
-    if not tests or any(check.get("status") != "completed" for check in tests):
+    runs = [run for run in response.json().get("workflow_runs") or []
+            if run.get("name") == "ci" and run.get("head_sha") == sha]
+    if not runs:
         return "pending"
-    return "passed" if all(check.get("conclusion") == "success" for check in tests) else "failed"
+    latest = max(runs, key=lambda run: (str(run.get("created_at") or ""), int(run.get("id") or 0)))
+    if latest.get("status") != "completed":
+        return "pending"
+    if latest.get("conclusion") == "success":
+        return "passed"
+    if retry and latest.get("id"):
+        retried = request("POST", f"/actions/runs/{int(latest['id'])}/rerun")
+        if retried.status_code in (200, 201, 202, 204):
+            return "retrying"
+    return "failed"
 
 
 def detail(number, request=_request, repo=REPO):
     pr = pull(number, request, repo)
     if not pr:
         return None
-    pr["ci"] = ci_status(pr, request) if repo.lower() == REPO.lower() else "none"
+    pr["ci"] = ci_status(pr, request, retry=True) if repo.lower() == REPO.lower() else "none"
     pr["what"] = _plain_words(pr)
     pr["held"] = any(label.get("name") == "hold" for label in pr.get("labels") or [])
     pr["repo"] = repo
@@ -122,8 +157,7 @@ def merge(number, request=_request, repo=REPO):
     if not pr or pr.get("state") != "open" or (not pr["external"] and not pr["held"]):
         return {"ok": False, "message": "This pull request is no longer open and held for you."}
     if not pr["external"] and pr["ci"] != "passed":
-        label = "still running" if pr["ci"] == "pending" else "failing"
-        return {"ok": False, "message": f"Tests are {label}, so Dieter did not merge it."}
+        return {"ok": False, "message": "Tests haven't passed, so Dieter did not merge it."}
     response = request("PUT", f"/pulls/{int(number)}/merge", repo=repo, json={"merge_method": "squash"})
     data = response.json()
     if response.status_code not in (200, 201) or not data.get("merged"):
