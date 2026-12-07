@@ -41,6 +41,32 @@ def held(number=42, conclusion="success"):
 
 
 class HeldMergeTests(unittest.TestCase):
+    def test_finished_build_posts_build_system_pull_before_hold_label_arrives(self):
+        notify = Notifications()
+        pull = held()
+        pull["labels"] = []
+
+        def request(method, path, **kwargs):
+            if path == "/pulls/42":
+                return Response(data=pull)
+            if path == "/pulls/42/files":
+                return Response(data=[{"filename": "core/chat/builds.py"}])
+            raise AssertionError((method, path))
+
+        self.assertEqual(merges.sync_pull(notify, 1, 42, request), 1)
+        self.assertEqual(notify.items[0]["key"], "merge:42")
+
+    def test_finished_build_ignores_ordinary_pull(self):
+        notify = Notifications()
+        pull = held()
+        pull["labels"] = []
+
+        def request(method, path, **kwargs):
+            return Response(data=pull if path == "/pulls/42" else [{"filename": "apps/issues/merges.py"}])
+
+        self.assertEqual(merges.sync_pull(notify, 1, 42, request), 0)
+        self.assertEqual(notify.items, [])
+
     def test_sync_posts_each_hold_with_push_and_closes_stale_items(self):
         notify = Notifications()
         notify.post(1, "studio", "merge:9", "Old", kind="merge", url="/apps/issues/merges/9")
@@ -91,13 +117,47 @@ class HeldMergeTests(unittest.TestCase):
         def request(method, path, **kwargs):
             if path == "/pulls/42":
                 return Response(data=pull)
-            return Response(data={"check_runs": [{"name": "tests", "status": "completed",
-                                                    "conclusion": pull["_conclusion"]}]})
+            return Response(data={"workflow_runs": [{"id": 7, "name": "ci", "head_sha": "abc",
+                                                       "created_at": "2026-12-07T20:00:00Z",
+                                                       "status": "completed", "conclusion": pull["_conclusion"]}]})
 
-        self.assertEqual(merges.detail(42, request)["ci"], "failed")
+        self.assertEqual(merges.detail(42, request)["ci"], "retrying")
         result = merges.merge(42, request)
         self.assertFalse(result["ok"])
-        self.assertIn("failing", result["message"])
+        self.assertIn("haven't passed", result["message"])
+
+    def test_missing_ci_run_never_allows_merge(self):
+        pull = held()
+        calls = []
+
+        def request(method, path, **kwargs):
+            calls.append((method, path))
+            if path == "/pulls/42":
+                return Response(data=pull)
+            return Response(data={"workflow_runs": []})
+
+        self.assertEqual(merges.detail(42, request)["ci"], "pending")
+        self.assertFalse(merges.merge(42, request)["ok"])
+        self.assertNotIn(("PUT", "/pulls/42/merge"), calls)
+
+    def test_startup_failure_is_retried_and_never_allows_merge(self):
+        pull = held()
+        calls = []
+
+        def request(method, path, **kwargs):
+            calls.append((method, path))
+            if path == "/pulls/42":
+                return Response(data=pull)
+            if path == "/actions/runs":
+                return Response(data={"workflow_runs": [{"id": 249, "name": "ci", "head_sha": "abc",
+                    "created_at": "2026-12-07T20:00:00Z", "status": "completed",
+                    "conclusion": "startup_failure"}]})
+            return Response(status=201)
+
+        self.assertEqual(merges.detail(42, request)["ci"], "retrying")
+        self.assertIn(("POST", "/actions/runs/249/rerun"), calls)
+        self.assertFalse(merges.merge(42, request)["ok"])
+        self.assertNotIn(("PUT", "/pulls/42/merge"), calls)
 
     def test_merge_squashes_deletes_branch_and_starts_deploy(self):
         pull = held()
@@ -107,9 +167,10 @@ class HeldMergeTests(unittest.TestCase):
             calls.append((method, path, kwargs.get("json")))
             if path == "/pulls/42":
                 return Response(data=pull)
-            if path == "/commits/abc/check-runs":
-                return Response(data={"check_runs": [{"name": "tests", "status": "completed",
-                                                        "conclusion": "success"}]})
+            if path == "/actions/runs":
+                return Response(data={"workflow_runs": [{"id": 7, "name": "ci", "head_sha": "abc",
+                    "created_at": "2026-12-07T20:00:00Z", "status": "completed",
+                    "conclusion": "success"}]})
             if path == "/pulls/42/merge":
                 return Response(data={"merged": True})
             return Response(status=204)

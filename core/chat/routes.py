@@ -579,6 +579,8 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
         try:
             from apps.issues import merges
             from core.notify import routes as notify_routes
+            if number:
+                merges.sync_pull(notify_routes.store(), done["user_id"], number)
             merges.sync(notify_routes.store(), done["user_id"])
         except Exception as exc:
             _log("held pull request notifications", exc)
