@@ -580,11 +580,12 @@ def _labels(fn, *args, **kwargs):
 
 
 @router.get(BASE + "/labels")
-def labels_page(request: Request, saved: str = "", added: str = ""):
+def labels_page(request: Request, saved: str = "", added: str = "", runs: str = ""):
     st = label_store()
-    view = _labels(st.page)
+    only = st.parse_ids(runs) if runs.strip() else None
+    view = _labels(st.page, only)
     return render("trainer_labels.html", title="Label runs", current=BASE + "/labels", page_url=BASE + "/labels",
-                  view=view, types=labels.SESSION_TYPES, saved=saved, added=added)
+                  view=view, types=labels.SESSION_TYPES, saved=saved, added=added, runs=runs if only else "")
 
 
 @router.post(BASE + "/labels/add-day")
@@ -595,14 +596,15 @@ def labels_add_day(day: str = Form("")):
 
 @router.post(BASE + "/labels/{workout_id}")
 def labels_save(workout_id: int, session_type: str = Form(""), reps: str = Form(""), rep_metres: str = Form(""),
-                reps_unsure: str = Form(""), note: str = Form("")):
+                reps_unsure: str = Form(""), note: str = Form(""), runs: str = Form("")):
     _labels(label_store().save, workout_id, session_type, reps, rep_metres, bool(reps_unsure), note)
     try:
         from core.notify import routes as notify_routes
         notify_routes.store().done_kind(get_current_user_id(), "labels")
     except Exception as exc:
         print(f"Warning: label prompt not cleared: {exc!r}")
-    return back(f"{BASE}/labels?saved=1")
+    ids = ",".join(str(i) for i in sorted(labels.LabelStore.parse_ids(runs)))
+    return back(f"{BASE}/labels?saved=1" + (f"&runs={ids}" if ids else ""))
 
 
 # ---------------------------------------------------------------- Coach mode (apps/trainer/coach.py)
