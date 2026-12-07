@@ -782,6 +782,20 @@ class Builds:
                        if (r["report_id"] and self.failed_twice(report_id=r["report_id"]))
                        or (r["project_id"] and self.failed_twice(project_id=r["project_id"]))})
 
+    def _log_pick(self, kind, subject_id, reports, projects, tried, why):
+        """Always on picked one: record the state it saw, the candidates and why (core/executive). Never raises."""
+        try:
+            from core.executive import store as executive
+            from database import get_current_user_id
+
+            candidates = ([{"kind": "report", "id": r["id"]} for r in reports]
+                          + [{"kind": "project", "id": p["id"]} for p in projects])
+            state = {"reports_ready": len(reports), "projects_ready": len(projects),
+                     "running": len(self.running(get_current_user_id())), "skipped": len(self.why_not)}
+            executive.log_decision(self.db, kind, subject_id, f"{kind} {subject_id}", candidates, why, state)
+        except Exception:
+            pass
+
     def idle_pick(self, user_id, reports, start_report, projects, start_project):
         """Start the next ready thing while there's room, in docs/claude_runs.md's order: Studio reports (already in
         priority order: [{id, area}]), then projects waiting on Claude, then ready ones ([{id, name, note}]).
@@ -814,6 +828,7 @@ class Builds:
                     tried.add(key)
                     began = bool(start_report(r["id"]))
                     if began:
+                        self._log_pick("report", r["id"], reports, projects, tried, "next ready Studio report")
                         break
                 if not began:
                     for p in projects:
@@ -829,6 +844,8 @@ class Builds:
                         tried.add(key)
                         began = bool(start_project(p["id"], p["name"], p.get("note") or ""))
                         if began:
+                            self._log_pick("project", p["id"], reports, projects, tried,
+                                           "waiting on Claude" if p.get("waiting") == "claude" else "ready with a next action")
                             break
                 if not began:
                     break
