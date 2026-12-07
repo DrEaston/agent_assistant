@@ -208,7 +208,7 @@ class StudioTests(unittest.TestCase):
                             for_you=[dict(i, app_label="Studio", posted=False) for i in items]).body.decode()
         self.assertIn("2 reports waiting", html)
         self.assertIn("Studio · oldest 9 days", html)
-        self.assertNotIn('aria-label="For you"', today.render(user_name="Curtis",
+        self.assertNotIn("reports waiting", today.render(user_name="Curtis",
                                                                now=datetime(2026, 11, 23, 9)).body.decode())
 
     # ---------------------------------------------------------------- questions, Waiting on you, priority
