@@ -55,9 +55,10 @@ def todo_view(item, today=None):
             "done": item.get("status") == "done"}
 
 
-def home_page(*, todos, done, projects, reading, added=False):
+def home_page(*, todos, done, projects, reading, decision_count=0, added=False):
     return render("assistant_home.html", title="To-dos", todos=todos, done=done, projects=projects, reading=reading,
-                  added=added, current="/apps/assistant", page_url="/apps/assistant", today=date.today().isoformat())
+                  decision_count=decision_count, added=added, current="/apps/assistant", page_url="/apps/assistant",
+                  today=date.today().isoformat())
 
 
 def projects_page(*, projects):
