@@ -15,8 +15,8 @@
     <form method="post" action="/apps/issues/merges/{{ pull.number }}?repo={{ pull.repo|urlencode }}">
       <button class="primary" type="submit">Merge</button>
     </form>
-    {% elif pull.ci == "failed" %}
-    <p><strong>Tests failing: can’t merge.</strong></p>
+    {% elif pull.ci in ("failed", "retrying") %}
+    <p><strong>Tests haven’t passed{% if pull.ci == "retrying" %}: retrying{% endif %}.</strong></p>
     {% else %}
     <p><strong>Tests are still running. Dieter won’t merge until they pass.</strong></p>
     {% endif %}
