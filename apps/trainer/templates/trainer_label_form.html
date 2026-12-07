@@ -1,8 +1,26 @@
 {#- One run's capstone label: what it was and how many strides or reps. No Dieter numbers on purpose. -#}
-{% macro label_form(run, types, saved=None) -%}
+{% macro label_form(run, types, saved=None, runs='') -%}
 <form method="post" action="/apps/trainer/labels/{{ run.workout_id }}" class="card stack" id="run-{{ run.workout_id }}">
   <strong>{{ run.day_label }} · {{ run.title }}</strong>
-  <span class="small muted num">{{ run.miles }} mi · {{ run.minutes }} min</span>
+  {% if runs %}<input type="hidden" name="runs" value="{{ runs }}">{% endif %}
+  <span class="small muted num">{{ run.day_label }}{% if run.start_time %} at {{ run.start_time }}{% endif %}</span>
+  <span class="small muted num">{{ run.miles }} mi · {{ run.time or (run.minutes ~ " min") }}{% if run.avg_pace %} · {{ run.avg_pace }} /mi average{% endif %}</span>
+  {% if run.map %}
+  <figure class="route-map card" aria-label="Route">
+    <svg viewBox="0 0 {{ run.map.w }} {{ run.map.h }}" role="img" aria-label="Route of the run">
+      <polyline class="route-path" points="{{ run.map.path }}"></polyline>
+      <circle class="route-start" cx="{{ run.map.start[0] }}" cy="{{ run.map.start[1] }}" r="6"><title>Start</title></circle>
+      <circle class="route-finish" cx="{{ run.map.finish[0] }}" cy="{{ run.map.finish[1] }}" r="6"><title>Finish</title></circle>
+    </svg>
+  </figure>
+  {% endif %}
+  {% if run.laps %}
+  <details><summary class="small">{{ run.laps.what }} ({{ run.laps.rows|length }})</summary>
+    <table class="small num"><thead><tr><th>#</th><th>Miles</th><th>Time</th><th>Pace /mi</th></tr></thead><tbody>
+    {% for l in run.laps.rows %}<tr><td>{{ l.n }}</td><td>{{ l.miles }}</td><td>{{ l.time }}</td><td>{{ l.pace }}</td></tr>{% endfor %}
+    </tbody></table>
+  </details>
+  {% endif %}
   {% if run.chart %}
   <figure class="chart" aria-label="Speed over the run">
     <svg viewBox="0 0 {{ run.chart.w }} {{ run.chart.h }}" preserveAspectRatio="none" role="img" aria-label="Speed over the run, higher is faster">
