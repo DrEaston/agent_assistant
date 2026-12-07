@@ -92,6 +92,7 @@ class StudioTests(unittest.TestCase):
         report = StudioStore(self.db).report(report_id)
         self.assertEqual((report["title"], report["area"]), ("Drafted title", "Kitchen / Recipes"))
         self.assertIn("Drafted title", self.client.get("/apps/issues").text)
+        self.assertIn('href="/apps/issues/now">Now</a>', self.client.get("/apps/issues").text)
         page = self.client.get(f"/apps/issues/{report_id}")
         self.assertIn("Studio reports", page.text)  # how to ask Claude about it
         self.assertNotIn("/send", page.text)
