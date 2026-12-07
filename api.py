@@ -269,11 +269,7 @@ def _notify_studio(user_id, admin):
         n = summary["questions"]
         items.append({"title": f"Answer {n} question{'s' if n != 1 else ''} for Claude",
                       "url": "/apps/issues/questions", "sub": "one at a time"})
-    if summary.get("open"):
-        n = summary["open"]
-        items.append({"title": f"{n} report{'s' if n != 1 else ''} waiting", "url": "/apps/issues",
-                      "sub": f"oldest {summary['oldest_days']} day{'s' if summary['oldest_days'] != 1 else ''}"
-                      if summary.get("oldest_days") else ""})
+    # Reports waiting aren't listed: Claude works through them (they're on Studio's Now); only his questions are.
     return items
 
 
@@ -4844,6 +4840,14 @@ def dieter_action_route(message: DieterActionMessage):
     # On Trainer pages the older shoe-log and run-reflection handlers (they save things) take statements ("legs felt
     # heavy, RPE 7"); questions ("how did my race go?") go to Dieter's chat with the trainer_ tools.
     trainer_question = is_trainer_question(message.content) and dieter_chat_handles(message)
+    # A recovery check-in is waiting: his words are its answer. Dieter's chat saves them with trainer_save_recovery
+    # (the old run-reflection saver took his answer and left the check-in open, Dec 7).
+    if not trainer_question and dieter_chat_handles(message):
+        try:
+            from apps.trainer import recovery as trainer_recovery
+            trainer_question = bool(trainer_recovery.open_checkin(db, get_current_user_id()))
+        except Exception as exc:
+            print(f"Warning: recovery check-in lookup failed: {exc!r}")
     if message_requests_trainer_shoe_log(message.content, page_url) and not trainer_question:
         return handle_trainer_shoe_log_request(message, page_url)
 

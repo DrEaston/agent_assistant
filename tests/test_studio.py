@@ -191,23 +191,24 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(store.report(fixed)["status"], "done")
         self.assertNotIn("Does it work now?", self.client.get(f"/apps/issues/{fresh}").text)
 
-    def test_today_shows_reports_under_for_you(self):
-        """Reports now reach Today through For you (core/notify): api._notify_studio turns the summary into lines."""
+    def test_to_do_lists_his_questions_not_reports_claude_works_on(self):
+        """Studio's part of his To do list (api._notify_studio): questions waiting on him, yes; reports waiting for
+        Claude, no (Dec 7: they padded the Ask-bar number with things that aren't his to do)."""
         from datetime import datetime
         from unittest import mock
 
         import api
         from apps.launcher import today
-        summary = {"to_check": 1, "open": 2, "oldest_days": 9, "stale": 1}
-        with mock.patch.object(api.studio_routes.store(), "summary", return_value=summary):
+        with mock.patch.object(api.studio_routes.store(), "summary",
+                               return_value={"to_check": 1, "open": 2, "oldest_days": 9, "stale": 1}):
+            self.assertEqual(api._notify_studio(1, admin=True), [])
+        with mock.patch.object(api.studio_routes.store(), "summary", return_value={"questions": 2, "open": 2}):
             items = api._notify_studio(1, admin=True)
-            self.assertEqual(api._notify_studio(1, admin=False), [])  # reports are for admins
-        self.assertEqual([i["title"] for i in items], ["2 reports waiting"])  # no "ready for you to check"
-        self.assertEqual(items[0]["sub"], "oldest 9 days")
+            self.assertEqual(api._notify_studio(1, admin=False), [])  # Studio is for admins
+        self.assertEqual([i["title"] for i in items], ["Answer 2 questions for Claude"])
         html = today.render(user_name="Curtis", now=datetime(2026, 11, 23, 9),
                             for_you=[dict(i, app_label="Studio", posted=False) for i in items]).body.decode()
-        self.assertIn("2 reports waiting", html)
-        self.assertIn("Studio · oldest 9 days", html)
+        self.assertIn("Answer 2 questions for Claude", html)
         self.assertNotIn("reports waiting", today.render(user_name="Curtis",
                                                                now=datetime(2026, 11, 23, 9)).body.decode())
 
