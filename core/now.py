@@ -72,7 +72,7 @@ def _running(builds, now):
     return rows
 
 
-def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away=(), sessions=(), now=None):
+def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away=(), sessions=(), completed=(), now=None):
     """The three sections. builds: running Chat builds; for_you: For you items; questions: the Board's open
     questions ([{project_id, project, question, since}]); startables: add_startable items; away: projects whose
     work lives on his PC and have a next action ([{id, name, next, lives_label}]): Claude's builds can't reach them."""
@@ -108,9 +108,12 @@ def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away
 
     ready = [dict(s, minutes=None) for s in startables if s.get("id") not in running_reports]
     ready.sort(key=lambda s: PRIORITY_RANK.get(s.get("priority"), 1))
+    ready = ready[:3]
+    done = [{"title": b.get("title") or "Chat", "runner": "Codex" if b.get("model") == "codex" else "Claude",
+             "chat_url": f"/chat/{b['chat_id']}", "pull_request": b.get("pull_request")} for b in completed]
     return {"running": running, "needs": needs, "needs_summary": _minutes_text(needs) if needs else "",
             "ready": ready, "runs": list(runs), "pulls": [dict(p) for p in pulls],
-            "away": [dict(a) for a in away]}
+            "away": [dict(a) for a in away], "done": done}
 
 
 # The times of his daily pushes, his time zone (Curtis, Dec 5: up to 3 a day). The hourly clock sends each at the
