@@ -487,6 +487,13 @@ class ConnectorFlowTests(unittest.TestCase):
         saved = self.tool(token, "kitchen_thanksgiving_archive")
         self.assertTrue(saved["archived"])
         self.assertIn("Pumpkin pie", [d for c in saved["menu"] for d in c["dishes"]])
+        # One dish into the recipe library; a second save gives back the same recipe.
+        first = self.tool(token, "kitchen_save_thanksgiving_recipe", dish="pie")
+        self.assertEqual(first["title"], "Pumpkin pie")
+        self.assertEqual(self.tool(token, "kitchen_save_thanksgiving_recipe", dish="7")["recipe_id"], first["recipe_id"])
+        recipe = self.tool(token, "kitchen_get_recipe", recipe_id=first["recipe_id"])
+        self.assertIn("1 crust", json.dumps(recipe))
+        self.assertIn("No Thanksgiving dish", self.tool(token, "kitchen_save_thanksgiving_recipe", dish="goose")["error"])
 
 
 if __name__ == "__main__":

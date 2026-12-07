@@ -5,6 +5,9 @@
 {{ ui.page_header(dish.name, crumbs=((title, "/thanksgiving" if private else "/thanksgiving/menu"),), sub=dish.size or None) }}
 <main class="wrap">
   {% if dish.cook %}<p class="small muted">Made by {{ dish.cook }}</p>{% endif %}
+  {% if private and dish.ingredients %}
+  <form method="post" action="/thanksgiving/menu/{{ dish.id }}/save" class="row"><button type="submit">Save to my recipes</button></form>
+  {% endif %}
   {% if dish.ingredients %}
   {% call ui.section("Ingredients") %}
   <div class="card stack">
