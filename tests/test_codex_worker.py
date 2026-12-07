@@ -19,6 +19,28 @@ class Done:
 
 
 class WorkerTests(unittest.TestCase):
+    def test_app_server_turn_steers_same_build(self):
+        sent = []
+        events = iter([
+            {"id": 1, "result": {}},
+            {"id": 2, "result": {"account": {"type": "chatgpt"}}},
+            {"id": 3, "result": {"thread": {"id": "thread-42"}}},
+            {"id": 4, "result": {"turn": {"id": "turn-42"}}},
+            {"id": 5, "result": {}},
+            {"method": "turn/completed", "params": {"threadId": "thread-42",
+                                                    "turn": {"id": "turn-42", "status": "completed"}}},
+        ])
+        notes = []
+        outcome = worker.interactive_turn(sent.append, lambda _: next(events),
+                                          lambda: {"messages": ["Use the existing tests"]},
+                                          notes.append, worker.HOME, "Initial build", worker.time.monotonic() + 30)
+        self.assertEqual(outcome, "completed")
+        self.assertEqual(notes, ["Started Codex session thread-42"])
+        steer = sent[-1]
+        self.assertEqual(steer["method"], "turn/steer")
+        self.assertEqual(steer["params"]["expectedTurnId"], "turn-42")
+        self.assertEqual(steer["params"]["input"][0]["text"], "Use the existing tests")
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         root = Path(self.tmp.name)
