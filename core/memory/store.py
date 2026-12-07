@@ -370,6 +370,7 @@ class MemoryStore:
     def revise(self, note_id, text, at_least=None):
         """The memory pass brings a note up to date. Its level never goes down."""
         note = self.note(note_id)
+        corrected_decision = decisions.latest_change(self.db, note["id"])
         if note.get("locked"):
             raise Invalid("That note is locked here.")
         order = list(LEVELS)
@@ -381,7 +382,7 @@ class MemoryStore:
                      "WHERE id = ?", (stored, secret, fingerprint, level, time.time(), note["id"]))
         self.db._commit()
         decisions.record(self.db, "replaced", note["id"], note.get("source"), VIA.get(),
-                         {"kind": note["kind"], "level": level})
+                         {"kind": note["kind"], "level": level}, corrects_decision_id=corrected_decision)
         return self.note(note["id"])
 
     def edit(self, note_id, text, kind=None, keep=False, level=None):
@@ -389,6 +390,7 @@ class MemoryStore:
         if not on_page():
             raise Invalid("Notes are changed on the Memory page.")
         note = self.note(note_id, to_check=True)
+        corrected_decision = decisions.latest_change(self.db, note["id"])
         if note.get("locked"):
             raise Invalid("That note is locked here: Dieter's memory key isn't available.")
         text, level = clean_text(text), clean_level(level or note["level"])
@@ -400,7 +402,8 @@ class MemoryStore:
                       0 if keep else note["needs_review"], note["id"]))
         self.db._commit()
         decisions.record(self.db, "corrected", note["id"], "you", VIA.get(),
-                         {"kind": clean_kind(kind or note["kind"]), "level": level, "confirmed": bool(keep)})
+                         {"kind": clean_kind(kind or note["kind"]), "level": level, "confirmed": bool(keep)},
+                         corrects_decision_id=corrected_decision)
         return self.note(note["id"], to_check=True)
 
     def keep(self, note_id):
