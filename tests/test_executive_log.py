@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from apps.assistant import project_builds
+from apps.assistant import pages, project_builds
 from core.executive import store
 from database import Database, reset_current_user_id, set_current_user_id
 
@@ -51,6 +51,11 @@ class ExecutiveLogTests(unittest.TestCase):
 
         project_builds.apply_reply(self.db, Board(), None, 3, {"note": "done"})
         self.assertEqual(self.row()["outcome"], "finished")
+
+    def test_assistant_home_shows_the_decision_count(self):
+        page = pages.home_page(todos=[], done=[], projects=[],
+                               reading={"want": 0, "reading": 0, "read": 0}, decision_count=1)
+        self.assertIn("Decision log: 1 choice recorded", page.body.decode())
 
 
 if __name__ == "__main__":
