@@ -328,7 +328,14 @@ def _notify_memory(user_id, admin):
              "url": "/memory"}] if n else []
 
 
-for _app, _source in (("studio", _notify_studio), ("logbook", _notify_logbook), ("media", _notify_media),
+def _notify_overdue_todos(user_id, admin):
+    """Assistant to-dos past their day. (Today's are posted by _tick_todos, with a morning push.)"""
+    items = prepare_scheduler_items_for_display(dicts_from_rows(db.get_scheduler_items(status="open", limit=50)))
+    return [{"title": f"Overdue: {i.get('title') or 'a to-do'}", "sub": "To do", "url": "/apps/assistant/scheduler"}
+            for i in items if i.get("is_due")]
+
+
+for _app, _source in (("assistant", _notify_overdue_todos), ("studio", _notify_studio), ("logbook", _notify_logbook), ("media", _notify_media),
                       ("memory", _notify_memory)):
     notify_store.add_source(_app, _source)
 
@@ -5857,7 +5864,6 @@ def render_today_page(request: Request):
         thanksgiving=_quietly("Thanksgiving", thanksgiving_summary),
         planned_meals=_quietly("the meal plan", planned_meal_rows, []),
         shopping=shopping_lists[0] if shopping_lists else None,
-        todos=_quietly("to-dos", todo_rows, []),
         focus=_quietly("the focus project", focus_project),
         last_workout=last[0] if last else None,
         playlist_drafts=_quietly("playlists", lambda: len(db.get_playlist_drafts()), 0),
