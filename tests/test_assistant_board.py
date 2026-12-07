@@ -188,7 +188,7 @@ class LogSessionTests(unittest.TestCase):
         out = self.connector.log_session({"project": "Trainer", "status": "started"})
         self.assertTrue(out["started"])
         self.assertEqual([r["project"] for r in self.connector.board().running_sessions()], ["Trainer"])
-        from apps.assistant import now
+        from core import now
         data = now.build_now(builds=[], for_you=[], questions=[], startables=[],
                              sessions=self.connector.board().running_sessions())
         self.assertEqual(data["running"][0]["title"], "Claude session: Trainer")

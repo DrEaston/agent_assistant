@@ -358,7 +358,7 @@ def _tick_chain(user_id):
 
 
 for _app, _tick in (("chain", _tick_chain), ("trainer", trainer_routes.tick), ("assistant", _tick_todos), ("studio", _tick_merges),
-                     ("now", assistant_routes.tick)):
+                     ("now", studio_routes.tick)):
     notify_store.add_tick(_app, _tick)
 # "Ready to merge" shows only while the change is still waiting: merged or closed ones leave before he sees the list
 notify_store.add_refresh("studio", _tick_merges, wait=2)
