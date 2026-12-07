@@ -9,16 +9,6 @@
 
   <div class="cols">
     <div class="stack">
-      {% if for_you %}
-      <section aria-label="For you">
-        <div class="section-head">
-          <h2 class="section-title">For you</h2>
-          <a href="/notifications">All</a>
-        </div>
-        {% with items=for_you %}{% include "for_you.html" %}{% endwith %}
-      </section>
-      {% endif %}
-
       {% if thanksgiving %}
       <section class="feature accent-today" aria-label="Thanksgiving">
         <div class="row spread">
@@ -77,22 +67,13 @@
       <section class="accent-assistant" aria-label="To do">
         <div class="section-head">
           <h2 class="section-title">To do</h2>
-          <a href="/apps/assistant/scheduler">Assistant</a>
+          <a href="/notifications">{% if for_you|length > 5 %}See all {{ for_you|length }}{% else %}All{% endif %}</a>
         </div>
+        {% if for_you %}
+        {% with items=for_you[:5] %}{% include "for_you.html" %}{% endwith %}
+        {% endif %}
+        {% if focus %}
         <div class="card flush">
-          {% for item in todos[:5] %}
-          <div class="link-row">
-            <span class="label-stack">
-              <span class="title">{{ item.title }}</span>
-              {% if item.when %}<span class="small muted">{{ item.when }}</span>{% endif %}
-            </span>
-            <form method="post" action="/scheduler/{{ item.id }}/complete">
-              <input type="hidden" name="next" value="/">
-              <button type="submit" class="pill-button" aria-label="Mark {{ item.title }} done">Done</button>
-            </form>
-          </div>
-          {% endfor %}
-          {% if focus %}
           <a class="link-row" href="{{ focus.url }}">
             <span class="label-stack">
               <span class="small muted">Focus project</span>
@@ -101,11 +82,11 @@
             </span>
             <span class="chev" aria-hidden="true">›</span>
           </a>
-          {% endif %}
-          {% if not todos and not focus %}
-          <p class="empty">Nothing waiting. Nice.</p>
-          {% endif %}
         </div>
+        {% endif %}
+        {% if not for_you and not focus %}
+        <div class="card flush"><p class="empty">Nothing waiting. Nice.</p></div>
+        {% endif %}
       </section>
 
       <div class="tiles">
