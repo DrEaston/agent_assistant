@@ -45,7 +45,7 @@ from recipe_ocr_service import RecipeOCRService
 from cloud_persistence import CloudStoragePersistence
 from approval_flow import is_confirmed, preview_response
 from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normalize_recipe_image
-from apps.kitchen.thanksgiving.router import configure as configure_thanksgiving, router as thanksgiving_router
+from apps.kitchen import thanksgiving_archive
 from core import internal as core_internal, proxy as core_proxy, ui as core_ui
 from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, coach_chat as trainer_coach_chat, connector as trainer_connector, \
@@ -157,29 +157,21 @@ def prepare_database():
         _changes_saved["total"] = db.connect().total_changes   # count changes from the restored copy on
         _db_ready["done"] = True
 
-# Thanksgiving planner: a self-contained Kitchen slice. When THANKSGIVING_SERVICE_URL is set it runs as its own
-# Cloud Run service with its own database (apps/kitchen/thanksgiving/service.py): this app keeps the address and
-# the sign-in and forwards /thanksgiving requests there, signed (core/proxy.py, core/internal.py). Otherwise it
-# runs inside this app.
+# Thanksgiving 2026 is over and archived (apps/kitchen/thanksgiving_archive.py): /thanksgiving shows a saved,
+# read-only copy. While THANKSGIVING_SERVICE_URL is still set, the first visit copies the plan from the
+# Thanksgiving service (apps/kitchen/thanksgiving/service.py); after that the service can be turned off.
 THANKSGIVING_SERVICE_URL = os.getenv("THANKSGIVING_SERVICE_URL", "").strip().rstrip("/")
-configure_thanksgiving(db)
-if THANKSGIVING_SERVICE_URL:
-    _PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
-
-    @app.api_route("/thanksgiving", methods=_PROXY_METHODS, include_in_schema=False)
-    @app.api_route("/thanksgiving/{rest:path}", methods=_PROXY_METHODS, include_in_schema=False)
-    async def thanksgiving_proxy(request: Request, rest: str = ""):
-        return await core_proxy.forward(request, THANKSGIVING_SERVICE_URL, request.state.current_user, "Thanksgiving")
-else:
-    app.include_router(thanksgiving_router)
 
 
 def remote_thanksgiving():
-    """The user's Thanksgiving plan and sized dishes from the Thanksgiving service (for shopping lists)."""
+    """The user's Thanksgiving plan and sized dishes from the Thanksgiving service (for the archive copy)."""
     data = core_internal.call(THANKSGIVING_SERVICE_URL, "GET", "/thanksgiving/api/internal/dishes",
                               core_proxy.signer_user(dict(db.get_user_by_id(get_current_user_id()) or {})))
     return data.get("plan"), data.get("dishes") or []
 
+
+thanksgiving_archive.configure(db, fetch=remote_thanksgiving if THANKSGIVING_SERVICE_URL else None)
+app.include_router(thanksgiving_archive.router)
 
 # Shopping lists read recipes and the meal plan through these (defined further down this file).
 shopping.configure(
@@ -187,7 +179,7 @@ shopping.configure(
     meal_sources=lambda ids: shopping_meal_sources(ids),
     pending_meals=lambda: shopping_pending_meals(),
     component_sources=lambda ids: shopping_component_sources(ids),
-    thanksgiving=remote_thanksgiving if THANKSGIVING_SERVICE_URL else None,
+    thanksgiving=lambda: (None, []),  # archived: no Thanksgiving dishes on Kitchen shopping lists
 )
 app.include_router(shopping.router)
 trainer_routes.configure(db)
@@ -200,20 +192,16 @@ app.include_router(assistant_routes.router)  # the Assistant's pages and forms (
 from apps.issues import connector as studio_connector  # noqa: E402
 from apps.assistant import connector as assistant_connector, nav as assistant_nav  # noqa: E402
 from apps.kitchen import connector as kitchen_connector  # noqa: E402
-from apps.kitchen.thanksgiving import connector as thanksgiving_connector  # noqa: E402
 from core.connector import oauth as connector_oauth, server as connector_server  # noqa: E402
 from core.connector.pages import open_page_tool  # noqa: E402
-from core.connector.tools import RemoteToolSet, ToolSet  # noqa: E402
+from core.connector.tools import ToolSet  # noqa: E402
 from apps.kitchen import nav as kitchen_nav  # noqa: E402
 from apps.trainer import nav as trainer_nav  # noqa: E402
-from apps.kitchen.thanksgiving import nav as thanksgiving_nav  # noqa: E402
 
 connector_auth = connector_oauth.OAuth(db, lambda user_id: dict(db.get_user_by_id(user_id) or {}) or None)
 KITCHEN_TOOLS = kitchen_connector.tools()
 ASSISTANT_TOOLS = assistant_connector.tools()
 assistant_connector.configure(db)
-THANKSGIVING_TOOLS = (RemoteToolSet("thanksgiving", THANKSGIVING_SERVICE_URL, "/thanksgiving/api/connector/tools")
-                      if THANKSGIVING_SERVICE_URL else thanksgiving_connector.tools())
 # The Logbook (core/logbook): checked tables assistants look facts up in. Shared storage, not an app.
 from core.logbook import connector as logbook_connector, routes as logbook_routes  # noqa: E402
 
@@ -382,9 +370,8 @@ STUDIO_TOOLS = studio_connector.tools()
 MEDIA_TOOLS = media_connector.tools()
 CONNECTOR_TOOLSETS = [
     KITCHEN_TOOLS,
-    THANKSGIVING_TOOLS,
     # Every app's pages (apps/<app>/nav.py): links Claude can hand over. Dieter's own chat opens them instead.
-    ToolSet("dieter", [open_page_tool([kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES,
+    ToolSet("dieter", [open_page_tool([kitchen_nav.PAGES, assistant_nav.PAGES,
                                        logbook_connector.PAGES, media_connector.PAGES, trainer_nav.PAGES,
                                        memory_connector.PAGES])]),
     STUDIO_TOOLS,  # Studio reports, for the admin
@@ -426,16 +413,16 @@ from apps.kitchen import recipe_changes as kitchen_recipe_changes  # noqa: E402
 
 SITE_PAGES = [Page("today.home", "Today", "Dieter's home page: today across every app.", "/")]
 DIETER_CHAT = dieter_chat.ChatSetup(
-    toolsets=[KITCHEN_TOOLS, THANKSGIVING_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS, MEDIA_TOOLS,
+    toolsets=[KITCHEN_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS, MEDIA_TOOLS,
               STUDIO_TOOLS, DATA_TOOLS, MEMORY_TOOLS],
-    page_lists=[SITE_PAGES, kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES, logbook_connector.PAGES,
+    page_lists=[SITE_PAGES, kitchen_nav.PAGES, assistant_nav.PAGES, logbook_connector.PAGES,
                 trainer_nav.PAGES, memory_connector.PAGES],
     notes=[kitchen_connector.CHAT_NOTES, assistant_connector.CHAT_NOTES, logbook_connector.CHAT_NOTES,
            trainer_connector.CHAT_NOTES, data_lookup.CHAT_NOTES, memory_connector.CHAT_NOTES],
     memory=memory_connector.context,
     savers=kitchen_connector.savers(),
     pending=kitchen_connector.pending,
-    # Thanksgiving has its own chat, and Media's saves need a picture attached: read-only here.
+    # Media's saves need a picture attached: read-only here. (thanksgiving_ tools are gone: it's archived.)
     offer=lambda schema: not schema["name"].startswith(("thanksgiving_", "media_"))
     or schema.get("annotations", {}).get("readOnlyHint", False),
 )
@@ -5826,11 +5813,7 @@ def _quietly(what, load, default=None):
 
 def thanksgiving_summary():
     """Thanksgiving card data ({countdown, when, ...}) while it's coming up, else None."""
-    if THANKSGIVING_SERVICE_URL:
-        plan, dishes = remote_thanksgiving()
-    else:
-        plan, dishes = shopping._thanksgiving()
-    return today_page.thanksgiving_card(dict(plan) if plan else None, dishes, app_today())
+    return None  # Thanksgiving 2026 is archived (apps/kitchen/thanksgiving_archive.py)
 
 
 def planned_meal_rows():
