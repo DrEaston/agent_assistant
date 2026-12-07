@@ -86,7 +86,8 @@ class LabelTests(unittest.TestCase):
         a = self.run_on("2026-01-15", "111")
         self.store.queue_runs(["111"])
         run = self.store.page()["waiting"][0]
-        self.assertEqual(set(run), {"workout_id", "day", "day_label", "title", "miles", "minutes", "chart"})
+        self.assertEqual(set(run), {"workout_id", "day", "day_label", "title", "start_time", "miles", "minutes",
+                                    "time", "avg_pace", "chart", "map", "laps"})
         text = (ROOT / "apps/trainer/templates/trainer_labels.html").read_text() + \
             (ROOT / "apps/trainer/templates/trainer_label_form.html").read_text()
         for word in ("effort", "speed points", "marks", "cs_y", "suffer", "score"):
@@ -145,7 +146,7 @@ class LabelTests(unittest.TestCase):
         self.assertEqual(self.store.prompt_new(notify), [a])
         posted = notify.posted(self.user)
         self.assertEqual(len(posted), 1)
-        self.assertEqual(posted[0]["url"], f"/apps/trainer/labels#run-{a}")
+        self.assertEqual(posted[0]["url"], f"/apps/trainer/labels?runs={a}#run-{a}")
         self.assertEqual(self.store.prompt_new(notify), [])  # same run: not again
         b = self.run_on(today.isoformat(), "b")
         c = self.run_on(today.isoformat(), "c")
@@ -181,6 +182,52 @@ class LabelPageTests(unittest.TestCase):
         html = routes.labels_page(None).body.decode()
         self.assertIn("Easy run with strides", html)
         self.assertIn("Strides or reps", html)
+
+
+    def test_named_runs_only_with_map_and_basics_and_no_scores(self):
+        warnings.simplefilter("ignore", DeprecationWarning)
+        import json
+        from apps.trainer import routes, speed
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db = Database(str(Path(tmp.name) / "named.db"))
+        db.init()
+        user = db.create_user("runner@example.com", "Runner", "x", "admin")
+        old = routes._state.get("db")
+        routes.configure(db)
+        self.addCleanup(routes.configure, old)
+        token = set_current_user_id(user)
+        self.addCleanup(reset_current_user_id, token)
+        conn = db.connect()
+        laps = json.dumps([{"distance": 1609, "elapsed_time": 480}, {"distance": 1609, "elapsed_time": 470}])
+        ids = []
+        for ext, title in (("1", "Lunch Run"), ("2", "Evening Jog"), ("3", "Old Slog")):
+            cur = conn.execute("INSERT INTO trainer_imported_workouts (source, external_id, user_id, activity_type, "
+                               "title, started_at, distance_meters, moving_time_seconds, laps_json) VALUES "
+                               "('strava', ?, ?, 'Run', ?, '2026-01-15T07:30:00', 3218, 950, ?)",
+                               (ext, user, title, laps))
+            ids.append(cur.lastrowid)
+        speed.ensure(db)
+        t = list(range(0, 600, 3))
+        packed = speed.pack({"time": {"data": t}, "velocity_smooth": {"data": [3.0] * len(t)},
+                             "distance": {"data": [3.0 * x for x in t]},
+                             "latlng": {"data": [[40 + i * 1e-4, -75 + i * 1e-4] for i in range(len(t))]}})
+        conn.execute("INSERT INTO tr_run_speed (user_id, external_id, day, series) VALUES (?, '1', '2026-01-15', ?)",
+                     (user, packed))
+        conn.commit()
+        labels.LabelStore(db).queue_runs(["1", "2", "3"])
+        html = routes.labels_page(None, runs=f"{ids[0]},{ids[1]}").body.decode()
+        self.assertIn("Lunch Run", html)
+        self.assertIn("Evening Jog", html)
+        self.assertNotIn("Old Slog", html)
+        self.assertIn("Older runs to catch up on (1)", html)
+        self.assertIn("route-path", html)                  # the map
+        self.assertIn("07:30", html)                       # start time
+        self.assertIn("7:55 /mi average", html)            # average pace
+        self.assertIn("Laps (2)", html)
+        for word in ("speed points", "leg load", "detected", "cs_y", "route-fast", "route-heat", "suffer"):
+            self.assertNotIn(word, html.lower())
+        self.assertIn("Old Slog", routes.labels_page(None).body.decode())   # no runs given: the whole queue
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ can test the detector (H1) fairly. He counts strides from memory, the title and 
 - tr_run_labels: every label he saves. Editing adds a new row (the newest is the label), so earlier answers are kept.
 """
 
+import json
 import time
 from datetime import date, datetime, timedelta
 
@@ -66,15 +67,37 @@ class LabelStore:
     def _commit(self):
         self.db._commit()
 
-    def _chart(self, w):
-        """The run's raw speed over time, with no marks and no threshold line (runpage.speed_chart without efforts)."""
+    def _series(self, w):
         if w["source"] != "strava" and w["source"] != "coros":
-            return None
+            return {}
         speed.ensure(self.db)
         row = self._conn().execute("SELECT series FROM tr_run_speed WHERE user_id = ? AND external_id = ?",
                                    (self._user(), w["external_id"])).fetchone()
-        series = speed.unpack(row["series"] or "") if row else {}
-        return runpage.speed_chart(series, [], None) if series else None
+        return speed.unpack(row["series"] or "") if row else {}
+
+    @staticmethod
+    def _laps(w):
+        """His watch laps (or Strava's per-km splits when there is one lap or none) as plain rows: distance, time,
+        pace. These are Strava's own figures, not Dieter's."""
+        def load(text):
+            try:
+                rows = json.loads(text or "[]")
+            except ValueError:
+                return []
+            return rows if isinstance(rows, list) else []
+        rows, what = load(w["laps_json"]), "Laps"
+        if len(rows) < 2:
+            rows, what = load(w["splits_metric_json"]), "Splits (per km)"
+        out = []
+        for i, r in enumerate(rows[:60], 1):
+            if not isinstance(r, dict):
+                continue
+            metres, seconds = float(r.get("distance") or 0), float(r.get("elapsed_time") or r.get("moving_time") or 0)
+            if metres <= 0 or seconds <= 0:
+                continue
+            out.append({"n": i, "miles": round(metres / speed.METERS_PER_MILE, 2), "time": speed.clock(seconds),
+                        "pace": speed.pace(metres / seconds)})
+        return {"what": what, "rows": out} if len(out) > 1 else None
 
     def _run(self, w):
         """What the page may show about a run: no Dieter numbers."""
@@ -83,9 +106,15 @@ class LabelStore:
             day_label = date.fromisoformat(day).strftime("%a %b %-d, %Y")
         except ValueError:
             day_label = day
+        series = self._series(w)
+        started = (w["started_at"] or "")[11:16]
+        moving = w["moving_time_seconds"] or 0
         return {"workout_id": w["id"], "day": day, "day_label": day_label, "title": w["title"] or "Run",
-                "miles": round((w["distance_meters"] or 0) / speed.METERS_PER_MILE, 2),
-                "minutes": round((w["moving_time_seconds"] or 0) / 60), "chart": self._chart(w)}
+                "start_time": started, "miles": round((w["distance_meters"] or 0) / speed.METERS_PER_MILE, 2),
+                "minutes": round(moving / 60), "time": speed.clock(moving) if moving else "",
+                "avg_pace": speed.pace((w["distance_meters"] or 0) / moving) if moving else "",
+                "chart": runpage.speed_chart(series, [], None) if series else None,
+                "map": runpage.route_map(series, []) if series else None, "laps": self._laps(w)}
 
     # -------------------------------------------------------- the queue
 
@@ -130,17 +159,26 @@ class LabelStore:
                FROM tr_label_queue q JOIN trainer_imported_workouts w ON w.id = q.workout_id AND w.user_id = q.user_id
                WHERE q.user_id = ? ORDER BY w.started_at""", (self._user(),)).fetchall()
 
-    def page(self):
-        """{waiting: unlabelled runs oldest first, done: labelled runs with their current label, counts}."""
-        waiting, done = [], []
+    @staticmethod
+    def parse_ids(text):
+        """"3,5,x" -> {3, 5}: the run ids a notification names."""
+        return {int(p) for p in str(text or "").split(",") if p.strip().isdigit()}
+
+    def page(self, only=None):
+        """{waiting: unlabelled runs oldest first, done: labelled runs with their current label, counts}.
+        With `only` (a set of run ids), just those runs; `older` then counts the other queued runs waiting."""
+        waiting, done, older = [], [], 0
         for w in self._queued():
+            if only is not None and w["id"] not in only:
+                older += 0 if w["label_id"] else 1
+                continue
             run = self._run(w)
             if w["label_id"]:
                 run["label"] = self.current(w["id"])
                 done.append(run)
             else:
                 waiting.append(run)
-        return {"waiting": waiting, "done": done, "total": len(waiting) + len(done)}
+        return {"waiting": waiting, "done": done, "total": len(waiting) + len(done), "older": older}
 
     # -------------------------------------------------------- labels
 
@@ -214,7 +252,8 @@ class LabelStore:
         many = len(rows) > 1
         title = f"Label your {len(rows)} new runs" if many else "Label your new run"
         key = f"labels:{first['id']}"
-        notify.post(user, "trainer", key, title, url=f"/apps/trainer/labels#run-{first['id']}", kind="labels",
+        ids = ",".join(str(r["id"]) for r in sorted(rows, key=lambda r: r["id"]))
+        notify.post(user, "trainer", key, title, url=f"/apps/trainer/labels?runs={ids}#run-{first['id']}", kind="labels",
                     push=True, body="Tap to say what each was and how many strides" if many
                     else "Tap to say what it was and how many strides", minutes=1)
         notify.done_kind(user, "labels", keep_key=key)
