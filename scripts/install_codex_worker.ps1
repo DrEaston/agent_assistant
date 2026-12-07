@@ -3,6 +3,7 @@
 # Cloud (dieter-build-token) when gcloud is signed in, or asks you to paste it.
 # Needs: Python, git, gh (signed in) and Codex (the desktop app or the CLI, signed in with ChatGPT) on this PC.
 # Run it with:  powershell -ExecutionPolicy Bypass -File scripts\install_codex_worker.ps1
+param([switch]$Interactive)
 $ErrorActionPreference = "Stop"
 $home_dir = Join-Path $env:LOCALAPPDATA "Dieter"
 New-Item -ItemType Directory -Force $home_dir | Out-Null
@@ -34,8 +35,10 @@ $s=[Runtime.InteropServices.Marshal]::ReadInt32($p,32);$b=[Runtime.InteropServic
 '@ | Set-Content (Join-Path $home_dir "read_token.ps1") -Encoding UTF8
 
 $launcher = Join-Path $home_dir "run_codex_worker.ps1"
+$interactiveMode = if ($Interactive) { "1" } else { "0" }
 @"
 `$env:DIETER_BUILD_TOKEN = (& "$home_dir\read_token.ps1")
+`$env:DIETER_CODEX_INTERACTIVE = "$interactiveMode"
 & "$python" "$worker"
 "@ | Set-Content $launcher -Encoding UTF8
 
