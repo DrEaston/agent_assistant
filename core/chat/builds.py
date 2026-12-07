@@ -334,9 +334,13 @@ class Builds:
         work, _ = self.continue_work("chat", chat_id, request, fresh)
         missing = ready()
         me = get_current_user_id()
-        codex = self.paused_until(me) and self.keep_working(me) and self.codex_alive(me) and not self.codex_paused_until(me)
+        background = bool(idle or chained)
+        background_codex = background and self.background_runner(me) == "codex"
+        codex = ((self.paused_until(me) and self.keep_working(me) and self.codex_alive(me)
+                  and not self.codex_paused_until(me)) or background_codex)
         paused = self.paused_until(me)
-        wait = not missing and (bool(paused) or (bool(report_id) and self._must_wait(me, chat_id, area)))
+        wait = not missing and (bool(paused) or background_codex
+                                or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
                            "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (int(chat_id), get_current_user_id(), str(request or "")[:2000],
@@ -344,6 +348,8 @@ class Builds:
                             report_id, str(area or "")[:60], int(rank), 1 if chained else 0, 1 if idle else 0))
         self.db._commit()
         build_id = cur.lastrowid
+        if background_codex:
+            self._set(build_id, model="codex")
         if missing:
             self._set(build_id, status="not_set_up")
             return {**self._row(build_id), "say": "Builds from the chat aren't set up yet (" + ", ".join(missing)
@@ -351,8 +357,9 @@ class Builds:
                       "up Studio requests in the meantime."}
         if wait:
             if codex:
-                return {**self._row(build_id), "say": "Claude is paused for its plan limit, so Codex takes this one "
-                                                      "within a minute or two."}
+                reason = ("Background work goes to Codex first" if background_codex else
+                          "Claude is paused for its plan limit, so Codex takes this one")
+                return {**self._row(build_id), "say": reason + " within a minute or two."}
             if paused:
                 return {**self._row(build_id), "say": "Claude is paused. This build is queued until a runner is available."}
             return {**self._row(build_id), "say": "Claude is busy on other work (at most 3 builds at once, and never "
@@ -533,7 +540,7 @@ class Builds:
             token = set_current_user_id(user_id)
             try:
                 self.drain(user_id)
-                if not self.paused_until(user_id) or self.codex_paused_until(user_id):
+                if self.codex_paused_until(user_id):
                     continue
                 row = self._conn().execute("SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
                                            "AND model = 'codex' ORDER BY rank, id LIMIT 1", (user_id,)).fetchone()
@@ -562,8 +569,14 @@ class Builds:
         if self.paused_until(user_id):
             self._hand_to_codex(user_id)  # Claude's plan limit was reached: Codex may take the next one
             return
-        self._conn().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE user_id = ? AND status = 'queued' "
-                             "AND model = 'codex'", (user_id,))  # Claude is back: queued builds return to it
+        # Manual work returns to Claude when its pause ends. Background work stays with Codex only while that is
+        # the selected, available runner; otherwise it falls back to Claude so the queue never stalls.
+        if self.background_runner(user_id) == "codex":
+            self._conn().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE user_id = ? AND status = 'queued' "
+                                 "AND model = 'codex' AND idle = 0 AND chained = 0", (user_id,))
+        else:
+            self._conn().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE user_id = ? AND status = 'queued' "
+                                 "AND model = 'codex'", (user_id,))
         self.db._commit()
         token = set_current_user_id(user_id)
         try:
@@ -606,6 +619,17 @@ class Builds:
     def keep_working(self, user_id):
         """The "Keep Claude working" switch on Now (on unless he turned it off)."""
         return self.setting(user_id, "keep_working", "1") != "0"
+
+    def background_preference(self, user_id):
+        """The runner he wants Always on and chained work to try first (Codex is the new default)."""
+        return "claude" if self.setting(user_id, "background_runner", "codex") == "claude" else "codex"
+
+    def background_runner(self, user_id):
+        """The runner background work can use now; unavailable or limited Codex falls back to Claude."""
+        if (self.background_preference(user_id) == "codex" and self.codex_alive(user_id)
+                and not self.codex_paused_until(user_id)):
+            return "codex"
+        return "claude"
 
     def paused_until(self, user_id):
         """When the pause for the plan's limit ends (0 when not paused)."""
@@ -711,6 +735,7 @@ class Builds:
             elif self.keep_working(user_id) and self.setting(user_id, "codex_seen", "0") != "0":
                 text += " (the Codex worker on your PC isn't running, so builds wait)"
         return {"on": self.keep_working(user_id), "paused": text,
+                "background_preference": self.background_preference(user_id),
                 "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed"}
 
     def _count(self, where, params):
@@ -723,7 +748,7 @@ class Builds:
         builds one at a time, so the picker hands it the next thing as each one ends)."""
         if not self.keep_working(user_id) or self._count("user_id = ? AND idle = 1", (user_id,)) >= IDLE_PER_DAY:
             return False
-        if self.paused_until(user_id):
+        if self.paused_until(user_id) or self.background_runner(user_id) == "codex":
             return self.codex_alive(user_id) and not self.codex_paused_until(user_id) and not self._codex_busy(user_id)
         return len(self.running(user_id)) < MAX_RUNNING
 
