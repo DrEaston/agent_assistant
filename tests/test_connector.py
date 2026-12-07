@@ -274,7 +274,13 @@ class ConnectorFlowTests(unittest.TestCase):
         self.assertIn("older than Dieter", used["content"][-1]["text"])
         from core.notify import routes as notify_routes
         items = notify_routes.store().for_you(self.user_id)
-        self.assertTrue(any("Claude's Dieter tools are out of date" in i["title"] for i in items))
+        mine = [i for i in items if "Claude's Dieter tools are out of date" in i["title"]]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["url"], "/notifications")
+        # Reconnecting (a fresh tool list) closes it.
+        self.rpc(token, "tools/list")
+        items = notify_routes.store().for_you(self.user_id)
+        self.assertFalse(any("Claude's Dieter tools are out of date" in i["title"] for i in items))
 
     def rpc(self, token, method, params=None, msg_id=1):
         return self.client.post("/mcp", headers={"Authorization": f"Bearer {token}"},
