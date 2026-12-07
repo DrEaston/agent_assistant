@@ -500,14 +500,23 @@ app.include_router(connector_auth.router())
 def _remind_claude_reconnect(user, missing):
     """Claude's Dieter tool list is older than Dieter: one For you reminder per deploy, naming the new tools."""
     names = ", ".join(missing[:6]) + (" and more" if len(missing) > 6 else "")
-    notify_routes.store().post(user["id"], "assistant", "claude-tools:" + (os.getenv("K_REVISION") or "local"),
-                               "Claude's Dieter tools are out of date: Settings, Connectors, Dieter, reconnect",
-                               body=f"Claude can't see: {names}.", kind="reminder")
+    key = "claude-tools:" + (os.getenv("K_REVISION") or "local")
+    store = notify_routes.store()
+    store.done_prefix(user["id"], "claude-tools:", keep_key=key)  # only ever one copy waiting
+    store.post(user["id"], "assistant", key,
+               "Claude's Dieter tools are out of date: Settings, Connectors, Dieter, reconnect",
+               url="/notifications", body=f"Claude can't see: {names}.", kind="reminder")
+
+
+def _claude_reconnected(user):
+    """Claude listed Dieter's tools and got all of them: the reminder is done."""
+    notify_routes.store().done_prefix(user["id"], "claude-tools:")
 
 
 app.include_router(connector_server.make_router(CONNECTOR_TOOLSETS, connector_auth.authenticate, connector_run_as,
                                                 signer=core_proxy.signer_user, lists=connector_auth,
-                                                remind=_remind_claude_reconnect))
+                                                remind=_remind_claude_reconnect,
+                                                reminder_done=_claude_reconnected))
 
 # Initialize LLM service
 try:
