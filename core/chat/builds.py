@@ -817,7 +817,8 @@ class Builds:
                           + [{"kind": "project", "id": p["id"]} for p in projects])
             state = {"reports_ready": len(reports), "projects_ready": len(projects),
                      "running": len(self.running(get_current_user_id())), "skipped": len(self.why_not)}
-            executive.log_decision(self.db, kind, subject_id, f"{kind} {subject_id}", candidates, why, state)
+            executive.log_decision(self.db, kind, subject_id, f"{kind} {subject_id}", candidates, why, state,
+                                   executor=self.background_runner(get_current_user_id()))
         except Exception:
             pass
 

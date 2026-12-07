@@ -560,6 +560,19 @@ def studio_keep_working(request: Request, on: str = Form("")):
     return RedirectResponse(url=NOW, status_code=303)
 
 
+@router.post(NOW + "/background-runner")
+def studio_background_runner(request: Request, runner: str = Form("codex")):
+    """Choose which runner Always on and chained builds try first."""
+    admin(request)
+    from core.chat import routes as chat_routes
+
+    user = _user_id()
+    chat_routes.builds().set_setting(user, "background_runner", "claude" if runner == "claude" else "codex")
+    chat_routes.builds().drain(user)
+    chat_routes.sweep_idle(user)
+    return RedirectResponse(url=NOW, status_code=303)
+
+
 @router.post(NOW + "/codex-handoff")
 def studio_codex_handoff(request: Request, build_id: int = Form(0)):
     """Claude's out: one tap pauses it and queues what it couldn't finish for Codex (or one build, given its ID)."""
