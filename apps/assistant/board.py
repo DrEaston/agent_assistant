@@ -102,13 +102,31 @@ class Board:
             (self._user(), project["id"], waiting_on, " ".join(str(note or "").split())[:300],
              " ".join(str(question or "").split())[:500], time.time(), whole_minutes(minutes)))
         self.db._commit()
+        if waiting_on != "you":
+            self._close_questions(project["id"])  # no longer waiting on him: his open question about it goes too
         return project
+
+    def _close_questions(self, project_id, notify=None):
+        """Take the project's question off For you and Now, however it stopped waiting on him (his answer, a build,
+        a logged session). Never raises: a missing notification store mustn't stop the board."""
+        notify = notify or getattr(self, "_notify", None)
+        if notify is None:
+            try:
+                from core.notify import routes as notify_routes
+                notify = notify_routes.store()
+            except Exception:
+                return
+        try:
+            notify.done_prefix(self._user(), "ask:%s:" % project_id)
+        except Exception as exc:
+            print(f"Warning: couldn't close project {project_id}'s question: {exc!r}")
 
     def ask(self, notify, project_id, question, minutes=None):
         """Claude needs him: the project waits on him, and the question goes to For you with a push."""
         question = " ".join(str(question or "").split())[:500]
         if not question:
             raise Invalid("What's the question?")
+        self._notify = notify  # the same store closes it when the project stops waiting on him
         project = self.set_waiting(project_id, "you", f"A question from Claude", question, minutes)
         key = "ask:%s:%s" % (project["id"], hashlib.sha1(question.encode()).hexdigest()[:10])
         notify.post(self._user(), "assistant", key, f"{project['name']}: {question}"[:200],
