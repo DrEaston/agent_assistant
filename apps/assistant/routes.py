@@ -236,10 +236,13 @@ def project_detail(request: Request, project_id: int):
     todos = [pages.todo_view(dict(r)) for r in _db().get_scheduler_items(status="open", limit=100)
              if dict(r).get("project_id") == project_id]
     lives_in = repo_store().lives_in(project_id)
+    from core import project_prompts
+
     return pages.project_page(project=project, actions=actions, goals=dicts_from_rows(_db().get_weekly_goals(project_id)),
                               blockers=dicts_from_rows(_db().get_blockers(project_id)), notes=notes, todos=todos,
                               home={"lives_in": lives_in, "label": repos.label_for(lives_in)},
-                              activity=repo_store().last_activity(project_id) if lives_in != repos.HOME else None)
+                              activity=repo_store().last_activity(project_id) if lives_in != repos.HOME else None,
+                              prompt=project_prompts.for_project(_db(), project))
 
 
 @router.post("/projects/{project_id}/lives-in")

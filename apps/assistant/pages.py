@@ -66,10 +66,10 @@ def projects_page(*, projects):
                   page_url="/apps/assistant/projects")
 
 
-def project_page(*, project, actions, goals, blockers, notes, todos, home=None, activity=None):
+def project_page(*, project, actions, goals, blockers, notes, todos, home=None, activity=None, prompt=None):
     return render("assistant_project.html", title=project["name"], project=project, actions=actions, goals=goals,
                   blockers=blockers, notes=notes, todos=todos, home=home or {"lives_in": "dieter", "label": ""},
-                  activity=activity, current="/apps/assistant/projects",
+                  activity=activity, prompt=prompt, current="/apps/assistant/projects",
                   page_url=f"/projects/{project['id']}")
 
 
