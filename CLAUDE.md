@@ -40,6 +40,10 @@ with a note); a session on one of his projects ends with `assistant_log_session`
    deploy. So where you can't run `gh` (a Claude session on his phone or in the cloud), just leave the pull request
    open: it merges itself once green. If `gh pr merge` says it's already merged, that was `automerge`. To keep a
    pull request from merging (a draft, something he wants to look at first), open it as a draft or label it `hold`.
+   **Build-system changes wait for him** (Curtis, Dec 6), whichever agent you are (Claude, Codex, ChatGPT) and even when
+   you can run `gh pr merge`: a pull request that touches `.github/`, `core/chat/builds.py`, `scripts/codex_build_worker.py`,
+   `scripts/install_codex_worker.ps1` or `docs/build_prompt*.md` is opened with the `hold` label and left for him to
+   merge. `automerge` adds the label itself if you forget. Never merge one yourself unless he says "merge <number>".
    A build that pushes work in progress opens its pull request as a draft and marks it ready (`gh pr ready`) only
    when finished. When many pull requests or answers pile up, clear them as docs/claude_runs.md, "When work piles
    up", says.

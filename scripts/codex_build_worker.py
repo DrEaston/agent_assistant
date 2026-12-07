@@ -12,14 +12,20 @@ read from Dieter's clone. It uses the PC's own git and gh sign-in; the log never
 
 Settings (environment): DIETER_BUILD_TOKEN (required), DIETER_URL, DIETER_REPO (owner/name),
 DIETER_WORKER_HOME (default %LOCALAPPDATA%/Dieter), DIETER_CODEX_MINUTES (time limit per build, default 60).
+
+`--self-test` checks, without taking any build, that this PC can do one: Codex, git and gh run, gh is signed in, and
+Dieter's repository is reachable. It prints and logs "self-test: ok" or the first thing that failed. While running,
+the log says "alive" once an hour, so a quiet log means a quiet queue, not a dead worker.
 """
 
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -88,6 +94,121 @@ def run(cmd, cwd, env=None, **kw):
     return subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True, text=True, errors="replace", **kw)
 
 
+def build_api(number, token, suffix="", body=None):
+    request = urllib.request.Request(f"{DIETER}/chat/api/builds/{int(number)}{suffix}",
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"X-Dieter-Build": token, "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response)
+
+
+def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline):
+    """Drive one App Server turn and forward Dieter redirects while it runs."""
+    sequence = 0
+
+    def request(method, params):
+        nonlocal sequence
+        sequence += 1
+        send({"id": sequence, "method": method, "params": params})
+        return sequence
+
+    def listen(timeout):
+        event = receive(timeout)
+        if event is None:
+            raise RuntimeError("Codex App Server went away")
+        if "method" in event and "id" in event:
+            send({"id": event["id"], "error": {"code": -32601, "message": "Unavailable in the Dieter worker"}})
+        return event
+
+    def call(method, params):
+        identifier = request(method, params)
+        while time.monotonic() < deadline:
+            try:
+                event = listen(min(1, max(0, deadline - time.monotonic())))
+            except queue.Empty:
+                continue
+            if "method" not in event and event.get("id") == identifier:
+                if "error" in event:
+                    raise RuntimeError(f"Codex App Server rejected {method}")
+                return event["result"]
+        raise TimeoutError("Codex App Server timed out")
+
+    def text_input(value):
+        return {"type": "text", "text": value, "text_elements": []}
+
+    call("initialize", {"clientInfo": {"name": "dieter_worker", "version": "1.0.0"}})
+    send({"method": "initialized"})
+    account = call("account/read", {"refreshToken": False}).get("account") or {}
+    if account.get("type") != "chatgpt":
+        raise RuntimeError("The Dieter bridge requires a ChatGPT sign-in")
+    thread = call("thread/start", {"cwd": str(worktree), "approvalPolicy": "never",
+                                   "sandbox": "workspace-write"})["thread"]["id"]
+    progress(f"Started Codex session {thread}")
+    turn = call("turn/start", {"threadId": thread, "input": [text_input(prompt)]})["turn"]["id"]
+    next_poll = 0
+    pending = None
+    while time.monotonic() < deadline:
+        if pending is None and time.monotonic() >= next_poll:
+            updates = poll()
+            next_poll = time.monotonic() + 3
+            if updates.get("stopped"):
+                request("turn/interrupt", {"threadId": thread, "turnId": turn})
+                return "stopped"
+            if updates.get("messages"):
+                pending = request("turn/steer", {"threadId": thread, "expectedTurnId": turn,
+                                                  "input": [text_input(m) for m in updates["messages"]]})
+        try:
+            event = listen(min(1, max(0, deadline - time.monotonic())))
+        except queue.Empty:
+            continue
+        if pending is not None and event.get("id") == pending and "method" not in event:
+            if "error" in event:
+                raise RuntimeError("Codex could not accept the redirect")
+            pending = None
+        params = event.get("params") or {}
+        if event.get("method") == "turn/completed" and params.get("threadId") == thread:
+            completed = params.get("turn") or {}
+            if completed.get("id") == turn:
+                return "completed" if completed.get("status") == "completed" else "failed"
+    request("turn/interrupt", {"threadId": thread, "turnId": turn})
+    raise TimeoutError("Codex turn timed out")
+
+
+def run_interactive(number, token, worktree, env, prompt, timeout):
+    child_env = {k: v for k, v in env.items() if k != "OPENAI_API_KEY"}
+    with subprocess.Popen([codex_exe(), "app-server", "-c", "sandbox_workspace_write.network_access=true"],
+                          cwd=worktree, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace") as child:
+        events = queue.Queue()
+
+        def read():
+            try:
+                for line in child.stdout:
+                    try:
+                        events.put(json.loads(line))
+                    except ValueError:
+                        continue
+            finally:
+                events.put(None)
+
+        def send(message):
+            child.stdin.write(json.dumps(message) + "\n")
+            child.stdin.flush()
+
+        threading.Thread(target=read, daemon=True).start()
+        try:
+            return interactive_turn(send, events.get, lambda: build_api(number, token, "/messages"),
+                                    lambda line: build_api(number, token, body={"status": "working", "progress": line}),
+                                    worktree, prompt, time.monotonic() + timeout)
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+
+
 def ensure_clone(runner=run, repo=""):
     """The worker's own clone (Dieter's, or one per other repository) and the branch builds start from. Returns
     (clone folder, its default branch)."""
@@ -138,14 +259,23 @@ def build(number, runner=run, token=None, repo=""):
         minutes = float(os.environ.get("DIETER_CODEX_MINUTES") or 60)
         try:
             prompt = prompt_text(worktree) if not repo else dieter_file(OTHER_PROMPT, runner).split("\n---\n", 1)[-1].strip()
-            out = runner(codex_command(worktree), worktree, env, input=prompt, timeout=minutes * 60)
-            tail = ((out.stdout or "") + (out.stderr or ""))[-3000:]
+            if os.environ.get("DIETER_CODEX_INTERACTIVE") == "1":
+                outcome = run_interactive(number, token, worktree, env, prompt, minutes * 60)
+                if outcome == "stopped":
+                    return outcome
+                tail = ""
+            else:
+                out = runner(codex_command(worktree), worktree, env, input=prompt, timeout=minutes * 60)
+                tail = ((out.stdout or "") + (out.stderr or ""))[-3000:]
         except subprocess.TimeoutExpired:
             tail = ""
+        except (OSError, RuntimeError):
+            report_failure(number, "", token)
+            return "failed"
         reply_file = Path(worktree) / ".dieter-reply.json"
         if reply_file.exists():
-            runner([sys.executable, script, "reply"], worktree, env)
-            return "replied"
+            reply = runner([sys.executable, script, "reply"], worktree, env)
+            return "replied" if reply.returncode == 0 else "reply-failed"
         report_failure(number, tail, token)
         return "failed"
     finally:
@@ -186,13 +316,40 @@ def loop_once():
     return number
 
 
+def self_test(runner=run):
+    """Can this PC run a Codex build? Returns "ok" or the first check that failed (never takes a build)."""
+    checks = [("Codex", [codex_exe(), "--version"]), ("git", ["git", "--version"]), ("gh", ["gh", "--version"]),
+              ("gh sign-in", ["gh", "auth", "status"]),
+              ("Dieter's repository", ["git", "ls-remote", "--heads", f"https://github.com/{REPO}.git", "main"])]
+    if not os.environ.get("DIETER_BUILD_TOKEN"):
+        return "failed: DIETER_BUILD_TOKEN isn't set"
+    for name, cmd in checks:
+        try:
+            ok = runner(cmd, HOME, timeout=60).returncode == 0
+        except Exception:
+            ok = False
+        if not ok:
+            return f"failed: {name}"
+    return "ok"
+
+
 def main():
+    if "--self-test" in sys.argv:
+        HOME.mkdir(parents=True, exist_ok=True)
+        result = self_test()
+        log(f"self-test: {result}")
+        print(f"self-test: {result}")
+        sys.exit(0 if result == "ok" else 1)
     if not os.environ.get("DIETER_BUILD_TOKEN"):
         sys.exit("DIETER_BUILD_TOKEN isn't set.")
     log("worker started")
+    last_alive = time.time()
     while True:
         if not loop_once():
             time.sleep(60)
+        if time.time() - last_alive >= 3600:
+            log("alive")
+            last_alive = time.time()
 
 
 if __name__ == "__main__":

@@ -124,3 +124,22 @@ def summarize(results):
             "avg_ms": sum(r["ms"] for r in rows) / n,
             "tokens": sum((r["input_tokens"] or 0) + (r["output_tokens"] or 0) for r in rows)}
     return out
+
+
+def compare_continuity(left, right):
+    """Compare correctness on matched continuity cases, separately for each memory setup."""
+    def index(rows):
+        return {(row["setup"], row["case"]): row["correct"]
+                for row in rows if row["set"] == "continuity"}
+
+    a, b = index(left), index(right)
+    if a.keys() != b.keys():
+        raise ValueError("Both providers must run the same continuity cases and memory setups.")
+    report = {}
+    for setup, case in sorted(a):
+        counts = report.setdefault(setup, dict(both_correct=0, left_only=0, right_only=0, neither_correct=0))
+        key = (setup, case)
+        outcome = ("both_correct" if b[key] else "left_only") if a[key] else (
+            "right_only" if b[key] else "neither_correct")
+        counts[outcome] += 1
+    return report

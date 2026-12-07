@@ -47,6 +47,12 @@ class AlwaysOnTests(unittest.TestCase):
         self.areas.update({r["id"]: r["area"] for r in reports})
         return self.builds.idle_pick(1, list(reports), self.start_report, list(projects), self.start_project)
 
+    def test_it_says_why_nothing_started(self):
+        self.builds.pr_state = lambda w: "open"
+        self.assertEqual(self.pick(reports=[{"id": 5, "area": "Kitchen"}, {"id": 6, "area": "Kitchen"}]), 1)
+        self.assertEqual(self.pick(reports=[{"id": 6, "area": "Kitchen"}]), 0)
+        self.assertIn("report 6: area kitchen already has a build", self.builds.why_not)
+
     def test_reports_first_in_order_then_projects_and_never_more_than_three(self):
         reports = [{"id": 5, "area": "A"}, {"id": 6, "area": "B"}]
         projects = [{"id": 1, "name": "P1"}, {"id": 2, "name": "P2"}]
@@ -165,8 +171,20 @@ class PlanLimitDetectionTests(unittest.TestCase):
         with mock.patch.object(script, "github", side_effect=OSError):
             self.assertIsNone(script.merged_pull_request("chat-1-x"))
 
+    def test_the_merged_pull_request_is_found_from_the_build_number_when_the_branch_is_missing(self):
+        script = self.script()
+        pulls = [{"number": 5, "merged_at": "x", "head": {"ref": "chat-7-other"}},
+                 {"number": 6, "merged_at": "x", "head": {"ref": "chat-100-audit"}}]
+        with mock.patch.object(script, "BUILD", "100"), mock.patch.object(script, "github", return_value=pulls):
+            self.assertEqual(script.merged_pull_request(""), 6)
+            self.assertEqual(script.merged_pull_request(None), 6)
+
     def test_limit_message_and_reset_time(self):
         script = self.script()
+        rejected = '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1790000000}}'
+        self.assertEqual(script.limit_info(rejected + '\n' + 'x' * 4000), (True, 1790000000))
+        self.assertEqual(script.limit_info(rejected.replace("rejected", "allowed_warning")), (False, None))
+        self.assertEqual(script.limit_info("Credit balance is too low"), (True, None))
         self.assertEqual(script.limit_info("x" * 9000 + "Claude AI usage limit reached|1790000000"), (True, 1790000000))
         self.assertEqual(script.limit_info("You've hit your usage limit."), (True, None))
         self.assertEqual(script.limit_info("Error: tests failed"), (False, None))

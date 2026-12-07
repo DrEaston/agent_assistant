@@ -388,18 +388,34 @@ class RouteTests(unittest.TestCase):
         self.assertIn('id="add-dish"', page)
         self.assertEqual(self.client.get("/thanksgiving/photos/turkey.jpg").status_code, 404)
 
-    def test_main_app_lets_signed_out_visitors_see_only_the_menu(self):
+    def test_main_app_shows_the_archive_and_only_the_menu_signed_out(self):
+        # Thanksgiving 2026 is archived: the main app serves a saved, read-only copy (thanksgiving_archive.py).
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             import api
+        from apps.kitchen import thanksgiving_archive as archive
         client = TestClient(api.app)
-        r = client.get("/thanksgiving/menu", follow_redirects=False)
-        self.assertEqual(r.status_code, 200)
-        self.assertIn("The Menu", r.text)
-        self.assertEqual(client.get("/thanksgiving", follow_redirects=False).status_code, 303)
-        self.assertNotEqual(client.get("/thanksgiving/menu/1", follow_redirects=False).status_code, 303)  # shared recipes
+        self.assertEqual(client.get("/thanksgiving", follow_redirects=False).status_code, 303)  # sign in first
+        owner = api.db.create_user(f"tg-archive-{id(self)}@example.com", "Archive Cook", "x", "member")
+        archive.save(owner, {"title": "Thanksgiving", "dinner_at": "2026-11-26T16:00", "cooks": "Me, Parrisa"},
+                     [{"id": 1, "name": "Pumpkin pie", "category": "dessert", "cook": "Parrisa",
+                       "ingredients_text": "1 cup flour", "instructions_text": "Bake.",
+                       "steps": [{"id": "bake", "anchor": "D-0 07:30", "title": "Bake the pie", "minutes": 45}]}])
+        menu_page = client.get("/thanksgiving/menu", follow_redirects=False)
+        self.assertEqual(menu_page.status_code, 200)
+        self.assertIn("The Menu", menu_page.text)
+        self.assertIn("Pumpkin pie", menu_page.text)
+        self.assertNotIn("Parrisa", menu_page.text)  # who makes what stays off the shareable menu
+        pie = client.get("/thanksgiving/menu/1", follow_redirects=False)
+        self.assertEqual(pie.status_code, 200)
+        self.assertIn("1 cup flour", pie.text)
         self.assertEqual(client.post("/thanksgiving/menu/1", follow_redirects=False).status_code, 303)
-        self.assertEqual(client.get("/thanksgiving/menu/1/edit", follow_redirects=False).status_code, 303)
+        self.assertEqual(client.get("/thanksgiving/menu/2", follow_redirects=False).status_code, 404)
+        plan, dishes, _ = archive.saved(owner)
+        own = archive._render("tg_archive.html", archive=archive.view(plan, dishes), saved_at="2026-12-06").body.decode()
+        self.assertIn("Archived", own)
+        self.assertIn("Bake the pie", own)  # how the days went, with who cooked
+        self.assertIn("Parrisa", own)
 
     def test_janice_brings_green_beans_and_cranberry_is_made_tuesday(self):
         self.client.get("/thanksgiving")

@@ -45,7 +45,7 @@ from recipe_ocr_service import RecipeOCRService
 from cloud_persistence import CloudStoragePersistence
 from approval_flow import is_confirmed, preview_response
 from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normalize_recipe_image
-from apps.kitchen.thanksgiving.router import configure as configure_thanksgiving, router as thanksgiving_router
+from apps.kitchen import thanksgiving_archive
 from core import internal as core_internal, proxy as core_proxy, ui as core_ui
 from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, coach_chat as trainer_coach_chat, connector as trainer_connector, \
@@ -157,29 +157,21 @@ def prepare_database():
         _changes_saved["total"] = db.connect().total_changes   # count changes from the restored copy on
         _db_ready["done"] = True
 
-# Thanksgiving planner: a self-contained Kitchen slice. When THANKSGIVING_SERVICE_URL is set it runs as its own
-# Cloud Run service with its own database (apps/kitchen/thanksgiving/service.py): this app keeps the address and
-# the sign-in and forwards /thanksgiving requests there, signed (core/proxy.py, core/internal.py). Otherwise it
-# runs inside this app.
+# Thanksgiving 2026 is over and archived (apps/kitchen/thanksgiving_archive.py): /thanksgiving shows a saved,
+# read-only copy. While THANKSGIVING_SERVICE_URL is still set, the first visit copies the plan from the
+# Thanksgiving service (apps/kitchen/thanksgiving/service.py); after that the service can be turned off.
 THANKSGIVING_SERVICE_URL = os.getenv("THANKSGIVING_SERVICE_URL", "").strip().rstrip("/")
-configure_thanksgiving(db)
-if THANKSGIVING_SERVICE_URL:
-    _PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
-
-    @app.api_route("/thanksgiving", methods=_PROXY_METHODS, include_in_schema=False)
-    @app.api_route("/thanksgiving/{rest:path}", methods=_PROXY_METHODS, include_in_schema=False)
-    async def thanksgiving_proxy(request: Request, rest: str = ""):
-        return await core_proxy.forward(request, THANKSGIVING_SERVICE_URL, request.state.current_user, "Thanksgiving")
-else:
-    app.include_router(thanksgiving_router)
 
 
 def remote_thanksgiving():
-    """The user's Thanksgiving plan and sized dishes from the Thanksgiving service (for shopping lists)."""
+    """The user's Thanksgiving plan and sized dishes from the Thanksgiving service (for the archive copy)."""
     data = core_internal.call(THANKSGIVING_SERVICE_URL, "GET", "/thanksgiving/api/internal/dishes",
                               core_proxy.signer_user(dict(db.get_user_by_id(get_current_user_id()) or {})))
     return data.get("plan"), data.get("dishes") or []
 
+
+thanksgiving_archive.configure(db, fetch=remote_thanksgiving if THANKSGIVING_SERVICE_URL else None)
+app.include_router(thanksgiving_archive.router)
 
 # Shopping lists read recipes and the meal plan through these (defined further down this file).
 shopping.configure(
@@ -187,7 +179,7 @@ shopping.configure(
     meal_sources=lambda ids: shopping_meal_sources(ids),
     pending_meals=lambda: shopping_pending_meals(),
     component_sources=lambda ids: shopping_component_sources(ids),
-    thanksgiving=remote_thanksgiving if THANKSGIVING_SERVICE_URL else None,
+    thanksgiving=lambda: (None, []),  # archived: no Thanksgiving dishes on Kitchen shopping lists
 )
 app.include_router(shopping.router)
 trainer_routes.configure(db)
@@ -200,20 +192,16 @@ app.include_router(assistant_routes.router)  # the Assistant's pages and forms (
 from apps.issues import connector as studio_connector  # noqa: E402
 from apps.assistant import connector as assistant_connector, nav as assistant_nav  # noqa: E402
 from apps.kitchen import connector as kitchen_connector  # noqa: E402
-from apps.kitchen.thanksgiving import connector as thanksgiving_connector  # noqa: E402
 from core.connector import oauth as connector_oauth, server as connector_server  # noqa: E402
 from core.connector.pages import open_page_tool  # noqa: E402
-from core.connector.tools import RemoteToolSet, ToolSet  # noqa: E402
+from core.connector.tools import ToolSet  # noqa: E402
 from apps.kitchen import nav as kitchen_nav  # noqa: E402
 from apps.trainer import nav as trainer_nav  # noqa: E402
-from apps.kitchen.thanksgiving import nav as thanksgiving_nav  # noqa: E402
 
 connector_auth = connector_oauth.OAuth(db, lambda user_id: dict(db.get_user_by_id(user_id) or {}) or None)
 KITCHEN_TOOLS = kitchen_connector.tools()
 ASSISTANT_TOOLS = assistant_connector.tools()
 assistant_connector.configure(db)
-THANKSGIVING_TOOLS = (RemoteToolSet("thanksgiving", THANKSGIVING_SERVICE_URL, "/thanksgiving/api/connector/tools")
-                      if THANKSGIVING_SERVICE_URL else thanksgiving_connector.tools())
 # The Logbook (core/logbook): checked tables assistants look facts up in. Shared storage, not an app.
 from core.logbook import connector as logbook_connector, routes as logbook_routes  # noqa: E402
 
@@ -382,9 +370,8 @@ STUDIO_TOOLS = studio_connector.tools()
 MEDIA_TOOLS = media_connector.tools()
 CONNECTOR_TOOLSETS = [
     KITCHEN_TOOLS,
-    THANKSGIVING_TOOLS,
     # Every app's pages (apps/<app>/nav.py): links Claude can hand over. Dieter's own chat opens them instead.
-    ToolSet("dieter", [open_page_tool([kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES,
+    ToolSet("dieter", [open_page_tool([kitchen_nav.PAGES, assistant_nav.PAGES,
                                        logbook_connector.PAGES, media_connector.PAGES, trainer_nav.PAGES,
                                        memory_connector.PAGES])]),
     STUDIO_TOOLS,  # Studio reports, for the admin
@@ -426,16 +413,16 @@ from apps.kitchen import recipe_changes as kitchen_recipe_changes  # noqa: E402
 
 SITE_PAGES = [Page("today.home", "Today", "Dieter's home page: today across every app.", "/")]
 DIETER_CHAT = dieter_chat.ChatSetup(
-    toolsets=[KITCHEN_TOOLS, THANKSGIVING_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS, MEDIA_TOOLS,
+    toolsets=[KITCHEN_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS, MEDIA_TOOLS,
               STUDIO_TOOLS, DATA_TOOLS, MEMORY_TOOLS],
-    page_lists=[SITE_PAGES, kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES, logbook_connector.PAGES,
+    page_lists=[SITE_PAGES, kitchen_nav.PAGES, assistant_nav.PAGES, logbook_connector.PAGES,
                 trainer_nav.PAGES, memory_connector.PAGES],
     notes=[kitchen_connector.CHAT_NOTES, assistant_connector.CHAT_NOTES, logbook_connector.CHAT_NOTES,
            trainer_connector.CHAT_NOTES, data_lookup.CHAT_NOTES, memory_connector.CHAT_NOTES],
     memory=memory_connector.context,
     savers=kitchen_connector.savers(),
     pending=kitchen_connector.pending,
-    # Thanksgiving has its own chat, and Media's saves need a picture attached: read-only here.
+    # Media's saves need a picture attached: read-only here. (thanksgiving_ tools are gone: it's archived.)
     offer=lambda schema: not schema["name"].startswith(("thanksgiving_", "media_"))
     or schema.get("annotations", {}).get("readOnlyHint", False),
 )
@@ -548,12 +535,6 @@ REGISTRATION_CODE = os.getenv("DIETER_REGISTRATION_CODE", "")
 # New sign-ups are closed unless this is on (the very first account, which owns the data, can always be made).
 SIGNUPS_OPEN = os.getenv("DIETER_SIGNUPS_OPEN", "").lower() in {"1", "true", "yes", "on"}
 READ_ONLY_METHODS = {"GET", "HEAD", "OPTIONS"}
-STRAVA_CLIENT_ID = os.getenv("STRAVA_CLIENT_ID", "")
-STRAVA_CLIENT_SECRET = os.getenv("STRAVA_CLIENT_SECRET", "")
-STRAVA_API_BASE = "https://www.strava.com/api/v3"
-STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token"
-STRAVA_AUTHORIZE_URL = "https://www.strava.com/oauth/authorize"
-STRAVA_REDIRECT_URI = os.getenv("STRAVA_REDIRECT_URI", "")
 OPENAI_TRANSCRIPTION_MODEL = os.getenv("OPENAI_TRANSCRIPTION_MODEL", "gpt-4o-mini-transcribe")
 jinja_env.globals["preview_label"] = os.getenv("PREVIEW_LABEL", "")
 
@@ -5832,11 +5813,7 @@ def _quietly(what, load, default=None):
 
 def thanksgiving_summary():
     """Thanksgiving card data ({countdown, when, ...}) while it's coming up, else None."""
-    if THANKSGIVING_SERVICE_URL:
-        plan, dishes = remote_thanksgiving()
-    else:
-        plan, dishes = shopping._thanksgiving()
-    return today_page.thanksgiving_card(dict(plan) if plan else None, dishes, app_today())
+    return None  # Thanksgiving 2026 is archived (apps/kitchen/thanksgiving_archive.py)
 
 
 def planned_meal_rows():
@@ -5995,66 +5972,6 @@ TRAINER_CATEGORY_LABELS = {
 }
 
 jinja_env.globals["trainer_category_labels"] = TRAINER_CATEGORY_LABELS
-
-
-def strava_configured():
-    """Return true when Strava OAuth credentials are available."""
-    return bool(STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET)
-
-
-def strava_callback_url(request):
-    """Build the OAuth callback URL for the current deployment."""
-    if STRAVA_REDIRECT_URI:
-        return STRAVA_REDIRECT_URI
-    return str(request.url_for("trainer_strava_callback"))
-
-
-def strava_oauth_state(user_id):
-    """Create a simple state token tied to the active Dieter user."""
-    payload = str(user_id or 0)
-    secret = (os.getenv("SECRET_KEY") or REGISTRATION_CODE or "dieter-local-secret").encode("utf-8")
-    signature = hmac.new(secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
-    return f"{payload}:{signature}"
-
-
-def verify_strava_oauth_state(state, user_id):
-    """Validate the Strava OAuth state token."""
-    return bool(state and hmac.compare_digest(state, strava_oauth_state(user_id)))
-
-
-def strava_http_json(url, method="GET", data=None, access_token=""):
-    """Call Strava and return decoded JSON."""
-    body = None
-    headers = {"Accept": "application/json"}
-    if data is not None:
-        body = urlencode(data).encode("utf-8")
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
-    if access_token:
-        headers["Authorization"] = f"Bearer {access_token}"
-    request = urllib.request.Request(url, data=body, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            payload = response.read().decode("utf-8")
-            return json.loads(payload) if payload else {}
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise HTTPException(status_code=502, detail=f"Strava request failed: {exc.code} {detail[:300]}")
-    except urllib.error.URLError as exc:
-        raise HTTPException(status_code=502, detail=f"Could not reach Strava: {exc.reason}")
-
-
-def exchange_strava_code(code, request):
-    """Exchange a Strava authorization code for tokens."""
-    return strava_http_json(
-        STRAVA_TOKEN_URL,
-        method="POST",
-        data={
-            "client_id": STRAVA_CLIENT_ID,
-            "client_secret": STRAVA_CLIENT_SECRET,
-            "code": code,
-            "grant_type": "authorization_code",
-        },
-    )
 
 
 def trainer_run_page_target(page_url):
@@ -6538,52 +6455,6 @@ def scan_trainer_audit_insights(user_id=None, minimum_total=2, minimum_bad=2):
         )
         saved.append({"signal_type": signal_type, "signal_name": signal_name, "bad_count": bad_count, "total_count": total, "bad_rate": bad_rate})
     return saved
-
-
-@app.get("/apps/trainer/strava/connect")
-def trainer_strava_connect(request: Request):
-    """Send the athlete to Strava OAuth."""
-    if not strava_configured():
-        raise HTTPException(status_code=400, detail="Strava is not configured. Set STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET.")
-    user_id = get_current_user_id()
-    params = {
-        "client_id": STRAVA_CLIENT_ID,
-        "redirect_uri": strava_callback_url(request),
-        "response_type": "code",
-        "approval_prompt": "auto",
-        "scope": "read,activity:read_all",
-        "state": strava_oauth_state(user_id),
-    }
-    return RedirectResponse(url=f"{STRAVA_AUTHORIZE_URL}?{urlencode(params)}", status_code=303)
-
-
-@app.get("/apps/trainer/strava/callback")
-def trainer_strava_callback(request: Request, code: str = "", scope: str = "", state: str = "", error: str = ""):
-    """Handle Strava OAuth callback."""
-    user_id = get_current_user_id()
-    if error:
-        raise HTTPException(status_code=400, detail=f"Strava authorization failed: {error}")
-    if not code:
-        raise HTTPException(status_code=400, detail="Missing Strava authorization code.")
-    if not verify_strava_oauth_state(state, user_id):
-        raise HTTPException(status_code=400, detail="Strava authorization state did not match.")
-    payload = exchange_strava_code(code, request)
-    athlete = payload.get("athlete") or {}
-    db.update_trainer_strava_tokens(
-        athlete_id=athlete.get("id", ""),
-        access_token=payload.get("access_token", ""),
-        refresh_token=payload.get("refresh_token", ""),
-        expires_at=payload.get("expires_at", 0),
-        scope=scope or payload.get("scope", ""),
-    )
-    return RedirectResponse(url="/apps/trainer/log?strava_connected=1", status_code=303)
-
-
-@app.post("/apps/trainer/strava/disconnect")
-def trainer_strava_disconnect():
-    """Disconnect the active athlete's Strava tokens."""
-    db.clear_trainer_strava_tokens()
-    return RedirectResponse(url="/apps/trainer/log", status_code=303)
 
 
 @app.get("/projects")

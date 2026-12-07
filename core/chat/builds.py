@@ -40,6 +40,11 @@ REPORT_PER_DAY = 12  # builds on one report in a day (chaining and the picker to
 PAUSE_DEFAULT, PAUSE_MAX = 3600, 8 * 86400  # when the plan limit's reset time is unknown, or absurd
 PICKER_ZONE = "America/Phoenix"
 CODEX_ALIVE = 300  # a Codex worker that checked in this recently counts as running (docs/codex_fallback_plan.md)
+# Claude's limit doesn't always say so in words (Dec 6: ten builds failed in under a minute each, all read as ordinary
+# failures, so nothing went to Codex). This many Claude builds in a row failing this fast counts as the limit.
+QUICK_FAIL_SECONDS, LIMIT_STREAK, LIMIT_STREAK_WINDOW = 180, 3, 3600
+GENERIC_FAIL = "didn't finish this one"  # the run's own words when Claude produced nothing (.github/scripts/dieter_chat.py)
+FORGIVE_WINDOW = 24 * 3600  # how far back "Claude was out" clears quick failures from "failed twice"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS dieter_chat_builds (
@@ -82,6 +87,12 @@ CREATE TABLE IF NOT EXISTS dieter_chat_settings (
     PRIMARY KEY (user_id, key)
 );
 """
+
+
+def build_label(build):
+    status = build["status"]
+    label = STATUSES.get(status, status)
+    return label.replace("Claude", "Codex") if build.get("model") == "codex" else label
 
 
 def ready():
@@ -217,6 +228,7 @@ def _find_branch(build_id, repo=None):
 
 class Builds:
     def __init__(self, db, chats, dispatch=None, pr_state=None, cancel=None, find_branch=None):
+        self.why_not = []  # why the last Always on pick started nothing
         self.db = db
         self.chats = chats  # ChatStore
         self.dispatch = dispatch or _dispatch
@@ -323,8 +335,8 @@ class Builds:
         missing = ready()
         me = get_current_user_id()
         codex = self.paused_until(me) and self.keep_working(me) and self.codex_alive(me) and not self.codex_paused_until(me)
-        wait = not missing and (bool(codex) or (bool(report_id) and (self.paused_until(me)
-                                                                     or self._must_wait(me, chat_id, area))))
+        paused = self.paused_until(me)
+        wait = not missing and (bool(paused) or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
                            "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (int(chat_id), get_current_user_id(), str(request or "")[:2000],
@@ -341,6 +353,8 @@ class Builds:
             if codex:
                 return {**self._row(build_id), "say": "Claude is paused for its plan limit, so Codex takes this one "
                                                       "within a minute or two."}
+            if paused:
+                return {**self._row(build_id), "say": "Claude is paused. This build is queued until a runner is available."}
             return {**self._row(build_id), "say": "Claude is busy on other work (at most 3 builds at once, and never "
                     "two on the same area). This one waits its turn and starts by itself."}
         try:
@@ -454,6 +468,21 @@ class Builds:
             return float(self.setting(user_id, "codex_seen", "0") or 0) > time.time() - CODEX_ALIVE
         except ValueError:
             return False
+
+    def codex_status(self, user_id):
+        """Read the worker heartbeat separately from build activity. Timestamps are Unix seconds."""
+        try:
+            seen = float(self.setting(user_id, "codex_seen", "0") or 0)
+        except ValueError:
+            seen = 0
+        rows = self._conn().execute(
+            "SELECT id AS build_id, status, repo, pull_request, updated_at FROM dieter_chat_builds "
+            "WHERE user_id = ? AND model = 'codex' ORDER BY updated_at DESC, id DESC LIMIT 5", (user_id,)
+        ).fetchall()
+        return {"last_checkin": seen or None, "checked_in_recently": seen > time.time() - CODEX_ALIVE,
+                "claude_paused_until": self.paused_until(user_id) or None,
+                "codex_paused_until": self.codex_paused_until(user_id) or None,
+                "always_on": self.keep_working(user_id), "recent_builds": [dict(row) for row in rows]}
 
     def codex_paused_until(self, user_id):
         try:
@@ -597,6 +626,72 @@ class Builds:
         self.set_setting(user_id, "paused_until", until)
         return until
 
+    def _looks_like_limit(self, build):
+        """This Claude build just failed fast, and so did the LIMIT_STREAK - 1 Claude builds before it, all within the
+        last LIMIT_STREAK_WINDOW, with no Claude build finishing in between: that's the plan's limit."""
+        now = time.time()
+        if now - float(build["created_at"] or now) > QUICK_FAIL_SECONDS:
+            return False
+        rows = self._conn().execute(
+            "SELECT status, plan_limit, created_at, updated_at FROM dieter_chat_builds WHERE user_id = ? AND id < ? "
+            "AND model = 'claude' AND status IN ('replied', 'failed') ORDER BY id DESC LIMIT ?",
+            (build["user_id"], build["id"], LIMIT_STREAK - 1)).fetchall()
+        return len(rows) == LIMIT_STREAK - 1 and all(
+            r["status"] == "failed" and r["created_at"] > now - LIMIT_STREAK_WINDOW
+            and (r["updated_at"] or 0) - (r["created_at"] or 0) <= QUICK_FAIL_SECONDS for r in rows)
+
+    def forgive_quick_failures(self, user_id, within=FORGIVE_WINDOW):
+        """Claude was out: its fast failures in this window were the limit, not the work. Marked as plan-limit runs so
+        they don't make anything "failed twice" (stuck). Returns how many."""
+        cur = self._conn().execute(
+            "UPDATE dieter_chat_builds SET plan_limit = 1 WHERE user_id = ? AND model = 'claude' AND status = 'failed' "
+            "AND plan_limit = 0 AND created_at > ? AND updated_at - created_at <= ?",
+            (user_id, time.time() - within, QUICK_FAIL_SECONDS))
+        self.db._commit()
+        return cur.rowcount
+
+    def handoff_all(self, user_id):
+        """"Claude's out" (one tap on Now, or the connector): pause Claude, clear its fast failures from "stuck", and
+        queue the latest failed Claude build of each report, project or chat from the last day for Codex. Returns
+        {"queued": [build ids], "forgiven": n, "claude_paused_until": t}."""
+        if user_id is None:
+            raise ValueError("Sign in to Dieter first.")
+        forgiven = self.forgive_quick_failures(user_id)
+        until = self.paused_until(user_id) or self.pause_for_limit(user_id)
+        rows = self._conn().execute(
+            "SELECT id FROM dieter_chat_builds WHERE user_id = ? AND model = 'claude' AND status = 'failed' "
+            "AND created_at > ? ORDER BY id DESC", (user_id, time.time() - FORGIVE_WINDOW)).fetchall()
+        queued = []
+        for r in rows:
+            try:
+                self.handoff_after_limit(user_id, r["id"])
+                queued.append(r["id"])
+            except ValueError:
+                continue  # a newer build on the same thing exists: that one is the one to continue
+        return {"queued": queued, "forgiven": forgiven, "claude_paused_until": until}
+
+    def handoff_after_limit(self, user_id, build_id):
+        """Retry one failed Claude build after its owner confirms a plan limit."""
+        if user_id is None:
+            raise ValueError("Sign in to Dieter first.")
+        conn = self._conn()
+        updated = conn.execute(
+            "UPDATE dieter_chat_builds AS b SET status = 'queued', plan_limit = 1, "
+            "run_url = '', updated_at = ? WHERE b.id = ? AND b.user_id = ? "
+            "AND b.model = 'claude' AND b.status = 'failed' "
+            "AND NOT EXISTS (SELECT 1 FROM dieter_chat_builds AS newer "
+            "WHERE newer.user_id = b.user_id AND newer.id > b.id AND "
+            "(newer.chat_id = b.chat_id OR newer.report_id = b.report_id OR newer.project_id = b.project_id))",
+            (time.time(), int(build_id), user_id))
+        if updated.rowcount != 1:
+            raise ValueError("Choose the latest failed Claude build for this chat, report or project.")
+        until = self.paused_until(user_id) or self.pause_for_limit(user_id)
+        self.db._commit()
+        self.drain(user_id)
+        row = self._row(build_id)
+        return {"build_id": row["id"], "status": row["status"], "model": row["model"],
+                "claude_paused_until": until}
+
     def always_on(self, user_id):
         """What the Now screen shows about it: the switch, the pause line and the credits reminder."""
         until = self.paused_until(user_id)
@@ -672,6 +767,8 @@ class Builds:
         last = self._latest_for("project_id", project_id)
         if last and last["status"] in ("queued", "starting", "working") and last["created_at"] > time.time() - STALE_SECONDS:
             return False
+        if last and last["status"] == "replied" and last.get("pull_request") and                 self._pr_for_build(last) not in ("merged", "closed"):
+            return False  # its pull request is still open (or GitHub can't say): wait for it, don't build on it again
         return (not self.failed_twice(project_id=project_id)
                 and self._count("project_id = ? AND idle = 1", (int(project_id),)) < IDLE_PER_PROJECT_DAY)
 
@@ -694,6 +791,7 @@ class Builds:
 
         token = set_current_user_id(user_id)
         started, tried = 0, set()
+        self.why_not = []
         try:
             self.drain(user_id)
             while self.idle_room(user_id):
@@ -705,7 +803,13 @@ class Builds:
                 for r in reports:
                     key = ("report", r["id"])
                     area = str(r.get("area") or "").strip().lower()
-                    if key in tried or (area and area in areas) or not self.report_eligible(r["id"]):
+                    if key in tried:
+                        continue
+                    if area and area in areas:
+                        self.why_not.append(f"report {r['id']}: area {area} already has a build")
+                        continue
+                    if not self.report_eligible(r["id"]):
+                        self.why_not.append(f"report {r['id']}: not eligible (limit, failures, open pull request or nothing to build)")
                         continue
                     tried.add(key)
                     began = bool(start_report(r["id"]))
@@ -714,8 +818,13 @@ class Builds:
                 if not began:
                     for p in projects:
                         key = ("project", p["id"])
-                        if (key in tried or p["id"] in busy_projects or (p.get("repo") or "").lower() in busy_repos
-                                or not self.project_eligible(p["id"])):
+                        if key in tried:
+                            continue
+                        if p["id"] in busy_projects or (p.get("repo") or "").lower() in busy_repos:
+                            self.why_not.append(f"project {p['id']}: it or its repo already has a build")
+                            continue
+                        if not self.project_eligible(p["id"]):
+                            self.why_not.append(f"project {p['id']}: not eligible (daily limit or failures)")
                             continue
                         tried.add(key)
                         began = bool(start_project(p["id"], p["name"], p.get("note") or ""))
@@ -791,7 +900,7 @@ class Builds:
         """Every build of his still going, newest first, with its conversation's title (the Now screen)."""
         self.chats._conn()  # the conversations table (the join below) exists even before the first chat
         rows = self._conn().execute(
-            "SELECT b.id, b.chat_id, b.status, b.pull_request, b.run_url, b.created_at, b.request, b.progress, b.project_id, c.title "
+            "SELECT b.id, b.chat_id, b.status, b.model, b.pull_request, b.run_url, b.created_at, b.request, b.progress, b.project_id, c.title "
             "FROM dieter_chat_builds b LEFT JOIN dieter_chats c ON c.id = b.chat_id "
             "WHERE b.user_id = ? AND b.status IN ('starting', 'working') AND b.created_at > ? ORDER BY b.id DESC",
             (user_id, time.time() - STALE_SECONDS))
@@ -800,7 +909,7 @@ class Builds:
     def latest(self, chat_id):
         """This conversation's newest build, with its status in words (a run that never called back: didn't finish)."""
         row = self._conn().execute(
-            "SELECT id, status, pull_request, run_url, created_at FROM dieter_chat_builds WHERE chat_id = ? "
+            "SELECT id, status, model, pull_request, run_url, created_at FROM dieter_chat_builds WHERE chat_id = ? "
             "ORDER BY id DESC LIMIT 1", (int(chat_id),)).fetchone()
         if not row:
             return None
@@ -808,7 +917,7 @@ class Builds:
         if build["status"] in ("starting", "working") and build["created_at"] <= time.time() - STALE_SECONDS:
             build["status"] = "failed"
         build["running"] = build["status"] in ("starting", "working")
-        build["label"] = STATUSES.get(build["status"], build["status"])
+        build["label"] = build_label(build)
         return build
 
     def for_run(self, build_id):
@@ -1069,17 +1178,26 @@ class Builds:
             fields["status"] = status
         if reply and status != "failed" and not pull_request and not build["pull_request"] and nothing_to_build(reply):
             fields["nothing_built"] = 1  # the picker leaves this report alone until he starts it himself
+        handoff_to_codex = False
+        if (not plan_limit and fields.get("status") == "failed" and build.get("model") != "codex"
+                and GENERIC_FAIL in str(reply or "") and self._looks_like_limit(build)):
+            plan_limit = True  # three quick failures in a row: Claude's limit, whatever the run's output said
+            self.forgive_quick_failures(build["user_id"], within=LIMIT_STREAK_WINDOW)
         if plan_limit and fields.get("status") == "failed":
             fields["plan_limit"] = 1  # not the build's fault: it doesn't count towards "failed twice"
             if build.get("model") == "codex":
                 self.pause_codex(build["user_id"], limit_reset)  # only the Codex lane waits
             else:
                 self.pause_for_limit(build["user_id"], limit_reset)
+                # Claude stopped before completing this build. Keep the same request queued so the Codex worker
+                # continues it, instead of losing it and hoping the picker happens to choose the same item again.
+                fields["status"] = "queued"
+                handoff_to_codex = True
         if fields:
             self._set(build_id, **fields)
         if reply and status != "failed":
             self._save_work(build, branch, pull_request, notes)
-        if reply:
+        if reply and not handoff_to_codex:
             from database import reset_current_user_id, set_current_user_id
 
             token = set_current_user_id(build["user_id"])

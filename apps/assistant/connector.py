@@ -47,6 +47,28 @@ def board_view(args):
             "board": site_url("/apps/assistant/board")}
 
 
+def codex_status(args):
+    from core.chat import routes as chat_routes
+    from database import get_current_user_id
+
+    user_id = get_current_user_id()
+    if user_id is None:
+        raise ToolError("Sign in to Dieter first.")
+    return chat_routes.builds().codex_status(user_id)
+
+
+def codex_handoff(args):
+    from core.chat import routes as chat_routes
+    from database import get_current_user_id
+
+    try:
+        if args.get("build_id") in (None, "", 0):
+            return chat_routes.builds().handoff_all(get_current_user_id())
+        return chat_routes.builds().handoff_after_limit(get_current_user_id(), whole_number(args.get("build_id"), "build_id"))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+
+
 def ask(args):
     project = _board_call(lambda: board().ask(_notify(), args.get("project_id"), args.get("question"), args.get("minutes")))
     return {"asked": True, "project": project["name"],
@@ -446,6 +468,14 @@ DATE = {"type": "string", "description": "YYYY-MM-DD, or empty for no date."}
 
 def tools():
     return ToolSet("assistant", [
+        Tool("assistant_codex_handoff", "Hand Claude's work to Codex",
+             "Use only when Curtis says Claude is out of usage. Pauses Claude, stops its fast failures counting as "
+             "'stuck', and queues the latest failed Claude build of each report, project or chat from the last day "
+             "for the Codex worker on his PC. build_id: just that one build.", codex_handoff,
+             {"build_id": {"type": "integer"}}),
+        Tool("assistant_codex_status", "Codex worker and builds",
+             "Read when the PC worker last checked in, its paused state, and recent Codex builds with their "
+             "status and pull request. A check-in does not mean it claimed a build.", codex_status, {}, read_only=True),
         Tool("assistant_list_todos", "To-dos", "Open to-dos (date, notes), and today's date. include_done adds recently "
              "finished ones.", list_todos, {"include_done": {"type": "boolean"}}, read_only=True),
         Tool("assistant_board", "The work board",

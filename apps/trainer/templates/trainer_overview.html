@@ -151,6 +151,13 @@
   {% endcall %}
 
   {% set sp = o.speed %}
+  {% set no_runs = not sp.recent and not getting.on %}
+  {% if no_runs %}
+  {% call ui.section("Your runs") %}
+  {{ ui.empty("No runs yet. Connect COROS or Strava on the Log page and your runs show up here by themselves; fitness, speed and race times fill in once a few weeks are in. You can also add a session by hand on Log.") }}
+  <a class="button" href="/apps/trainer/log">Go to Log</a>
+  {% endcall %}
+  {% endif %}
   {% if sp.recent %}
   {% macro run_row(run) %}
       <a class="link-row" href="/apps/trainer/run/{{ run.id }}">
@@ -171,6 +178,7 @@
   {% endcall %}
   {% endif %}
 
+  {% if not no_runs %}
   {% set f = o.fitness %}
   {% call ui.section("Aerobic fitness") %}
   <div class="card stack">
@@ -320,6 +328,7 @@
   </script>
   {% endcall %}
   {% endif %}
+  {% endif %}{# no_runs #}
   {% endif %}{# show #}
 
 </main>

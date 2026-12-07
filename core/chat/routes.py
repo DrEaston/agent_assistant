@@ -264,7 +264,8 @@ def chat_since(chat_id: int, request: Request, after: int = 0):
         lines = b.progress_lines(row)
         age = time.time() - float(r["created_at"] or time.time())
         unseen, got = b.message_state(r["id"])
-        out.append({"id": r["id"], "message_waiting": unseen, "message_got": got, "status": chat_builds.STATUSES.get(r["status"], r["status"]),
+        out.append({"id": r["id"], "runner": "Codex" if row.get("model") == "codex" else "Claude",
+                    "message_waiting": unseen, "message_got": got, "status": chat_builds.build_label(row or r),
                     "progress": [l["line"] for l in lines],
                     "waiting_answer": bool(row.get("question") and not row.get("answer")),
                     "no_plan_yet": not lines and age > NO_PLAN_SECONDS})
@@ -450,6 +451,19 @@ def sweep_chain(user_id):
         _log("chain next step", exc)
 
 
+_LAST_IDLE_NOTE = {"text": ""}
+
+
+def _note_idle(why_not):
+    """Save why Always on started nothing despite room (once per change), where studio_recent_errors shows it."""
+    from core import errors
+
+    text = "; ".join(why_not[:6]) or "nothing ready to start"
+    if text != _LAST_IDLE_NOTE["text"]:
+        _LAST_IDLE_NOTE["text"] = text
+        errors.note("always on: started nothing", text)
+
+
 def sweep_idle(user_id):
     """Always on (Studio #69): while fewer than 3 builds run, start the next ready report, then project. Never raises."""
     try:
@@ -480,7 +494,10 @@ def sweep_idle(user_id):
             repo = next((p.get("repo") or "" for p in projects if p["id"] == project_id), "")
             return project_builds.start_idle(b, {"id": project_id, "name": name, "note": note, "repo": repo})
 
-        return b.idle_pick(user_id, reports, start_report, projects, start_project)
+        started = b.idle_pick(user_id, reports, start_report, projects, start_project)
+        if not started:
+            _note_idle(b.why_not)
+        return started
     except Exception as exc:
         _log("always on", exc)
         return 0

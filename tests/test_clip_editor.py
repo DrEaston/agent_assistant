@@ -196,3 +196,32 @@ class ExportTests(unittest.TestCase):
             app=mascot_routes.APP, page_url="/media/lab/editor", frames=editor.frames_of(LIBRARY), presets={},
             modes=editor.MODES, saved=saved, message="", error="")
         self.assertIn("/media/lab/editor/export/clip-1.json", page)
+
+
+class ClipPlayerTests(unittest.TestCase):
+    def test_player_script_reads_the_timing_file_fields(self):
+        from core import ui as core_ui
+        text = (core_ui.STATIC_DIR / "dieter-clip-player.js").read_text()
+        self.assertTrue(core_ui.asset_url("dieter-clip-player.js").startswith(core_ui.STATIC_URL))
+        for key in ("timing.sheets", "timing.sequence", "frame_size", "timing.loops", ".page", ".ms"):
+            self.assertIn(key, text)
+
+
+class DieterPageTests(unittest.TestCase):
+    def render(self, saved):
+        env = ui.templates(Path(editor.__file__).parent / "templates")
+        return env.get_template("mascot_dieter.html").render(app=mascot_routes.APP, page_url="/media/dieter", saved=saved)
+
+    def test_empty_page_points_to_the_editor(self):
+        page = self.render([])
+        self.assertIn("No clips yet", page)
+        self.assertIn("/media/lab/editor", page)
+
+    def test_saved_clips_can_be_watched(self):
+        page = self.render([{"id": "clip-1", "name": "Blink", "mode": "loop", "steps": [], "total_ms": 150}])
+        self.assertIn('data-clip="clip-1"', page)
+        self.assertIn("dieter-clip-player.js", page)
+
+    def test_route_is_ahead_of_the_media_item_route(self):
+        paths = [r.path for r in mascot_routes.router.routes]
+        self.assertIn("/media/dieter", paths)

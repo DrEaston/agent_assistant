@@ -34,10 +34,47 @@ The login opens Dieter's sign-in; tap Allow. The tools then have the same names 
 
 ## When Claude's plan is out
 
-Builds started from Dieter (Chat, Start now, Always on) run Claude Code in the `claude-chat` GitHub workflow, and pause
-until the Claude plan resets. To keep going meanwhile, open Codex in this repository on the PC and say, for example:
-"Work Dieter's queue the way docs/claude_runs.md says: one item." It follows the same steps and rules, opens a pull
-request, and merges it once `ci` passes.
+There are two ways Codex keeps Dieter going. Check which one is happening before you do anything.
+
+1. **The worker (automatic).** A scheduled task on his PC (`scripts/codex_build_worker.py`) checks in every minute.
+   When Claude is paused it takes queued builds one at a time, in their own worktree, and replies to the report or
+   project the build belongs to. Dieter pauses Claude by itself when a run says it hit the limit, or after 3 fast
+   "didn't finish" failures in a row. He can also tap "Hand everything to Codex" on Now.
+2. **A Codex chat (you, now).** Use it for what the worker can't do: talking it through with him, research, or a
+   queue that isn't moving.
+
+**First, in a chat:**
+- Run `assistant_codex_status`. If Claude is paused and the worker checked in recently, the queue is already moving.
+  Don't take the item it's building. If Claude is out but Dieter hasn't noticed (builds failing, nothing paused),
+  hand the work over with `assistant_codex_handoff` (no build_id) rather than redoing it here.
+- Check the Dieter tools work (`studio_list_reports`). If they don't, ask him to run `codex mcp login dieter`.
+  A tool you can't see may still exist: `dieter_find_tools`, then `dieter_use_tool`. Don't work blind and don't
+  write Dieter's state into the repo instead.
+
+**Working the queue yourself:** follow `docs/claude_runs.md`, "Each run", exactly as Claude does.
+- One report or project per pull request, with "(Studio #N)" or the project's name in the title and a
+  `codex/<number>-<short-name>` branch. Before you start, make sure nothing else is on it: no running build on Now,
+  no open pull request for it, and no note under 2 hours old.
+- Ordinary pull requests merge themselves once `ci` passes. Build-system ones wait for him (below).
+- Decisions are his: `studio_ask` one question each, with options and your recommendation. Don't build past one.
+
+**Writing back** (the next agent, Claude included, reads only what's in Dieter):
+- One `studio_set_status` note per report when you stop: what merged, what's live, what's next, what you couldn't
+  check. Don't split one summary into several notes, or put another report's news on this one.
+- Something new you found (a bug, an idea, a gap): its own report with `studio_request_change`, not a note on the
+  report you happen to be on.
+- A project: `assistant_log_session`.
+
+**Never, as the stand-in:**
+- Merge a pull request labelled `hold`, or one that changes the build system (`.github/`, `core/chat/builds.py`,
+  `scripts/codex_build_worker.py`, `scripts/install_codex_worker.ps1`, `docs/build_prompt*.md`), even when
+  `gh pr merge` works for you, unless he says "merge <number>". Open it with the `hold` label (`automerge` adds it
+  if you forget).
+- Fix Dieter's build system to get yourself unstuck without asking him: propose it as its own report.
+- Change limits, Always on, usage or credit settings, or anything on his accounts.
+
+**When Claude is back** (`assistant_codex_status` shows Claude not paused): don't start anything new. Finish or
+park what you're on, with a note saying where it stands, and leave the queue to Always on.
 
 ## Working habits (from Curtis)
 

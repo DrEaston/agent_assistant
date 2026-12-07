@@ -25,6 +25,18 @@ def good(system, message):
 
 
 class MemoryEvalTests(unittest.TestCase):
+    def test_continuity_distinguishes_shared_success_from_shared_failure(self):
+        case = next(c for c in CASES if c["set"] == "continuity")
+        left = runner.run(FakeProvider(good), setups=("none", "memory"), cases=(case,))
+        right = runner.run(FakeProvider(lambda s, m: {"answer": "I don't know."}),
+                           setups=("none", "memory"), cases=(case,))
+        report = runner.compare_continuity(left, right)
+        self.assertEqual(report["none"]["neither_correct"], 1)
+        self.assertEqual(report["memory"]["left_only"], 1)
+        self.assertEqual(runner.compare_continuity(left, left)["memory"]["both_correct"], 1)
+        with self.assertRaises(ValueError):
+            runner.compare_continuity(left, right[:1])
+
     def test_every_set_has_a_case(self):
         self.assertEqual({c["set"] for c in CASES}, set(SETS))
 

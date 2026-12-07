@@ -3,7 +3,7 @@
 {% block title %}Now{% endblock %}
 {% block content %}
 {{ ui.page_header("Now", crumbs=(("Dieter", "/"),), tabs=tabs, current=current,
-    sub="What needs you, what Claude is working on, and what's ready to start.") }}
+    sub="What needs you, what's running, and what's ready to start.") }}
 <main class="wrap">
   {% call ui.section("Needs you" ~ (" · " ~ now.needs_summary if now.needs_summary else "")) %}
   {% if now.needs %}
@@ -13,6 +13,7 @@
       <div class="grow stack">
         <a href="{{ n.url }}"><strong>{{ n.title }}</strong></a>
         {% if n.detail %}<div class="small muted">{{ n.detail }}</div>{% endif %}
+        {% if n.preview %}<a href="{{ n.preview }}">Open preview</a>{% endif %}
         {% if n.minutes %}<div class="small muted">about {{ n.minutes }} min</div>{% endif %}
         {% if n.answer_project %}
         <form method="post" action="/apps/assistant/now/answer" class="row">
@@ -41,7 +42,12 @@
       <button type="submit">{{ "Turn off" if always_on.on else "Turn on" }}</button>
     </form>
     {% if always_on.paused %}<div class="small">{{ always_on.paused }}</div>{% endif %}
-    {% if stuck %}<div class="small">Skipped until you look (failed twice): {{ stuck|join(", ") }}</div>{% endif %}
+    {% if stuck %}
+    <form method="post" action="/apps/assistant/now/unstick" class="row">
+      <div class="grow small">Skipped until you look (failed twice): {{ stuck|join(", ") }}</div>
+      <button type="submit" class="quiet">Claude was out: try again</button>
+    </form>
+    {% endif %}
     {% if always_on.on and always_on.credits_reminder %}
     <form method="post" action="/apps/assistant/now/credits-reminder" class="row">
       <div class="grow small muted">Usage credits are on: overnight builds may spend them. Turn them off at claude.ai (Settings, Usage).</div>
@@ -52,13 +58,17 @@
   {% endcall %}
 
   {% call ui.section("Running" ~ (" · " ~ now.running|length if now.running else "")) %}
+  <form method="post" action="/apps/assistant/now/codex-handoff" class="row">
+    <div class="grow small muted">Claude out of usage? Codex on your PC carries on with what Claude couldn't finish today.</div>
+    <button type="submit">Hand everything to Codex</button>
+  </form>
   {% if now.running %}
   <div class="card flush">
     {% for r in now.running %}
     <div class="list-row">
       <div class="grow stack">
         <a href="{{ r.chat_url }}"><strong>{{ r.title }}</strong></a>
-        <div class="small muted">{{ r.status }}</div>
+        <div class="small muted">{% if r.runner %}{{ r.runner }} · {% endif %}{{ r.status }}</div>
         {% if r.progress %}<div class="small">{{ r.progress }}</div>{% endif %}
       </div>
       <a class="button" href="{{ r.chat_url }}">Open</a>

@@ -81,9 +81,29 @@ class LegLoadTests(unittest.TestCase):
         speeds = [2.0, 2.0, 2.0, 6.0] + [3.0] * 96   # a jump at the start, no effort there
         self.assertEqual(legload.peak_accel([{"at": 50, "seconds": 20, "avg_mps": 3.0}], times, speeds), 0.0)
 
+    def test_hr_response_reads_past_the_end_of_a_short_effort(self):
+        times = list(range(80))
+        hr = [140] * 20 + [141 + i for i in range(40)] + [180] * 20   # HR climbs through and after a 20 s effort
+        effort = [{"at": 20, "seconds": 20, "avg_mps": 5.5}]
+        got = legload.hr_response(effort, times, hr)
+        self.assertEqual(got["hr_rise"], 40.0)   # 140 before, 180 at the peak
+        self.assertEqual(got["hr_lag"], 50)   # peaked 30 s after it ended, not at its end
+        self.assertGreater(got["hr_rise"], legload.hr_response(effort, times[:41], hr[:41])["hr_rise"])
+        self.assertIsNone(legload.hr_response(effort, times, [None] * 80))
+        self.assertIsNone(legload.hr_response([], times, hr))
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_real_run_with_heart_rate_gets_hr_response(self):
+        times, speeds, dists = stream([(600, 2.8)] + [(20, 5.3), (60, 2.2)] * 4)
+        s = {"t": times, "v": [round(v * 100) for v in speeds], "d": [round(d * 10) for d in dists],
+             "hr": [140 + i // 20 for i in range(len(times))]}
+        packed = base64.b64encode(zlib.compress(json.dumps(s).encode())).decode()
+        got = legload.score_run(packed, 2.8)
+        self.assertGreater(got["hr_rise"], 0)
+        s.pop("hr")
+        packed = base64.b64encode(zlib.compress(json.dumps(s).encode())).decode()
+        self.assertNotIn("hr_rise", legload.score_run(packed, 2.8))
+
+
 
 
 class WeekScoresTest(unittest.TestCase):
@@ -124,3 +144,27 @@ class RelativeEffortGapTests(unittest.TestCase):
     def test_needs_three_runs_with_relative_effort(self):
         self.assertEqual(legload.relative_effort_gap([{"id": "a", "minutes": 30, "suffer_score": 10, "leg_load": 2}]), {})
         self.assertEqual(legload.relative_effort_gap([{"id": "a", "minutes": 0, "suffer_score": 10}] * 5), {})
+
+
+class WeekRelativeEffortTests(unittest.TestCase):
+    def test_empty_without_leg_scores(self):
+        self.assertEqual(legload.week_relative_effort(None, 1, {}), {})
+
+    def test_reads_relative_effort_for_the_weeks_runs(self):
+        import sqlite3
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE trainer_imported_workouts (external_id TEXT, user_id INTEGER, suffer_score REAL, moving_time_seconds INTEGER)")
+        data = [("stride", 15, 1800), ("easy1", 30, 1800), ("easy2", 36, 1800), ("tempo", 90, 1800)]
+        conn.executemany("INSERT INTO trainer_imported_workouts VALUES (?, 1, ?, ?)", data)
+
+        class Db:
+            def connect(self):
+                return conn
+        leg = {"runs": {"stride": {"leg_load": 9.0}, "easy1": {"leg_load": 0}, "easy2": {"leg_load": 1.0}, "tempo": {"leg_load": 6.0}}}
+        out = legload.week_relative_effort(Db(), 1, leg)
+        self.assertEqual({r["id"] for r in out["runs"] if r["missed"]}, {"stride"})
+
+
+if __name__ == "__main__":
+    unittest.main()

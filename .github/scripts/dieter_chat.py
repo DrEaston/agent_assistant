@@ -41,19 +41,26 @@ def github(path):
 
 
 def merged_pull_request(branch):
-    """The pull request this run merged from its branch (the reply leaves "pull_request" null once merged), so
-    Dieter can start the report's next step. None when there isn't one or GitHub can't say."""
+    """The pull request this run merged (the reply leaves "pull_request" null once merged), so Dieter can start the
+    report's next step. Found by the reply's branch, or, when the reply left it out, by this build's branch name
+    (chat-<build id>-...). None when there isn't one or GitHub can't say."""
     branch = str(branch or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,100}", branch):
-        return None
     owner = REPO.split("/")[0]
     try:
-        pulls = github(f"pulls?state=closed&head={owner}:{branch}&per_page=5")
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,100}", branch):
+            pulls = github(f"pulls?state=closed&head={owner}:{branch}&per_page=5")
+            merged = [p["number"] for p in pulls if p.get("merged_at")]
+            if merged:
+                return merged[0]
+        if BUILD.isdigit():
+            pulls = github("pulls?state=closed&sort=updated&direction=desc&per_page=30")
+            merged = [p["number"] for p in pulls if p.get("merged_at")
+                      and str((p.get("head") or {}).get("ref") or "").startswith(f"chat-{BUILD}-")]
+            if merged:
+                return merged[0]
     except Exception as exc:
         print(f"Looking up the merged pull request: {type(exc).__name__}")
-        return None
-    merged = [p["number"] for p in pulls if p.get("merged_at")]
-    return merged[0] if merged else None
+    return None
 
 
 def tests_result(number, wait_minutes=None):
@@ -102,13 +109,34 @@ def checkout():
         print("The earlier branch is gone: staying on the default branch.")
 
 
-LIMIT_WORDS = re.compile(r"usage limit|plan limit|limit reached|hit your limit|rate limit", re.I)
+LIMIT_WORDS = re.compile(r"usage limit|plan limit|limit reached|hit your limit|rate limit|"
+                         r"credit balance is too low|out of (?:extra usage )?credits", re.I)
 LIMIT_RESET = re.compile(r"limit reached\|(\d{9,11})")
 
 
 def limit_info(text):
     """(hit the Claude plan's limit, when it resets as epoch seconds or None) from the end of the action's output."""
-    tail = str(text or "")[-3000:]
+    text = str(text or "")
+    try:
+        transcript = json.loads(text)
+    except ValueError:
+        transcript = []
+        for line in text.splitlines():
+            try:
+                transcript.append(json.loads(line))
+            except ValueError:
+                continue
+    events = transcript if isinstance(transcript, list) else [transcript]
+    for event in reversed(events):
+        if not isinstance(event, dict) or event.get("type") != "rate_limit_event":
+            continue
+        info = event.get("rate_limit_info")
+        if isinstance(info, dict) and info.get("status") == "rejected":
+            reset = info.get("resetsAt")
+            return True, reset if type(reset) is int else None
+        if isinstance(info, dict) and info.get("status") in ("allowed", "allowed_warning"):
+            break
+    tail = text[-3000:]
     if not LIMIT_WORDS.search(tail):
         return False, None
     found = LIMIT_RESET.search(tail)
@@ -136,6 +164,7 @@ def reply():
         out = None
     if not isinstance(out, dict) or not str(out.get("reply") or "").strip():
         hit, reset = read_limit()
+        print("Claude fallback: plan limit detected" if hit else "Claude fallback: no plan-limit signal detected")
         dieter("POST", {"status": "failed", "run_url": run_url, "plan_limit": hit, "limit_reset": reset,
                         "reply": "Claude Code didn't finish this one"
                                  + (" (the Claude plan's limit was reached: builds pause until it resets)" if hit else

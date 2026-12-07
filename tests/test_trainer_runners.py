@@ -56,6 +56,15 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(off.status_code, 200)
         self.assertIn("Ask for a new one", off.text)
 
+    def test_a_new_runner_overview_says_no_runs_yet(self):
+        token = self.invites.Invites(self.db).new_link(self.admin)
+        client, _, _ = self.join(token)
+        page = client.get("/apps/trainer")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("No runs yet.", page.text)
+        self.assertNotIn("Aerobic fitness", page.text)
+        self.assertNotIn("Race predictions", page.text)
+
     def test_a_runner_only_opens_trainer(self):
         token = self.invites.Invites(self.db).new_link(self.admin)
         client, _, _ = self.join(token)

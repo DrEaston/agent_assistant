@@ -237,6 +237,10 @@ def studio_questions(request: Request, skip: str = "", first: int = 0, answered:
         waiting.sort(key=lambda q: q["id"] != first)
     fresh = [q for q in waiting if q["id"] not in skipped]
     card = fresh[0] if fresh else None
+    if card:
+        from core.preview_links import question_preview
+
+        card = dict(card, preview=question_preview(card["question"]))
     return render("studio_questions.html", request, card=card, position=len(waiting) - len(fresh) + 1,
                   total=len(waiting), skip=",".join(str(n) for n in skipped), skipped=len(waiting) - len(fresh),
                   answered=answered, projects=_project_questions(_user_id()),

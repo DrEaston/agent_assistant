@@ -180,3 +180,6 @@ Merging this plan says yes to steps 1-4. Steps 5 and 6 wait for his answers to 2
   `python -m evals.memory anthropic openai` for real runs (step 6; costs money, not run by the tests).
   `tests/test_memory_eval.py` runs it against the fake provider. Not yet covered: a grading model for free-text
   answers, cross-model continuity compared side by side, and a run of the autonomy cases against Dieter's real tools.
+- Step 5, memory export: built. `POST /memory/export` (a button on /memory, browser only) downloads `dieter-memory.json`
+  in the import's format. Restricted notes are left out unless this browser holds a live unlock grant (Curtis said yes).
+  Still to do in step 5: historical vs current notes (decision 3, waiting on his answer).

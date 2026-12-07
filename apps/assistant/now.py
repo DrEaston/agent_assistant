@@ -52,7 +52,8 @@ def _running(builds, now):
             last = (json.loads(b.get("progress") or "[]") or [{}])[-1].get("line", "")
         except (ValueError, AttributeError, IndexError):
             last = ""
-        rows.append({"title": title, "progress": last, "chat_url": f"/chat/{b['chat_id']}", "pull_request": b.get("pull_request"),
+        rows.append({"title": title, "runner": "Codex" if b.get("model") == "codex" else "Claude",
+                     "progress": last, "chat_url": f"/chat/{b['chat_id']}", "pull_request": b.get("pull_request"),
                      "status": "starting" if b["status"] == "starting" else f"working {mins} min" if mins else "working",
                      "report_id": int(m.group(1)) if (m := STUDIO_TITLE.match(title)) else None})
     return rows
@@ -79,7 +80,14 @@ def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away
         if (item.get("key") or "").startswith("ask:"):
             continue  # a project question: shown above with its answer box
         kind = _kind(item)
-        needs.append({"kind": kind, "title": item.get("title") or "", "detail": item.get("sub") or item.get("body") or "",
+        title = item.get("title") or ""
+        detail = item.get("sub") or item.get("body") or ""
+        preview = None
+        if item.get("app") == "studio" and kind in ("question", "question_buttons"):
+            from core.preview_links import question_preview
+
+            preview = question_preview(f"{title} {detail}")
+        needs.append({"kind": kind, "title": title, "detail": detail, "preview": preview,
                       "minutes": item.get("minutes") or MINUTES.get(kind),
                       "priority": "normal", "since": item.get("created_at") or now, "url": item.get("url") or "/notifications",
                       "merge": kind in ("plan", "change")})
