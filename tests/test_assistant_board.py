@@ -64,6 +64,16 @@ class BoardTests(unittest.TestCase):
             with self.assertRaises(board.Invalid):
                 bad()
 
+    def test_a_question_closes_when_the_project_stops_waiting_on_him(self):
+        # Dec 7: a logged session set the project to "nobody" but its question stayed on Now and For you.
+        self.board.ask(self.notify, self.alpha, "Run it on the laptop?")
+        self.board.ask(self.notify, self.beta, "Which journal?")
+        self.assertEqual(len(self.notify.posted(1)), 2)
+        self.board.set_waiting(self.alpha, "nobody", "Claude did it on the laptop.")
+        self.assertEqual([p["title"] for p in self.notify.posted(1)], ["Beta: Which journal?"])  # only that project's
+        self.board.set_waiting(self.beta, "you", "Still his call")
+        self.assertEqual(len(self.notify.posted(1)), 1)  # waiting on him: the question stays
+
     def test_another_persons_board_is_their_own(self):
         self.board.ask(self.notify, self.alpha, "Ship it?")
         reset_current_user_id(self.token)

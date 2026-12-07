@@ -484,7 +484,10 @@ def tools():
              read_only=True),
         Tool("assistant_ask", "Ask Curtis something about a project",
              "When you need his decision or information to continue a project: the question goes to his For you list "
-             "with a push, and the project shows as waiting on him. One clear question; don't guess instead.", ask,
+             "with a push, and the project shows as waiting on him. One clear question; don't guess instead. He reads it "
+             "days later on his phone without the chat: say in the question what's going on and why it's blocked, in "
+             "plain words, and what each answer would lead to. First check the answer isn't already in the project's "
+             "notes.", ask,
              {"project_id": {"type": "integer"}, "question": {"type": "string"}}, ("project_id", "question")),
         Tool("assistant_set_waiting", "Who a project is waiting on",
              "waiting_on: you (Curtis), claude, or nobody (ready to pick up), with a short note why.", set_waiting,
