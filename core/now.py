@@ -12,6 +12,19 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+# What Assistant's Board knows (questions, sessions, last runs, PC projects, answering a question). Assistant adds
+# these at startup with register(); Studio reads them with source(), so neither app imports the other.
+_sources = {}
+
+
+def register(name, fn):
+    _sources[name] = fn
+
+
+def source(name, default=None):
+    return _sources.get(name, default)
+
+
 PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
 # Rough minutes by kind of item (the plan's table); a to-do is his own work, not a hand-off, so it has none.
 MINUTES = {"question": 2, "question_buttons": 1, "recovery": 1, "approval": 1, "change": 3, "plan": 10, "report": 2,
@@ -143,6 +156,6 @@ def push_digest(push, user_id, data, now, zone):
     if sent_today or not message or message[2] == last:
         return False
     title, body, signature = message
-    push.send(user_id, title, body, "/apps/assistant/now", tag="now-digest")
+    push.send(user_id, title, body, "/apps/issues/now", tag="now-digest")
     push.digest_sent(user_id, day, name, signature)
     return True

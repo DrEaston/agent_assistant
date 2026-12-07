@@ -1,10 +1,11 @@
-"""The Now screen (apps/assistant/now.py): order, minutes and sections. Made-up items only."""
+"""The Now screen (core/now.py): order, minutes and sections. Made-up items only."""
 
 import tempfile
 import unittest
 from pathlib import Path
 
-from apps.assistant import board, now
+from apps.assistant import board
+from core import now
 from core.notify.store import NotifyStore
 from database import Database, reset_current_user_id, set_current_user_id
 
@@ -46,31 +47,39 @@ class NowTests(unittest.TestCase):
 
 class PageTests(unittest.TestCase):
     def test_page_renders_all_three_sections(self):
-        from apps.assistant import pages
+        from types import SimpleNamespace
+
+        from apps.issues import routes as studio
+
+        request = SimpleNamespace(url=SimpleNamespace(path="/apps/issues/now"))
 
         data = now.build_now(
             builds=[{"chat_id": 4, "title": "Studio #9: A thing", "status": "starting", "created_at": 1}],
             for_you=[{"title": "Ready to merge: a change", "kind": "merge", "url": "/pr"}],
             questions=[{"project_id": 2, "project": "Alpha", "question": "Ship it?"}],
             startables=[{"id": 3, "title": "Studio #3: Other", "status": "New", "start_url": "/apps/issues/3/start?then=now"}])
-        html = pages.render("assistant_now.html", title="Now", now=data, builds_ready=True, current="/apps/assistant/now",
-                            page_url="/apps/assistant/now", stuck=["Studio #4: Broken"],
+        html = studio.render("studio_now.html", request, title="Now", now=data, builds_ready=True, current="/apps/issues/now",
+                            stuck=["Studio #4: Broken"],
                             always_on={"on": True, "paused": "Paused: Claude plan limit, resumes ~14:30",
                                        "credits_reminder": True}).body.decode()
-        for text in ("Keep Claude working", "/apps/assistant/now/keep-working", "Turn off", "Paused: Claude plan limit, resumes ~14:30",
+        for text in ("Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Paused: Claude plan limit, resumes ~14:30",
                      "Usage credits are on: overnight builds may spend them.", "Skipped until you look", "Studio #4: Broken", "Needs you", "Ship it?", "Open pull request", "Running", "Studio #9", "Start next",
-                     "/apps/issues/start-next", "/apps/assistant/now/answer"):
+                     "/apps/issues/start-next", "/apps/issues/now/answer"):
             self.assertIn(text, html)
         self.assertNotIn("Queue all", html)  # only one thing is ready
         self.assertNotIn("Start now", html)
 
     def test_queue_all_shows_with_several_ready(self):
-        from apps.assistant import pages
+        from types import SimpleNamespace
+
+        from apps.issues import routes as studio
+
+        request = SimpleNamespace(url=SimpleNamespace(path="/apps/issues/now"))
 
         data = now.build_now(builds=[], for_you=[], questions=[], startables=[
             {"id": 3, "title": "Studio #3: A", "status": "New"}, {"id": 4, "title": "Studio #4: B", "status": "New"}])
-        html = pages.render("assistant_now.html", title="Now", now=data, builds_ready=True, current="/apps/assistant/now",
-                            page_url="/apps/assistant/now", stuck=[],
+        html = studio.render("studio_now.html", request, title="Now", now=data, builds_ready=True, current="/apps/issues/now",
+                            stuck=[],
                             always_on={"on": False, "paused": "", "credits_reminder": True}).body.decode()
         self.assertIn("Turn on", html)
         self.assertNotIn("Usage credits are on", html)
