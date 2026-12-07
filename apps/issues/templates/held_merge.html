@@ -1,0 +1,26 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Held pull request{% endblock %}
+{% block content %}
+{{ ui.page_header("Held for you", crumbs=(("Studio", "/apps/issues"),), sub="Pull request #" ~ pull.number) }}
+<main class="wrap">
+  {% if message %}{% call ui.banner("ok" if message.startswith("Merged") else "warn") %}{{ message }}{% endcall %}{% endif %}
+  <div class="card stack">
+    <h2>{{ pull.title }}</h2>
+    <p>{{ pull.what }}</p>
+    {% if pull.state != "open" or not pull.held %}
+    <p class="muted">This is no longer open and held for you.</p>
+    {% elif pull.ci == "passed" %}
+    <p class="small muted">Tests passed. Merge uses squash, removes the branch, and starts the deploy.</p>
+    <form method="post" action="/apps/issues/merges/{{ pull.number }}">
+      <button class="primary" type="submit">Merge</button>
+    </form>
+    {% elif pull.ci == "failed" %}
+    <p><strong>Tests failing: can’t merge.</strong></p>
+    {% else %}
+    <p><strong>Tests are still running. Dieter won’t merge until they pass.</strong></p>
+    {% endif %}
+    <a href="{{ pull.html_url }}">See it on GitHub</a>
+  </div>
+</main>
+{% endblock %}

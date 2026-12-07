@@ -1,0 +1,96 @@
+import unittest
+
+from apps.issues import merges
+
+
+class Response:
+    def __init__(self, status=200, data=None):
+        self.status_code = status
+        self._data = data or {}
+
+    def json(self):
+        return self._data
+
+
+class Notifications:
+    def __init__(self):
+        self.items = []
+        self.done_keys = []
+
+    def post(self, user_id, app, key, title, **fields):
+        old = next((item for item in self.items if item["key"] == key), None)
+        if old:
+            old.update(title=title, **fields)
+            return old["id"]
+        item = dict(id=len(self.items) + 1, user_id=user_id, app=app, key=key, title=title, **fields)
+        self.items.append(item)
+        return item["id"]
+
+    def posted(self, user_id):
+        return [item for item in self.items if item["key"] not in self.done_keys]
+
+    def done(self, user_id, key):
+        self.done_keys.append(key)
+
+
+def held(number=42, conclusion="success"):
+    return {"number": number, "title": "Let builds continue (Studio #81)",
+            "body": "Adds the missing approval step.", "state": "open", "html_url": "https://example/pr",
+            "labels": [{"name": "hold"}], "head": {"sha": "abc", "ref": "chat/work"},
+            "_conclusion": conclusion}
+
+
+class HeldMergeTests(unittest.TestCase):
+    def test_sync_posts_each_hold_with_push_and_closes_stale_items(self):
+        notify = Notifications()
+        notify.post(1, "studio", "merge:9", "Old", kind="merge")
+        pull = held()
+
+        def request(method, path, **kwargs):
+            return Response(data=[pull])
+
+        self.assertEqual(merges.sync(notify, 1, request), 1)
+        item = next(item for item in notify.posted(1) if item["key"] == "merge:42")
+        self.assertEqual(item["title"], "Held for you: Let builds continue (Studio #81)")
+        self.assertEqual(item["url"], "/apps/issues/merges/42")
+        self.assertTrue(item["push"])
+        self.assertIn("Unblocks #81", item["body"])
+        self.assertIn("merge:9", notify.done_keys)
+
+    def test_detail_only_allows_merge_after_tests_pass(self):
+        pull = held(conclusion="failure")
+
+        def request(method, path, **kwargs):
+            if path == "/pulls/42":
+                return Response(data=pull)
+            return Response(data={"check_runs": [{"name": "tests", "status": "completed",
+                                                    "conclusion": pull["_conclusion"]}]})
+
+        self.assertEqual(merges.detail(42, request)["ci"], "failed")
+        result = merges.merge(42, request)
+        self.assertFalse(result["ok"])
+        self.assertIn("failing", result["message"])
+
+    def test_merge_squashes_deletes_branch_and_starts_deploy(self):
+        pull = held()
+        calls = []
+
+        def request(method, path, **kwargs):
+            calls.append((method, path, kwargs.get("json")))
+            if path == "/pulls/42":
+                return Response(data=pull)
+            if path == "/commits/abc/check-runs":
+                return Response(data={"check_runs": [{"name": "tests", "status": "completed",
+                                                        "conclusion": "success"}]})
+            if path == "/pulls/42/merge":
+                return Response(data={"merged": True})
+            return Response(status=204)
+
+        self.assertTrue(merges.merge(42, request)["ok"])
+        self.assertIn(("PUT", "/pulls/42/merge", {"merge_method": "squash"}), calls)
+        self.assertIn(("DELETE", "/git/refs/heads/chat%2Fwork", None), calls)
+        self.assertIn(("POST", "/actions/workflows/deploy.yml/dispatches", {"ref": "main"}), calls)
+
+
+if __name__ == "__main__":
+    unittest.main()

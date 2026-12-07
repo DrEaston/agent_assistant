@@ -348,7 +348,7 @@ def _tick_todos(user_id):
 
 def _tick_merges(user_id):
     from apps.issues import merges
-    merges.watch(notify_routes.store(), user_id)
+    merges.sync(notify_routes.store(), user_id)
 
 
 def _tick_chain(user_id):
