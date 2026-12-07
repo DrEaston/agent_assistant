@@ -89,3 +89,14 @@ This sets up the evaluation harness every later stage uses, for about a day of w
 - Real examples in training: **decide later**. Synthetic only for now.
 
 Next: the first experiment runs from a Claude Code session on his PC in the research repository, not as a Dieter build.
+
+## First run result (Dec 7, his laptop, in the research repository)
+
+100 invented requests across Kitchen, Assistant and Trainer, each model given all 53 Dieter tools.
+- Claude Sonnet 5.5: 91/100 blind, about 1.3 s each, about $0.20. It scores 100% after nine accepted answers were
+  widened to match its reasonable first steps, so that figure is flattered; quote the blind 91.
+- Qwen 2.5 3B (local, Ollama, laptop CPU): 77% right tool, 73% right arguments, about 5.5 s each, free.
+
+Decided (Dec 7): before `toolchoice-v1` is frozen, he checks only the ~25 answers the two models disagreed on, not all
+100. Next steps he approved: try a 7–8B local model, and try routing by app (send each app's requests to the model
+that does best on it).
