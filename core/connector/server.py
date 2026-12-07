@@ -75,12 +75,13 @@ CLAUDE_ONLY_NOTES = """
 
 
 def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instructions=INSTRUCTIONS, lists=None,
-                remind=None):
+                remind=None, reminder_done=None):
     """toolsets: ToolSet / RemoteToolSet list. authenticate(request) -> user or None.
     run_as(user, fn) runs fn() with the app's current-user set (fn runs in a worker thread).
     signer(user) -> the user fields remote services need.
     lists: has record_tools(client_id, names) and tools_seen(client_id); with it, a Claude sign-in whose list is older
-    than Dieter's gets a line saying so. remind(user, missing_names) puts one reminder on his For you list."""
+    than Dieter's gets a line saying so. remind(user, missing_names) puts one reminder on his For you list;
+    reminder_done(user) closes it when Claude lists the current tools."""
     router = APIRouter()
 
     def challenge(request, invalid):
@@ -206,6 +207,12 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
             if lists is not None and (user or {}).get("connector_app") == "Claude":
                 await run_in_threadpool(lists.record_tools, user.get("connector_client"),
                                         [t["name"] for t in META_TOOLS + listed])
+                if reminder_done:
+                    try:
+                        await run_in_threadpool(run_as, user, lambda: reminder_done(user))
+                    except Exception as exc:
+                        from core import errors
+                        errors.record("claude tool list reminder done", exc)
             return _result(msg_id, {"tools": META_TOOLS + claude_first(files_first(listed))
                                     if (user or {}).get("connector_app") == "Claude"
                                     else META_TOOLS + files_first(listed)})
