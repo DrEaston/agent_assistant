@@ -44,6 +44,14 @@ class NowTests(unittest.TestCase):
         self.assertEqual([s["id"] for s in data["ready"]], [70])  # #64 is already running
         self.assertEqual(data["needs_summary"], "")
 
+    def test_next_up_is_limited_and_done_today_is_plain(self):
+        data = now.build_now(builds=[], for_you=[], questions=[], startables=[
+            {"id": n, "title": f"Studio #{n}", "priority": "normal"} for n in range(1, 6)], completed=[
+            {"chat_id": 8, "title": "Studio #8: Finished", "model": "codex", "pull_request": 250}])
+        self.assertEqual([item["id"] for item in data["ready"]], [1, 2, 3])
+        self.assertEqual(data["done"][0]["runner"], "Codex")
+        self.assertEqual(data["done"][0]["pull_request"], 250)
+
 
 class PageTests(unittest.TestCase):
     def test_page_renders_all_three_sections(self):
@@ -63,9 +71,9 @@ class PageTests(unittest.TestCase):
                             always_on={"on": True, "paused": "Paused: Claude plan limit, resumes ~14:30",
                                        "background_preference": "codex",
                                        "credits_reminder": True}).body.decode()
-        for text in ("Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Background work: Codex first",
+        for text in ("Running now", "Next up", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Background work: Codex first",
                      "/apps/issues/now/background-runner", "Use Claude first", "Paused: Claude plan limit, resumes ~14:30",
-                     "Usage credits are on: overnight builds may spend them.", "Skipped until you look", "Studio #4: Broken", "Needs you", "Ship it?", "Open pull request", "Running", "Studio #9", "Start next",
+                     "Usage credits are on: overnight builds may spend them.", "Skipped until you look", "Studio #4: Broken", "Ship it?", "Merge", "Studio #9", "Start next",
                      "/apps/issues/start-next", "/apps/issues/now/answer"):
             self.assertIn(text, html)
         self.assertNotIn("Queue all", html)  # only one thing is ready

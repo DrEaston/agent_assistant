@@ -950,6 +950,19 @@ class Builds:
             (user_id, time.time() - STALE_SECONDS))
         return [dict(r) for r in rows.fetchall()]
 
+    def done_today(self, user_id):
+        """Builds finished since midnight in Dieter's home time zone, newest first."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        start = datetime.now(ZoneInfo(PICKER_ZONE)).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        rows = self._conn().execute(
+            "SELECT b.chat_id, b.model, b.pull_request, c.title FROM dieter_chat_builds b "
+            "LEFT JOIN dieter_chats c ON c.id = b.chat_id "
+            "WHERE b.user_id = ? AND b.status = 'replied' AND b.created_at >= ? ORDER BY b.id DESC LIMIT 8",
+            (user_id, start))
+        return [dict(r) for r in rows.fetchall()]
+
     def latest(self, chat_id):
         """This conversation's newest build, with its status in words (a run that never called back: didn't finish)."""
         row = self._conn().execute(

@@ -496,6 +496,7 @@ def _now_for(user, admin_user, for_you):
 
     parts = {}
     for name, fn in (("builds", lambda: chat_routes.builds().running(user)),
+                     ("completed", lambda: chat_routes.builds().done_today(user)),
                      ("for_you", for_you),
                      ("questions", lambda: board("questions")),
                      ("startables", lambda: startables(user, admin_user)),
