@@ -110,6 +110,11 @@ def check_in():
                            races=plan.race_bests(store().settings()))
     except Exception as exc:
         print(f"Warning: recovery check-in failed: {exc!r}")
+    try:
+        if not _viewing.get() and get_current_user_id():
+            label_store().prompt_new(notify_routes.store())
+    except Exception as exc:
+        print(f"Warning: label prompt failed: {exc!r}")
 
 
 def tick(user_id):
@@ -592,6 +597,11 @@ def labels_add_day(day: str = Form("")):
 def labels_save(workout_id: int, session_type: str = Form(""), reps: str = Form(""), rep_metres: str = Form(""),
                 reps_unsure: str = Form(""), note: str = Form("")):
     _labels(label_store().save, workout_id, session_type, reps, rep_metres, bool(reps_unsure), note)
+    try:
+        from core.notify import routes as notify_routes
+        notify_routes.store().done_kind(get_current_user_id(), "labels")
+    except Exception as exc:
+        print(f"Warning: label prompt not cleared: {exc!r}")
     return back(f"{BASE}/labels?saved=1")
 
 

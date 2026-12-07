@@ -130,6 +130,33 @@ class LabelTests(unittest.TestCase):
         with self.assertRaises(labels.Invalid):
             self.store.queue_day("2026-03-04")
 
+    def test_prompts_for_new_runs_only_and_stops_at_target(self):
+        from datetime import date, timedelta
+        from unittest import mock
+        from core.notify.store import NotifyStore
+        notify = NotifyStore(self.db)
+        today = date.today()
+        old = self.run_on((today - timedelta(days=30)).isoformat(), "old")
+        backlog = self.run_on(today.isoformat(), "backlog")
+        self.store.queue_runs(["backlog"])
+        self.run_on(today.isoformat(), "ride", kind="Ride")
+        self.assertEqual(self.store.prompt_new(notify), [])
+        a = self.run_on(today.isoformat(), "a")
+        self.assertEqual(self.store.prompt_new(notify), [a])
+        posted = notify.posted(self.user)
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0]["url"], f"/apps/trainer/labels#run-{a}")
+        self.assertEqual(self.store.prompt_new(notify), [])  # same run: not again
+        b = self.run_on(today.isoformat(), "b")
+        c = self.run_on(today.isoformat(), "c")
+        self.assertEqual(sorted(self.store.prompt_new(notify)), sorted([b, c]))  # one prompt for both
+        self.assertEqual(len(notify.posted(self.user)), 1)
+        with mock.patch.object(labels, "TARGET_LABELS", 1):
+            self.store.save(backlog, "easy", "0")
+            self.run_on(today.isoformat(), "d")
+            self.assertEqual(self.store.prompt_new(notify), [])
+        self.assertNotIn(old, self.store.prompt_new(notify))
+
 
 class LabelPageTests(unittest.TestCase):
     def test_page_renders(self):
