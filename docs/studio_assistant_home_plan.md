@@ -16,6 +16,10 @@ Now screen and Board files, so building it earlier would collide).
 Parts of existing apps; no new app and no new tables. The homepage list reads For you (`core/notify`), which
 already collects "what needs him" from each app.
 
+Decision 1 answered (Dec 7): keep the name "Now". Step 1 and the Board-top part of step 2 are built: Now lives at
+`/apps/issues/now` (code in `core/now.py` and `apps/issues/routes.py`; Assistant registers what the Board knows with
+`core.now.register`), and `/apps/assistant/now...` redirects. Steps 3 and 4 wait for decision 3.
+
 ## Steps (each its own pull request, in this order)
 
 1. **Move Now to Studio.** The page, its buttons and its data address move from `/apps/assistant/now...` to

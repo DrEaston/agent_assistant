@@ -1,8 +1,8 @@
 {% extends "layout.html" %}
 {% import "components.html" as ui %}
-{% block title %}Now{% endblock %}
+{% block title %}Now · Studio{% endblock %}
 {% block content %}
-{{ ui.page_header("Now", crumbs=(("Dieter", "/"),), tabs=tabs, current=current,
+{{ ui.page_header("Now", crumbs=(("Dieter", "/"), ("Studio", "/apps/issues")),
     sub="What needs you, what's running, and what's ready to start.") }}
 <main class="wrap">
   {% call ui.section("Needs you" ~ (" · " ~ now.needs_summary if now.needs_summary else "")) %}
@@ -16,7 +16,7 @@
         {% if n.preview %}<a href="{{ n.preview }}">Open preview</a>{% endif %}
         {% if n.minutes %}<div class="small muted">about {{ n.minutes }} min</div>{% endif %}
         {% if n.answer_project %}
-        <form method="post" action="/apps/assistant/now/answer" class="row">
+        <form method="post" action="/apps/issues/now/answer" class="row">
           <input type="hidden" name="project_id" value="{{ n.answer_project }}">
           <label class="visually-hidden" for="answer-{{ n.answer_project }}">Your answer</label>
           <input class="grow" type="text" id="answer-{{ n.answer_project }}" name="answer" required maxlength="2000" placeholder="Your answer">
@@ -36,20 +36,20 @@
 
   {% call ui.section("Keep Claude working · " ~ ("on" if always_on.on else "off")) %}
   <div class="card stack">
-    <form method="post" action="/apps/assistant/now/keep-working" class="row">
+    <form method="post" action="/apps/issues/now/keep-working" class="row">
       <input type="hidden" name="on" value="{{ '0' if always_on.on else '1' }}">
       <div class="grow small muted">{% if always_on.on %}Up to 3 builds run day and night; each picks the next ready thing.{% else %}Claude only works on what you start.{% endif %}</div>
       <button type="submit">{{ "Turn off" if always_on.on else "Turn on" }}</button>
     </form>
     {% if always_on.paused %}<div class="small">{{ always_on.paused }}</div>{% endif %}
     {% if stuck %}
-    <form method="post" action="/apps/assistant/now/unstick" class="row">
+    <form method="post" action="/apps/issues/now/unstick" class="row">
       <div class="grow small">Skipped until you look (failed twice): {{ stuck|join(", ") }}</div>
       <button type="submit" class="quiet">Claude was out: try again</button>
     </form>
     {% endif %}
     {% if always_on.on and always_on.credits_reminder %}
-    <form method="post" action="/apps/assistant/now/credits-reminder" class="row">
+    <form method="post" action="/apps/issues/now/credits-reminder" class="row">
       <div class="grow small muted">Usage credits are on: overnight builds may spend them. Turn them off at claude.ai (Settings, Usage).</div>
       <button type="submit">Done</button>
     </form>
@@ -58,7 +58,7 @@
   {% endcall %}
 
   {% call ui.section("Running" ~ (" · " ~ now.running|length if now.running else "")) %}
-  <form method="post" action="/apps/assistant/now/codex-handoff" class="row">
+  <form method="post" action="/apps/issues/now/codex-handoff" class="row">
     <div class="grow small muted">Claude out of usage? Codex on your PC carries on with what Claude couldn't finish today.</div>
     <button type="submit">Hand everything to Codex</button>
   </form>
