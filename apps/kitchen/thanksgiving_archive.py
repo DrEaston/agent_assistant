@@ -169,6 +169,41 @@ def dish_page(request: Request, dish_id: int):
                    private=private)
 
 
+def recipe_title(dish):
+    """The dish's name, with its batch size when it wasn't the recipe as written ("Pumpkin pie (Double)")."""
+    size = (dish.get("size_label") or "").strip()
+    plain = not size or size.startswith(("As written", "Full"))
+    return dish["name"] if plain else f"{dish['name']} ({size.split(' · ')[0]})"
+
+
+def save_to_recipes(user_id, dish_ref):
+    """Copy one archived dish into Kitchen's recipe library, at the size it was cooked. dish_ref: id or part of the
+    name. Saving the same dish twice gives back the recipe already saved. Returns {"recipe_id", "title", "url"}."""
+    found = saved(user_id)
+    if not found:
+        raise ValueError("Thanksgiving hasn't been saved here.")
+    _, dishes, _ = found
+    ref = str(dish_ref or "").strip().lower()
+    dish = next((d for d in dishes if str(d["id"]) == ref), None) or next(
+        (d for d in dishes if ref and ref in (d.get("name") or "").lower() and d.get("category") != "prep"), None)
+    if not dish or dish.get("category") == "prep":
+        raise ValueError(f"No Thanksgiving dish matches {dish_ref!r}.")
+    if not (dish.get("ingredients_text") or "").strip():
+        raise ValueError(f"{dish['name']} has no recipe (someone else brought it).")
+    title = recipe_title(dish)
+    meal_id = _state["db"].create_saved_recipe_meal(title, dish["ingredients_text"], dish.get("instructions_text") or "")
+    return {"recipe_id": meal_id, "title": title, "url": f"/apps/recipes/meals/{meal_id}"}
+
+
+@router.post("/thanksgiving/menu/{dish_id}/save")
+def save_dish(dish_id: int):
+    try:
+        result = save_to_recipes(get_current_user_id(), dish_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return RedirectResponse(url=result["url"], status_code=303)
+
+
 @router.get("/thanksgiving/{rest:path}", include_in_schema=False)
 def anything_else(rest: str):
     """The planner's other pages (timeline, shopping, cook mode ...) are archived: go to the archive."""
