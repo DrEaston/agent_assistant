@@ -12,13 +12,15 @@ from core.connector.tools import Tool, ToolError, ToolSet, site_url
 
 from . import store as memory_store
 from .store import KINDS, LEVELS, Invalid, MemoryStore
+from .updates import CERTAINTIES, SOURCES as UPDATE_SOURCES, SPEAKERS, TYPES, UpdateStore
 
 ASSISTANTS = ("chatgpt", "claude")
-_state = {"store": None}
+_state = {"store": None, "updates": None}
 
 
 def configure(db):
     _state["store"] = MemoryStore(db)
+    _state["updates"] = UpdateStore(db)
 
 
 def store():
@@ -93,6 +95,12 @@ def forget(args):
     return {"forgotten": {"note_id": note["id"], "kind": note["kind"]}, "message": "Deleted from his memory."}
 
 
+def submit_update(args):
+    store()._conn()  # Ensure the existing note table is ready for dedupe and conflict checks.
+    return _run(lambda: _state["updates"].submit(args.get("source"), args.get("date"), args.get("summary"),
+                                                  args.get("items")))
+
+
 PAGES = [Page("memory.home", "Memory", "Everything Dieter remembers about them; they can change or delete any note.",
               "/memory")]
 
@@ -138,4 +146,30 @@ def tools():
              "Delete a note from Dieter's memory when they ask you to forget it (note_id from memory_list or "
              "memory_search).",
              forget, {"note_id": {"type": "integer"}}, ("note_id",), destructive=True),
+    ])
+
+
+def update_tools():
+    """A separate set because connector tool names are grouped by their public prefix."""
+    return ToolSet("chat", [
+        Tool("chat_update_submit", "Save a meaningful chat update",
+             "After a ChatGPT or Claude conversation changes a goal, decision, preference, plan, constraint, or "
+             "open question, use this only after they say to update Dieter or agree when you ask once. Send a "
+             "concise summary, never a transcript. Preserve who said each item. Assistant recommendations remain "
+             "suggestions; uncertain items wait for review; conflicts never overwrite confirmed information. "
+             "Private or restricted items require explicit consent in this chat.",
+             submit_update,
+             {"source": {"type": "string", "enum": list(UPDATE_SOURCES)},
+              "date": {"type": "string", "description": "Conversation date, YYYY-MM-DD."},
+              "summary": {"type": "string", "description": "A short description of what changed, not a transcript."},
+              "items": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "object",
+                        "properties": {"text": {"type": "string"},
+                                       "speaker": {"type": "string", "enum": sorted(SPEAKERS)},
+                                       "type": {"type": "string", "enum": sorted(TYPES)},
+                                       "expires": {"type": "string", "description": "Required for temporary items."},
+                                       "certainty": {"type": "string", "enum": sorted(CERTAINTIES)},
+                                       "area": {"type": "string", "description": "trainer, kitchen, general, or project:<name>."},
+                                       "level": {"type": "string", "enum": list(LEVELS)}},
+                         "required": ["text", "speaker", "type", "certainty", "area", "level"]}}},
+             ("source", "date", "summary", "items")),
     ])

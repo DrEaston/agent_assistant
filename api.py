@@ -241,6 +241,7 @@ from core.memory import connector as memory_connector, learn as memory_learn, ro
 memory_connector.configure(db)
 app.include_router(memory_routes.router)
 MEMORY_TOOLS = memory_connector.tools()
+CHAT_UPDATE_TOOLS = memory_connector.update_tools()
 # Notifications (core/notify, docs/notifications_plan.md): everything waiting on him, from every app.
 from core.notify import routes as notify_routes, store as notify_store  # noqa: E402
 
@@ -384,6 +385,7 @@ CONNECTOR_TOOLSETS = [
     TRAINER_TOOLS,
     DATA_TOOLS,
     MEMORY_TOOLS,
+    CHAT_UPDATE_TOOLS,
 ]
 
 
