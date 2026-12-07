@@ -118,6 +118,21 @@ class LimitBreakerTests(unittest.TestCase):
         self.assertTrue(self.b.project_eligible(13))
         self.assertIn(build, ("starting", "queued"))
 
+    def test_an_unchanged_empty_project_waits_a_day_or_for_new_activity(self):
+        project = self.db.add_project("An idle project")
+        self.b.start_idle_project(project, "An idle project")
+        build = self.b._latest_for("project_id", project)
+        self.b.update(build["id"], reply="There is nothing to build while this waits on Curtis.")
+        self.b.remember_project_state(build["id"])
+        self.assertFalse(self.b.project_eligible(project))
+        self.db.add_note(project, "Something changed.")
+        self.assertTrue(self.b.project_eligible(project))
+        self.b.remember_project_state(build["id"])
+        self.b._conn().execute("UPDATE dieter_chat_builds SET updated_at = ? WHERE id = ?",
+                               (time.time() - 86401, build["id"]))
+        self.db._commit()
+        self.assertTrue(self.b.project_eligible(project))
+
 
 class HoldBuildSystemTests(unittest.TestCase):
     def pattern(self):
