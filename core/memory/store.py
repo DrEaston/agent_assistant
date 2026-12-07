@@ -34,6 +34,7 @@ import time
 from database import get_current_user_id
 
 from . import crypto
+from . import decisions
 
 KINDS = {"about": "About you", "ongoing": "Ongoing", "moment": "Things we did"}
 LEVELS = {"standard": "Standard", "private": "Private", "restricted": "Restricted"}
@@ -236,6 +237,7 @@ class MemoryStore:
         order = list(KINDS)
         notes = sorted((self._row(r) for r in rows), key=lambda n: order.index(n["kind"]) if n["kind"] in order else 9)
         self._log_reads(notes, "list")
+        self._log_decisions(notes, "retrieved", {"method": "list"})
         return notes
 
     def note(self, note_id, to_check=False):
@@ -268,6 +270,7 @@ class MemoryStore:
                              [(time.time(), n["id"]) for n in found])
             self.db._commit()
         self._log_reads(found, "search")
+        self._log_decisions(found, "retrieved", {"method": "search", "query_terms": len(words)})
         return found
 
     def context(self, max_chars=CONTEXT_CHARS):
@@ -336,6 +339,7 @@ class MemoryStore:
                          "secret_text = ?, text_hash = ? WHERE id = ?",
                          (now, kind, keep, stored, secret, fingerprint, same["id"]))
             self.db._commit()
+            decisions.record(self.db, "merged", same["id"], source, VIA.get(), {"kind": kind, "level": keep})
             return dict(self._row(conn.execute("SELECT * FROM dieter_memory WHERE id = ?", (same["id"],)).fetchone()),
                         already=True)
         stored, secret, fingerprint = self._stored(text, level)
@@ -343,6 +347,7 @@ class MemoryStore:
                            "secret_text, text_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (user, kind, stored, source, now, now, level, secret, fingerprint))
         self.db._commit()
+        decisions.record(self.db, "saved", cur.lastrowid, source, VIA.get(), {"kind": kind, "level": level})
         self._trim(conn, user)
         return self._row(conn.execute("SELECT * FROM dieter_memory WHERE id = ?", (cur.lastrowid,)).fetchone())
 
@@ -354,10 +359,11 @@ class MemoryStore:
             return False
         stored, secret, fingerprint = self._stored(text, level)
         now = time.time()
-        conn.execute("INSERT INTO dieter_memory (user_id, kind, text, source, created_at, updated_at, level, "
+        cur = conn.execute("INSERT INTO dieter_memory (user_id, kind, text, source, created_at, updated_at, level, "
                      "secret_text, text_hash) VALUES (?, ?, ?, 'learned', ?, ?, ?, ?, ?)",
                      (user, kind, stored, now, now, level, secret, fingerprint))
         self.db._commit()
+        decisions.record(self.db, "saved", cur.lastrowid, "learned", VIA.get(), {"kind": kind, "level": level})
         self._trim(conn, user)
         return True
 
@@ -374,6 +380,8 @@ class MemoryStore:
         conn.execute("UPDATE dieter_memory SET text = ?, secret_text = ?, text_hash = ?, level = ?, updated_at = ? "
                      "WHERE id = ?", (stored, secret, fingerprint, level, time.time(), note["id"]))
         self.db._commit()
+        decisions.record(self.db, "replaced", note["id"], note.get("source"), VIA.get(),
+                         {"kind": note["kind"], "level": level})
         return self.note(note["id"])
 
     def edit(self, note_id, text, kind=None, keep=False, level=None):
@@ -391,6 +399,8 @@ class MemoryStore:
                      (stored, secret, fingerprint, clean_kind(kind or note["kind"]), level, time.time(),
                       0 if keep else note["needs_review"], note["id"]))
         self.db._commit()
+        decisions.record(self.db, "corrected", note["id"], "you", VIA.get(),
+                         {"kind": clean_kind(kind or note["kind"]), "level": level, "confirmed": bool(keep)})
         return self.note(note["id"], to_check=True)
 
     def keep(self, note_id):
@@ -399,6 +409,8 @@ class MemoryStore:
         conn = self._conn()
         conn.execute("UPDATE dieter_memory SET needs_review = 0, updated_at = ? WHERE id = ?", (time.time(), note["id"]))
         self.db._commit()
+        decisions.record(self.db, "confirmed", note["id"], "you", VIA.get(),
+                         {"kind": note["kind"], "level": note["level"]})
         return self.note(note["id"])
 
     def forget(self, note_id, to_check=False):
@@ -410,6 +422,8 @@ class MemoryStore:
         conn.execute("UPDATE dieter_memory SET deleted = 1, deleted_at = ?, text = '', secret_text = '', "
                      "text_hash = ? WHERE id = ?", (time.time(), fingerprint, note["id"]))
         self.db._commit()
+        decisions.record(self.db, "deleted", note["id"], "you" if on_page() else note.get("source"), VIA.get(),
+                         {"kind": note["kind"], "level": note["level"]})
         return {k: note[k] for k in ("id", "kind", "level")}
 
     def _trim(self, conn, user):
@@ -472,6 +486,13 @@ class MemoryStore:
             self.db._commit()
         except Exception as exc:
             print(f"Warning: memory access log failed: {exc!r}")
+
+    def _log_decisions(self, notes, action, details=None):
+        """Track model/assistant retrievals. His own Memory page is inspection, not a retrieval decision."""
+        if on_page() or (VIA.get() == "pass" and not decisions.MODEL_PROVIDER.get()):
+            return
+        for note in notes:
+            decisions.record(self.db, action, note.get("id"), note.get("source"), VIA.get(), details)
 
     def access_log(self, limit=30):
         rows = self._conn().execute(
