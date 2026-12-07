@@ -43,7 +43,7 @@ def held(number=42, conclusion="success"):
 class HeldMergeTests(unittest.TestCase):
     def test_sync_posts_each_hold_with_push_and_closes_stale_items(self):
         notify = Notifications()
-        notify.post(1, "studio", "merge:9", "Old", kind="merge")
+        notify.post(1, "studio", "merge:9", "Old", kind="merge", url="/apps/issues/merges/9")
         pull = held()
 
         def request(method, path, **kwargs):
@@ -56,6 +56,14 @@ class HeldMergeTests(unittest.TestCase):
         self.assertTrue(item["push"])
         self.assertIn("Unblocks #81", item["body"])
         self.assertIn("merge:9", notify.done_keys)
+
+    def test_sync_does_not_close_an_ordinary_ready_to_merge_item(self):
+        notify = Notifications()
+        notify.post(1, "studio", "merge:8", "Ready", kind="merge", url="https://github.com/example/pull/8")
+
+        merges.sync(notify, 1, lambda method, path, **kwargs: Response(data=[]))
+
+        self.assertNotIn("merge:8", notify.done_keys)
 
     def test_detail_only_allows_merge_after_tests_pass(self):
         pull = held(conclusion="failure")

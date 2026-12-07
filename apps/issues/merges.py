@@ -67,7 +67,8 @@ def sync(notify, user_id, request=_request):
         posted += bool(post(notify, user_id, pull["number"], pull.get("title") or "Pull request",
                             _plain_words(pull), minutes=3, held=True))
     for item in notify.posted(user_id):
-        if item.get("kind") == "merge" and int(item["key"].split(":", 1)[1]) not in held:
+        if (item.get("kind") == "merge" and str(item.get("url") or "").startswith("/apps/issues/merges/")
+                and int(item["key"].split(":", 1)[1]) not in held):
             notify.done(user_id, item["key"])
     return posted
 
