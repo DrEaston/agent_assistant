@@ -953,42 +953,6 @@ class Database:
         self.close()
         return user
 
-    def search_trainer_coaches(self, query="", limit=25):
-        """Find users who selected coach mode by name or email."""
-        search = (query or "").strip()
-        active_user_id = self._active_user_id()
-        pattern = f"%{search}%"
-        self.connect()
-        cursor = self.conn.cursor()
-        search_clause = ""
-        params = [active_user_id or 0]
-        if search:
-            search_clause = """
-              AND (
-                  users.display_name LIKE ? COLLATE NOCASE
-                  OR users.email LIKE ? COLLATE NOCASE
-              )
-            """
-            params.extend([pattern, pattern])
-        params.append(limit)
-        cursor.execute(
-            f"""
-            SELECT users.id, users.email, users.display_name
-            FROM users
-            JOIN trainer_profiles ON trainer_profiles.user_id = users.id
-            WHERE users.status = 'active'
-              AND trainer_profiles.mode = 'coach'
-              AND users.id != ?
-              {search_clause}
-            ORDER BY users.display_name COLLATE NOCASE, users.email COLLATE NOCASE
-            LIMIT ?
-            """,
-            params,
-        )
-        users = cursor.fetchall()
-        self.close()
-        return users
-
     def get_users_by_role(self, role):
         """Get active users by role."""
         self.connect()
@@ -3713,94 +3677,6 @@ class Database:
         self._commit()
         self.close()
 
-    def grant_trainer_coach(self, coach_user_id, permission="view"):
-        """Allow another user to view the active athlete's Trainer data."""
-        athlete_user_id = self._active_user_id()
-        if not athlete_user_id or not coach_user_id or athlete_user_id == coach_user_id:
-            return
-        coach = self.get_trainer_profile(coach_user_id)
-        if not coach or coach["mode"] != "coach":
-            return
-        permission = permission if permission in {"view", "assign"} else "view"
-        self.connect()
-        cursor = self.conn.cursor()
-        cursor.execute(
-            """
-            INSERT INTO trainer_coach_grants
-                (athlete_user_id, coach_user_id, permission, status, granted_at, revoked_at, updated_at)
-            VALUES (?, ?, ?, 'active', CURRENT_TIMESTAMP, '', CURRENT_TIMESTAMP)
-            ON CONFLICT(athlete_user_id, coach_user_id) DO UPDATE SET
-                permission = excluded.permission,
-                status = 'active',
-                granted_at = CURRENT_TIMESTAMP,
-                revoked_at = '',
-                updated_at = CURRENT_TIMESTAMP
-            """,
-            (athlete_user_id, coach_user_id, permission),
-        )
-        self._commit()
-        self.close()
-
-    def revoke_trainer_coach(self, grant_id):
-        """Remove a coach grant owned by the active athlete."""
-        athlete_user_id = self._active_user_id()
-        self.connect()
-        cursor = self.conn.cursor()
-        cursor.execute(
-            """
-            UPDATE trainer_coach_grants
-            SET status = 'revoked',
-                revoked_at = CURRENT_TIMESTAMP,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ? AND athlete_user_id = ?
-            """,
-            (grant_id, athlete_user_id),
-        )
-        self._commit()
-        self.close()
-
-    def get_trainer_coach_grants_for_athlete(self):
-        """List active coach grants for the active athlete."""
-        athlete_user_id = self._active_user_id()
-        self.connect()
-        cursor = self.conn.cursor()
-        cursor.execute(
-            """
-            SELECT trainer_coach_grants.*, users.email, users.display_name
-            FROM trainer_coach_grants
-            JOIN users ON users.id = trainer_coach_grants.coach_user_id
-            WHERE trainer_coach_grants.athlete_user_id = ?
-              AND trainer_coach_grants.status = 'active'
-            ORDER BY trainer_coach_grants.updated_at DESC
-            """,
-            (athlete_user_id,),
-        )
-        rows = cursor.fetchall()
-        self.close()
-        return rows
-
-    def get_trainer_athletes_for_coach(self):
-        """List athletes who granted the active user coach visibility."""
-        coach_user_id = self._active_user_id()
-        self.connect()
-        cursor = self.conn.cursor()
-        cursor.execute(
-            """
-            SELECT trainer_coach_grants.*, users.email, users.display_name,
-                   trainer_profiles.mode
-            FROM trainer_coach_grants
-            JOIN users ON users.id = trainer_coach_grants.athlete_user_id
-            LEFT JOIN trainer_profiles ON trainer_profiles.user_id = users.id
-            WHERE trainer_coach_grants.coach_user_id = ?
-              AND trainer_coach_grants.status = 'active'
-            ORDER BY users.display_name COLLATE NOCASE, users.email COLLATE NOCASE
-            """,
-            (coach_user_id,),
-        )
-        rows = cursor.fetchall()
-        self.close()
-        return rows
-
     def can_view_trainer_user(self, athlete_user_id):
         """Return whether the active user can view another athlete's Trainer data."""
         viewer_id = self._active_user_id()
@@ -3816,29 +3692,6 @@ class Database:
             WHERE athlete_user_id = ?
               AND coach_user_id = ?
               AND status = 'active'
-              AND trainer_profiles.mode = 'coach'
-            """,
-            (athlete_user_id, viewer_id),
-        )
-        row = cursor.fetchone()
-        self.close()
-        return bool(row)
-
-    def can_coach_assign_trainer_user(self, athlete_user_id):
-        """Return whether the active coach can assign workouts to an athlete."""
-        viewer_id = self._active_user_id()
-        if not viewer_id or viewer_id == athlete_user_id:
-            return False
-        self.connect()
-        cursor = self.conn.cursor()
-        cursor.execute(
-            """
-            SELECT 1
-            FROM trainer_coach_grants
-            JOIN trainer_profiles ON trainer_profiles.user_id = trainer_coach_grants.coach_user_id
-            WHERE trainer_coach_grants.athlete_user_id = ?
-              AND trainer_coach_grants.coach_user_id = ?
-              AND trainer_coach_grants.status = 'active'
               AND trainer_profiles.mode = 'coach'
             """,
             (athlete_user_id, viewer_id),
