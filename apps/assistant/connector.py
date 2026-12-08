@@ -179,7 +179,16 @@ def _date(value):
 def _todo(item):
     return {"id": item["id"], "title": item.get("title") or "", "date": (item.get("scheduled_for") or "")[:10],
             "notes": item.get("notes") or "", "done": item.get("status") == "done",
-            "project": item.get("project_name") or ""}
+            "project": item.get("project_name") or "", "url": item.get("url") or ""}
+
+
+def _todo_url(value):
+    """A local Dieter path or an ordinary web address; empty clears it."""
+    text = str(value or "").strip()[:2000]
+    if text and not ((text.startswith("/") and not text.startswith("//")) or
+                     text.startswith("https://") or text.startswith("http://")):
+        raise ToolError("A to-do link must start with /, https://, or http://.")
+    return text
 
 
 def list_todos(args):
@@ -216,6 +225,7 @@ def add_todo(args):
     if not title:
         raise ToolError("What's the to-do?")
     todo_id = db().add_scheduler_item(title, scheduled_for=_date(args.get("date")), notes=str(args.get("notes") or "")[:2000],
+                                      url=_todo_url(args.get("url")),
                                       source="dieter")
     return _todo(dict(db().get_scheduler_item(todo_id)))
 
@@ -224,7 +234,8 @@ def update_todo(args):
     item = _owned_todo(args.get("todo_id"))
     db().update_scheduler_item(item["id"], title=(str(args["title"])[:200] if args.get("title") else None),
                                scheduled_for=(_date(args["date"]) if "date" in args else None),
-                               notes=(str(args["notes"])[:2000] if "notes" in args else None))
+                               notes=(str(args["notes"])[:2000] if "notes" in args else None),
+                               url=(_todo_url(args["url"]) if "url" in args else None))
     return _todo(dict(db().get_scheduler_item(item["id"])))
 
 
@@ -530,10 +541,12 @@ def tools():
               "question": {"type": "string"},
               "status": {"type": "string", "enum": ["started", "finished"], "description": "started = show it running."}},
              ("project",), claude_only=True),
-        Tool("assistant_add_todo", "Add a to-do", "A to-do or reminder, optionally on a date.", add_todo,
-             {"title": {"type": "string"}, "date": DATE, "notes": {"type": "string"}}, ("title",)),
-        Tool("assistant_update_todo", "Change a to-do", "New title, date (empty clears it) or notes.", update_todo,
-             dict(TODO_ID, title={"type": "string"}, date=DATE, notes={"type": "string"}), ("todo_id",)),
+        Tool("assistant_add_todo", "Add a to-do", "A to-do or reminder, optionally with a date and a link to do it.", add_todo,
+             {"title": {"type": "string"}, "date": DATE, "notes": {"type": "string"},
+              "url": {"type": "string", "description": "Dieter path or web address where Curtis does it."}}, ("title",)),
+        Tool("assistant_update_todo", "Change a to-do", "New title, date (empty clears it), notes, or link.", update_todo,
+             dict(TODO_ID, title={"type": "string"}, date=DATE, notes={"type": "string"},
+                  url={"type": "string", "description": "Dieter path or web address; empty clears it."}), ("todo_id",)),
         Tool("assistant_complete_todo", "Finish a to-do", "Mark a to-do done (done false reopens it).", complete_todo,
              dict(TODO_ID, done={"type": "boolean"}), ("todo_id",)),
         Tool("assistant_repo_files", "List a project repo's folder",
