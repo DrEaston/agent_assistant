@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from core.connector.tools import Tool, ToolError, ToolSet, site_url
 from database import get_current_user_id
 
-from . import clock, coach, labels, plan, recovery, routes, runpage, speed, strava
+from . import clock, coach, injuries, labels, plan, recovery, routes, runpage, speed, strava
 
 CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools). Recovery check-ins: when you've asked how he's recovering
 (your first message in the conversation) and he answers, reply like a training partner: brief, warm, and ask one
@@ -411,6 +411,25 @@ def recent_recovery(args):
                                          limit=max(1, min(int(args.get("limit") or 10), 50)))}
 
 
+def injury_record(args):
+    """Idempotently capture one symptom, intervention, or response statement."""
+    user = _user()
+    allowed = ("source_id", "reporter", "observed_start", "observed_end", "observed_precision",
+               "body_location", "laterality", "symptom", "severity", "severity_min", "severity_max",
+               "severity_unit", "trend", "training_effect", "context", "intervention_text",
+               "intervention_label", "response_text", "response_label", "interpretation_status", "uncertainty",
+               "episode_id", "workout_ids", "link_basis", "supersedes_id")
+    try:
+        observation_id, created = injuries.record(
+            routes._state["db"], user, args.get("statement"), args.get("source_kind") or "assistant",
+            reported_at=args.get("reported_at"), **{key: args.get(key) for key in allowed if key in args})
+    except injuries.Invalid as exc:
+        raise ToolError(str(exc)) from None
+    return {"observation_id": observation_id, "created": created,
+            "message": "Saved the original statement and its timing separately." if created
+                       else "That source statement was already saved; no duplicate was made."}
+
+
 def queue_for_labels(args):
     """Capstone: put runs on his blind labelling page. Returns counts only, never what Dieter found on them."""
     _user()
@@ -518,6 +537,35 @@ def tools():
              save_recovery, {"answer": {"type": "string"},
                              "read": {"type": "string", "enum": list(recovery.READS)},
                              "where": {"type": "string"}}, required=("answer",)),
+        Tool("trainer_injury_record", "Record an injury or symptom update",
+             "Save one health/training statement exactly once, preserving the original words and provenance. Use "
+             "for a symptom, trend, intervention or response the person just reported or an authorized assistant "
+             "actually retrieved. observed_start/end say when it happened; reported_at says when it was told. "
+             "Never invent a time, severity, workout link or resolution: omit it and explain material uncertainty. "
+             "This records evidence, not a diagnosis or a claim that training caused it.",
+             injury_record, {
+                 "statement": {"type": "string", "description": "The person's original words."},
+                 "source_kind": {"type": "string", "description": "assistant, recovery_checkin, reflection, etc."},
+                 "source_id": {"type": "string", "description": "Stable source reference, when available."},
+                 "reported_at": {"type": "string", "description": "ISO report time; defaults to now."},
+                 "observed_start": {"type": "string", "description": "ISO date/time when observed, if known."},
+                 "observed_end": {"type": "string"},
+                 "observed_precision": {"type": "string", "enum": list(injuries.PRECISIONS)},
+                 "body_location": {"type": "string"},
+                 "laterality": {"type": "string", "enum": list(injuries.LATERALITIES)},
+                 "symptom": {"type": "string"}, "severity": {"type": "number"},
+                 "severity_min": {"type": "number"}, "severity_max": {"type": "number"},
+                 "severity_unit": {"type": "string"},
+                 "trend": {"type": "string", "enum": list(injuries.TRENDS)},
+                 "training_effect": {"type": "string"},
+                 "context": {"type": "string", "enum": list(injuries.CONTEXTS)},
+                 "intervention_text": {"type": "string"}, "intervention_label": {"type": "string"},
+                 "response_text": {"type": "string"}, "response_label": {"type": "string"},
+                 "interpretation_status": {"type": "string", "enum": list(injuries.STATUSES)},
+                 "uncertainty": {"type": "string"}, "episode_id": {"type": "integer"},
+                 "workout_ids": {"type": "array", "items": {"type": "string"}},
+                 "link_basis": {"type": "string", "enum": list(injuries.LINK_BASES)},
+                 "supersedes_id": {"type": "integer"}}, required=("statement",)),
         Tool("trainer_recovery", "How he's felt lately",
              "His latest recovery check-ins: when, what he said, the read (fresh / a bit tired / sore / hurting), "
              "where it hurt, and the runs they followed.",

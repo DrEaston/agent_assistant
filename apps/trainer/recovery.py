@@ -19,7 +19,7 @@ import time
 from datetime import date, timedelta
 from urllib.parse import quote
 
-from . import clock, speed
+from . import clock, injuries, speed
 
 BIG_POINTS = 150
 BIG_WITHIN_DAYS = 2
@@ -173,6 +173,13 @@ def save(db, notify, user_id, answer, read="", where=""):
                            (user_id, now, now, answer, read, " ".join(str(where or "").split())[:200]))
         checkin_id = cur.lastrowid
     db._commit()
+    # Recovery stays the familiar check-in record. Symptom-bearing answers also
+    # become first-class evidence; a repeat adapter call is harmless by source id.
+    if read in ("sore", "hurting") or where:
+        injuries.record(db, user_id, answer, "recovery_checkin", reported_at=now,
+                        source_id=str(checkin_id), body_location=where,
+                        symptom=read if read in ("sore", "hurting") else "soreness",
+                        observed_precision="unknown", uncertainty="Observed time was not stated.")
     if notify is not None:
         notify.done(user_id, f"recovery:{checkin_id}")
     return checkin_id
