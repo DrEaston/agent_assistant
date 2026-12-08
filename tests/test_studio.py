@@ -101,8 +101,16 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(StudioStore(self.db).report(report_id)["status"], "done")
         self.assertIn("Drafted title", self.client.get("/apps/issues?show=done").text)
         self.assertEqual(self.client.post(f"/apps/issues/{report_id}/status", data={"status": "bogus"}).status_code, 400)
-        self.client.post(f"/apps/issues/{report_id}/delete")
+        self.assertEqual(self.client.post(f"/apps/issues/{report_id}/delete").status_code, 400)  # needs the typed word
+        self.assertIsNotNone(StudioStore(self.db).report(report_id))
+        self.client.post(f"/apps/issues/{report_id}/delete", data={"confirm": "delete"})
         self.assertIsNone(StudioStore(self.db).report(report_id))
+        # soft delete: the row is still there, listed under Deleted, and can be restored
+        self.assertEqual(len(self.db.connect().execute("SELECT id FROM app_feedback_reports").fetchall()), 1)
+        self.assertIn("Drafted title", self.client.get("/apps/issues?show=deleted").text)
+        self.assertNotIn("Drafted title", self.client.get("/apps/issues?show=done").text)
+        self.client.post(f"/apps/issues/{report_id}/restore")
+        self.assertIsNotNone(StudioStore(self.db).report(report_id))
 
     def test_phone_review_is_private_resumable_and_completes(self):
         review_id = routes.review_store().put(7, "studio", "60", "Check test answers", [

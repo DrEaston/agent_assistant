@@ -126,6 +126,17 @@ def build_api(number, token, suffix="", body=None):
         return json.load(response)
 
 
+def heartbeat(number, token, stop, every=60, post=None):
+    """While a build runs, tell Dieter once a minute that this worker is alive (so it never shows as offline
+    mid-build, and Claude doesn't take its queue)."""
+    post = post or (lambda: build_api(number, token, body={"status": "working"}))
+    while not stop.wait(every):
+        try:
+            post()
+        except Exception:
+            pass
+
+
 def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline):
     """Drive one App Server turn and forward Dieter redirects while it runs."""
     sequence = 0
@@ -284,6 +295,8 @@ def build(number, runner=run, token=None, repo="", local_repo=""):
     env = {**os.environ, "BUILD_ID": str(number), "DIETER_BUILD_TOKEN": token, "DIETER_URL": DIETER,
            "GITHUB_REPOSITORY": repo or REPO}
     script = SCRIPT
+    stop_beat = threading.Event()
+    threading.Thread(target=heartbeat, args=(number, token, stop_beat), daemon=True).start()
     try:
         if runner(["git", "worktree", "add", "--detach", str(worktree), base], clone).returncode != 0:
             return "no-worktree"
@@ -329,6 +342,7 @@ def build(number, runner=run, token=None, repo="", local_repo=""):
         report_failure(number, tail, token)
         return "failed"
     finally:
+        stop_beat.set()
         runner(["git", "worktree", "remove", "--force", str(worktree)], clone)
         shutil.rmtree(worktree, ignore_errors=True)
         if repo or local_repo:
