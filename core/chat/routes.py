@@ -423,10 +423,10 @@ def _ask_from_report_reply(build, reply, question):
 REPORT_STATUSES = ("done", "waiting", "in_progress", "needs_session")
 
 
-def _apply_report_status(build, report_status, note, asked, merged_pull_request=None):
+def _apply_report_status(build, report_status, note, asked, merged_pull_request=None, execution_requirements=None):
     """A report build says where the report stands: "done" (all of it is live; only when this build has no pull request
     of its own still open), "waiting" (only if a question for him is open: asked is that question; otherwise the report
-    stays In progress), "needs_session" (the next step can only run in a laptop session), or "in_progress". Never
+    stays In progress), legacy "needs_session" (treated as agent work), or "in_progress". Never
     raises."""
     status = str(report_status or "").strip().lower()
     if status not in REPORT_STATUSES:
@@ -449,10 +449,13 @@ def _apply_report_status(build, report_status, note, asked, merged_pull_request=
                 return "done"
             if status == "waiting" and asked:
                 return "waiting"  # ask() already set it
+            if execution_requirements is not None:
+                store.set_execution_requirements(report["id"], execution_requirements)
             if status == "needs_session":
-                store.set_status(report["id"], "needs_session",
-                                 note or "Needs a session on your laptop for the next step.")
-                return "needs_session"
+                store.set_execution_requirements(report["id"], ["pc_repo"])
+                store.set_status(report["id"], "in_progress",
+                                 note or "The next step needs a capable worker on the PC.")
+                return "in_progress"
             if report["status"] == "waiting" and not report.get("open_questions"):
                 store.set_status(report["id"], "in_progress", note or "Next step is Claude's, not his.")
             elif note:
@@ -588,7 +591,8 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
             says = str(body.get("report_status") or "").strip().lower()
             asked = None if says in ("done", "in_progress") else \
                 _ask_from_report_reply(done, body.get("reply"), body.get("question"))
-            _apply_report_status(done, says, body.get("status_note"), asked, body.get("merged_pull_request"))
+            _apply_report_status(done, says, body.get("status_note"), asked, body.get("merged_pull_request"),
+                                 body.get("execution_requirements"))
     if done and done["status"] in ("replied", "failed"):
         # A Codex build can run longer than the worker heartbeat window. Its callback proves the worker is live;
         # refresh that heartbeat before Always on looks for room, so the next ready item is queued immediately.
