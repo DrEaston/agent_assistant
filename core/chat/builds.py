@@ -259,7 +259,9 @@ class Builds:
                                  ("chained", "INTEGER DEFAULT 0"), ("chain_done", "INTEGER DEFAULT 0"),
                                  ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0"),
                                  ("nothing_built", "INTEGER DEFAULT 0"), ("project_state", "TEXT DEFAULT ''"),
-                                 ("model", "TEXT DEFAULT 'claude'")):
+                                 ("model", "TEXT DEFAULT 'claude'"),
+                                 ("report_done_after_merge", "INTEGER DEFAULT 0"),
+                                 ("report_done_note", "TEXT DEFAULT ''")):
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
             self.db._commit()
@@ -934,7 +936,7 @@ class Builds:
                 if self.chain_paused(build["report_id"]):
                     continue
                 try:
-                    if next_step(build["report_id"]):
+                    if next_step(build):
                         started += 1
                 except Exception as exc:
                     try:
