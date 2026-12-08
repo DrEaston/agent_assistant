@@ -13,7 +13,7 @@
   {% for r in p.readings %}<div class="card stack"><div class="row spread"><strong>{{ r.product_pool }}</strong><span class="pill">{{ r.freshness }}</span></div>
   <div class="small muted">{{ r.product|replace('_', ' ')|title }} · {{ r.usage_kind|replace('_', ' ')|title }} · {{ r.period_kind|title }}</div>
   {% if r.availability == "unavailable" %}<p>Unavailable: {{ r.unavailable_reason }}</p>{% elif r.usage_kind == "purchased_credits" %}<div class="stat-value">{{ r.credit_balance }} {{ r.credit_unit }}</div>{% elif r.usage_kind == "api_spend" %}<div class="stat-value">{{ r.currency }} {{ r.spend_amount }}</div>{% else %}<div class="stat-value">{{ r.remaining_percent|round(1) }}% remaining</div><progress max="100" value="{{ r.remaining_percent }}">{{ r.remaining_percent }}%</progress>{% if r.reset_label %}<div class="small">Resets {{ r.reset_label }}</div>{% endif %}{% endif %}
-  <div class="small muted">Manual Usage/Analytics reading · verified {{ r.observed_label }}</div></div>{% else %}{{ ui.empty("No verified readings yet.") }}{% endfor %}</div>
+  <div class="small muted">{{ r.source_label }} · verified {{ r.observed_label }} ({{ r.age_label }})</div></div>{% else %}{{ ui.empty("No verified readings yet.") }}{% endfor %}</div>
   {% if p.unsupported %}<p class="small muted">{% for reason in p.unsupported.values() %}{{ reason }}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}{% endcall %}{% endfor %}
 
   {% call ui.section("Add a verified reading") %}<form method="post" action="/apps/assistant/usage/snapshot" class="card stack">

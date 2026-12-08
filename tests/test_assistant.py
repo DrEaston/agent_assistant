@@ -86,7 +86,7 @@ class AssistantTests(unittest.TestCase):
         page = self.client.get("/apps/assistant/usage").text
         self.assertIn("42.5% remaining", page)
         self.assertIn("Shared agent pool", page)
-        self.assertIn("Manual Usage/Analytics reading", page)
+        self.assertIn("Manual reading", page)
 
         other = self.db.create_user(f"usage-{uuid.uuid4().hex[:8]}@example.com", "Other", "x", "member")
         token = set_current_user_id(other)

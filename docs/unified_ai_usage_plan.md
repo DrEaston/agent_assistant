@@ -141,3 +141,21 @@ chat/Claude Code readings wherever their sources distinguish them, separate subs
 reset and freshness information, and warnings for supported allowances. Unsupported metrics are labelled rather
 than guessed, the current OpenAI monitor still works, and Gemini can be added as another capability and adapter
 without changing the storage model or page structure.
+
+## Automatic local collectors (Studio #112, Dec 8, 2026)
+
+Path 2 above (a documented local file read by the opt-in PC helper) now has two collectors in
+`scripts/collect_ai_usage.py`. Both post through the existing device-token ingestion and keep manual entry as the
+fallback; each reading's source shows on the page (`codex_session_log`, `claude_statusline`, or manual) with its age.
+
+- **Codex**: `python scripts/collect_ai_usage.py --codex` reads the newest `payload.rate_limits` sample Codex wrote
+  to `~/.codex/sessions/**/rollout-*.jsonl` (primary ≈ 5 hours, secondary = weekly, optional credits) and posts
+  used% as remaining%. Schedule it about every 15 minutes (Task Scheduler). It sends a sample only once.
+  It never opens `auth.json` or calls a ChatGPT endpoint.
+- **Claude Code**: set the status line command to `python scripts/collect_ai_usage.py --claude-statusline`. Claude
+  Code passes JSON on stdin; when it includes `rate_limits.five_hour` / `seven_day` (`used_percentage`,
+  `resets_at`) they are posted at most every 2 minutes. Field names are read from Claude Code's documented status
+  line input; if an installed version differs, the script prints plain "Claude" and posts nothing.
+- Cloud builds (claude-code-action) are not covered: no documented output exposes plan usage there.
+- Not yet done: calling `--codex` from `scripts/codex_build_worker.py` after each build (a build-system file, so a
+  separate pull request that waits for him).
