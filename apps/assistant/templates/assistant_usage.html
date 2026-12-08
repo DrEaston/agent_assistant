@@ -27,6 +27,14 @@
   </div>
   {% endcall %}
 
+  {% call ui.section("Report from your PC") %}
+  <div class="card stack">
+    <p>Run <code>python scripts/report_ai_usage.py --setup</code> once, then run it without <code>--setup</code> whenever you copy a reading from OpenAI Usage/Analytics or Codex <code>/status</code>.</p>
+    <p class="small muted">Use a token from Assistant &gt; Tracked repos. Windows stores it in Credential Manager. The helper sends only the fields you enter; it does not read Codex files, the clipboard, or OpenAI sign-in tokens.</p>
+    <a class="button" href="/apps/assistant/repos">Create or manage a device token</a>
+  </div>
+  {% endcall %}
+
   {% call ui.section("Add a verified reading") %}
   <form method="post" action="/apps/assistant/usage/snapshot" class="card stack">
     <p class="small muted">Copy exactly what OpenAI shows in Usage/Analytics. Do not enter a sign-in token.</p>
@@ -43,7 +51,7 @@
   {% endcall %}
 
   {% call ui.section("Warning choices") %}
-  <p class="small muted">These choices are saved now. Notifications are the next planned build.</p>
+  <p class="small muted">Dieter sends each enabled warning once per allowance window.</p>
   {% for period, values in warnings.items() %}
   <form method="post" action="/apps/assistant/usage/warnings" class="card row wrap">
     <input type="hidden" name="period_kind" value="{{ period }}"><strong>{{ period|title }}</strong>
