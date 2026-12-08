@@ -52,7 +52,7 @@ def todo_view(item, today=None):
             when = label
     return {"id": item["id"], "title": item.get("title") or "To-do", "notes": item.get("notes") or "",
             "when": when, "tone": tone, "date": raw, "project": item.get("project_name") or "",
-            "done": item.get("status") == "done"}
+            "done": item.get("status") == "done", "url": item.get("url") or ""}
 
 
 def home_page(*, todos, done, projects, reading, decision_count=0, added=False):
