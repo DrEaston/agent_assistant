@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from apps.trainer import coros, fit, speed, strava
+from apps.trainer import capstone_labels, coros, fit, speed, strava
 from database import Database
 
 MCP = "https://mcpus.coros.com/mcp"
@@ -311,6 +311,8 @@ class CorosTests(unittest.TestCase):
         run = conn.execute("SELECT * FROM trainer_imported_workouts WHERE external_id = 'RUN'").fetchone()
         self.assertEqual((run["title"], run["strava_external_id"], run["perceived_exertion"]),
                          ("Intervals", "42", 7))
+        self.assertEqual(capstone_labels.classify({"title": run["title"], "workout_category": run["workout_category"],
+                                                   "raw_json": run["strava_raw_json"]})["reps"], 6)
         self.assertFalse(conn.execute("SELECT 1 FROM trainer_imported_workouts WHERE source='strava' AND "
                                       "external_id='42'").fetchone())
 

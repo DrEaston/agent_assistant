@@ -55,9 +55,13 @@ def summary(db):
     conn = db.connect()
     columns = {row[1] for row in conn.execute("PRAGMA table_info(trainer_imported_workouts)").fetchall()}
     current = " AND COALESCE(strava_deleted_at, '') = ''" if "strava_deleted_at" in columns else ""
+    linked = " OR (source = 'coros' AND COALESCE(strava_external_id, '') != '')" \
+        if "strava_external_id" in columns else ""
+    raw = "COALESCE(NULLIF(strava_raw_json, '{}'), raw_json)" if "strava_raw_json" in columns else "raw_json"
     rows = conn.execute(
-        "SELECT title, workout_category, raw_json FROM trainer_imported_workouts "
-        "WHERE user_id = ? AND source = 'strava' AND workout_category LIKE 'run%'" + current, (user,)).fetchall()
+        f"SELECT title, workout_category, {raw} AS raw_json FROM trainer_imported_workouts "
+        f"WHERE user_id = ? AND (source = 'strava'{linked}) AND workout_category LIKE 'run%'" + current,
+        (user,)).fetchall()
     counts = Counter(classify(dict(row))["session_type"] for row in rows)
     return {"total": len(rows), "counts": dict(counts)}
 
