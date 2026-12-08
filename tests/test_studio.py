@@ -104,6 +104,45 @@ class StudioTests(unittest.TestCase):
         self.client.post(f"/apps/issues/{report_id}/delete")
         self.assertIsNone(StudioStore(self.db).report(report_id))
 
+    def test_phone_review_is_private_resumable_and_completes(self):
+        review_id = routes.review_store().put(7, "studio", "60", "Check test answers", [
+            {"prompt": "Which tool should answer this?", "proposed": "search"},
+            {"prompt": "Keep this route?", "proposed": {"tool": "files"}},
+        ])
+        with mock.patch.object(routes, "_user_id", return_value=8):
+            self.assertEqual(self.client.get(f"/reviews/{review_id}").status_code, 404)
+        with mock.patch.object(routes, "_user_id", return_value=7):
+            page = self.client.get(f"/reviews/{review_id}")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("0 of 2 checked", page.text)
+            self.assertIn("Keep", page.text)
+            first = routes.review_store().get(review_id, 7)["items"][0]
+            response = self.client.post(f"/reviews/{review_id}/items/{first['id']}",
+                                        data={"decision": "keep"}, follow_redirects=True)
+            self.assertIn("1 of 2 checked", response.text)
+            second = routes.review_store().get(review_id, 7)["items"][1]
+            response = self.client.post(f"/reviews/{review_id}/items/{second['id']}",
+                                        data={"decision": "change", "changed": "calendar"},
+                                        follow_redirects=True)
+            self.assertIn("All 2 checked", response.text)
+
+    def test_connector_review_round_trip_returns_phone_destination(self):
+        report_id = self.add_report()
+        admin = self.db.create_user("curtis@example.com", "Curtis", "x", "admin")
+        token = set_current_user_id(admin)
+        try:
+            created = connector.put_review({"report_id": report_id, "title": "Check answers", "items": [
+                {"prompt": "Use search?", "proposed": "search"},
+            ]})
+            self.assertEqual(created["destination_url"], f"/reviews/{created['review_id']}")
+            item = routes.review_store().get(created["review_id"], admin)["items"][0]
+            routes.review_store().decide(created["review_id"], admin, item["id"], "change", "files")
+            result = connector.get_review({"review_id": created["review_id"]})
+            self.assertTrue(result["complete"])
+            self.assertEqual(result["items"][0]["changed"], "files")
+        finally:
+            reset_current_user_id(token)
+
     def test_old_github_link_still_shows(self):
         report_id = self.add_report()
         conn = self.db.connect()

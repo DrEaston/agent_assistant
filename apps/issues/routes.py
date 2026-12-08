@@ -18,6 +18,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from core import ui
+from core.reviews import Invalid as ReviewInvalid, ReviewStore
 
 from .manifest import APP
 from .store import MAX_PICTURE_BYTES, MAX_PICTURES, PRIORITIES, Invalid, StudioStore
@@ -26,14 +27,15 @@ router = APIRouter()
 BASE = "/apps/issues"
 
 _templates = ui.templates(Path(__file__).parent / "templates")
-_state = {"store": None, "db": None, "require_admin": None, "summarize": None, "areas": ()}
+_state = {"store": None, "reviews": None, "db": None, "require_admin": None, "summarize": None, "areas": ()}
 
 
 def configure(db, require_admin, summarize=None, areas=()):
     """require_admin(request) raises unless the user is an admin.
     summarize(text, page_url, page_title) -> {"title", "area"} drafts a title (falls back to the first line)."""
     store = StudioStore(db)
-    _state.update(store=store, db=db, require_admin=require_admin, summarize=summarize, areas=tuple(areas))
+    _state.update(store=store, reviews=ReviewStore(db), db=db, require_admin=require_admin,
+                  summarize=summarize, areas=tuple(areas))
 
 
 def startup():
@@ -60,6 +62,32 @@ def render(name, request, **context):
 
 def admin(request):
     _state["require_admin"](request)
+
+
+def review_store():
+    return _state["reviews"]
+
+
+@router.get("/reviews/{review_id}")
+def structured_review(request: Request, review_id: int, saved: int = 0):
+    admin(request)
+    review = review_store().get(review_id, _user_id())
+    if not review:
+        raise HTTPException(status_code=404, detail="Review not found")
+    review = review_store().summary(review)
+    current = next((item for item in review["items"] if not item["decision"]), None)
+    return render("structured_review.html", request, review=review, current=current, saved=bool(saved))
+
+
+@router.post("/reviews/{review_id}/items/{item_id}")
+def structured_review_decide(request: Request, review_id: int, item_id: int,
+                             decision: str = Form(...), changed: str = Form("")):
+    admin(request)
+    try:
+        review_store().decide(review_id, _user_id(), item_id, decision, changed.strip())
+    except ReviewInvalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=f"/reviews/{review_id}?saved=1", status_code=303)
 
 
 @router.get(BASE + "/merges/{number}")
