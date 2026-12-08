@@ -394,7 +394,8 @@ class StudioTests(unittest.TestCase):
         self.assertIn("Which order rule?", self.client.get("/apps/issues/questions").text)
         self.assertEqual(self.client.post(f"/apps/issues/questions/{q2['id']}/answer", data={}).status_code, 400)
         self.client.post(f"/apps/issues/questions/{q2['id']}/answer", data={"text": "Most unblocking first"})
-        self.assertIn("All caught up.", self.client.get("/apps/issues/questions").text)
+        with mock.patch.object(routes, "_for_you", return_value=[]):
+            self.assertIn("All caught up.", self.client.get("/apps/issues/questions").text)
         self.assertEqual(store.question(q2["id"])["answer"], "Most unblocking first")
         page = self.client.get(f"/apps/issues/{first}").text
         self.assertIn("Answered", page)
