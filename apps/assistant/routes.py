@@ -125,7 +125,8 @@ def assistant_board(request: Request, kitchen: int = 0):
         p["build_url"] = working.get(p["id"], "")
     return pages.render("assistant_board.html", panels=panels, for_you=waiting,
                         runs=board_store().last_runs(), kitchen=bool(kitchen), current="/apps/assistant/board",
-                        now_label=f"{now.strftime('%A')} {now.strftime('%-I:%M %p')}", page_url="/apps/assistant/board")
+                        now_label=f"{now.strftime('%A')} {now.strftime('%I:%M %p').lstrip('0')}",
+                        page_url="/apps/assistant/board")
 
 
 def _away():
