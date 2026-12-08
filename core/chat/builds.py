@@ -40,6 +40,7 @@ REPORT_PER_DAY = 12  # builds on one report in a day (chaining and the picker to
 PAUSE_DEFAULT, PAUSE_MAX = 3600, 8 * 86400  # when the plan limit's reset time is unknown, or absurd
 PICKER_ZONE = "America/Phoenix"
 CODEX_ALIVE = 300  # a Codex worker that checked in this recently counts as running (docs/codex_fallback_plan.md)
+LOCAL_REPO_ALLOWLIST = {"dieter-research", "calcium-explorer", "residency-study"}
 # Claude's limit doesn't always say so in words (Dec 6: ten builds failed in under a minute each, all read as ordinary
 # failures, so nothing went to Codex). This many Claude builds in a row failing this fast counts as the limit.
 QUICK_FAIL_SECONDS, LIMIT_STREAK, LIMIT_STREAK_WINDOW = 180, 3, 3600
@@ -144,7 +145,8 @@ FOLLOW_UP_NOTE = (
     "\"branch\" (the branch you pushed, or null) and \"notes\" (where you left off for the next run: what's done, "
     "what's left, any decision he made; short; nothing personal). When \"project\" is here, .dieter-reply.json also "
     "takes \"project\": {\"note\": what you did, a sentence or two; \"add_actions\": [next steps]; \"done_actions\": "
-    "[exact text of open actions you finished]; \"waiting_on\": \"nobody\" (or \"claude\" if more is coming); "
+    "[exact text of open actions you finished]; \"waiting_on\": \"nobody\", \"claude\" if more agent work is "
+    "coming, or \"you\" if the next step is Curtis's; \"waiting_note\": the one-line action when waiting_on is \"you\"; "
     "\"question\": only if you need him, one short question (it goes to him with a push); \"minutes\": about how long "
     "it takes him}. Dieter applies it to the project. "
     "Stuck on him on a Studio report: if you stop because you need his decision "
@@ -156,7 +158,9 @@ FOLLOW_UP_NOTE = (
     "everything in it is merged and live (check with gh that its pull requests are merged and the latest deploy "
     "succeeded; the note says what you checked, what you couldn't, and \"reopen if ...\"), \"waiting\" only when "
     "you also send a \"question\" for him, or \"in_progress\" when the next step is a Claude Code session on his "
-    "PC or another build (the note says so). Never leave a report Waiting on him without a question. "
+    "PC or connector capabilities (keep it \"in_progress\" and add \"execution_requirements\" containing "
+    "\"pc_repo\", \"dieter_connector\", or both) or another build (use \"in_progress\"). Do not use "
+    "\"needs_session\" for new replies. Never leave a report Waiting on him without a question. "
     "Progress lines: he sees them on the Now screen while "
     "you work. Post one with `python .github/scripts/dieter_chat.py progress \"<line>\"` (one plain sentence under "
     "100 characters, no code, nothing personal): first the plan, before you change any file (what you understood, "
@@ -256,7 +260,10 @@ class Builds:
                                  ("report_id", "INTEGER"), ("area", "TEXT DEFAULT ''"), ("rank", "INTEGER DEFAULT 1"),
                                  ("chained", "INTEGER DEFAULT 0"), ("chain_done", "INTEGER DEFAULT 0"),
                                  ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0"),
-                                 ("nothing_built", "INTEGER DEFAULT 0"), ("model", "TEXT DEFAULT 'claude'")):
+                                 ("nothing_built", "INTEGER DEFAULT 0"), ("project_state", "TEXT DEFAULT ''"),
+                                 ("model", "TEXT DEFAULT 'claude'"),
+                                 ("report_done_after_merge", "INTEGER DEFAULT 0"),
+                                 ("report_done_note", "TEXT DEFAULT ''")):
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
             self.db._commit()
@@ -334,9 +341,13 @@ class Builds:
         work, _ = self.continue_work("chat", chat_id, request, fresh)
         missing = ready()
         me = get_current_user_id()
-        codex = self.paused_until(me) and self.keep_working(me) and self.codex_alive(me) and not self.codex_paused_until(me)
+        background = bool(idle or chained)
+        background_codex = background and self.background_runner(me) == "codex"
+        codex = ((self.paused_until(me) and self.keep_working(me) and self.codex_alive(me)
+                  and not self.codex_paused_until(me)) or background_codex)
         paused = self.paused_until(me)
-        wait = not missing and (bool(paused) or (bool(report_id) and self._must_wait(me, chat_id, area)))
+        wait = not missing and (bool(paused) or background_codex
+                                or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
                            "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (int(chat_id), get_current_user_id(), str(request or "")[:2000],
@@ -344,6 +355,8 @@ class Builds:
                             report_id, str(area or "")[:60], int(rank), 1 if chained else 0, 1 if idle else 0))
         self.db._commit()
         build_id = cur.lastrowid
+        if background_codex:
+            self._set(build_id, model="codex")
         if missing:
             self._set(build_id, status="not_set_up")
             return {**self._row(build_id), "say": "Builds from the chat aren't set up yet (" + ", ".join(missing)
@@ -351,8 +364,9 @@ class Builds:
                       "up Studio requests in the meantime."}
         if wait:
             if codex:
-                return {**self._row(build_id), "say": "Claude is paused for its plan limit, so Codex takes this one "
-                                                      "within a minute or two."}
+                reason = ("Background work goes to Codex first" if background_codex else
+                          "Claude is paused for its plan limit, so Codex takes this one")
+                return {**self._row(build_id), "say": reason + " within a minute or two."}
             if paused:
                 return {**self._row(build_id), "say": "Claude is paused. This build is queued until a runner is available."}
             return {**self._row(build_id), "say": "Claude is busy on other work (at most 3 builds at once, and never "
@@ -520,11 +534,60 @@ class Builds:
                 self._set(row["id"], model="codex")
                 return
 
-    def codex_checkin(self):
+    @staticmethod
+    def _clean_capabilities(capabilities):
+        """Accept capability names and approved repo slugs only; paths and unknown repos are discarded."""
+        capabilities = capabilities if isinstance(capabilities, dict) else {}
+        local = {str(r).strip().lower() for r in capabilities.get("local_repos", [])
+                 if isinstance(r, str)} & LOCAL_REPO_ALLOWLIST
+        return {"dieter_repo": bool(capabilities.get("dieter_repo", True)),
+                "dieter_connector": bool(capabilities.get("dieter_connector")),
+                "local_repos": sorted(local)}
+
+    def _requirements_for(self, build):
+        """Read current scheduling state at claim time, so stale builds cannot bypass a changed project home."""
+        conn, requirements, local_repo = self._conn(), [], ""
+        if build.get("report_id"):
+            table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio_execution_requirements'").fetchone()
+            row = (conn.execute("SELECT requirements_json FROM studio_execution_requirements WHERE report_id=?",
+                                (build["report_id"],)).fetchone() if table else None)
+            requirements = json.loads(row[0]) if row else []
+        if build.get("project_id"):
+            table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assistant_board'").fetchone()
+            row = (conn.execute("SELECT execution_requirements_json FROM assistant_board WHERE user_id=? AND project_id=?",
+                                (build["user_id"], build["project_id"])).fetchone() if table else None)
+            requirements = json.loads(row[0]) if row and row[0] else []
+            table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assistant_project_home'").fetchone()
+            home = (conn.execute("SELECT lives_in FROM assistant_project_home WHERE user_id=? AND project_id=?",
+                                 (build["user_id"], build["project_id"])).fetchone() if table else None)
+            lives_in = home[0] if home else "dieter"
+            if lives_in.startswith("local:"):
+                local_repo = lives_in.partition(":")[2].lower()
+                if local_repo not in LOCAL_REPO_ALLOWLIST:
+                    return None
+            elif "pc_repo" in requirements:
+                return None
+        return set(requirements), local_repo
+
+    def _worker_can_run(self, build, capabilities):
+        current = self._requirements_for(build)
+        if current is None:
+            return False
+        requirements, local_repo = current
+        if "dieter_connector" in requirements and not capabilities["dieter_connector"]:
+            return False
+        if "pc_repo" in requirements and (not local_repo or local_repo not in capabilities["local_repos"]):
+            return False
+        if local_repo and local_repo not in capabilities["local_repos"]:
+            return False
+        return bool(local_repo or capabilities["dieter_repo"])
+
+    def codex_checkin(self, capabilities=None):
         """The worker on his PC says it's alive and asks for work. Returns the number of the build to do, or None.
         `codex_work()` also says which repository it runs in."""
         from database import reset_current_user_id, set_current_user_id
 
+        capabilities = self._clean_capabilities(capabilities)
         users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
         users.add(get_current_user_id())
         users.discard(None)  # the worker sends no session, only the build token
@@ -533,12 +596,14 @@ class Builds:
             token = set_current_user_id(user_id)
             try:
                 self.drain(user_id)
-                if not self.paused_until(user_id) or self.codex_paused_until(user_id):
+                if self.codex_paused_until(user_id):
                     continue
-                row = self._conn().execute("SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
-                                           "AND model = 'codex' ORDER BY rank, id LIMIT 1", (user_id,)).fetchone()
-                if row:
+                rows = self._conn().execute("SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
+                                            "AND model = 'codex' ORDER BY rank, id", (user_id,)).fetchall()
+                for row in rows:
                     build = self._row(row["id"])
+                    if not self._worker_can_run(build, capabilities):
+                        continue
                     if build["project_id"]:
                         work, _ = self.continue_work("project", build["project_id"], build["request"])
                     else:
@@ -549,10 +614,16 @@ class Builds:
                 reset_current_user_id(token)
         return None
 
-    def codex_work(self):
+    def codex_work(self, capabilities=None):
         """checkin plus where the build runs: {"build": number or None, "repo": owner/repo, "" for Dieter's own}."""
-        number = self.codex_checkin()
-        return {"build": number, "repo": ((self._row(number) or {}).get("repo") or "") if number else ""}
+        capabilities = self._clean_capabilities(capabilities)
+        number = self.codex_checkin(capabilities)
+        build = self._row(number) if number else None
+        current = self._requirements_for(build) if build else None
+        result = {"build": number, "repo": (build.get("repo") or "") if build else ""}
+        if current and current[1]:
+            result["local_repo"] = current[1]
+        return result
 
     def drain(self, user_id):
         """Start queued project builds, oldest first, while fewer than MAX_RUNNING are going and none is already
@@ -562,8 +633,14 @@ class Builds:
         if self.paused_until(user_id):
             self._hand_to_codex(user_id)  # Claude's plan limit was reached: Codex may take the next one
             return
-        self._conn().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE user_id = ? AND status = 'queued' "
-                             "AND model = 'codex'", (user_id,))  # Claude is back: queued builds return to it
+        # Manual work returns to Claude when its pause ends. Background work stays with Codex only while that is
+        # the selected, available runner; otherwise it falls back to Claude so the queue never stalls.
+        if self.background_runner(user_id) == "codex":
+            self._conn().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE user_id = ? AND status = 'queued' "
+                                 "AND model = 'codex' AND idle = 0 AND chained = 0", (user_id,))
+        else:
+            self._conn().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE user_id = ? AND status = 'queued' "
+                                 "AND model = 'codex'", (user_id,))
         self.db._commit()
         token = set_current_user_id(user_id)
         try:
@@ -606,6 +683,17 @@ class Builds:
     def keep_working(self, user_id):
         """The "Keep Claude working" switch on Now (on unless he turned it off)."""
         return self.setting(user_id, "keep_working", "1") != "0"
+
+    def background_preference(self, user_id):
+        """The runner he wants Always on and chained work to try first (Codex is the new default)."""
+        return "claude" if self.setting(user_id, "background_runner", "codex") == "claude" else "codex"
+
+    def background_runner(self, user_id):
+        """The runner background work can use now; unavailable or limited Codex falls back to Claude."""
+        if (self.background_preference(user_id) == "codex" and self.codex_alive(user_id)
+                and not self.codex_paused_until(user_id)):
+            return "codex"
+        return "claude"
 
     def paused_until(self, user_id):
         """When the pause for the plan's limit ends (0 when not paused)."""
@@ -711,6 +799,7 @@ class Builds:
             elif self.keep_working(user_id) and self.setting(user_id, "codex_seen", "0") != "0":
                 text += " (the Codex worker on your PC isn't running, so builds wait)"
         return {"on": self.keep_working(user_id), "paused": text,
+                "background_preference": self.background_preference(user_id),
                 "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed"}
 
     def _count(self, where, params):
@@ -723,7 +812,7 @@ class Builds:
         builds one at a time, so the picker hands it the next thing as each one ends)."""
         if not self.keep_working(user_id) or self._count("user_id = ? AND idle = 1", (user_id,)) >= IDLE_PER_DAY:
             return False
-        if self.paused_until(user_id):
+        if self.paused_until(user_id) or self.background_runner(user_id) == "codex":
             return self.codex_alive(user_id) and not self.codex_paused_until(user_id) and not self._codex_busy(user_id)
         return len(self.running(user_id)) < MAX_RUNNING
 
@@ -769,8 +858,31 @@ class Builds:
             return False
         if last and last["status"] == "replied" and last.get("pull_request") and                 self._pr_for_build(last) not in ("merged", "closed"):
             return False  # its pull request is still open (or GitHub can't say): wait for it, don't build on it again
+        if (last and last["status"] == "replied" and last.get("nothing_built")
+                and last["updated_at"] > time.time() - 86400
+                and last.get("project_state") == self.project_state(project_id)):
+            return False
         return (not self.failed_twice(project_id=project_id)
                 and self._count("project_id = ? AND idle = 1", (int(project_id),)) < IDLE_PER_PROJECT_DAY)
+
+    def project_state(self, project_id):
+        """Fingerprint notes, actions and waiting state so a real change wakes an empty project run."""
+        conn = self._conn()
+        note = conn.execute("SELECT COALESCE(MAX(id), 0) FROM notes WHERE project_id = ?",
+                            (int(project_id),)).fetchone()[0]
+        actions = conn.execute("SELECT COALESCE(MAX(id), 0), COUNT(*), COALESCE(SUM(status = 'done'), 0) "
+                               "FROM recommended_actions WHERE project_id = ?",
+                               (int(project_id),)).fetchone()
+        have_board = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'assistant_board'").fetchone()
+        waiting = (conn.execute("SELECT waiting_on, COALESCE(updated_at, 0) FROM assistant_board "
+                                "WHERE user_id = ? AND project_id = ?",
+                                (get_current_user_id(), int(project_id))).fetchone() if have_board else None)
+        return repr((note, tuple(actions), tuple(waiting) if waiting else ()))
+
+    def remember_project_state(self, build_id):
+        build = self._row(build_id)
+        if build and build.get("project_id") and build.get("nothing_built"):
+            self._set(build_id, project_state=self.project_state(build["project_id"]))
 
     def stuck(self, user_id):
         """Titles of the Studio reports and projects the picker skips until he looks: their last two builds failed."""
@@ -781,6 +893,21 @@ class Builds:
         return sorted({r["title"] or "Chat" for r in rows
                        if (r["report_id"] and self.failed_twice(report_id=r["report_id"]))
                        or (r["project_id"] and self.failed_twice(project_id=r["project_id"]))})
+
+    def _log_pick(self, kind, subject_id, reports, projects, tried, why):
+        """Always on picked one: record the state it saw, the candidates and why (core/executive). Never raises."""
+        try:
+            from core.executive import store as executive
+            from database import get_current_user_id
+
+            candidates = ([{"kind": "report", "id": r["id"]} for r in reports]
+                          + [{"kind": "project", "id": p["id"]} for p in projects])
+            state = {"reports_ready": len(reports), "projects_ready": len(projects),
+                     "running": len(self.running(get_current_user_id())), "skipped": len(self.why_not)}
+            executive.log_decision(self.db, kind, subject_id, f"{kind} {subject_id}", candidates, why, state,
+                                   executor=self.background_runner(get_current_user_id()))
+        except Exception:
+            pass
 
     def idle_pick(self, user_id, reports, start_report, projects, start_project):
         """Start the next ready thing while there's room, in docs/claude_runs.md's order: Studio reports (already in
@@ -814,6 +941,7 @@ class Builds:
                     tried.add(key)
                     began = bool(start_report(r["id"]))
                     if began:
+                        self._log_pick("report", r["id"], reports, projects, tried, "next ready Studio report")
                         break
                 if not began:
                     for p in projects:
@@ -829,6 +957,8 @@ class Builds:
                         tried.add(key)
                         began = bool(start_project(p["id"], p["name"], p.get("note") or ""))
                         if began:
+                            self._log_pick("project", p["id"], reports, projects, tried,
+                                           "waiting on Claude" if p.get("waiting") == "claude" else "ready with a next action")
                             break
                 if not began:
                     break
@@ -865,7 +995,7 @@ class Builds:
                 if self.chain_paused(build["report_id"]):
                     continue
                 try:
-                    if next_step(build["report_id"]):
+                    if next_step(build):
                         started += 1
                 except Exception as exc:
                     try:
@@ -904,6 +1034,19 @@ class Builds:
             "FROM dieter_chat_builds b LEFT JOIN dieter_chats c ON c.id = b.chat_id "
             "WHERE b.user_id = ? AND b.status IN ('starting', 'working') AND b.created_at > ? ORDER BY b.id DESC",
             (user_id, time.time() - STALE_SECONDS))
+        return [dict(r) for r in rows.fetchall()]
+
+    def done_today(self, user_id):
+        """Builds finished since midnight in Dieter's home time zone, newest first."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        start = datetime.now(ZoneInfo(PICKER_ZONE)).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+        rows = self._conn().execute(
+            "SELECT b.chat_id, b.model, b.pull_request, c.title FROM dieter_chat_builds b "
+            "LEFT JOIN dieter_chats c ON c.id = b.chat_id "
+            "WHERE b.user_id = ? AND b.status = 'replied' AND b.created_at >= ? ORDER BY b.id DESC LIMIT 8",
+            (user_id, start))
         return [dict(r) for r in rows.fetchall()]
 
     def latest(self, chat_id):
@@ -1210,7 +1353,16 @@ class Builds:
                                actions=[{"type": "build", "pull_request": fields.get("pull_request"),
                                          "run_url": fields.get("run_url", build["run_url"]), "lines": did}])
                 if pull_request and title and post_ready:
-                    post_ready(build["user_id"], int(pull_request), str(title)[:120], str(what or "")[:300])
+                    project = ""
+                    if build.get("project_id"):
+                        row = self._conn().execute("SELECT name FROM projects WHERE id = ?",
+                                                   (build["project_id"],)).fetchone()
+                        project = row[0] if row else ""
+                    if build.get("repo"):
+                        post_ready(build["user_id"], int(pull_request), str(title)[:120], str(what or "")[:300],
+                                   repo=build["repo"], project=project)
+                    else:
+                        post_ready(build["user_id"], int(pull_request), str(title)[:120], str(what or "")[:300])
             finally:
                 reset_current_user_id(token)
         if fields.get("status") in ("replied", "failed") or status == "failed":

@@ -297,10 +297,10 @@
         <td class="num">{{ "{:,}".format(w.near_top) }} m{% if w.top_over %} {{ ui.tag("Over", "warn") }}{% endif %}</td>
         <td class="num">{{ w.cs_pace or "–" }}</td></tr>{% endfor %}
     {% endmacro %}
-    <div class="table-scroll"><table class="data-table">{{ week_rows(read_weeks[:4]) }}</table></div>
+    <div class="table-scroll"><table class="data-table sticky-first">{{ week_rows(read_weeks[:4]) }}</table></div>
     {% if read_weeks | length > 4 %}
     <details><summary class="small">{{ read_weeks | length - 4 }} earlier weeks</summary>
-      <div class="table-scroll"><table class="data-table">{{ week_rows(read_weeks[4:]) }}</table></div>
+      <div class="table-scroll"><table class="data-table sticky-first">{{ week_rows(read_weeks[4:]) }}</table></div>
     </details>
     {% endif %}
     {% set bars = [] %}{% for w in sp.weeks %}{% set _ = bars.append({"label": w.label, "value": w.speed_work or 0, "current": loop.last, "limit": w.work_line}) %}{% endfor %}

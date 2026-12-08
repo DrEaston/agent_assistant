@@ -165,11 +165,21 @@ class NotifyStore:
                      "AND dismissed_at IS NULL", (time.time(), user_id, key))
         self.db._commit()
 
-    def done_prefix(self, user_id, prefix):
-        """Close every waiting item whose key starts with prefix (e.g. all of one project's questions)."""
+    def done_prefix(self, user_id, prefix, keep_key=None):
+        """Close every waiting item whose key starts with prefix (e.g. all of one project's questions),
+        except keep_key."""
         conn = self._conn()
         conn.execute("UPDATE dieter_notifications SET done_at = ? WHERE user_id = ? AND substr(key, 1, ?) = ? "
-                     "AND done_at IS NULL AND dismissed_at IS NULL", (time.time(), user_id, len(prefix), prefix))
+                     "AND key != ? AND done_at IS NULL AND dismissed_at IS NULL",
+                     (time.time(), user_id, len(prefix), prefix, keep_key or ""))
+        self.db._commit()
+
+    def reopen_prefix(self, user_id, prefix):
+        """Put previously finished items with this key prefix back in the waiting list."""
+        conn = self._conn()
+        conn.execute("UPDATE dieter_notifications SET done_at = NULL, dismissed_at = NULL "
+                     "WHERE user_id = ? AND substr(key, 1, ?) = ?",
+                     (user_id, len(prefix), prefix))
         self.db._commit()
 
     def done_kind(self, user_id, kind, keep_key=None):
@@ -221,6 +231,11 @@ class NotifyStore:
     def _view(item):
         item["app_label"] = APPS.get(item["app"], item["app"].title())
         item["posted"] = True
+        if item.get("kind") == "todo" and str(item.get("key") or "").startswith("todo:"):
+            try:
+                item["todo_id"] = int(item["key"].split(":", 2)[1])
+            except (TypeError, ValueError, IndexError):
+                pass
         return item
 
     def for_you(self, user_id, admin=False, now=None):

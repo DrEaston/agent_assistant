@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+import time
 import unittest
 import warnings
 from unittest import mock
@@ -92,6 +93,7 @@ class StudioTests(unittest.TestCase):
         report = StudioStore(self.db).report(report_id)
         self.assertEqual((report["title"], report["area"]), ("Drafted title", "Kitchen / Recipes"))
         self.assertIn("Drafted title", self.client.get("/apps/issues").text)
+        self.assertIn('href="/apps/issues/now">Now</a>', self.client.get("/apps/issues").text)
         page = self.client.get(f"/apps/issues/{report_id}")
         self.assertIn("Studio reports", page.text)  # how to ask Claude about it
         self.assertNotIn("/send", page.text)
@@ -101,6 +103,45 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(self.client.post(f"/apps/issues/{report_id}/status", data={"status": "bogus"}).status_code, 400)
         self.client.post(f"/apps/issues/{report_id}/delete")
         self.assertIsNone(StudioStore(self.db).report(report_id))
+
+    def test_phone_review_is_private_resumable_and_completes(self):
+        review_id = routes.review_store().put(7, "studio", "60", "Check test answers", [
+            {"prompt": "Which tool should answer this?", "proposed": "search"},
+            {"prompt": "Keep this route?", "proposed": {"tool": "files"}},
+        ])
+        with mock.patch.object(routes, "_user_id", return_value=8):
+            self.assertEqual(self.client.get(f"/reviews/{review_id}").status_code, 404)
+        with mock.patch.object(routes, "_user_id", return_value=7):
+            page = self.client.get(f"/reviews/{review_id}")
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("0 of 2 checked", page.text)
+            self.assertIn("Keep", page.text)
+            first = routes.review_store().get(review_id, 7)["items"][0]
+            response = self.client.post(f"/reviews/{review_id}/items/{first['id']}",
+                                        data={"decision": "keep"}, follow_redirects=True)
+            self.assertIn("1 of 2 checked", response.text)
+            second = routes.review_store().get(review_id, 7)["items"][1]
+            response = self.client.post(f"/reviews/{review_id}/items/{second['id']}",
+                                        data={"decision": "change", "changed": "calendar"},
+                                        follow_redirects=True)
+            self.assertIn("All 2 checked", response.text)
+
+    def test_connector_review_round_trip_returns_phone_destination(self):
+        report_id = self.add_report()
+        admin = self.db.create_user("curtis@example.com", "Curtis", "x", "admin")
+        token = set_current_user_id(admin)
+        try:
+            created = connector.put_review({"report_id": report_id, "title": "Check answers", "items": [
+                {"prompt": "Use search?", "proposed": "search"},
+            ]})
+            self.assertEqual(created["destination_url"], f"/reviews/{created['review_id']}")
+            item = routes.review_store().get(created["review_id"], admin)["items"][0]
+            routes.review_store().decide(created["review_id"], admin, item["id"], "change", "files")
+            result = connector.get_review({"review_id": created["review_id"]})
+            self.assertTrue(result["complete"])
+            self.assertEqual(result["items"][0]["changed"], "files")
+        finally:
+            reset_current_user_id(token)
 
     def test_old_github_link_still_shows(self):
         report_id = self.add_report()
@@ -191,25 +232,53 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(store.report(fixed)["status"], "done")
         self.assertNotIn("Does it work now?", self.client.get(f"/apps/issues/{fresh}").text)
 
-    def test_today_shows_reports_under_for_you(self):
-        """Reports now reach Today through For you (core/notify): api._notify_studio turns the summary into lines."""
+    def test_to_do_lists_his_questions_not_reports_claude_works_on(self):
+        """Studio's part of his To do list (api._notify_studio): questions waiting on him, yes; reports waiting for
+        Claude, no (Dec 7: they padded the Ask-bar number with things that aren't his to do)."""
         from datetime import datetime
         from unittest import mock
 
         import api
         from apps.launcher import today
-        summary = {"to_check": 1, "open": 2, "oldest_days": 9, "stale": 1}
-        with mock.patch.object(api.studio_routes.store(), "summary", return_value=summary):
+        with mock.patch.object(api.studio_routes.store(), "summary",
+                               return_value={"to_check": 1, "open": 2, "oldest_days": 9, "stale": 1}):
+            self.assertEqual(api._notify_studio(1, admin=True), [])
+        with mock.patch.object(api.studio_routes.store(), "summary", return_value={"questions": 2, "open": 2}):
             items = api._notify_studio(1, admin=True)
-            self.assertEqual(api._notify_studio(1, admin=False), [])  # reports are for admins
-        self.assertEqual([i["title"] for i in items], ["2 reports waiting"])  # no "ready for you to check"
-        self.assertEqual(items[0]["sub"], "oldest 9 days")
+            self.assertEqual(api._notify_studio(1, admin=False), [])  # Studio is for admins
+        self.assertEqual([i["title"] for i in items], ["Answer 2 questions for Claude"])
         html = today.render(user_name="Curtis", now=datetime(2026, 11, 23, 9),
                             for_you=[dict(i, app_label="Studio", posted=False) for i in items]).body.decode()
-        self.assertIn("2 reports waiting", html)
-        self.assertIn("Studio · oldest 9 days", html)
-        self.assertNotIn('aria-label="For you"', today.render(user_name="Curtis",
+        self.assertIn("Answer 2 questions for Claude", html)
+        self.assertNotIn("reports waiting", today.render(user_name="Curtis",
                                                                now=datetime(2026, 11, 23, 9)).body.decode())
+
+    def test_to_do_does_not_list_legacy_laptop_session_as_his_work(self):
+        import api
+
+        report_id = self.add_report(title="Run the local setup")
+        routes.store().set_status(report_id, "needs_session", "Needs a session on your laptop: run setup.")
+        items = api._notify_studio(1, admin=True)
+        self.assertEqual(items, [])
+        self.assertEqual(api._notify_studio(1, admin=False), [])
+
+    def test_execution_requirements_are_additive_and_old_rows_still_read(self):
+        report_id = self.add_report(title="Use the private connector")
+        store = routes.store()
+        self.assertEqual(store.report(report_id)["execution_requirements"], [])
+        store.set_execution_requirements(report_id, ["dieter_connector", "pc_repo", "pc_repo"])
+        self.assertEqual(store.report(report_id)["execution_requirements"], ["dieter_connector", "pc_repo"])
+        with self.assertRaisesRegex(ValueError, "pc_repo"):
+            store.set_execution_requirements(report_id, ["arbitrary_path"])
+
+    def test_question_can_store_a_short_action_and_destination(self):
+        report_id = self.add_report()
+        q = routes.store().ask(report_id, "Check these answers?", ["Keep", "Change"],
+                               action_label="Check test answers", destination_url="/reviews/12")
+        self.assertEqual(q["action_label"], "Check test answers")
+        self.assertEqual(q["destination_url"], "/reviews/12")
+        with self.assertRaisesRegex(ValueError, "inside Dieter"):
+            routes.store().ask(report_id, "Open this?", destination_url="https://example.com")
 
     # ---------------------------------------------------------------- questions, Waiting on you, priority
 
@@ -243,9 +312,17 @@ class StudioTests(unittest.TestCase):
             # waiting without a question stays In progress
             chat_routes._apply_report_status(build, "waiting", "Needs a PC session.", None)
             self.assertEqual(store.report(report_id)["status"], "in_progress")
+            chat_routes._apply_report_status(build, "needs_session",
+                                             "Needs a session on your laptop: install the helper.", None)
+            self.assertEqual(store.report(report_id)["status"], "in_progress")
+            self.assertEqual(store.report(report_id)["execution_requirements"], ["pc_repo"])
             # done with its own open pull request is refused
             chat_routes._apply_report_status(dict(build, pull_request=5), "done", "x", None)
             self.assertEqual(store.report(report_id)["status"], "in_progress")
+            # the PR saved from this same merged build does not stop it closing the report
+            chat_routes._apply_report_status(dict(build, pull_request=5), "done", "x", None, merged_pull_request=5)
+            self.assertEqual(store.report(report_id)["status"], "done")
+            store.set_status(report_id, "in_progress")
             chat_routes._apply_report_status(build, "done", "PRs merged, deploy ok. Reopen if it breaks.", None)
         report = store.report(report_id)
         self.assertEqual(report["status"], "done")
@@ -511,6 +588,50 @@ class StartNowTests(unittest.TestCase):
         self.assertEqual(len(notes), 1)
         self.assertIn("pull request #201", notes[0])
         self.assertIn("Next: step 3.", notes[0])
+
+    def test_a_codex_reply_refreshes_its_heartbeat_before_the_idle_picker_runs(self):
+        self.start()
+        build_id = self.dispatched[0]
+        builds = self.chat_routes.builds()
+        builds._set(build_id, model="codex")
+        builds.set_setting(1, "codex_seen", time.time() - 600)
+        app = FastAPI()
+        app.include_router(self.chat_routes.router)
+        client = TestClient(app)
+        alive_when_picked = []
+
+        def picked(user_id):
+            alive_when_picked.append(self.chat_routes.builds().codex_alive(user_id))
+            return 0
+
+        with mock.patch.object(self.chat_routes.chat_builds, "token_ok", lambda t: True), \
+                mock.patch.object(self.chat_routes, "sweep_chain"), \
+                mock.patch.object(self.chat_routes, "sweep_idle", side_effect=picked):
+            response = client.post(f"/chat/api/builds/{build_id}",
+                                   json={"status": "replied", "reply": "Finished."})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(alive_when_picked, [True])
+
+    def test_a_final_held_pull_request_closes_its_report_after_merge(self):
+        self.start()
+        app = FastAPI()
+        app.include_router(self.chat_routes.router)
+        client = TestClient(app)
+        build_id = self.dispatched[0]
+        self.chat_routes._setup["pr_state"] = lambda work: "open"
+        with mock.patch.object(self.chat_routes.chat_builds, "token_ok", lambda t: True):
+            client.post(f"/chat/api/builds/{build_id}", json={
+                "status": "replied", "reply": "Ready and waiting for merge.", "pull_request": 208,
+                "report_status": "done", "status_note": "Merged and live. Reopen if held builds stay visible."})
+        row = self.chat_routes.builds()._row(build_id)
+        self.assertEqual((row["report_done_after_merge"], row["chain_done"]), (1, 0))
+        self.assertEqual(StudioStore(self.db).report(self.report_id)["status"], "in_progress")
+        self.chat_routes._setup["pr_state"] = lambda work: "merged"
+        self.chat_routes.sweep_chain(1)
+        report = StudioStore(self.db).report(self.report_id)
+        self.assertEqual(report["status"], "done")
+        self.assertIn("Reopen if held builds", json.dumps(report, default=str))
 
     def test_not_set_up_shows_why_and_starts_nothing(self):
         import os

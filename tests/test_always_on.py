@@ -189,6 +189,19 @@ class PlanLimitDetectionTests(unittest.TestCase):
         self.assertEqual(script.limit_info("You've hit your usage limit."), (True, None))
         self.assertEqual(script.limit_info("Error: tests failed"), (False, None))
 
+    def test_reply_reports_the_pull_request_before_waiting_for_tests(self):
+        script = self.script()
+        posts = []
+        reply = {"reply": "Ready.", "pull_request": 42, "title": "Held change", "what": "Waiting for approval."}
+        with mock.patch.object(script, "dieter", side_effect=lambda method, data=None, path="": posts.append(data)), \
+                mock.patch.object(script, "tests_result", return_value="passed") as tests, \
+                mock.patch("builtins.open", mock.mock_open(read_data=__import__("json").dumps(reply))):
+            script.reply()
+        self.assertEqual(posts[0], {"status": "working", "pull_request": 42,
+                                    "title": "Held change", "what": "Waiting for approval."})
+        self.assertEqual(posts[1]["status"], "replied")
+        tests.assert_called_once_with(42)
+
 
 class PickerSourcesTests(unittest.TestCase):
     def test_reports_waiting_on_him_are_left_out(self):

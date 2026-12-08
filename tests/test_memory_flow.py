@@ -109,6 +109,58 @@ class MemoryFlowTests(unittest.TestCase):
         self.assertNotIn("cilantro", mine.get("/memory").text)
         self.assertIn("error", self.tool("memory_remember", text="my password is swordfish"))
 
+    def test_external_chat_submits_structured_updates_without_overwriting_memory(self):
+        mine = self.browser(0)
+        mine.post("/memory/add", data={"text": "Will race the winter 5K", "kind": "ongoing"})
+        items = [
+            {"text": "Will not race the winter 5K", "speaker": "user", "type": "decision",
+             "certainty": "sure", "area": "trainer", "level": "standard"},
+            {"text": "Keep training light this week", "speaker": "user", "type": "plan_change",
+             "expires": "2026-12-13", "certainty": "sure", "area": "trainer", "level": "standard"},
+            {"text": "Consider adding hill strides", "speaker": "assistant", "type": "plan_change",
+             "expires": "2026-12-13", "certainty": "sure", "area": "trainer", "level": "standard"},
+            {"text": "Which race should be next?", "speaker": "user", "type": "question",
+             "certainty": "unsure", "area": "trainer", "level": "standard"},
+        ]
+        saved = self.tool("chat_update_submit", source="chatgpt", date="2026-12-07",
+                          summary="Training choices changed", items=items)
+        self.assertEqual(saved["source"], "ChatGPT")
+        self.assertEqual([i["status"] for i in saved["items"]],
+                         ["conflict", "saved", "suggested", "check"])
+        self.assertIsNotNone(saved["items"][0]["conflict_note_id"])
+        # The existing confirmed note remains untouched, and a repeated update is retained only as a duplicate.
+        self.assertEqual(self.tool("memory_search", query="winter race")["notes"][0]["text"],
+                         "Will race the winter 5K")
+        again = self.tool("chat_update_submit", source="claude", date="2026-12-07",
+                          summary="Same training choice", items=[items[1]])
+        self.assertEqual(again["items"][0]["status"], "duplicate")
+
+    def test_external_chat_update_validates_expiry_privacy_and_person(self):
+        base = {"text": "Keep this week easy", "speaker": "user", "type": "plan_change",
+                "certainty": "sure", "area": "trainer", "level": "standard"}
+        bad = self.tool("chat_update_submit", source="chatgpt", date="2026-12-07",
+                        summary="Changed the week", items=[base])
+        self.assertIn("expires", bad["error"])
+        private = dict(base, expires="2026-12-13", text="Private training constraint", level="restricted")
+        mine = self.tool("chat_update_submit", source="claude", date="2026-12-07",
+                         summary="Private constraint", items=[private])
+        self.assertEqual(mine["items"][0]["text"], "(restricted: saved encrypted)")
+        other = self.tool("chat_update_submit", who=1, source="claude", date="2026-12-07",
+                          summary="Private constraint", items=[private])
+        self.assertEqual(other["items"][0]["status"], "saved")
+
+        initialized = TestClient(self.api.app).post(
+            "/mcp", headers={"Authorization": f"Bearer {self.tokens[0]}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}
+        ).json()["result"]
+        self.assertIn("offer once to update Dieter", initialized["instructions"])
+        tools = TestClient(self.api.app).post(
+            "/mcp", headers={"Authorization": f"Bearer {self.tokens[0]}"},
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+        ).json()["result"]["tools"]
+        submit = next(t for t in tools if t["name"] == "chat_update_submit")
+        self.assertIn("only after they say", submit["description"])
+
     def test_import_a_chatgpt_export_with_a_preview(self):
         export = json.dumps({"notes": [
             {"id": "x-1", "kind": "about", "text": "Prefers trail runs to the track"},

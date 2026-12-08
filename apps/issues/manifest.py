@@ -22,6 +22,7 @@ APP = {
     "home_label": "Studio Home",
     "nav_items": (
         {"label": "Studio", "url": "/apps/issues"},
+        {"label": "Now", "url": "/apps/issues/now"},
     ),
     "theme": {
         "header": "#881337",

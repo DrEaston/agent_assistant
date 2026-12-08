@@ -10,6 +10,7 @@ The main app calls configure() at startup and includes `router`.
 
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 from typing import List
 
@@ -17,6 +18,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from core import ui
+from core.reviews import Invalid as ReviewInvalid, ReviewStore
 
 from .manifest import APP
 from .store import MAX_PICTURE_BYTES, MAX_PICTURES, PRIORITIES, Invalid, StudioStore
@@ -25,14 +27,15 @@ router = APIRouter()
 BASE = "/apps/issues"
 
 _templates = ui.templates(Path(__file__).parent / "templates")
-_state = {"store": None, "db": None, "require_admin": None, "summarize": None, "areas": ()}
+_state = {"store": None, "reviews": None, "db": None, "require_admin": None, "summarize": None, "areas": ()}
 
 
 def configure(db, require_admin, summarize=None, areas=()):
     """require_admin(request) raises unless the user is an admin.
     summarize(text, page_url, page_title) -> {"title", "area"} drafts a title (falls back to the first line)."""
     store = StudioStore(db)
-    _state.update(store=store, db=db, require_admin=require_admin, summarize=summarize, areas=tuple(areas))
+    _state.update(store=store, reviews=ReviewStore(db), db=db, require_admin=require_admin,
+                  summarize=summarize, areas=tuple(areas))
 
 
 def startup():
@@ -59,6 +62,60 @@ def render(name, request, **context):
 
 def admin(request):
     _state["require_admin"](request)
+
+
+def review_store():
+    return _state["reviews"]
+
+
+@router.get("/reviews/{review_id}")
+def structured_review(request: Request, review_id: int, saved: int = 0):
+    admin(request)
+    review = review_store().get(review_id, _user_id())
+    if not review:
+        raise HTTPException(status_code=404, detail="Review not found")
+    review = review_store().summary(review)
+    current = next((item for item in review["items"] if not item["decision"]), None)
+    return render("structured_review.html", request, review=review, current=current, saved=bool(saved))
+
+
+@router.post("/reviews/{review_id}/items/{item_id}")
+def structured_review_decide(request: Request, review_id: int, item_id: int,
+                             decision: str = Form(...), changed: str = Form("")):
+    admin(request)
+    try:
+        review_store().decide(review_id, _user_id(), item_id, decision, changed.strip())
+    except ReviewInvalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=f"/reviews/{review_id}?saved=1", status_code=303)
+
+
+@router.get(BASE + "/merges/{number}")
+def held_merge_page(number: int, request: Request):
+    """A phone-sized explanation and safe merge control for a held pull request."""
+    admin(request)
+    from . import merges
+
+    repo = request.query_params.get("repo") or merges.REPO
+    pull = merges.detail(number, repo=repo)
+    if not pull:
+        raise HTTPException(status_code=404, detail="Pull request not found")
+    return render("held_merge.html", request, title=f"Pull request #{number}", pull=pull,
+                  message=request.query_params.get("message") or "")
+
+
+@router.post(BASE + "/merges/{number}")
+def held_merge_action(number: int, request: Request):
+    admin(request)
+    from core.notify import routes as notify_routes
+    from . import merges
+
+    repo = request.query_params.get("repo") or merges.REPO
+    result = merges.merge(number, repo=repo)
+    if result["ok"]:
+        notify_routes.store().done(_user_id(), merges.key(number, repo))
+    message = quote(result["message"], safe="")
+    return RedirectResponse(url=f"{BASE}/merges/{number}?repo={quote(repo, safe='')}&message={message}", status_code=303)
 
 
 def require_report(report_id):
@@ -166,8 +223,9 @@ def post_question(question, user_id=None):
         return
     try:
         notify.post(user_id, "studio", question_key(question["id"]),
-                    f"#{question['report_id']}: {question['question']}"[:200],
-                    url=f"{BASE}/questions?first={question['id']}", kind="question", push=True,
+                    (question.get("action_label") or f"#{question['report_id']}: {question['question']}")[:200],
+                    url=(question.get("destination_url") or f"{BASE}/questions?first={question['id']}"),
+                    kind="question", push=True,
                     body="Claude is waiting on this. Tap to answer.")
     except Exception as exc:
         print(f"Warning: could not post a Studio question to For you: {exc!r}")
@@ -450,18 +508,174 @@ def start_ready(everything=False):
     return done
 
 
+# ---------------------------------------------------------------- Now (moved from Assistant, Studio #75)
+
+NOW = BASE + "/now"
+
+
+def _now_for(user, admin_user, for_you):
+    """The Now list. Builds, pull requests and For you come from core; the Board's parts (questions, sessions, last
+    run, projects worked on at his PC) are what Assistant registered with core.now."""
+    from core import now as core_now
+    from core.chat import builds as chat_builds
+    from core.chat import routes as chat_routes
+    from core.notify.store import startables
+
+    def board(name):
+        fn = core_now.source(name)
+        return fn() if fn else []
+
+    parts = {}
+    for name, fn in (("builds", lambda: chat_routes.builds().running(user)),
+                     ("completed", lambda: chat_routes.builds().done_today(user)),
+                     ("for_you", for_you),
+                     ("questions", lambda: board("questions")),
+                     ("startables", lambda: startables(user, admin_user)),
+                     ("sessions", lambda: board("sessions")),
+                     ("runs", lambda: board("runs")),
+                     ("pulls", chat_builds.open_pull_requests),
+                     ("away", lambda: board("away"))):
+        try:
+            parts[name] = fn()
+        except Exception as exc:  # one part's trouble never hides the rest
+            print(f"Warning: the Now screen couldn't load {name}: {exc!r}")
+            parts[name] = []
+    return core_now.build_now(**parts)
+
+
+def now_list(request):
+    from core.notify import routes as notify_routes
+
+    return _now_for(_user_id(), bool(notify_routes._state["is_admin"](request)), lambda: notify_routes.for_you(request))
+
+
+def tick(user_id):
+    """The hourly clock: his daily push, "3 things need you, about 10 min" (docs/now_screen_plan.md, step 4)."""
+    import time
+
+    from core import now as core_now
+    from core.notify import push as push_module
+    from core.notify import routes as notify_routes
+
+    if not push_module.available() or not core_now.due_slot(time.time(), push_module.ZONE):
+        return
+    user = _state["db"].get_user_by_id(user_id)
+    is_admin = bool(user and user["role"] == "admin" and user["status"] == "active")
+    data = _now_for(user_id, is_admin, lambda: notify_routes.store().for_you(user_id, admin=is_admin))
+    core_now.push_digest(notify_routes.push(), user_id, data, time.time(), push_module.ZONE)
+
+
+@router.get(NOW)
+def studio_now(request: Request):
+    admin(request)
+    from core.chat import builds as chat_builds
+    from core.chat import routes as chat_routes
+
+    user = _user_id()
+    if not chat_builds.ready():
+        chat_routes.sweep_chain(user)  # a merged step starts the next one
+    builds = chat_routes.builds()
+    return render("studio_now.html", request, title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
+                  always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW)
+
+
+@router.post(NOW + "/keep-working")
+def studio_keep_working(request: Request, on: str = Form("")):
+    """The "Keep Claude working" switch (Studio #69). Switching it on starts the next ready thing at once."""
+    admin(request)
+    from core.chat import routes as chat_routes
+
+    user = _user_id()
+    chat_routes.builds().set_setting(user, "keep_working", "1" if on == "1" else "0")
+    if on == "1":
+        chat_routes.sweep_idle(user)
+    return RedirectResponse(url=NOW, status_code=303)
+
+
+@router.post(NOW + "/background-runner")
+def studio_background_runner(request: Request, runner: str = Form("codex")):
+    """Choose which runner Always on and chained builds try first."""
+    admin(request)
+    from core.chat import routes as chat_routes
+
+    user = _user_id()
+    chat_routes.builds().set_setting(user, "background_runner", "claude" if runner == "claude" else "codex")
+    chat_routes.builds().drain(user)
+    chat_routes.sweep_idle(user)
+    return RedirectResponse(url=NOW, status_code=303)
+
+
+@router.post(NOW + "/codex-handoff")
+def studio_codex_handoff(request: Request, build_id: int = Form(0)):
+    """Claude's out: one tap pauses it and queues what it couldn't finish for Codex (or one build, given its ID)."""
+    admin(request)
+    from core.chat import routes as chat_routes
+
+    try:
+        if build_id:
+            chat_routes.builds().handoff_after_limit(_user_id(), build_id)
+        else:
+            chat_routes.builds().handoff_all(_user_id())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url=NOW, status_code=303)
+
+
+@router.post(NOW + "/unstick")
+def studio_unstick(request: Request):
+    """Claude was out: its fast failures stop counting, so Always on picks those things up again."""
+    admin(request)
+    from core.chat import routes as chat_routes
+
+    chat_routes.builds().forgive_quick_failures(_user_id())
+    return RedirectResponse(url=NOW, status_code=303)
+
+
+@router.post(NOW + "/credits-reminder")
+def studio_credits_reminder(request: Request):
+    """He has turned usage credits off (or doesn't want the reminder): hide it."""
+    admin(request)
+    from core.chat import routes as chat_routes
+
+    chat_routes.builds().set_setting(_user_id(), "credits_reminder", "dismissed")
+    return RedirectResponse(url=NOW, status_code=303)
+
+
+@router.get(NOW + "/api")
+def studio_now_api(request: Request):
+    admin(request)
+    return now_list(request)
+
+
+@router.post(NOW + "/answer")
+def studio_now_answer(request: Request, project_id: int = Form(...), answer: str = Form("")):
+    """Answer a project's question from the Now screen (the same path as Ask Dieter and assistant_answer)."""
+    admin(request)
+    from core import now as core_now
+    from core.notify import routes as notify_routes
+
+    fn = core_now.source("answer")
+    if not fn:
+        raise HTTPException(status_code=503, detail="Projects aren't available right now.")
+    try:
+        fn(notify_routes.store(), project_id, answer)
+    except core_now.source("invalid", ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url=NOW, status_code=303)
+
+
 @router.post(BASE + "/start-next")
 def studio_start_next(request: Request):
     admin(request)
     start_ready()
-    return RedirectResponse(url="/apps/assistant/now", status_code=303)
+    return RedirectResponse(url="/apps/issues/now", status_code=303)
 
 
 @router.post(BASE + "/queue-all")
 def studio_queue_all(request: Request):
     admin(request)
     start_ready(everything=True)
-    return RedirectResponse(url="/apps/assistant/now", status_code=303)
+    return RedirectResponse(url="/apps/issues/now", status_code=303)
 
 
 @router.post(BASE + "/{report_id}/start")
@@ -469,7 +683,7 @@ def studio_start(request: Request, report_id: int, then: str = ""):
     admin(request)
     require_report(report_id)
     start_report(report_id)  # the page says why when it didn't start (not set up, done, or already working)
-    back = {"questions": f"{BASE}/questions", "now": "/apps/assistant/now"}.get(then, f"{BASE}/{report_id}")
+    back = {"questions": f"{BASE}/questions", "now": "/apps/issues/now"}.get(then, f"{BASE}/{report_id}")
     return RedirectResponse(url=back, status_code=303)
 
 

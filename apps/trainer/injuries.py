@@ -1,0 +1,363 @@
+"""Private, person-scoped injury evidence for Trainer.
+
+Observations preserve what was said separately from the small normalized fields used
+for retrieval.  Capture is idempotent by source id, or by a stable fingerprint when
+the source has no id.  Nothing in this module infers causality or a missing symptom.
+"""
+
+import hashlib
+import json
+from datetime import datetime, timedelta, timezone
+
+
+PRECISIONS = ("instant", "part_of_day", "day", "range", "unknown")
+LATERALITIES = ("left", "right", "both", "midline", "unknown")
+TRENDS = ("new", "improving", "unchanged", "worsening", "resolved", "unknown")
+CONTEXTS = ("rest", "start", "during", "end", "after", "next_morning", "unknown")
+STATUSES = ("captured", "needs_review", "reviewed")
+LINK_BASES = ("stated", "time_matched", "reviewed")
+SYMPTOM_WORDS = ("pain", "sore", "soreness", "hurt", "hurting", "ache", "aching", "niggle",
+                 "tight", "tightness", "tender", "swollen", "swelling")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS tr_injury_episodes (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, title TEXT NOT NULL,
+ body_location TEXT DEFAULT '', laterality TEXT DEFAULT 'unknown', status TEXT DEFAULT 'active',
+ first_observed TEXT, last_observed TEXT, resolved_at TEXT, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tr_injury_episodes_user ON tr_injury_episodes(user_id, id);
+CREATE TABLE IF NOT EXISTS tr_injury_observations (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, episode_id INTEGER,
+ source_kind TEXT NOT NULL, source_id TEXT, original_text TEXT NOT NULL, reporter TEXT DEFAULT '',
+ reported_at TEXT NOT NULL, observed_start TEXT, observed_end TEXT, observed_precision TEXT DEFAULT 'unknown',
+ body_location TEXT DEFAULT '', laterality TEXT DEFAULT 'unknown', symptom TEXT DEFAULT '',
+ severity REAL, severity_min REAL, severity_max REAL, severity_unit TEXT DEFAULT '',
+ trend TEXT DEFAULT 'unknown', training_effect TEXT DEFAULT '', context TEXT DEFAULT 'unknown',
+ intervention_text TEXT DEFAULT '', intervention_label TEXT DEFAULT '', response_text TEXT DEFAULT '',
+ response_label TEXT DEFAULT '', interpretation_status TEXT DEFAULT 'captured', uncertainty TEXT DEFAULT '',
+ fingerprint TEXT NOT NULL, supersedes_id INTEGER, created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tr_injury_observations_fingerprint
+ ON tr_injury_observations(user_id, fingerprint);
+CREATE UNIQUE INDEX IF NOT EXISTS tr_injury_observations_source
+ ON tr_injury_observations(user_id, source_kind, source_id) WHERE source_id IS NOT NULL AND source_id != '';
+CREATE TABLE IF NOT EXISTS tr_injury_workout_links (
+ observation_id INTEGER NOT NULL, user_id INTEGER NOT NULL, workout_id TEXT NOT NULL,
+ link_basis TEXT NOT NULL, PRIMARY KEY(observation_id, workout_id)
+);
+CREATE TABLE IF NOT EXISTS tr_injury_source_imports (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, source_kind TEXT NOT NULL,
+ source_id TEXT DEFAULT '', source_version TEXT DEFAULT '', fingerprint TEXT NOT NULL, imported_at TEXT NOT NULL,
+ UNIQUE(user_id, source_kind, fingerprint)
+)
+"""
+
+
+class Invalid(ValueError):
+    pass
+
+
+def ensure(db):
+    conn = db.connect()
+    if not getattr(db, "_injuries_ready", False):
+        conn.executescript(SCHEMA)
+        db._commit()
+        db._injuries_ready = True
+    return conn
+
+
+def _clean(value, limit=1000):
+    return " ".join(str(value or "").split())[:limit]
+
+
+def _time(value, required=False):
+    if value is None or value == "":
+        if required:
+            return datetime.now(timezone.utc).isoformat()
+        return None
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(value, timezone.utc).isoformat()
+    text = str(value).strip()
+    try:
+        datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        raise Invalid("Times must be ISO dates/times, such as 2026-12-07T08:30:00-07:00.") from None
+    return text
+
+
+def _choice(value, choices, name, default="unknown"):
+    value = _clean(value, 30).lower() or default
+    if value not in choices:
+        raise Invalid(f"{name} is one of: {', '.join(choices)}.")
+    return value
+
+
+def _fingerprint(user_id, data):
+    stable = [str(user_id), data["source_kind"], data["original_text"].casefold(), data["reported_at"],
+              data.get("observed_start") or "", data.get("observed_end") or ""]
+    return hashlib.sha256(json.dumps(stable, separators=(",", ":")).encode()).hexdigest()
+
+
+def create_episode(db, user_id, title, body_location="", laterality="unknown"):
+    title = _clean(title, 200)
+    if not user_id or not title:
+        raise Invalid("An episode needs a person and a title.")
+    conn = ensure(db)
+    now = _time(None, required=True)
+    cur = conn.execute("INSERT INTO tr_injury_episodes (user_id,title,body_location,laterality,created_at) "
+                       "VALUES (?,?,?,?,?)", (user_id, title, _clean(body_location, 100),
+                                               _choice(laterality, LATERALITIES, "laterality"), now))
+    db._commit()
+    return cur.lastrowid
+
+
+def record(db, user_id, original_text, source_kind, reported_at=None, **values):
+    """Save one statement, returning (observation_id, created)."""
+    original_text, source_kind = _clean(original_text), _clean(source_kind, 50).lower()
+    if not user_id or not original_text or not source_kind:
+        raise Invalid("A person, original statement and source kind are required.")
+    data = {"original_text": original_text, "source_kind": source_kind,
+            "reported_at": _time(reported_at, required=True),
+            "observed_start": _time(values.get("observed_start")),
+            "observed_end": _time(values.get("observed_end"))}
+    source_id = _clean(values.get("source_id"), 200) or None
+    fingerprint = _fingerprint(user_id, data)
+    conn = ensure(db)
+    existing = conn.execute("SELECT id FROM tr_injury_observations WHERE user_id=? AND "
+                            "((? IS NOT NULL AND source_kind=? AND source_id=?) OR fingerprint=?) LIMIT 1",
+                            (user_id, source_id, source_kind, source_id, fingerprint)).fetchone()
+    if existing:
+        return existing["id"], False
+    episode_id = values.get("episode_id")
+    if episode_id and not conn.execute("SELECT 1 FROM tr_injury_episodes WHERE id=? AND user_id=?",
+                                       (episode_id, user_id)).fetchone():
+        raise Invalid("That injury episode does not belong to this person.")
+    supersedes = values.get("supersedes_id")
+    if supersedes and not conn.execute("SELECT 1 FROM tr_injury_observations WHERE id=? AND user_id=?",
+                                       (supersedes, user_id)).fetchone():
+        raise Invalid("The observation being corrected does not belong to this person.")
+    severity = values.get("severity")
+    severity = float(severity) if severity not in (None, "") else None
+    fields = (user_id, episode_id, source_kind, source_id, original_text, _clean(values.get("reporter"), 100),
+              data["reported_at"], data["observed_start"], data["observed_end"],
+              _choice(values.get("observed_precision"), PRECISIONS, "observed_precision"),
+              _clean(values.get("body_location"), 100),
+              _choice(values.get("laterality"), LATERALITIES, "laterality"),
+              _clean(values.get("symptom"), 100), severity, values.get("severity_min"), values.get("severity_max"),
+              _clean(values.get("severity_unit"), 30), _choice(values.get("trend"), TRENDS, "trend"),
+              _clean(values.get("training_effect"), 300), _choice(values.get("context"), CONTEXTS, "context"),
+              _clean(values.get("intervention_text")), _clean(values.get("intervention_label"), 100),
+              _clean(values.get("response_text")), _clean(values.get("response_label"), 100),
+              _choice(values.get("interpretation_status"), STATUSES, "interpretation_status", "captured"),
+              _clean(values.get("uncertainty"), 500), fingerprint, supersedes, _time(None, required=True))
+    cur = conn.execute("INSERT INTO tr_injury_observations (user_id,episode_id,source_kind,source_id,original_text,"
+                       "reporter,reported_at,observed_start,observed_end,observed_precision,body_location,laterality,"
+                       "symptom,severity,severity_min,severity_max,severity_unit,trend,training_effect,context,"
+                       "intervention_text,intervention_label,response_text,response_label,interpretation_status,"
+                       "uncertainty,fingerprint,supersedes_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+                       "?,?,?,?,?,?,?,?,?,?,?,?)", fields)
+    for workout_id in values.get("workout_ids") or []:
+        conn.execute("INSERT OR IGNORE INTO tr_injury_workout_links VALUES (?,?,?,?)",
+                     (cur.lastrowid, user_id, str(workout_id),
+                      _choice(values.get("link_basis"), LINK_BASES, "link_basis", "stated")))
+    if episode_id and (data["observed_start"] or data["observed_end"]):
+        first = data["observed_start"] or data["observed_end"]
+        last = data["observed_end"] or data["observed_start"]
+        conn.execute("UPDATE tr_injury_episodes SET first_observed=COALESCE(MIN(first_observed,?),?), "
+                     "last_observed=COALESCE(MAX(last_observed,?),?) WHERE id=? AND user_id=?",
+                     (first, first, last, last, episode_id, user_id))
+    db._commit()
+    return cur.lastrowid, True
+
+
+def get(db, user_id, observation_id):
+    row = ensure(db).execute("SELECT * FROM tr_injury_observations WHERE id=? AND user_id=?",
+                             (observation_id, user_id)).fetchone()
+    return dict(row) if row else None
+
+
+def _symptom_text(*parts):
+    text = _clean(" ".join(str(part or "") for part in parts))
+    lowered = text.casefold()
+    return text if any(word in lowered for word in SYMPTOM_WORDS) else ""
+
+
+def _backfill_candidates(db, user_id):
+    """Yield conservative candidates from sources Trainer already owns for this person."""
+    conn = ensure(db)
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "tr_recovery_checkins" in tables:
+        rows = conn.execute("SELECT * FROM tr_recovery_checkins WHERE user_id=? AND answered_at IS NOT NULL "
+                            "ORDER BY id", (user_id,)).fetchall()
+        for row in rows:
+            text = _symptom_text(row["answer"], row["read"], row["sore_where"])
+            if text:
+                yield {"source_kind": "recovery_checkin", "source_id": str(row["id"]),
+                       "original_text": row["answer"], "reported_at": row["answered_at"],
+                       "body_location": row["sore_where"],
+                       "symptom": row["read"] if row["read"] in ("sore", "hurting") else "",
+                       "observed_precision": "unknown", "interpretation_status": "needs_review",
+                       "uncertainty": "Historical check-in did not state a precise observed time."}
+    if "trainer_run_reflections" in tables:
+        rows = conn.execute(
+            "SELECT r.*,w.started_at FROM trainer_run_reflections r JOIN trainer_imported_workouts w "
+            "ON w.id=r.imported_workout_id WHERE r.user_id=? ORDER BY r.id", (user_id,)).fetchall()
+        for row in rows:
+            flags = " ".join(json.loads(row["body_flags_json"] or "[]"))
+            text = _symptom_text(row["notes"], row["feel"], flags)
+            if text:
+                original = _clean("; ".join(part for part in (row["notes"], row["feel"], flags) if part))
+                yield {"source_kind": "run_reflection", "source_id": str(row["id"]),
+                       "original_text": original, "reported_at": row["created_at"],
+                       "observed_start": row["started_at"] or None, "observed_precision": "instant",
+                       "workout_ids": [str(row["imported_workout_id"])], "link_basis": "stated",
+                       "interpretation_status": "needs_review",
+                       "uncertainty": "Imported conservatively; normalized symptom and location need review."}
+
+
+def backfill(db, user_id, dry_run=True):
+    """Preview or import historical Trainer evidence. Repeated commits create no duplicates."""
+    candidates = list(_backfill_candidates(db, user_id))
+    conn = ensure(db)
+    summary = {"dry_run": bool(dry_run), "candidates": len(candidates), "created": 0, "duplicates": 0,
+               "needs_review": sum(c["interpretation_status"] == "needs_review" for c in candidates),
+               "by_source": {}}
+    for candidate in candidates:
+        kind = candidate["source_kind"]
+        summary["by_source"][kind] = summary["by_source"].get(kind, 0) + 1
+        exists = conn.execute("SELECT id FROM tr_injury_observations WHERE user_id=? AND source_kind=? "
+                              "AND source_id=?", (user_id, kind, candidate["source_id"])).fetchone()
+        if exists:
+            summary["duplicates"] += 1
+        elif not dry_run:
+            values = dict(candidate)
+            original = values.pop("original_text")
+            source_kind = values.pop("source_kind")
+            reported_at = values.pop("reported_at")
+            record(db, user_id, original, source_kind, reported_at=reported_at, **values)
+            conn.execute("INSERT OR IGNORE INTO tr_injury_source_imports "
+                         "(user_id,source_kind,source_id,fingerprint,imported_at) VALUES (?,?,?,?,?)",
+                         (user_id, kind, candidate["source_id"],
+                          hashlib.sha256(f"{kind}:{candidate['source_id']}".encode()).hexdigest(),
+                          _time(None, required=True)))
+            summary["created"] += 1
+    if not dry_run and summary["created"]:
+        db._commit()
+    summary["limitations"] = ["Only symptom-bearing recovery check-ins and run reflections are candidates.",
+                              "Imported interpretations require review; no missing report means no symptoms."]
+    return summary
+
+
+def _instant(value, end_of_day=False):
+    """Comparable UTC instant; date-only evidence deliberately keeps its broad bound."""
+    if not value:
+        return None
+    text = str(value)
+    if len(text) == 10:
+        dt = datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+        return dt + (timedelta(days=1) if end_of_day else timedelta())
+    dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def history(db, user_id, episode_id=None):
+    """Current evidence only. Corrections remain stored but their superseded rows are omitted."""
+    conn = ensure(db)
+    params = [user_id]
+    episode_filter = ""
+    if episode_id is not None:
+        episode_filter = " AND o.episode_id=?"
+        params.append(int(episode_id))
+    rows = conn.execute(
+        "SELECT o.* FROM tr_injury_observations o WHERE o.user_id=?" + episode_filter +
+        " AND NOT EXISTS (SELECT 1 FROM tr_injury_observations newer "
+        "WHERE newer.user_id=o.user_id AND newer.supersedes_id=o.id) "
+        "ORDER BY COALESCE(o.observed_start,o.reported_at),o.id", params).fetchall()
+    episodes = conn.execute("SELECT * FROM tr_injury_episodes WHERE user_id=? ORDER BY "
+                            "COALESCE(last_observed,created_at) DESC,id DESC", (user_id,)).fetchall()
+    return {"episodes": [dict(r) for r in episodes], "observations": [dict(r) for r in rows],
+            "limitations": ["A missing symptom report is not evidence of no symptoms."]}
+
+
+def _activities(db, user_id, start=None, end=None):
+    conn = db.connect()
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(trainer_imported_workouts)").fetchall()}
+    if not columns:
+        return []
+    when = "COALESCE(NULLIF(started_at_local,''),started_at)" if "started_at_local" in columns else "started_at"
+    deleted = " AND COALESCE(strava_deleted_at,'')=''" if "strava_deleted_at" in columns else ""
+    rows = conn.execute(f"SELECT * FROM trainer_imported_workouts WHERE user_id=?{deleted} ORDER BY {when}",
+                        (user_id,)).fetchall()
+    out = []
+    for row in rows:
+        item = dict(row)
+        began = _instant(item.get("started_at_local") or item.get("started_at"))
+        if not began or (start and began < start) or (end and began > end):
+            continue
+        item["_start"] = began
+        item["_end"] = began + timedelta(seconds=float(item.get("elapsed_time_seconds") or
+                                                        item.get("moving_time_seconds") or 0))
+        out.append(item)
+    return out
+
+
+def _activity_public(row):
+    return {"activity_id": str(row.get("external_id") or row.get("id")), "source": row.get("source"),
+            "sport": row.get("activity_type") or row.get("workout_category") or "unknown",
+            "title": row.get("title") or "", "started_at": row["_start"].isoformat(),
+            "duration_seconds": row.get("moving_time_seconds"), "distance_meters": row.get("distance_meters"),
+            "intensity": row.get("suffer_score") or row.get("perceived_exertion"),
+            "average_speed_mps": row.get("average_speed_mps"), "average_watts": row.get("average_watts"),
+            "average_cadence": row.get("average_cadence"),
+            "elevation_gain_meters": row.get("elevation_gain_meters")}
+
+
+def timeline(db, user_id, start=None, end=None):
+    start_at, end_at = _instant(start), _instant(end, end_of_day=True)
+    events = []
+    for row in history(db, user_id)["observations"]:
+        at = _instant(row.get("observed_start") or row.get("reported_at"))
+        if at and (not start_at or at >= start_at) and (not end_at or at <= end_at):
+            events.append({"kind": "observation", "at": at.isoformat(), "evidence": row})
+    for row in _activities(db, user_id, start_at, end_at):
+        events.append({"kind": "activity", "at": row["_start"].isoformat(), "activity": _activity_public(row)})
+    events.sort(key=lambda event: (event["at"], event["kind"]))
+    return {"events": events, "limitations": ["Overlapping uncertain dates are not forced into an order.",
+                                                 "No event in this timeline establishes causation."]}
+
+
+def exposures(db, user_id, observation_id, windows=(24, 48, 72, 168)):
+    observation = get(db, user_id, int(observation_id))
+    if not observation:
+        raise Invalid("That observation does not belong to this person.")
+    cutoff = _instant(observation.get("observed_start") or observation.get("reported_at"))
+    if not cutoff:
+        raise Invalid("That observation has no usable observed or reported time.")
+    widest = max(int(w) for w in windows)
+    activities = _activities(db, user_id, cutoff - timedelta(hours=widest), cutoff)
+    result = []
+    for hours in windows:
+        since = cutoff - timedelta(hours=int(hours))
+        preceding, boundary = [], []
+        for activity in activities:
+            if activity["_start"] < cutoff < activity["_end"]:
+                boundary.append(_activity_public(activity))
+            elif activity["_end"] <= cutoff and activity["_start"] >= since:
+                preceding.append(_activity_public(activity))
+        by_sport = {}
+        for activity in preceding:
+            sport = activity["sport"]
+            summary = by_sport.setdefault(sport, {"activity_count": 0, "duration_seconds": 0,
+                                                   "distance_meters": 0})
+            summary["activity_count"] += 1
+            for field in ("duration_seconds", "distance_meters"):
+                if activity[field] is not None:
+                    summary[field] += activity[field]
+        result.append({"hours": int(hours), "coverage": "partial",
+                       "coverage_note": "Trainer can summarize imported activities, but cannot prove the log covers every activity.",
+                       "by_sport": by_sport, "activities": preceding, "boundary_uncertain": boundary})
+    return {"observation": observation, "cutoff": cutoff.isoformat(), "windows": result,
+            "limitations": ["Windows contain only activities ending before the earliest possible observation time.",
+                            "Temporal association is not evidence that an activity caused a symptom."]}

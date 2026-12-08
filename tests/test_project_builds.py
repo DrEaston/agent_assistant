@@ -15,8 +15,11 @@ from database import Database, reset_current_user_id, set_current_user_id
 
 
 class Notify:
+    def __init__(self):
+        self.posts = []
+
     def post(self, *a, **k):
-        pass
+        self.posts.append((a, k))
 
     def done_prefix(self, *a, **k):
         pass
@@ -99,8 +102,9 @@ class ReplyTests(ProjectBuildTests):
     def finish(self, project, status="replied"):
         from core.chat import routes
         build = self.builds.update(self.dispatched[0], reply="Done.", status=status)
+        self.notify = Notify()
         with mock.patch.object(routes, "_setup", {"db": self.db}), \
-                mock.patch("core.notify.routes.store", lambda: Notify()), \
+                mock.patch("core.notify.routes.store", lambda: self.notify), \
                 mock.patch("apps.assistant.connector.board", lambda: self.board):
             routes._apply_project_reply(build, project)
 
@@ -119,6 +123,15 @@ class ReplyTests(ProjectBuildTests):
         self.finish({"question": "Which one?", "minutes": 2})
         state = self.board.state(self.projects[0])
         self.assertEqual((state["waiting_on"], state["question"]), ("you", "Which one?"))
+
+    def test_reply_handoff_puts_action_in_for_you_and_stops_picker(self):
+        self.answer(0)
+        self.finish({"add_actions": ["Review the labels"], "waiting_on": "you"})
+        state = self.board.state(self.projects[0])
+        self.assertEqual((state["waiting_on"], state["waiting_note"]), ("you", "Review the labels"))
+        self.assertEqual(self.notify.posts[0][0][3], "Project A: Review the labels")
+        self.assertTrue(self.notify.posts[0][1]["push"])
+        self.assertEqual(project_builds.idle_projects(self.board), [])
 
     def test_failed_build_goes_back_to_scheduled_run(self):
         self.answer(0)

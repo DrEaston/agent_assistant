@@ -299,6 +299,7 @@ class Database:
                 context_label TEXT DEFAULT '',
                 scheduled_for TEXT DEFAULT '',
                 notes TEXT DEFAULT '',
+                url TEXT DEFAULT '',
                 status TEXT DEFAULT 'open',
                 source TEXT DEFAULT '',
                 project_id INTEGER,
@@ -798,11 +799,15 @@ class Database:
         self._ensure_column(cursor, "recommended_actions", "status", "TEXT DEFAULT 'open'")
         self._ensure_column(cursor, "recommended_actions", "completed_at", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "scheduler_items", "source", "TEXT DEFAULT ''")
+        self._ensure_column(cursor, "scheduler_items", "url", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "scheduler_items", "user_id", "INTEGER")
         self._ensure_column(cursor, "scheduler_items", "project_id", "INTEGER")
         self._ensure_column(cursor, "scheduler_items", "action_id", "INTEGER")
         self._ensure_column(cursor, "scheduler_items", "completed_at", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "scheduler_items", "updated_at", "TEXT DEFAULT CURRENT_TIMESTAMP")
+        self._ensure_column(cursor, "scheduler_items", "starts_at", "TEXT DEFAULT ''")
+        self._ensure_column(cursor, "scheduler_items", "ends_at", "TEXT DEFAULT ''")
+        self._ensure_column(cursor, "scheduler_items", "time_zone", "TEXT DEFAULT 'America/Phoenix'")
         self._ensure_column(cursor, "recipe_images", "user_id", "INTEGER")
         self._ensure_column(cursor, "recipe_images", "group_id", "INTEGER")
         self._ensure_column(cursor, "recipe_images", "side", "TEXT DEFAULT ''")
@@ -1956,6 +1961,10 @@ class Database:
         source="",
         project_id=None,
         action_id=None,
+        starts_at="",
+        ends_at="",
+        time_zone="America/Phoenix",
+        url="",
     ):
         """Add a scheduler/agenda item."""
         self.connect()
@@ -1963,10 +1972,11 @@ class Database:
         cursor.execute(
             """
             INSERT INTO scheduler_items
-                (title, context_label, scheduled_for, notes, source, project_id, action_id, user_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (title, context_label, scheduled_for, notes, url, source, project_id, action_id, user_id, starts_at, ends_at, time_zone)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (title, context_label, scheduled_for, notes, source, project_id, action_id, self._active_user_id()),
+            (title, context_label, scheduled_for, notes, url, source, project_id, action_id,
+             self._active_user_id(), starts_at, ends_at, time_zone),
         )
         self._commit()
         item_id = cursor.lastrowid
@@ -1980,6 +1990,7 @@ class Database:
         context_label=None,
         scheduled_for=None,
         notes=None,
+        url=None,
         status=None,
     ):
         """Update editable scheduler item fields."""
@@ -1990,6 +2001,7 @@ class Database:
             "context_label": context_label,
             "scheduled_for": scheduled_for,
             "notes": notes,
+            "url": url,
             "status": status,
         }
         for field, value in fields.items():

@@ -4,7 +4,8 @@
 {% block content %}
 {% call ui.page_header("Studio", crumbs=[("Dieter", "/")],
     sub="Problems and change requests you jot down here. Ask Claude to look at them from any chat.",
-    tabs=[("Open (" ~ counts.active ~ ")", "/apps/issues"), ("Done (" ~ counts.done ~ ")", "/apps/issues?show=done")],
+    tabs=[("Open (" ~ counts.active ~ ")", "/apps/issues"), ("Done (" ~ counts.done ~ ")", "/apps/issues?show=done"),
+          ("Now", "/apps/issues/now")],
     current="/apps/issues" if show == "active" else "/apps/issues?show=done") %}
   <a class="button primary" href="/apps/issues/new">New request</a>
 {% endcall %}

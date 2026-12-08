@@ -4,7 +4,7 @@ api.py still owns the project and to-do data; it loads them and calls these rend
 already has (/scheduler/*, /projects/*) do the changes.
 """
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from fastapi.responses import HTMLResponse
@@ -20,10 +20,10 @@ REPORT_URL = "/apps/assistant/feedback"
 
 TABS = (
     ("To-dos", "/apps/assistant"),
-    ("Now", "/apps/assistant/now"),
     ("Board", "/apps/assistant/board"),
     ("Projects", "/apps/assistant/projects"),
     ("Reading", "/apps/assistant/reading"),
+    ("AI usage", "/apps/assistant/usage"),
 )
 
 
@@ -51,14 +51,22 @@ def todo_view(item, today=None):
             when, tone = "Today", "info"
         else:
             when = label
+    time_label = ""
+    if item.get("starts_at") and item.get("ends_at"):
+        try:
+            start, end = datetime.fromisoformat(item["starts_at"]), datetime.fromisoformat(item["ends_at"])
+            time_label = f"{start.strftime('%I:%M %p').lstrip('0')}–{end.strftime('%I:%M %p').lstrip('0')} · {item.get('time_zone') or 'America/Phoenix'}"
+        except ValueError: pass
     return {"id": item["id"], "title": item.get("title") or "To-do", "notes": item.get("notes") or "",
             "when": when, "tone": tone, "date": raw, "project": item.get("project_name") or "",
-            "done": item.get("status") == "done"}
+            "done": item.get("status") == "done", "time": time_label, "url": item.get("url") or ""}
 
 
-def home_page(*, todos, done, projects, reading, added=False):
+def home_page(*, todos, done, projects, reading, calendar=None, calendar_message="", decision_count=0, added=False):
+    calendar = calendar or {"connected": False, "label": "Not connected", "needs_attention": False}
     return render("assistant_home.html", title="To-dos", todos=todos, done=done, projects=projects, reading=reading,
-                  added=added, current="/apps/assistant", page_url="/apps/assistant", today=date.today().isoformat())
+                  calendar=calendar, calendar_message=calendar_message, decision_count=decision_count, added=added, current="/apps/assistant",
+                  page_url="/apps/assistant", today=date.today().isoformat())
 
 
 def projects_page(*, projects):
@@ -66,10 +74,10 @@ def projects_page(*, projects):
                   page_url="/apps/assistant/projects")
 
 
-def project_page(*, project, actions, goals, blockers, notes, todos, home=None, activity=None):
+def project_page(*, project, actions, goals, blockers, notes, todos, home=None, activity=None, prompt=None):
     return render("assistant_project.html", title=project["name"], project=project, actions=actions, goals=goals,
                   blockers=blockers, notes=notes, todos=todos, home=home or {"lives_in": "dieter", "label": ""},
-                  activity=activity, current="/apps/assistant/projects",
+                  activity=activity, prompt=prompt, current="/apps/assistant/projects",
                   page_url=f"/projects/{project['id']}")
 
 
@@ -101,3 +109,9 @@ def bookstore_page(*, checklist):
 def repos_page(*, tokens, new_token="", error=""):
     return render("assistant_repos.html", title="Tracked repos", tokens=tokens, new_token=new_token, error=error,
                   current="/apps/assistant/projects", page_url="/apps/assistant/repos")
+
+
+def usage_page(*, providers, capabilities, error=""):
+    return render("assistant_usage.html", title="AI usage", providers=providers, capabilities=capabilities,
+                  error=error, current="/apps/assistant/usage",
+                  page_url="/apps/assistant/usage")

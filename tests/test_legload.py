@@ -127,6 +127,10 @@ class WeekScoresTest(unittest.TestCase):
                     "b": {"hard_efforts": 1, "hard_seconds": 10, "peak_seconds": 10, "leg_load": 1.5}}
             with mock.patch.object(legload, "score_run", side_effect=lambda packed, easy: fake[{"x": "a", "y": "b"}[packed]]):
                 out = legload.week_scores(db, 1, ["a", "b"], 2.8)
+            # Database.close intentionally keeps the app-wide connection alive. This test owns its temporary
+            # instance, so release it before Windows removes the temporary directory.
+            db.conn.close()
+            db.conn = None
         self.assertEqual((out["leg_load"], out["hard_efforts"], out["hard_seconds"]), (4.5, 3, 50))
 
 

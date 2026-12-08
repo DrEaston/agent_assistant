@@ -179,7 +179,8 @@ class AppIssueMenuTests(unittest.TestCase):
 
                 self.assertEqual(1, len(self.studio_home_menu_links(html)))
                 self.assertEqual(
-                    [{"href": "/apps/issues", "text": "Studio", "in_app_menu": True}],
+                    [{"href": "/apps/issues", "text": "Studio", "in_app_menu": True},
+                     {"href": "/apps/issues/now", "text": "Now", "in_app_menu": True}],
                     self.issues_app_menu_links(html),
                 )
 

@@ -1,0 +1,31 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}AI usage{% endblock %}
+{% block content %}
+{{ ui.page_header("AI usage", crumbs=(("Assistant", "/apps/assistant"),), sub="Each provider, product, allowance and charge stays separate.") }}
+<main class="wrap stack">
+  {% call ui.section("At a glance") %}<div class="stat-grid">
+  {% for p in providers %}<div class="card stack"><div class="row spread"><strong>{{ p.label }}</strong><span class="pill">{% if p.readings %}{{ p.readings[0].freshness }}{% else %}Not reported{% endif %}</span></div>
+  {% if p.summary.tightest_allowance %}<div class="stat-value">{{ p.summary.tightest_allowance.remaining_percent|round(1) }}% remaining</div><div class="small muted">{{ p.summary.tightest_allowance.product_pool }} · {{ p.summary.tightest_allowance.period_kind|title }}</div>{% elif p.key == "google" %}<p>Not connected</p>{% else %}<p>Not reported</p>{% endif %}</div>{% endfor %}
+  </div>{% endcall %}
+
+  {% for p in providers %}{% call ui.section(p.label) %}<div class="stat-grid">
+  {% for r in p.readings %}<div class="card stack"><div class="row spread"><strong>{{ r.product_pool }}</strong><span class="pill">{{ r.freshness }}</span></div>
+  <div class="small muted">{{ r.product|replace('_', ' ')|title }} · {{ r.usage_kind|replace('_', ' ')|title }} · {{ r.period_kind|title }}</div>
+  {% if r.availability == "unavailable" %}<p>Unavailable: {{ r.unavailable_reason }}</p>{% elif r.usage_kind == "purchased_credits" %}<div class="stat-value">{{ r.credit_balance }} {{ r.credit_unit }}</div>{% elif r.usage_kind == "api_spend" %}<div class="stat-value">{{ r.currency }} {{ r.spend_amount }}</div>{% else %}<div class="stat-value">{{ r.remaining_percent|round(1) }}% remaining</div><progress max="100" value="{{ r.remaining_percent }}">{{ r.remaining_percent }}%</progress>{% if r.reset_label %}<div class="small">Resets {{ r.reset_label }}</div>{% endif %}{% endif %}
+  <div class="small muted">Manual Usage/Analytics reading · verified {{ r.observed_label }}</div></div>{% else %}{{ ui.empty("No verified readings yet.") }}{% endfor %}</div>
+  {% if p.unsupported %}<p class="small muted">{% for reason in p.unsupported.values() %}{{ reason }}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}{% endcall %}{% endfor %}
+
+  {% call ui.section("Add a verified reading") %}<form method="post" action="/apps/assistant/usage/snapshot" class="card stack">
+  <p class="small muted">Copy exactly what the provider shows. For Claude, use the Usage screen or Claude Code <code>/status</code>; choose Claude chat or Claude Code to match the source, and only call it shared when Anthropic does. Unsupported combinations are rejected, never recorded as zero.</p>
+  <label>Provider<select name="provider"><option value="openai">OpenAI</option><option value="anthropic">Claude</option></select></label>
+  <label>Product<select name="product"><option value="shared_agent_pool">OpenAI shared agent pool / Codex</option><option value="chatgpt">ChatGPT</option><option value="claude_chat">Claude chat</option><option value="claude_code">Claude Code</option><option value="api">Provider API</option></select></label>
+  <label>Usage kind<select name="usage_kind"><option value="allowance">Included allowance</option><option value="purchased_credits">Purchased credits</option><option value="api_spend">API spending</option></select></label>
+  <label>Period<select name="period_kind"><option value="rolling">Rolling</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="credits">Credits</option></select></label>
+  <label>Provider's pool label<input name="product_pool" maxlength="100" required></label><label>Percent remaining<input name="remaining_percent" type="number" min="0" max="100" step="0.1"></label><label>Reset time<input name="reset_at" type="datetime-local"></label><label>Credit balance<input name="credit_balance" type="number" min="0" step="0.01"></label><label>Credit unit<input name="credit_unit" maxlength="30" value="credits"></label><label>Status<select name="availability"><option value="current">Current</option><option value="unavailable">Unavailable</option></select></label><label>Unavailable reason<input name="unavailable_reason" maxlength="300"></label><button type="submit" class="primary">Save verified reading</button></form>{% endcall %}
+
+  {% call ui.section("Report from this PC") %}<div class="card stack"><p>Run <code>python scripts/report_ai_usage.py</code> on your PC, choose OpenAI or Anthropic, then copy the values shown by that provider. The helper keeps Claude chat and Claude Code separate.</p><p class="small muted">It reads no browser session or provider authentication. Set it up once with a revocable Dieter device token using <code>python scripts/report_ai_usage.py --setup</code>.</p></div>{% endcall %}
+
+  {% call ui.section("Recent readings") %}<div class="card flush">{% for p in providers %}{% for r in p.history %}<div class="list-row"><div class="grow"><strong>{{ p.label }} · {{ r.product_pool }}</strong><div class="small muted">{{ r.product|replace('_', ' ')|title }} · {{ r.usage_kind|replace('_', ' ')|title }} · {{ r.period_kind|title }} · {{ r.observed_label }}</div></div><span>{% if r.remaining_percent is not none %}{{ r.remaining_percent|round(1) }}%{% elif r.credit_balance is not none %}{{ r.credit_balance }} {{ r.credit_unit }}{% elif r.spend_amount is not none %}{{ r.currency }} {{ r.spend_amount }}{% else %}Unavailable{% endif %}</span></div>{% endfor %}{% endfor %}</div>{% endcall %}
+</main>
+{% endblock %}
