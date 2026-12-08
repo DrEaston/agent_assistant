@@ -76,6 +76,27 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("-ExecutionPolicy Bypass", text)
         self.assertIn("ReadInt32($p,32)", text)
         self.assertIn("ReadIntPtr($p,40)", text)
+        self.assertIn('"dieter-research", "calcium-explorer", "residency-study"', text)
+        self.assertIn("DieterDeviceToken", text)
+
+    def test_checkin_advertises_only_configured_approved_slugs_and_no_paths(self):
+        sent = []
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): return None
+            def read(self): return b'{"build": 9, "local_repo": "dieter-research"}'
+        def open_request(request, timeout):
+            sent.append(json.loads(request.data))
+            return Response()
+        value = json.dumps({"dieter-research": str(Path(self.tmp.name) / "private"),
+                            "not-approved": "C:/secret"})
+        with mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "t", "DIETER_LOCAL_REPOS": value,
+                                          "DIETER_DEVICE_TOKEN": "device"}), \
+                mock.patch.object(worker.urllib.request, "urlopen", open_request):
+            self.assertEqual(worker.checkin(), (9, "", "dieter-research"))
+        self.assertEqual(sent[0]["capabilities"], {"dieter_repo": True,
+                         "local_repos": ["dieter-research"], "dieter_connector": True})
+        self.assertNotIn("private", json.dumps(sent))
 
     def runner(self, reply=True, codex_out=""):
         def run(cmd, cwd, env=None, **kw):
@@ -131,9 +152,38 @@ class WorkerTests(unittest.TestCase):
         self.assertFalse((worker.HOME / "dieter_chat-11.py").exists())
         self.assertFalse((worker.HOME / "codex-build-11").exists())
 
+    def test_local_build_uses_configured_checkout_and_feature_branch(self):
+        checkout = Path(self.tmp.name) / "repos" / "dieter-research"
+        (checkout / ".git").mkdir(parents=True)
+        def run(cmd, cwd, env=None, **kw):
+            self.calls.append((cmd, env, kw))
+            if cmd[:3] == ["git", "symbolic-ref", "--short"]:
+                return Done(out="origin/main\n")
+            if cmd[:2] == ["git", "show"]:
+                return Done(out="x\n---\nLocal prompt.\n" if cmd[2].endswith(".md") else "print('script')")
+            if cmd[:3] == ["git", "worktree", "add"]:
+                Path(cmd[-2]).mkdir(parents=True)
+            if cmd[0] == "codex":
+                (Path(cmd[cmd.index("-C") + 1]) / ".dieter-reply.json").write_text("{}")
+            return Done()
+        config = json.dumps({"dieter-research": str(checkout)})
+        with mock.patch.dict(os.environ, {"DIETER_LOCAL_REPOS": config}):
+            self.assertEqual(worker.build(14, run, "t", local_repo="dieter-research"), "replied")
+        add = next(c for c in self.calls if c[0][:3] == ["git", "worktree", "add"])
+        self.assertEqual(add[0][-1], "origin/main")
+        self.assertTrue(any(c[0] == ["git", "switch", "-C", "codex/14-work"] for c in self.calls))
+        codex = next(c for c in self.calls if c[0][0] == "codex")
+        self.assertEqual(codex[2]["input"], "Local prompt.")
+        self.assertNotIn(str(checkout), json.dumps(codex[2]))
+
+    def test_unknown_or_missing_local_checkout_is_refused_before_worktree(self):
+        with mock.patch.dict(os.environ, {"DIETER_LOCAL_REPOS": "{}"}):
+            self.assertEqual(worker.build(15, self.runner(), "t", local_repo="unknown"), "bad-local-repo")
+        self.assertFalse(any(c[0][:3] == ["git", "worktree", "add"] for c in self.calls))
+
     def test_a_bad_repo_name_is_refused_and_the_log_never_names_a_repo(self):
         self.assertEqual(worker.build(12, self.runner(), "t", repo="../evil"), "bad-repo")
-        with mock.patch.object(worker, "checkin", return_value=(13, "Owner/private")), \
+        with mock.patch.object(worker, "checkin", return_value=(13, "Owner/private", "")), \
                 mock.patch.object(worker, "build", return_value="replied"):
             worker.loop_once()
         self.assertNotIn("private", worker.LOG.read_text())
@@ -154,7 +204,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual([b["plan_limit"] for b in bodies], [False, True])
 
     def test_log_holds_outcomes_only(self):
-        with mock.patch.object(worker, "checkin", return_value=(9, "")), mock.patch.object(worker, "build", return_value="replied"):
+        with mock.patch.object(worker, "checkin", return_value=(9, "", "")), mock.patch.object(worker, "build", return_value="replied"):
             self.assertEqual(worker.loop_once(), 9)
         text = worker.LOG.read_text()
         self.assertIn("build 9: replied", text)

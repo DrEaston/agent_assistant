@@ -3,7 +3,7 @@
 # Cloud (dieter-build-token) when gcloud is signed in, or asks you to paste it.
 # Needs: Python, git, gh (signed in) and Codex (the desktop app or the CLI, signed in with ChatGPT) on this PC.
 # Run it with:  powershell -ExecutionPolicy Bypass -File scripts\install_codex_worker.ps1
-param([switch]$Interactive)
+param([switch]$Interactive, [string]$DeviceToken = "")
 $ErrorActionPreference = "Stop"
 $home_dir = Join-Path $env:LOCALAPPDATA "Dieter"
 New-Item -ItemType Directory -Force $home_dir | Out-Null
@@ -24,6 +24,10 @@ if (-not $plain) {
 if (-not $plain) { throw "No DIETER_BUILD_TOKEN." }
 cmdkey /generic:DieterBuildToken /user:dieter /pass:$plain | Out-Null
 Remove-Variable plain
+if ($DeviceToken) {
+  cmdkey /generic:DieterDeviceToken /user:dieter /pass:$DeviceToken | Out-Null
+  Remove-Variable DeviceToken
+}
 
 # Reads the token back from the credential store (CREDENTIALW on 64-bit Windows: blob size at 32, blob at 40).
 @'
@@ -34,13 +38,25 @@ $s=[Runtime.InteropServices.Marshal]::ReadInt32($p,32);$b=[Runtime.InteropServic
 [Runtime.InteropServices.Marshal]::PtrToStringUni($b,$s/2)
 '@ | Set-Content (Join-Path $home_dir "read_token.ps1") -Encoding UTF8
 
+$approvedRepos = @{}
+foreach ($slug in @("dieter-research", "calcium-explorer", "residency-study")) {
+  $checkout = Join-Path (Join-Path $env:USERPROFILE "repos") $slug
+  if (Test-Path (Join-Path $checkout ".git")) { $approvedRepos[$slug] = $checkout }
+}
+$repoJson = $approvedRepos | ConvertTo-Json -Compress
+
 $launcher = Join-Path $home_dir "run_codex_worker.ps1"
 $interactiveMode = if ($Interactive) { "1" } else { "0" }
 @"
 `$env:DIETER_BUILD_TOKEN = (& "$home_dir\read_token.ps1")
+`$env:DIETER_LOCAL_REPOS = '$repoJson'
+try { `$env:DIETER_DEVICE_TOKEN = (& "$home_dir\read_device_token.ps1") } catch { Remove-Item Env:DIETER_DEVICE_TOKEN -ErrorAction SilentlyContinue }
 `$env:DIETER_CODEX_INTERACTIVE = "$interactiveMode"
 & "$python" "$worker"
 "@ | Set-Content $launcher -Encoding UTF8
+
+(Get-Content (Join-Path $home_dir "read_token.ps1") -Raw).Replace("DieterBuildToken", "DieterDeviceToken") |
+  Set-Content (Join-Path $home_dir "read_device_token.ps1") -Encoding UTF8
 
 $action = New-ScheduledTaskAction -Execute "powershell.exe" `
   -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$launcher`""

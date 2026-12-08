@@ -6,6 +6,7 @@ Sending is safe to repeat: the page gives each message an id and resends it afte
 dropped signal); a message already answered gets the same answer back, one already saved is answered once.
 """
 
+import inspect
 import re
 import time
 from pathlib import Path
@@ -286,11 +287,19 @@ def build_stop(build_id: int, request: Request):
 
 # The claude-chat workflow's calls (public paths: they check DIETER_BUILD_TOKEN, never a session).
 @router.post("/chat/api/codex/checkin")
-def codex_checkin(x_dieter_build: str = Header("")):
+async def codex_checkin(request: Request, x_dieter_build: str = Header("")):
     """The Codex worker on his PC: "I'm alive; anything for me?" (docs/codex_fallback_plan.md)."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
-    return builds().codex_work()
+    try:
+        body = await request.json()
+    except (TypeError, ValueError):
+        body = {}
+    worker = builds()
+    # Compatibility for test/rollout adapters implementing the pre-capability interface.
+    if not inspect.signature(worker.codex_work).parameters:
+        return worker.codex_work()
+    return worker.codex_work((body or {}).get("capabilities"))
 
 
 @router.get("/chat/api/builds/{build_id}")
