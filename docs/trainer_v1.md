@@ -1,8 +1,8 @@
 # Trainer V1: what "done" means
 
-Project 12 ("Ship Dieter Trainer V1"), actions 72 (done definition) and 76 (later-list). A proposal written by a
-scheduled Claude run on Dec 4, 2026: **Curtis to check** the checklist and the later-list, then say yes or change it.
-Until he does, nothing here changes a page.
+Project 12 ("Ship Dieter Trainer V1"), actions 72 (done definition) and 76 (later-list). Written by a scheduled
+Claude run on Dec 4, 2026; Curtis approved it as written that day (coach search left out of V1). Statuses last
+brought up to date on Dec 8, 2026 (see "Where it stands" at the end).
 
 Trainer V1 is the smallest Trainer that is (1) good enough to use every day without hitting problems, and (2) able
 to collect what the capstone (project 11, `docs/capstone_plan.md`) needs. It is **not** the capstone's score itself,
@@ -20,9 +20,9 @@ Status key: **built** (live and in use), **check** (built, needs one look to be 
 | 1.1 | A new Strava activity shows in the log within a few minutes, without pressing anything. | built (live sync; webhook events are stored and handled, `apps/trainer/strava.py`) |
 | 1.2 | The Log page says, in one line, whether sync is on and when the last activity arrived. | built (`trainer_log.html` "Live sync" card) |
 | 1.3 | Whole history is in (a year or more), with laps and splits filled in over time. | built (history import finished) |
-| 1.4 | When sync breaks (token expired, Strava down), it shows on the Log page and in `studio_recent_errors`, not silently. | check: confirm an expired token produces a visible message, not just an empty week |
+| 1.4 | When sync breaks (token expired, Strava down), it shows on the Log page and in `studio_recent_errors`, not silently. | built (Dec 5: a "Strava stopped working" line on the Log page and an entry in `studio_recent_errors`; runs dropped after 5 tries are listed too) |
 | 1.5 | Strava connect/disconnect live in `apps/trainer/`, not the old shared app. | built (Dec 6: connect, callback and disconnect moved to `apps/trainer/routes.py`, token swap in `strava.py`) |
-| 1.6 | COROS as the source for new runs works end to end, or is clearly marked "not yet". | check (`docs/coros_plan.md` step 2: compare one run from both sources) |
+| 1.6 | COROS as the source for new runs works end to end, or is clearly marked "not yet". | check, **his step**: COROS has never been connected (0 COROS activities on Dec 8). Connect COROS on Trainer > Log, then "Test with my latest run" (`docs/coros_plan.md` step 2). COROS saves now start the backup (Dec 5), so the sign-in survives a restart. |
 
 ### 2. The week he actually uses
 
@@ -41,18 +41,18 @@ Status key: **built** (live and in use), **check** (built, needs one look to be 
 | 3.1 | An athlete invites a coach with a link; the coach accepts; either side can stop at once. | built (`apps/trainer/coach.py`, `tests/test_trainer_coach.py`) |
 | 3.2 | A coach writes a workout; it waits on My coach until the athlete takes it or declines it. | built |
 | 3.3 | The coach never sees the athlete's runs or paces (Strava's terms). | built and tested |
-| 3.4 | The old coach code (`trainer_coach_grants`, old `/apps/trainer/coach` pages) is retired. | to do: retire the routes; leave the table in place (database changes stay additive) |
-| 3.5 | The temporary "full view" for one coach is removed once the real coach view is enough. | to do, **his call** on when |
-| 3.6 | "Coach search": finding a coach by name. | proposed **out of V1**: invite links already cover it, and searching other people's accounts is a privacy question. See later-list. |
+| 3.4 | The old coach code (`trainer_coach_grants`, old `/apps/trainer/coach` pages) is retired. | built (Dec 7: old routes and APIs retired; the table stays in `database.py`, since database changes stay additive) |
+| 3.5 | The temporary "full view" for one coach is removed once the real coach view is enough. | built: the full view has an end date and switches itself off after 30 days (`FULL_VIEW_DAYS`); the current one ends Dec 27, 2026. Nothing to do unless he wants it ended sooner or extended. |
+| 3.6 | "Coach search": finding a coach by name. | **out of V1** (his OK, Dec 4): invite links already cover it, and searching other people's accounts is a privacy question. See later-list. |
 
 ### 4. Feels finished (action 75)
 
 | # | Done when | Status |
 | --- | --- | --- |
-| 4.1 | Every menu item has a clear name and a page that makes sense with no data yet (a friend's new account). | check: walk each page as a new account with no Strava |
-| 4.2 | Pages that exist but aren't on the menu (Rides, Invites, Labels) are reachable from somewhere sensible, or removed from V1 on purpose. | check |
-| 4.3 | No errors in `studio_recent_errors` from Trainer pages for a week of normal use. | check (none today) |
-| 4.4 | The welcome page and the landing page describe what's really there. | check |
+| 4.1 | Every menu item has a clear name and a page that makes sense with no data yet (a friend's new account). | built (Dec 4 walk-through from the code; empty states and labels fixed Dec 6). Not seen as a real new account. |
+| 4.2 | Pages that exist but aren't on the menu (Rides, Invites, Labels) are reachable from somewhere sensible, or removed from V1 on purpose. | built (Dec 6: Rides and Labels buttons on the Log page, Invites button on Log; "Coach" renamed "My athletes", his OK) |
+| 4.3 | No errors in `studio_recent_errors` from Trainer pages for a week of normal use. | check: no errors from Trainer pages Dec 4-8; one more look after Dec 11 makes a full week |
+| 4.4 | The welcome page and the landing page describe what's really there. | check: true except "Works with COROS" and "straight from your watch", which wait on 1.6 |
 
 ### 5. What the capstone needs from Trainer
 
@@ -81,14 +81,15 @@ Good ideas, parked on purpose. Picking one up means a Studio report or a project
 - **COROS's own numbers** (threshold, training load, sleep, HRV) (`coros_plan.md` step 3).
 - **Fueling taps** from `trainer_plan.md` (water tracking was dropped on Nov 28).
 
-## Order of work for what's left
+## Where it stands (Dec 8, 2026)
 
-1. Checks that need no change (1.4, 1.6, 4.1 to 4.4): a Claude run walks them and notes what it found on project 12.
-2. Moves with no visible change (1.5, 3.4): one pull request each.
-3. Anything 4.x turns up that changes how a page looks: a Studio report for his yes first.
+Everything is built except three checks:
 
-## Decisions for Curtis
+1. **1.6 COROS** (his step): connect COROS on Trainer > Log and tap "Test with my latest run". If the two sources
+   agree, 1.6 and 4.4 are done. If he'd rather not use COROS yet, 1.6 becomes "not yet" and the welcome and landing
+   pages need their COROS lines changed (a page change, so his yes first).
+2. **4.3 errors**: a Claude run looks at `studio_recent_errors` again after Dec 11.
+3. **4.4 welcome and landing pages**: follows 1.6.
 
-1. Is this checklist the right size for V1 (anything to add or drop)?
-2. Coach search: out of V1, as proposed?
-3. When should the temporary full coach view be removed?
+His three decisions from the first version are settled: the checklist stands as written, coach search is out of
+V1, and the temporary full coach view ends by itself (row 3.5).
