@@ -66,6 +66,7 @@ those summaries are published.
 
 ## Before it is published
 
-1. Rebuild every number and chart with one command from the stored data (not written yet).
+1. Rebuild every number and chart with one command from the stored data: `python scripts/capstone_report.py --user <id>`
+   (written; it needs a run on the live data, then the Results table above is filled from `results.json`).
 2. Re-read Strava's current API agreement and check this page against it.
 3. Independent review and Curtis's sign-off (`docs/review_process.md`, steps 4 to 6).
