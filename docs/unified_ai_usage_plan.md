@@ -104,6 +104,28 @@ use, after the live database has been restored, and writes continue through `db.
 5. **Gemini adapter.** Add Google only when a supported source and useful metric are identified; the data model and
    page need no redesign.
 
+## Collector research (Dec 8, 2026)
+
+No supported non-interactive collector currently exposes a personal Claude/Claude Code or ChatGPT/Codex
+subscription's remaining allowance and reset time. Keep those readings manual; do not scrape the providers' web
+pages, reuse browser sessions, read authentication files, or reinterpret an interactive `/status` display as a
+machine interface.
+
+Both providers document organization-level API usage and cost interfaces, but those report API consumption rather
+than personal subscription allowance:
+
+- Anthropic's [Usage and Cost Analytics API](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api)
+  requires an organization analytics/admin credential. Its cost figures belong to the separate `api_spend` kind.
+- OpenAI's [organization usage API](https://developers.openai.com/api/reference/python/resources/admin/subresources/organization/subresources/usage)
+  likewise requires an organization admin key and reports API use, not ChatGPT/Codex subscription allowance.
+- OpenAI documents that the remaining combined ChatGPT/Codex allowance is shown in Settings > Usage
+  ([usage-limits help](https://help.openai.com/en/articles/20001625-understanding-chatgpt-and-codex-usage-limits));
+  it does not document a programmatic personal-account endpoint for that value.
+
+An API-spend adapter should be added only when an organization credential is deliberately connected. It must stay
+separate from subscription and purchased-credit cards. Until then, the existing manual source is the supported
+fallback and the API cards remain `Not connected` rather than zero.
+
 ## Checks for every phase
 
 - Existing Studio #104 OpenAI snapshots, warnings, helper payloads, and routes keep working.
