@@ -445,6 +445,10 @@ def injury_exposures(args):
         raise ToolError(str(exc)) from None
 
 
+def injury_backfill(args):
+    return injuries.backfill(routes._state["db"], _user(), dry_run=args.get("commit") is not True)
+
+
 def queue_for_labels(args):
     """Capstone: put runs on his blind labelling page. Returns counts only, never what Dieter found on them."""
     _user()
@@ -598,6 +602,11 @@ def tools():
              "coverage, counterexamples, interventions and competing exposures before drawing a non-causal conclusion.",
              injury_exposures, {"observation_id": {"type": "integer"}},
              required=("observation_id",), read_only=True),
+        Tool("trainer_injury_backfill", "Preview or import existing injury evidence",
+             "Review symptom-bearing recovery check-ins and run reflections already authorized for this person. "
+             "Omit commit for a dry-run count first; set commit true only after reviewing that summary. Repeated "
+             "imports are idempotent. Imported normalization stays needs_review and never treats silence as no pain.",
+             injury_backfill, {"commit": {"type": "boolean", "description": "False previews; true imports."}}),
         Tool("trainer_recovery", "How he's felt lately",
              "His latest recovery check-ins: when, what he said, the read (fresh / a bit tired / sore / hurting), "
              "where it hurt, and the runs they followed.",

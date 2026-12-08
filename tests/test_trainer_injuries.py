@@ -119,6 +119,40 @@ class InjuryEvidenceTests(unittest.TestCase):
         self.assertEqual(window["coverage"], "partial")
         self.assertEqual(window["by_sport"], {})
 
+    def test_backfill_dry_run_then_commit_is_reviewable_and_idempotent(self):
+        conn = recovery.ensure(self.db)
+        conn.execute("INSERT INTO tr_recovery_checkins "
+                     "(user_id,asked_at,answered_at,answer,read,sore_where) VALUES (1,1,2,?,?,?)",
+                     ("My arch was sore", "sore", "arch"))
+        self.db._commit()
+        preview = injuries.backfill(self.db, 1)
+        self.assertEqual((preview["dry_run"], preview["candidates"], preview["created"]), (True, 1, 0))
+        self.assertEqual(injuries.history(self.db, 1)["observations"], [])
+        committed = injuries.backfill(self.db, 1, dry_run=False)
+        repeated = injuries.backfill(self.db, 1, dry_run=False)
+        self.assertEqual((committed["created"], repeated["created"], repeated["duplicates"]), (1, 0, 1))
+        row = injuries.history(self.db, 1)["observations"][0]
+        self.assertEqual((row["original_text"], row["interpretation_status"]),
+                         ("My arch was sore", "needs_review"))
+
+    def test_backfill_only_uses_current_person_and_symptom_reflections(self):
+        conn = self.db.connect()
+        self._activity("run-one", "2026-12-01T08:00:00Z", kind="Run")
+        workout = conn.execute("SELECT id FROM trainer_imported_workouts WHERE external_id='run-one'").fetchone()[0]
+        conn.execute("INSERT INTO trainer_run_reflections "
+                     "(imported_workout_id,user_id,notes,body_flags_json) VALUES (?,?,?,?)",
+                     (workout, 1, "Calf felt tight", '["calf tightness"]'))
+        conn.execute("INSERT INTO trainer_run_reflections "
+                     "(imported_workout_id,user_id,notes) VALUES (?,?,?)", (workout, 1, "Felt strong"))
+        conn.execute("INSERT INTO trainer_run_reflections "
+                     "(imported_workout_id,user_id,notes) VALUES (?,?,?)", (workout, 2, "Knee pain"))
+        self.db._commit()
+        result = injuries.backfill(self.db, 1, dry_run=False)
+        self.assertEqual((result["candidates"], result["created"]), (1, 1))
+        row = injuries.history(self.db, 1)["observations"][0]
+        self.assertEqual(row["source_kind"], "run_reflection")
+        self.assertEqual(row["observed_start"], "2026-12-01T08:00:00Z")
+
 
 if __name__ == "__main__":
     unittest.main()
