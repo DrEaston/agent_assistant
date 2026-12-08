@@ -149,13 +149,18 @@ self.addEventListener("notificationclick", (event) => {
     const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     if (!wins.length) return self.clients.openWindow(target);
     const w = wins[0];
-    await w.focus();
     try {
+      await w.focus();
       await Promise.race([
         w.navigate(target),
         new Promise((_, reject) => setTimeout(() => reject(new Error("navigate timeout")), 1500)),
       ]);
-    } catch (e) { /* The focused tab is awake; leave it visible if Chrome still refuses to navigate it. */ }
+      return w;
+    } catch (e) {
+      // Android can reject focus() for an existing Chrome client. Keep this inside the click promise so
+      // openWindow still gets the notification tap's user activation instead of silently doing nothing.
+      return self.clients.openWindow(target);
+    }
   })());
 });
 """
