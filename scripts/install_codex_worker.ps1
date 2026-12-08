@@ -26,8 +26,15 @@ cmdkey /generic:DieterBuildToken /user:dieter /pass:$plain | Out-Null
 Remove-Variable plain
 if ($DeviceToken) {
   cmdkey /generic:DieterDeviceToken /user:dieter /pass:$DeviceToken | Out-Null
-  Remove-Variable DeviceToken
 }
+if (-not $DeviceToken) {
+  Write-Host "Make a device token in Dieter under Assistant > Tracked repos, then paste it here."
+  $deviceSecret = Read-Host "Paste the Dieter device token (hidden; leave blank to add later)" -AsSecureString
+  $deviceBlob = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($deviceSecret)
+  try { $DeviceToken = ([Runtime.InteropServices.Marshal]::PtrToStringBSTR($deviceBlob)).Trim() } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($deviceBlob) }
+  if ($DeviceToken) { cmdkey /generic:DieterDeviceToken /user:dieter /pass:$DeviceToken | Out-Null }
+}
+Remove-Variable DeviceToken -ErrorAction SilentlyContinue
 
 # Reads the token back from the credential store (CREDENTIALW on 64-bit Windows: blob size at 32, blob at 40).
 @'
@@ -57,6 +64,10 @@ try { `$env:DIETER_DEVICE_TOKEN = (& "$home_dir\read_device_token.ps1") } catch 
 
 (Get-Content (Join-Path $home_dir "read_token.ps1") -Raw).Replace("DieterBuildToken", "DieterDeviceToken") |
   Set-Content (Join-Path $home_dir "read_device_token.ps1") -Encoding UTF8
+
+# Codex reads the bearer value from the worker process environment. The token itself never enters its config.
+& codex mcp remove dieter 2>$null | Out-Null
+& codex mcp add dieter --url "https://askdieter.ai/mcp" --bearer-token-env-var DIETER_DEVICE_TOKEN | Out-Null
 
 $action = New-ScheduledTaskAction -Execute "powershell.exe" `
   -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$launcher`""
