@@ -61,7 +61,9 @@ def _report(report_id):
 def get_report(args):
     _admin()
     report = _report(args.get("report_id"))
-    return dict(_brief(report), text=report.get("raw_feedback") or "", page_title=report.get("page_title") or "",
+    regression = routes.store().regression(report["id"])
+    return dict(_brief(report), regression={k: regression[k] for k in ("regression", "caused_by_report",
+                                                                        "caused_by_pr", "fixed_by_pr", "note")}, text=report.get("raw_feedback") or "", page_title=report.get("page_title") or "",
                 reporter=report.get("reporter_name") or "",
                 questions=[_question_view(q) for q in routes.store().questions(report["id"])],
                 history=[{"what": h.get("action") or "", "note": h.get("summary") or "", "when": h.get("created_at") or ""}
@@ -240,6 +242,21 @@ def ready_to_merge(args):
                                        "away by itself once the pull request is merged or closed."}
 
 
+def set_regression(args):
+    """Mark a report as a regression (or not) and record what broke it (Studio #113)."""
+    _admin()
+    report = _report(args.get("report_id"))
+    if "regression" not in args:
+        raise ToolError("regression is true or false.")
+    who = str(args.get("assistant") or "claude").strip().lower()
+    saved = _store_call(lambda: routes.store().set_regression(
+        report["id"], bool(args.get("regression")), args.get("caused_by_report"), args.get("caused_by_pr"),
+        args.get("fixed_by_pr"), args.get("note"), by=who if who in ASSISTANTS else "claude"))
+    return {"report_id": report["id"], **{k: saved[k] for k in ("regression", "caused_by_report", "caused_by_pr",
+                                                                "fixed_by_pr", "note")},
+            "message": "Saved. It counts on Studio's Now under Regressions."}
+
+
 def recent_errors(args):
     """Dieter's own recent errors (core/errors.py): where, what kind, which code. Never his data."""
     _admin()
@@ -271,6 +288,18 @@ def tools():
              {"pull_request": {"type": "integer"}, "title": {"type": "string"}, "what": {"type": "string"},
               "minutes": {"type": "integer"}},
              ("pull_request", "title")),
+        Tool("studio_set_regression", "Mark a report as a regression",
+             "A regression is a report about something that used to work. New reports are checked automatically; "
+             "use this to correct the flag, and when you find what broke it while fixing a report, record the report "
+             "and pull request that caused it (and the one that fixed it). Leave a number out to keep it; 0 clears "
+             "it. They count on Studio's Now.", set_regression,
+             dict(REPORT_ID, regression={"type": "boolean"},
+                  caused_by_report={"type": "integer", "description": "The earlier report whose change broke it."},
+                  caused_by_pr={"type": "integer", "description": "The pull request that broke it."},
+                  fixed_by_pr={"type": "integer", "description": "The pull request that fixed it."},
+                  note={"type": "string", "description": "One line on what broke, in plain words."},
+                  assistant={"type": "string", "enum": list(ASSISTANTS), "description": "Who is saying: you."}),
+             ("report_id", "regression")),
         Tool("studio_set_status", "Update a Studio report",
              "Once the fix is live, check it yourself on the live site (the tools it changed, studio_recent_errors), "
              "then mark it done with a short note: what changed, what you checked, and \"reopen if ...\". Curtis "
