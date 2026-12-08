@@ -158,11 +158,12 @@ def record(db, user_id, original_text, source_kind, reported_at=None, **values):
         conn.execute("INSERT OR IGNORE INTO tr_injury_workout_links VALUES (?,?,?,?)",
                      (cur.lastrowid, user_id, str(workout_id),
                       _choice(values.get("link_basis"), LINK_BASES, "link_basis", "stated")))
-    if episode_id:
+    if episode_id and (data["observed_start"] or data["observed_end"]):
+        first = data["observed_start"] or data["observed_end"]
+        last = data["observed_end"] or data["observed_start"]
         conn.execute("UPDATE tr_injury_episodes SET first_observed=COALESCE(MIN(first_observed,?),?), "
                      "last_observed=COALESCE(MAX(last_observed,?),?) WHERE id=? AND user_id=?",
-                     (data["observed_start"], data["observed_start"], data["observed_end"] or data["observed_start"],
-                      data["observed_end"] or data["observed_start"], episode_id, user_id))
+                     (first, first, last, last, episode_id, user_id))
     db._commit()
     return cur.lastrowid, True
 

@@ -53,6 +53,13 @@ class InjuryEvidenceTests(unittest.TestCase):
         corrected = injuries.record(self.db, 1, "Correction: that was the right arch", "assistant",
                                     supersedes_id=first)[0]
         self.assertEqual(injuries.get(self.db, 1, corrected)["supersedes_id"], first)
+        # An undated observation must not erase known episode bounds.
+        dated = injuries.record(self.db, 1, "Started yesterday", "assistant", episode_id=episode,
+                                observed_start="2026-12-06", observed_precision="day")[0]
+        injuries.record(self.db, 1, "Still noticeable", "assistant", episode_id=episode)
+        row = self.db.connect().execute("SELECT * FROM tr_injury_episodes WHERE id=?", (episode,)).fetchone()
+        self.assertEqual((row["first_observed"], row["last_observed"]), ("2026-12-06", "2026-12-06"))
+        self.assertIsNotNone(dated)
         with self.assertRaises(injuries.Invalid):
             injuries.record(self.db, 2, "Sore", "assistant", episode_id=episode)
         with self.assertRaises(injuries.Invalid):
