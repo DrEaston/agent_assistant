@@ -9,8 +9,8 @@
   {% if ready %}
   {% call ui.section() %}
   {% call ui.banner("ok") %}
-    <div class="row">
-      <div class="grow">That was the last question on #{{ ready.id }}, {{ ready.title }}.</div>
+    <div class="stack">
+      <div>That was the last question on #{{ ready.id }}, {{ ready.title }}.</div>
       {% if began %}
       <div class="muted small">Claude's started on it (or it's waiting its turn).</div>
       {% elif ready.status in ("open", "in_progress") %}
@@ -59,9 +59,13 @@
     {% if skipped %}
       <p class="title">That's all of them except the {{ skipped }} you skipped.</p>
       <div class="row"><a class="button primary" href="/apps/issues/questions">Go back to them</a></div>
+    {% elif next_item %}
+      <p class="title">Studio's questions are done.</p>
+      <p class="muted">There is still something in your To do list.</p>
+      <div class="row"><a class="button primary" href="{{ next_item.url or '/notifications' }}">Next: {{ next_item.title }}</a></div>
     {% else %}
       <p class="title">All caught up.</p>
-      <p class="muted">{% if answered %}You answered {{ answered }}. {% endif %}Nothing in Studio is waiting on you.</p>
+      <p class="muted">{% if answered %}You answered {{ answered }}. {% endif %}Nothing is waiting on you.</p>
     {% endif %}
   </div>
   {% endcall %}
