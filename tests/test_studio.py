@@ -531,6 +531,26 @@ class StartNowTests(unittest.TestCase):
         self.assertIn("pull request #201", notes[0])
         self.assertIn("Next: step 3.", notes[0])
 
+    def test_a_final_held_pull_request_closes_its_report_after_merge(self):
+        self.start()
+        app = FastAPI()
+        app.include_router(self.chat_routes.router)
+        client = TestClient(app)
+        build_id = self.dispatched[0]
+        self.chat_routes._setup["pr_state"] = lambda work: "open"
+        with mock.patch.object(self.chat_routes.chat_builds, "token_ok", lambda t: True):
+            client.post(f"/chat/api/builds/{build_id}", json={
+                "status": "replied", "reply": "Ready and waiting for merge.", "pull_request": 208,
+                "report_status": "done", "status_note": "Merged and live. Reopen if held builds stay visible."})
+        row = self.chat_routes.builds()._row(build_id)
+        self.assertEqual((row["report_done_after_merge"], row["chain_done"]), (1, 0))
+        self.assertEqual(StudioStore(self.db).report(self.report_id)["status"], "in_progress")
+        self.chat_routes._setup["pr_state"] = lambda work: "merged"
+        self.chat_routes.sweep_chain(1)
+        report = StudioStore(self.db).report(self.report_id)
+        self.assertEqual(report["status"], "done")
+        self.assertIn("Reopen if held builds", json.dumps(report, default=str))
+
     def test_not_set_up_shows_why_and_starts_nothing(self):
         import os
 

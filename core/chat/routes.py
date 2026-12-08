@@ -472,7 +472,16 @@ def sweep_chain(user_id):
     try:
         from apps.issues import routes as issues_routes
 
-        builds().chain_sweep(user_id, issues_routes.chain_next)
+        def after_merge(build):
+            if build.get("report_done_after_merge"):
+                note = str(build.get("report_done_note") or "").strip()
+                issues_routes.store().set_status(
+                    build["report_id"], "done",
+                    note or f"Pull request #{build['pull_request']} merged. Reopen if the change does not work live.")
+                return False
+            return issues_routes.chain_next(build["report_id"])
+
+        builds().chain_sweep(user_id, after_merge)
     except Exception as exc:
         _log("chain next step", exc)
 
@@ -565,6 +574,11 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""),
                            progress=str(body.get("progress") or ""), plan_limit=bool(body.get("plan_limit")),
                            limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"))
+    if (done and done.get("report_id") and done.get("pull_request") and done["status"] == "replied"
+            and str(body.get("report_status") or "").strip().lower() == "done"):
+        builds()._set(done["id"], report_done_after_merge=1,
+                      report_done_note=" ".join(str(body.get("status_note") or "").split())[:500])
+        done = builds()._row(done["id"])
     if done and done.get("project_id") and done["status"] in ("replied", "failed"):
         _apply_project_reply(done, body.get("project"))
         builds().remember_project_state(done["id"])
