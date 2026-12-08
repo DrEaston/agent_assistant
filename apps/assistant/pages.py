@@ -20,7 +20,6 @@ REPORT_URL = "/apps/assistant/feedback"
 
 TABS = (
     ("To-dos", "/apps/assistant"),
-    ("Now", "/apps/assistant/now"),
     ("Board", "/apps/assistant/board"),
     ("Projects", "/apps/assistant/projects"),
     ("Reading", "/apps/assistant/reading"),
@@ -53,12 +52,13 @@ def todo_view(item, today=None):
             when = label
     return {"id": item["id"], "title": item.get("title") or "To-do", "notes": item.get("notes") or "",
             "when": when, "tone": tone, "date": raw, "project": item.get("project_name") or "",
-            "done": item.get("status") == "done"}
+            "done": item.get("status") == "done", "url": item.get("url") or ""}
 
 
-def home_page(*, todos, done, projects, reading, added=False):
+def home_page(*, todos, done, projects, reading, decision_count=0, added=False):
     return render("assistant_home.html", title="To-dos", todos=todos, done=done, projects=projects, reading=reading,
-                  added=added, current="/apps/assistant", page_url="/apps/assistant", today=date.today().isoformat())
+                  decision_count=decision_count, added=added, current="/apps/assistant", page_url="/apps/assistant",
+                  today=date.today().isoformat())
 
 
 def projects_page(*, projects):
@@ -66,10 +66,10 @@ def projects_page(*, projects):
                   page_url="/apps/assistant/projects")
 
 
-def project_page(*, project, actions, goals, blockers, notes, todos, home=None, activity=None):
+def project_page(*, project, actions, goals, blockers, notes, todos, home=None, activity=None, prompt=None):
     return render("assistant_project.html", title=project["name"], project=project, actions=actions, goals=goals,
                   blockers=blockers, notes=notes, todos=todos, home=home or {"lives_in": "dieter", "label": ""},
-                  activity=activity, current="/apps/assistant/projects",
+                  activity=activity, prompt=prompt, current="/apps/assistant/projects",
                   page_url=f"/projects/{project['id']}")
 
 

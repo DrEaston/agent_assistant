@@ -8,6 +8,12 @@
   <div class="card stack">{% for line in project.description.splitlines() if line.strip() %}<p>{{ line }}</p>{% endfor %}</div>
   {% endif %}
 
+  {% if prompt %}
+  {% call ui.banner("info") %}
+  <div class="row"><span class="grow">{{ prompt.message }}</span>{% if prompt.url %}<a class="button" href="{{ prompt.url }}">{{ prompt.label }}</a>{% endif %}</div>
+  {% endcall %}
+  {% endif %}
+
   {% if home.lives_in != "dieter" %}
   <div class="card stack">
     <div><strong>Work happens on your PC</strong>{% if home.label %} · {{ home.label }}{% endif %}</div>
@@ -51,7 +57,14 @@
   {% if todos %}
   {% call ui.section("To-dos for this project") %}
   <div class="card flush">
-    {% for t in todos %}<div class="list-row"><span class="grow">{{ t.title }}</span>{% if t.when %}{{ ui.tag(t.when, t.tone) }}{% endif %}</div>{% endfor %}
+    {% for t in todos %}<div class="list-row">
+      <form method="post" action="/scheduler/{{ t.id }}/complete">
+        <input type="hidden" name="next" value="/projects/{{ project.id }}">
+        <button type="submit" class="quiet icon-button" aria-label="Done: {{ t.title }}">○</button>
+      </form>
+      <span class="grow">{% if t.url %}<a href="{{ t.url }}">{{ t.title }}</a>{% else %}{{ t.title }}{% endif %}</span>
+      {% if t.when %}{{ ui.tag(t.when, t.tone) }}{% endif %}
+    </div>{% endfor %}
   </div>
   {% endcall %}
   {% endif %}

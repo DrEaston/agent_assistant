@@ -45,7 +45,7 @@ from recipe_ocr_service import RecipeOCRService
 from cloud_persistence import CloudStoragePersistence
 from approval_flow import is_confirmed, preview_response
 from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normalize_recipe_image
-from apps.kitchen.thanksgiving.router import configure as configure_thanksgiving, router as thanksgiving_router
+from apps.kitchen import thanksgiving_archive
 from core import internal as core_internal, proxy as core_proxy, ui as core_ui
 from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, coach_chat as trainer_coach_chat, connector as trainer_connector, \
@@ -157,29 +157,21 @@ def prepare_database():
         _changes_saved["total"] = db.connect().total_changes   # count changes from the restored copy on
         _db_ready["done"] = True
 
-# Thanksgiving planner: a self-contained Kitchen slice. When THANKSGIVING_SERVICE_URL is set it runs as its own
-# Cloud Run service with its own database (apps/kitchen/thanksgiving/service.py): this app keeps the address and
-# the sign-in and forwards /thanksgiving requests there, signed (core/proxy.py, core/internal.py). Otherwise it
-# runs inside this app.
+# Thanksgiving 2026 is over and archived (apps/kitchen/thanksgiving_archive.py): /thanksgiving shows a saved,
+# read-only copy. While THANKSGIVING_SERVICE_URL is still set, the first visit copies the plan from the
+# Thanksgiving service (apps/kitchen/thanksgiving/service.py); after that the service can be turned off.
 THANKSGIVING_SERVICE_URL = os.getenv("THANKSGIVING_SERVICE_URL", "").strip().rstrip("/")
-configure_thanksgiving(db)
-if THANKSGIVING_SERVICE_URL:
-    _PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
-
-    @app.api_route("/thanksgiving", methods=_PROXY_METHODS, include_in_schema=False)
-    @app.api_route("/thanksgiving/{rest:path}", methods=_PROXY_METHODS, include_in_schema=False)
-    async def thanksgiving_proxy(request: Request, rest: str = ""):
-        return await core_proxy.forward(request, THANKSGIVING_SERVICE_URL, request.state.current_user, "Thanksgiving")
-else:
-    app.include_router(thanksgiving_router)
 
 
 def remote_thanksgiving():
-    """The user's Thanksgiving plan and sized dishes from the Thanksgiving service (for shopping lists)."""
+    """The user's Thanksgiving plan and sized dishes from the Thanksgiving service (for the archive copy)."""
     data = core_internal.call(THANKSGIVING_SERVICE_URL, "GET", "/thanksgiving/api/internal/dishes",
                               core_proxy.signer_user(dict(db.get_user_by_id(get_current_user_id()) or {})))
     return data.get("plan"), data.get("dishes") or []
 
+
+thanksgiving_archive.configure(db, fetch=remote_thanksgiving if THANKSGIVING_SERVICE_URL else None)
+app.include_router(thanksgiving_archive.router)
 
 # Shopping lists read recipes and the meal plan through these (defined further down this file).
 shopping.configure(
@@ -187,7 +179,7 @@ shopping.configure(
     meal_sources=lambda ids: shopping_meal_sources(ids),
     pending_meals=lambda: shopping_pending_meals(),
     component_sources=lambda ids: shopping_component_sources(ids),
-    thanksgiving=remote_thanksgiving if THANKSGIVING_SERVICE_URL else None,
+    thanksgiving=lambda: (None, []),  # archived: no Thanksgiving dishes on Kitchen shopping lists
 )
 app.include_router(shopping.router)
 trainer_routes.configure(db)
@@ -200,20 +192,16 @@ app.include_router(assistant_routes.router)  # the Assistant's pages and forms (
 from apps.issues import connector as studio_connector  # noqa: E402
 from apps.assistant import connector as assistant_connector, nav as assistant_nav  # noqa: E402
 from apps.kitchen import connector as kitchen_connector  # noqa: E402
-from apps.kitchen.thanksgiving import connector as thanksgiving_connector  # noqa: E402
 from core.connector import oauth as connector_oauth, server as connector_server  # noqa: E402
 from core.connector.pages import open_page_tool  # noqa: E402
-from core.connector.tools import RemoteToolSet, ToolSet  # noqa: E402
+from core.connector.tools import ToolSet  # noqa: E402
 from apps.kitchen import nav as kitchen_nav  # noqa: E402
 from apps.trainer import nav as trainer_nav  # noqa: E402
-from apps.kitchen.thanksgiving import nav as thanksgiving_nav  # noqa: E402
 
 connector_auth = connector_oauth.OAuth(db, lambda user_id: dict(db.get_user_by_id(user_id) or {}) or None)
 KITCHEN_TOOLS = kitchen_connector.tools()
 ASSISTANT_TOOLS = assistant_connector.tools()
 assistant_connector.configure(db)
-THANKSGIVING_TOOLS = (RemoteToolSet("thanksgiving", THANKSGIVING_SERVICE_URL, "/thanksgiving/api/connector/tools")
-                      if THANKSGIVING_SERVICE_URL else thanksgiving_connector.tools())
 # The Logbook (core/logbook): checked tables assistants look facts up in. Shared storage, not an app.
 from core.logbook import connector as logbook_connector, routes as logbook_routes  # noqa: E402
 
@@ -253,6 +241,7 @@ from core.memory import connector as memory_connector, learn as memory_learn, ro
 memory_connector.configure(db)
 app.include_router(memory_routes.router)
 MEMORY_TOOLS = memory_connector.tools()
+CHAT_UPDATE_TOOLS = memory_connector.update_tools()
 # Notifications (core/notify, docs/notifications_plan.md): everything waiting on him, from every app.
 from core.notify import routes as notify_routes, store as notify_store  # noqa: E402
 
@@ -281,11 +270,11 @@ def _notify_studio(user_id, admin):
         n = summary["questions"]
         items.append({"title": f"Answer {n} question{'s' if n != 1 else ''} for Claude",
                       "url": "/apps/issues/questions", "sub": "one at a time"})
-    if summary.get("open"):
-        n = summary["open"]
-        items.append({"title": f"{n} report{'s' if n != 1 else ''} waiting", "url": "/apps/issues",
-                      "sub": f"oldest {summary['oldest_days']} day{'s' if summary['oldest_days'] != 1 else ''}"
-                      if summary.get("oldest_days") else ""})
+    for report in studio_routes.store().reports("active"):
+        if report["status"] == "needs_session":
+            items.append({"title": f"Needs a session on your laptop: {report['title']}",
+                          "url": f"/apps/issues/{report['id']}", "sub": f"Studio #{report['id']}"})
+    # Other reports aren't listed: Claude or Codex can work through them without him.
     return items
 
 
@@ -340,7 +329,15 @@ def _notify_memory(user_id, admin):
              "url": "/memory"}] if n else []
 
 
-for _app, _source in (("studio", _notify_studio), ("logbook", _notify_logbook), ("media", _notify_media),
+def _notify_overdue_todos(user_id, admin):
+    """Assistant to-dos past their day. (Today's are posted by _tick_todos, with a morning push.)"""
+    items = prepare_scheduler_items_for_display(dicts_from_rows(db.get_scheduler_items(status="open", limit=50)))
+    return [{"title": f"Overdue: {i.get('title') or 'a to-do'}", "sub": "To do",
+             "url": i.get("url") or "/apps/assistant"}
+            for i in items if i.get("is_due")]
+
+
+for _app, _source in (("assistant", _notify_overdue_todos), ("studio", _notify_studio), ("logbook", _notify_logbook), ("media", _notify_media),
                       ("memory", _notify_memory)):
     notify_store.add_source(_app, _source)
 
@@ -350,13 +347,14 @@ def _tick_todos(user_id):
     for item in prepare_scheduler_items_for_display(dicts_from_rows(db.get_scheduler_items(status="open", limit=50))):
         if item.get("is_today"):
             notify_routes.store().post(user_id, "assistant", f"todo:{item['id']}:{app_today().isoformat()}",
-                                       f"Today: {item.get('title') or 'a to-do'}", url="/apps/assistant",
+                                       f"Today: {item.get('title') or 'a to-do'}",
+                                       url=item.get("url") or "/apps/assistant",
                                        kind="todo", push=True)
 
 
 def _tick_merges(user_id):
     from apps.issues import merges
-    merges.watch(notify_routes.store(), user_id)
+    merges.sync(notify_routes.store(), user_id)
 
 
 def _tick_chain(user_id):
@@ -370,7 +368,7 @@ def _tick_chain(user_id):
 
 
 for _app, _tick in (("chain", _tick_chain), ("trainer", trainer_routes.tick), ("assistant", _tick_todos), ("studio", _tick_merges),
-                     ("now", assistant_routes.tick)):
+                     ("now", studio_routes.tick)):
     notify_store.add_tick(_app, _tick)
 # "Ready to merge" shows only while the change is still waiting: merged or closed ones leave before he sees the list
 notify_store.add_refresh("studio", _tick_merges, wait=2)
@@ -382,9 +380,8 @@ STUDIO_TOOLS = studio_connector.tools()
 MEDIA_TOOLS = media_connector.tools()
 CONNECTOR_TOOLSETS = [
     KITCHEN_TOOLS,
-    THANKSGIVING_TOOLS,
     # Every app's pages (apps/<app>/nav.py): links Claude can hand over. Dieter's own chat opens them instead.
-    ToolSet("dieter", [open_page_tool([kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES,
+    ToolSet("dieter", [open_page_tool([kitchen_nav.PAGES, assistant_nav.PAGES,
                                        logbook_connector.PAGES, media_connector.PAGES, trainer_nav.PAGES,
                                        memory_connector.PAGES])]),
     STUDIO_TOOLS,  # Studio reports, for the admin
@@ -394,6 +391,7 @@ CONNECTOR_TOOLSETS = [
     TRAINER_TOOLS,
     DATA_TOOLS,
     MEMORY_TOOLS,
+    CHAT_UPDATE_TOOLS,
 ]
 
 
@@ -426,16 +424,16 @@ from apps.kitchen import recipe_changes as kitchen_recipe_changes  # noqa: E402
 
 SITE_PAGES = [Page("today.home", "Today", "Dieter's home page: today across every app.", "/")]
 DIETER_CHAT = dieter_chat.ChatSetup(
-    toolsets=[KITCHEN_TOOLS, THANKSGIVING_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS, MEDIA_TOOLS,
+    toolsets=[KITCHEN_TOOLS, ASSISTANT_TOOLS, LOGBOOK_TOOLS, TRAINER_TOOLS, MEDIA_TOOLS,
               STUDIO_TOOLS, DATA_TOOLS, MEMORY_TOOLS],
-    page_lists=[SITE_PAGES, kitchen_nav.PAGES, thanksgiving_nav.PAGES, assistant_nav.PAGES, logbook_connector.PAGES,
+    page_lists=[SITE_PAGES, kitchen_nav.PAGES, assistant_nav.PAGES, logbook_connector.PAGES,
                 trainer_nav.PAGES, memory_connector.PAGES],
     notes=[kitchen_connector.CHAT_NOTES, assistant_connector.CHAT_NOTES, logbook_connector.CHAT_NOTES,
            trainer_connector.CHAT_NOTES, data_lookup.CHAT_NOTES, memory_connector.CHAT_NOTES],
     memory=memory_connector.context,
     savers=kitchen_connector.savers(),
     pending=kitchen_connector.pending,
-    # Thanksgiving has its own chat, and Media's saves need a picture attached: read-only here.
+    # Media's saves need a picture attached: read-only here. (thanksgiving_ tools are gone: it's archived.)
     offer=lambda schema: not schema["name"].startswith(("thanksgiving_", "media_"))
     or schema.get("annotations", {}).get("readOnlyHint", False),
 )
@@ -486,10 +484,10 @@ def _chat_page_logged(said, reply, page_url, private):
     memory_learn.maybe_start(db, memory_connector.store(), get_current_user_id())
 
 
-def _chat_build_ready(user_id, number, title, what):
+def _chat_build_ready(user_id, number, title, what, repo="", project=""):
     """A build's pull request passed its tests: Ready to merge in his For you list (apps/issues/merges.py)."""
     from apps.issues import merges
-    merges.post(notify_routes.store(), user_id, number, title, what)
+    merges.post(notify_routes.store(), user_id, number, title, what, repo=repo or merges.REPO, project=project)
 
 
 chat_routes.configure(db, _chat_page_answer, allowed=_chat_page_allowed,
@@ -506,14 +504,23 @@ app.include_router(connector_auth.router())
 def _remind_claude_reconnect(user, missing):
     """Claude's Dieter tool list is older than Dieter: one For you reminder per deploy, naming the new tools."""
     names = ", ".join(missing[:6]) + (" and more" if len(missing) > 6 else "")
-    notify_routes.store().post(user["id"], "assistant", "claude-tools:" + (os.getenv("K_REVISION") or "local"),
-                               "Claude's Dieter tools are out of date: Settings, Connectors, Dieter, reconnect",
-                               body=f"Claude can't see: {names}.", kind="reminder")
+    key = "claude-tools:" + (os.getenv("K_REVISION") or "local")
+    store = notify_routes.store()
+    store.done_prefix(user["id"], "claude-tools:", keep_key=key)  # only ever one copy waiting
+    store.post(user["id"], "assistant", key,
+               "Claude's Dieter tools are out of date: Settings, Connectors, Dieter, reconnect",
+               url="/notifications", body=f"Claude can't see: {names}.", kind="reminder")
+
+
+def _claude_reconnected(user):
+    """Claude listed Dieter's tools and got all of them: the reminder is done."""
+    notify_routes.store().done_prefix(user["id"], "claude-tools:")
 
 
 app.include_router(connector_server.make_router(CONNECTOR_TOOLSETS, connector_auth.authenticate, connector_run_as,
                                                 signer=core_proxy.signer_user, lists=connector_auth,
-                                                remind=_remind_claude_reconnect))
+                                                remind=_remind_claude_reconnect,
+                                                reminder_done=_claude_reconnected))
 
 # Initialize LLM service
 try:
@@ -4841,6 +4848,14 @@ def dieter_action_route(message: DieterActionMessage):
     # On Trainer pages the older shoe-log and run-reflection handlers (they save things) take statements ("legs felt
     # heavy, RPE 7"); questions ("how did my race go?") go to Dieter's chat with the trainer_ tools.
     trainer_question = is_trainer_question(message.content) and dieter_chat_handles(message)
+    # A recovery check-in is waiting: his words are its answer. Dieter's chat saves them with trainer_save_recovery
+    # (the old run-reflection saver took his answer and left the check-in open, Dec 7).
+    if not trainer_question and dieter_chat_handles(message):
+        try:
+            from apps.trainer import recovery as trainer_recovery
+            trainer_question = bool(trainer_recovery.open_checkin(db, get_current_user_id()))
+        except Exception as exc:
+            print(f"Warning: recovery check-in lookup failed: {exc!r}")
     if message_requests_trainer_shoe_log(message.content, page_url) and not trainer_question:
         return handle_trainer_shoe_log_request(message, page_url)
 
@@ -5826,11 +5841,7 @@ def _quietly(what, load, default=None):
 
 def thanksgiving_summary():
     """Thanksgiving card data ({countdown, when, ...}) while it's coming up, else None."""
-    if THANKSGIVING_SERVICE_URL:
-        plan, dishes = remote_thanksgiving()
-    else:
-        plan, dishes = shopping._thanksgiving()
-    return today_page.thanksgiving_card(dict(plan) if plan else None, dishes, app_today())
+    return None  # Thanksgiving 2026 is archived (apps/kitchen/thanksgiving_archive.py)
 
 
 def planned_meal_rows():
@@ -5874,7 +5885,6 @@ def render_today_page(request: Request):
         thanksgiving=_quietly("Thanksgiving", thanksgiving_summary),
         planned_meals=_quietly("the meal plan", planned_meal_rows, []),
         shopping=shopping_lists[0] if shopping_lists else None,
-        todos=_quietly("to-dos", todo_rows, []),
         focus=_quietly("the focus project", focus_project),
         last_workout=last[0] if last else None,
         playlist_drafts=_quietly("playlists", lambda: len(db.get_playlist_drafts()), 0),

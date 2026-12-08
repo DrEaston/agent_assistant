@@ -8,7 +8,8 @@ from pathlib import Path
 
 from database import Database, reset_current_user_id, set_current_user_id
 
-from apps.trainer import capstone_v13, labels
+from apps.trainer import capstone_labels, capstone_v13, labels
+from core import project_prompts
 
 ROOT = Path(__file__).resolve().parent.parent
 FROZEN_SHA256 = "ac1ee27f376ff607c9f742867a8edb355abe0a93070255ad64718acc2c62e62f"
@@ -57,9 +58,11 @@ class LabelTests(unittest.TestCase):
 
     def run_on(self, day, external_id, user=None, kind="Run", title="Morning Run"):
         conn = self.db.connect()
-        cur = conn.execute("INSERT INTO trainer_imported_workouts (source, external_id, user_id, activity_type, title, "
-                           "started_at, distance_meters, moving_time_seconds) VALUES ('strava', ?, ?, ?, ?, ?, ?, ?)",
-                           (external_id, user or self.user, kind, title, f"{day}T07:00:00", 8046.72, 2700))
+        category = "run" if kind.lower() in ("run", "trailrun", "virtualrun") else kind.lower()
+        cur = conn.execute("INSERT INTO trainer_imported_workouts (source, external_id, user_id, activity_type, "
+                           "workout_category, title, started_at, distance_meters, moving_time_seconds) "
+                           "VALUES ('strava', ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (external_id, user or self.user, kind, category, title, f"{day}T07:00:00", 8046.72, 2700))
         conn.commit()
         return cur.lastrowid
 
@@ -86,7 +89,8 @@ class LabelTests(unittest.TestCase):
         a = self.run_on("2026-01-15", "111")
         self.store.queue_runs(["111"])
         run = self.store.page()["waiting"][0]
-        self.assertEqual(set(run), {"workout_id", "day", "day_label", "title", "miles", "minutes", "chart"})
+        self.assertEqual(set(run), {"workout_id", "day", "day_label", "title", "start_time", "miles", "minutes",
+                                    "time", "avg_pace", "chart", "map", "laps"})
         text = (ROOT / "apps/trainer/templates/trainer_labels.html").read_text() + \
             (ROOT / "apps/trainer/templates/trainer_label_form.html").read_text()
         for word in ("effort", "speed points", "marks", "cs_y", "suffer", "score"):
@@ -130,6 +134,47 @@ class LabelTests(unittest.TestCase):
         with self.assertRaises(labels.Invalid):
             self.store.queue_day("2026-03-04")
 
+    def test_new_runs_do_not_create_labelling_chore_or_push(self):
+        from datetime import date
+        from core.notify.store import NotifyStore
+        notify = NotifyStore(self.db)
+        today = date.today()
+        self.run_on(today.isoformat(), "a")
+        self.assertEqual(self.store.prompt_new(notify), [])
+        self.assertEqual(notify.posted(self.user), [])
+        self.assertEqual(self.store.page()["total"], 0)
+
+    def test_capstone_project_shows_automatic_strava_label_breakdown(self):
+        self.run_on("2026-01-15", "111", title="Morning Run")
+        self.run_on("2026-02-12", "222", title="Threshold")
+
+        prompt = project_prompts.for_project(self.db, {"name": "Dieter Capstone"})
+
+        self.assertEqual(prompt["message"], "2 Strava runs labelled automatically: 1 easy/default, 1 threshold.")
+        self.assertNotIn("url", prompt)
+        self.assertIsNone(project_prompts.for_project(self.db, {"name": "Another project"}))
+
+    def test_capstone_project_status_is_hidden_without_runs(self):
+        self.assertIsNone(project_prompts.for_project(self.db, {"name": "Dieter Capstone"}))
+
+
+class StravaLabelTests(unittest.TestCase):
+    def test_titles_categories_descriptions_and_reps(self):
+        cases = (
+            ({"title": "Threshold", "workout_category": "run"}, ("threshold", None, None)),
+            ({"title": "2 miles w 4x strides", "workout_category": "run"}, ("strides", 4, None)),
+            ({"title": "Hill sprints", "workout_category": "run"}, ("hill_sprints", None, None)),
+            ({"title": "Hilly 100s", "workout_category": "run"}, ("hill_sprints", None, 100)),
+            ({"title": "Morning Run", "workout_category": "run_speed"}, ("short_reps", None, None)),
+            ({"title": "Lunch Run", "workout_category": "run"}, ("easy", None, None)),
+            ({"title": "Run", "workout_category": "run", "raw_json":
+              '{"detail":{"description":"8x400 track repeats"}}'}, ("track_reps", 8, 400)),
+        )
+        for row, expected in cases:
+            with self.subTest(row=row):
+                result = capstone_labels.classify(row)
+                self.assertEqual((result["session_type"], result["reps"], result["rep_metres"]), expected)
+
 
 class LabelPageTests(unittest.TestCase):
     def test_page_renders(self):
@@ -154,6 +199,52 @@ class LabelPageTests(unittest.TestCase):
         html = routes.labels_page(None).body.decode()
         self.assertIn("Easy run with strides", html)
         self.assertIn("Strides or reps", html)
+
+
+    def test_named_runs_only_with_map_and_basics_and_no_scores(self):
+        warnings.simplefilter("ignore", DeprecationWarning)
+        import json
+        from apps.trainer import routes, speed
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        db = Database(str(Path(tmp.name) / "named.db"))
+        db.init()
+        user = db.create_user("runner@example.com", "Runner", "x", "admin")
+        old = routes._state.get("db")
+        routes.configure(db)
+        self.addCleanup(routes.configure, old)
+        token = set_current_user_id(user)
+        self.addCleanup(reset_current_user_id, token)
+        conn = db.connect()
+        laps = json.dumps([{"distance": 1609, "elapsed_time": 480}, {"distance": 1609, "elapsed_time": 470}])
+        ids = []
+        for ext, title in (("1", "Lunch Run"), ("2", "Evening Jog"), ("3", "Old Slog")):
+            cur = conn.execute("INSERT INTO trainer_imported_workouts (source, external_id, user_id, activity_type, "
+                               "title, started_at, distance_meters, moving_time_seconds, laps_json) VALUES "
+                               "('strava', ?, ?, 'Run', ?, '2026-01-15T07:30:00', 3218, 950, ?)",
+                               (ext, user, title, laps))
+            ids.append(cur.lastrowid)
+        speed.ensure(db)
+        t = list(range(0, 600, 3))
+        packed = speed.pack({"time": {"data": t}, "velocity_smooth": {"data": [3.0] * len(t)},
+                             "distance": {"data": [3.0 * x for x in t]},
+                             "latlng": {"data": [[40 + i * 1e-4, -75 + i * 1e-4] for i in range(len(t))]}})
+        conn.execute("INSERT INTO tr_run_speed (user_id, external_id, day, series) VALUES (?, '1', '2026-01-15', ?)",
+                     (user, packed))
+        conn.commit()
+        labels.LabelStore(db).queue_runs(["1", "2", "3"])
+        html = routes.labels_page(None, runs=f"{ids[0]},{ids[1]}").body.decode()
+        self.assertIn("Lunch Run", html)
+        self.assertIn("Evening Jog", html)
+        self.assertNotIn("Old Slog", html)
+        self.assertIn("Older runs to catch up on (1)", html)
+        self.assertIn("route-path", html)                  # the map
+        self.assertIn("07:30", html)                       # start time
+        self.assertIn("7:55 /mi average", html)            # average pace
+        self.assertIn("Laps (2)", html)
+        for word in ("speed points", "leg load", "detected", "cs_y", "route-fast", "route-heat", "suffer"):
+            self.assertNotIn(word, html.lower())
+        self.assertIn("Old Slog", routes.labels_page(None).body.decode())   # no runs given: the whole queue
 
 
 if __name__ == "__main__":

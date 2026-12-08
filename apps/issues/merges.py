@@ -1,44 +1,198 @@
-"""'Ready to merge' (docs/notifications_plan.md, step 5): when one of Claude Code's changes passes its tests, Claude
-posts it to For you (studio_ready_to_merge) with a push. The hourly clock asks GitHub whether it's been merged or
-closed, and takes it off the list when it has. The repository is public, so no GitHub key is needed.
-"""
+"""Held pull requests: notify Curtis, explain them, and merge them safely from Dieter."""
 
 import os
+from urllib.parse import quote
+
+import httpx
 
 REPO = os.getenv("DIETER_GITHUB_REPO") or "DrEaston/agent_assistant"
+API = "https://api.github.com"
+BUILD_SYSTEM_PREFIXES = (".github/",)
+BUILD_SYSTEM_FILES = {"core/chat/builds.py", "scripts/codex_build_worker.py",
+                      "scripts/install_codex_worker.ps1"}
 
 
-def key(number):
-    return f"merge:{int(number)}"
+def key(number, repo=REPO):
+    return (f"merge:{int(number)}" if repo.lower() == REPO.lower()
+            else f"merge:{repo.lower()}:{int(number)}")
 
 
-def post(notify, user_id, number, title, what="", minutes=None):
-    url = f"https://github.com/{REPO}/pull/{int(number)}"
-    return notify.post(user_id, "studio", key(number), f"Ready to merge: {title}"[:200], url=url,
-                       body=(what or "Tests passed. Merge it from your phone, or tell Claude \"merge it\".")[:500],
+def _headers():
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    token = os.getenv("DIETER_GITHUB_TOKEN") or ""
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _request(method, path, repo=REPO, **kwargs):
+    return httpx.request(method, f"{API}/repos/{repo}{path}", headers=_headers(), timeout=8, **kwargs)
+
+
+def _plain_words(pull):
+    body = str(pull.get("body") or "").strip()
+    paragraphs = [paragraph.strip() for paragraph in body.split("\n\n") if paragraph.strip()]
+    first = next((paragraph.replace("\n", " ") for paragraph in paragraphs
+                  if not paragraph.lstrip().startswith("#")), "")
+    if not first or first.lower().startswith(("studio #", "fixes #")):
+        first = str(pull.get("title") or "").strip()
+    what = first or "This change is waiting for your approval."
+    references = []
+    for text in (pull.get("title") or "", body):
+        for word in str(text).replace("(", " ").replace(")", " ").split():
+            cleaned = word.strip(".,:;[]")
+            if cleaned.startswith("#") and cleaned[1:].isdigit() and cleaned != f"#{pull.get('number')}":
+                references.append(cleaned)
+    if references:
+        what += f" Unblocks {', '.join(dict.fromkeys(references))}."
+    return what[:500]
+
+
+def post(notify, user_id, number, title, what="", minutes=None, held=False, repo=REPO, project=""):
+    external = repo.lower() != REPO.lower()
+    if external:
+        url = f"/apps/issues/merges/{int(number)}?repo={quote(repo, safe='')}"
+    elif held:
+        url = f"/apps/issues/merges/{int(number)}"
+    else:
+        url = f"https://github.com/{repo}/pull/{int(number)}"
+    prefix = "Held for you" if held else "Ready to merge"
+    body = what or "Tests passed. Merge it from your phone, or tell Claude \"merge it\"."
+    if external:
+        body = f"{project + ' waits on this. ' if project else ''}{what or 'No tests in this repo.'}"
+    return notify.post(user_id, "studio", key(number, repo), f"{prefix}: {title}"[:200], url=url,
+                       body=body[:500],
                        kind="merge", push=True, minutes=minutes)
 
 
-def _state(number):
-    import httpx
-
-    r = httpx.get(f"https://api.github.com/repos/{REPO}/pulls/{int(number)}", timeout=3,
-                  headers={"Accept": "application/vnd.github+json"})
-    if r.status_code != 200:
+def held_pulls(request=_request):
+    response = request("GET", "/pulls", params={"state": "open", "per_page": 100})
+    if response.status_code != 200:
         return None
-    data = r.json()
-    return "merged" if data.get("merged") else data.get("state")
+    return [pull for pull in response.json()
+            if any(label.get("name") == "hold" for label in pull.get("labels") or [])]
+
+
+def _build_system_file(path):
+    return (path in BUILD_SYSTEM_FILES or path.startswith(BUILD_SYSTEM_PREFIXES)
+            or (path.startswith("docs/build_prompt") and path.endswith(".md") and "/" not in path[5:]))
+
+
+def sync_pull(notify, user_id, number, request=_request):
+    """Post one just-finished build immediately, before automerge has time to add hold."""
+    pr = pull(number, request)
+    if not pr or pr.get("state") != "open":
+        return 0
+    held = any(label.get("name") == "hold" for label in pr.get("labels") or [])
+    if not held:
+        response = request("GET", f"/pulls/{int(number)}/files", params={"per_page": 100})
+        held = response.status_code == 200 and any(
+            _build_system_file(str(item.get("filename") or "")) for item in response.json())
+    if not held:
+        return 0
+    return bool(post(notify, user_id, pr["number"], pr.get("title") or "Pull request",
+                     _plain_words(pr), minutes=3, held=True, repo=REPO))
+
+
+def sync(notify, user_id, request=_request):
+    """Post newly held PRs and close items that are no longer open and held."""
+    pulls = held_pulls(request)
+    if pulls is None:
+        return 0
+    held = {int(pull["number"]) for pull in pulls}
+    posted = 0
+    for pull in pulls:
+        posted += bool(post(notify, user_id, pull["number"], pull.get("title") or "Pull request",
+                            _plain_words(pull), minutes=3, held=True, repo=REPO))
+    for item in notify.posted(user_id):
+        if (item.get("kind") == "merge" and str(item.get("url") or "").startswith("/apps/issues/merges/")
+                and int(item["key"].rsplit(":", 1)[1]) not in held):
+            notify.done(user_id, item["key"])
+    return posted
+
+
+def pull(number, request=_request, repo=REPO):
+    response = request("GET", f"/pulls/{int(number)}", repo=repo)
+    return response.json() if response.status_code == 200 else None
+
+
+def ci_status(pull_request, request=_request, retry=False):
+    sha = (pull_request.get("head") or {}).get("sha")
+    if not sha:
+        return "pending"
+    response = request("GET", "/actions/runs", params={"event": "pull_request", "head_sha": sha,
+                                                        "per_page": 100})
+    if response.status_code != 200:
+        return "pending"
+    runs = [run for run in response.json().get("workflow_runs") or []
+            if run.get("name") == "ci" and run.get("head_sha") == sha]
+    if not runs:
+        return "pending"
+    latest = max(runs, key=lambda run: (str(run.get("created_at") or ""), int(run.get("id") or 0)))
+    if latest.get("status") != "completed":
+        return "pending"
+    if latest.get("conclusion") == "success":
+        return "passed"
+    if retry and latest.get("id"):
+        retried = request("POST", f"/actions/runs/{int(latest['id'])}/rerun")
+        if retried.status_code in (200, 201, 202, 204):
+            return "retrying"
+    return "failed"
+
+
+def detail(number, request=_request, repo=REPO):
+    pr = pull(number, request, repo)
+    if not pr:
+        return None
+    pr["ci"] = ci_status(pr, request, retry=True) if repo.lower() == REPO.lower() else "none"
+    pr["what"] = _plain_words(pr)
+    pr["held"] = any(label.get("name") == "hold" for label in pr.get("labels") or [])
+    pr["repo"] = repo
+    pr["external"] = repo.lower() != REPO.lower()
+    return pr
+
+
+def merge(number, request=_request, repo=REPO):
+    pr = detail(number, request, repo)
+    if not pr or pr.get("state") != "open" or (not pr["external"] and not pr["held"]):
+        return {"ok": False, "message": "This pull request is no longer open and held for you."}
+    if not pr["external"] and pr["ci"] != "passed":
+        return {"ok": False, "message": "Tests haven't passed, so Dieter did not merge it."}
+    response = request("PUT", f"/pulls/{int(number)}/merge", repo=repo, json={"merge_method": "squash"})
+    data = response.json()
+    if response.status_code not in (200, 201) or not data.get("merged"):
+        return {"ok": False, "message": data.get("message") or "GitHub did not merge it."}
+    branch = ((pr.get("head") or {}).get("ref") or "").strip()
+    if branch:
+        request("DELETE", f"/git/refs/heads/{quote(branch, safe='')}", repo=repo)
+    message = "Merged. The project can move again."
+    if not pr["external"]:
+        deploy = request("POST", "/actions/workflows/deploy.yml/dispatches", repo=repo, json={"ref": "main"})
+        message = "Merged. Dieter started the deploy."
+        if deploy.status_code not in (200, 201, 204):
+            message = "Merged, but GitHub did not confirm that the deploy started."
+    return {"ok": True, "message": message}
+
+
+def _state(number, repo=REPO):
+    pr = pull(number, repo=repo)
+    return None if not pr else ("merged" if pr.get("merged") else pr.get("state"))
 
 
 def watch(notify, user_id, state=None):
-    """Close 'Ready to merge' items whose pull request was merged or closed. Returns how many."""
+    """Close old merge items whose pull request was merged or closed. Returns how many."""
     state = state or _state
     closed = 0
     for item in notify.posted(user_id):
         if item.get("kind") != "merge":
             continue
-        number = item["key"].split(":", 1)[1]
-        if state(number) in ("merged", "closed"):
+        parts = item["key"].split(":")
+        repo, number = (parts[1], parts[2]) if len(parts) == 3 else (REPO, parts[-1])
+        try:
+            status = state(number, repo)
+        except TypeError:  # older injected test/state callbacks accepted only the number
+            status = state(number)
+        if status in ("merged", "closed"):
             notify.done(user_id, item["key"])
             closed += 1
     return closed

@@ -107,6 +107,14 @@ class PushTests(unittest.TestCase):
         self.assertEqual(merges.watch(self.notify, 1, state=lambda n: "merged"), 1)
         self.assertEqual(self.notify.posted(1), [])
 
+    def test_another_repos_pull_request_has_its_own_merge_item(self):
+        merges.post(self.notify, 1, 2, "Finish the viewer", repo="Owner/viewer", project="Viewer")
+        item = self.notify.posted(1)[0]
+        self.assertEqual(item["key"], "merge:owner/viewer:2")
+        self.assertEqual(item["url"], "/apps/issues/merges/2?repo=Owner%2Fviewer")
+        self.assertIn("Viewer waits on this", item["body"])
+        self.assertIn("No tests in this repo", item["body"])
+
 
 class PushPageTests(unittest.TestCase):
     """Through the app: the service worker, the manifest, the clock's token, turning push on, a test push."""
@@ -140,6 +148,12 @@ class PushPageTests(unittest.TestCase):
         sw = self.anon.get("/sw.js")
         self.assertEqual(sw.status_code, 200)
         self.assertIn("showNotification", sw.text)
+        # Tapping opens the notification's own page: a failed tab move falls through to a new tab, never just focus.
+        click = sw.text[sw.text.index('"notificationclick"'):]
+        self.assertIn("await w.navigate(target)", click)
+        self.assertIn("catch", click)
+        self.assertIn("openWindow(target)", click)
+        self.assertNotIn("w.navigate(url); return w.focus()", click)
         self.assertEqual(self.anon.get("/manifest.webmanifest").json()["start_url"], "/")
 
     def test_the_clock_needs_its_token(self):

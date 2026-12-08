@@ -1,7 +1,8 @@
 """Claude working through Dieter's tools, for Dieter's own chat (the same ToolSets the connector serves).
 
 run() is a plain tool loop on the Messages API: Claude answers or calls tools; tool results go back until it
-answers. Settings: ANTHROPIC_API_KEY, DIETER_CLAUDE_MODEL (default claude-opus-5-5).
+answers. Settings: ANTHROPIC_API_KEY, DIETER_CLAUDE_MODEL (default claude-sonnet-5-5:
+about half what Opus costs per token; Curtis, Dec 6, to cut Dieter's API bill).
 """
 
 import json
@@ -15,7 +16,7 @@ _client = None
 
 
 def model_name():
-    return os.getenv("DIETER_CLAUDE_MODEL") or "claude-opus-5-5"
+    return os.getenv("DIETER_CLAUDE_MODEL") or "claude-sonnet-5-5"
 
 
 def _key():

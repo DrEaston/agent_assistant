@@ -1,56 +1,25 @@
-# Dieter Personal Assistant
+# Dieter
 
-Dieter is a modular personal assistant platform built with Python, FastAPI,
-Jinja2, and SQLite. It started as a project planner and grew into a small
-personal operating system with app-specific workflows for planning, scheduling,
-recipes, training support, and feedback-driven implementation.
+Dieter is a personal assistant: one place where my projects, plans, training, kitchen and memory live, so whichever
+AI I'm talking to (Claude, ChatGPT, Codex, or one day a model of my own) knows the context and can do real work,
+with me approving what matters. Live at https://askdieter.ai (private). What it's for and what it isn't:
+[docs/mission.md](docs/mission.md).
 
-The project is intentionally kept in one repository while using app manifests,
-shared navigation, and ownership rules to keep feature areas understandable as
-the codebase grows.
+## What's in it
 
-## Live Demo
+- **Kitchen:** recipes, meal plan, shopping lists shared with the household. Thanksgiving 2026 is archived read-only.
+- **Trainer:** runs from Strava, speed and leg load, a coach view, and the Capstone study of sprint load.
+- **Assistant:** projects, to-dos, reading list.
+- **Shared core:** memory notes (per person, with privacy levels), the Logbook (checked facts), Media (pictures),
+  notifications, and Ask Dieter, a chat that uses every app's tools.
+- **Studio:** problem reports and requests. Claude and Codex build changes as pull requests; "Always on" keeps
+  working through them within plan limits.
+- **Connector:** an MCP server (`/mcp`), so Claude and ChatGPT can read and change Dieter as the signed-in person.
 
-The public demo is available at:
-
-```text
-https://dieter.ai
-```
-
-Use **Open Guest Demo** on the homepage to enter the read-only guest profile.
-Guest mode is intended for portfolio/reviewer access: it shows sample Kitchen,
-Scheduler, Trainer, and Studio workflows while disabling writes, private
-integrations, and Codex execution.
-
-## What It Demonstrates
-
-- FastAPI web app with JSON APIs and server-rendered Jinja2 screens
-- SQLite data layer shared by browser routes, API routes, and CLI-era helpers
-- Modular app shells for Assistant, Kitchen, Music, Trainer, Studio, and the app launcher
-- Mature Kitchen/Recipe and Scheduler workflows with shared navigation, persistence, and regression coverage
-- Optional AI workflows for scheduler/planner edits, recipe cleanup, feedback synthesis, and Codex work packets
-- Optional integrations and prototypes for Spotify, Strava, Google Cloud Run, Cloud Storage, and Secret Manager
-- Regression tests for navigation, scheduler behavior, member approval, recipe/scheduler integration, and app-boundary rules
-
-## App Areas
-
-- **Assistant**: project planner, priorities, blockers, scheduler, and action steps
-- **Kitchen**: the most complete app area; recipe import, meal planning, reusable recipe components, grocery lists, and cooking feedback
-- **Scheduler**: mature agenda/checklist workflows embedded in Assistant and surfaced across Kitchen
-- **Trainer**: important in-progress app area for workout planning, Strava imports, shoe tracking, reflections, and coach/athlete views
-- **Music**: early prototype for dictated playlist drafts, editable song rows, and Spotify submission
-- **Studio**: the agentic development console; captures app feedback, synthesizes plans, manages approval, queues Codex runs, and tracks testing feedback
-- **Launcher**: top-level app entry point and shared navigation
-
-Studio is also prepared for external project routing. Dieter issues run against
-this repository. EEG Headband and Calcium Imaging issue areas are configured as
-future external targets; set `EEG_REPO_PATH` or `CALCIUM_IMAGING_REPO_PATH` for
-the local worker to route approved runs to those repos.
+Built with Python, FastAPI, Jinja2 and SQLite on Google Cloud Run, about 900 tests. For agents working on the code:
+[CLAUDE.md](CLAUDE.md) and [AGENTS.md](AGENTS.md).
 
 ## Demo Mode
-
-The public guest profile at `https://dieter.ai` does not require personal data
-or external-service credentials.
 
 For local review, a separate `demo.db` holds invented data and a demo member
 account. The seeded demo highlights Kitchen/Recipes with Overnight Cinnamon

@@ -74,6 +74,27 @@ class AssistantTests(unittest.TestCase):
         self.assertIn("Call the mechanic", page)
         self.assertIn('action="/scheduler/create"', page)
 
+    def test_todo_link_opens_work_and_drives_notifications(self):
+        from unittest import mock
+
+        today = self.api.app_today()
+        todo = connector.add_todo({"title": "Label the run", "date": today.isoformat(),
+                                   "url": "/apps/trainer/labels"})
+        self.assertEqual(todo["url"], "/apps/trainer/labels")
+        page = self.client.get("/apps/assistant").text
+        self.assertIn('<a href="/apps/trainer/labels">Label the run</a>', page)
+        with mock.patch.object(self.api.notify_routes.store(), "post") as post:
+            self.api._tick_todos(self.user_id)
+        self.assertEqual(post.call_args.kwargs["url"], "/apps/trainer/labels")
+        overdue = self.api._notify_overdue_todos(self.user_id, False)
+        self.assertNotIn("Label the run", [item["title"] for item in overdue])
+        connector.update_todo({"todo_id": todo["id"], "date": (today - timedelta(days=1)).isoformat()})
+        overdue = self.api._notify_overdue_todos(self.user_id, False)
+        self.assertEqual(next(item["url"] for item in overdue if item["title"] == "Overdue: Label the run"),
+                         "/apps/trainer/labels")
+        with self.assertRaises(ToolError):
+            connector.update_todo({"todo_id": todo["id"], "url": "javascript:alert(1)"})
+
     def test_projects_through_tools_and_pages(self):
         self.name = f"Garden shed {uuid.uuid4().hex[:6]}"
         project_id = self.db.add_project(self.name, "Build a small shed.")

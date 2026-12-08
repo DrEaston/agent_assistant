@@ -312,6 +312,9 @@ def _apply_project_reply(build, project):
 
         project_builds.apply_reply(_setup["db"], connector.board(), notify_routes.store(), build["project_id"],
                                    project, failed=build["status"] == "failed")
+        if build.get("repo") and build.get("pull_request") and build["status"] != "failed":
+            connector.board().set_waiting(build["project_id"], "you",
+                                          f"Waiting for pull request #{build['pull_request']} to merge.")
     except Exception as exc:
         try:
             from core import errors
@@ -323,6 +326,23 @@ def _apply_project_reply(build, project):
         reset_current_user_id(token)
 
 
+def _log_report_outcome(build, failed, has_pr):
+    """Close the decision log row for this report's build (core/executive). Never raises."""
+    from database import reset_current_user_id, set_current_user_id
+
+    token = set_current_user_id(build["user_id"])
+    try:
+        from core.executive import store as executive
+
+        executive.record_outcome(_setup["db"], "report", build["report_id"],
+                                 "failed" if failed else ("pull_request" if has_pr else "finished"),
+                                 "build didn't finish" if failed else "", build["id"])
+    except Exception:
+        pass
+    finally:
+        reset_current_user_id(token)
+
+
 def _apply_report_reply(build, reply):
     """A build started from a Studio report replied: leave its result (pull request, what changed, next step) as a
     note on that report, so the report shows it without opening the chat. Never raises."""
@@ -330,9 +350,10 @@ def _apply_report_reply(build, reply):
         from database import reset_current_user_id, set_current_user_id
 
         text = " ".join(str(reply or "").split())
+        failed = build["status"] == "failed"
+        _log_report_outcome(build, failed, bool(build.get("pull_request")))
         if not text:
             return
-        failed = build["status"] == "failed"
         pr = build.get("pull_request")
         head = "Claude Code couldn't finish" if failed else "Claude Code replied"
         head += f" (pull request #{pr})" if pr else ""
@@ -399,13 +420,14 @@ def _ask_from_report_reply(build, reply, question):
         return None
 
 
-REPORT_STATUSES = ("done", "waiting", "in_progress")
+REPORT_STATUSES = ("done", "waiting", "in_progress", "needs_session")
 
 
-def _apply_report_status(build, report_status, note, asked):
+def _apply_report_status(build, report_status, note, asked, merged_pull_request=None):
     """A report build says where the report stands: "done" (all of it is live; only when this build has no pull request
     of its own still open), "waiting" (only if a question for him is open: asked is that question; otherwise the report
-    stays In progress, because a next step that's a Claude session isn't his), or "in_progress". Never raises."""
+    stays In progress), "needs_session" (the next step can only run in a laptop session), or "in_progress". Never
+    raises."""
     status = str(report_status or "").strip().lower()
     if status not in REPORT_STATUSES:
         return None
@@ -421,12 +443,16 @@ def _apply_report_status(build, report_status, note, asked):
             if not report:
                 return None
             if status == "done":
-                if build.get("pull_request"):
+                if build.get("pull_request") and str(build["pull_request"]) != str(merged_pull_request or ""):
                     return None  # its own pull request isn't merged yet: not done
                 store.set_status(report["id"], "done", note or "Claude Code found everything on this report live.")
                 return "done"
             if status == "waiting" and asked:
                 return "waiting"  # ask() already set it
+            if status == "needs_session":
+                store.set_status(report["id"], "needs_session",
+                                 note or "Needs a session on your laptop for the next step.")
+                return "needs_session"
             if report["status"] == "waiting" and not report.get("open_questions"):
                 store.set_status(report["id"], "in_progress", note or "Next step is Claude's, not his.")
             elif note:
@@ -531,23 +557,33 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
         number = int(body.get("pull_request") or 0) or None
     except (TypeError, ValueError):
         number = None
+    row = builds()._row(build_id) or {}
     done = builds().update(build_id, status=str(body.get("status") or ""), reply=str(body.get("reply") or ""),
                            pull_request=number, run_url=str(body.get("run_url") or ""),
                            title=str(body.get("title") or ""), what=str(body.get("what") or ""),
-                           post_ready=_setup["post_ready"] if body.get("tests_passed") else None,
+                           post_ready=_setup["post_ready"] if body.get("tests_passed") or row.get("repo") else None,
                            branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""),
                            progress=str(body.get("progress") or ""), plan_limit=bool(body.get("plan_limit")),
                            limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"))
     if done and done.get("project_id") and done["status"] in ("replied", "failed"):
         _apply_project_reply(done, body.get("project"))
+        builds().remember_project_state(done["id"])
     if done and done.get("report_id") and body.get("reply") and done["status"] in ("replied", "failed"):
         _apply_report_reply(done, body.get("reply"))
         if done["status"] == "replied":
             says = str(body.get("report_status") or "").strip().lower()
             asked = None if says in ("done", "in_progress") else \
                 _ask_from_report_reply(done, body.get("reply"), body.get("question"))
-            _apply_report_status(done, says, body.get("status_note"), asked)
+            _apply_report_status(done, says, body.get("status_note"), asked, body.get("merged_pull_request"))
     if done and done["status"] in ("replied", "failed"):
+        try:
+            from apps.issues import merges
+            from core.notify import routes as notify_routes
+            if number:
+                merges.sync_pull(notify_routes.store(), done["user_id"], number)
+            merges.sync(notify_routes.store(), done["user_id"])
+        except Exception as exc:
+            _log("held pull request notifications", exc)
         sweep_chain(done["user_id"])
         sweep_idle(done["user_id"])
     return {"ok": True, "status": done["status"]} if done else JSONResponse({"error": "No such build."}, status_code=404)

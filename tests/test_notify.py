@@ -134,7 +134,7 @@ class NotifyPageTests(unittest.TestCase):
                           url="/apps/trainer")
         mine, other = self.clients
         today = mine.get("/").text
-        self.assertIn('aria-label="For you"', today)
+        self.assertIn('aria-label="To do"', today)
         self.assertIn("How are you recovering?", today)
         self.assertNotIn("How are you recovering?", other.get("/").text)
         self.assertIn("How are you recovering?", mine.get("/notifications").text)

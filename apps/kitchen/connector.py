@@ -170,6 +170,23 @@ The Thanksgiving planner has its own chat on its pages; for Thanksgiving recipe 
 PROPOSAL_TOOLS = ("kitchen_propose_recipe_change", "kitchen_recipe_history")
 
 
+def thanksgiving_archive(args):
+    from database import get_current_user_id
+
+    from . import thanksgiving_archive as archive
+    return archive.summary(get_current_user_id())
+
+
+def save_thanksgiving_recipe(args):
+    from database import get_current_user_id
+
+    from . import thanksgiving_archive as archive
+    try:
+        return archive.save_to_recipes(get_current_user_id(), args.get("dish"))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+
+
 def savers():
     db = shopping._state["db"]
     return {recipe_changes.KIND: lambda proposal_id: recipe_changes.save(db, proposal_id)}
@@ -185,7 +202,7 @@ LIST_ID = {"list_id": {"type": "integer", "description": "From kitchen_list_shop
 def tools():
     return ToolSet("kitchen", [
         Tool("kitchen_list_shopping_lists", "Shopping lists",
-             "The person's Kitchen shopping lists (not the Thanksgiving list; see thanksgiving_get_shopping_list), "
+             "The person's Kitchen shopping lists, "
              "newest first, with how many items are left.", list_lists,
              {"finished": {"type": "boolean", "description": "true for finished lists instead of active ones."}},
              read_only=True),
@@ -210,6 +227,15 @@ def tools():
              "Mark a list done. Items in carry_over (keys of things they couldn't get) go onto a new list for the "
              "next trip, which is returned.", finish_list,
              dict(LIST_ID, carry_over=STRINGS, new_title={"type": "string"}), ("list_id",)),
+        Tool("kitchen_thanksgiving_archive", "Thanksgiving 2026 (archived)",
+             "Thanksgiving 2026 is over and archived read-only: the menu by course, dinner time and the page that "
+             "shows each dish's recipe and how the days were planned. Nothing in it can be changed.",
+             thanksgiving_archive, {}, read_only=True),
+        Tool("kitchen_save_thanksgiving_recipe", "Save a Thanksgiving dish to the recipes",
+             "Copy one dish from the Thanksgiving 2026 archive into the Kitchen recipe library, at the size it was "
+             "cooked. Only when he asks. Saving the same dish again returns the recipe already saved.",
+             save_thanksgiving_recipe, {"dish": {"type": "string", "description": "Dish id or part of its name."}},
+             ("dish",)),
         Tool("kitchen_search_recipes", "Find recipes",
              "Search the recipe library by words in the title (empty query lists them all).", search_recipes,
              {"query": {"type": "string"}}, read_only=True),

@@ -10,4 +10,7 @@ PAGES = [
     Page("kitchen.shopping_lists", "Shopping lists", "All Kitchen shopping lists.", "/apps/recipes/grocery-lists"),
     Page("kitchen.shopping_list", "Shopping list", "One Kitchen shopping list (ids from kitchen_list_shopping_lists).",
          "/apps/recipes/grocery-lists/{list_id}", {"list_id": "integer"}),
+    Page("kitchen.thanksgiving", "Thanksgiving 2026",
+         "Thanksgiving 2026, archived and read-only: the menu, each dish's recipe and how the days were planned.",
+         "/thanksgiving"),
 ]

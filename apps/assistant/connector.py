@@ -181,15 +181,38 @@ def _date(value):
 def _todo(item):
     return {"id": item["id"], "title": item.get("title") or "", "date": (item.get("scheduled_for") or "")[:10],
             "notes": item.get("notes") or "", "done": item.get("status") == "done",
-            "project": item.get("project_name") or ""}
+            "project": item.get("project_name") or "", "url": item.get("url") or ""}
+
+
+def _todo_url(value):
+    """A local Dieter path or an ordinary web address; empty clears it."""
+    text = str(value or "").strip()[:2000]
+    if text and not ((text.startswith("/") and not text.startswith("//")) or
+                     text.startswith("https://") or text.startswith("http://")):
+        raise ToolError("A to-do link must start with /, https://, or http://.")
+    return text
 
 
 def list_todos(args):
     open_items = [_todo(dict(r)) for r in db().get_scheduler_items(status="open", limit=100)]
-    answer = {"today": date.today().isoformat(), "open": open_items}
+    answer = {"today": date.today().isoformat(), "open": open_items, "waiting_on_him": _waiting_on_him()}
     if args.get("include_done"):
         answer["recently_done"] = [_todo(dict(r)) for r in db().get_recent_completed_scheduler_items(limit=10)]
     return answer
+
+
+def _waiting_on_him():
+    """His whole To do list (the number on the Ask bar): check-ins, questions, things to check, overdue to-dos."""
+    try:
+        from core.notify import routes as notify_routes
+        from database import get_current_user_id
+        user = dict(db().get_user_by_id(get_current_user_id()) or {})
+        items = notify_routes.store().for_you(user.get("id"), admin=user.get("role") == "admin")
+    except Exception as exc:
+        print(f"Warning: To do list unavailable: {exc!r}")
+        return []
+    return [{"title": i.get("title"), "from": i.get("app_label") or i.get("app"),
+             "url": site_url(i["url"]) if i.get("url") else ""} for i in items]
 
 
 def _owned_todo(todo_id):
@@ -204,6 +227,7 @@ def add_todo(args):
     if not title:
         raise ToolError("What's the to-do?")
     todo_id = db().add_scheduler_item(title, scheduled_for=_date(args.get("date")), notes=str(args.get("notes") or "")[:2000],
+                                      url=_todo_url(args.get("url")),
                                       source="dieter")
     return _todo(dict(db().get_scheduler_item(todo_id)))
 
@@ -212,7 +236,8 @@ def update_todo(args):
     item = _owned_todo(args.get("todo_id"))
     db().update_scheduler_item(item["id"], title=(str(args["title"])[:200] if args.get("title") else None),
                                scheduled_for=(_date(args["date"]) if "date" in args else None),
-                               notes=(str(args["notes"])[:2000] if "notes" in args else None))
+                               notes=(str(args["notes"])[:2000] if "notes" in args else None),
+                               url=(_todo_url(args["url"]) if "url" in args else None))
     return _todo(dict(db().get_scheduler_item(item["id"])))
 
 
@@ -478,15 +503,20 @@ def tools():
         Tool("assistant_codex_status", "Codex worker and builds",
              "Read when the PC worker last checked in, its paused state, and recent Codex builds with their "
              "status and pull request. A check-in does not mean it claimed a build.", codex_status, {}, read_only=True),
-        Tool("assistant_list_todos", "To-dos", "Open to-dos (date, notes), and today's date. include_done adds recently "
-             "finished ones.", list_todos, {"include_done": {"type": "boolean"}}, read_only=True),
+        Tool("assistant_list_todos", "To-dos and everything waiting on him",
+             "Open to-dos (date, notes), today's date, and waiting_on_him: his whole To do list, the same items as "
+             "the number on the Ask bar (check-ins, questions for him, things to check, overdue to-dos). Use it "
+             "when he asks what he has to do. include_done adds recently finished to-dos.", list_todos, {"include_done": {"type": "boolean"}}, read_only=True),
         Tool("assistant_board", "The work board",
              "Every active project: next action, latest note, and who it's waiting on (you = Curtis, claude, nobody), "
              "plus what Claude's scheduled sessions did lately. Start here to pick what to work on.", board_view, {},
              read_only=True),
         Tool("assistant_ask", "Ask Curtis something about a project",
              "When you need his decision or information to continue a project: the question goes to his For you list "
-             "with a push, and the project shows as waiting on him. One clear question; don't guess instead.", ask,
+             "with a push, and the project shows as waiting on him. One clear question; don't guess instead. He reads it "
+             "days later on his phone without the chat: say in the question what's going on and why it's blocked, in "
+             "plain words, and what each answer would lead to. First check the answer isn't already in the project's "
+             "notes.", ask,
              {"project_id": {"type": "integer"}, "question": {"type": "string"}}, ("project_id", "question")),
         Tool("assistant_set_waiting", "Who a project is waiting on",
              "waiting_on: you (Curtis), claude, or nobody (ready to pick up), with a short note why.", set_waiting,
@@ -513,10 +543,12 @@ def tools():
               "question": {"type": "string"},
               "status": {"type": "string", "enum": ["started", "finished"], "description": "started = show it running."}},
              ("project",), claude_only=True),
-        Tool("assistant_add_todo", "Add a to-do", "A to-do or reminder, optionally on a date.", add_todo,
-             {"title": {"type": "string"}, "date": DATE, "notes": {"type": "string"}}, ("title",)),
-        Tool("assistant_update_todo", "Change a to-do", "New title, date (empty clears it) or notes.", update_todo,
-             dict(TODO_ID, title={"type": "string"}, date=DATE, notes={"type": "string"}), ("todo_id",)),
+        Tool("assistant_add_todo", "Add a to-do", "A to-do or reminder, optionally with a date and a link to do it.", add_todo,
+             {"title": {"type": "string"}, "date": DATE, "notes": {"type": "string"},
+              "url": {"type": "string", "description": "Dieter path or web address where Curtis does it."}}, ("title",)),
+        Tool("assistant_update_todo", "Change a to-do", "New title, date (empty clears it), notes, or link.", update_todo,
+             dict(TODO_ID, title={"type": "string"}, date=DATE, notes={"type": "string"},
+                  url={"type": "string", "description": "Dieter path or web address; empty clears it."}), ("todo_id",)),
         Tool("assistant_complete_todo", "Finish a to-do", "Mark a to-do done (done false reopens it).", complete_todo,
              dict(TODO_ID, done={"type": "boolean"}), ("todo_id",)),
         Tool("assistant_repo_files", "List a project repo's folder",

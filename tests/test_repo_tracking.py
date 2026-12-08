@@ -162,8 +162,10 @@ class RepoTrackingTests(unittest.TestCase):
         self.assertIn(self.project_id, [p["id"] for p in project_builds.idle_projects(board)])
         self.store.set_lives_in(self.project_id, f"local:{self.repo}")
         self.assertNotIn(self.project_id, [p["id"] for p in project_builds.idle_projects(board)])
-        self.signed_in()
-        self.assertIn("Open a Claude Code session in", self.client.get("/apps/assistant/now").text)
+        from core import now as core_now
+
+        # Studio's Now page lists these as "Work happens on your PC" (core.now.source: what Assistant registered).
+        self.assertEqual([a["id"] for a in core_now.source("away")()], [self.project_id])
         self.store.set_lives_in(self.project_id, "dieter")
         self.assertIn(self.project_id, [p["id"] for p in project_builds.idle_projects(board)])
 

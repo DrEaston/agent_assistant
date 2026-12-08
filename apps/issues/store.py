@@ -15,17 +15,18 @@ shows on the report page without any Codex code.
 import json
 from datetime import datetime
 
-STATUSES = ("open", "in_progress", "waiting", "ready_for_review", "done")
+STATUSES = ("open", "in_progress", "needs_session", "waiting", "ready_for_review", "done")
 STATUS_LABELS = {
     "open": "New",
     "triaged": "New",
     "sent": "With Claude",  # sent as a GitHub issue, before Studio stopped doing that
     "in_progress": "In progress",
+    "needs_session": "Needs a session on your laptop",
     "waiting": "Waiting on you",
     "ready_for_review": "Ready to check",
     "done": "Done",
 }
-ACTIVE = ("open", "triaged", "sent", "in_progress", "waiting", "ready_for_review")
+ACTIVE = ("open", "triaged", "sent", "in_progress", "needs_session", "waiting", "ready_for_review")
 PRIORITIES = ("high", "normal", "low")
 PRIORITY_LABELS = {"high": "High", "normal": "Normal", "low": "Low"}
 WHO = {"claude": "Claude", "chatgpt": "ChatGPT", "curtis": "Curtis"}
@@ -109,7 +110,7 @@ class StudioStore:
 
     def settle_waiting(self):
         """Waiting on you only while a report has an open question for him: any Waiting report without one goes back
-        to In progress (a next step that's a Claude session isn't his to do)."""
+        to In progress. A build explicitly marks work that needs his laptop as needs_session instead."""
         rows = self._conn().execute(
             "SELECT id FROM app_feedback_reports WHERE status = 'waiting' AND id NOT IN "
             "(SELECT report_id FROM studio_questions WHERE answered_at IS NULL)").fetchall()

@@ -5,9 +5,12 @@ def start_after_answer(project, asked, answer):
     """Called by Board.answer. Never raises: a build that can't start leaves the project for the scheduled run."""
     try:
         from core.chat import routes as chat_routes
+        from core.executive import store as executive
         from core.memory import store as memory_store
 
         from . import other_repos, routes as assistant_routes
+
+        executive.record_approval(assistant_routes._db(), "project", project["id"], "answered")
 
         try:
             repo = other_repos.repo_of(assistant_routes.repo_store().lives_in(project["id"]))
@@ -33,12 +36,29 @@ def _clean(text, limit):
     return " ".join(str(text or "").split())[:limit]
 
 
+def _log_outcome(db, project_id, reply, failed):
+    """Close the decision log row for this project (core/executive). Never raises."""
+    try:
+        from core.executive import store as executive
+
+        if failed:
+            outcome, blocker = "failed", "build didn't finish"
+        elif _clean(reply.get("question"), 500):
+            outcome, blocker = "asked", _clean(reply.get("question"), 200)
+        else:
+            outcome, blocker = "finished", ""
+        executive.record_outcome(db, "project", project_id, outcome, blocker)
+    except Exception:
+        pass
+
+
 def apply_reply(db, board, notify, project_id, reply, failed=False):
     """A project build's reply, applied to the project (step 2): a note on what Claude did, next actions to add or
     tick off, and who the project waits on now. reply is the reply file's "project" part:
     {"note", "add_actions": [...], "done_actions": [...], "waiting_on": "you|claude|nobody", "question", "minutes"}.
     A build that failed puts the project back to waiting on Claude's scheduled run. The user must be current."""
     reply = reply if isinstance(reply, dict) else {}
+    _log_outcome(db, project_id, reply, failed)
     if failed:
         board.set_waiting(project_id, "claude", "A build didn't finish; Claude picks it up at its next scheduled run.")
         return
@@ -82,7 +102,8 @@ def idle_projects(board):
             if not repo or not other_repos.installed(repo):
                 continue
         if p["waiting_on"] == "claude" or (p["waiting_on"] == "nobody" and p["open"]):
-            out.append({"id": p["id"], "name": p["name"], "note": p["next"] or p["waiting_note"], "repo": repo})
+            out.append({"id": p["id"], "name": p["name"], "note": p["next"] or p["waiting_note"], "repo": repo,
+                        "waiting": p["waiting_on"]})
     return out
 
 

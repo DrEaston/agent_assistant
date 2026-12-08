@@ -166,7 +166,8 @@ class NotifyStore:
         self.db._commit()
 
     def done_prefix(self, user_id, prefix, keep_key=None):
-        """Close every waiting item whose key starts with prefix (e.g. all of one project's questions)."""
+        """Close every waiting item whose key starts with prefix (e.g. all of one project's questions),
+        except keep_key."""
         conn = self._conn()
         conn.execute("UPDATE dieter_notifications SET done_at = ? WHERE user_id = ? AND substr(key, 1, ?) = ? "
                      "AND key != ? AND done_at IS NULL AND dismissed_at IS NULL",

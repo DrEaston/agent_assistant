@@ -38,11 +38,11 @@ def templates(*app_template_dirs):
 
 
 # The app switcher (core/shell/dock.html): (app id, label, address).
+# No Chat or Music tab (Studio #87): Chat is still at /chat ("Open as a chat" in Ask Dieter), Music at /apps/music.
 NAV_APPS = (
     ("today", "Today", "/"),
-    ("chat", "Chat", "/chat"),
     ("kitchen", "Kitchen", "/apps/recipes"),
     ("assistant", "Assistant", "/apps/assistant"),
     ("trainer", "Trainer", "/apps/trainer"),
-    ("music", "Music", "/apps/music/playlists"),
+    ("issues", "Studio", "/apps/issues"),
 )
