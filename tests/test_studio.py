@@ -400,6 +400,31 @@ class StudioTests(unittest.TestCase):
         self.assertIn("Answered", page)
         self.assertIn("You: Yes", page)
 
+    def test_last_studio_answer_goes_to_the_next_for_you_item(self):
+        report_id = self.add_report()
+        question = routes.store().ask(report_id, "Use the shared list?", ["Yes", "No"], "Yes")
+        next_item = {"title": "Read overnight build summary", "url": "/apps/assistant/board"}
+        with mock.patch.object(routes, "_for_you", return_value=[next_item]):
+            response = self.client.post(f"/apps/issues/questions/{question['id']}/answer",
+                                        data={"choice": "Yes"}, follow_redirects=False)
+            self.assertEqual(response.headers["location"], next_item["url"])
+            page = self.client.get("/apps/issues/questions").text
+        self.assertNotIn("All caught up.", page)
+        self.assertIn("Next: Read overnight build summary", page)
+
+    def test_questions_page_is_caught_up_when_the_whole_for_you_list_is_empty(self):
+        with mock.patch.object(routes, "_for_you", return_value=[]):
+            page = self.client.get("/apps/issues/questions").text
+        self.assertIn("All caught up.", page)
+        self.assertIn("Nothing is waiting on you.", page)
+
+    def test_confirmation_banner_stacks_its_sentences(self):
+        report_id = self.add_report(title="A title long enough to wrap normally on a phone")
+        with mock.patch.object(routes, "_for_you", return_value=[]):
+            page = self.client.get(f"/apps/issues/questions?ready={report_id}&began=1").text
+        self.assertIn('<div class="stack">', page)
+        self.assertNotIn('<div class="row">\n      <div class="grow">That was the last question', page)
+
     def test_answering_on_the_report_page(self):
         report_id = self.add_report()
         q = routes.store().ask(report_id, "Keep the old page?", ["Keep", "Remove"], "Keep")

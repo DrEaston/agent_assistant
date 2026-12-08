@@ -286,6 +286,17 @@ def _project_questions(user_id):
         return []
 
 
+def _for_you(request):
+    """The same ordered list used by the Ask-bar count and the For you page."""
+    try:
+        from core.notify import routes as notify_routes
+
+        return notify_routes.for_you(request)
+    except Exception as exc:
+        print(f"Warning: To do list unavailable on Studio questions: {exc!r}")
+        return []
+
+
 @router.get(BASE + "/questions")
 def studio_questions(request: Request, skip: str = "", first: int = 0, answered: int = 0, ready: int = 0, began: int = 0):
     admin(request)
@@ -299,10 +310,12 @@ def studio_questions(request: Request, skip: str = "", first: int = 0, answered:
         from core.preview_links import question_preview
 
         card = dict(card, preview=question_preview(card["question"]))
+    for_you = _for_you(request) if not card and not skipped else []
     return render("studio_questions.html", request, card=card, position=len(waiting) - len(fresh) + 1,
                   total=len(waiting), skip=",".join(str(n) for n in skipped), skipped=len(waiting) - len(fresh),
                   answered=answered, projects=_project_questions(_user_id()),
-                  ready=store().report(ready) if ready else None, began=bool(began))
+                  ready=store().report(ready) if ready else None, began=bool(began),
+                  next_item=for_you[0] if for_you else None)
 
 
 @router.post(BASE + "/questions/{question_id}/answer")
@@ -324,6 +337,10 @@ def studio_answer(request: Request, question_id: int, choice: str = Form(""), te
             target += "&began=1"
     if _skipped(skip):
         target += "&skip=" + ",".join(str(n) for n in _skipped(skip))
+    elif not store().open_questions():
+        for_you = _for_you(request)
+        if for_you:
+            target = for_you[0].get("url") or "/notifications"
     return RedirectResponse(url=target, status_code=303)
 
 
