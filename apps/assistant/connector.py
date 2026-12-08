@@ -112,7 +112,8 @@ def log_session(args):
         raise ToolError("waiting_on is you, claude or nobody.")
     question = " ".join(str(args.get("question") or "").split())[:500]
     project = _find_project(args.get("project"))
-    when = date.today().strftime("%b %-d")
+    today = date.today()
+    when = f"{today.strftime('%b')} {today.day}"
     note = f"From a Claude chat, {when}: Done: {done}" + (f" Next: {following}" if following else "")
     db().add_note(project["id"], note)
     if following:

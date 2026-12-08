@@ -6726,24 +6726,6 @@ def old_action_detail(request: Request, project_id: int, action_id: int):
     return HTMLResponse(html)
 
 
-@app.post("/scheduler/create")
-def create_scheduler_item_form(
-    title: str = Form(...),
-    context_label: str = Form(""),
-    scheduled_for: str = Form(""),
-    notes: str = Form(""),
-):
-    """Create a scheduler item from the planner UI."""
-    db.add_scheduler_item(
-        title,
-        context_label=context_label,
-        scheduled_for=scheduled_for,
-        notes=notes,
-        source="manual",
-    )
-    return RedirectResponse(url="/apps/assistant", status_code=303)
-
-
 @app.post("/scheduler/{item_id}/complete")
 def complete_scheduler_item_form(item_id: int, next: str = Form("/apps/assistant/scheduler")):
     """Complete a scheduler item from the planner UI."""

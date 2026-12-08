@@ -803,6 +803,9 @@ class Database:
         self._ensure_column(cursor, "scheduler_items", "action_id", "INTEGER")
         self._ensure_column(cursor, "scheduler_items", "completed_at", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "scheduler_items", "updated_at", "TEXT DEFAULT CURRENT_TIMESTAMP")
+        self._ensure_column(cursor, "scheduler_items", "starts_at", "TEXT DEFAULT ''")
+        self._ensure_column(cursor, "scheduler_items", "ends_at", "TEXT DEFAULT ''")
+        self._ensure_column(cursor, "scheduler_items", "time_zone", "TEXT DEFAULT 'America/Phoenix'")
         self._ensure_column(cursor, "recipe_images", "user_id", "INTEGER")
         self._ensure_column(cursor, "recipe_images", "group_id", "INTEGER")
         self._ensure_column(cursor, "recipe_images", "side", "TEXT DEFAULT ''")
@@ -1956,6 +1959,9 @@ class Database:
         source="",
         project_id=None,
         action_id=None,
+        starts_at="",
+        ends_at="",
+        time_zone="America/Phoenix",
     ):
         """Add a scheduler/agenda item."""
         self.connect()
@@ -1963,10 +1969,10 @@ class Database:
         cursor.execute(
             """
             INSERT INTO scheduler_items
-                (title, context_label, scheduled_for, notes, source, project_id, action_id, user_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (title, context_label, scheduled_for, notes, source, project_id, action_id, user_id, starts_at, ends_at, time_zone)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (title, context_label, scheduled_for, notes, source, project_id, action_id, self._active_user_id()),
+              (title, context_label, scheduled_for, notes, source, project_id, action_id, self._active_user_id(), starts_at, ends_at, time_zone),
         )
         self._commit()
         item_id = cursor.lastrowid

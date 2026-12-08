@@ -4,12 +4,14 @@ Moved out of api.py. The older Codex project pieces (reviews, research results, 
 forms are still in api.py; move them here when you touch them.
 """
 
+import os
 import re
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
-from . import board, pages, project_builds, reading, repos
+from . import board, calendar, pages, project_builds, reading, repos
 
 router = APIRouter()
 _state = {"db": None, "board": None}
@@ -52,7 +54,70 @@ def assistant_app(request: Request):
     done = [pages.todo_view(dict(r)) for r in _db().get_recent_completed_scheduler_items(limit=8)]
     books = reading.ReadingStore(_db()).books()
     counts = {s: sum(1 for b in books if b["status"] == s) for s in reading.STATUSES}
-    return pages.home_page(todos=items, done=done, projects=assistant_project_rows(), reading=counts)
+    from database import get_current_user_id
+    return pages.home_page(todos=items, done=done, projects=assistant_project_rows(), reading=counts,
+                           calendar=calendar.Store(_db()).status(get_current_user_id()),
+                           calendar_message=request.query_params.get("calendar", ""))
+
+
+@router.post("/scheduler/create")
+def create_scheduler_item(title: str = Form(...), scheduled_for: str = Form(""), start_time: str = Form(""),
+                          duration: int = Form(60), notes: str = Form("")):
+    """Create an untimed to-do or an explicit Phoenix time block."""
+    starts_at = ends_at = ""
+    if start_time:
+        if not scheduled_for or duration not in (15, 30, 45, 60, 90, 120):
+            raise HTTPException(status_code=400, detail="Choose a date and duration for the time block.")
+        try:
+            start = datetime.fromisoformat(f"{scheduled_for}T{start_time}")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Choose a valid start time.") from exc
+        starts_at = start.isoformat(timespec="minutes")
+        ends_at = (start + timedelta(minutes=duration)).isoformat(timespec="minutes")
+    _db().add_scheduler_item(title.strip(), scheduled_for=scheduled_for, notes=notes, source="manual",
+                             starts_at=starts_at, ends_at=ends_at, time_zone="America/Phoenix")
+    return RedirectResponse(url="/apps/assistant", status_code=303)
+
+
+def _calendar_config(request):
+    return {"client_id": os.getenv("DIETER_GOOGLE_CALENDAR_CLIENT_ID", ""),
+            "client_secret": os.getenv("DIETER_GOOGLE_CALENDAR_CLIENT_SECRET", ""),
+            "state_secret": os.getenv("SECRET_KEY", "dieter-local-secret"),
+            "redirect_uri": str(request.url_for("google_calendar_callback"))}
+
+
+@router.get("/apps/assistant/google-calendar/connect")
+def google_calendar_connect(request: Request):
+    from database import get_current_user_id
+    config = _calendar_config(request)
+    if not config["client_id"] or not config["client_secret"] or not os.getenv("DIETER_GOOGLE_CALENDAR_KEY"):
+        raise HTTPException(status_code=503, detail="Google Calendar is not configured yet.")
+    state = calendar.oauth_state(get_current_user_id(), config["state_secret"])
+    return RedirectResponse(calendar.authorization_url(config["client_id"], config["redirect_uri"], state), status_code=303)
+
+
+@router.get("/apps/assistant/google-calendar/callback", name="google_calendar_callback")
+def google_calendar_callback(request: Request, code: str = "", state: str = ""):
+    from database import get_current_user_id
+    user_id, config = get_current_user_id(), _calendar_config(request)
+    if not calendar.check_oauth_state(state, user_id, config["state_secret"]):
+        raise HTTPException(status_code=400, detail="This Calendar sign-in expired. Start again from To-dos.")
+    client = calendar.GoogleClient()
+    tokens = client.exchange(code, config["redirect_uri"], config["client_id"], config["client_secret"])
+    if not tokens.get("refresh_token") or not tokens.get("access_token"):
+        raise HTTPException(status_code=400, detail="Google did not return an offline connection. Try connecting again.")
+    made = client.create_calendar(tokens["access_token"])
+    if not made.get("id"):
+        raise HTTPException(status_code=502, detail="Google did not create the Dieter calendar.")
+    calendar.Store(_db()).save(user_id, tokens["refresh_token"], tokens.get("scope", "").split() or calendar.SCOPES, made["id"])
+    return RedirectResponse(url="/apps/assistant?calendar=connected", status_code=303)
+
+
+@router.post("/apps/assistant/google-calendar/disconnect")
+def google_calendar_disconnect():
+    from database import get_current_user_id
+    calendar.Store(_db()).disconnect(get_current_user_id())
+    return RedirectResponse(url="/apps/assistant?calendar=disconnected", status_code=303)
 
 
 def assistant_project_rows():
@@ -99,7 +164,8 @@ def assistant_board(request: Request, kitchen: int = 0):
         p["build_url"] = working.get(p["id"], "")
     return pages.render("assistant_board.html", panels=panels, for_you=waiting, now_top=now_top,
                         runs=board_store().last_runs(), kitchen=bool(kitchen), current="/apps/assistant/board",
-                        now_label=f"{now.strftime('%A')} {now.strftime('%-I:%M %p')}", page_url="/apps/assistant/board")
+                        now_label=f"{now.strftime('%A')} {now.strftime('%I:%M %p').lstrip('0')}",
+                        page_url="/apps/assistant/board")
 
 
 def now_list(request):
