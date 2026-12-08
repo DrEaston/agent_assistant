@@ -77,7 +77,8 @@ class AssistantTests(unittest.TestCase):
     def test_todo_link_opens_work_and_drives_notifications(self):
         from unittest import mock
 
-        todo = connector.add_todo({"title": "Label the run", "date": date.today().isoformat(),
+        today = self.api.app_today()
+        todo = connector.add_todo({"title": "Label the run", "date": today.isoformat(),
                                    "url": "/apps/trainer/labels"})
         self.assertEqual(todo["url"], "/apps/trainer/labels")
         page = self.client.get("/apps/assistant").text
@@ -87,7 +88,7 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(post.call_args.kwargs["url"], "/apps/trainer/labels")
         overdue = self.api._notify_overdue_todos(self.user_id, False)
         self.assertNotIn("Label the run", [item["title"] for item in overdue])
-        connector.update_todo({"todo_id": todo["id"], "date": (date.today() - timedelta(days=1)).isoformat()})
+        connector.update_todo({"todo_id": todo["id"], "date": (today - timedelta(days=1)).isoformat()})
         overdue = self.api._notify_overdue_todos(self.user_id, False)
         self.assertEqual(next(item["url"] for item in overdue if item["title"] == "Overdue: Label the run"),
                          "/apps/trainer/labels")
