@@ -4,7 +4,7 @@ api.py still owns the project and to-do data; it loads them and calls these rend
 already has (/scheduler/*, /projects/*) do the changes.
 """
 
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from fastapi.responses import HTMLResponse
@@ -51,15 +51,22 @@ def todo_view(item, today=None):
             when, tone = "Today", "info"
         else:
             when = label
+    time_label = ""
+    if item.get("starts_at") and item.get("ends_at"):
+        try:
+            start, end = datetime.fromisoformat(item["starts_at"]), datetime.fromisoformat(item["ends_at"])
+            time_label = f"{start.strftime('%I:%M %p').lstrip('0')}–{end.strftime('%I:%M %p').lstrip('0')} · {item.get('time_zone') or 'America/Phoenix'}"
+        except ValueError: pass
     return {"id": item["id"], "title": item.get("title") or "To-do", "notes": item.get("notes") or "",
             "when": when, "tone": tone, "date": raw, "project": item.get("project_name") or "",
-            "done": item.get("status") == "done", "url": item.get("url") or ""}
+            "done": item.get("status") == "done", "time": time_label, "url": item.get("url") or ""}
 
 
-def home_page(*, todos, done, projects, reading, decision_count=0, added=False):
+def home_page(*, todos, done, projects, reading, calendar=None, calendar_message="", decision_count=0, added=False):
+    calendar = calendar or {"connected": False, "label": "Not connected", "needs_attention": False}
     return render("assistant_home.html", title="To-dos", todos=todos, done=done, projects=projects, reading=reading,
-                  decision_count=decision_count, added=added, current="/apps/assistant", page_url="/apps/assistant",
-                  today=date.today().isoformat())
+                  calendar=calendar, calendar_message=calendar_message, decision_count=decision_count, added=added, current="/apps/assistant",
+                  page_url="/apps/assistant", today=date.today().isoformat())
 
 
 def projects_page(*, projects):
