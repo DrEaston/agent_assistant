@@ -241,10 +241,15 @@ def update_todo(args):
 
 def complete_todo(args):
     item = _owned_todo(args.get("todo_id"))
+    from core.notify import routes as notify_routes
+    from database import get_current_user_id
+    prefix = f"todo:{item['id']}:"
     if args.get("done", True) is False:
         db().reopen_scheduler_item(item["id"])
+        notify_routes.store().reopen_prefix(get_current_user_id(), prefix)
     else:
         db().mark_scheduler_item_complete(item["id"])
+        notify_routes.store().done_prefix(get_current_user_id(), prefix)
     return _todo(dict(db().get_scheduler_item(item["id"])))
 
 
