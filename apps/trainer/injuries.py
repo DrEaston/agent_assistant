@@ -16,6 +16,8 @@ TRENDS = ("new", "improving", "unchanged", "worsening", "resolved", "unknown")
 CONTEXTS = ("rest", "start", "during", "end", "after", "next_morning", "unknown")
 STATUSES = ("captured", "needs_review", "reviewed")
 LINK_BASES = ("stated", "time_matched", "reviewed")
+SYMPTOM_WORDS = ("pain", "sore", "soreness", "hurt", "hurting", "ache", "aching", "niggle",
+                 "tight", "tightness", "tender", "swollen", "swelling")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tr_injury_episodes (
@@ -172,6 +174,78 @@ def get(db, user_id, observation_id):
     row = ensure(db).execute("SELECT * FROM tr_injury_observations WHERE id=? AND user_id=?",
                              (observation_id, user_id)).fetchone()
     return dict(row) if row else None
+
+
+def _symptom_text(*parts):
+    text = _clean(" ".join(str(part or "") for part in parts))
+    lowered = text.casefold()
+    return text if any(word in lowered for word in SYMPTOM_WORDS) else ""
+
+
+def _backfill_candidates(db, user_id):
+    """Yield conservative candidates from sources Trainer already owns for this person."""
+    conn = ensure(db)
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "tr_recovery_checkins" in tables:
+        rows = conn.execute("SELECT * FROM tr_recovery_checkins WHERE user_id=? AND answered_at IS NOT NULL "
+                            "ORDER BY id", (user_id,)).fetchall()
+        for row in rows:
+            text = _symptom_text(row["answer"], row["read"], row["sore_where"])
+            if text:
+                yield {"source_kind": "recovery_checkin", "source_id": str(row["id"]),
+                       "original_text": row["answer"], "reported_at": row["answered_at"],
+                       "body_location": row["sore_where"],
+                       "symptom": row["read"] if row["read"] in ("sore", "hurting") else "",
+                       "observed_precision": "unknown", "interpretation_status": "needs_review",
+                       "uncertainty": "Historical check-in did not state a precise observed time."}
+    if "trainer_run_reflections" in tables:
+        rows = conn.execute(
+            "SELECT r.*,w.started_at FROM trainer_run_reflections r JOIN trainer_imported_workouts w "
+            "ON w.id=r.imported_workout_id WHERE r.user_id=? ORDER BY r.id", (user_id,)).fetchall()
+        for row in rows:
+            flags = " ".join(json.loads(row["body_flags_json"] or "[]"))
+            text = _symptom_text(row["notes"], row["feel"], flags)
+            if text:
+                original = _clean("; ".join(part for part in (row["notes"], row["feel"], flags) if part))
+                yield {"source_kind": "run_reflection", "source_id": str(row["id"]),
+                       "original_text": original, "reported_at": row["created_at"],
+                       "observed_start": row["started_at"] or None, "observed_precision": "instant",
+                       "workout_ids": [str(row["imported_workout_id"])], "link_basis": "stated",
+                       "interpretation_status": "needs_review",
+                       "uncertainty": "Imported conservatively; normalized symptom and location need review."}
+
+
+def backfill(db, user_id, dry_run=True):
+    """Preview or import historical Trainer evidence. Repeated commits create no duplicates."""
+    candidates = list(_backfill_candidates(db, user_id))
+    conn = ensure(db)
+    summary = {"dry_run": bool(dry_run), "candidates": len(candidates), "created": 0, "duplicates": 0,
+               "needs_review": sum(c["interpretation_status"] == "needs_review" for c in candidates),
+               "by_source": {}}
+    for candidate in candidates:
+        kind = candidate["source_kind"]
+        summary["by_source"][kind] = summary["by_source"].get(kind, 0) + 1
+        exists = conn.execute("SELECT id FROM tr_injury_observations WHERE user_id=? AND source_kind=? "
+                              "AND source_id=?", (user_id, kind, candidate["source_id"])).fetchone()
+        if exists:
+            summary["duplicates"] += 1
+        elif not dry_run:
+            values = dict(candidate)
+            original = values.pop("original_text")
+            source_kind = values.pop("source_kind")
+            reported_at = values.pop("reported_at")
+            record(db, user_id, original, source_kind, reported_at=reported_at, **values)
+            conn.execute("INSERT OR IGNORE INTO tr_injury_source_imports "
+                         "(user_id,source_kind,source_id,fingerprint,imported_at) VALUES (?,?,?,?,?)",
+                         (user_id, kind, candidate["source_id"],
+                          hashlib.sha256(f"{kind}:{candidate['source_id']}".encode()).hexdigest(),
+                          _time(None, required=True)))
+            summary["created"] += 1
+    if not dry_run and summary["created"]:
+        db._commit()
+    summary["limitations"] = ["Only symptom-bearing recovery check-ins and run reflections are candidates.",
+                              "Imported interpretations require review; no missing report means no symptoms."]
+    return summary
 
 
 def _instant(value, end_of_day=False):
