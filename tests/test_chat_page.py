@@ -196,6 +196,23 @@ class ChatPageTests(unittest.TestCase):
         # Someone else can't see his conversation's news.
         self.assertEqual(self.browser(1).get(f"/chat/api/{chat_id}/since").status_code, 404)
 
+    def test_reporting_a_held_pull_request_creates_its_notification_in_the_same_request(self):
+        me = self.browser(0)
+        chat_id = self.new_chat(me)
+        started = []
+        with mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "build-secret"}), \
+                mock.patch.dict(chat_routes._setup, {"dispatch": started.append}), \
+                mock.patch("apps.issues.merges.sync_pull", return_value=1) as sync_pull, \
+                mock.patch("apps.issues.merges.sync"):
+            me.post(f"/chat/api/{chat_id}/send", json={"text": "Fix held notifications", "client_id": "held",
+                                                       "build": True})
+            response = TestClient(self.api.app).post(
+                f"/chat/api/builds/{started[0]}", headers={"X-Dieter-Build": "build-secret"},
+                json={"status": "working", "pull_request": 321, "title": "Held notification"})
+        self.assertEqual(response.json()["status"], "working")
+        sync_pull.assert_called_once()
+        self.assertEqual(sync_pull.call_args.args[2], 321)
+
     def test_a_question_from_a_running_build_is_answered_by_his_next_message(self):
         me = self.browser(0)
         chat_id = self.new_chat(me)
