@@ -109,6 +109,22 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(True, saved[("weekly", 50)])
         self.assertEqual(False, saved[("weekly", 25)])
 
+    def test_usage_page_groups_providers_and_accepts_claude_readings(self):
+        response = self.client.post("/apps/assistant/usage/snapshot", data={
+            "provider": "anthropic", "product": "claude_code", "usage_kind": "allowance",
+            "period_kind": "weekly", "product_pool": "Claude Code", "remaining_percent": "55",
+            "availability": "current",
+        }, follow_redirects=False)
+        self.assertEqual(303, response.status_code)
+        page = self.client.get("/apps/assistant/usage").text
+        self.assertIn("At a glance", page)
+        self.assertIn("Claude Code", page)
+        self.assertIn("55.0% remaining", page)
+        self.assertIn("OpenAI", page)
+        self.assertIn("Gemini", page)
+        self.assertIn("Not connected", page)
+        self.assertNotIn(">0% remaining<", page)
+
     def test_usage_device_endpoint_authenticates_validates_and_rate_limits(self):
         device_user = self.db.create_user(f"device-{uuid.uuid4().hex[:8]}@example.com", "Device User", "x", "member")
         user_context = set_current_user_id(device_user)

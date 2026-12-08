@@ -163,23 +163,34 @@ def assistant_reading_page(request: Request, show: str = ""):
 def assistant_usage_page(request: Request):
     monitor = usage_monitor()
     user_id = get_current_user_id()
-    current = [_usage_view(row) for row in monitor.current(user_id, "openai")]
-    history = [_usage_view(row) for row in monitor.history(user_id, "openai", limit=20)]
-    saved = monitor.store.warning_settings(user_id, "openai")
-    warnings = {period: {threshold: saved.get((period, threshold), True) for threshold in (50, 25, 10)}
-                for period in ("rolling", "weekly")}
-    return pages.usage_page(readings=current, history=history, warnings=warnings)
+    capabilities = monitor.capabilities()
+    providers = []
+    for key in ("anthropic", "openai", "google"):
+        capability = capabilities[key]
+        current = [_usage_view(row) for row in monitor.current(user_id, key)]
+        history = [_usage_view(row) for row in monitor.history(user_id, key, limit=20)]
+        saved = monitor.store.warning_settings(user_id, key)
+        warnings = {period: {threshold: saved.get((period, threshold), True) for threshold in (50, 25, 10)}
+                    for period in capability["freshness"] if period != "credits"}
+        providers.append({"key": key, "label": capability["label"], "readings": current,
+                          "history": history, "warnings": warnings,
+                          "summary": monitor.provider_summary(user_id, key),
+                          "unsupported": capability["unsupported"]})
+    return pages.usage_page(providers=providers, capabilities=capabilities)
 
 
 @router.post("/apps/assistant/usage/snapshot")
-def assistant_usage_snapshot(period_kind: str = Form(...), product_pool: str = Form(...),
+def assistant_usage_snapshot(provider: str = Form("openai"), product: str = Form("shared_agent_pool"),
+                             usage_kind: str = Form(""), period_kind: str = Form(...), product_pool: str = Form(...),
                              remaining_percent: str = Form(""), reset_at: str = Form(""),
                              credit_balance: str = Form(""), credit_unit: str = Form("credits"),
                              availability: str = Form("current"), unavailable_reason: str = Form("")):
     try:
         reset = datetime.fromisoformat(reset_at).astimezone().timestamp() if reset_at else None
         usage_monitor().record_snapshot(get_current_user_id(), {
-            "provider": "openai", "source_kind": "manual_web", "product_pool": product_pool,
+            "provider": provider, "source_kind": "manual_web", "product": product,
+            "usage_kind": usage_kind or ("purchased_credits" if period_kind == "credits" else "allowance"),
+            "product_pool": product_pool,
             "period_kind": period_kind, "remaining_percent": remaining_percent or None,
             "reset_at": reset, "credit_balance": credit_balance or None,
             "credit_unit": credit_unit if period_kind == "credits" and credit_balance else None,
@@ -192,9 +203,12 @@ def assistant_usage_snapshot(period_kind: str = Form(...), product_pool: str = F
 
 @router.post("/apps/assistant/usage/warnings")
 def assistant_usage_warnings(period_kind: str = Form(...), threshold_50: str = Form(""),
-                             threshold_25: str = Form(""), threshold_10: str = Form("")):
-    usage_monitor().configure_warnings(get_current_user_id(), "openai", period_kind,
-                                       {50: bool(threshold_50), 25: bool(threshold_25), 10: bool(threshold_10)})
+                             threshold_25: str = Form(""), threshold_10: str = Form(""),
+                             provider: str = Form("openai"), product: str = Form("shared_agent_pool"),
+                             product_pool: str = Form("*")):
+    usage_monitor().configure_warnings(get_current_user_id(), provider, period_kind,
+                                       {50: bool(threshold_50), 25: bool(threshold_25), 10: bool(threshold_10)},
+                                       product=product, product_pool=product_pool)
     return RedirectResponse(url="/apps/assistant/usage", status_code=303)
 
 
