@@ -167,7 +167,19 @@ def _pick(d, *names):
 
 LABEL_TEXT = re.compile(r"label_?id[\"']?\s*[:=]\s*[\"']?(\d{6,})", re.I)
 SPORT_TEXT = re.compile(r"sport_?type[\"']?\s*[:=]\s*[\"']?(\d+)", re.I)
-DATE_TEXT = re.compile(r"(20\d\d-?\d\d-?\d\d)")
+DATE_TEXT = re.compile(r"(?<!\d)(20\d\d(?:-\d\d-\d\d|\d{4}))(?!\d)")
+
+
+def _real_date(text):
+    match = DATE_TEXT.search(text or "")
+    if not match:
+        return None
+    compact = match.group(1).replace("-", "")
+    try:
+        datetime.strptime(compact, "%Y%m%d")
+    except ValueError:
+        return None
+    return compact
 
 
 def records(payload):
@@ -180,10 +192,10 @@ def records(payload):
             line = payload[payload.rfind("\n", 0, m.start()) + 1:(payload.find("\n", m.end()) + 1 or len(payload) + 1) - 1]
             window = payload[found[k - 1].end() if k else 0:found[k + 1].start() if k + 1 < len(found) else None]
             sport = SPORT_TEXT.search(line) or SPORT_TEXT.search(window)
-            day = DATE_TEXT.search(line) or DATE_TEXT.search(window)
+            day = _real_date(line) or _real_date(window)
             chunk = line if SPORT_TEXT.search(line) or DATE_TEXT.search(line) else window
             out.append({"label_id": m.group(1), "sport_type": int(sport.group(1)) if sport else None, "name": "",
-                        "start": day.group(1).replace("-", "") if day else None, "distance": None, "seconds": None,
+                        "start": day if day else None, "distance": None, "seconds": None,
                         "raw": {"text": chunk[:2000]}})
         return out
     out, seen = [], set()
@@ -492,9 +504,35 @@ class Coros:
                                                            user_id, row["label_id"]))
         self.db._commit()
         try:
-            return fit.read(data)
+            run = fit.read(data)
         except fit.FitError as exc:
             raise CorosError(f"Couldn't read the FIT file: {exc}") from None
+        self._keep_fit_metadata(user_id, row["label_id"], run)
+        return run
+
+    def _keep_fit_metadata(self, user_id, label_id, run):
+        local = _local(run)
+        moving = run["moving_s"] or run["elapsed_s"]
+        self._conn().execute(
+            "UPDATE tr_coros_activities SET day = ?, started_at = ?, distance_m = ?, seconds = ? "
+            "WHERE user_id = ? AND label_id = ?",
+            (local.date().isoformat(), local.isoformat(timespec="seconds"), run["distance_m"], moving,
+             user_id, str(label_id)))
+        self.db._commit()
+
+    def _saved_run(self, row):
+        if not self.blobs or not row["fit_key"]:
+            return None
+        try:
+            data = self.blobs.get(row["fit_key"])
+            run = fit.read(data)
+        except Exception:
+            self._conn().execute("UPDATE tr_coros_activities SET fit_key = '', fit_bytes = 0, fit_at = '' "
+                                 "WHERE user_id = ? AND label_id = ?", (row["user_id"], row["label_id"]))
+            self.db._commit()
+            return None
+        self._keep_fit_metadata(row["user_id"], row["label_id"], run)
+        return run
 
     def bring_in(self, user_id, limit=FIT_PER_PASS, today=None):
         """List the last two weeks and add every activity since the switch to his log. Returns how many were added."""
@@ -509,13 +547,16 @@ class Coros:
             limit = max(limit, HISTORY_PER_PASS)
         room = min(limit, FIT_PER_DAY - self.used_today(user_id))
         conn = self._conn()
-        rows = conn.execute(   # newest first, so a new runner's recent weeks arrive before last year's
-            "SELECT * FROM tr_coros_activities WHERE user_id = ? AND fit_at = '' AND fit_error = '' AND day >= ? "
-            "ORDER BY day DESC", (user_id, _day_before(cutoff))).fetchall()
+        rows = conn.execute(   # unknown list dates are eligible: the FIT timestamp is authoritative
+            "SELECT * FROM tr_coros_activities WHERE user_id = ? AND fit_error = '' AND "
+            "(fit_at = '' OR started_at = '' OR day = '' OR day < '2000-01-01') AND (day = '' OR day >= ?) "
+            "ORDER BY CASE WHEN day = '' THEN 0 ELSE 1 END DESC, day DESC", (user_id, _day_before(cutoff))).fetchall()
         added = 0
         for row in rows[:max(0, room)]:
             try:
-                run = self._download(user_id, row)
+                run = self._saved_run(row) if row["fit_key"] else self._download(user_id, row)
+                if run is None:
+                    run = self._download(user_id, row)
             except CorosError as exc:
                 conn.execute("UPDATE tr_coros_activities SET fit_error = ?, fit_at = ? WHERE user_id = ? AND "
                              "label_id = ?", (str(exc)[:300], datetime.utcnow().isoformat(timespec="seconds"),
@@ -526,7 +567,7 @@ class Coros:
                 continue  # recorded before the switch: that one came from Strava
             # COROS's copy wins: one Strava brought in first (e.g. a Zwift ride that reaches both) is replaced
             add_to_log(self.db, user_id, row["label_id"], row["name"], run,
-                       replaces=strava_copy(self.db, user_id, _local(run)))
+                       replaces=strava_copy(self.db, user_id, _local(run), FIT_SPORTS.get(run["sport"], "Workout")))
             added += 1
         if history and not self.history_left(user_id) and self.get(f"history_done_{user_id}") != "1":
             # The past is all in: work every run's summary out again now his easy pace is known (the first ones
@@ -623,16 +664,31 @@ def _local(run):
 REPLACED = "replaced by COROS"   # strava_deleted_at on a Strava copy that COROS's copy took over from
 
 
-def strava_copy(db, user_id, local):
+def sport_family(kind):
+    text = (kind or "").lower()
+    if "run" in text:
+        return "run"
+    if "ride" in text or "bike" in text or "cycle" in text:
+        return "ride"
+    if "walk" in text or "hike" in text:
+        return "walk"
+    if "swim" in text:
+        return "swim"
+    return text.replace("training", "").strip()
+
+
+def strava_copy(db, user_id, local, activity_type=""):
     """The same activity in his log from Strava (starting within 5 minutes of `local`), or None."""
     from . import strava
 
     strava.Sync(db)._conn()  # the log's started_at_local column
-    return db.connect().execute(
+    rows = db.connect().execute(
         "SELECT * FROM trainer_imported_workouts WHERE user_id = ? AND source = 'strava' AND "
-        "COALESCE(strava_deleted_at, '') = '' AND abs(strftime('%s', started_at_local) - strftime('%s', ?)) < 300 "
-        "ORDER BY abs(strftime('%s', started_at_local) - strftime('%s', ?)) LIMIT 1",
-        (user_id, local.isoformat(timespec="seconds"), local.isoformat(timespec="seconds"))).fetchone()
+        "COALESCE(strava_deleted_at, '') = '' AND abs(strftime('%s', started_at_local) - strftime('%s', ?)) <= 300 "
+        "ORDER BY abs(strftime('%s', started_at_local) - strftime('%s', ?))",
+        (user_id, local.isoformat(timespec="seconds"), local.isoformat(timespec="seconds"))).fetchall()
+    wanted = sport_family(activity_type)
+    return next((row for row in rows if wanted and sport_family(row["activity_type"]) == wanted), None)
 
 
 def _take_over(db, user_id, old, new_id):
@@ -678,6 +734,11 @@ def add_to_log(db, user_id, label_id, name, run, replaces=None):
                                    "AND user_id = ?", (str(label_id), user_id)).fetchone()
         speed.ensure(db)
         _take_over(db, user_id, replaces, new["id"])
+        sync._conn().execute(
+            "UPDATE trainer_imported_workouts SET strava_external_id = ?, strava_raw_json = ?, "
+            "workout_category = ?, perceived_exertion = ?, gear_id = ?, gear_name = ? WHERE id = ?",
+            (replaces["external_id"], replaces["raw_json"], replaces["workout_category"],
+             replaces["perceived_exertion"], replaces["gear_id"], replaces["gear_name"], new["id"]))
     db._commit()
     if kind in ("Ride", "VirtualRide") and run["records"]:
         from . import rides
