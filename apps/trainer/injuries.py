@@ -7,7 +7,7 @@ the source has no id.  Nothing in this module infers causality or a missing symp
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 
 PRECISIONS = ("instant", "part_of_day", "day", "range", "unknown")
@@ -172,3 +172,118 @@ def get(db, user_id, observation_id):
     row = ensure(db).execute("SELECT * FROM tr_injury_observations WHERE id=? AND user_id=?",
                              (observation_id, user_id)).fetchone()
     return dict(row) if row else None
+
+
+def _instant(value, end_of_day=False):
+    """Comparable UTC instant; date-only evidence deliberately keeps its broad bound."""
+    if not value:
+        return None
+    text = str(value)
+    if len(text) == 10:
+        dt = datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+        return dt + (timedelta(days=1) if end_of_day else timedelta())
+    dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def history(db, user_id, episode_id=None):
+    """Current evidence only. Corrections remain stored but their superseded rows are omitted."""
+    conn = ensure(db)
+    params = [user_id]
+    episode_filter = ""
+    if episode_id is not None:
+        episode_filter = " AND o.episode_id=?"
+        params.append(int(episode_id))
+    rows = conn.execute(
+        "SELECT o.* FROM tr_injury_observations o WHERE o.user_id=?" + episode_filter +
+        " AND NOT EXISTS (SELECT 1 FROM tr_injury_observations newer "
+        "WHERE newer.user_id=o.user_id AND newer.supersedes_id=o.id) "
+        "ORDER BY COALESCE(o.observed_start,o.reported_at),o.id", params).fetchall()
+    episodes = conn.execute("SELECT * FROM tr_injury_episodes WHERE user_id=? ORDER BY "
+                            "COALESCE(last_observed,created_at) DESC,id DESC", (user_id,)).fetchall()
+    return {"episodes": [dict(r) for r in episodes], "observations": [dict(r) for r in rows],
+            "limitations": ["A missing symptom report is not evidence of no symptoms."]}
+
+
+def _activities(db, user_id, start=None, end=None):
+    conn = db.connect()
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(trainer_imported_workouts)").fetchall()}
+    if not columns:
+        return []
+    when = "COALESCE(NULLIF(started_at_local,''),started_at)" if "started_at_local" in columns else "started_at"
+    deleted = " AND COALESCE(strava_deleted_at,'')=''" if "strava_deleted_at" in columns else ""
+    rows = conn.execute(f"SELECT * FROM trainer_imported_workouts WHERE user_id=?{deleted} ORDER BY {when}",
+                        (user_id,)).fetchall()
+    out = []
+    for row in rows:
+        item = dict(row)
+        began = _instant(item.get("started_at_local") or item.get("started_at"))
+        if not began or (start and began < start) or (end and began > end):
+            continue
+        item["_start"] = began
+        item["_end"] = began + timedelta(seconds=float(item.get("elapsed_time_seconds") or
+                                                        item.get("moving_time_seconds") or 0))
+        out.append(item)
+    return out
+
+
+def _activity_public(row):
+    return {"activity_id": str(row.get("external_id") or row.get("id")), "source": row.get("source"),
+            "sport": row.get("activity_type") or row.get("workout_category") or "unknown",
+            "title": row.get("title") or "", "started_at": row["_start"].isoformat(),
+            "duration_seconds": row.get("moving_time_seconds"), "distance_meters": row.get("distance_meters"),
+            "intensity": row.get("suffer_score") or row.get("perceived_exertion"),
+            "average_speed_mps": row.get("average_speed_mps"), "average_watts": row.get("average_watts"),
+            "average_cadence": row.get("average_cadence"),
+            "elevation_gain_meters": row.get("elevation_gain_meters")}
+
+
+def timeline(db, user_id, start=None, end=None):
+    start_at, end_at = _instant(start), _instant(end, end_of_day=True)
+    events = []
+    for row in history(db, user_id)["observations"]:
+        at = _instant(row.get("observed_start") or row.get("reported_at"))
+        if at and (not start_at or at >= start_at) and (not end_at or at <= end_at):
+            events.append({"kind": "observation", "at": at.isoformat(), "evidence": row})
+    for row in _activities(db, user_id, start_at, end_at):
+        events.append({"kind": "activity", "at": row["_start"].isoformat(), "activity": _activity_public(row)})
+    events.sort(key=lambda event: (event["at"], event["kind"]))
+    return {"events": events, "limitations": ["Overlapping uncertain dates are not forced into an order.",
+                                                 "No event in this timeline establishes causation."]}
+
+
+def exposures(db, user_id, observation_id, windows=(24, 48, 72, 168)):
+    observation = get(db, user_id, int(observation_id))
+    if not observation:
+        raise Invalid("That observation does not belong to this person.")
+    cutoff = _instant(observation.get("observed_start") or observation.get("reported_at"))
+    if not cutoff:
+        raise Invalid("That observation has no usable observed or reported time.")
+    widest = max(int(w) for w in windows)
+    activities = _activities(db, user_id, cutoff - timedelta(hours=widest), cutoff)
+    result = []
+    for hours in windows:
+        since = cutoff - timedelta(hours=int(hours))
+        preceding, boundary = [], []
+        for activity in activities:
+            if activity["_start"] < cutoff < activity["_end"]:
+                boundary.append(_activity_public(activity))
+            elif activity["_end"] <= cutoff and activity["_start"] >= since:
+                preceding.append(_activity_public(activity))
+        by_sport = {}
+        for activity in preceding:
+            sport = activity["sport"]
+            summary = by_sport.setdefault(sport, {"activity_count": 0, "duration_seconds": 0,
+                                                   "distance_meters": 0})
+            summary["activity_count"] += 1
+            for field in ("duration_seconds", "distance_meters"):
+                if activity[field] is not None:
+                    summary[field] += activity[field]
+        result.append({"hours": int(hours), "coverage": "partial",
+                       "coverage_note": "Trainer can summarize imported activities, but cannot prove the log covers every activity.",
+                       "by_sport": by_sport, "activities": preceding, "boundary_uncertain": boundary})
+    return {"observation": observation, "cutoff": cutoff.isoformat(), "windows": result,
+            "limitations": ["Windows contain only activities ending before the earliest possible observation time.",
+                            "Temporal association is not evidence that an activity caused a symptom."]}

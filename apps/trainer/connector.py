@@ -430,6 +430,21 @@ def injury_record(args):
                        else "That source statement was already saved; no duplicate was made."}
 
 
+def injury_history(args):
+    return injuries.history(routes._state["db"], _user(), args.get("episode_id"))
+
+
+def injury_timeline(args):
+    return injuries.timeline(routes._state["db"], _user(), args.get("start"), args.get("end"))
+
+
+def injury_exposures(args):
+    try:
+        return injuries.exposures(routes._state["db"], _user(), args.get("observation_id"))
+    except (injuries.Invalid, TypeError, ValueError) as exc:
+        raise ToolError(str(exc)) from None
+
+
 def queue_for_labels(args):
     """Capstone: put runs on his blind labelling page. Returns counts only, never what Dieter found on them."""
     _user()
@@ -566,6 +581,23 @@ def tools():
                  "workout_ids": {"type": "array", "items": {"type": "string"}},
                  "link_basis": {"type": "string", "enum": list(injuries.LINK_BASES)},
                  "supersedes_id": {"type": "integer"}}, required=("statement",)),
+        Tool("trainer_injury_history", "Injury and symptom history",
+             "Retrieve this person's episodes and current observations with original words, provenance, observed "
+             "and report times, uncertainty, interventions and corrections. Before answering a personalized "
+             "injury/training relationship question, call this first, then trainer_injury_timeline and "
+             "trainer_injury_exposures. Missing reports are not reports of no symptoms.",
+             injury_history, {"episode_id": {"type": "integer"}}, read_only=True),
+        Tool("trainer_injury_timeline", "Injury and training timeline",
+             "Interleave symptom evidence and imported activities in observed-time order. Use after injury history "
+             "to inspect ordering, counterexamples and competing exposures. Overlapping uncertain times are not "
+             "forced into an order; temporal association must not be described as causation.",
+             injury_timeline, {"start": {"type": "string"}, "end": {"type": "string"}}, read_only=True),
+        Tool("trainer_injury_exposures", "Training before an injury observation",
+             "For one observation, retrieve preceding 24/48/72-hour and 7-day imported activity windows. Activities "
+             "must end before the earliest possible observed time; boundary activities are separate. Review missing "
+             "coverage, counterexamples, interventions and competing exposures before drawing a non-causal conclusion.",
+             injury_exposures, {"observation_id": {"type": "integer"}},
+             required=("observation_id",), read_only=True),
         Tool("trainer_recovery", "How he's felt lately",
              "His latest recovery check-ins: when, what he said, the read (fresh / a bit tired / sore / hurting), "
              "where it hurt, and the runs they followed.",

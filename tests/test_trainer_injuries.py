@@ -76,6 +76,49 @@ class InjuryEvidenceTests(unittest.TestCase):
         self.assertFalse(injuries.record(self.db, 1, "My calf is sore", "recovery_checkin",
                                          source_id=str(checkin))[1])
 
+    def _activity(self, external_id, started_at, seconds=3600, kind="Ride"):
+        self.db.connect().execute(
+            "INSERT INTO trainer_imported_workouts "
+            "(source,external_id,user_id,activity_type,title,started_at,moving_time_seconds,elapsed_time_seconds,"
+            "distance_meters) VALUES ('strava',?,?,?,?,?,?,?,?)",
+            (external_id, 1, kind, kind, started_at, seconds, seconds, 20000))
+        self.db._commit()
+
+    def test_history_uses_observed_time_and_hides_superseded_evidence(self):
+        first = injuries.record(self.db, 1, "Wrong side", "assistant", reported_at="2026-12-07T12:00:00Z",
+                                observed_start="2026-12-06T08:00:00Z")[0]
+        correction = injuries.record(self.db, 1, "Right side", "assistant", reported_at="2026-12-07T13:00:00Z",
+                                     observed_start="2026-12-06T08:00:00Z", supersedes_id=first)[0]
+        result = injuries.history(self.db, 1)
+        self.assertEqual([row["id"] for row in result["observations"]], [correction])
+        self.assertNotEqual(result["observations"][0]["observed_start"],
+                            result["observations"][0]["reported_at"])
+
+    def test_exposures_exclude_later_same_day_activity_and_include_prior_one(self):
+        self._activity("before", "2026-11-27T18:00:00Z", 3600)
+        self._activity("after", "2026-11-28T16:00:00Z", 3600)
+        observation = injuries.record(self.db, 1, "Sore in the morning", "assistant",
+                                      reported_at="2026-11-28T18:00:00Z",
+                                      observed_start="2026-11-28T08:00:00Z", observed_precision="instant")[0]
+        window = injuries.exposures(self.db, 1, observation)["windows"][1]
+        self.assertEqual([a["activity_id"] for a in window["activities"]], ["before"])
+        self.assertEqual(window["coverage"], "partial")
+
+    def test_activity_crossing_observation_is_boundary_uncertain(self):
+        self._activity("crossing", "2026-12-06T07:30:00Z", 3600)
+        observation = injuries.record(self.db, 1, "Shin hurt", "assistant",
+                                      observed_start="2026-12-06T08:00:00Z", observed_precision="instant")[0]
+        window = injuries.exposures(self.db, 1, observation)["windows"][0]
+        self.assertEqual(window["activities"], [])
+        self.assertEqual(window["boundary_uncertain"][0]["activity_id"], "crossing")
+
+    def test_no_activities_is_missing_coverage_not_zero(self):
+        observation = injuries.record(self.db, 1, "Arch sore", "assistant",
+                                      observed_start="2026-12-06T08:00:00Z", observed_precision="instant")[0]
+        window = injuries.exposures(self.db, 1, observation)["windows"][0]
+        self.assertEqual(window["coverage"], "partial")
+        self.assertEqual(window["by_sport"], {})
+
 
 if __name__ == "__main__":
     unittest.main()
