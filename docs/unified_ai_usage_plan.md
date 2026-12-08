@@ -157,5 +157,6 @@ fallback; each reading's source shows on the page (`codex_session_log`, `claude_
   `resets_at`) they are posted at most every 2 minutes. Field names are read from Claude Code's documented status
   line input; if an installed version differs, the script prints plain "Claude" and posts nothing.
 - Cloud builds (claude-code-action) are not covered: no documented output exposes plan usage there.
-- Not yet done: calling `--codex` from `scripts/codex_build_worker.py` after each build (a build-system file, so a
-  separate pull request that waits for him).
+- The Codex worker (`scripts/codex_build_worker.py`) runs `collect_ai_usage.py --codex` from its clone after each
+  build and about every 15 minutes while idle, so no separate schedule is needed where the worker runs. The log
+  says only `usage: ok`, `skipped` or `failed`.

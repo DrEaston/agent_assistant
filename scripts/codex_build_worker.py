@@ -41,6 +41,7 @@ SCRIPT = ".github/scripts/dieter_chat.py"
 OTHER_PROMPT = "docs/build_prompt_repo.md"  # the prompt for a build in one of his other repositories
 REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 LOCAL_REPO_ALLOWLIST = {"dieter-research", "calcium-explorer", "residency-study"}
+USAGE_EVERY = 15 * 60  # seconds between idle usage readings
 LOCAL_REPO_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
@@ -349,6 +350,19 @@ def report_failure(number, tail, token, post=None):
     (post or urllib.request.urlopen)(req, timeout=30)
 
 
+def collect_usage(runner=run):
+    """Send Codex's newest local rate-limit reading to Dieter (scripts/collect_ai_usage.py in the worker's clone).
+    Best effort: it never raises and never reads anything but Codex's own session files; the log says only ok/skipped."""
+    script = CLONE / "scripts" / "collect_ai_usage.py"
+    try:
+        if not script.exists():
+            return "skipped"
+        done = runner([sys.executable, str(script), "--codex"], CLONE, timeout=120)
+        return "ok" if done.returncode == 0 else "failed"
+    except Exception:
+        return "failed"
+
+
 def loop_once():
     try:
         number, repo, local_repo = checkin()
@@ -362,6 +376,7 @@ def loop_once():
         except Exception as exc:
             outcome = f"error {type(exc).__name__}"
         log(f"build {number}: {outcome}")
+        log(f"usage: {collect_usage()}")
     return number
 
 
@@ -393,9 +408,13 @@ def main():
         sys.exit("DIETER_BUILD_TOKEN isn't set.")
     log("worker started")
     last_alive = time.time()
+    last_usage = 0.0
     while True:
         if not loop_once():
             time.sleep(60)
+        if time.time() - last_usage >= USAGE_EVERY:
+            last_usage = time.time()
+            collect_usage()
         if time.time() - last_alive >= 3600:
             log("alive")
             last_alive = time.time()
