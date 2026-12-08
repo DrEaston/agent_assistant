@@ -590,6 +590,10 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                 _ask_from_report_reply(done, body.get("reply"), body.get("question"))
             _apply_report_status(done, says, body.get("status_note"), asked, body.get("merged_pull_request"))
     if done and done["status"] in ("replied", "failed"):
+        # A Codex build can run longer than the worker heartbeat window. Its callback proves the worker is live;
+        # refresh that heartbeat before Always on looks for room, so the next ready item is queued immediately.
+        if done.get("model") == "codex":
+            builds().set_setting(done["user_id"], "codex_seen", time.time())
         try:
             from apps.issues import merges
             from core.notify import routes as notify_routes
