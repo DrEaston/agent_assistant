@@ -13,7 +13,8 @@ shows on the report page without any Codex code.
 """
 
 import json
-from datetime import datetime
+import re
+from datetime import datetime, timedelta
 
 STATUSES = ("open", "in_progress", "needs_session", "waiting", "ready_for_review", "done")
 STATUS_LABELS = {
@@ -60,6 +61,16 @@ CREATE TABLE IF NOT EXISTS studio_report_order (
     after_json TEXT DEFAULT '[]',
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS studio_regressions (
+    report_id INTEGER PRIMARY KEY,
+    regression INTEGER DEFAULT 0,
+    caused_by_report INTEGER,
+    caused_by_pr INTEGER,
+    fixed_by_pr INTEGER,
+    note TEXT DEFAULT '',
+    decided_by TEXT DEFAULT '',
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS studio_pictures (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     report_id INTEGER NOT NULL,
@@ -77,6 +88,44 @@ MAX_PICTURE_BYTES = 25 * 1024 * 1024  # the same per-file limit as Media
 
 class Invalid(ValueError):
     pass
+
+
+# ---------------------------------------------------------------- regressions (Studio #113)
+# A regression is a report about something that used to work. Reports filed from this date on are checked
+# automatically when Studio next looks; he can correct the flag on the report page.
+REGRESSIONS_SINCE = "2026-12-07"
+PHOENIX = timedelta(hours=-7)  # Arizona keeps no daylight saving: weeks start Monday, Phoenix time
+REGRESSION_SEEDS = {  # report: (regression, caused_by_report, caused_by_pr, fixed_by_pr, note)
+    94: (1, None, None, 256, "A later merge put back old navigation over PRs 231 and 250."),
+    103: (1, 86, 246, 264, "Broke when Codex took over (stale heartbeat)."),
+    106: (1, 101, 269, 281, "The notification change for #101 opened the wrong page."),
+    99: (0, None, None, 260, "Not a regression: finished to-dos were never cleared before; a missing piece."),
+}
+_REGRESSION_WORDS = re.compile(
+    r"used to (work|show|be)|worked (before|yesterday|last)|stopped (working|showing|starting|sending|loading)|"
+    r"no longer|\bbroke\b|broken again|(we|you|claude) fixed this|fixed (this|it) before|is back|came back|"
+    r"(?<!try )(?<!tap )(?<!ask )(?<!once )\bagain\b", re.I)
+_PROBLEM_WORDS = re.compile(r"broken|doesn't work|does not work|not working|wrong|missing|fails|failing", re.I)
+
+
+def looks_like_regression(text, done_ids=()):
+    """(True, why) when a report reads as something that used to work. For a request an assistant passed on, only
+    the "What he wants" part counts (the details often quote old breakages)."""
+    text = str(text or "")
+    if "## What he wants" in text:
+        text = text.split("## What he wants", 1)[1].split("## How he", 1)[0]
+    found = _REGRESSION_WORDS.search(text)
+    if found:
+        return True, f'It says "{found.group(0).strip()}".'
+    if _PROBLEM_WORDS.search(text):
+        for n in re.findall(r"#(\d+)", text):
+            if int(n) in done_ids:
+                return True, f"Something wrong with what #{n} fixed."
+    return False, ""
+
+
+def _week_start(day):
+    return day - timedelta(days=day.weekday())
 
 
 def _clean(text, limit):
@@ -259,8 +308,9 @@ class StudioStore:
         return dict(row) if row else None
 
     def delete(self, report_id, by=""):
-        """Soft delete: the report and everything on it stay in the database and can be restored. Studio shows it
-        under Deleted; who deleted it and when is kept (a build or script never deletes for good)."""
+        """Soft delete: the report and everything on it (pictures, questions, requirements, order, regression
+        record) stay in the database and can be restored. Studio shows it under Deleted; who deleted it and when is
+        kept (a build or script never deletes for good)."""
         self._conn().execute("INSERT OR REPLACE INTO studio_deleted_reports (report_id, deleted_by) VALUES (?, ?)",
                              (int(report_id), str(by or "")[:120]))
         self._commit()
@@ -306,6 +356,128 @@ class StudioStore:
         if bits:
             self.db.append_app_feedback_report_action(report_id, "order", " ".join(bits))
         return new
+
+    # ------------------------------------------------------------ regressions (Studio #113)
+
+    def _log_regression(self, report_id, regression, why, correction=False):
+        """Into the decision log (core/executive), so #111's effect can be measured before and after: the automatic
+        check as a decision, his correction as its approval. Never raises."""
+        try:
+            from core.executive import store as executive
+
+            label = "regression" if regression else "not a regression"
+            if not (correction and executive.record_approval(self.db, "regression", report_id, f"Curtis: {label}")):
+                executive.log_decision(self.db, "regression", report_id, label, [], why, executor="studio")
+        except Exception:
+            pass
+
+    def sweep_regressions(self):
+        """Seed the Dec 7-8 four, then check every report filed since REGRESSIONS_SINCE that hasn't been checked.
+        Returns how many reports were newly checked."""
+        conn = self._conn()
+        seen = {r[0] for r in conn.execute("SELECT report_id FROM studio_regressions")}
+        exists = {r[0] for r in conn.execute("SELECT id FROM app_feedback_reports")}
+        added = 0
+        for report_id, (flag, by_report, by_pr, fixed_pr, note) in REGRESSION_SEEDS.items():
+            if report_id in exists and report_id not in seen:
+                conn.execute("INSERT INTO studio_regressions (report_id, regression, caused_by_report, caused_by_pr, "
+                             "fixed_by_pr, note, decided_by) VALUES (?, ?, ?, ?, ?, ?, 'claude')",
+                             (report_id, flag, by_report, by_pr, fixed_pr, note))
+                seen.add(report_id)
+                added += 1
+        rows = conn.execute("SELECT id, title, raw_feedback FROM app_feedback_reports WHERE created_at >= ?",
+                            (REGRESSIONS_SINCE,)).fetchall()
+        fresh = [r for r in rows if r["id"] not in seen]
+        if fresh:
+            done = self._done_ids()
+        logged = []
+        for row in fresh:
+            flag, why = looks_like_regression(f"{row['title'] or ''}\n{row['raw_feedback'] or ''}", done)
+            conn.execute("INSERT INTO studio_regressions (report_id, regression, note, decided_by) VALUES (?, ?, ?, 'auto')",
+                         (row["id"], int(flag), why))
+            logged.append((row["id"], flag, why))
+        if added or fresh:
+            self._commit()
+        for report_id, flag, why in logged:
+            if flag:
+                self.db.append_app_feedback_report_action(report_id, "regression",
+                                                          f"Flagged as a regression (something that used to work). {why}")
+            self._log_regression(report_id, flag, f"Checked automatically. {why}".strip())
+        return added + len(fresh)
+
+    def regression(self, report_id):
+        """The report's regression flag: {regression, caused_by_report, caused_by_pr, fixed_by_pr, note, decided_by}."""
+        self.sweep_regressions()
+        row = self._conn().execute("SELECT * FROM studio_regressions WHERE report_id = ?", (report_id,)).fetchone()
+        if not row:
+            return {"regression": False, "caused_by_report": None, "caused_by_pr": None, "fixed_by_pr": None,
+                    "note": "", "decided_by": ""}
+        return dict(dict(row), regression=bool(row["regression"]))
+
+    def set_regression(self, report_id, regression, caused_by_report=None, caused_by_pr=None, fixed_by_pr=None,
+                       note=None, by="curtis"):
+        """Set or correct a report's regression flag and what caused it. None leaves a link as it is; 0 clears it."""
+        if not self.report(report_id):
+            raise Invalid(f"There's no report {report_id}.")
+        current = self.regression(report_id)
+
+        def number(value, name):
+            if value is None or value == "":
+                return current[name]
+            try:
+                value = int(value)
+            except (TypeError, ValueError):
+                raise Invalid(f"{name} is a number, e.g. 101.")
+            return value or None
+
+        new = {"regression": bool(regression), "caused_by_report": number(caused_by_report, "caused_by_report"),
+               "caused_by_pr": number(caused_by_pr, "caused_by_pr"), "fixed_by_pr": number(fixed_by_pr, "fixed_by_pr"),
+               "note": current["note"] if note is None else _clean(note, 500)}
+        if new["caused_by_report"] == report_id:
+            raise Invalid("A report can't cause itself.")
+        self._conn().execute(
+            "INSERT INTO studio_regressions (report_id, regression, caused_by_report, caused_by_pr, fixed_by_pr, note, "
+            "decided_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE "
+            "SET regression = excluded.regression, caused_by_report = excluded.caused_by_report, caused_by_pr = "
+            "excluded.caused_by_pr, fixed_by_pr = excluded.fixed_by_pr, note = excluded.note, decided_by = "
+            "excluded.decided_by, updated_at = excluded.updated_at",
+            (report_id, int(new["regression"]), new["caused_by_report"], new["caused_by_pr"], new["fixed_by_pr"],
+             new["note"], by if by in WHO else ""))
+        self._commit()
+        if new["regression"]:
+            cause = " ".join(bit for bit in (f"report #{new['caused_by_report']}" if new["caused_by_report"] else "",
+                                             f"pull request #{new['caused_by_pr']}" if new["caused_by_pr"] else "") if bit)
+            summary = "Marked a regression" + (f", caused by {cause.replace(' pull', ' and pull')}" if cause else "") + "."
+        else:
+            summary = "Marked not a regression."
+        self.db.append_app_feedback_report_action(report_id, "regression", f"{summary} ({WHO.get(by, by)})")
+        if new["regression"] != current["regression"]:
+            self._log_regression(report_id, new["regression"], f"Set by {WHO.get(by, by)}.", correction=by == "curtis")
+        return self.regression(report_id)
+
+    def regression_summary(self, now=None):
+        """For Now: regressions filed this week and last week (Monday to Sunday, Phoenix time), and the list,
+        newest first, each with what caused it."""
+        self.sweep_regressions()
+        rows = self._conn().execute(
+            "SELECT g.*, f.title, f.created_at, f.status FROM studio_regressions g JOIN app_feedback_reports f "
+            "ON f.id = g.report_id WHERE g.regression = 1 ORDER BY f.created_at DESC, f.id DESC").fetchall()
+        this_week = _week_start(((now or datetime.utcnow()) + PHOENIX).date())
+        last_week = this_week - timedelta(days=7)
+        counts, items = {"this_week": 0, "last_week": 0}, []
+        for row in rows:
+            try:
+                filed = (datetime.fromisoformat(str(row["created_at"])[:19].replace("T", " ")) + PHOENIX).date()
+            except ValueError:
+                filed = None
+            if filed and filed >= this_week:
+                counts["this_week"] += 1
+            elif filed and filed >= last_week:
+                counts["last_week"] += 1
+            items.append({"id": row["report_id"], "title": row["title"] or "", "created": str(row["created_at"])[:10],
+                          "done": row["status"] == "done", "caused_by_report": row["caused_by_report"],
+                          "caused_by_pr": row["caused_by_pr"], "fixed_by_pr": row["fixed_by_pr"], "note": row["note"] or ""})
+        return dict(counts, reports=items[:20], total=len(items))
 
     # ------------------------------------------------------------ questions for him
 

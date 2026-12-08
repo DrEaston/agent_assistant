@@ -141,6 +141,21 @@
   </div>
   {% endcall %}
 
+  {% call ui.section("Regression") %}
+  <div class="card stack">
+    <div class="row">{{ ui.tag("Regression" if regression.regression else "Not a regression", "warn" if regression.regression else None) }}{% if regression.decided_by == "auto" %}<span class="small muted">Checked automatically</span>{% endif %}</div>
+    {% if regression.note %}<p class="small muted">{{ regression.note }}</p>{% endif %}
+    {% if regression.regression and (regression.caused_by_report or regression.caused_by_pr) %}<p class="small">Caused by{% if regression.caused_by_report %} <a href="/apps/issues/{{ regression.caused_by_report }}">#{{ regression.caused_by_report }}</a>{% endif %}{% if regression.caused_by_pr %} pull request #{{ regression.caused_by_pr }}{% endif %}.</p>{% endif %}
+    <form method="post" action="/apps/issues/{{ report.id }}/regression" class="row">
+      <input type="hidden" name="regression" value="1">
+      <div class="field grow"><label for="caused-report">Broken by report</label><input type="text" id="caused-report" name="caused_by_report" value="{{ regression.caused_by_report or '' }}" placeholder="e.g. 101" inputmode="numeric"></div>
+      <div class="field grow"><label for="caused-pr">Pull request</label><input type="text" id="caused-pr" name="caused_by_pr" value="{{ regression.caused_by_pr or '' }}" placeholder="e.g. 269" inputmode="numeric"></div>
+      <button type="submit"{% if regression.regression %} class="primary"{% endif %}>{{ "Save" if regression.regression else "It's a regression" }}</button>
+    </form>
+    {% if regression.regression %}<form method="post" action="/apps/issues/{{ report.id }}/regression"><input type="hidden" name="regression" value="0"><button type="submit" class="quiet">Not a regression</button></form>{% endif %}
+  </div>
+  {% endcall %}
+
   {% call ui.section("Status") %}
   <div class="card row">
     {% for value, label in [("open", "New"), ("in_progress", "In progress"), ("waiting", "Waiting on you"), ("ready_for_review", "Ready to check"), ("done", "Done")] %}

@@ -103,6 +103,8 @@ If two answers fit, say which you'd pick and why, and let him choose. Big featur
 - Make a store's tables on first use (a `_conn()` that runs the schema once, like `core/media/store.py`), never
   when the code loads: live, the database is restored from Cloud Storage after loading, over anything made before.
   Save with `db._commit()`, not `conn.commit()`: it's what starts the backup to Cloud Storage.
+- Fixing something that used to work? It's a regression: when you find what broke it, record the report and pull
+  request with `studio_set_regression` (Studio #113). New reports are flagged automatically; Now counts them weekly.
 - Something fails on the live site? `studio_recent_errors` lists Dieter's recent errors (where, what kind, which
   lines of code; never his data).
 

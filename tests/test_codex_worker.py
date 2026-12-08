@@ -219,3 +219,24 @@ class WorkerTests(unittest.TestCase):
     def test_checkin_failure_is_logged_not_raised(self):
         with mock.patch.object(worker, "checkin", side_effect=OSError("x")):
             self.assertIsNone(worker.loop_once())
+
+    def test_usage_is_collected_after_a_build_and_never_raises(self):
+        with mock.patch.object(worker, "checkin", return_value=(10, "", "")), \
+                mock.patch.object(worker, "build", return_value="replied"), \
+                mock.patch.object(worker, "collect_usage", return_value="ok") as collect:
+            worker.loop_once()
+        collect.assert_called_once()
+        self.assertIn("usage: ok", worker.LOG.read_text())
+
+    def test_collect_usage_runs_the_collector_in_the_clone(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(worker, "CLONE", Path(tmp)):
+            self.assertEqual(worker.collect_usage(lambda *a, **k: Done()), "skipped")
+            (Path(tmp) / "scripts").mkdir()
+            (Path(tmp) / "scripts" / "collect_ai_usage.py").write_text("")
+            self.assertEqual(worker.collect_usage(lambda cmd, *a, **k: calls.append(cmd) or Done()), "ok")
+            self.assertEqual(worker.collect_usage(lambda *a, **k: Done(1)), "failed")
+            def boom(*a, **k):
+                raise OSError("x")
+            self.assertEqual(worker.collect_usage(boom), "failed")
+        self.assertEqual(calls[0][-1], "--codex")
