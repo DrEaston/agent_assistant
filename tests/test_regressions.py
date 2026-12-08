@@ -86,7 +86,7 @@ class RegressionTests(unittest.TestCase):
         report_id = self.add("Add a calendar.")
         page = self.client.get(f"/apps/issues/{report_id}").text
         self.assertIn("Not a regression", page)
-        self.assertIn("It's a regression", page)
+        self.assertIn("It&#39;s a regression", page)
         self.client.post(f"/apps/issues/{report_id}/regression",
                          data={"regression": "1", "caused_by_report": "#7", "caused_by_pr": "PR 281"})
         flag = self.store.regression(report_id)
