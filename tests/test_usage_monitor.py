@@ -77,6 +77,36 @@ class UsageMonitorTests(unittest.TestCase):
         with self.assertRaises(InvalidSnapshot):
             self.monitor.record_snapshot(1, self.reading(credit_balance=2, credit_unit="credits"))
 
+    def test_keeps_distinct_products_and_api_spending_separate(self):
+        self.monitor.record_snapshot(1, self.reading(product="chatgpt", product_pool="ChatGPT",
+                                                     remaining_percent=40))
+        spend = self.monitor.record_snapshot(1, self.reading(
+            product="api", usage_kind="api_spend", product_pool="OpenAI API",
+            period_kind="monthly", remaining_percent=None, reset_at=None,
+            spend_amount=12.34, currency="usd"))
+        rows = self.monitor.current(1, "openai")
+        self.assertEqual({"chatgpt", "api"}, {row["product"] for row in rows})
+        self.assertEqual("USD", spend["currency"])
+        self.assertIsNone(spend["remaining_percent"])
+        self.assertEqual("chatgpt", self.monitor.provider_summary(1, "openai")["tightest_allowance"]["product"])
+
+    def test_old_openai_rows_receive_compatibility_defaults(self):
+        self.monitor.store._conn()
+        conn = self.db.connect()
+        conn.execute("ALTER TABLE usage_snapshots RENAME TO usage_snapshots_new")
+        # The additive migration defaults are also the contract for pre-existing rows.
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(usage_snapshots_new)")}
+        self.assertIn("product", columns)
+        self.assertIn("usage_kind", columns)
+        self.assertEqual("shared_agent_pool", conn.execute(
+            "SELECT dflt_value FROM pragma_table_info('usage_snapshots_new') WHERE name='product'").fetchone()[0].strip("'"))
+
+    def test_capabilities_mark_unsupported_values_explicitly(self):
+        claude = self.monitor.capabilities("anthropic")
+        self.assertEqual({"allowance"}, claude["products"]["claude_code"]["usage_kinds"])
+        self.assertIn("purchased_credits", claude["unsupported"])
+        self.assertEqual("Not connected.", self.monitor.capabilities("google")["unsupported"]["connection"])
+
     def test_rejects_future_and_out_of_range_values(self):
         with self.assertRaises(InvalidSnapshot):
             self.monitor.record_snapshot(1, self.reading(remaining_percent=101))
