@@ -7,7 +7,12 @@
       <span class="title">{{ n.title }}</span>
       {% if n.body %}<span class="small muted">{{ n.body }}</span>{% endif %}
     </a>
-    {% if n.posted %}
+    {% if n.todo_id %}
+    <form method="post" action="/scheduler/{{ n.todo_id }}/complete">
+      <input type="hidden" name="next" value="{{ page_url or '/notifications' }}">
+      <button type="submit" class="quiet small" aria-label="Done: {{ n.title }}">Done</button>
+    </form>
+    {% elif n.posted %}
     <form method="post" action="/notifications/{{ n.id }}/dismiss"><button type="submit" class="quiet small" aria-label="Dismiss: {{ n.title }}">Dismiss</button></form>
     {% else %}
     <span class="chev" aria-hidden="true">›</span>

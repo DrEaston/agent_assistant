@@ -10,6 +10,8 @@ from unittest import mock
 from core.chat import builds as chat_builds
 from core.chat.store import ChatStore
 from database import Database, reset_current_user_id, set_current_user_id
+from apps.assistant.board import Board
+from apps.assistant.repos import Repos
 
 
 class CodexLaneTests(unittest.TestCase):
@@ -112,12 +114,30 @@ class CodexLaneTests(unittest.TestCase):
         self.assertEqual(self.b._row(later)["status"], "queued")
         self.assertEqual(self.b.codex_checkin(), build)
 
-    def test_nothing_goes_to_codex_while_claude_is_running(self):
+    def test_start_now_stays_with_claude_while_background_defaults_to_codex(self):
         self.b.set_setting(1, "codex_seen", time.time())
         self.assertIsNone(self.b.codex_checkin())
         self.assertEqual(len(self.dispatched), 0)
         self.queue("a")
         self.assertEqual(len(self.dispatched), 1)  # Claude's workflow, as before
+        background = self.b.start(self.chats.create("background")["id"], "work", report_id=5, idle=True)
+        self.assertEqual((background["status"], background["model"]), ("queued", "codex"))
+        self.assertEqual(self.b.codex_checkin(), background["id"])
+
+    def test_background_falls_back_to_claude_when_codex_is_offline_or_paused(self):
+        offline = self.b.start(self.chats.create("offline")["id"], "work", report_id=5, idle=True)
+        self.assertEqual((offline["status"], offline["model"]), ("starting", "claude"))
+        self.b.set_setting(1, "codex_seen", time.time())
+        self.b.set_setting(1, "codex_paused_until", time.time() + 3600)
+        paused = self.b.start(self.chats.create("paused")["id"], "work", report_id=6, idle=True)
+        self.assertEqual((paused["status"], paused["model"]), ("starting", "claude"))
+
+    def test_claude_first_switch_keeps_background_on_claude(self):
+        self.alive()
+        self.b.set_setting(1, "background_runner", "claude")
+        build = self.b.start(self.chats.create("background")["id"], "work", report_id=5, chained=True)
+        self.assertEqual((build["status"], build["model"]), ("starting", "claude"))
+        self.assertEqual(self.dispatched, [build["id"]])
 
     def test_codex_limit_pauses_only_its_lane(self):
         self.alive()
@@ -158,6 +178,44 @@ class CodexLaneTests(unittest.TestCase):
         self.b.pause_for_limit(1, time.time() + 7200)
         self.b.codex_checkin()
         self.assertIn("Codex is building", self.b.always_on(1)["paused"])
+
+    def test_local_work_requires_an_approved_advertised_repo_and_current_lives_in(self):
+        project = self.db.add_project("Local", "")
+        Repos(self.db).set_lives_in(project, "local:calcium-explorer")
+        Board(self.db).set_execution_requirements(project, ["pc_repo"])
+        self.b.set_setting(1, "codex_seen", time.time())
+        chat = self.chats.create("local")["id"]
+        number = self.b._queue_project(1, chat, "work", project, idle=True).lastrowid
+        self.b._set(number, model="codex")
+        self.assertIsNone(self.b.codex_work({"dieter_repo": True})["build"])
+        work = self.b.codex_work({"dieter_repo": True, "local_repos": ["calcium-explorer", "unknown"]})
+        self.assertEqual(work, {"build": number, "repo": "", "local_repo": "calcium-explorer"})
+
+    def test_changed_or_organization_owned_local_repo_is_refused(self):
+        project = self.db.add_project("Local", "")
+        homes = Repos(self.db)
+        homes.set_lives_in(project, "local:dieter-research")
+        Board(self.db).set_execution_requirements(project, ["pc_repo"])
+        chat = self.chats.create("local")["id"]
+        number = self.b._queue_project(1, chat, "work", project, idle=True).lastrowid
+        self.b._set(number, model="codex")
+        homes.set_lives_in(project, "local:not-approved")
+        self.assertIsNone(self.b.codex_work({"local_repos": ["dieter-research"]})["build"])
+
+    def test_connector_requirement_needs_connector_capability(self):
+        report = self.db.connect().execute(
+            "INSERT INTO app_feedback_reports (user_id, title, raw_feedback, status) VALUES (1, 'r', 'd', 'in_progress')"
+        ).lastrowid
+        self.db.connect().execute(
+            "CREATE TABLE IF NOT EXISTS studio_execution_requirements (report_id INTEGER PRIMARY KEY, requirements_json TEXT)"
+        )
+        self.db.connect().execute("INSERT INTO studio_execution_requirements VALUES (?, ?)",
+                                  (report, '[\"dieter_connector\"]'))
+        self.db._commit()
+        self.b.set_setting(1, "codex_seen", time.time())
+        build = self.b.start(self.chats.create("connector")["id"], "work", report_id=report, idle=True)
+        self.assertIsNone(self.b.codex_work({"dieter_repo": True})["build"])
+        self.assertEqual(self.b.codex_work({"dieter_repo": True, "dieter_connector": True})["build"], build["id"])
 
 
 if __name__ == "__main__":

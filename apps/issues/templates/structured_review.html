@@ -1,0 +1,33 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}{{ review.title }}{% endblock %}
+{% block content %}
+{% call ui.page_header(review.title or "Review", crumbs=[("Dieter", "/"), ("For you", "/notifications")],
+    sub=(review.decided|string) ~ " of " ~ (review.total|string) ~ " checked") %}{% endcall %}
+<main class="wrap narrow">
+  {% call ui.section() %}
+  {% if current %}
+  <div class="card stack" aria-label="Review item">
+    {% if saved %}<div class="banner ok">Saved. Here is the next one.</div>{% endif %}
+    <div class="muted small">Item {{ current.position + 1 }} of {{ review.total }}</div>
+    <p class="title">{{ current.prompt }}</p>
+    <pre class="review-value">{{ current.proposed | tojson(indent=2) }}</pre>
+    <form method="post" action="/reviews/{{ review.id }}/items/{{ current.id }}" class="stack">
+      <button class="primary" type="submit" name="decision" value="keep">Keep</button>
+      <div class="field">
+        <label for="changed">Change it</label>
+        <textarea class="short" id="changed" name="changed" maxlength="4000"></textarea>
+      </div>
+      <button type="submit" name="decision" value="change">Save change</button>
+    </form>
+  </div>
+  {% else %}
+  <div class="card stack">
+    <p class="title">All {{ review.total }} checked.</p>
+    <p class="muted">Your decisions are saved. The agent can pick them up and continue the work.</p>
+    <a class="button primary" href="/notifications">Back to For you</a>
+  </div>
+  {% endif %}
+  {% endcall %}
+</main>
+{% endblock %}

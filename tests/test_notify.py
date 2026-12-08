@@ -66,6 +66,15 @@ class NotifyStoreTests(unittest.TestCase):
         self.store.done_kind(1, "recovery", keep_key="recovery:2")
         self.assertEqual([i["title"] for i in self.store.posted(1)], ["New"])
 
+    def test_todo_items_can_be_finished_and_reopened_by_prefix(self):
+        self.store.post(1, "assistant", "todo:28:2026-12-07", "Today: first", kind="todo")
+        self.store.post(1, "assistant", "todo:28:2026-12-08", "Today: first again", kind="todo")
+        self.store.done_prefix(1, "todo:28:")
+        self.assertEqual(self.store.posted(1), [])
+        self.store.reopen_prefix(1, "todo:28:")
+        items = self.store.posted(1)
+        self.assertEqual({item["todo_id"] for item in items}, {28})
+
     def test_refresh_tidies_in_the_background_at_most_every_ten_minutes(self):
         import threading
         ran, done = [], threading.Event()
@@ -134,7 +143,7 @@ class NotifyPageTests(unittest.TestCase):
                           url="/apps/trainer")
         mine, other = self.clients
         today = mine.get("/").text
-        self.assertIn('aria-label="For you"', today)
+        self.assertIn('aria-label="To do"', today)
         self.assertIn("How are you recovering?", today)
         self.assertNotIn("How are you recovering?", other.get("/").text)
         self.assertIn("How are you recovering?", mine.get("/notifications").text)

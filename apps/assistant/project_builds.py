@@ -5,9 +5,12 @@ def start_after_answer(project, asked, answer):
     """Called by Board.answer. Never raises: a build that can't start leaves the project for the scheduled run."""
     try:
         from core.chat import routes as chat_routes
+        from core.executive import store as executive
         from core.memory import store as memory_store
 
         from . import other_repos, routes as assistant_routes
+
+        executive.record_approval(assistant_routes._db(), "project", project["id"], "answered")
 
         try:
             repo = other_repos.repo_of(assistant_routes.repo_store().lives_in(project["id"]))
@@ -33,12 +36,29 @@ def _clean(text, limit):
     return " ".join(str(text or "").split())[:limit]
 
 
+def _log_outcome(db, project_id, reply, failed):
+    """Close the decision log row for this project (core/executive). Never raises."""
+    try:
+        from core.executive import store as executive
+
+        if failed:
+            outcome, blocker = "failed", "build didn't finish"
+        elif _clean(reply.get("question"), 500):
+            outcome, blocker = "asked", _clean(reply.get("question"), 200)
+        else:
+            outcome, blocker = "finished", ""
+        executive.record_outcome(db, "project", project_id, outcome, blocker)
+    except Exception:
+        pass
+
+
 def apply_reply(db, board, notify, project_id, reply, failed=False):
     """A project build's reply, applied to the project (step 2): a note on what Claude did, next actions to add or
     tick off, and who the project waits on now. reply is the reply file's "project" part:
     {"note", "add_actions": [...], "done_actions": [...], "waiting_on": "you|claude|nobody", "question", "minutes"}.
     A build that failed puts the project back to waiting on Claude's scheduled run. The user must be current."""
     reply = reply if isinstance(reply, dict) else {}
+    _log_outcome(db, project_id, reply, failed)
     if failed:
         board.set_waiting(project_id, "claude", "A build didn't finish; Claude picks it up at its next scheduled run.")
         return
@@ -56,8 +76,12 @@ def apply_reply(db, board, notify, project_id, reply, failed=False):
     question = _clean(reply.get("question"), 500)
     if question:
         board.ask(notify, project_id, question, reply.get("minutes"))
-    elif str(reply.get("waiting_on") or "") in ("you", "claude"):
-        board.set_waiting(project_id, reply["waiting_on"], _clean(reply.get("waiting_note"), 300) or "Claude's reply is in.")
+    elif str(reply.get("waiting_on") or "") == "you":
+        actions = [_clean(text, 300) for text in list(reply.get("add_actions") or [])[:10] if _clean(text, 300)]
+        handoff = _clean(reply.get("waiting_note"), 300) or (actions[0] if actions else "")
+        board.handoff(notify, project_id, handoff or "Open this project for your next step.", reply.get("minutes"))
+    elif str(reply.get("waiting_on") or "") == "claude":
+        board.set_waiting(project_id, "claude", _clean(reply.get("waiting_note"), 300) or "Claude's reply is in.")
     else:
         board.set_waiting(project_id, "nobody", "Claude finished a step. Ready to pick up.")
     board.report(_clean(note or "Worked on this project after his answer.", 600), project_id)
@@ -73,12 +97,18 @@ def idle_projects(board):
     out = []
     for p in board.panels():
         repo = ""
-        if p.get("away"):
+        if str(p.get("lives_in") or "").startswith("local:"):
+            if p["lives_in"].partition(":")[2].lower() not in {
+                    "dieter-research", "calcium-explorer", "residency-study"}:
+                continue
+            repo = ""
+        elif p.get("away"):
             repo = other_repos.repo_of(p.get("lives_in"))
             if not repo or not other_repos.installed(repo):
                 continue
         if p["waiting_on"] == "claude" or (p["waiting_on"] == "nobody" and p["open"]):
-            out.append({"id": p["id"], "name": p["name"], "note": p["next"] or p["waiting_note"], "repo": repo})
+            out.append({"id": p["id"], "name": p["name"], "note": p["next"] or p["waiting_note"], "repo": repo,
+                        "lives_in": p.get("lives_in") or "dieter", "waiting": p["waiting_on"]})
     return out
 
 

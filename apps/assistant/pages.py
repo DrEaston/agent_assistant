@@ -20,10 +20,10 @@ REPORT_URL = "/apps/assistant/feedback"
 
 TABS = (
     ("To-dos", "/apps/assistant"),
-    ("Now", "/apps/assistant/now"),
     ("Board", "/apps/assistant/board"),
     ("Projects", "/apps/assistant/projects"),
     ("Reading", "/apps/assistant/reading"),
+    ("AI usage", "/apps/assistant/usage"),
 )
 
 
@@ -59,12 +59,12 @@ def todo_view(item, today=None):
         except ValueError: pass
     return {"id": item["id"], "title": item.get("title") or "To-do", "notes": item.get("notes") or "",
             "when": when, "tone": tone, "date": raw, "project": item.get("project_name") or "",
-            "done": item.get("status") == "done", "time": time_label}
+            "done": item.get("status") == "done", "time": time_label, "url": item.get("url") or ""}
 
 
-def home_page(*, todos, done, projects, reading, calendar, calendar_message="", added=False):
+def home_page(*, todos, done, projects, reading, calendar, calendar_message="", decision_count=0, added=False):
     return render("assistant_home.html", title="To-dos", todos=todos, done=done, projects=projects, reading=reading,
-                  calendar=calendar, calendar_message=calendar_message, added=added, current="/apps/assistant",
+                  calendar=calendar, calendar_message=calendar_message, decision_count=decision_count, added=added, current="/apps/assistant",
                   page_url="/apps/assistant", today=date.today().isoformat())
 
 
@@ -73,10 +73,10 @@ def projects_page(*, projects):
                   page_url="/apps/assistant/projects")
 
 
-def project_page(*, project, actions, goals, blockers, notes, todos, home=None, activity=None):
+def project_page(*, project, actions, goals, blockers, notes, todos, home=None, activity=None, prompt=None):
     return render("assistant_project.html", title=project["name"], project=project, actions=actions, goals=goals,
                   blockers=blockers, notes=notes, todos=todos, home=home or {"lives_in": "dieter", "label": ""},
-                  activity=activity, current="/apps/assistant/projects",
+                  activity=activity, prompt=prompt, current="/apps/assistant/projects",
                   page_url=f"/projects/{project['id']}")
 
 
@@ -108,3 +108,9 @@ def bookstore_page(*, checklist):
 def repos_page(*, tokens, new_token="", error=""):
     return render("assistant_repos.html", title="Tracked repos", tokens=tokens, new_token=new_token, error=error,
                   current="/apps/assistant/projects", page_url="/apps/assistant/repos")
+
+
+def usage_page(*, providers, capabilities, error=""):
+    return render("assistant_usage.html", title="AI usage", providers=providers, capabilities=capabilities,
+                  error=error, current="/apps/assistant/usage",
+                  page_url="/apps/assistant/usage")

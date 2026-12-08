@@ -1,0 +1,36 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}{{ dish.name }}{% endblock %}
+{% block content %}
+{{ ui.page_header(dish.name, crumbs=((title, "/thanksgiving" if private else "/thanksgiving/menu"),), sub=dish.size or None) }}
+<main class="wrap">
+  {% if dish.cook %}<p class="small muted">Made by {{ dish.cook }}</p>{% endif %}
+  {% if private and dish.ingredients %}
+  <form method="post" action="/thanksgiving/menu/{{ dish.id }}/save" class="row"><button type="submit">Save to my recipes</button></form>
+  {% endif %}
+  {% if dish.ingredients %}
+  {% call ui.section("Ingredients") %}
+  <div class="card stack">
+    {% for group in dish.ingredients %}
+    {% if group.heading %}<h3>{{ group.heading }}</h3>{% endif %}
+    <ul>{% for line in group.lines %}<li>{{ line }}</li>{% endfor %}</ul>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
+  {% if dish.instructions %}
+  {% call ui.section("Instructions") %}
+  <div class="card stack">
+    {% for group in dish.instructions %}
+    {% if group.heading %}<h3>{{ group.heading }}</h3>{% endif %}
+    <ol>{% for line in group.lines %}<li>{{ line }}</li>{% endfor %}</ol>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
+  {% if not dish.ingredients and not dish.instructions %}{{ ui.empty("Someone else brought this one: no recipe here.") }}{% endif %}
+  {% if dish.notes %}
+  {% call ui.section("Notes") %}<div class="card"><p>{{ dish.notes }}</p></div>{% endcall %}
+  {% endif %}
+</main>
+{% endblock %}

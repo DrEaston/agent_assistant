@@ -174,6 +174,10 @@ def reply():
     text, number = str(out["reply"]).strip(), out.get("pull_request")
     passed = False
     if number:
+        # Tell Dieter about the pull request before waiting for CI. Build-system pull requests are held for
+        # Curtis, so this callback lets Dieter create and push their merge item while the runner is still waiting.
+        dieter("POST", {"status": "working", "pull_request": number,
+                        "title": out.get("title") or "", "what": out.get("what") or ""})
         result = tests_result(number)
         passed = result == "passed"
         text += {"passed": f"\n\nTests passed. #{number} is in your For you list: say \"merge {number}\" when you want it.",

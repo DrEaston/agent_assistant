@@ -35,7 +35,7 @@
         <button type="submit" class="quiet icon-button" aria-label="Done: {{ t.title }}">○</button>
       </form>
       <div class="grow">
-        <div>{{ t.title }}</div>
+        <div>{% if t.url %}<a href="{{ t.url }}">{{ t.title }}</a>{% else %}{{ t.title }}{% endif %}</div>
         {% if t.notes %}<div class="small muted">{{ t.notes.splitlines()[0][:120] }}</div>{% endif %}
         {% if t.project %}<div class="small muted">{{ t.project }}</div>{% endif %}
         {% if t.time %}<div class="small muted">{{ t.time }}</div>{% endif %}
@@ -96,5 +96,6 @@
       </div>
     </section>
   </div>
+  <p class="small muted center gap-above">Decision log: {{ decision_count }} choice{{ "s" if decision_count != 1 }} recorded</p>
 </main>
 {% endblock %}

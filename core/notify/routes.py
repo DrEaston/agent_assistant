@@ -140,13 +140,28 @@ self.addEventListener("push", (event) => {
     icon: "/static/ui/dieter-icon.svg", badge: "/static/ui/dieter-icon.svg",
   }));
 });
+// Tapping opens the thing the notification is about. Focus an existing Dieter tab before navigating it so Chrome
+// wakes a sleeping tab while the click still has user activation. If there is no tab, open one immediately.
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || "/";
-  event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((wins) => {
-    for (const w of wins) if ("focus" in w) { w.navigate(url); return w.focus(); }
-    return self.clients.openWindow(url);
-  }));
+  const target = new URL((event.notification.data && event.notification.data.url) || "/", self.location.origin).href;
+  event.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    if (!wins.length) return self.clients.openWindow(target);
+    const w = wins[0];
+    try {
+      await w.focus();
+      await Promise.race([
+        w.navigate(target),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("navigate timeout")), 1500)),
+      ]);
+      return w;
+    } catch (e) {
+      // Android can reject focus() for an existing Chrome client. Keep this inside the click promise so
+      // openWindow still gets the notification tap's user activation instead of silently doing nothing.
+      return self.clients.openWindow(target);
+    }
+  })());
 });
 """
 

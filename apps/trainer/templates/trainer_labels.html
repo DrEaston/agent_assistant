@@ -12,10 +12,12 @@
     {{ view.done|length }} of {{ view.total }} labelled.</p>
   {% if view.total %}{{ ui.meter(view.done|length, view.total) }}{% endif %}
 
+  {% if runs and view.older %}<p><a href="/apps/trainer/labels">Older runs to catch up on ({{ view.older }})</a></p>{% endif %}
+
   {% call ui.section("To label") %}
   {% if view.waiting %}
   <div class="stack">
-    {% for run in view.waiting %}{{ label_form(run, types) }}{% endfor %}
+    {% for run in view.waiting %}{{ label_form(run, types, None, runs) }}{% endfor %}
   </div>
   {% else %}{{ ui.empty("Nothing waiting. Add more runs below.") }}{% endif %}
   {% endcall %}
@@ -34,7 +36,7 @@
     {% for run in view.done %}
     <details class="card">
       <summary><strong>{{ run.day_label }} · {{ run.title }}</strong> <span class="small muted num">{{ run.label.type_label }}{% if run.label.reps is not none %} · {{ run.label.reps }}{% if run.label.rep_metres %} x {{ run.label.rep_metres }} m{% endif %}{% endif %}{% if run.label.reps_unsure %} · not sure of the count{% endif %}</span></summary>
-      {{ label_form(run, types, run.label) }}
+      {{ label_form(run, types, run.label, runs) }}
     </details>
     {% endfor %}
   </div>

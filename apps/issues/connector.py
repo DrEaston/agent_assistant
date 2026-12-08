@@ -3,6 +3,7 @@ problem" inside Dieter, mark them done once they're fixed, and pass on a build r
 Admins only, like the Studio pages."""
 
 from core import conversations
+from core.reviews import Invalid as ReviewInvalid
 from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_minutes, whole_number
 from database import get_current_user_id
 
@@ -32,7 +33,7 @@ def _brief(report):
 
 def _question_view(q):
     view = {"question_id": q["id"], "report_id": q["report_id"], "question": q["question"]}
-    for name in ("options", "recommended", "context"):
+    for name in ("options", "recommended", "context", "action_label", "destination_url"):
         if q.get(name):
             view[name] = q[name]
     if q.get("report_title"):
@@ -95,7 +96,8 @@ def ask(args):
     if not isinstance(options, list):
         raise ToolError("options is a list of short answers he can tap.")
     q = _store_call(lambda: routes.store().ask(report["id"], args.get("question"), options,
-                                               args.get("recommended") or "", args.get("context") or "", who))
+                                               args.get("recommended") or "", args.get("context") or "", who,
+                                               args.get("action_label") or "", args.get("destination_url") or ""))
     routes.post_question(q)
     return {"asked": True, "question_id": q["id"], "report": _brief(routes.store().report(report["id"])),
             "message": "Saved on the report, which now shows Waiting on you. It's in his For you list with a push and "
@@ -118,6 +120,34 @@ def answer(args):
     report = routes.store().report(saved["report_id"])
     return {"saved": True, "report": _brief(report), "questions_left_on_report": saved["left_on_report"],
             "claude_started": saved["build"]["started"], "waiting_its_turn": saved["build"]["queued"]}
+
+
+def put_review(args):
+    """Create or replace the private phone review for one Studio report."""
+    _admin()
+    report = _report(args.get("report_id"))
+    items = args.get("items") or []
+    if not isinstance(items, list):
+        raise ToolError("items is a list of proposed answers.")
+    try:
+        review_id = routes.review_store().put(get_current_user_id(), "studio", str(report["id"]),
+                                              str(args.get("title") or "Review")[:200], items)
+    except ReviewInvalid as exc:
+        raise ToolError(str(exc))
+    path = f"/reviews/{review_id}"
+    return {"review_id": review_id, "url": site_url(path), "destination_url": path,
+            "message": "The private phone review is ready. Attach destination_url and a short action_label to a "
+                       "Studio question so it appears in For you."}
+
+
+def get_review(args):
+    """Return saved Keep/Change decisions to the agent doing the originating work."""
+    _admin()
+    review_id = whole_number(args.get("review_id"), "review_id")
+    review = routes.review_store().get(review_id, get_current_user_id())
+    if not review or review.get("source_type") != "studio":
+        raise ToolError("Review not found.")
+    return routes.review_store().summary(review)
 
 
 def set_priority(args):
@@ -289,6 +319,8 @@ def tools():
                            "description": "Optional: 2-4 short answers he can tap."},
                   recommended={"type": "string", "description": "Optional: the option you'd pick, word for word."},
                   context={"type": "string", "description": "Optional: one or two sentences he needs to decide."},
+                  action_label={"type": "string", "description": "Optional: the one action shown in For you."},
+                  destination_url={"type": "string", "description": "Optional Dieter page opened for that action."},
                   assistant={"type": "string", "enum": list(ASSISTANTS), "description": "Who is asking: you."}),
              ("report_id", "question", "assistant")),
         Tool("studio_open_questions", "Questions waiting on Curtis",
@@ -300,6 +332,16 @@ def tools():
              "answer for him.", answer,
              {"question_id": {"type": "integer", "description": "From studio_open_questions or studio_get_report."},
               "answer": {"type": "string"}}, ("question_id", "answer")),
+        Tool("studio_review_put", "Create or update a phone review",
+             "Create or replace a private Keep/Change review for a Studio report. It returns a destination_url; "
+             "attach that URL and a short action_label with studio_ask so Curtis gets one clear phone task. "
+             "Each item has a prompt and a JSON-safe proposed value.", put_review,
+             dict(REPORT_ID, title={"type": "string"}, items={"type": "array", "items": {"type": "object"}}),
+             ("report_id", "title", "items")),
+        Tool("studio_review_get", "Read phone review decisions",
+             "Read the Keep/Change decisions from a private review set. Apply changed values in the originating "
+             "work only after complete is true.", get_review,
+             {"review_id": {"type": "integer"}}, ("review_id",), read_only=True),
         Tool("studio_set_priority", "Set a Studio report's priority and order",
              "Priority (high, normal, low) and which reports it goes after. Runs pick high first and never start a "
              "report while one it goes after isn't done. Change it when he asks, or set it when you send a request.",
