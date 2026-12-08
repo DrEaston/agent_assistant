@@ -1,0 +1,73 @@
+import os
+import secrets
+import unittest
+import uuid
+import warnings
+from datetime import datetime, timedelta
+from unittest import mock
+
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+
+from apps.assistant import calendar
+from database import reset_current_user_id, set_current_user_id
+
+
+class AssistantCalendarTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import api
+        cls.api, cls.db = api, api.db
+        cls.user_id = cls.db.create_user(f"calendar-{uuid.uuid4().hex[:8]}@example.com", "Calendar User", "x", "member")
+        cls.db.connect().execute("UPDATE users SET status='active' WHERE id=?", (cls.user_id,)); cls.db._commit()
+
+    def setUp(self):
+        self.token = set_current_user_id(self.user_id)
+        self.client = TestClient(self.api.app)
+        session = secrets.token_urlsafe(16)
+        self.db.create_session(self.user_id, self.api.hash_session_token(session), (datetime.utcnow()+timedelta(days=1)).isoformat())
+        self.client.cookies.set(self.api.SESSION_COOKIE_NAME, session)
+
+    def tearDown(self):
+        calendar.Store(self.db, Fernet.generate_key().decode()).disconnect(self.user_id)
+        reset_current_user_id(self.token)
+
+    def test_state_is_user_bound_and_expires(self):
+        state = calendar.oauth_state(12, "secret", now=1000)
+        self.assertTrue(calendar.check_oauth_state(state, 12, "secret", now=1500))
+        self.assertFalse(calendar.check_oauth_state(state, 13, "secret", now=1500))
+        self.assertFalse(calendar.check_oauth_state(state, 12, "secret", now=1700))
+
+    def test_refresh_token_is_encrypted_and_isolated(self):
+        key = Fernet.generate_key().decode(); store = calendar.Store(self.db, key)
+        store.save(self.user_id, "private-refresh", calendar.SCOPES, "dieter-calendar")
+        raw = self.db.connect().execute("SELECT encrypted_refresh_token FROM assistant_google_calendar_connections WHERE user_id=?", (self.user_id,)).fetchone()[0]
+        self.assertNotIn("private-refresh", raw)
+        self.assertEqual(store.refresh_token(self.user_id), "private-refresh")
+        self.assertEqual(store.refresh_token(self.user_id + 1), "")
+
+    def test_time_block_stores_explicit_phoenix_range(self):
+        response = self.client.post("/scheduler/create", data={"title":"Workout","scheduled_for":"2027-01-12","start_time":"08:30","duration":"90"}, follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        row = next(dict(r) for r in self.db.get_scheduler_items(limit=100) if r["title"] == "Workout")
+        self.assertEqual((row["starts_at"], row["ends_at"], row["time_zone"]), ("2027-01-12T08:30", "2027-01-12T10:00", "America/Phoenix"))
+        page = self.client.get("/apps/assistant").text
+        self.assertIn("8:30 AM–10:00 AM", page)
+
+    def test_connect_requests_only_calendar_scopes_and_creates_dieter_calendar(self):
+        key = Fernet.generate_key().decode()
+        env = {"DIETER_GOOGLE_CALENDAR_CLIENT_ID":"client","DIETER_GOOGLE_CALENDAR_CLIENT_SECRET":"secret", "DIETER_GOOGLE_CALENDAR_KEY":key, "SECRET_KEY":"state-secret"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(calendar.GoogleClient, "exchange", return_value={"access_token":"access","refresh_token":"refresh","scope":" ".join(calendar.SCOPES)}), mock.patch.object(calendar.GoogleClient, "create_calendar", return_value={"id":"made-by-dieter"}):
+            connect = self.client.get("/apps/assistant/google-calendar/connect", follow_redirects=False)
+            self.assertEqual(connect.status_code, 303)
+            self.assertIn("calendar.app.created", connect.headers["location"])
+            self.assertNotIn("gmail", connect.headers["location"].lower())
+            state = calendar.oauth_state(self.user_id, "state-secret")
+            callback = self.client.get(f"/apps/assistant/google-calendar/callback?code=ok&state={state}", follow_redirects=False)
+            self.assertEqual(callback.status_code, 303)
+            self.assertEqual(calendar.Store(self.db, key).status(self.user_id)["calendar_id"], "made-by-dieter")
+
+
+if __name__ == "__main__": unittest.main()
