@@ -8,6 +8,7 @@ them done through the connector (apps/issues/connector.py): Curtis asks in a Cla
 The main app calls configure() at startup and includes `router`.
 """
 
+import logging
 import re
 from pathlib import Path
 from urllib.parse import quote
@@ -148,7 +149,7 @@ def _draft_title(text, page_url, page_title, area):
 @router.get(BASE)
 def studio_home(request: Request, show: str = "active"):
     admin(request)
-    which = show if show in ("active", "done", "all") else "active"
+    which = show if show in ("active", "done", "all", "deleted") else "active"
     return render("studio_index.html", request, reports=store().reports(which), show=which, counts=store().counts(),
                   questions=len(store().open_questions()))
 
@@ -753,9 +754,22 @@ def studio_status(request: Request, report_id: int, status: str = Form(...), not
 
 
 @router.post(BASE + "/{report_id}/delete")
-def studio_delete(request: Request, report_id: int):
+def studio_delete(request: Request, report_id: int, confirm: str = Form("")):
+    """Soft delete, and only with the word "delete" typed. Logged with who did it; restorable under Deleted."""
     admin(request)
     require_report(report_id)
-    store().delete(report_id)
+    if confirm.strip().lower() != "delete":
+        raise HTTPException(status_code=400, detail='Type "delete" to confirm.')
+    who = _user_fields(request)
+    store().delete(report_id, by=who["reporter_email"] or who["reporter_name"])
+    logging.getLogger(__name__).warning("Studio report %s deleted (soft) by %s", report_id,
+                                        who["reporter_email"] or who["reporter_name"] or "unknown")
     return RedirectResponse(url=BASE, status_code=303)
+
+
+@router.post(BASE + "/{report_id}/restore")
+def studio_restore(request: Request, report_id: int):
+    admin(request)
+    store().restore(report_id)
+    return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
 

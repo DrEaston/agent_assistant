@@ -49,6 +49,11 @@ CREATE TABLE IF NOT EXISTS studio_execution_requirements (
     requirements_json TEXT DEFAULT '[]',
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS studio_deleted_reports (
+    report_id INTEGER PRIMARY KEY,
+    deleted_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    deleted_by TEXT DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS studio_report_order (
     report_id INTEGER PRIMARY KEY,
     priority TEXT DEFAULT 'normal',
@@ -130,13 +135,17 @@ class StudioStore:
 
     def reports(self, which="active"):
         self.settle_waiting()
-        sql = "SELECT * FROM app_feedback_reports"
+        sql = "SELECT * FROM app_feedback_reports WHERE "
         params = ()
+        if which == "deleted":
+            sql += "id IN (SELECT report_id FROM studio_deleted_reports)"
+        else:
+            sql += "id NOT IN (SELECT report_id FROM studio_deleted_reports)"
         if which == "active":
-            sql += f" WHERE COALESCE(status, 'open') IN ({','.join('?' * len(ACTIVE))})"
+            sql += f" AND COALESCE(status, 'open') IN ({','.join('?' * len(ACTIVE))})"
             params = ACTIVE
         elif which == "done":
-            sql += " WHERE status = 'done'"
+            sql += " AND status = 'done'"
         sql += " ORDER BY created_at DESC, id DESC LIMIT 200"
         rows = self._conn().execute(sql, params).fetchall()
         order, questions, done = self._order_map(), self._open_question_counts(), self._done_ids()
@@ -150,7 +159,8 @@ class StudioStore:
 
     def report(self, report_id):
         self.settle_waiting()
-        row = self._conn().execute("SELECT * FROM app_feedback_reports WHERE id = ?", (report_id,)).fetchone()
+        row = self._conn().execute("SELECT * FROM app_feedback_reports WHERE id = ? AND id NOT IN "
+                                   "(SELECT report_id FROM studio_deleted_reports)", (report_id,)).fetchone()
         return self._shape(row, self._order_map(), self._open_question_counts(), self._done_ids()) if row else None
 
     def _order_map(self):
@@ -163,10 +173,12 @@ class StudioStore:
             "SELECT report_id, count(*) AS n FROM studio_questions WHERE answered_at IS NULL GROUP BY 1")}
 
     def _done_ids(self):
-        return {r[0] for r in self._conn().execute("SELECT id FROM app_feedback_reports WHERE status = 'done'")}
+        return {r[0] for r in self._conn().execute("SELECT id FROM app_feedback_reports WHERE status = 'done' "
+            "AND id NOT IN (SELECT report_id FROM studio_deleted_reports)")}
 
     def counts(self):
-        rows = self._conn().execute("SELECT COALESCE(status, 'open') AS status, count(*) AS n FROM app_feedback_reports GROUP BY 1")
+        rows = self._conn().execute("SELECT COALESCE(status, 'open') AS status, count(*) AS n FROM app_feedback_reports "
+            "WHERE id NOT IN (SELECT report_id FROM studio_deleted_reports) GROUP BY 1")
         counts = {"active": 0, "done": 0}
         for row in rows:
             counts["done" if row["status"] == "done" else "active"] += row["n"]
@@ -246,14 +258,21 @@ class StudioStore:
                                    "WHERE report_id = ? AND id = ?", (report_id, picture_id)).fetchone()
         return dict(row) if row else None
 
-    def delete(self, report_id):
-        conn = self._conn()
-        conn.execute("DELETE FROM studio_pictures WHERE report_id = ?", (report_id,))
-        conn.execute("DELETE FROM app_feedback_reports WHERE id = ?", (report_id,))
-        conn.execute("DELETE FROM studio_questions WHERE report_id = ?", (report_id,))
-        conn.execute("DELETE FROM studio_execution_requirements WHERE report_id = ?", (report_id,))
-        conn.execute("DELETE FROM studio_report_order WHERE report_id = ?", (report_id,))
+    def delete(self, report_id, by=""):
+        """Soft delete: the report and everything on it stay in the database and can be restored. Studio shows it
+        under Deleted; who deleted it and when is kept (a build or script never deletes for good)."""
+        self._conn().execute("INSERT OR REPLACE INTO studio_deleted_reports (report_id, deleted_by) VALUES (?, ?)",
+                             (int(report_id), str(by or "")[:120]))
         self._commit()
+
+    def restore(self, report_id):
+        self._conn().execute("DELETE FROM studio_deleted_reports WHERE report_id = ?", (int(report_id),))
+        self._commit()
+
+    def deleted_info(self, report_id):
+        row = self._conn().execute("SELECT deleted_at, deleted_by FROM studio_deleted_reports WHERE report_id = ?",
+                                   (int(report_id),)).fetchone()
+        return dict(row) if row else None
 
     # ------------------------------------------------------------ priority and order
 

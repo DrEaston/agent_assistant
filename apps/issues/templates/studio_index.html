@@ -5,8 +5,8 @@
 {% call ui.page_header("Studio", crumbs=[("Dieter", "/")],
     sub="Problems and change requests you jot down here. Ask Claude to look at them from any chat.",
     tabs=[("Open (" ~ counts.active ~ ")", "/apps/issues"), ("Done (" ~ counts.done ~ ")", "/apps/issues?show=done"),
-          ("Now", "/apps/issues/now")],
-    current="/apps/issues" if show == "active" else "/apps/issues?show=done") %}
+          ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now")],
+    current="/apps/issues" if show == "active" else "/apps/issues?show=" ~ show) %}
   <a class="button primary" href="/apps/issues/new">New request</a>
 {% endcall %}
 <main class="wrap">
@@ -30,6 +30,7 @@
         </div>
         {% if r.priority == "high" and r.status != "done" %}{{ ui.tag("High", "warn") }}{% elif r.priority == "low" and r.status != "done" %}{{ ui.tag("Low") }}{% endif %}
         {% if r.stale %}{{ ui.tag("Untouched " ~ r.age_days ~ " days", "warn") }}{% endif %}
+        {% if show == "deleted" %}<form method="post" action="/apps/issues/{{ r.id }}/restore"><button type="submit" class="button">Restore</button></form>{% endif %}
         {{ ui.tag(r.status_label, "ok" if r.status == "done" else "info" if r.status == "ready_for_review" else "warn" if r.status == "waiting" else None) }}
       </div>
       {% else %}
