@@ -51,6 +51,11 @@ CREATE TABLE IF NOT EXISTS assistant_repo_activity (
     received_at REAL,
     note_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS assistant_device_requests (
+    token_id INTEGER NOT NULL,
+    purpose TEXT NOT NULL,
+    requested_at REAL NOT NULL
+);
 """
 
 
@@ -197,6 +202,28 @@ class Repos:
         conn.execute("UPDATE assistant_device_tokens SET last_used = ? WHERE id = ?", (time.time(), row["id"]))
         self.db._commit()
         return row["user_id"]
+
+    def authorize_request(self, token, purpose, now=None, minimum_interval=2):
+        """Authenticate and rate-limit a device token for a small machine endpoint."""
+        token = str(token or "").strip()
+        if not token.startswith("dtr_"):
+            return None, "unauthorized"
+        now = time.time() if now is None else float(now)
+        conn = self._conn()
+        row = conn.execute("SELECT id,user_id FROM assistant_device_tokens WHERE token_hash=? AND revoked=0",
+                           (_hash(token),)).fetchone()
+        if not row:
+            return None, "unauthorized"
+        recent = conn.execute(
+            "SELECT requested_at FROM assistant_device_requests WHERE token_id=? AND purpose=? ORDER BY requested_at DESC LIMIT 1",
+            (row["id"], purpose)).fetchone()
+        if recent and now - recent["requested_at"] < minimum_interval:
+            return None, "rate_limited"
+        conn.execute("INSERT INTO assistant_device_requests (token_id,purpose,requested_at) VALUES (?,?,?)",
+                     (row["id"], purpose, now))
+        conn.execute("UPDATE assistant_device_tokens SET last_used=? WHERE id=?", (now, row["id"]))
+        self.db._commit()
+        return row["user_id"], None
 
     # --- activity ---
 

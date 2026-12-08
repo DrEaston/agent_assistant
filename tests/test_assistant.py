@@ -109,6 +109,28 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(True, saved[("weekly", 50)])
         self.assertEqual(False, saved[("weekly", 25)])
 
+    def test_usage_device_endpoint_authenticates_validates_and_rate_limits(self):
+        device_user = self.db.create_user(f"device-{uuid.uuid4().hex[:8]}@example.com", "Device User", "x", "member")
+        user_context = set_current_user_id(device_user)
+        try:
+            token = routes.repo_store().create_token("Usage helper")
+            another = routes.repo_store().create_token("Other helper")
+        finally:
+            reset_current_user_id(user_context)
+        self.client.cookies.clear()
+        reading = {"provider": "openai", "source_kind": "manual_cli", "product_pool": "Shared agent pool",
+                   "period_kind": "weekly", "remaining_percent": 64}
+        self.assertEqual(401, self.client.post("/api/usage/snapshots", json=reading).status_code)
+        headers = {"Authorization": f"Bearer {token}"}
+        saved = self.client.post("/api/usage/snapshots", json=reading, headers=headers)
+        self.assertEqual(200, saved.status_code)
+        self.assertTrue(saved.json()["saved"])
+        self.assertEqual(429, self.client.post("/api/usage/snapshots", json=reading, headers=headers).status_code)
+
+        bad = dict(reading, remaining_percent=101)
+        self.assertEqual(400, self.client.post("/api/usage/snapshots", json=bad,
+                                               headers={"Authorization": f"Bearer {another}"}).status_code)
+
     def test_todo_tool_uses_arizona_date_after_utc_midnight(self):
         from unittest import mock
         from zoneinfo import ZoneInfo

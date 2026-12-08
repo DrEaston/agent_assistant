@@ -198,6 +198,34 @@ def assistant_usage_warnings(period_kind: str = Form(...), threshold_50: str = F
     return RedirectResponse(url="/apps/assistant/usage", status_code=303)
 
 
+@router.post("/api/usage/snapshots")
+async def usage_snapshot_api(request: Request):
+    """Accept one normalized, manually copied reading from the optional PC helper."""
+    from fastapi.responses import JSONResponse
+    from database import reset_current_user_id, set_current_user_id
+
+    auth = request.headers.get("authorization", "")
+    token_value = auth[7:] if auth.lower().startswith("bearer ") else ""
+    user_id, error = repo_store().authorize_request(token_value, "usage_snapshot")
+    if error == "rate_limited":
+        return JSONResponse({"error": "Wait a moment before sending another reading."}, status_code=429,
+                            headers={"Retry-After": "2"})
+    if not user_id:
+        return JSONResponse({"error": "Not allowed."}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "Send JSON."}, status_code=400)
+    user_token = set_current_user_id(user_id)
+    try:
+        reading = usage_monitor().record_snapshot(user_id, body)
+        return {"saved": True, "snapshot_id": reading["id"], "freshness": reading["freshness"]}
+    except InvalidSnapshot as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        reset_current_user_id(user_token)
+
+
 @router.post("/apps/assistant/reading/suggestions/{suggestion_id}")
 def assistant_reading_decide(suggestion_id: int, decision: str = Form(...)):
     """Keep (onto the shelf, ★ with keep_star) or skip (not for me) a suggestion from Claude, ChatGPT or Dieter."""
