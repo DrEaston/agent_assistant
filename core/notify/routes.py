@@ -140,20 +140,22 @@ self.addEventListener("push", (event) => {
     icon: "/static/ui/dieter-icon.svg", badge: "/static/ui/dieter-icon.svg",
   }));
 });
-// Tapping opens the thing the notification is about. A Dieter tab is reused when the browser lets this worker move
-// it there (only tabs it controls); otherwise a new tab opens on it. Never just focus whatever page was open.
+// Tapping opens the thing the notification is about. Focus an existing Dieter tab before navigating it so Chrome
+// wakes a sleeping tab while the click still has user activation. If there is no tab, open one immediately.
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const target = new URL((event.notification.data && event.notification.data.url) || "/", self.location.origin).href;
   event.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    for (const w of wins) {
-      try {
-        const moved = await w.navigate(target);
-        if (moved) return moved.focus();
-      } catch (e) { /* not ours to move: try the next, then open a new tab */ }
-    }
-    return self.clients.openWindow(target);
+    if (!wins.length) return self.clients.openWindow(target);
+    const w = wins[0];
+    await w.focus();
+    try {
+      await Promise.race([
+        w.navigate(target),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("navigate timeout")), 1500)),
+      ]);
+    } catch (e) { /* The focused tab is awake; leave it visible if Chrome still refuses to navigate it. */ }
   })());
 });
 """
