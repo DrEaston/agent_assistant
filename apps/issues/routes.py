@@ -592,8 +592,13 @@ def studio_now(request: Request):
     if not chat_builds.ready():
         chat_routes.sweep_chain(user)  # a merged step starts the next one
     builds = chat_routes.builds()
+    try:
+        regressions = store().regression_summary()
+    except Exception as exc:  # never hides the rest of Now
+        print(f"Warning: the Now screen couldn't load regressions: {exc!r}")
+        regressions = None
     return render("studio_now.html", request, title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
-                  always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW)
+                  always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions)
 
 
 @router.post(NOW + "/keep-working")
@@ -717,7 +722,7 @@ def studio_report(request: Request, report_id: int):
         claude = None
     return render("studio_report.html", request, report=report, claude=claude,
                   questions=store().questions(report_id), priorities=PRIORITIES,
-                  pictures=store().pictures(report_id))
+                  pictures=store().pictures(report_id), regression=store().regression(report_id))
 
 
 @router.get(BASE + "/{report_id}/pictures/{picture_id}")
@@ -736,6 +741,21 @@ def studio_order(request: Request, report_id: int, priority: str = Form(""), aft
     numbers = None if after is None else re.findall(r"\d+", after)
     try:
         store().set_order(report_id, priority=priority or None, after=numbers)
+    except Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
+
+
+@router.post(BASE + "/{report_id}/regression")
+def studio_regression(request: Request, report_id: int, regression: str = Form(...), caused_by_report: str = Form(""),
+                      caused_by_pr: str = Form("")):
+    """He sets or corrects whether a report is a regression, and what broke it (Studio #113)."""
+    admin(request)
+    require_report(report_id)
+    report_no, pr_no = (re.findall(r"\d+", value) for value in (caused_by_report, caused_by_pr))
+    try:
+        store().set_regression(report_id, regression == "1", report_no[0] if report_no else 0,
+                               pr_no[0] if pr_no else 0, by="curtis")
     except Invalid as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
