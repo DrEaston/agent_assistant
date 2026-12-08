@@ -214,15 +214,32 @@ class StudioTests(unittest.TestCase):
         self.assertNotIn("reports waiting", today.render(user_name="Curtis",
                                                                now=datetime(2026, 11, 23, 9)).body.decode())
 
-    def test_to_do_lists_reports_that_need_a_laptop_session(self):
+    def test_to_do_does_not_list_legacy_laptop_session_as_his_work(self):
         import api
 
         report_id = self.add_report(title="Run the local setup")
         routes.store().set_status(report_id, "needs_session", "Needs a session on your laptop: run setup.")
         items = api._notify_studio(1, admin=True)
-        self.assertEqual(items[-1]["title"], "Needs a session on your laptop: Run the local setup")
-        self.assertEqual(items[-1]["url"], f"/apps/issues/{report_id}")
+        self.assertEqual(items, [])
         self.assertEqual(api._notify_studio(1, admin=False), [])
+
+    def test_execution_requirements_are_additive_and_old_rows_still_read(self):
+        report_id = self.add_report(title="Use the private connector")
+        store = routes.store()
+        self.assertEqual(store.report(report_id)["execution_requirements"], [])
+        store.set_execution_requirements(report_id, ["dieter_connector", "pc_repo", "pc_repo"])
+        self.assertEqual(store.report(report_id)["execution_requirements"], ["dieter_connector", "pc_repo"])
+        with self.assertRaisesRegex(ValueError, "pc_repo"):
+            store.set_execution_requirements(report_id, ["arbitrary_path"])
+
+    def test_question_can_store_a_short_action_and_destination(self):
+        report_id = self.add_report()
+        q = routes.store().ask(report_id, "Check these answers?", ["Keep", "Change"],
+                               action_label="Check test answers", destination_url="/reviews/12")
+        self.assertEqual(q["action_label"], "Check test answers")
+        self.assertEqual(q["destination_url"], "/reviews/12")
+        with self.assertRaisesRegex(ValueError, "inside Dieter"):
+            routes.store().ask(report_id, "Open this?", destination_url="https://example.com")
 
     # ---------------------------------------------------------------- questions, Waiting on you, priority
 
@@ -258,10 +275,11 @@ class StudioTests(unittest.TestCase):
             self.assertEqual(store.report(report_id)["status"], "in_progress")
             chat_routes._apply_report_status(build, "needs_session",
                                              "Needs a session on your laptop: install the helper.", None)
-            self.assertEqual(store.report(report_id)["status"], "needs_session")
+            self.assertEqual(store.report(report_id)["status"], "in_progress")
+            self.assertEqual(store.report(report_id)["execution_requirements"], ["pc_repo"])
             # done with its own open pull request is refused
             chat_routes._apply_report_status(dict(build, pull_request=5), "done", "x", None)
-            self.assertEqual(store.report(report_id)["status"], "needs_session")
+            self.assertEqual(store.report(report_id)["status"], "in_progress")
             # the PR saved from this same merged build does not stop it closing the report
             chat_routes._apply_report_status(dict(build, pull_request=5), "done", "x", None, merged_pull_request=5)
             self.assertEqual(store.report(report_id)["status"], "done")

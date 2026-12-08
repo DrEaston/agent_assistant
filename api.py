@@ -270,10 +270,8 @@ def _notify_studio(user_id, admin):
         n = summary["questions"]
         items.append({"title": f"Answer {n} question{'s' if n != 1 else ''} for Claude",
                       "url": "/apps/issues/questions", "sub": "one at a time"})
-    for report in studio_routes.store().reports("active"):
-        if report["status"] == "needs_session":
-            items.append({"title": f"Needs a session on your laptop: {report['title']}",
-                          "url": f"/apps/issues/{report['id']}", "sub": f"Studio #{report['id']}"})
+    # Legacy needs_session rows are deliberately not Curtis tasks. Reconciliation will attach explicit worker
+    # requirements or create a real question; until then they remain visible in Studio without padding For you.
     # Other reports aren't listed: Claude or Codex can work through them without him.
     return items
 
