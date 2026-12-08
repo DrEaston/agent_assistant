@@ -1955,10 +1955,10 @@ class Database:
         context_label="",
         scheduled_for="",
         notes="",
-        url="",
         source="",
         project_id=None,
         action_id=None,
+        url="",
     ):
         """Add a scheduler/agenda item."""
         self.connect()
