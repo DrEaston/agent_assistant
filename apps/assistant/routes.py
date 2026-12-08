@@ -56,6 +56,12 @@ def _usage_view(row):
         stamp = datetime.fromtimestamp(value, timezone.utc)
         return f"{stamp.strftime('%b')} {stamp.day}, {stamp.strftime('%I:%M %p').lstrip('0')} UTC"
     item["observed_label"] = label(item["observed_at"])
+    source = (item.get("payload") or {}).get("source_kind", "")
+    item["source_label"] = {"codex_session_log": "Automatic (Codex session log)",
+                            "claude_statusline": "Automatic (Claude Code status line)"}.get(source, "Manual reading")
+    minutes = int(item.get("age_seconds") or 0) // 60
+    item["age_label"] = ("just now" if minutes < 1 else f"{minutes} min ago" if minutes < 120
+                         else f"{minutes // 60} h ago" if minutes < 2880 else f"{minutes // 1440} days ago")
     item["reset_label"] = (label(item["reset_at"])
                            if item.get("reset_at") else "")
     if item.get("projection"):

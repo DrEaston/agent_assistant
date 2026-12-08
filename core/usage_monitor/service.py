@@ -9,7 +9,7 @@ from .capabilities import CAPABILITIES, provider_capabilities
 PERIODS = {"rolling", "daily", "weekly", "monthly", "credits"}
 USAGE_KINDS = {"allowance", "purchased_credits", "api_spend"}
 AVAILABILITY = {"current", "unavailable"}
-SOURCES = {"manual_web", "manual_cli"}
+SOURCES = {"manual_web", "manual_cli", "codex_session_log", "claude_statusline"}
 
 
 class InvalidSnapshot(ValueError):
@@ -138,7 +138,7 @@ class UsageMonitor:
             raise InvalidSnapshot("provider is not supported.")
         source = raw.get("source_kind")
         if source not in SOURCES:
-            raise InvalidSnapshot("source_kind must be manual_web or manual_cli.")
+            raise InvalidSnapshot("source_kind is not supported.")
         period = raw.get("period_kind")
         if period not in PERIODS:
             raise InvalidSnapshot("period_kind is not supported.")
