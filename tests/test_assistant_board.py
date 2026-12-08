@@ -56,6 +56,14 @@ class BoardTests(unittest.TestCase):
         self.board.answer(self.notify, self.beta, "Merged it")
         self.assertEqual([p["title"] for p in self.notify.posted(1)], ["Alpha: Ship it?"])
 
+    def test_a_handoff_waits_on_him_and_posts_a_link_and_push(self):
+        self.board.handoff(self.notify, self.alpha, "Review the outline")
+        state = self.board.state(self.alpha)
+        self.assertEqual((state["waiting_on"], state["waiting_note"]), ("you", "Review the outline"))
+        posted = self.notify.posted(1)
+        self.assertEqual(posted[0]["title"], "Alpha: Review the outline")
+        self.assertEqual((posted[0]["url"], posted[0]["push"]), (f"/projects/{self.alpha}", 1))
+
     def test_claude_reports_and_bad_input(self):
         self.board.report("Opened #103: the board page.", self.alpha)
         self.assertEqual(self.board.last_runs()[0]["summary"], "Opened #103: the board page.")

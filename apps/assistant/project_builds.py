@@ -56,8 +56,12 @@ def apply_reply(db, board, notify, project_id, reply, failed=False):
     question = _clean(reply.get("question"), 500)
     if question:
         board.ask(notify, project_id, question, reply.get("minutes"))
-    elif str(reply.get("waiting_on") or "") in ("you", "claude"):
-        board.set_waiting(project_id, reply["waiting_on"], _clean(reply.get("waiting_note"), 300) or "Claude's reply is in.")
+    elif str(reply.get("waiting_on") or "") == "you":
+        actions = [_clean(text, 300) for text in list(reply.get("add_actions") or [])[:10] if _clean(text, 300)]
+        handoff = _clean(reply.get("waiting_note"), 300) or (actions[0] if actions else "")
+        board.handoff(notify, project_id, handoff or "Open this project for your next step.", reply.get("minutes"))
+    elif str(reply.get("waiting_on") or "") == "claude":
+        board.set_waiting(project_id, "claude", _clean(reply.get("waiting_note"), 300) or "Claude's reply is in.")
     else:
         board.set_waiting(project_id, "nobody", "Claude finished a step. Ready to pick up.")
     board.report(_clean(note or "Worked on this project after his answer.", 600), project_id)

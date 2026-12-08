@@ -165,11 +165,12 @@ class NotifyStore:
                      "AND dismissed_at IS NULL", (time.time(), user_id, key))
         self.db._commit()
 
-    def done_prefix(self, user_id, prefix):
+    def done_prefix(self, user_id, prefix, keep_key=None):
         """Close every waiting item whose key starts with prefix (e.g. all of one project's questions)."""
         conn = self._conn()
         conn.execute("UPDATE dieter_notifications SET done_at = ? WHERE user_id = ? AND substr(key, 1, ?) = ? "
-                     "AND done_at IS NULL AND dismissed_at IS NULL", (time.time(), user_id, len(prefix), prefix))
+                     "AND key != ? AND done_at IS NULL AND dismissed_at IS NULL",
+                     (time.time(), user_id, len(prefix), prefix, keep_key or ""))
         self.db._commit()
 
     def done_kind(self, user_id, kind, keep_key=None):

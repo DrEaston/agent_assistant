@@ -119,6 +119,8 @@ def log_session(args):
         db().add_recommended_action(project["id"], following, "medium")
     if question:
         _board_call(lambda: board().ask(_notify(), project["id"], question))
+    elif waiting == "you":
+        _board_call(lambda: board().handoff(_notify(), project["id"], following or "Open this project for your next step."))
     elif waiting:
         _board_call(lambda: board().set_waiting(project["id"], waiting, ""))
     _board_call(lambda: board().report(f"{project['name']}: {done}"[:600], project["id"]))

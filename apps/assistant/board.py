@@ -116,6 +116,20 @@ class Board:
                     body="Claude is waiting on this. Tap to answer.")
         return project
 
+    def handoff(self, notify, project_id, action, minutes=None):
+        """Claude reached a next step only he can do: stop automation and put the action in For you."""
+        action = " ".join(str(action or "").split())[:300]
+        if not action:
+            raise Invalid("What's his next step?")
+        self._notify = notify
+        project = self.set_waiting(project_id, "you", action, minutes=minutes)
+        key = "project-action:%s:%s" % (project["id"], hashlib.sha1(action.encode()).hexdigest()[:10])
+        notify.done_prefix(self._user(), "project-action:%s:" % project["id"], keep_key=key)
+        notify.post(self._user(), "assistant", key, f"{project['name']}: {action}"[:200],
+                    url=f"/projects/{project['id']}", kind="project-action", push=True,
+                    body="This project is waiting for you. Tap to open it.", minutes=minutes)
+        return project
+
     def answer(self, notify, project_id, answer, start=None):
         """His answer: a note on the project, the question closed, and the project back to Claude. start(project, asked,
         answer) may start a Claude build for it (returns what happened); it's added to the project as "build"."""
