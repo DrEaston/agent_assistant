@@ -178,7 +178,11 @@ class PushPageTests(unittest.TestCase):
         self.assertIn("Promise.race", click)
         self.assertIn("setTimeout", click)
         self.assertIn("if (!wins.length) return self.clients.openWindow(target)", click)
-        self.assertIn("openWindow(target)", click)
+        # Android Chrome may find a client but reject focus(); that path must still open the target.
+        self.assertGreaterEqual(click.count("return self.clients.openWindow(target)"), 2)
+        self.assertLess(click.index("await w.focus()"), click.rindex("return self.clients.openWindow(target)"))
+        self.assertIn("new URL((event.notification.data", click)
+        self.assertIn("self.location.origin", click)
         self.assertEqual(self.anon.get("/manifest.webmanifest").json()["start_url"], "/")
 
     def test_the_clock_needs_its_token(self):
