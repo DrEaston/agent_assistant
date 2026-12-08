@@ -58,6 +58,23 @@ class UsageMonitor:
             latest.setdefault((row["product_pool"], row["period_kind"]), row)
         return self._with_comparisons(list(latest.values()), self.clock(), full_history=rows)
 
+    def configure_warnings(self, user_id, provider, period_kind, settings):
+        provider = _text(provider, "provider", 50).lower()
+        if period_kind not in PERIODS:
+            raise InvalidSnapshot("period_kind must be rolling, weekly or credits.")
+        if not isinstance(settings, dict) or not settings:
+            raise InvalidSnapshot("warning settings must contain at least one threshold.")
+        clean = {}
+        for threshold, enabled in settings.items():
+            try:
+                threshold = int(threshold)
+            except (TypeError, ValueError) as exc:
+                raise InvalidSnapshot("warning thresholds must be whole percentages.") from exc
+            if threshold < 1 or threshold > 100 or not isinstance(enabled, bool):
+                raise InvalidSnapshot("warning thresholds must be 1-100 and enabled must be true or false.")
+            clean[threshold] = enabled
+        return self.store.configure_warnings(int(user_id), provider, period_kind, clean)
+
     def _validate(self, raw, now):
         if not isinstance(raw, dict):
             raise InvalidSnapshot("snapshot must be an object.")

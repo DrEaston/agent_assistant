@@ -123,6 +123,22 @@ class UsageStore:
         rows = self._conn().execute(sql + " ORDER BY observed_at DESC, id DESC LIMIT ?", args + [limit]).fetchall()
         return [self._out(row) for row in rows]
 
+    def configure_warnings(self, user_id, provider, period_kind, settings):
+        conn = self._conn()
+        for threshold, enabled in settings.items():
+            conn.execute(
+                """INSERT INTO usage_warning_settings (user_id,provider,period_kind,threshold,enabled)
+                   VALUES (?,?,?,?,?) ON CONFLICT(user_id,provider,period_kind,threshold)
+                   DO UPDATE SET enabled=excluded.enabled""",
+                [user_id, provider, period_kind, threshold, int(enabled)],
+            )
+        self.db._commit()
+        rows = conn.execute(
+            "SELECT threshold,enabled FROM usage_warning_settings WHERE user_id=? AND provider=? AND period_kind=? ORDER BY threshold DESC",
+            [user_id, provider, period_kind],
+        ).fetchall()
+        return {row["threshold"]: bool(row["enabled"]) for row in rows}
+
     @staticmethod
     def _out(row):
         item = dict(row)

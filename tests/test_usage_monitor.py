@@ -83,6 +83,14 @@ class UsageMonitorTests(unittest.TestCase):
         with self.assertRaises(InvalidSnapshot):
             self.monitor.record_snapshot(1, self.reading(observed_at=NOW + 301))
 
+    def test_warning_settings_are_provider_and_period_scoped(self):
+        saved = self.monitor.configure_warnings(1, "OpenAI", "rolling", {50: True, 25: False, 10: True})
+        self.assertEqual({50: True, 25: False, 10: True}, saved)
+        weekly = self.monitor.configure_warnings(1, "openai", "weekly", {50: False})
+        self.assertEqual({50: False}, weekly)
+        with self.assertRaises(InvalidSnapshot):
+            self.monitor.configure_warnings(1, "openai", "rolling", {0: True})
+
 
 if __name__ == "__main__":
     unittest.main()
