@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
-from apps.assistant import connector, reading
+from apps.assistant import clock, connector, reading
 from core.connector.tools import ToolError
 from database import reset_current_user_id, set_current_user_id
 
@@ -73,6 +73,16 @@ class AssistantTests(unittest.TestCase):
         page = self.client.get("/apps/assistant").text
         self.assertIn("Call the mechanic", page)
         self.assertIn('action="/scheduler/create"', page)
+
+    def test_todo_tool_uses_arizona_date_after_utc_midnight(self):
+        from unittest import mock
+        from zoneinfo import ZoneInfo
+
+        utc_time = datetime(2026, 12, 8, 1, 0, tzinfo=ZoneInfo("UTC"))
+        with mock.patch.dict("os.environ", {"APP_TIMEZONE": "America/Phoenix"}), \
+                mock.patch.object(clock, "datetime", wraps=datetime) as fake_datetime:
+            fake_datetime.now.side_effect = lambda zone=None: utc_time.astimezone(zone) if zone else utc_time
+            self.assertEqual(connector.list_todos({})["today"], "2026-12-07")
 
     def test_todo_link_opens_work_and_drives_notifications(self):
         from unittest import mock

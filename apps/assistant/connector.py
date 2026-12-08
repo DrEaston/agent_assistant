@@ -8,6 +8,7 @@ from datetime import date, datetime
 from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
 
 from . import board as board_module
+from . import clock
 from . import repos
 from . import project_builds
 from . import repo_files
@@ -112,7 +113,8 @@ def log_session(args):
         raise ToolError("waiting_on is you, claude or nobody.")
     question = " ".join(str(args.get("question") or "").split())[:500]
     project = _find_project(args.get("project"))
-    when = date.today().strftime("%b %-d")
+    local_day = clock.today()
+    when = f"{local_day.strftime('%b')} {local_day.day}"
     note = f"From a Claude chat, {when}: Done: {done}" + (f" Next: {following}" if following else "")
     db().add_note(project["id"], note)
     if following:
@@ -195,7 +197,7 @@ def _todo_url(value):
 
 def list_todos(args):
     open_items = [_todo(dict(r)) for r in db().get_scheduler_items(status="open", limit=100)]
-    answer = {"today": date.today().isoformat(), "open": open_items, "waiting_on_him": _waiting_on_him()}
+    answer = {"today": clock.today().isoformat(), "open": open_items, "waiting_on_him": _waiting_on_him()}
     if args.get("include_done"):
         answer["recently_done"] = [_todo(dict(r)) for r in db().get_recent_completed_scheduler_items(limit=10)]
     return answer
