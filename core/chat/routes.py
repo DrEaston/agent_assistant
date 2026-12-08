@@ -286,11 +286,11 @@ def build_stop(build_id: int, request: Request):
 
 # The claude-chat workflow's calls (public paths: they check DIETER_BUILD_TOKEN, never a session).
 @router.post("/chat/api/codex/checkin")
-def codex_checkin(x_dieter_build: str = Header("")):
+def codex_checkin(capabilities: dict = Body(default={}), x_dieter_build: str = Header("")):
     """The Codex worker on his PC: "I'm alive; anything for me?" (docs/codex_fallback_plan.md)."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
-    return builds().codex_work()
+    return builds().codex_work(capabilities)
 
 
 @router.get("/chat/api/builds/{build_id}")
