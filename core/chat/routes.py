@@ -577,6 +577,15 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""),
                            progress=str(body.get("progress") or ""), plan_limit=bool(body.get("plan_limit")),
                            limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"))
+    if done and number:
+        # The runner reports its pull request before it waits for CI. Create held build-system merge items in
+        # this request; Cloud Run may not receive another request until the hourly backstop sweep.
+        try:
+            from apps.issues import merges
+            from core.notify import routes as notify_routes
+            merges.sync_pull(notify_routes.store(), done["user_id"], number)
+        except Exception as exc:
+            _log("held pull request notification", exc)
     if (done and done.get("report_id") and done.get("pull_request") and done["status"] == "replied"
             and str(body.get("report_status") or "").strip().lower() == "done"):
         builds()._set(done["id"], report_done_after_merge=1,
@@ -601,8 +610,6 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
         try:
             from apps.issues import merges
             from core.notify import routes as notify_routes
-            if number:
-                merges.sync_pull(notify_routes.store(), done["user_id"], number)
             merges.sync(notify_routes.store(), done["user_id"])
         except Exception as exc:
             _log("held pull request notifications", exc)
