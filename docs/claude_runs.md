@@ -46,8 +46,11 @@ When Claude's plan is out, Codex (or any agent) can do a run by these same steps
    back to In progress). A build with no Dieter tools sets a report's state in `.dieter-reply.json`:
    `"report_status"`: `done` (everything live: check the pull requests are merged and the last deploy succeeded; the
    `"status_note"` says what you checked and "reopen if ..."), `waiting` (with a `"question"`) or `in_progress`.
-   If the next step can only run in a Claude Code session on his laptop, use `needs_session` instead, with a note
-   beginning "Needs a session on your laptop:"; it appears on his To do list and is not picked as build work.
+   If the next step needs his laptop's local repos (dieter-research, calcium-explorer, residency-study) or the Dieter
+   connector, keep the report `in_progress` and add `"execution_requirements"` (`pc_repo`, `dieter_connector`, or both):
+   the Codex worker on his PC picks it up, and it never lands on his list (Curtis, Dec 8). Don't use `needs_session`.
+   Only send him something he must judge, as a `"question"` with a clear action label and a link to a phone page
+   (the shared Keep/Change review, `docs/laptop_work_routing_plan.md`).
    Never leave decisions only as a numbered list at the end of a plan doc:
    ask each one with `studio_ask` too. The report shows Waiting on you until he answers; his answers are in
    `studio_get_report` (`questions`). On a project: `assistant_ask` with one clear question. Either reaches his Give `minutes` (how long he will need; whole number) on `assistant_ask`, and on `studio_ready_to_merge` (3 for a change, 10 for a plan), so the Now screen can add them up.
