@@ -332,7 +332,8 @@ def _notify_memory(user_id, admin):
 def _notify_overdue_todos(user_id, admin):
     """Assistant to-dos past their day. (Today's are posted by _tick_todos, with a morning push.)"""
     items = prepare_scheduler_items_for_display(dicts_from_rows(db.get_scheduler_items(status="open", limit=50)))
-    return [{"title": f"Overdue: {i.get('title') or 'a to-do'}", "sub": "To do", "url": "/apps/assistant/scheduler"}
+    return [{"title": f"Overdue: {i.get('title') or 'a to-do'}", "sub": "To do",
+             "url": i.get("url") or "/apps/assistant"}
             for i in items if i.get("is_due")]
 
 
@@ -346,7 +347,8 @@ def _tick_todos(user_id):
     for item in prepare_scheduler_items_for_display(dicts_from_rows(db.get_scheduler_items(status="open", limit=50))):
         if item.get("is_today"):
             notify_routes.store().post(user_id, "assistant", f"todo:{item['id']}:{app_today().isoformat()}",
-                                       f"Today: {item.get('title') or 'a to-do'}", url="/apps/assistant",
+                                       f"Today: {item.get('title') or 'a to-do'}",
+                                       url=item.get("url") or "/apps/assistant",
                                        kind="todo", push=True)
 
 

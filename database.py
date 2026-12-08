@@ -299,6 +299,7 @@ class Database:
                 context_label TEXT DEFAULT '',
                 scheduled_for TEXT DEFAULT '',
                 notes TEXT DEFAULT '',
+                url TEXT DEFAULT '',
                 status TEXT DEFAULT 'open',
                 source TEXT DEFAULT '',
                 project_id INTEGER,
@@ -798,6 +799,7 @@ class Database:
         self._ensure_column(cursor, "recommended_actions", "status", "TEXT DEFAULT 'open'")
         self._ensure_column(cursor, "recommended_actions", "completed_at", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "scheduler_items", "source", "TEXT DEFAULT ''")
+        self._ensure_column(cursor, "scheduler_items", "url", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "scheduler_items", "user_id", "INTEGER")
         self._ensure_column(cursor, "scheduler_items", "project_id", "INTEGER")
         self._ensure_column(cursor, "scheduler_items", "action_id", "INTEGER")
@@ -1953,6 +1955,7 @@ class Database:
         context_label="",
         scheduled_for="",
         notes="",
+        url="",
         source="",
         project_id=None,
         action_id=None,
@@ -1963,10 +1966,10 @@ class Database:
         cursor.execute(
             """
             INSERT INTO scheduler_items
-                (title, context_label, scheduled_for, notes, source, project_id, action_id, user_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (title, context_label, scheduled_for, notes, url, source, project_id, action_id, user_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (title, context_label, scheduled_for, notes, source, project_id, action_id, self._active_user_id()),
+            (title, context_label, scheduled_for, notes, url, source, project_id, action_id, self._active_user_id()),
         )
         self._commit()
         item_id = cursor.lastrowid
@@ -1980,6 +1983,7 @@ class Database:
         context_label=None,
         scheduled_for=None,
         notes=None,
+        url=None,
         status=None,
     ):
         """Update editable scheduler item fields."""
@@ -1990,6 +1994,7 @@ class Database:
             "context_label": context_label,
             "scheduled_for": scheduled_for,
             "notes": notes,
+            "url": url,
             "status": status,
         }
         for field, value in fields.items():
