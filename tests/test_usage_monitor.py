@@ -1,0 +1,88 @@
+import tempfile
+import unittest
+
+from database import Database
+from core.usage_monitor import InvalidSnapshot, UsageMonitor
+
+
+NOW = 2_000_000_000.0
+
+
+class UsageMonitorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        self.temp.close()
+        self.db = Database(self.temp.name)
+        self.monitor = UsageMonitor(self.db, clock=lambda: NOW)
+
+    def tearDown(self):
+        self.db.connect().close()
+
+    def reading(self, **changes):
+        value = {"provider": "openai", "source_kind": "manual_web", "product_pool": "Codex shared pool",
+                 "period_kind": "rolling", "remaining_percent": 80, "reset_at": NOW + 3600,
+                 "observed_at": NOW - 120}
+        value.update(changes)
+        return value
+
+    def test_keeps_unknown_unavailable_value_and_reason(self):
+        result = self.monitor.record_snapshot(1, self.reading(
+            availability="unavailable", remaining_percent=None, unavailable_reason="Usage screen did not load"))
+        self.assertIsNone(result["remaining_percent"])
+        self.assertEqual("unavailable", result["freshness"])
+        self.assertEqual("Usage screen did not load", result["unavailable_reason"])
+
+    def test_separates_windows_and_shared_pool_labels(self):
+        self.monitor.record_snapshot(1, self.reading(period_kind="rolling", product_pool="Shared agent pool"))
+        self.monitor.record_snapshot(1, self.reading(period_kind="weekly", product_pool="Shared agent pool",
+                                                     reset_at=NOW + 500000))
+        current = self.monitor.current(1, "openai")
+        self.assertEqual({"rolling", "weekly"}, {row["period_kind"] for row in current})
+        self.assertTrue(all(row["product_pool"] == "Shared agent pool" for row in current))
+
+    def test_detects_reset_and_does_not_compare_across_it(self):
+        self.monitor.record_snapshot(1, self.reading(observed_at=NOW - 300, remaining_percent=10))
+        self.monitor.record_snapshot(1, self.reading(observed_at=NOW - 100, remaining_percent=100,
+                                                     reset_at=NOW + 7200))
+        latest = self.monitor.current(1, "openai")[0]
+        self.assertTrue(latest["reset_detected"])
+        self.assertIsNone(latest["change"])
+        self.assertIsNone(latest["projection"])
+
+    def test_marks_short_and_weekly_readings_stale_at_different_ages(self):
+        self.monitor.record_snapshot(1, self.reading(observed_at=NOW - 7 * 3600))
+        self.monitor.record_snapshot(1, self.reading(period_kind="weekly", observed_at=NOW - 7 * 3600,
+                                                     reset_at=NOW + 500000))
+        by_period = {row["period_kind"]: row for row in self.monitor.current(1, "openai")}
+        self.assertEqual("stale", by_period["rolling"]["freshness"])
+        self.assertEqual("current", by_period["weekly"]["freshness"])
+
+    def test_projects_only_comparable_declining_current_values(self):
+        self.monitor.record_snapshot(1, self.reading(observed_at=NOW - 3600, remaining_percent=80))
+        self.monitor.record_snapshot(1, self.reading(observed_at=NOW - 60, remaining_percent=60))
+        latest = self.monitor.current(1, "openai")[0]
+        self.assertEqual(-20, latest["change"])
+        self.assertEqual("estimate", latest["projection"]["kind"])
+        self.assertLess(latest["projection"]["earliest_at"], latest["projection"]["exhaustion_at"])
+        self.assertLess(latest["projection"]["exhaustion_at"], latest["projection"]["latest_at"])
+
+        self.monitor.record_snapshot(1, self.reading(observed_at=NOW - 30, remaining_percent=70))
+        self.assertIsNone(self.monitor.current(1, "openai")[0]["projection"])
+
+    def test_credits_are_typed_and_cannot_mix_with_allowance(self):
+        credit = self.monitor.record_snapshot(1, self.reading(
+            period_kind="credits", remaining_percent=None, reset_at=None, credit_balance=12.5,
+            credit_unit="USD credits"))
+        self.assertEqual(12.5, credit["credit_balance"])
+        with self.assertRaises(InvalidSnapshot):
+            self.monitor.record_snapshot(1, self.reading(credit_balance=2, credit_unit="credits"))
+
+    def test_rejects_future_and_out_of_range_values(self):
+        with self.assertRaises(InvalidSnapshot):
+            self.monitor.record_snapshot(1, self.reading(remaining_percent=101))
+        with self.assertRaises(InvalidSnapshot):
+            self.monitor.record_snapshot(1, self.reading(observed_at=NOW + 301))
+
+
+if __name__ == "__main__":
+    unittest.main()
