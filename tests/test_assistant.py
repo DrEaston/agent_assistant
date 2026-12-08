@@ -85,7 +85,8 @@ class AssistantTests(unittest.TestCase):
         self.assertIn('<a href="/apps/trainer/labels">Label the run</a>', page)
         with mock.patch.object(self.api.notify_routes.store(), "post") as post:
             self.api._tick_todos(self.user_id)
-        self.assertEqual(post.call_args.kwargs["url"], "/apps/trainer/labels")
+        matching = [call for call in post.call_args_list if call.args[2].startswith(f"todo:{todo['id']}:")]
+        self.assertEqual(matching[0].kwargs["url"], "/apps/trainer/labels")
         overdue = self.api._notify_overdue_todos(self.user_id, False)
         self.assertNotIn("Label the run", [item["title"] for item in overdue])
         connector.update_todo({"todo_id": todo["id"], "date": (today - timedelta(days=1)).isoformat()})
@@ -94,6 +95,21 @@ class AssistantTests(unittest.TestCase):
                          "/apps/trainer/labels")
         with self.assertRaises(ToolError):
             connector.update_todo({"todo_id": todo["id"], "url": "javascript:alert(1)"})
+
+    def test_completing_and_reopening_todo_updates_its_notification(self):
+        today = self.api.app_today()
+        todo = connector.add_todo({"title": "Pick screenshots", "date": today.isoformat()})
+        self.api._tick_todos(self.user_id)
+        key = f"todo:{todo['id']}:{today.isoformat()}"
+        store = self.api.notify_routes.store()
+        self.assertIsNotNone(store.item(self.user_id, key))
+        self.assertIn(f'action="/scheduler/{todo["id"]}/complete"', self.client.get("/").text)
+
+        response = self.client.post(f"/scheduler/{todo['id']}/complete", data={"next": "/"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(store.item(self.user_id, key)["done_at"])
+        connector.complete_todo({"todo_id": todo["id"], "done": False})
+        self.assertIsNone(store.item(self.user_id, key)["done_at"])
 
     def test_projects_through_tools_and_pages(self):
         self.name = f"Garden shed {uuid.uuid4().hex[:6]}"
