@@ -5,11 +5,14 @@ forms are still in api.py; move them here when you touch them.
 """
 
 import re
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from core import now as core_now
+from core.usage_monitor import InvalidSnapshot, UsageMonitor
+from database import get_current_user_id
 
 from . import board, pages, project_builds, reading, repos
 
@@ -38,6 +41,23 @@ def repo_store():
 
 def _db():
     return _state["db"]
+
+
+def usage_monitor():
+    return UsageMonitor(_db())
+
+
+def _usage_view(row):
+    item = dict(row)
+    def label(value):
+        stamp = datetime.fromtimestamp(value, timezone.utc)
+        return f"{stamp.strftime('%b')} {stamp.day}, {stamp.strftime('%I:%M %p').lstrip('0')} UTC"
+    item["observed_label"] = label(item["observed_at"])
+    item["reset_label"] = (label(item["reset_at"])
+                           if item.get("reset_at") else "")
+    if item.get("projection"):
+        item["projection_label"] = label(item["projection"]["exhaustion_at"])
+    return item
 
 
 def dict_from_row(row):
@@ -134,6 +154,45 @@ def assistant_reading_page(request: Request, show: str = ""):
     store = reading.ReadingStore(_db())
     return pages.reading_page(books=store.books(), show=show if show in reading.STATUSES else "",
                               suggestions=store.suggestions())
+
+
+@router.get("/apps/assistant/usage")
+def assistant_usage_page(request: Request):
+    monitor = usage_monitor()
+    user_id = get_current_user_id()
+    current = [_usage_view(row) for row in monitor.current(user_id, "openai")]
+    history = [_usage_view(row) for row in monitor.history(user_id, "openai", limit=20)]
+    saved = monitor.store.warning_settings(user_id, "openai")
+    warnings = {period: {threshold: saved.get((period, threshold), True) for threshold in (50, 25, 10)}
+                for period in ("rolling", "weekly")}
+    return pages.usage_page(readings=current, history=history, warnings=warnings)
+
+
+@router.post("/apps/assistant/usage/snapshot")
+def assistant_usage_snapshot(period_kind: str = Form(...), product_pool: str = Form(...),
+                             remaining_percent: str = Form(""), reset_at: str = Form(""),
+                             credit_balance: str = Form(""), credit_unit: str = Form("credits"),
+                             availability: str = Form("current"), unavailable_reason: str = Form("")):
+    try:
+        reset = datetime.fromisoformat(reset_at).astimezone().timestamp() if reset_at else None
+        usage_monitor().record_snapshot(get_current_user_id(), {
+            "provider": "openai", "source_kind": "manual_web", "product_pool": product_pool,
+            "period_kind": period_kind, "remaining_percent": remaining_percent or None,
+            "reset_at": reset, "credit_balance": credit_balance or None,
+            "credit_unit": credit_unit if period_kind == "credits" and credit_balance else None,
+            "availability": availability, "unavailable_reason": unavailable_reason,
+        })
+    except (InvalidSnapshot, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url="/apps/assistant/usage", status_code=303)
+
+
+@router.post("/apps/assistant/usage/warnings")
+def assistant_usage_warnings(period_kind: str = Form(...), threshold_50: str = Form(""),
+                             threshold_25: str = Form(""), threshold_10: str = Form("")):
+    usage_monitor().configure_warnings(get_current_user_id(), "openai", period_kind,
+                                       {50: bool(threshold_50), 25: bool(threshold_25), 10: bool(threshold_10)})
+    return RedirectResponse(url="/apps/assistant/usage", status_code=303)
 
 
 @router.post("/apps/assistant/reading/suggestions/{suggestion_id}")

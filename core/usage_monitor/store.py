@@ -139,6 +139,13 @@ class UsageStore:
         ).fetchall()
         return {row["threshold"]: bool(row["enabled"]) for row in rows}
 
+    def warning_settings(self, user_id, provider):
+        rows = self._conn().execute(
+            "SELECT period_kind,threshold,enabled FROM usage_warning_settings WHERE user_id=? AND provider=?",
+            [user_id, provider],
+        ).fetchall()
+        return {(row["period_kind"], row["threshold"]): bool(row["enabled"]) for row in rows}
+
     @staticmethod
     def _out(row):
         item = dict(row)
