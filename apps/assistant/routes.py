@@ -5,9 +5,14 @@ forms are still in api.py; move them here when you touch them.
 """
 
 import re
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
+
+from core import now as core_now
+from core.usage_monitor import InvalidSnapshot, UsageMonitor
+from database import get_current_user_id
 
 from . import board, pages, project_builds, reading, repos
 
@@ -18,6 +23,12 @@ _state = {"db": None, "board": None}
 def configure(db):
     _state["db"] = db
     _state["board"] = board.Board(db)
+    core_now.register("questions", lambda: board_store().open_questions())
+    core_now.register("sessions", lambda: board_store().running_sessions())
+    core_now.register("runs", lambda: board_store().last_runs(1))
+    core_now.register("away", _away)
+    core_now.register("answer", _answer)
+    core_now.register("invalid", board.Invalid)
 
 
 def board_store():
@@ -30,6 +41,25 @@ def repo_store():
 
 def _db():
     return _state["db"]
+
+
+def usage_monitor():
+    from core.notify import routes as notify_routes
+
+    return UsageMonitor(_db(), notifier=notify_routes.store())
+
+
+def _usage_view(row):
+    item = dict(row)
+    def label(value):
+        stamp = datetime.fromtimestamp(value, timezone.utc)
+        return f"{stamp.strftime('%b')} {stamp.day}, {stamp.strftime('%I:%M %p').lstrip('0')} UTC"
+    item["observed_label"] = label(item["observed_at"])
+    item["reset_label"] = (label(item["reset_at"])
+                           if item.get("reset_at") else "")
+    if item.get("projection"):
+        item["projection_label"] = label(item["projection"]["exhaustion_at"])
+    return item
 
 
 def dict_from_row(row):
@@ -52,7 +82,10 @@ def assistant_app(request: Request):
     done = [pages.todo_view(dict(r)) for r in _db().get_recent_completed_scheduler_items(limit=8)]
     books = reading.ReadingStore(_db()).books()
     counts = {s: sum(1 for b in books if b["status"] == s) for s in reading.STATUSES}
-    return pages.home_page(todos=items, done=done, projects=assistant_project_rows(), reading=counts)
+    from core.executive import store as executive_store
+
+    return pages.home_page(todos=items, done=done, projects=assistant_project_rows(), reading=counts,
+                           decision_count=executive_store.count(_db()))
 
 
 def assistant_project_rows():
@@ -80,11 +113,6 @@ def assistant_board(request: Request, kitchen: int = 0):
         print(f"Warning: the board couldn't load For you: {exc!r}")
         waiting = []
     now = datetime.now()
-    try:
-        now_top = now_list(request)
-    except Exception as exc:
-        print(f"Warning: the board couldn't load the Now list: {exc!r}")
-        now_top = None
     panels = board_store().panels()
     try:
         from core.chat import routes as chat_routes
@@ -97,140 +125,26 @@ def assistant_board(request: Request, kitchen: int = 0):
         working = {}
     for p in panels:
         p["build_url"] = working.get(p["id"], "")
-    return pages.render("assistant_board.html", panels=panels, for_you=waiting, now_top=now_top,
+    return pages.render("assistant_board.html", panels=panels, for_you=waiting,
                         runs=board_store().last_runs(), kitchen=bool(kitchen), current="/apps/assistant/board",
-                        now_label=f"{now.strftime('%A')} {now.strftime('%-I:%M %p')}", page_url="/apps/assistant/board")
+                        now_label=f"{now.strftime('%A')} {now.strftime('%I:%M %p').lstrip('0')}",
+                        page_url="/apps/assistant/board")
 
 
-def now_list(request):
-    """The Now screen's list (apps/assistant/now.py), for the page, the Board's top and the data address."""
-    from core.notify import routes as notify_routes
-    from database import get_current_user_id
-
-    return _now_for(get_current_user_id(), bool(notify_routes._state["is_admin"](request)), lambda: notify_routes.for_you(request))
+def _away():
+    return [{"id": p["id"], "name": p["name"], "next": p["next"], "lives_label": p["lives_label"]}
+            for p in board_store().panels() if p["away"] and p["next"] and p["waiting_on"] != "you"]
 
 
-def _now_for(user, admin, for_you):
-    from core.chat import builds as chat_builds
-    from core.chat import routes as chat_routes
-    from core.notify.store import startables
-
-    from . import now
-
-    parts = {}
-    for name, fn in (("builds", lambda: chat_routes.builds().running(user)),
-                     ("for_you", for_you),
-                     ("questions", lambda: board_store().open_questions()),
-                     ("startables", lambda: startables(user, admin)),
-                     ("sessions", lambda: board_store().running_sessions()),
-                     ("runs", lambda: board_store().last_runs(1)),
-                     ("pulls", chat_builds.open_pull_requests),
-                     ("away", lambda: [{"id": p["id"], "name": p["name"], "next": p["next"], "lives_label": p["lives_label"]}
-                                       for p in board_store().panels() if p["away"] and p["next"] and p["waiting_on"] != "you"])):
-        try:
-            parts[name] = fn()
-        except Exception as exc:  # one part's trouble never hides the rest
-            print(f"Warning: the Now screen couldn't load {name}: {exc!r}")
-            parts[name] = []
-    return now.build_now(**parts)
+def _answer(store, project_id, answer):
+    board_store().answer(store, project_id, answer, start=project_builds.start_after_answer)
 
 
-def tick(user_id):
-    """The hourly clock: his daily push, "3 things need you, about 10 min" (docs/now_screen_plan.md, step 4)."""
-    import time
-
-    from core.notify import push as push_module
-    from core.notify import routes as notify_routes
-
-    from . import now
-
-    if not push_module.available() or not now.due_slot(time.time(), push_module.ZONE):
-        return
-    user = _db().get_user_by_id(user_id)
-    admin = bool(user and user["role"] == "admin" and user["status"] == "active")
-    data = _now_for(user_id, admin, lambda: notify_routes.store().for_you(user_id, admin=admin))
-    now.push_digest(notify_routes.push(), user_id, data, time.time(), push_module.ZONE)
-
-
-@router.get("/apps/assistant/now")
-def assistant_now(request: Request):
-    from core.chat import builds as chat_builds
-    from core.chat import routes as chat_routes
-    from database import get_current_user_id
-
-    if not chat_builds.ready():
-        chat_routes.sweep_chain(get_current_user_id())  # a merged step starts the next one
-    user = get_current_user_id()
-    builds = chat_routes.builds()
-    return pages.render("assistant_now.html", title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
-                        always_on=builds.always_on(user), stuck=builds.stuck(user),
-                        current="/apps/assistant/now", page_url="/apps/assistant/now")
-
-
-@router.post("/apps/assistant/now/keep-working")
-def assistant_keep_working(on: str = Form("")):
-    """The "Keep Claude working" switch (Studio #69). Switching it on starts the next ready thing at once."""
-    from core.chat import routes as chat_routes
-    from database import get_current_user_id
-
-    user = get_current_user_id()
-    chat_routes.builds().set_setting(user, "keep_working", "1" if on == "1" else "0")
-    if on == "1":
-        chat_routes.sweep_idle(user)
-    return RedirectResponse(url="/apps/assistant/now", status_code=303)
-
-
-@router.post("/apps/assistant/now/codex-handoff")
-def assistant_codex_handoff(build_id: int = Form(0)):
-    """Claude's out: one tap pauses it and queues what it couldn't finish for Codex (or one build, given its ID)."""
-    from core.chat import routes as chat_routes
-    from database import get_current_user_id
-
-    try:
-        if build_id:
-            chat_routes.builds().handoff_after_limit(get_current_user_id(), build_id)
-        else:
-            chat_routes.builds().handoff_all(get_current_user_id())
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return RedirectResponse(url="/apps/assistant/now", status_code=303)
-
-
-@router.post("/apps/assistant/now/unstick")
-def assistant_unstick():
-    """Claude was out: its fast failures stop counting, so Always on picks those things up again."""
-    from core.chat import routes as chat_routes
-    from database import get_current_user_id
-
-    chat_routes.builds().forgive_quick_failures(get_current_user_id())
-    return RedirectResponse(url="/apps/assistant/now", status_code=303)
-
-
-@router.post("/apps/assistant/now/credits-reminder")
-def assistant_credits_reminder():
-    """He has turned usage credits off (or doesn't want the reminder): hide it."""
-    from core.chat import routes as chat_routes
-    from database import get_current_user_id
-
-    chat_routes.builds().set_setting(get_current_user_id(), "credits_reminder", "dismissed")
-    return RedirectResponse(url="/apps/assistant/now", status_code=303)
-
-
-@router.get("/apps/assistant/now/api")
-def assistant_now_api(request: Request):
-    return now_list(request)
-
-
-@router.post("/apps/assistant/now/answer")
-def assistant_now_answer(project_id: int = Form(...), answer: str = Form("")):
-    """Answer a project's question from the Now screen (the same path as Ask Dieter and assistant_answer)."""
-    from core.notify import routes as notify_routes
-
-    try:
-        board_store().answer(notify_routes.store(), project_id, answer, start=project_builds.start_after_answer)
-    except board.Invalid as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return RedirectResponse(url="/apps/assistant/now", status_code=303)
+@router.api_route("/apps/assistant/now", methods=["GET"])
+@router.api_route("/apps/assistant/now/{rest:path}", methods=["GET", "POST"])
+def assistant_now_moved(rest: str = ""):
+    """Now moved to Studio (Studio #75): old bookmarks, pushes and forms land there (307 keeps a form's POST)."""
+    return RedirectResponse(url="/apps/issues/now" + (f"/{rest}" if rest else ""), status_code=307)
 
 
 @router.get("/apps/assistant/projects")
@@ -243,6 +157,87 @@ def assistant_reading_page(request: Request, show: str = ""):
     store = reading.ReadingStore(_db())
     return pages.reading_page(books=store.books(), show=show if show in reading.STATUSES else "",
                               suggestions=store.suggestions())
+
+
+@router.get("/apps/assistant/usage")
+def assistant_usage_page(request: Request):
+    monitor = usage_monitor()
+    user_id = get_current_user_id()
+    capabilities = monitor.capabilities()
+    providers = []
+    for key in ("anthropic", "openai", "google"):
+        capability = capabilities[key]
+        current = [_usage_view(row) for row in monitor.current(user_id, key)]
+        history = [_usage_view(row) for row in monitor.history(user_id, key, limit=20)]
+        saved = monitor.store.warning_settings(user_id, key)
+        warnings = {period: {threshold: saved.get((period, threshold), True) for threshold in (50, 25, 10)}
+                    for period in capability["freshness"] if period != "credits"}
+        providers.append({"key": key, "label": capability["label"], "readings": current,
+                          "history": history, "warnings": warnings,
+                          "summary": monitor.provider_summary(user_id, key),
+                          "unsupported": capability["unsupported"]})
+    return pages.usage_page(providers=providers, capabilities=capabilities)
+
+
+@router.post("/apps/assistant/usage/snapshot")
+def assistant_usage_snapshot(provider: str = Form("openai"), product: str = Form("shared_agent_pool"),
+                             usage_kind: str = Form(""), period_kind: str = Form(...), product_pool: str = Form(...),
+                             remaining_percent: str = Form(""), reset_at: str = Form(""),
+                             credit_balance: str = Form(""), credit_unit: str = Form("credits"),
+                             availability: str = Form("current"), unavailable_reason: str = Form("")):
+    try:
+        reset = datetime.fromisoformat(reset_at).astimezone().timestamp() if reset_at else None
+        usage_monitor().record_snapshot(get_current_user_id(), {
+            "provider": provider, "source_kind": "manual_web", "product": product,
+            "usage_kind": usage_kind or ("purchased_credits" if period_kind == "credits" else "allowance"),
+            "product_pool": product_pool,
+            "period_kind": period_kind, "remaining_percent": remaining_percent or None,
+            "reset_at": reset, "credit_balance": credit_balance or None,
+            "credit_unit": credit_unit if period_kind == "credits" and credit_balance else None,
+            "availability": availability, "unavailable_reason": unavailable_reason,
+        })
+    except (InvalidSnapshot, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url="/apps/assistant/usage", status_code=303)
+
+
+@router.post("/apps/assistant/usage/warnings")
+def assistant_usage_warnings(period_kind: str = Form(...), threshold_50: str = Form(""),
+                             threshold_25: str = Form(""), threshold_10: str = Form(""),
+                             provider: str = Form("openai"), product: str = Form("shared_agent_pool"),
+                             product_pool: str = Form("*")):
+    usage_monitor().configure_warnings(get_current_user_id(), provider, period_kind,
+                                       {50: bool(threshold_50), 25: bool(threshold_25), 10: bool(threshold_10)},
+                                       product=product, product_pool=product_pool)
+    return RedirectResponse(url="/apps/assistant/usage", status_code=303)
+
+
+@router.post("/api/usage/snapshots")
+async def usage_snapshot_api(request: Request):
+    """Accept one normalized, manually copied reading from the optional PC helper."""
+    from fastapi.responses import JSONResponse
+    from database import reset_current_user_id, set_current_user_id
+
+    auth = request.headers.get("authorization", "")
+    token_value = auth[7:] if auth.lower().startswith("bearer ") else ""
+    user_id, error = repo_store().authorize_request(token_value, "usage_snapshot")
+    if error == "rate_limited":
+        return JSONResponse({"error": "Wait a moment before sending another reading."}, status_code=429,
+                            headers={"Retry-After": "2"})
+    if not user_id:
+        return JSONResponse({"error": "Not allowed."}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "Send JSON."}, status_code=400)
+    user_token = set_current_user_id(user_id)
+    try:
+        reading = usage_monitor().record_snapshot(user_id, body)
+        return {"saved": True, "snapshot_id": reading["id"], "freshness": reading["freshness"]}
+    except InvalidSnapshot as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    finally:
+        reset_current_user_id(user_token)
 
 
 @router.post("/apps/assistant/reading/suggestions/{suggestion_id}")
@@ -345,10 +340,13 @@ def project_detail(request: Request, project_id: int):
     todos = [pages.todo_view(dict(r)) for r in _db().get_scheduler_items(status="open", limit=100)
              if dict(r).get("project_id") == project_id]
     lives_in = repo_store().lives_in(project_id)
+    from core import project_prompts
+
     return pages.project_page(project=project, actions=actions, goals=dicts_from_rows(_db().get_weekly_goals(project_id)),
                               blockers=dicts_from_rows(_db().get_blockers(project_id)), notes=notes, todos=todos,
                               home={"lives_in": lives_in, "label": repos.label_for(lives_in)},
-                              activity=repo_store().last_activity(project_id) if lives_in != repos.HOME else None)
+                              activity=repo_store().last_activity(project_id) if lives_in != repos.HOME else None,
+                              prompt=project_prompts.for_project(_db(), project))
 
 
 @router.post("/projects/{project_id}/lives-in")

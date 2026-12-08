@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
-from apps.assistant import connector, reading
+from apps.assistant import clock, connector, reading, routes
 from core.connector.tools import ToolError
 from database import reset_current_user_id, set_current_user_id
 
@@ -73,6 +73,128 @@ class AssistantTests(unittest.TestCase):
         page = self.client.get("/apps/assistant").text
         self.assertIn("Call the mechanic", page)
         self.assertIn('action="/scheduler/create"', page)
+
+    def test_usage_page_records_verified_readings_and_keeps_users_separate(self):
+        page = self.client.get("/apps/assistant/usage")
+        self.assertEqual(200, page.status_code)
+        self.assertIn("No verified readings yet", page.text)
+        response = self.client.post("/apps/assistant/usage/snapshot", data={
+            "period_kind": "rolling", "product_pool": "Shared agent pool",
+            "remaining_percent": "42.5", "reset_at": "", "availability": "current",
+        }, follow_redirects=False)
+        self.assertEqual(303, response.status_code)
+        page = self.client.get("/apps/assistant/usage").text
+        self.assertIn("42.5% remaining", page)
+        self.assertIn("Shared agent pool", page)
+        self.assertIn("Manual Usage/Analytics reading", page)
+
+        other = self.db.create_user(f"usage-{uuid.uuid4().hex[:8]}@example.com", "Other", "x", "member")
+        token = set_current_user_id(other)
+        try:
+            self.assertEqual([], routes.usage_monitor().current(other, "openai"))
+        finally:
+            reset_current_user_id(token)
+
+    def test_usage_form_validates_and_saves_warning_choices(self):
+        bad = self.client.post("/apps/assistant/usage/snapshot", data={
+            "period_kind": "rolling", "product_pool": "Shared pool",
+            "remaining_percent": "101", "availability": "current",
+        })
+        self.assertEqual(400, bad.status_code)
+        response = self.client.post("/apps/assistant/usage/warnings", data={
+            "period_kind": "weekly", "threshold_50": "on", "threshold_10": "on",
+        }, follow_redirects=False)
+        self.assertEqual(303, response.status_code)
+        saved = routes.usage_monitor().store.warning_settings(self.user_id, "openai")
+        self.assertEqual(True, saved[("weekly", 50)])
+        self.assertEqual(False, saved[("weekly", 25)])
+
+    def test_usage_page_groups_providers_and_accepts_claude_readings(self):
+        response = self.client.post("/apps/assistant/usage/snapshot", data={
+            "provider": "anthropic", "product": "claude_code", "usage_kind": "allowance",
+            "period_kind": "weekly", "product_pool": "Claude Code", "remaining_percent": "55",
+            "availability": "current",
+        }, follow_redirects=False)
+        self.assertEqual(303, response.status_code)
+        page = self.client.get("/apps/assistant/usage").text
+        self.assertIn("At a glance", page)
+        self.assertIn("Claude Code", page)
+        self.assertIn("55.0% remaining", page)
+        self.assertIn("OpenAI", page)
+        self.assertIn("Claude Code <code>/status</code>", page)
+        self.assertIn("keeps Claude chat and Claude Code separate", page)
+        self.assertIn("Gemini", page)
+        self.assertIn("Not connected", page)
+        self.assertNotIn(">0% remaining<", page)
+
+    def test_usage_device_endpoint_authenticates_validates_and_rate_limits(self):
+        device_user = self.db.create_user(f"device-{uuid.uuid4().hex[:8]}@example.com", "Device User", "x", "member")
+        user_context = set_current_user_id(device_user)
+        try:
+            token = routes.repo_store().create_token("Usage helper")
+            another = routes.repo_store().create_token("Other helper")
+        finally:
+            reset_current_user_id(user_context)
+        self.client.cookies.clear()
+        reading = {"provider": "openai", "source_kind": "manual_cli", "product_pool": "Shared agent pool",
+                   "period_kind": "weekly", "remaining_percent": 64}
+        self.assertEqual(401, self.client.post("/api/usage/snapshots", json=reading).status_code)
+        headers = {"Authorization": f"Bearer {token}"}
+        saved = self.client.post("/api/usage/snapshots", json=reading, headers=headers)
+        self.assertEqual(200, saved.status_code)
+        self.assertTrue(saved.json()["saved"])
+        self.assertEqual(429, self.client.post("/api/usage/snapshots", json=reading, headers=headers).status_code)
+
+        bad = dict(reading, remaining_percent=101)
+        self.assertEqual(400, self.client.post("/api/usage/snapshots", json=bad,
+                                               headers={"Authorization": f"Bearer {another}"}).status_code)
+
+    def test_todo_tool_uses_arizona_date_after_utc_midnight(self):
+        from unittest import mock
+        from zoneinfo import ZoneInfo
+
+        utc_time = datetime(2026, 12, 8, 1, 0, tzinfo=ZoneInfo("UTC"))
+        with mock.patch.dict("os.environ", {"APP_TIMEZONE": "America/Phoenix"}), \
+                mock.patch.object(clock, "datetime", wraps=datetime) as fake_datetime:
+            fake_datetime.now.side_effect = lambda zone=None: utc_time.astimezone(zone) if zone else utc_time
+            self.assertEqual(connector.list_todos({})["today"], "2026-12-07")
+
+    def test_todo_link_opens_work_and_drives_notifications(self):
+        from unittest import mock
+
+        today = self.api.app_today()
+        todo = connector.add_todo({"title": "Label the run", "date": today.isoformat(),
+                                   "url": "/apps/trainer/labels"})
+        self.assertEqual(todo["url"], "/apps/trainer/labels")
+        page = self.client.get("/apps/assistant").text
+        self.assertIn('<a href="/apps/trainer/labels">Label the run</a>', page)
+        with mock.patch.object(self.api.notify_routes.store(), "post") as post:
+            self.api._tick_todos(self.user_id)
+        matching = [call for call in post.call_args_list if call.args[2].startswith(f"todo:{todo['id']}:")]
+        self.assertEqual(matching[0].kwargs["url"], "/apps/trainer/labels")
+        overdue = self.api._notify_overdue_todos(self.user_id, False)
+        self.assertNotIn("Label the run", [item["title"] for item in overdue])
+        connector.update_todo({"todo_id": todo["id"], "date": (today - timedelta(days=1)).isoformat()})
+        overdue = self.api._notify_overdue_todos(self.user_id, False)
+        self.assertEqual(next(item["url"] for item in overdue if item["title"] == "Overdue: Label the run"),
+                         "/apps/trainer/labels")
+        with self.assertRaises(ToolError):
+            connector.update_todo({"todo_id": todo["id"], "url": "javascript:alert(1)"})
+
+    def test_completing_and_reopening_todo_updates_its_notification(self):
+        today = self.api.app_today()
+        todo = connector.add_todo({"title": "Pick screenshots", "date": today.isoformat()})
+        self.api._tick_todos(self.user_id)
+        key = f"todo:{todo['id']}:{today.isoformat()}"
+        store = self.api.notify_routes.store()
+        self.assertIsNotNone(store.item(self.user_id, key))
+        self.assertIn(f'action="/scheduler/{todo["id"]}/complete"', self.client.get("/").text)
+
+        response = self.client.post(f"/scheduler/{todo['id']}/complete", data={"next": "/"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNotNone(store.item(self.user_id, key)["done_at"])
+        connector.complete_todo({"todo_id": todo["id"], "done": False})
+        self.assertIsNone(store.item(self.user_id, key)["done_at"])
 
     def test_projects_through_tools_and_pages(self):
         self.name = f"Garden shed {uuid.uuid4().hex[:6]}"

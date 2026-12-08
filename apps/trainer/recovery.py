@@ -19,7 +19,7 @@ import time
 from datetime import date, timedelta
 from urllib.parse import quote
 
-from . import clock, speed
+from . import clock, injuries, speed
 
 BIG_POINTS = 150
 BIG_WITHIN_DAYS = 2
@@ -98,6 +98,14 @@ def _open(conn, user_id):
                         "AND closed_at IS NULL ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
 
 
+def open_checkin(db, user_id):
+    """The check-in still waiting for his answer, or None."""
+    if not user_id:
+        return None
+    row = _open(ensure(db), user_id)
+    return dict(row) if row else None
+
+
 def ask_url(question):
     """Trainer, with Ask Dieter opening on Dieter's question (core/shell/dock.html reads dieter_asks)."""
     return "/apps/trainer?dieter_asks=" + quote(question)
@@ -116,11 +124,13 @@ def check(db, notify, user_id, today=None, now=None, races=None):
         what = run["summary"] or "speed session"
         question = f"How are you recovering from {_day_word(run['day'], today)} {what}?"
         return _ask(db, conn, notify, user_id, "big_effort", [r["id"] for r in fresh], question, now)
-    last = conn.execute("SELECT asked_at FROM tr_recovery_checkins WHERE user_id = ? ORDER BY id DESC LIMIT 1",
-                        (user_id,)).fetchone()
-    if _open(conn, user_id) or (last and now - last["asked_at"] < EVERY_DAYS * 86400):
+    # Two days from the last time he was asked OR answered (Dec 7: he answered an old question, and the 2-day one
+    # came 18 minutes later because it only counted from when the old one was asked).
+    last = conn.execute("SELECT MAX(asked_at, COALESCE(answered_at, 0)) AS at FROM tr_recovery_checkins "
+                        "WHERE user_id = ? ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
+    if _open(conn, user_id) or (last and now - last["at"] < EVERY_DAYS * 86400):
         return None
-    since = (date.fromtimestamp(last["asked_at"]) if last else today - timedelta(days=EVERY_DAYS))
+    since = (date.fromtimestamp(last["at"]) if last else today - timedelta(days=EVERY_DAYS))
     ran = [r for r in speed.recent(db, user_id, limit=5, races=races) if date.fromisoformat(str(r["day"])) >= since]
     if not ran:
         return None
@@ -163,6 +173,13 @@ def save(db, notify, user_id, answer, read="", where=""):
                            (user_id, now, now, answer, read, " ".join(str(where or "").split())[:200]))
         checkin_id = cur.lastrowid
     db._commit()
+    # Recovery stays the familiar check-in record. Symptom-bearing answers also
+    # become first-class evidence; a repeat adapter call is harmless by source id.
+    if read in ("sore", "hurting") or where:
+        injuries.record(db, user_id, answer, "recovery_checkin", reported_at=now,
+                        source_id=str(checkin_id), body_location=where,
+                        symptom=read if read in ("sore", "hurting") else "soreness",
+                        observed_precision="unknown", uncertainty="Observed time was not stated.")
     if notify is not None:
         notify.done(user_id, f"recovery:{checkin_id}")
     return checkin_id

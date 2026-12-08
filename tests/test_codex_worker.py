@@ -94,8 +94,8 @@ class WorkerTests(unittest.TestCase):
                                           "DIETER_DEVICE_TOKEN": "device"}), \
                 mock.patch.object(worker.urllib.request, "urlopen", open_request):
             self.assertEqual(worker.checkin(), (9, "", "dieter-research"))
-        self.assertEqual(sent[0]["capabilities"], {"dieter_repo": True,
-                         "local_repos": ["dieter-research"], "dieter_connector": True})
+        self.assertEqual(sent[0], {"dieter_repo": True, "local_repos": ["dieter-research"],
+                                  "dieter_connector": True})
         self.assertNotIn("private", json.dumps(sent))
 
     def runner(self, reply=True, codex_out=""):
@@ -111,13 +111,20 @@ class WorkerTests(unittest.TestCase):
         return run
 
     def test_a_build_runs_codex_in_its_own_worktree_and_cleans_up(self):
+        ordinary = self.runner()
+        def run(cmd, cwd, env=None, **kw):
+            if cmd[:3] == ["gh", "auth", "token"]:
+                self.calls.append((cmd, env, kw))
+                return Done(out="gho_dieter\n")
+            return ordinary(cmd, cwd, env, **kw)
         with mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "t"}):
-            self.assertEqual(worker.build(7, self.runner(), "t"), "replied")
+            self.assertEqual(worker.build(7, run, "t"), "replied")
         cmds = [c[0] for c in self.calls]
         codex = next(c for c in self.calls if c[0][0] == "codex")
         self.assertIn("--dangerously-bypass-approvals-and-sandbox", codex[0])
         self.assertEqual(codex[2]["input"], "Do the build.")
         self.assertEqual(codex[1]["BUILD_ID"], "7")
+        self.assertEqual(codex[1]["GH_TOKEN"], "gho_dieter")
         self.assertTrue(any(c[-1] == "fetch" for c in cmds))
         self.assertTrue(any(c[-1] == "reply" for c in cmds))
         self.assertTrue(any(c[:3] == ["git", "worktree", "remove"] for c in cmds))

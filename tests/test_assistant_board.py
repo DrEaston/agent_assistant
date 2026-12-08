@@ -33,6 +33,15 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(panels["Beta"]["latest"], "Drafted the intro")
         self.assertEqual(panels["Alpha"]["waiting_label"], "Ready to pick up")
 
+    def test_project_can_record_worker_requirements_without_waiting_on_him(self):
+        saved = self.board.set_execution_requirements(self.alpha, ["pc_repo", "dieter_connector", "pc_repo"])
+        self.assertEqual(saved, ["dieter_connector", "pc_repo"])
+        state = self.board.state(self.alpha)
+        self.assertEqual(state["waiting_on"], "nobody")
+        self.assertEqual(state["execution_requirements_json"], '["dieter_connector", "pc_repo"]')
+        with self.assertRaises(board.Invalid):
+            self.board.set_execution_requirements(self.alpha, ["any_path"])
+
     def test_a_question_waits_on_him_until_he_answers(self):
         self.board.ask(self.notify, self.beta, "Which journal should the draft target?")
         first = self.board.panels()[0]
@@ -56,6 +65,14 @@ class BoardTests(unittest.TestCase):
         self.board.answer(self.notify, self.beta, "Merged it")
         self.assertEqual([p["title"] for p in self.notify.posted(1)], ["Alpha: Ship it?"])
 
+    def test_a_handoff_waits_on_him_and_posts_a_link_and_push(self):
+        self.board.handoff(self.notify, self.alpha, "Review the outline")
+        state = self.board.state(self.alpha)
+        self.assertEqual((state["waiting_on"], state["waiting_note"]), ("you", "Review the outline"))
+        posted = self.notify.posted(1)
+        self.assertEqual(posted[0]["title"], "Alpha: Review the outline")
+        self.assertEqual((posted[0]["url"], posted[0]["push"]), (f"/projects/{self.alpha}", 1))
+
     def test_claude_reports_and_bad_input(self):
         self.board.report("Opened #103: the board page.", self.alpha)
         self.assertEqual(self.board.last_runs()[0]["summary"], "Opened #103: the board page.")
@@ -63,6 +80,16 @@ class BoardTests(unittest.TestCase):
                     lambda: self.board.set_waiting(self.alpha, "someone"), lambda: self.board.set_waiting(999, "you")):
             with self.assertRaises(board.Invalid):
                 bad()
+
+    def test_a_question_closes_when_the_project_stops_waiting_on_him(self):
+        # Dec 7: a logged session set the project to "nobody" but its question stayed on Now and For you.
+        self.board.ask(self.notify, self.alpha, "Run it on the laptop?")
+        self.board.ask(self.notify, self.beta, "Which journal?")
+        self.assertEqual(len(self.notify.posted(1)), 2)
+        self.board.set_waiting(self.alpha, "nobody", "Claude did it on the laptop.")
+        self.assertEqual([p["title"] for p in self.notify.posted(1)], ["Beta: Which journal?"])  # only that project's
+        self.board.set_waiting(self.beta, "you", "Still his call")
+        self.assertEqual(len(self.notify.posted(1)), 1)  # waiting on him: the question stays
 
     def test_another_persons_board_is_their_own(self):
         self.board.ask(self.notify, self.alpha, "Ship it?")
@@ -188,7 +215,7 @@ class LogSessionTests(unittest.TestCase):
         out = self.connector.log_session({"project": "Trainer", "status": "started"})
         self.assertTrue(out["started"])
         self.assertEqual([r["project"] for r in self.connector.board().running_sessions()], ["Trainer"])
-        from apps.assistant import now
+        from core import now
         data = now.build_now(builds=[], for_you=[], questions=[], startables=[],
                              sessions=self.connector.board().running_sessions())
         self.assertEqual(data["running"][0]["title"], "Claude session: Trainer")

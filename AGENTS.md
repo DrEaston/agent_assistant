@@ -5,6 +5,8 @@ never only in one agent's private memory or chat history.
 
 ## Read first
 
+- **`docs/mission.md`**: what Dieter is for and what it isn't. Check new work against it.
+
 - **`CLAUDE.md`** is this repository's instructions for every agent, not only Claude: how a change works (branch,
   tests, pull request, merge once `ci` passes, deploy), intake for new features, where things live, and the rules.
   Where it says "Claude", read "you".

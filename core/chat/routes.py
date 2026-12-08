@@ -6,7 +6,6 @@ Sending is safe to repeat: the page gives each message an id and resends it afte
 dropped signal); a message already answered gets the same answer back, one already saved is answered once.
 """
 
-import inspect
 import re
 import time
 from pathlib import Path
@@ -287,19 +286,11 @@ def build_stop(build_id: int, request: Request):
 
 # The claude-chat workflow's calls (public paths: they check DIETER_BUILD_TOKEN, never a session).
 @router.post("/chat/api/codex/checkin")
-async def codex_checkin(request: Request, x_dieter_build: str = Header("")):
+def codex_checkin(capabilities: dict = Body(default={}), x_dieter_build: str = Header("")):
     """The Codex worker on his PC: "I'm alive; anything for me?" (docs/codex_fallback_plan.md)."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
-    try:
-        body = await request.json()
-    except (TypeError, ValueError):
-        body = {}
-    worker = builds()
-    # Compatibility for test/rollout adapters implementing the pre-capability interface.
-    if not inspect.signature(worker.codex_work).parameters:
-        return worker.codex_work()
-    return worker.codex_work((body or {}).get("capabilities"))
+    return builds().codex_work(capabilities)
 
 
 @router.get("/chat/api/builds/{build_id}")
@@ -321,6 +312,9 @@ def _apply_project_reply(build, project):
 
         project_builds.apply_reply(_setup["db"], connector.board(), notify_routes.store(), build["project_id"],
                                    project, failed=build["status"] == "failed")
+        if build.get("repo") and build.get("pull_request") and build["status"] != "failed":
+            connector.board().set_waiting(build["project_id"], "you",
+                                          f"Waiting for pull request #{build['pull_request']} to merge.")
     except Exception as exc:
         try:
             from core import errors
@@ -332,6 +326,23 @@ def _apply_project_reply(build, project):
         reset_current_user_id(token)
 
 
+def _log_report_outcome(build, failed, has_pr):
+    """Close the decision log row for this report's build (core/executive). Never raises."""
+    from database import reset_current_user_id, set_current_user_id
+
+    token = set_current_user_id(build["user_id"])
+    try:
+        from core.executive import store as executive
+
+        executive.record_outcome(_setup["db"], "report", build["report_id"],
+                                 "failed" if failed else ("pull_request" if has_pr else "finished"),
+                                 "build didn't finish" if failed else "", build["id"])
+    except Exception:
+        pass
+    finally:
+        reset_current_user_id(token)
+
+
 def _apply_report_reply(build, reply):
     """A build started from a Studio report replied: leave its result (pull request, what changed, next step) as a
     note on that report, so the report shows it without opening the chat. Never raises."""
@@ -339,9 +350,10 @@ def _apply_report_reply(build, reply):
         from database import reset_current_user_id, set_current_user_id
 
         text = " ".join(str(reply or "").split())
+        failed = build["status"] == "failed"
+        _log_report_outcome(build, failed, bool(build.get("pull_request")))
         if not text:
             return
-        failed = build["status"] == "failed"
         pr = build.get("pull_request")
         head = "Claude Code couldn't finish" if failed else "Claude Code replied"
         head += f" (pull request #{pr})" if pr else ""
@@ -408,13 +420,14 @@ def _ask_from_report_reply(build, reply, question):
         return None
 
 
-REPORT_STATUSES = ("done", "waiting", "in_progress")
+REPORT_STATUSES = ("done", "waiting", "in_progress", "needs_session")
 
 
-def _apply_report_status(build, report_status, note, asked):
+def _apply_report_status(build, report_status, note, asked, merged_pull_request=None, execution_requirements=None):
     """A report build says where the report stands: "done" (all of it is live; only when this build has no pull request
     of its own still open), "waiting" (only if a question for him is open: asked is that question; otherwise the report
-    stays In progress, because a next step that's a Claude session isn't his), or "in_progress". Never raises."""
+    stays In progress), legacy "needs_session" (treated as agent work), or "in_progress". Never
+    raises."""
     status = str(report_status or "").strip().lower()
     if status not in REPORT_STATUSES:
         return None
@@ -430,12 +443,19 @@ def _apply_report_status(build, report_status, note, asked):
             if not report:
                 return None
             if status == "done":
-                if build.get("pull_request"):
+                if build.get("pull_request") and str(build["pull_request"]) != str(merged_pull_request or ""):
                     return None  # its own pull request isn't merged yet: not done
                 store.set_status(report["id"], "done", note or "Claude Code found everything on this report live.")
                 return "done"
             if status == "waiting" and asked:
                 return "waiting"  # ask() already set it
+            if execution_requirements is not None:
+                store.set_execution_requirements(report["id"], execution_requirements)
+            if status == "needs_session":
+                store.set_execution_requirements(report["id"], ["pc_repo"])
+                store.set_status(report["id"], "in_progress",
+                                 note or "The next step needs a capable worker on the PC.")
+                return "in_progress"
             if report["status"] == "waiting" and not report.get("open_questions"):
                 store.set_status(report["id"], "in_progress", note or "Next step is Claude's, not his.")
             elif note:
@@ -455,7 +475,16 @@ def sweep_chain(user_id):
     try:
         from apps.issues import routes as issues_routes
 
-        builds().chain_sweep(user_id, issues_routes.chain_next)
+        def after_merge(build):
+            if build.get("report_done_after_merge"):
+                note = str(build.get("report_done_note") or "").strip()
+                issues_routes.store().set_status(
+                    build["report_id"], "done",
+                    note or f"Pull request #{build['pull_request']} merged. Reopen if the change does not work live.")
+                return False
+            return issues_routes.chain_next(build["report_id"])
+
+        builds().chain_sweep(user_id, after_merge)
     except Exception as exc:
         _log("chain next step", exc)
 
@@ -540,23 +569,43 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
         number = int(body.get("pull_request") or 0) or None
     except (TypeError, ValueError):
         number = None
+    row = builds()._row(build_id) or {}
     done = builds().update(build_id, status=str(body.get("status") or ""), reply=str(body.get("reply") or ""),
                            pull_request=number, run_url=str(body.get("run_url") or ""),
                            title=str(body.get("title") or ""), what=str(body.get("what") or ""),
-                           post_ready=_setup["post_ready"] if body.get("tests_passed") else None,
+                           post_ready=_setup["post_ready"] if body.get("tests_passed") or row.get("repo") else None,
                            branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""),
                            progress=str(body.get("progress") or ""), plan_limit=bool(body.get("plan_limit")),
                            limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"))
+    if (done and done.get("report_id") and done.get("pull_request") and done["status"] == "replied"
+            and str(body.get("report_status") or "").strip().lower() == "done"):
+        builds()._set(done["id"], report_done_after_merge=1,
+                      report_done_note=" ".join(str(body.get("status_note") or "").split())[:500])
+        done = builds()._row(done["id"])
     if done and done.get("project_id") and done["status"] in ("replied", "failed"):
         _apply_project_reply(done, body.get("project"))
+        builds().remember_project_state(done["id"])
     if done and done.get("report_id") and body.get("reply") and done["status"] in ("replied", "failed"):
         _apply_report_reply(done, body.get("reply"))
         if done["status"] == "replied":
             says = str(body.get("report_status") or "").strip().lower()
             asked = None if says in ("done", "in_progress") else \
                 _ask_from_report_reply(done, body.get("reply"), body.get("question"))
-            _apply_report_status(done, says, body.get("status_note"), asked)
+            _apply_report_status(done, says, body.get("status_note"), asked, body.get("merged_pull_request"),
+                                 body.get("execution_requirements"))
     if done and done["status"] in ("replied", "failed"):
+        # A Codex build can run longer than the worker heartbeat window. Its callback proves the worker is live;
+        # refresh that heartbeat before Always on looks for room, so the next ready item is queued immediately.
+        if done.get("model") == "codex":
+            builds().set_setting(done["user_id"], "codex_seen", time.time())
+        try:
+            from apps.issues import merges
+            from core.notify import routes as notify_routes
+            if number:
+                merges.sync_pull(notify_routes.store(), done["user_id"], number)
+            merges.sync(notify_routes.store(), done["user_id"])
+        except Exception as exc:
+            _log("held pull request notifications", exc)
         sweep_chain(done["user_id"])
         sweep_idle(done["user_id"])
     return {"ok": True, "status": done["status"]} if done else JSONResponse({"error": "No such build."}, status_code=404)

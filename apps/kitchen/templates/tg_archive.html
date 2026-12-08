@@ -1,0 +1,52 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}{{ archive.title }}{% endblock %}
+{% block content %}
+{% if archive.private %}
+{{ ui.page_header(archive.title ~ " " ~ archive.dinner.year, crumbs=(("Kitchen", "/apps/recipes"),), sub=archive.dinner_label) }}
+{% else %}
+{{ ui.page_header("The Menu", sub=archive.dinner_label) }}
+{% endif %}
+<main class="wrap">
+  {% if archive.private %}
+  {% call ui.banner() %}Archived: this is how Thanksgiving was planned, saved {{ saved_at }}. Nothing here changes any more.{% endcall %}
+  {% endif %}
+
+  {% call ui.section("Menu") %}
+  <div class="card flush">
+    {% for course in archive.courses %}
+    <div class="list-row"><div class="grow stack">
+      <strong>{{ course.label }}</strong>
+      {% for d in course.dishes %}
+      <div class="row spread">
+        <a href="/thanksgiving/menu/{{ d.id }}">{{ d.name }}</a>
+        {% if d.cook %}<span class="small muted">{{ d.cook }}</span>{% endif %}
+      </div>
+      {% if d.blurb %}<span class="small muted">{{ d.blurb }}</span>{% endif %}
+      {% endfor %}
+    </div></div>
+    {% endfor %}
+  </div>
+  {% endcall %}
+
+  {% if archive.private and archive.days %}
+  {% call ui.section("How the days went") %}
+  {% if archive.cooks %}<p class="small muted">Cooks: {{ archive.cooks }}</p>{% endif %}
+  {% for day in archive.days %}
+  <h3>{{ day.label }} <span class="small muted">{{ day.subtitle }}</span></h3>
+  <div class="card flush">
+    {% for t in day.tasks %}
+    <div class="list-row">
+      <span class="small muted">{{ t.time }}</span>
+      <div class="grow stack">
+        <span>{{ t.title }}</span>
+        <span class="small muted"><a href="/thanksgiving/menu/{{ t.dish_id }}">{{ t.dish }}</a>{% if t.length %} · {{ t.length }}{% endif %}{% if t.cook %} · {{ t.cook }}{% endif %}</span>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endfor %}
+  {% endcall %}
+  {% endif %}
+</main>
+{% endblock %}

@@ -9,14 +9,13 @@ notifications like any app's, even with Dieter closed.
 - What's pushed: posted notifications marked push (core/notify/store.py), once each. Quiet hours (QUIET_FROM to
   QUIET_TO, his time zone): they wait and go out in the morning. An item that's done or dismissed before then never
   goes out.
-- Sending: right after an item is posted (in the background, never holding up a page), and every hour from the clock
-  (core/notify/routes.py, /cron/notify-tick) for anything that waited.
+- Sending: right after an item is posted, before that request returns, and every hour from the clock
+  (core/notify/routes.py, /cron/notify-tick) for anything that waited. Push failures never fail the request.
 """
 
 import base64
 import json
 import os
-import threading
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -165,10 +164,10 @@ class Push:
         self.db._commit()
 
     def soon(self):
-        """Send what's due now, in the background (after something was posted)."""
+        """Send what's due now before the posting request returns."""
         if not available():
             return
-        threading.Thread(target=lambda: _quietly(self.send_due), daemon=True).start()
+        _quietly(self.send_due)
 
 
 def _quietly(fn):
@@ -185,7 +184,8 @@ def _webpush(subscription, payload):
 
     try:
         response = webpush(subscription_info=subscription, data=payload, vapid_private_key=Vapid.from_pem(_pem().encode()),
-                           vapid_claims={"sub": CONTACT}, ttl=12 * 3600, timeout=10)
+                           vapid_claims={"sub": CONTACT}, ttl=12 * 3600, timeout=10,
+                           headers={"Urgency": "high"})
         return getattr(response, "status_code", 201)
     except WebPushException as exc:
         return getattr(getattr(exc, "response", None), "status_code", 0) or 0

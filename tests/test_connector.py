@@ -274,7 +274,13 @@ class ConnectorFlowTests(unittest.TestCase):
         self.assertIn("older than Dieter", used["content"][-1]["text"])
         from core.notify import routes as notify_routes
         items = notify_routes.store().for_you(self.user_id)
-        self.assertTrue(any("Claude's Dieter tools are out of date" in i["title"] for i in items))
+        mine = [i for i in items if "Claude's Dieter tools are out of date" in i["title"]]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["url"], "/notifications")
+        # Reconnecting (a fresh tool list) closes it.
+        self.rpc(token, "tools/list")
+        items = notify_routes.store().for_you(self.user_id)
+        self.assertFalse(any("Claude's Dieter tools are out of date" in i["title"] for i in items))
 
     def rpc(self, token, method, params=None, msg_id=1):
         return self.client.post("/mcp", headers={"Authorization": f"Bearer {token}"},
@@ -391,14 +397,10 @@ class ConnectorFlowTests(unittest.TestCase):
                                 json={"jsonrpc": "2.0", "method": "notifications/initialized"})
         self.assertEqual(note.status_code, 202)
         names = {t["name"] for t in self.rpc(token, "tools/list").json()["result"]["tools"]}
-        self.assertTrue({"kitchen_get_shopping_list", "kitchen_finish_shopping_list", "thanksgiving_get_plan",
-                         "thanksgiving_finish_trip", "thanksgiving_change_plan", "dieter_open_page"} <= names)
-        proposal = self.tool(token, "thanksgiving_propose_recipe_change", dish="Gravy", reason="Richer",
-                             notes="Make it the day before.")
-        # This user has no Thanksgiving plan yet (test_thanksgiving_tools covers one that does)
-        self.assertIn("no Thanksgiving plan", proposal.get("error", ""))
-        link = self.tool(token, "dieter_open_page", page="thanksgiving.shopping")
-        self.assertTrue(link["link"].endswith("/thanksgiving/shopping"))
+        self.assertTrue({"kitchen_get_shopping_list", "kitchen_finish_shopping_list", "kitchen_thanksgiving_archive",
+                         "dieter_open_page"} <= names)
+        link = self.tool(token, "dieter_open_page", page="kitchen.thanksgiving")
+        self.assertTrue(link["link"].endswith("/thanksgiving"))
         self.assertEqual(self.rpc(token, "tools/call", {"name": "music_play"}).json()["error"]["code"], -32602)
         self.assertEqual(self.rpc(token, "nope/nope").json()["error"]["code"], -32601)
         self.assertEqual(self.client.get("/mcp").status_code, 405)
@@ -477,67 +479,27 @@ class ConnectorFlowTests(unittest.TestCase):
             .issue("someone", other, "dieter")["access_token"]
         self.assertIn("no shopping list", self.tool(theirs, "kitchen_get_shopping_list", list_id=mine["id"])["error"])
 
-    def test_thanksgiving_tools(self):
-        self.sign_in()
-        self.client.get("/thanksgiving")  # first visit makes the plan
+    def test_thanksgiving_is_archived(self):
+        # Thanksgiving 2026 is over: the planner's tools are gone; one read-only tool shows the saved menu.
+        from apps.kitchen import thanksgiving_archive as archive
         _, tokens = self.connect()
         token = tokens["access_token"]
-        plan = self.tool(token, "thanksgiving_get_plan")
-        self.assertIn("Dinner:", plan)
-        self.assertIn("Pumpkin pie", plan)
-        pie = self.tool(token, "thanksgiving_get_dish", dish="pumpkin")
-        self.assertEqual(pie["name"], "Pumpkin pie")
-        self.assertTrue(pie["steps"])
-        listing = self.tool(token, "thanksgiving_add_to_shopping_list", items=["1 pint heavy whipping cream"])
-        items = {i["text"]: i for a in listing["aisles"] for i in a["items"]}
-        cream = items["1 pint heavy whipping cream"]
-        self.assertEqual(cream["state"], "to buy")
-        others = [i["key"] for i in items.values() if i["key"] != cream["key"]]
-        after = self.tool(token, "thanksgiving_finish_trip", next_trip=[cream["key"]], got=others[:1],
-                          dont_need=others[1:2])
-        states = {i["key"]: i["state"] for a in after["aisles"] for i in a["items"]}
-        self.assertEqual((states[cream["key"]], states[others[0]], states[others[1]]),
-                         ("on a next-trip list", "in the cart", "don't need"))
-        self.assertEqual(after["next_trip_list"]["items"], 1)
-        # The cream is on the Kitchen list as Thanksgiving's item; buying it there puts it in the cart here.
-        cream_after = {i["key"]: i for a in after["aisles"] for i in a["items"]}[cream["key"]]
-        self.assertTrue(cream_after["kitchen_list_url"].endswith(f"/apps/recipes/grocery-lists/{after['next_trip_list']['id']}"))
-        kitchen = self.tool(token, "kitchen_get_shopping_list", list_id=after["next_trip_list"]["id"])
-        on_kitchen = [i for a in kitchen["aisles"] for i in a["items"]]
-        self.assertEqual([(i["text"], i["from_app"]) for i in on_kitchen],
-                         [("1 pint heavy whipping cream", ["Thanksgiving"])])
-        self.tool(token, "kitchen_check_items", list_id=after["next_trip_list"]["id"], keys=[on_kitchen[0]["key"]])
-        states = {i["key"]: i["state"] for a in self.tool(token, "thanksgiving_get_shopping_list")["aisles"]
-                  for i in a["items"]}
-        self.assertEqual(states[cream["key"]], "in the cart")
-        # Sent back from the Kitchen list: to buy here again.
-        self.tool(token, "kitchen_check_items", list_id=after["next_trip_list"]["id"], keys=[on_kitchen[0]["key"]],
-                  checked=False)
-        self.tool(token, "kitchen_remove_items", list_id=after["next_trip_list"]["id"], keys=[on_kitchen[0]["key"]])
-        states = {i["key"]: i["state"] for a in self.tool(token, "thanksgiving_get_shopping_list")["aisles"]
-                  for i in a["items"]}
-        self.assertEqual(states[cream["key"]], "to buy")
-        back = self.tool(token, "thanksgiving_put_back", keys=[others[1]])
-        self.assertEqual({i["key"]: i["state"] for a in back["aisles"] for i in a["items"]}[others[1]], "to buy")
-        preview = self.tool(token, "thanksgiving_change_plan", preview=True,
-                            actions=[{"type": "dinner", "date": "2026-11-26", "time": "17:00"}])
-        self.assertFalse(preview["applied"])
-        self.assertIn("Thu 5:00 PM", preview["changes"][0])
-        saved = self.tool(token, "thanksgiving_change_plan",
-                          actions=[{"type": "dinner", "date": "2026-11-26", "time": "17:00"}, {"type": "assign"}])
-        self.assertTrue(saved["applied"])
-        self.assertEqual(len(saved["problems"]), 1)
-        self.assertIn("Dinner: Thursday 2026-11-26 17:00", self.tool(token, "thanksgiving_get_plan"))
-        self.assertEqual(self.tool(token, "thanksgiving_undo_last_change"), {"undone": True})
-        self.assertIn("Dinner: Thursday 2026-11-26 16:00", self.tool(token, "thanksgiving_get_plan"))
-        self.assertIn("no recent change", self.tool(token, "thanksgiving_undo_last_change")["error"])
-        proposal = self.tool(token, "thanksgiving_propose_recipe_change", dish="Gravy", notes="Make it the day before.",
-                             reason="Less to do on the day")
-        self.assertTrue(proposal["review_link"].endswith(f"/thanksgiving/menu/{proposal['dish_id']}"))
-        self.assertEqual(proposal["status"], "pending")
-        self.assertNotEqual(self.tool(token, "thanksgiving_get_dish", dish="Gravy")["notes"], "Make it the day before.")
-        self.assertTrue(re.search(r"Not on the Thanksgiving list", self.tool(token, "thanksgiving_check_items",
-                                                                            keys=["item-nope"])["error"]))
+        names = {t["name"] for t in self.rpc(token, "tools/list").json()["result"]["tools"]}
+        self.assertFalse({n for n in names if n.startswith("thanksgiving_")})
+        self.assertFalse(self.tool(token, "kitchen_thanksgiving_archive")["archived"])  # nothing saved, no service
+        archive.save(self.user_id, {"title": "Thanksgiving", "dinner_at": "2026-11-26T16:00", "cooks": "Me"},
+                     [{"id": 7, "name": "Pumpkin pie", "category": "dessert", "cook": "Me",
+                       "ingredients_text": "1 crust", "instructions_text": "Bake it.", "steps": []}])
+        saved = self.tool(token, "kitchen_thanksgiving_archive")
+        self.assertTrue(saved["archived"])
+        self.assertIn("Pumpkin pie", [d for c in saved["menu"] for d in c["dishes"]])
+        # One dish into the recipe library; a second save gives back the same recipe.
+        first = self.tool(token, "kitchen_save_thanksgiving_recipe", dish="pie")
+        self.assertEqual(first["title"], "Pumpkin pie")
+        self.assertEqual(self.tool(token, "kitchen_save_thanksgiving_recipe", dish="7")["recipe_id"], first["recipe_id"])
+        recipe = self.tool(token, "kitchen_get_recipe", recipe_id=first["recipe_id"])
+        self.assertIn("1 crust", json.dumps(recipe))
+        self.assertIn("No Thanksgiving dish", self.tool(token, "kitchen_save_thanksgiving_recipe", dish="goose")["error"])
 
 
 if __name__ == "__main__":

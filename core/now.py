@@ -12,6 +12,19 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+# What Assistant's Board knows (questions, sessions, last runs, PC projects, answering a question). Assistant adds
+# these at startup with register(); Studio reads them with source(), so neither app imports the other.
+_sources = {}
+
+
+def register(name, fn):
+    _sources[name] = fn
+
+
+def source(name, default=None):
+    return _sources.get(name, default)
+
+
 PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
 # Rough minutes by kind of item (the plan's table); a to-do is his own work, not a hand-off, so it has none.
 MINUTES = {"question": 2, "question_buttons": 1, "recovery": 1, "approval": 1, "change": 3, "plan": 10, "report": 2,
@@ -59,7 +72,7 @@ def _running(builds, now):
     return rows
 
 
-def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away=(), sessions=(), now=None):
+def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away=(), sessions=(), completed=(), now=None):
     """The three sections. builds: running Chat builds; for_you: For you items; questions: the Board's open
     questions ([{project_id, project, question, since}]); startables: add_startable items; away: projects whose
     work lives on his PC and have a next action ([{id, name, next, lives_label}]): Claude's builds can't reach them."""
@@ -95,9 +108,12 @@ def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away
 
     ready = [dict(s, minutes=None) for s in startables if s.get("id") not in running_reports]
     ready.sort(key=lambda s: PRIORITY_RANK.get(s.get("priority"), 1))
+    ready = ready[:3]
+    done = [{"title": b.get("title") or "Chat", "runner": "Codex" if b.get("model") == "codex" else "Claude",
+             "chat_url": f"/chat/{b['chat_id']}", "pull_request": b.get("pull_request")} for b in completed]
     return {"running": running, "needs": needs, "needs_summary": _minutes_text(needs) if needs else "",
             "ready": ready, "runs": list(runs), "pulls": [dict(p) for p in pulls],
-            "away": [dict(a) for a in away]}
+            "away": [dict(a) for a in away], "done": done}
 
 
 # The times of his daily pushes, his time zone (Curtis, Dec 5: up to 3 a day). The hourly clock sends each at the
@@ -143,6 +159,6 @@ def push_digest(push, user_id, data, now, zone):
     if sent_today or not message or message[2] == last:
         return False
     title, body, signature = message
-    push.send(user_id, title, body, "/apps/assistant/now", tag="now-digest")
+    push.send(user_id, title, body, "/apps/issues/now", tag="now-digest")
     push.digest_sent(user_id, day, name, signature)
     return True

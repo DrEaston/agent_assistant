@@ -15,17 +15,18 @@ shows on the report page without any Codex code.
 import json
 from datetime import datetime
 
-STATUSES = ("open", "in_progress", "waiting", "ready_for_review", "done")
+STATUSES = ("open", "in_progress", "needs_session", "waiting", "ready_for_review", "done")
 STATUS_LABELS = {
     "open": "New",
     "triaged": "New",
     "sent": "With Claude",  # sent as a GitHub issue, before Studio stopped doing that
     "in_progress": "In progress",
+    "needs_session": "Needs a session on your laptop",
     "waiting": "Waiting on you",
     "ready_for_review": "Ready to check",
     "done": "Done",
 }
-ACTIVE = ("open", "triaged", "sent", "in_progress", "waiting", "ready_for_review")
+ACTIVE = ("open", "triaged", "sent", "in_progress", "needs_session", "waiting", "ready_for_review")
 PRIORITIES = ("high", "normal", "low")
 PRIORITY_LABELS = {"high": "High", "normal": "Normal", "low": "Low"}
 WHO = {"claude": "Claude", "chatgpt": "ChatGPT", "curtis": "Curtis"}
@@ -42,6 +43,11 @@ CREATE TABLE IF NOT EXISTS studio_questions (
     asked_at TEXT DEFAULT CURRENT_TIMESTAMP,
     answer TEXT DEFAULT '',
     answered_at TEXT
+);
+CREATE TABLE IF NOT EXISTS studio_execution_requirements (
+    report_id INTEGER PRIMARY KEY,
+    requirements_json TEXT DEFAULT '[]',
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS studio_report_order (
     report_id INTEGER PRIMARY KEY,
@@ -98,6 +104,11 @@ class StudioStore:
         conn = self.db.connect()
         if not self._ready:
             conn.executescript(SCHEMA)
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(studio_questions)")}
+            if "action_label" not in columns:
+                conn.execute("ALTER TABLE studio_questions ADD COLUMN action_label TEXT DEFAULT ''")
+            if "destination_url" not in columns:
+                conn.execute("ALTER TABLE studio_questions ADD COLUMN destination_url TEXT DEFAULT ''")
             self.db._commit()
             self._ready = True
         return conn
@@ -109,7 +120,7 @@ class StudioStore:
 
     def settle_waiting(self):
         """Waiting on you only while a report has an open question for him: any Waiting report without one goes back
-        to In progress (a next step that's a Claude session isn't his to do)."""
+        to In progress. A build explicitly marks work that needs his laptop as needs_session instead."""
         rows = self._conn().execute(
             "SELECT id FROM app_feedback_reports WHERE status = 'waiting' AND id NOT IN "
             "(SELECT report_id FROM studio_questions WHERE answered_at IS NULL)").fetchall()
@@ -190,6 +201,10 @@ class StudioStore:
         report["after"] = placed["after"]
         report["blocked_by"] = [n for n in placed["after"] if n not in done]
         report["open_questions"] = (questions or {}).get(report["id"], 0)
+        requirement = self._conn().execute(
+            "SELECT requirements_json FROM studio_execution_requirements WHERE report_id = ?", (report["id"],)
+        ).fetchone()
+        report["execution_requirements"] = _loads(requirement[0], []) if requirement else []
         return report
 
     # ------------------------------------------------------------ changes
@@ -236,6 +251,7 @@ class StudioStore:
         conn.execute("DELETE FROM studio_pictures WHERE report_id = ?", (report_id,))
         conn.execute("DELETE FROM app_feedback_reports WHERE id = ?", (report_id,))
         conn.execute("DELETE FROM studio_questions WHERE report_id = ?", (report_id,))
+        conn.execute("DELETE FROM studio_execution_requirements WHERE report_id = ?", (report_id,))
         conn.execute("DELETE FROM studio_report_order WHERE report_id = ?", (report_id,))
         self._commit()
 
@@ -274,7 +290,24 @@ class StudioStore:
 
     # ------------------------------------------------------------ questions for him
 
-    def ask(self, report_id, question, options=(), recommended="", context="", asked_by=""):
+    def set_execution_requirements(self, report_id, requirements=()):
+        """Record capabilities an agent needs. This is scheduling data, never a Curtis task."""
+        if not self.report(report_id):
+            raise Invalid(f"There's no report {report_id}.")
+        allowed = {"pc_repo", "dieter_connector"}
+        requirements = sorted(set(requirements or ()))
+        if any(r not in allowed for r in requirements):
+            raise Invalid("requirements can contain pc_repo and dieter_connector.")
+        self._conn().execute(
+            "INSERT INTO studio_execution_requirements (report_id, requirements_json, updated_at) "
+            "VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE SET "
+            "requirements_json = excluded.requirements_json, updated_at = excluded.updated_at",
+            (report_id, json.dumps(requirements)))
+        self._commit()
+        return requirements
+
+    def ask(self, report_id, question, options=(), recommended="", context="", asked_by="",
+            action_label="", destination_url=""):
         """An assistant needs him to decide something: the question is saved on the report, which waits on him."""
         report = self.report(report_id)
         if not report:
@@ -286,11 +319,14 @@ class StudioStore:
         recommended = _clean(recommended, 200)
         if recommended and options and recommended not in options:
             raise Invalid("recommended should be one of the options, word for word.")
+        destination_url = _clean(destination_url, 500)
+        if destination_url and not destination_url.startswith("/"):
+            raise Invalid("destination_url should be a page inside Dieter, beginning with /.")
         cur = self._conn().execute(
-            "INSERT INTO studio_questions (report_id, question, options_json, recommended, context, asked_by) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO studio_questions (report_id, question, options_json, recommended, context, asked_by, "
+            "action_label, destination_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (report["id"], question, json.dumps(options, ensure_ascii=False), recommended, _clean(context, 1000),
-             asked_by if asked_by in WHO else ""))
+             asked_by if asked_by in WHO else "", _clean(action_label, 120), destination_url))
         self._commit()
         self.db.append_app_feedback_report_action(report["id"], "asked", f"Question for Curtis: {question}")
         if report["status"] != "waiting":

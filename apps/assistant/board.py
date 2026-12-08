@@ -12,6 +12,7 @@ Dieter already asking it. His answer is saved on the project as a note and the p
 """
 
 import hashlib
+import json
 import time
 from urllib.parse import quote
 
@@ -29,6 +30,9 @@ CREATE TABLE IF NOT EXISTS assistant_board (
     question TEXT DEFAULT '',
     updated_at REAL,
     minutes INTEGER,
+    execution_requirements_json TEXT DEFAULT '[]',
+    question_action_label TEXT DEFAULT '',
+    question_destination_url TEXT DEFAULT '',
     PRIMARY KEY (user_id, project_id)
 );
 CREATE TABLE IF NOT EXISTS assistant_claude_runs (
@@ -64,6 +68,12 @@ class Board:
             conn.executescript(SCHEMA)
             if "minutes" not in {r[1] for r in conn.execute("PRAGMA table_info(assistant_board)")}:
                 conn.execute("ALTER TABLE assistant_board ADD COLUMN minutes INTEGER")  # older tables
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(assistant_board)")}
+            for name, declaration in (("execution_requirements_json", "TEXT DEFAULT '[]'"),
+                                      ("question_action_label", "TEXT DEFAULT ''"),
+                                      ("question_destination_url", "TEXT DEFAULT ''")):
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE assistant_board ADD COLUMN {name} {declaration}")
             self.db._commit()
             self._ready = True
         return conn
@@ -102,18 +112,66 @@ class Board:
             (self._user(), project["id"], waiting_on, " ".join(str(note or "").split())[:300],
              " ".join(str(question or "").split())[:500], time.time(), whole_minutes(minutes)))
         self.db._commit()
+        if waiting_on != "you":
+            self._close_questions(project["id"])  # no longer waiting on him: his open question about it goes too
         return project
+
+    def set_execution_requirements(self, project_id, requirements=()):
+        """Record worker capabilities needed by the project's next action."""
+        project = self._project(project_id)
+        allowed = {"pc_repo", "dieter_connector"}
+        requirements = sorted(set(requirements or ()))
+        if any(r not in allowed for r in requirements):
+            raise Invalid("requirements can contain pc_repo and dieter_connector.")
+        conn = self._conn()
+        conn.execute(
+            "INSERT INTO assistant_board (user_id, project_id, execution_requirements_json, updated_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(user_id, project_id) DO UPDATE SET "
+            "execution_requirements_json = excluded.execution_requirements_json, updated_at = excluded.updated_at",
+            (self._user(), project["id"], json.dumps(requirements), time.time()))
+        self.db._commit()
+        return requirements
+
+    def _close_questions(self, project_id, notify=None):
+        """Take the project's question off For you and Now, however it stopped waiting on him (his answer, a build,
+        a logged session). Never raises: a missing notification store mustn't stop the board."""
+        notify = notify or getattr(self, "_notify", None)
+        if notify is None:
+            try:
+                from core.notify import routes as notify_routes
+                notify = notify_routes.store()
+            except Exception:
+                return
+        try:
+            notify.done_prefix(self._user(), "ask:%s:" % project_id)
+        except Exception as exc:
+            print(f"Warning: couldn't close project {project_id}'s question: {exc!r}")
 
     def ask(self, notify, project_id, question, minutes=None):
         """Claude needs him: the project waits on him, and the question goes to For you with a push."""
         question = " ".join(str(question or "").split())[:500]
         if not question:
             raise Invalid("What's the question?")
+        self._notify = notify  # the same store closes it when the project stops waiting on him
         project = self.set_waiting(project_id, "you", f"A question from Claude", question, minutes)
         key = "ask:%s:%s" % (project["id"], hashlib.sha1(question.encode()).hexdigest()[:10])
         notify.post(self._user(), "assistant", key, f"{project['name']}: {question}"[:200],
                     url=f"/projects/{project['id']}?dieter_asks={quote(question)}", kind="question", push=True,
                     body="Claude is waiting on this. Tap to answer.")
+        return project
+
+    def handoff(self, notify, project_id, action, minutes=None):
+        """Claude reached a next step only he can do: stop automation and put the action in For you."""
+        action = " ".join(str(action or "").split())[:300]
+        if not action:
+            raise Invalid("What's his next step?")
+        self._notify = notify
+        project = self.set_waiting(project_id, "you", action, minutes=minutes)
+        key = "project-action:%s:%s" % (project["id"], hashlib.sha1(action.encode()).hexdigest()[:10])
+        notify.done_prefix(self._user(), "project-action:%s:" % project["id"], keep_key=key)
+        notify.post(self._user(), "assistant", key, f"{project['name']}: {action}"[:200],
+                    url=f"/projects/{project['id']}", kind="project-action", push=True,
+                    body="This project is waiting for you. Tap to open it.", minutes=minutes)
         return project
 
     def answer(self, notify, project_id, answer, start=None):

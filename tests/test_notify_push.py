@@ -2,12 +2,14 @@
 No real push service: a fake sender stands in."""
 
 import os
+import sys
 import tempfile
 import time
 import unittest
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from cryptography.hazmat.primitives import serialization
@@ -86,6 +88,27 @@ class PushTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertIn("How are the legs?", self.sent[0])
 
+    def test_post_sends_before_it_returns(self):
+        self.push.subscribe(1, SUB)
+        self.notify.after_post = self.push.soon
+        with mock.patch.object(push, "quiet", return_value=False):
+            item_id = self.notify.post(1, "studio", "question:1", "Which one?", push=True)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIsNotNone(self.notify.item(1, "question:1")["pushed_at"])
+        self.assertEqual(item_id, self.notify.item(1, "question:1")["id"])
+
+    def test_webpush_marks_interrupting_notifications_urgent(self):
+        sent = mock.Mock(return_value=SimpleNamespace(status_code=201))
+        vapid = SimpleNamespace(from_pem=mock.Mock(return_value="private-key"))
+        modules = {
+            "py_vapid": SimpleNamespace(Vapid=vapid),
+            "pywebpush": SimpleNamespace(WebPushException=Exception, webpush=sent),
+        }
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(push, "_pem", return_value="key"):
+            self.assertEqual(push._webpush(SUB, "payload"), 201)
+        self.assertEqual(sent.call_args.kwargs["headers"], {"Urgency": "high"})
+        self.assertEqual(sent.call_args.kwargs["timeout"], 10)
+
     def test_an_item_done_before_morning_never_goes_out(self):
         self.push.subscribe(1, SUB)
         self.notify.post(1, "trainer", "recovery:2", "How are the legs?", push=True)
@@ -106,6 +129,14 @@ class PushTests(unittest.TestCase):
         self.assertEqual(merges.watch(self.notify, 1, state=lambda n: "open"), 0)
         self.assertEqual(merges.watch(self.notify, 1, state=lambda n: "merged"), 1)
         self.assertEqual(self.notify.posted(1), [])
+
+    def test_another_repos_pull_request_has_its_own_merge_item(self):
+        merges.post(self.notify, 1, 2, "Finish the viewer", repo="Owner/viewer", project="Viewer")
+        item = self.notify.posted(1)[0]
+        self.assertEqual(item["key"], "merge:owner/viewer:2")
+        self.assertEqual(item["url"], "/apps/issues/merges/2?repo=Owner%2Fviewer")
+        self.assertIn("Viewer waits on this", item["body"])
+        self.assertIn("No tests in this repo", item["body"])
 
 
 class PushPageTests(unittest.TestCase):
@@ -140,6 +171,18 @@ class PushPageTests(unittest.TestCase):
         sw = self.anon.get("/sw.js")
         self.assertEqual(sw.status_code, 200)
         self.assertIn("showNotification", sw.text)
+        # Focus first so a sleeping tab wakes while the click still has user activation, then bound navigation.
+        click = sw.text[sw.text.index('"notificationclick"'):]
+        self.assertLess(click.index("await w.focus()"), click.index("w.navigate(target)"))
+        self.assertIn("w.navigate(target)", click)
+        self.assertIn("Promise.race", click)
+        self.assertIn("setTimeout", click)
+        self.assertIn("if (!wins.length) return self.clients.openWindow(target)", click)
+        # Android Chrome may find a client but reject focus(); that path must still open the target.
+        self.assertGreaterEqual(click.count("return self.clients.openWindow(target)"), 2)
+        self.assertLess(click.index("await w.focus()"), click.rindex("return self.clients.openWindow(target)"))
+        self.assertIn("new URL((event.notification.data", click)
+        self.assertIn("self.location.origin", click)
         self.assertEqual(self.anon.get("/manifest.webmanifest").json()["start_url"], "/")
 
     def test_the_clock_needs_its_token(self):

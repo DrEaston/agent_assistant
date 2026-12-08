@@ -66,11 +66,14 @@ class PageRenderTests(unittest.TestCase):
         html = today.render(user_name="Curtis Easton", now=datetime(2026, 11, 22, 15, 0),
                             thanksgiving=today.thanksgiving_card({"dinner_at": "2026-11-26T16:00:00"}, [1, 2],
                                                                  date(2026, 11, 22)),
-                            todos=[{"id": 4, "title": "Hardware", "when": ""}]).body.decode()
+                            for_you=[{"title": f"Item {n}", "app_label": "Assistant", "url": "/apps/assistant", "posted": False}
+                                     for n in range(7)]).body.decode()
         self.assertIn("Good afternoon, Curtis", html)
         self.assertIn("4 days to go", html)
         self.assertIn("Thursday · 4 PM", html)
-        self.assertIn("/scheduler/4/complete", html)
+        self.assertIn("Item 4", html)  # one list, the first five
+        self.assertNotIn("Item 5", html)
+        self.assertIn("See all 7", html)
 
 
 class TodayHelperTests(unittest.TestCase):

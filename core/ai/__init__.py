@@ -41,10 +41,12 @@ class AnthropicProvider(Provider):
 
         started = time.time()
         tool = {"name": name, "description": description or name, "input_schema": schema}
+        # Claude Sonnet 5.5 and Opus 5.5 reject a forced tool_choice ("tool"/"any") with a 400, so the tool is
+        # offered (auto) and the instructions say to answer with it; no tool call means an empty answer.
         response = agent._anthropic().messages.create(
-            model=self.model, max_tokens=max_tokens, system=system,
-            messages=[{"role": "user", "content": message}], tools=[tool],
-            tool_choice={"type": "tool", "name": name})
+            model=self.model, max_tokens=max_tokens,
+            system=f"{system}\n\nAnswer only by calling the {name} tool, once.",
+            messages=[{"role": "user", "content": message}], tools=[tool], tool_choice={"type": "auto"})
         agent._log_usage(name, response, started)
         usage = getattr(response, "usage", None)
         used = Usage(self.name, self.model, int((time.time() - started) * 1000),
