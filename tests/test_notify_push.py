@@ -2,12 +2,14 @@
 No real push service: a fake sender stands in."""
 
 import os
+import sys
 import tempfile
 import time
 import unittest
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from cryptography.hazmat.primitives import serialization
@@ -85,6 +87,27 @@ class PushTests(unittest.TestCase):
         self.assertEqual(self.push.send_due(now=at(9)), 0)
         self.assertEqual(len(self.sent), 1)
         self.assertIn("How are the legs?", self.sent[0])
+
+    def test_post_sends_before_it_returns(self):
+        self.push.subscribe(1, SUB)
+        self.notify.after_post = self.push.soon
+        with mock.patch.object(push, "quiet", return_value=False):
+            item_id = self.notify.post(1, "studio", "question:1", "Which one?", push=True)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIsNotNone(self.notify.item(1, "question:1")["pushed_at"])
+        self.assertEqual(item_id, self.notify.item(1, "question:1")["id"])
+
+    def test_webpush_marks_interrupting_notifications_urgent(self):
+        sent = mock.Mock(return_value=SimpleNamespace(status_code=201))
+        vapid = SimpleNamespace(from_pem=mock.Mock(return_value="private-key"))
+        modules = {
+            "py_vapid": SimpleNamespace(Vapid=vapid),
+            "pywebpush": SimpleNamespace(WebPushException=Exception, webpush=sent),
+        }
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(push, "_pem", return_value="key"):
+            self.assertEqual(push._webpush(SUB, "payload"), 201)
+        self.assertEqual(sent.call_args.kwargs["headers"], {"Urgency": "high"})
+        self.assertEqual(sent.call_args.kwargs["timeout"], 10)
 
     def test_an_item_done_before_morning_never_goes_out(self):
         self.push.subscribe(1, SUB)
