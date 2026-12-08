@@ -97,13 +97,18 @@ def idle_projects(board):
     out = []
     for p in board.panels():
         repo = ""
-        if p.get("away"):
+        if str(p.get("lives_in") or "").startswith("local:"):
+            if p["lives_in"].partition(":")[2].lower() not in {
+                    "dieter-research", "calcium-explorer", "residency-study"}:
+                continue
+            repo = ""
+        elif p.get("away"):
             repo = other_repos.repo_of(p.get("lives_in"))
             if not repo or not other_repos.installed(repo):
                 continue
         if p["waiting_on"] == "claude" or (p["waiting_on"] == "nobody" and p["open"]):
             out.append({"id": p["id"], "name": p["name"], "note": p["next"] or p["waiting_note"], "repo": repo,
-                        "waiting": p["waiting_on"]})
+                        "lives_in": p.get("lives_in") or "dieter", "waiting": p["waiting_on"]})
     return out
 
 

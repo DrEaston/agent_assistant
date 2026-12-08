@@ -40,6 +40,7 @@ REPORT_PER_DAY = 12  # builds on one report in a day (chaining and the picker to
 PAUSE_DEFAULT, PAUSE_MAX = 3600, 8 * 86400  # when the plan limit's reset time is unknown, or absurd
 PICKER_ZONE = "America/Phoenix"
 CODEX_ALIVE = 300  # a Codex worker that checked in this recently counts as running (docs/codex_fallback_plan.md)
+LOCAL_REPO_ALLOWLIST = {"dieter-research", "calcium-explorer", "residency-study"}
 # Claude's limit doesn't always say so in words (Dec 6: ten builds failed in under a minute each, all read as ordinary
 # failures, so nothing went to Codex). This many Claude builds in a row failing this fast counts as the limit.
 QUICK_FAIL_SECONDS, LIMIT_STREAK, LIMIT_STREAK_WINDOW = 180, 3, 3600
@@ -533,11 +534,60 @@ class Builds:
                 self._set(row["id"], model="codex")
                 return
 
-    def codex_checkin(self):
+    @staticmethod
+    def _clean_capabilities(capabilities):
+        """Accept capability names and approved repo slugs only; paths and unknown repos are discarded."""
+        capabilities = capabilities if isinstance(capabilities, dict) else {}
+        local = {str(r).strip().lower() for r in capabilities.get("local_repos", [])
+                 if isinstance(r, str)} & LOCAL_REPO_ALLOWLIST
+        return {"dieter_repo": bool(capabilities.get("dieter_repo", True)),
+                "dieter_connector": bool(capabilities.get("dieter_connector")),
+                "local_repos": sorted(local)}
+
+    def _requirements_for(self, build):
+        """Read current scheduling state at claim time, so stale builds cannot bypass a changed project home."""
+        conn, requirements, local_repo = self._conn(), [], ""
+        if build.get("report_id"):
+            table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio_execution_requirements'").fetchone()
+            row = (conn.execute("SELECT requirements_json FROM studio_execution_requirements WHERE report_id=?",
+                                (build["report_id"],)).fetchone() if table else None)
+            requirements = json.loads(row[0]) if row else []
+        if build.get("project_id"):
+            table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assistant_board'").fetchone()
+            row = (conn.execute("SELECT execution_requirements_json FROM assistant_board WHERE user_id=? AND project_id=?",
+                                (build["user_id"], build["project_id"])).fetchone() if table else None)
+            requirements = json.loads(row[0]) if row and row[0] else []
+            table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assistant_project_home'").fetchone()
+            home = (conn.execute("SELECT lives_in FROM assistant_project_home WHERE user_id=? AND project_id=?",
+                                 (build["user_id"], build["project_id"])).fetchone() if table else None)
+            lives_in = home[0] if home else "dieter"
+            if lives_in.startswith("local:"):
+                local_repo = lives_in.partition(":")[2].lower()
+                if local_repo not in LOCAL_REPO_ALLOWLIST:
+                    return None
+            elif "pc_repo" in requirements:
+                return None
+        return set(requirements), local_repo
+
+    def _worker_can_run(self, build, capabilities):
+        current = self._requirements_for(build)
+        if current is None:
+            return False
+        requirements, local_repo = current
+        if "dieter_connector" in requirements and not capabilities["dieter_connector"]:
+            return False
+        if "pc_repo" in requirements and (not local_repo or local_repo not in capabilities["local_repos"]):
+            return False
+        if local_repo and local_repo not in capabilities["local_repos"]:
+            return False
+        return bool(local_repo or capabilities["dieter_repo"])
+
+    def codex_checkin(self, capabilities=None):
         """The worker on his PC says it's alive and asks for work. Returns the number of the build to do, or None.
         `codex_work()` also says which repository it runs in."""
         from database import reset_current_user_id, set_current_user_id
 
+        capabilities = self._clean_capabilities(capabilities)
         users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
         users.add(get_current_user_id())
         users.discard(None)  # the worker sends no session, only the build token
@@ -548,10 +598,12 @@ class Builds:
                 self.drain(user_id)
                 if self.codex_paused_until(user_id):
                     continue
-                row = self._conn().execute("SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
-                                           "AND model = 'codex' ORDER BY rank, id LIMIT 1", (user_id,)).fetchone()
-                if row:
+                rows = self._conn().execute("SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
+                                            "AND model = 'codex' ORDER BY rank, id", (user_id,)).fetchall()
+                for row in rows:
                     build = self._row(row["id"])
+                    if not self._worker_can_run(build, capabilities):
+                        continue
                     if build["project_id"]:
                         work, _ = self.continue_work("project", build["project_id"], build["request"])
                     else:
@@ -562,10 +614,16 @@ class Builds:
                 reset_current_user_id(token)
         return None
 
-    def codex_work(self):
+    def codex_work(self, capabilities=None):
         """checkin plus where the build runs: {"build": number or None, "repo": owner/repo, "" for Dieter's own}."""
-        number = self.codex_checkin()
-        return {"build": number, "repo": ((self._row(number) or {}).get("repo") or "") if number else ""}
+        capabilities = self._clean_capabilities(capabilities)
+        number = self.codex_checkin(capabilities)
+        build = self._row(number) if number else None
+        current = self._requirements_for(build) if build else None
+        result = {"build": number, "repo": (build.get("repo") or "") if build else ""}
+        if current and current[1]:
+            result["local_repo"] = current[1]
+        return result
 
     def drain(self, user_id):
         """Start queued project builds, oldest first, while fewer than MAX_RUNNING are going and none is already
