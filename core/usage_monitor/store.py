@@ -146,6 +146,19 @@ class UsageStore:
         ).fetchall()
         return {(row["period_kind"], row["threshold"]): bool(row["enabled"]) for row in rows}
 
+    def warning_sent(self, user_id, reading, threshold, sent_at):
+        """Remember a delivered warning. The unique key makes retries harmless."""
+        conn = self._conn()
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO usage_warnings_sent
+               (user_id,provider,period_kind,window_identity,threshold,snapshot_id,sent_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            [user_id, reading["provider"], reading["period_kind"], reading["window_identity"],
+             threshold, reading["id"], sent_at],
+        )
+        self.db._commit()
+        return cur.rowcount == 1
+
     @staticmethod
     def _out(row):
         item = dict(row)

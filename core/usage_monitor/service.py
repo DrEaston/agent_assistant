@@ -37,13 +37,19 @@ def _number(value, name, low=None, high=None):
 
 
 class UsageMonitor:
-    def __init__(self, db, clock=time.time):
-        self.store, self.clock = UsageStore(db), clock
+    def __init__(self, db, clock=time.time, notifier=None):
+        self.store, self.clock, self.notifier = UsageStore(db), clock, notifier
 
     def record_snapshot(self, user_id, snapshot):
         now = self.clock()
         reading = self._validate(snapshot, now)
-        return self._decorate(self.store.add(int(user_id), reading, now), now)
+        user_id = int(user_id)
+        previous = self.store.history(user_id, reading["provider"], reading["product_pool"],
+                                      reading["period_kind"], limit=1)
+        saved = self.store.add(user_id, reading, now)
+        result = self._decorate(saved, now, previous[0] if previous else None)
+        self._warn(user_id, result, previous[0] if previous else None, now)
+        return result
 
     def history(self, user_id, provider, product_pool=None, period_kind=None, limit=100):
         if not 1 <= int(limit) <= 500:
@@ -74,6 +80,32 @@ class UsageMonitor:
                 raise InvalidSnapshot("warning thresholds must be 1-100 and enabled must be true or false.")
             clean[threshold] = enabled
         return self.store.configure_warnings(int(user_id), provider, period_kind, clean)
+
+    def _warn(self, user_id, reading, previous, now):
+        """Post each enabled allowance threshold once in a reset window."""
+        if (self.notifier is None or reading["period_kind"] == "credits"
+                or reading["freshness"] != "current" or reading["availability"] != "current"
+                or not previous or previous["window_identity"] != reading["window_identity"]):
+            return
+        before, after = previous.get("remaining_percent"), reading.get("remaining_percent")
+        if before is None or after is None or after >= before:
+            return
+        configured = self.store.warning_settings(user_id, reading["provider"])
+        for threshold in (50, 25, 10):
+            if not configured.get((reading["period_kind"], threshold), True):
+                continue
+            if before > threshold >= after:
+                key = (f"usage:{reading['provider']}:{reading['period_kind']}:"
+                       f"{reading['window_identity']}:{threshold}")
+                posted = self.notifier.post(
+                    user_id, "assistant", key,
+                    f"{reading['product_pool']} is at {after:g}%",
+                    url="/apps/assistant/usage",
+                    body=f"It crossed your {threshold}% {reading['period_kind']} warning.",
+                    kind="usage_warning", push=True,
+                )
+                if posted is not None:
+                    self.store.warning_sent(user_id, reading, threshold, now)
 
     def _validate(self, raw, now):
         if not isinstance(raw, dict):
