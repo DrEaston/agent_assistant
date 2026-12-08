@@ -1,4 +1,4 @@
-"""Interactively send a verified OpenAI usage reading to Dieter.
+"""Interactively send a verified OpenAI or Claude usage reading to Dieter.
 
 This reads no Codex or browser state. On Windows, --setup stores Dieter's own
 revocable device token in Credential Manager under ``Dieter AI usage``.
@@ -59,10 +59,29 @@ def ask(prompt, default=""):
 
 
 def build_snapshot():
-    print("Copy the displayed values from OpenAI Usage/Analytics or Codex /status.")
-    period = ask("Type (rolling, weekly, credits)", "rolling").lower()
-    snapshot = {"provider": "openai", "source_kind": "manual_cli", "period_kind": period,
-                "product_pool": ask("Pool label", "Codex shared pool"),
+    provider = ask("Provider (openai, anthropic)", "openai").lower()
+    if provider == "anthropic":
+        print("Copy only values shown on Claude's supported usage screen or by Claude Code /status.")
+        product = ask("Product (claude_chat, claude_code)", "claude_code").lower()
+        if product not in {"claude_chat", "claude_code"}:
+            raise ValueError("Claude product must be claude_chat or claude_code.")
+        product_label = "Claude chat" if product == "claude_chat" else "Claude Code"
+        period_choices = "rolling, daily, weekly, monthly"
+    elif provider == "openai":
+        print("Copy only values shown by OpenAI Usage/Analytics or Codex /status.")
+        product = ask("Product (shared_agent_pool, chatgpt)", "shared_agent_pool").lower()
+        if product not in {"shared_agent_pool", "chatgpt"}:
+            raise ValueError("OpenAI product must be shared_agent_pool or chatgpt.")
+        product_label = "Codex shared pool" if product == "shared_agent_pool" else "ChatGPT"
+        period_choices = "rolling, daily, weekly, monthly, credits"
+    else:
+        raise ValueError("Provider must be openai or anthropic.")
+    period = ask(f"Type ({period_choices})", "rolling").lower()
+    if provider == "anthropic" and period == "credits":
+        raise ValueError("Claude purchased credits are not supported by this manual source.")
+    snapshot = {"provider": provider, "source_kind": "manual_cli", "product": product,
+                "usage_kind": "purchased_credits" if period == "credits" else "allowance",
+                "period_kind": period, "product_pool": ask("Pool label", product_label),
                 "observed_at": dt.datetime.now(dt.timezone.utc).timestamp(), "availability": "current"}
     if period == "credits":
         snapshot["credit_balance"] = ask("Credit balance")

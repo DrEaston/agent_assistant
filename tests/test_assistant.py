@@ -121,6 +121,8 @@ class AssistantTests(unittest.TestCase):
         self.assertIn("Claude Code", page)
         self.assertIn("55.0% remaining", page)
         self.assertIn("OpenAI", page)
+        self.assertIn("Claude Code <code>/status</code>", page)
+        self.assertIn("keeps Claude chat and Claude Code separate", page)
         self.assertIn("Gemini", page)
         self.assertIn("Not connected", page)
         self.assertNotIn(">0% remaining<", page)
