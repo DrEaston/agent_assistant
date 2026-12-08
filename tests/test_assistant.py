@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
-from apps.assistant import clock, connector, reading
+from apps.assistant import clock, connector, reading, routes
 from core.connector.tools import ToolError
 from database import reset_current_user_id, set_current_user_id
 
@@ -73,6 +73,41 @@ class AssistantTests(unittest.TestCase):
         page = self.client.get("/apps/assistant").text
         self.assertIn("Call the mechanic", page)
         self.assertIn('action="/scheduler/create"', page)
+
+    def test_usage_page_records_verified_readings_and_keeps_users_separate(self):
+        page = self.client.get("/apps/assistant/usage")
+        self.assertEqual(200, page.status_code)
+        self.assertIn("No verified readings yet", page.text)
+        response = self.client.post("/apps/assistant/usage/snapshot", data={
+            "period_kind": "rolling", "product_pool": "Shared agent pool",
+            "remaining_percent": "42.5", "reset_at": "", "availability": "current",
+        }, follow_redirects=False)
+        self.assertEqual(303, response.status_code)
+        page = self.client.get("/apps/assistant/usage").text
+        self.assertIn("42.5% remaining", page)
+        self.assertIn("Shared agent pool", page)
+        self.assertIn("Manual Usage/Analytics reading", page)
+
+        other = self.db.create_user(f"usage-{uuid.uuid4().hex[:8]}@example.com", "Other", "x", "member")
+        token = set_current_user_id(other)
+        try:
+            self.assertEqual([], routes.usage_monitor().current(other, "openai"))
+        finally:
+            reset_current_user_id(token)
+
+    def test_usage_form_validates_and_saves_warning_choices(self):
+        bad = self.client.post("/apps/assistant/usage/snapshot", data={
+            "period_kind": "rolling", "product_pool": "Shared pool",
+            "remaining_percent": "101", "availability": "current",
+        })
+        self.assertEqual(400, bad.status_code)
+        response = self.client.post("/apps/assistant/usage/warnings", data={
+            "period_kind": "weekly", "threshold_50": "on", "threshold_10": "on",
+        }, follow_redirects=False)
+        self.assertEqual(303, response.status_code)
+        saved = routes.usage_monitor().store.warning_settings(self.user_id, "openai")
+        self.assertEqual(True, saved[("weekly", 50)])
+        self.assertEqual(False, saved[("weekly", 25)])
 
     def test_todo_tool_uses_arizona_date_after_utc_midnight(self):
         from unittest import mock

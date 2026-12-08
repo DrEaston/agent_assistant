@@ -23,6 +23,7 @@ TABS = (
     ("Board", "/apps/assistant/board"),
     ("Projects", "/apps/assistant/projects"),
     ("Reading", "/apps/assistant/reading"),
+    ("AI usage", "/apps/assistant/usage"),
 )
 
 
@@ -101,3 +102,9 @@ def bookstore_page(*, checklist):
 def repos_page(*, tokens, new_token="", error=""):
     return render("assistant_repos.html", title="Tracked repos", tokens=tokens, new_token=new_token, error=error,
                   current="/apps/assistant/projects", page_url="/apps/assistant/repos")
+
+
+def usage_page(*, readings, history, warnings, error=""):
+    return render("assistant_usage.html", title="AI usage", readings=readings, history=history,
+                  warnings=warnings, error=error, current="/apps/assistant/usage",
+                  page_url="/apps/assistant/usage")
