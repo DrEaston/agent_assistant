@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from apps.trainer import coros, fit, speed, strava
+from apps.trainer import capstone_labels, coros, fit, speed, strava
 from database import Database
 
 MCP = "https://mcpus.coros.com/mcp"
@@ -105,6 +105,9 @@ class MemoryBlobs:
 
     def put(self, key, data):
         self.files[key] = data
+
+    def get(self, key):
+        return self.files[key]
 
 
 class NewRunnerHistoryTests(unittest.TestCase):
@@ -272,6 +275,7 @@ class CorosTests(unittest.TestCase):
         self.assertEqual(self.c.bring_in(self.user, today=(since + timedelta(days=1)).date()), 1)
         rows = {r["external_id"]: r for r in conn.execute("SELECT * FROM trainer_imported_workouts").fetchall()}
         self.assertEqual(rows["ZW"]["title"], "Track Tuesday")
+        self.assertEqual(rows["ZW"]["strava_external_id"], "555")
         self.assertEqual(rows["555"]["strava_deleted_at"], coros.REPLACED)
         moved = conn.execute("SELECT imported_workout_id FROM trainer_workout_shoes").fetchone()[0]
         self.assertEqual(moved, rows["ZW"]["id"])
@@ -285,6 +289,49 @@ class CorosTests(unittest.TestCase):
         # and once COROS has it, Strava's copy of the same activity is skipped
         self.assertTrue(sync._in_log_from_coros(self.user, (local - timedelta(minutes=2)).isoformat()))
         self.assertFalse(sync._in_log_from_coros(self.user, (local + timedelta(hours=2)).isoformat()))
+
+    def test_matching_requires_the_same_sport_and_later_strava_updates_labels(self):
+        self.connect()
+        since = datetime.fromisoformat(self.c.since(self.user)).replace(tzinfo=timezone.utc)
+        start = since + timedelta(hours=1)
+        local = (start - timedelta(hours=7)).replace(tzinfo=None)
+        self.db.add_trainer_imported_workout(external_id="RIDE", activity_type="Ride", title="Ride",
+                                             started_at=local.date().isoformat(), user_id=self.user)
+        conn = strava.Sync(self.db)._conn()
+        conn.execute("UPDATE trainer_imported_workouts SET started_at_local = ? WHERE external_id = 'RIDE'",
+                     (local.isoformat(),))
+        self.add("RUN", start, seconds=600)
+        self.c.bring_in(self.user, today=(since + timedelta(days=1)).date())
+        rows = conn.execute("SELECT * FROM trainer_imported_workouts WHERE external_id IN ('RIDE', 'RUN')").fetchall()
+        self.assertEqual(len(rows), 2)
+        sync = strava.Sync(self.db)
+        sync._store(self.user, {"id": 42, "name": "Intervals", "description": "6 x 400",
+                                "sport_type": "Run", "start_date_local": local.isoformat(),
+                                "perceived_exertion": 7, "gear": {"id": "g1", "name": "Fast shoes"}})
+        run = conn.execute("SELECT * FROM trainer_imported_workouts WHERE external_id = 'RUN'").fetchone()
+        self.assertEqual((run["title"], run["strava_external_id"], run["perceived_exertion"]),
+                         ("Intervals", "42", 7))
+        self.assertEqual(capstone_labels.classify({"title": run["title"], "workout_category": run["workout_category"],
+                                                   "raw_json": run["strava_raw_json"]})["reps"], 6)
+        self.assertFalse(conn.execute("SELECT 1 FROM trainer_imported_workouts WHERE source='strava' AND "
+                                      "external_id='42'").fetchone())
+
+    def test_saved_fit_with_bad_list_date_is_repaired(self):
+        self.connect()
+        since = datetime.fromisoformat(self.c.since(self.user)).replace(tzinfo=timezone.utc)
+        start = since + timedelta(minutes=10)
+        data = fit_file(start, seconds=600)
+        key = f"coros/{self.user}/SAVED.fit"
+        self.blobs.put(key, data)
+        self.c._conn().execute(
+            "INSERT INTO tr_coros_activities (user_id,label_id,sport_type,day,fit_key,fit_bytes,fit_at) "
+            "VALUES (?, 'SAVED', 100, '2031-30-47', ?, ?, '2026-12-08T12:00:00')",
+            (self.user, key, len(data)))
+        self.db._commit()
+        self.assertEqual(self.c.bring_in(self.user, today=(since + timedelta(days=1)).date()), 1)
+        staged = self.c._conn().execute("SELECT * FROM tr_coros_activities WHERE label_id='SAVED'").fetchone()
+        self.assertEqual(staged["day"], (start - timedelta(hours=7)).date().isoformat())
+        self.assertEqual(staged["seconds"], 600)
 
     def test_latest_run_compared_with_strava(self):
         self.connect()
@@ -323,6 +370,10 @@ class CorosTests(unittest.TestCase):
         found = coros.records(text)
         self.assertEqual([(r["label_id"], r["sport_type"], r["start"]) for r in found],
                          [("474723165319233737", 100, "20261128"), ("474723165319233001", 402, "20261127")])
+
+    def test_label_digits_are_not_a_date(self):
+        found = coros.records("LabelId: 482031304766947429 | SportType: 100")
+        self.assertEqual(found[0]["start"], None)
 
     def test_reading_coros_answers(self):
         self.assertEqual(coros.sse_messages('event: message\ndata: {"id": 2}\n\n'), [{"id": 2}])
