@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+import time
 import unittest
 import warnings
 from unittest import mock
@@ -530,6 +531,30 @@ class StartNowTests(unittest.TestCase):
         self.assertEqual(len(notes), 1)
         self.assertIn("pull request #201", notes[0])
         self.assertIn("Next: step 3.", notes[0])
+
+    def test_a_codex_reply_refreshes_its_heartbeat_before_the_idle_picker_runs(self):
+        self.start()
+        build_id = self.dispatched[0]
+        builds = self.chat_routes.builds()
+        builds._set(build_id, model="codex")
+        builds.set_setting(1, "codex_seen", time.time() - 600)
+        app = FastAPI()
+        app.include_router(self.chat_routes.router)
+        client = TestClient(app)
+        alive_when_picked = []
+
+        def picked(user_id):
+            alive_when_picked.append(self.chat_routes.builds().codex_alive(user_id))
+            return 0
+
+        with mock.patch.object(self.chat_routes.chat_builds, "token_ok", lambda t: True), \
+                mock.patch.object(self.chat_routes, "sweep_chain"), \
+                mock.patch.object(self.chat_routes, "sweep_idle", side_effect=picked):
+            response = client.post(f"/chat/api/builds/{build_id}",
+                                   json={"status": "replied", "reply": "Finished."})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(alive_when_picked, [True])
 
     def test_a_final_held_pull_request_closes_its_report_after_merge(self):
         self.start()
