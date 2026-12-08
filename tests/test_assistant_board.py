@@ -33,6 +33,15 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(panels["Beta"]["latest"], "Drafted the intro")
         self.assertEqual(panels["Alpha"]["waiting_label"], "Ready to pick up")
 
+    def test_project_can_record_worker_requirements_without_waiting_on_him(self):
+        saved = self.board.set_execution_requirements(self.alpha, ["pc_repo", "dieter_connector", "pc_repo"])
+        self.assertEqual(saved, ["dieter_connector", "pc_repo"])
+        state = self.board.state(self.alpha)
+        self.assertEqual(state["waiting_on"], "nobody")
+        self.assertEqual(state["execution_requirements_json"], '["dieter_connector", "pc_repo"]')
+        with self.assertRaises(board.Invalid):
+            self.board.set_execution_requirements(self.alpha, ["any_path"])
+
     def test_a_question_waits_on_him_until_he_answers(self):
         self.board.ask(self.notify, self.beta, "Which journal should the draft target?")
         first = self.board.panels()[0]

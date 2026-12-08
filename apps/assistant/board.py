@@ -12,6 +12,7 @@ Dieter already asking it. His answer is saved on the project as a note and the p
 """
 
 import hashlib
+import json
 import time
 from urllib.parse import quote
 
@@ -29,6 +30,9 @@ CREATE TABLE IF NOT EXISTS assistant_board (
     question TEXT DEFAULT '',
     updated_at REAL,
     minutes INTEGER,
+    execution_requirements_json TEXT DEFAULT '[]',
+    question_action_label TEXT DEFAULT '',
+    question_destination_url TEXT DEFAULT '',
     PRIMARY KEY (user_id, project_id)
 );
 CREATE TABLE IF NOT EXISTS assistant_claude_runs (
@@ -64,6 +68,12 @@ class Board:
             conn.executescript(SCHEMA)
             if "minutes" not in {r[1] for r in conn.execute("PRAGMA table_info(assistant_board)")}:
                 conn.execute("ALTER TABLE assistant_board ADD COLUMN minutes INTEGER")  # older tables
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(assistant_board)")}
+            for name, declaration in (("execution_requirements_json", "TEXT DEFAULT '[]'"),
+                                      ("question_action_label", "TEXT DEFAULT ''"),
+                                      ("question_destination_url", "TEXT DEFAULT ''")):
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE assistant_board ADD COLUMN {name} {declaration}")
             self.db._commit()
             self._ready = True
         return conn
@@ -105,6 +115,22 @@ class Board:
         if waiting_on != "you":
             self._close_questions(project["id"])  # no longer waiting on him: his open question about it goes too
         return project
+
+    def set_execution_requirements(self, project_id, requirements=()):
+        """Record worker capabilities needed by the project's next action."""
+        project = self._project(project_id)
+        allowed = {"pc_repo", "dieter_connector"}
+        requirements = sorted(set(requirements or ()))
+        if any(r not in allowed for r in requirements):
+            raise Invalid("requirements can contain pc_repo and dieter_connector.")
+        conn = self._conn()
+        conn.execute(
+            "INSERT INTO assistant_board (user_id, project_id, execution_requirements_json, updated_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(user_id, project_id) DO UPDATE SET "
+            "execution_requirements_json = excluded.execution_requirements_json, updated_at = excluded.updated_at",
+            (self._user(), project["id"], json.dumps(requirements), time.time()))
+        self.db._commit()
+        return requirements
 
     def _close_questions(self, project_id, notify=None):
         """Take the project's question off For you and Now, however it stopped waiting on him (his answer, a build,

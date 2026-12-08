@@ -195,8 +195,9 @@ def post_question(question, user_id=None):
         return
     try:
         notify.post(user_id, "studio", question_key(question["id"]),
-                    f"#{question['report_id']}: {question['question']}"[:200],
-                    url=f"{BASE}/questions?first={question['id']}", kind="question", push=True,
+                    (question.get("action_label") or f"#{question['report_id']}: {question['question']}")[:200],
+                    url=(question.get("destination_url") or f"{BASE}/questions?first={question['id']}"),
+                    kind="question", push=True,
                     body="Claude is waiting on this. Tap to answer.")
     except Exception as exc:
         print(f"Warning: could not post a Studio question to For you: {exc!r}")

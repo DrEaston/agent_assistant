@@ -40,6 +40,6 @@ the answer, a few short paragraphs or a list at most, markdown ok>", "pull_reque
 For a Studio report, include `report_status` and `status_note`: use `done` when this is the last step. If its pull
 request must stay open for Curtis, Dieter waits to apply `done` until GitHub reports that pull request merged;
 otherwise use `done` only after everything is merged and live;
-use `waiting` only with a question for Curtis; use `needs_session` when the next step can only run in a Claude Code
-session on his laptop, with a note beginning `Needs a session on your laptop:`; otherwise use `in_progress` only
-when another build can take the next step.
+use `waiting` only with a question for Curtis. Agent-only work stays `in_progress`; when it needs PC or connector
+capabilities, add `execution_requirements` containing `pc_repo`, `dieter_connector`, or both. Do not use
+`needs_session` for new replies. Use `in_progress` when another build can take the next step.
