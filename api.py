@@ -333,7 +333,7 @@ def _notify_overdue_todos(user_id, admin):
     """Assistant to-dos past their day. (Today's are posted by _tick_todos, with a morning push.)"""
     items = prepare_scheduler_items_for_display(dicts_from_rows(db.get_scheduler_items(status="open", limit=50)))
     return [{"title": f"Overdue: {i.get('title') or 'a to-do'}", "sub": "To do",
-             "url": i.get("url") or "/apps/assistant"}
+             "url": i.get("url") or "/apps/assistant", "todo_id": i["id"]}
             for i in items if i.get("is_due")]
 
 
@@ -344,6 +344,18 @@ for _app, _source in (("assistant", _notify_overdue_todos), ("studio", _notify_s
 
 def _tick_todos(user_id):
     """To-dos due today (Assistant's scheduler) go to For you, with a push in the morning."""
+    # Older notifications can outlive the scheduler item they represent. Reconcile them whenever
+    # notifications are read so already-finished to-dos disappear without another user action.
+    for notification in notify_routes.store().posted(user_id):
+        if notification.get("kind") != "todo":
+            continue
+        try:
+            todo_id = int(notification["key"].split(":", 2)[1])
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+        item = dict_from_row(db.get_scheduler_item(todo_id))
+        if not item or item.get("status") != "open":
+            notify_routes.store().done(user_id, notification["key"])
     for item in prepare_scheduler_items_for_display(dicts_from_rows(db.get_scheduler_items(status="open", limit=50))):
         if item.get("is_today"):
             notify_routes.store().post(user_id, "assistant", f"todo:{item['id']}:{app_today().isoformat()}",
@@ -5187,13 +5199,13 @@ def api_add_scheduler_item(item: SchedulerItemIn):
 @app.post("/api/scheduler/{item_id}/complete")
 def api_complete_scheduler_item(item_id: int):
     """Mark a scheduler item complete."""
-    db.mark_scheduler_item_complete(item_id)
+    assistant_connector.complete_todo({"todo_id": item_id})
     return {"status": "success"}
 
 @app.post("/api/scheduler/{item_id}/reopen")
 def api_reopen_scheduler_item(item_id: int):
     """Reopen a completed scheduler item."""
-    db.reopen_scheduler_item(item_id)
+    assistant_connector.complete_todo({"todo_id": item_id, "done": False})
     return {"status": "success"}
 
 @app.delete("/api/scheduler/{item_id}")
@@ -6757,7 +6769,7 @@ def create_scheduler_item_form(
 @app.post("/scheduler/{item_id}/complete")
 def complete_scheduler_item_form(item_id: int, next: str = Form("/apps/assistant/scheduler")):
     """Complete a scheduler item from the planner UI."""
-    db.mark_scheduler_item_complete(item_id)
+    assistant_connector.complete_todo({"todo_id": item_id})
     redirect_url = append_query_param(
         safe_redirect_path(next, "/apps/assistant/scheduler"),
         undo_scheduler_id=item_id,
@@ -6767,7 +6779,7 @@ def complete_scheduler_item_form(item_id: int, next: str = Form("/apps/assistant
 @app.post("/scheduler/{item_id}/reopen")
 def reopen_scheduler_item_form(item_id: int, next: str = Form("/apps/assistant/scheduler")):
     """Reopen a completed scheduler item from the planner UI."""
-    db.reopen_scheduler_item(item_id)
+    assistant_connector.complete_todo({"todo_id": item_id, "done": False})
     return RedirectResponse(url=safe_redirect_path(next, "/apps/assistant/scheduler"), status_code=303)
 
 @app.post("/scheduler/{item_id}/notes/{line_index}/toggle")

@@ -174,6 +174,14 @@ class NotifyStore:
                      (time.time(), user_id, len(prefix), prefix, keep_key or ""))
         self.db._commit()
 
+    def reopen_prefix(self, user_id, prefix):
+        """Put previously finished items with this key prefix back in the waiting list."""
+        conn = self._conn()
+        conn.execute("UPDATE dieter_notifications SET done_at = NULL, dismissed_at = NULL "
+                     "WHERE user_id = ? AND substr(key, 1, ?) = ?",
+                     (user_id, len(prefix), prefix))
+        self.db._commit()
+
     def done_kind(self, user_id, kind, keep_key=None):
         """Close every waiting item of this kind (e.g. an older recovery check-in a newer one replaces)."""
         conn = self._conn()
@@ -223,6 +231,11 @@ class NotifyStore:
     def _view(item):
         item["app_label"] = APPS.get(item["app"], item["app"].title())
         item["posted"] = True
+        if item.get("kind") == "todo" and str(item.get("key") or "").startswith("todo:"):
+            try:
+                item["todo_id"] = int(item["key"].split(":", 2)[1])
+            except (TypeError, ValueError, IndexError):
+                pass
         return item
 
     def for_you(self, user_id, admin=False, now=None):
