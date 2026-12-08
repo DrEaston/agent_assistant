@@ -22,6 +22,7 @@ APP = {
         {"label": "To-dos", "url": "/apps/assistant"},
         {"label": "Projects", "url": "/apps/assistant/projects"},
         {"label": "Reading", "url": "/apps/assistant/reading"},
+        {"label": "AI usage", "url": "/apps/assistant/usage"},
     ),
     "theme": {
         "header": "#083344",
