@@ -91,6 +91,68 @@ class UsageMonitorTests(unittest.TestCase):
         with self.assertRaises(InvalidSnapshot):
             self.monitor.configure_warnings(1, "openai", "rolling", {0: True})
 
+    def test_posts_skipped_thresholds_once_per_window(self):
+        class Notifications:
+            def __init__(self):
+                self.items = {}
+
+            def post(self, user_id, app, key, title, **values):
+                if key in self.items:
+                    return None
+                self.items[key] = dict(user_id=user_id, app=app, title=title, **values)
+                return len(self.items)
+
+        notifications = Notifications()
+        monitor = UsageMonitor(self.db, clock=lambda: NOW, notifier=notifications)
+        monitor.record_snapshot(1, self.reading(observed_at=NOW - 300, remaining_percent=80))
+        monitor.record_snapshot(1, self.reading(observed_at=NOW - 200, remaining_percent=20))
+        self.assertEqual(2, len(notifications.items))
+        self.assertTrue(all(item["push"] for item in notifications.items.values()))
+
+        monitor.record_snapshot(1, self.reading(observed_at=NOW - 100, remaining_percent=15))
+        self.assertEqual(2, len(notifications.items))
+
+    def test_warnings_respect_settings_staleness_and_resets(self):
+        class Notifications:
+            def __init__(self):
+                self.keys = []
+
+            def post(self, user_id, app, key, title, **values):
+                self.keys.append(key)
+                return len(self.keys)
+
+        notifications = Notifications()
+        monitor = UsageMonitor(self.db, clock=lambda: NOW, notifier=notifications)
+        monitor.configure_warnings(1, "openai", "rolling", {50: False, 25: True, 10: True})
+        monitor.record_snapshot(1, self.reading(observed_at=NOW - 8 * 3600, remaining_percent=80))
+        monitor.record_snapshot(1, self.reading(observed_at=NOW - 7 * 3600, remaining_percent=20))
+        self.assertEqual([], notifications.keys)
+
+        monitor.record_snapshot(1, self.reading(observed_at=NOW - 300, remaining_percent=80,
+                                                reset_at=NOW + 7200))
+        monitor.record_snapshot(1, self.reading(observed_at=NOW - 200, remaining_percent=20,
+                                                reset_at=NOW + 7200))
+        self.assertEqual(1, len(notifications.keys))
+
+        monitor.record_snapshot(1, self.reading(observed_at=NOW - 100, remaining_percent=100,
+                                                reset_at=NOW + 10800))
+        monitor.record_snapshot(1, self.reading(observed_at=NOW - 50, remaining_percent=20,
+                                                reset_at=NOW + 10800))
+        self.assertEqual(2, len(notifications.keys))
+
+    def test_unavailable_and_credits_do_not_warn(self):
+        class Notifications:
+            def post(self, *args, **kwargs):
+                raise AssertionError("no warning expected")
+
+        monitor = UsageMonitor(self.db, clock=lambda: NOW, notifier=Notifications())
+        monitor.record_snapshot(1, self.reading(observed_at=NOW - 300, remaining_percent=80))
+        monitor.record_snapshot(1, self.reading(observed_at=NOW - 200, remaining_percent=None,
+                                                availability="unavailable", unavailable_reason="Not shown"))
+        monitor.record_snapshot(1, self.reading(period_kind="credits", observed_at=NOW - 100,
+                                                remaining_percent=None, reset_at=None, credit_balance=8,
+                                                credit_unit="credits"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -44,7 +44,9 @@ def _db():
 
 
 def usage_monitor():
-    return UsageMonitor(_db())
+    from core.notify import routes as notify_routes
+
+    return UsageMonitor(_db(), notifier=notify_routes.store())
 
 
 def _usage_view(row):
