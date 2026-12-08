@@ -46,7 +46,8 @@ SCHEMA = (
     "CREATE INDEX IF NOT EXISTS tr_strava_events_status ON tr_strava_events (status, id)",
 )
 WORKOUT_COLUMNS = (("started_at_local", "TEXT DEFAULT ''"), ("strava_deleted_at", "TEXT DEFAULT ''"),
-                   ("needs_detail", "INTEGER DEFAULT 0"), ("notes", "TEXT DEFAULT ''"))
+                   ("needs_detail", "INTEGER DEFAULT 0"), ("notes", "TEXT DEFAULT ''"),
+                   ("strava_external_id", "TEXT DEFAULT ''"), ("strava_raw_json", "TEXT DEFAULT '{}'"))
 
 
 class StravaError(Exception):
@@ -347,8 +348,14 @@ class Sync:
 
     def _store(self, user_id, activity, detail=None, needs_detail=False):
         payload = strava_activity_import_payload(activity, detail)
-        self.db.add_trainer_imported_workout(**payload, user_id=user_id)
         merged = {**(activity or {}), **(detail or {})}
+        linked = self._matching_coros(user_id, merged.get("start_date_local") or merged.get("start_date"),
+                                      merged.get("sport_type") or merged.get("type"))
+        if linked:
+            self._update_coros_labels(linked, payload, merged)
+            self.db._commit()
+            return
+        self.db.add_trainer_imported_workout(**payload, user_id=user_id)
         self._conn().execute(
             "UPDATE trainer_imported_workouts SET started_at_local = ?, needs_detail = ?, strava_deleted_at = "
             "CASE WHEN strava_deleted_at = 'replaced by COROS' THEN strava_deleted_at ELSE '' END "  # COROS's copy won
@@ -356,6 +363,30 @@ class Sync:
             (str(merged.get("start_date_local") or merged.get("start_date") or "")[:19], 1 if needs_detail else 0,
              payload["external_id"], user_id))
         self.db._commit()
+
+    def _matching_coros(self, user_id, start_local, activity_type):
+        """Closest COROS copy of the same sport within five minutes."""
+        if not start_local:
+            return None
+        from . import coros
+        rows = self._conn().execute(
+            "SELECT * FROM trainer_imported_workouts WHERE user_id = ? AND source = 'coros' AND "
+            "COALESCE(strava_deleted_at, '') = '' AND "
+            "abs(strftime('%s', started_at_local) - strftime('%s', ?)) <= 300 ORDER BY "
+            "abs(strftime('%s', started_at_local) - strftime('%s', ?))",
+            (user_id, str(start_local)[:19], str(start_local)[:19])).fetchall()
+        wanted = coros.sport_family(activity_type)
+        return next((row for row in rows if wanted and coros.sport_family(row["activity_type"]) == wanted), None)
+
+    def _update_coros_labels(self, row, payload, merged):
+        """Strava owns labels; COROS continues to own measured workout facts."""
+        self._conn().execute(
+            "UPDATE trainer_imported_workouts SET strava_external_id = ?, strava_raw_json = ?, title = ?, "
+            "workout_category = ?, perceived_exertion = ?, gear_id = ?, gear_name = ?, updated_at = CURRENT_TIMESTAMP "
+            "WHERE id = ?",
+            (payload["external_id"], json.dumps(merged, default=str)[:50000], payload.get("title") or row["title"],
+             payload.get("workout_category") or row["workout_category"], payload.get("perceived_exertion"),
+             payload.get("gear_id") or "", payload.get("gear_name") or "", row["id"]))
 
     def handle(self, event):
         """One event: fetch and store the activity, or mark it deleted."""
@@ -370,9 +401,14 @@ class Sync:
         if not user:
             return "unknown athlete"
         if event["aspect_type"] == "delete":
-            self._conn().execute(
+            conn = self._conn()
+            conn.execute(
                 "UPDATE trainer_imported_workouts SET strava_deleted_at = ? WHERE source = 'strava' AND external_id = ? "
                 "AND user_id = ?", (datetime.utcnow().isoformat(timespec="seconds"), event["object_id"], user))
+            # The measured COROS workout remains; only its now-deleted Strava counterpart is unlinked.
+            conn.execute("UPDATE trainer_imported_workouts SET strava_external_id = '', strava_raw_json = '{}' "
+                         "WHERE source = 'coros' AND strava_external_id = ? AND user_id = ?",
+                         (str(event["object_id"]), user))
             self.db._commit()
             return "marked deleted"
         detail = self.call(f"{API}/activities/{event['object_id']}?include_all_efforts=false", token=self._token(user))
