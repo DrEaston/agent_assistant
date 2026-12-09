@@ -135,7 +135,7 @@ class InjuryEvidenceTests(unittest.TestCase):
         conn = self.db.connect()
         conn.execute("UPDATE tr_injury_observations SET body_location='',laterality='',symptom='',trend='',context='' "
                      "WHERE id=?", (observation,))
-        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v5'")
+        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v6'")
         self.db._commit()
         self.db._injuries_ready = False
         row = injuries.get(self.db, 1, observation)
@@ -151,7 +151,7 @@ class InjuryEvidenceTests(unittest.TestCase):
         conn.execute(
             "UPDATE tr_injury_observations SET body_location='',laterality='unknown',symptom='',"
             "trend='unknown',context='unknown' WHERE id=?", (original,))
-        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v5'")
+        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v6'")
         self.db._commit()
         self.db._injuries_ready = False
 
@@ -191,7 +191,7 @@ class InjuryEvidenceTests(unittest.TestCase):
         conn.execute(
             "UPDATE tr_injury_observations SET severity=NULL,severity_min=NULL,severity_max=NULL,severity_unit='' "
             "WHERE id=?", (observation,))
-        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v5'")
+        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v6'")
         self.db._commit()
         self.db._injuries_ready = False
 
@@ -210,7 +210,7 @@ class InjuryEvidenceTests(unittest.TestCase):
         conn = self.db.connect()
         conn.execute("INSERT OR IGNORE INTO tr_injury_migrations (name,completed_at) VALUES (?,?)",
                      ("structured-observations-v4", "2026-12-09T00:00:00Z"))
-        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v5'")
+        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v6'")
         self.db._commit()
         self.db._injuries_ready = False
 
@@ -220,6 +220,30 @@ class InjuryEvidenceTests(unittest.TestCase):
             (rows[second]["severity"], rows[second]["severity_min"], rows[second]["severity_max"],
              rows[second]["severity_unit"]),
             (3.0, 0.0, 10.0, "rating"))
+
+    def test_severity_repair_includes_current_row_that_supersedes_original(self):
+        original = injuries.record(
+            self.db, 1, "Left calf and right ankle soreness after the run", "run_reflection",
+            source_id="old-split")[0]
+        first = injuries.record(
+            self.db, 1, "Left calf and right ankle soreness after the run", "run_reflection",
+            source_id="old-split:normalized:1", supersedes_id=original)[0]
+        second = injuries.record(
+            self.db, 1, "Left calf and right ankle soreness after the run", "run_reflection",
+            source_id="old-split:normalized:2", severity=4.5, severity_min=0, severity_max=10,
+            severity_unit="rating")[0]
+        conn = self.db.connect()
+        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v6'")
+        self.db._commit()
+        self.db._injuries_ready = False
+
+        rows = {row["id"]: row for row in injuries.history(self.db, 1)["observations"]}
+        self.assertNotIn(original, rows)
+        self.assertEqual(
+            (rows[first]["severity"], rows[first]["severity_min"], rows[first]["severity_max"],
+             rows[first]["severity_unit"]),
+            (4.5, 0.0, 10.0, "rating"))
+        self.assertEqual(rows[second]["severity"], 4.5)
 
     def _activity(self, external_id, started_at, seconds=3600, kind="Ride"):
         self.db.connect().execute(
