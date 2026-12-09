@@ -101,8 +101,15 @@ def has_active_injury(db, user_id, today=None):
 def _asked_runs(conn, user_id):
     ids = set()
     for row in conn.execute("SELECT run_ids FROM tr_recovery_checkins WHERE user_id = ?", (user_id,)):
-        ids.update(json.loads(row["run_ids"] or "[]"))
+        ids.update(str(run_id) for run_id in json.loads(row["run_ids"] or "[]"))
     return ids
+
+
+def _reflected_workouts(conn, user_id):
+    """Imported workout ids that already have his reflection, from any save path."""
+    return {str(row["imported_workout_id"]) for row in conn.execute(
+        "SELECT DISTINCT imported_workout_id FROM trainer_run_reflections WHERE user_id = ?",
+        (user_id,))}
 
 
 def _open(conn, user_id):
@@ -130,10 +137,12 @@ def check(db, notify, user_id, today=None, now=None, races=None):
     conn = ensure(db)
     today, now = today or clock.today(), now or time.time()
     asked = _asked_runs(conn, user_id)
+    reflected = _reflected_workouts(conn, user_id)
     recent = speed.recent(db, user_id, limit=8, races=races)
     active = has_active_injury(db, user_id, today)
     eligible = recent if active else big_runs(db, user_id, today=today, races=races)
-    fresh = [r for r in eligible if r["id"] not in asked and
+    fresh = [r for r in eligible if str(r["id"]) not in asked and
+             (not r.get("workout_id") or str(r["workout_id"]) not in reflected) and
              date.fromisoformat(str(r["day"])) >= today - timedelta(days=BIG_WITHIN_DAYS)]
     if fresh:
         run = fresh[0]
