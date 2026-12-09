@@ -16,9 +16,9 @@ from database import Database
 TODAY = date.today()
 
 
-def run(run_id, days_ago, kinds=(), points=0, summary=""):
+def run(run_id, days_ago, kinds=(), points=0, summary="", workout_id=None):
     return {"id": run_id, "day": (TODAY - timedelta(days=days_ago)).isoformat(), "summary": summary,
-            "efforts": [{"kind": k} for k in kinds], "points": points}
+            "efforts": [{"kind": k} for k in kinds], "points": points, "workout_id": workout_id}
 
 
 class RecoveryTests(unittest.TestCase):
@@ -68,6 +68,26 @@ class RecoveryTests(unittest.TestCase):
         self.assertIn("one-line or voice note", self.check())
         self.assertIsNotNone(recovery.open_checkin(self.db, 1))
         self.assertIsNone(self.check(now=time.time() + 60))
+
+    def test_does_not_prompt_for_a_run_with_an_existing_reflection(self):
+        conn = self.db.connect()
+        workout_id = conn.execute(
+            "INSERT INTO trainer_imported_workouts (source, external_id, user_id, activity_type, title, started_at) "
+            "VALUES ('strava', 'already-reflected', 1, 'Run', 'Run', ?)",
+            (TODAY.isoformat() + "T12:00:00Z",)).lastrowid
+        conn.execute("INSERT INTO trainer_run_reflections (imported_workout_id, user_id, notes) VALUES (?, 1, ?)",
+                     (workout_id, "Felt comfortable."))
+        self.db._commit()
+        self.runs = [run("already-reflected", 0, ["tempo"], workout_id=workout_id)]
+        self.assertIsNone(self.check())
+
+    def test_prior_checkin_matches_run_ids_regardless_of_number_or_text_storage(self):
+        conn = recovery.ensure(self.db)
+        conn.execute("INSERT INTO tr_recovery_checkins (user_id, asked_at, run_ids, answered_at, answer) "
+                     "VALUES (1, ?, '[123]', ?, 'Felt comfortable.')", (time.time(), time.time()))
+        self.db._commit()
+        self.runs = [run("123", 0, ["tempo"])]
+        self.assertIsNone(self.check())
 
     def test_a_big_effort_replaces_an_unanswered_question(self):
         self.runs = [run("first", 0, ["tempo"], 80, "tempo")]
