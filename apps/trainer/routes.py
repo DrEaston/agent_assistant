@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import analysis, clock, coach, coach_reader, coros, invites, labels, legload, plan, recovery, rides, runpage, shoes, speed, strava
+from . import analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, plan, recovery, rides, runpage, shoes, speed, strava
 from .manifest import APP
 
 _state = {"db": None}
@@ -32,6 +32,7 @@ _viewing = contextvars.ContextVar("trainer_viewing", default=None)
 OWN_PAGES = ("/apps/trainer/athletes", "/apps/trainer/my-coach", "/apps/trainer/coach-invite",
              "/apps/trainer/coaching-links", "/apps/trainer/view-as", "/apps/trainer/strava/", "/strava/",
              "/trainer-calendar/",
+             "/apps/trainer/injuries",
              "/coach")   # the coach page and its forms: sending a workout works while viewing an athlete
 
 
@@ -63,6 +64,7 @@ TABS = (
     ("Sunday check-in", BASE + "/checkin"),
     ("Usual week", BASE + "/usual"),
     ("Log", BASE + "/log"),
+    ("Injury history", BASE + "/injuries"),
     ("Shoes", BASE + "/shoes"),
 )
 
@@ -237,6 +239,47 @@ def _guard(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except plan.Invalid as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+def _injury_guard(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except injuries.Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.get(BASE + "/injuries")
+def injury_history_page(saved: str = ""):
+    user = get_current_user_id()
+    history = injuries.history(_state["db"], user)
+    stream = injuries.timeline(_state["db"], user)["events"]
+    return render("trainer_injuries.html", title="Injury history", current=BASE + "/injuries",
+                  page_url=BASE + "/injuries", history=history, events=list(reversed(stream)), saved=saved)
+
+
+@router.post(BASE + "/injuries/episodes")
+def injury_episode_add(title: str = Form(...), body_location: str = Form(""),
+                       laterality: str = Form("unknown")):
+    _injury_guard(injuries.create_episode, _state["db"], get_current_user_id(), title,
+                  body_location, laterality)
+    return back(BASE + "/injuries?saved=episode")
+
+
+@router.post(BASE + "/injuries/{observation_id}/group")
+def injury_group(observation_id: int, episode_id: str = Form("")):
+    _injury_guard(injuries.assign_episode, _state["db"], get_current_user_id(), observation_id, episode_id)
+    return back(BASE + "/injuries?saved=grouped")
+
+
+@router.post(BASE + "/injuries/{observation_id}/correct")
+def injury_correct(observation_id: int, original_text: str = Form(...), observed_start: str = Form(""),
+                   body_location: str = Form(""), laterality: str = Form("unknown"),
+                   symptom: str = Form(""), trend: str = Form("unknown"), context: str = Form("unknown"),
+                   episode_id: str = Form("")):
+    _injury_guard(injuries.correct, _state["db"], get_current_user_id(), observation_id, original_text,
+                  observed_start=observed_start or None, body_location=body_location, laterality=laterality,
+                  symptom=symptom, trend=trend, context=context, episode_id=episode_id or None)
+    return back(BASE + "/injuries?saved=corrected")
 
 
 # ---------------------------------------------------------------- This week
