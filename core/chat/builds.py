@@ -1488,12 +1488,17 @@ class Builds:
         return self._row(build_id)
 
 
-EMPTY_OUTCOMES = ("nothing_to_build", "needs_live_data", "needs_pc_repo", "needs_curtis")
+EMPTY_OUTCOMES = ("nothing_to_build", "needs_live_data", "needs_pc_repo", "needs_curtis", "wrong_repo")
 EMPTY_PER_HOUR = 2  # empty runs on one item per hour, whatever changed
 
 NEEDS_LIVE_DATA = re.compile(r"no access to (the )?(dieter|live|connector|studio)|connector (is )?(not|isn't) available|"
                              r"(need|needs|requires?) (the )?(dieter )?connector|live (trainer )?data", re.I)
 NEEDS_PC_REPO = re.compile(r"(local|laptop|pc) (repo|repository|checkout)|no access to (the )?(local|laptop|pc)", re.I)
+
+
+WRONG_REPO = re.compile(r"(belongs?|goes|lives?|is|are) (in|for|to) (the )?(\w+[-/])?dieter-research|"
+                        r"(different|another|other|separate|wrong) (repo|repository)|"
+                        r"not (in|for) (this|the dieter) (repo|repository)", re.I)
 
 
 def empty_outcome(reply):
@@ -1503,6 +1508,8 @@ def empty_outcome(reply):
         return "needs_pc_repo"
     if NEEDS_LIVE_DATA.search(text):
         return "needs_live_data"
+    if WRONG_REPO.search(text):
+        return "wrong_repo"
     if nothing_to_build(text):
         return "nothing_to_build"
     return ""
@@ -1510,7 +1517,7 @@ def empty_outcome(reply):
 
 NOTHING_TO_BUILD = re.compile(
     r"nothing (new |left |more )?to (build|change|do|merge)|no (new )?(code )?(change|work)s? (is |are )?(needed|left|to)|"
-    r"(?:i |we )?(?:made|make) no (new )?(code )?(change|work)s?|"
+    r"(?:i |we )?(?:made|make) no (new )?(code )?(change|work)s?|(?:changed|built|touched) nothing|"
     r"(only|just) (a |the )?(live )?(check|verification)\b.{0,40}\b(left|remains)|needs? (only )?a live check", re.I)
 
 
