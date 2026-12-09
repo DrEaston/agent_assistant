@@ -9,15 +9,11 @@ from datetime import datetime, timedelta
 import queue
 import threading
 
+from core.health import ProbeResult
+
 
 MAX_DETAIL = 500
 RUN_RETENTION_DAYS = 30
-
-
-@dataclass(frozen=True)
-class ProbeResult:
-    ok: bool
-    summary: str
 
 
 @dataclass(frozen=True)
@@ -41,8 +37,16 @@ def _integrity_probe(name):
         return getattr(health_integrity, name)(store.db)
     return probe
 
+
+def _trainer_probe(name):
+    def probe(store):
+        # App probes register as import paths; Studio never imports another app.
+        from importlib import import_module
+        return getattr(import_module("apps." + "trainer.health"), name)(store.db)
+    return probe
+
 CHECKS = (
-    Check("strava-run-intake", "Strava run intake", 120),
+    Check("strava-run-intake", "Strava run intake", 120, _trainer_probe("strava_run_intake")),
     Check("held-build-callback", "Held build callback", 114, _build_probe("held_callback")),
     Check("closed-pr-merge-cleanup", "Closed PR merge cleanup", 111, _build_probe("closed_pr_cleanup")),
     Check("build-restart-loop", "Build restart loop", 118, _build_probe("restart_loop")),
