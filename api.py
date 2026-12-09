@@ -283,7 +283,8 @@ def _startable_studio(user_id, admin):
     from apps.issues.routes import STARTABLE
 
     return [{"id": r["id"], "title": f"Studio #{r['id']}: {r['title']}", "status": r["status_label"],
-             "priority": r["priority"], "start_url": f"/apps/issues/{r['id']}/start?then=now"}
+             "priority": r["priority"], "execution_requirements": r.get("execution_requirements") or [],
+             "start_url": f"/apps/issues/{r['id']}/start?then=now"}
             for r in studio_routes.store().reports("active") if r["status"] in STARTABLE and not r["blocked_by"]]
 
 
