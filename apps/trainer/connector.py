@@ -445,6 +445,22 @@ def injury_exposures(args):
         raise ToolError(str(exc)) from None
 
 
+def injury_correlations(args):
+    try:
+        return injuries.correlations(routes._state["db"], _user(), args.get("episode_id"),
+                                     args.get("hours") or 72)
+    except (injuries.Invalid, TypeError, ValueError) as exc:
+        raise ToolError(str(exc)) from None
+
+
+def injury_patterns(args):
+    try:
+        return injuries.patterns(routes._state["db"], _user(), args.get("episode_id"),
+                                 args.get("hours") or 72)
+    except (injuries.Invalid, TypeError, ValueError) as exc:
+        raise ToolError(str(exc)) from None
+
+
 def injury_backfill(args):
     return injuries.backfill(routes._state["db"], _user(), dry_run=args.get("commit") is not True)
 
@@ -602,6 +618,21 @@ def tools():
              "coverage, counterexamples, interventions and competing exposures before drawing a non-causal conclusion.",
              injury_exposures, {"observation_id": {"type": "integer"}},
              required=("observation_id",), read_only=True),
+        Tool("trainer_injury_correlations", "Compare injury observations and prior training",
+             "Only after calling trainer_injury_history, timeline and exposures: compare worsening, improving and "
+             "unchanged observations in the selected preceding window. Inspect counterexamples, interventions, "
+             "competing exposures and missing coverage. Report temporal associations in non-causal language; do "
+             "not call an absent report symptom-free, and do not turn sparse evidence into a coefficient.",
+             injury_correlations, {
+                 "episode_id": {"type": "integer"},
+                 "hours": {"type": "integer", "enum": [24, 48, 72, 168]}}, read_only=True),
+        Tool("trainer_injury_patterns", "Find recurring descriptive injury patterns",
+             "Only after retrieving injury history, timeline, exposures and comparisons: list recurring descriptive "
+             "patterns that pass minimum sample rules, together with contradicting examples and limitations. "
+             "Never present these as a diagnosis, prediction, risk score or claim that training caused symptoms.",
+             injury_patterns, {
+                 "episode_id": {"type": "integer"},
+                 "hours": {"type": "integer", "enum": [24, 48, 72, 168]}}, read_only=True),
         Tool("trainer_injury_backfill", "Preview or import existing injury evidence",
              "Review symptom-bearing recovery check-ins and run reflections already authorized for this person. "
              "Omit commit for a dry-run count first; set commit true only after reviewing that summary. Repeated "

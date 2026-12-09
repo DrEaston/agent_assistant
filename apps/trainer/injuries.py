@@ -361,3 +361,113 @@ def exposures(db, user_id, observation_id, windows=(24, 48, 72, 168)):
     return {"observation": observation, "cutoff": cutoff.isoformat(), "windows": result,
             "limitations": ["Windows contain only activities ending before the earliest possible observation time.",
                             "Temporal association is not evidence that an activity caused a symptom."]}
+
+
+def _comparison_observations(db, user_id, episode_id=None):
+    """Reviewed/current observations that can be placed in a descriptive trend group."""
+    rows = history(db, user_id, episode_id)["observations"]
+    return [row for row in rows if row.get("trend") in ("worsening", "improving", "unchanged")
+            and (row.get("observed_start") or row.get("reported_at"))]
+
+
+def _selected_window(db, user_id, observation_id, hours):
+    result = exposures(db, user_id, observation_id, windows=(hours,))
+    return result["windows"][0]
+
+
+def correlations(db, user_id, episode_id=None, hours=72):
+    """Compare preceding exposure by symptom trend without estimating causality.
+
+    The deliberately named connector tool answers correlation questions, but this
+    implementation only returns auditable descriptive evidence. Small or uneven
+    groups never receive a coefficient or a significance-like score.
+    """
+    hours = int(hours)
+    if hours not in (24, 48, 72, 168):
+        raise Invalid("Comparison window must be 24, 48, 72 or 168 hours.")
+    observations = _comparison_observations(db, user_id, episode_id)
+    groups = {name: [] for name in ("worsening", "improving", "unchanged")}
+    sport_names = set()
+    for row in observations:
+        window = _selected_window(db, user_id, row["id"], hours)
+        sport_names.update(window["by_sport"])
+        groups[row["trend"]].append({
+            "observation_id": row["id"], "observed_start": row.get("observed_start"),
+            "context": row.get("context"), "intervention": row.get("intervention_text") or None,
+            "response": row.get("response_text") or None, "coverage": window["coverage"],
+            "activities": window["activities"], "boundary_uncertain": window["boundary_uncertain"],
+        })
+
+    summaries = {}
+    for trend, examples in groups.items():
+        by_sport = {}
+        for sport in sorted(sport_names):
+            counts, durations, distances = [], [], []
+            for example in examples:
+                matching = [a for a in example["activities"] if a["sport"] == sport]
+                counts.append(len(matching))
+                durations.append(sum(a["duration_seconds"] for a in matching
+                                     if a["duration_seconds"] is not None))
+                distances.append(sum(a["distance_meters"] for a in matching
+                                     if a["distance_meters"] is not None))
+            if any(counts):
+                by_sport[sport] = {
+                    "observations_with_exposure": sum(1 for value in counts if value),
+                    "activity_count": sum(counts), "duration_seconds": sum(durations),
+                    "distance_meters": sum(distances),
+                }
+        summaries[trend] = {"observation_count": len(examples), "by_sport": by_sport,
+                            "examples": examples}
+
+    comparable = all(len(groups[name]) >= 2 for name in ("worsening", "improving"))
+    worsening_sports = summaries["worsening"]["by_sport"]
+    counterexamples = []
+    for example in groups["improving"] + groups["unchanged"]:
+        exposed = sorted({a["sport"] for a in example["activities"] if a["sport"] in worsening_sports})
+        if exposed:
+            counterexamples.append({"observation_id": example["observation_id"], "trend":
+                                    next(row["trend"] for row in observations
+                                         if row["id"] == example["observation_id"]),
+                                    "shared_exposures": exposed})
+    competing = sorted(sport_names) if len(sport_names) > 1 else []
+    return {
+        "window_hours": hours, "comparison": "descriptive_only",
+        "sample_is_comparable": comparable, "groups": summaries,
+        "counterexamples": counterexamples, "competing_exposures": competing,
+        "interventions": [{"observation_id": row["id"], "trend": row["trend"],
+                            "intervention": row.get("intervention_text"),
+                            "response": row.get("response_text")}
+                           for row in observations if row.get("intervention_text") or row.get("response_text")],
+        "limitations": [
+            "These are descriptive temporal comparisons, not a correlation coefficient or causal estimate.",
+            "At least two worsening and two improving observations are required before groups are called comparable."
+            if not comparable else "Comparable group counts do not remove confounding or establish causation.",
+            "Imported activity coverage may be incomplete; silence is not evidence of no symptoms.",
+        ],
+    }
+
+
+def patterns(db, user_id, episode_id=None, hours=72):
+    """Return recurring descriptive groupings only when minimum evidence rules pass."""
+    comparison = correlations(db, user_id, episode_id, hours)
+    observations = _comparison_observations(db, user_id, episode_id)
+    buckets = {}
+    for row in observations:
+        key = (row.get("body_location") or "unknown", row.get("laterality") or "unknown",
+               row.get("symptom") or "unknown")
+        buckets.setdefault(key, []).append(row)
+    recurring = []
+    for (location, laterality, symptom), rows in sorted(buckets.items()):
+        episodes = {row["episode_id"] for row in rows if row.get("episode_id") is not None}
+        if len(rows) < 3 or (episode_id is None and len(episodes) < 2):
+            continue
+        recurring.append({"body_location": location, "laterality": laterality, "symptom": symptom,
+                          "observation_count": len(rows), "episode_count": len(episodes),
+                          "supporting_observation_ids": [row["id"] for row in rows],
+                          "trends": {trend: sum(1 for row in rows if row["trend"] == trend)
+                                     for trend in ("worsening", "improving", "unchanged")}})
+    return {"window_hours": int(hours), "patterns": recurring,
+            "counterexamples": comparison["counterexamples"],
+            "limitations": ["A pattern requires at least three observations and, across history, two episodes.",
+                            "Patterns are descriptive recurrences, not diagnoses, predictions or causal claims.",
+                            "Missing reports and incomplete activity coverage can change the picture."]}
