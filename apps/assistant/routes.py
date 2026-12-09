@@ -6,7 +6,7 @@ forms are still in api.py; move them here when you touch them.
 
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
@@ -15,7 +15,7 @@ from core import now as core_now
 from core.usage_monitor import InvalidSnapshot, UsageMonitor
 from database import get_current_user_id
 
-from . import board, calendar, pages, project_builds, reading, repos
+from . import board, calendar, clock, pages, project_builds, reading, repos
 
 router = APIRouter()
 _state = {"db": None, "board": None}
@@ -53,8 +53,8 @@ def usage_monitor():
 def _usage_view(row):
     item = dict(row)
     def label(value):
-        stamp = datetime.fromtimestamp(value, timezone.utc)
-        return f"{stamp.strftime('%b')} {stamp.day}, {stamp.strftime('%I:%M %p').lstrip('0')} UTC"
+        stamp = datetime.fromtimestamp(value, clock.zone())
+        return f"{stamp.strftime('%a, %b')} {stamp.day}, {stamp.strftime('%I:%M %p').lstrip('0')}"
     item["observed_label"] = label(item["observed_at"])
     source = (item.get("payload") or {}).get("source_kind", "")
     item["source_label"] = {"codex_session_log": "Automatic (Codex session log)",
@@ -254,32 +254,56 @@ def assistant_usage_page(request: Request):
                           "history": history, "warnings": warnings,
                           "summary": monitor.provider_summary(user_id, key),
                           "unsupported": capability["unsupported"]})
-    return pages.usage_page(providers=providers, capabilities=capabilities, quick=[
-        {"provider": key, "label": q["label"], "hint": q["hint"]} for key, q in QUICK_READINGS.items()])
+    return pages.usage_page(providers=providers, capabilities=capabilities, weekdays=clock.WEEKDAYS, quick=[
+        dict(_quick_reset(monitor, user_id, key), provider=key, label=q["label"], hint=q["hint"])
+        for key, q in QUICK_READINGS.items()])
 
 
-# The one number he usually knows (Studio #112, Dec 8): "% left this week" and when it resets. Claude's is the
+# The one number he usually knows (Studio #112): "% used this week", as the providers show it (Dec 9: he typed what
+# he'd used into a "% left" box), saved as what's left. The reset is a weekday and a time, his time. Claude's is the
 # reading Claude's weekly pacing reads (core/chat/builds.py claude_on_weekly_pace); the pool labels match the
 # PC collector's (scripts/collect_ai_usage.py), so a typed reading and an automatic one land on the same card.
 QUICK_READINGS = {
     "anthropic": {"label": "Claude", "product": "claude_code", "product_pool": "Claude Code",
+                  "reset": (1, "13:00"),  # Tuesday 1:00 pm
                   "hint": "From Claude's Usage screen or Claude Code /usage: the weekly limit."},
     "openai": {"label": "Codex", "product": "shared_agent_pool", "product_pool": "Codex shared pool",
-               "hint": "From Codex /status: the weekly limit."},
+               "reset": None,
+               "hint": "From Codex /status: the weekly limit. If it shows what's left, take that from 100."},
 }
 
 
+def _quick_reset(monitor, user_id, provider):
+    """The weekday and time the quick form starts on: his last one (or an automatic reading's), else the default.
+
+    "manual_web" readings are skipped: before Dec 9 their typed times were saved in the wrong time zone."""
+    quick = QUICK_READINGS[provider]
+    for row in monitor.store.history(user_id, provider, quick["product_pool"], "weekly", limit=100):
+        if (row["product"] == quick["product"] and row["reset_at"]
+                and (row.get("payload") or {}).get("source_kind") != "manual_web"):
+            at = datetime.fromtimestamp(row["reset_at"], clock.zone())
+            return {"reset_day": at.weekday(), "reset_time": at.strftime("%H:%M")}
+    day, at = quick["reset"] or ("", "")
+    return {"reset_day": day, "reset_time": at}
+
+
 @router.post("/apps/assistant/usage/quick")
-def assistant_usage_quick(provider: str = Form(...), remaining_percent: str = Form(...), reset_at: str = Form("")):
+def assistant_usage_quick(provider: str = Form(...), used_percent: str = Form(...), reset_day: str = Form(""),
+                          reset_time: str = Form("")):
     quick = QUICK_READINGS.get(provider)
     if not quick:
         raise HTTPException(status_code=400, detail="Choose Claude or Codex.")
     try:
-        reset = datetime.fromisoformat(reset_at).astimezone().timestamp() if reset_at else None
+        used = float(used_percent)
+        if not 0 <= used <= 100:
+            raise ValueError("The percentage used must be between 0 and 100.")
+        if reset_day and not reset_time:
+            raise ValueError("Add the time it resets, or choose \"Not sure\" for the day.")
+        reset = clock.next_weekday_timestamp(reset_day, reset_time) if reset_day else None
         usage_monitor().record_snapshot(get_current_user_id(), {
-            "provider": provider, "source_kind": "manual_web", "product": quick["product"],
+            "provider": provider, "source_kind": "manual_quick", "product": quick["product"],
             "usage_kind": "allowance", "product_pool": quick["product_pool"], "period_kind": "weekly",
-            "remaining_percent": remaining_percent, "reset_at": reset, "availability": "current",
+            "remaining_percent": round(100 - used, 4), "reset_at": reset, "availability": "current",
         })
     except (InvalidSnapshot, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -293,7 +317,7 @@ def assistant_usage_snapshot(provider: str = Form("openai"), product: str = Form
                              credit_balance: str = Form(""), credit_unit: str = Form("credits"),
                              availability: str = Form("current"), unavailable_reason: str = Form("")):
     try:
-        reset = datetime.fromisoformat(reset_at).astimezone().timestamp() if reset_at else None
+        reset = clock.typed_timestamp(reset_at) if reset_at else None
         usage_monitor().record_snapshot(get_current_user_id(), {
             "provider": provider, "source_kind": "manual_web", "product": product,
             "usage_kind": usage_kind or ("purchased_credits" if period_kind == "credits" else "allowance"),

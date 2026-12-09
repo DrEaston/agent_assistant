@@ -9,7 +9,7 @@ from .capabilities import CAPABILITIES, provider_capabilities
 PERIODS = {"rolling", "daily", "weekly", "monthly", "credits"}
 USAGE_KINDS = {"allowance", "purchased_credits", "api_spend"}
 AVAILABILITY = {"current", "unavailable"}
-SOURCES = {"manual_web", "manual_cli", "codex_session_log", "claude_statusline"}
+SOURCES = {"manual_web", "manual_quick", "manual_cli", "codex_session_log", "claude_statusline"}
 
 
 class InvalidSnapshot(ValueError):
