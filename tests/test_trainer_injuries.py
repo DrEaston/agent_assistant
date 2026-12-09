@@ -112,6 +112,36 @@ class InjuryEvidenceTests(unittest.TestCase):
         self.assertEqual(rows[0]["source_kind"], "run_reflection")
         self.assertEqual(rows[0]["workout_links"][0]["workout_id"], str(workout))
 
+    def test_new_statements_fill_explicit_structured_fields(self):
+        observation = injuries.record(
+            self.db, 1, "My left calf tightness was worse near the end, 4/10", "assistant")[0]
+        row = injuries.get(self.db, 1, observation)
+        self.assertEqual(
+            (row["body_location"], row["laterality"], row["symptom"], row["trend"], row["context"]),
+            ("calf", "left", "tightness", "worsening", "end"))
+        self.assertEqual((row["severity"], row["severity_min"], row["severity_max"], row["severity_unit"]),
+                         (4.0, 0.0, 10.0, "rating"))
+
+    def test_checkin_with_two_locations_creates_two_observations(self):
+        recovery.save(self.db, None, 1, "Left calf is tight and right ankle is sore", "sore")
+        rows = injuries.history(self.db, 1)["observations"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({(row["body_location"], row["laterality"], row["symptom"]) for row in rows},
+                         {("calf", "left", "tightness"), ("ankle", "right", "soreness")})
+        self.assertEqual({row["source_id"] for row in rows}, {"1:1", "1:2"})
+
+    def test_existing_blank_rows_are_normalized_when_injury_store_reopens(self):
+        observation = injuries.record(self.db, 1, "Right knee pain was better after the run", "assistant")[0]
+        conn = self.db.connect()
+        conn.execute("UPDATE tr_injury_observations SET body_location='',laterality='',symptom='',trend='',context='' "
+                     "WHERE id=?", (observation,))
+        self.db._commit()
+        self.db._injuries_ready = False
+        row = injuries.get(self.db, 1, observation)
+        self.assertEqual((row["body_location"], row["laterality"], row["symptom"], row["trend"], row["context"]),
+                         ("knee", "right", "pain", "improving", "after"))
+        self.assertEqual(row["original_text"], "Right knee pain was better after the run")
+
     def _activity(self, external_id, started_at, seconds=3600, kind="Ride"):
         self.db.connect().execute(
             "INSERT INTO trainer_imported_workouts "
