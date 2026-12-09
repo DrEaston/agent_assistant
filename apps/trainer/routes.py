@@ -127,6 +127,13 @@ def tick(user_id):
         speed.fill(s, user_id, limit=5)
     except Exception as exc:
         print(f"Warning: Trainer tick couldn't read new runs: {exc!r}")
+    try:   # Studio #120: events an older build skipped go back in; COROS is looked at every hour, not on page views
+        s = sync()
+        if s.requeue_skipped():
+            s.process(10)
+        coros_client().sync(user_id, force=True)
+    except Exception as exc:
+        print(f"Warning: Trainer tick couldn't read COROS: {exc!r}")
     check_in()
 
 
@@ -1084,6 +1091,12 @@ async def strava_webhook(request: Request):
             await run_in_threadpool(s.process, 1)
         except Exception as exc:
             print(f"Warning: Strava event not handled yet: {exc!r}")
+        try:   # the watch usually syncs to COROS about when it reaches Strava: look for it now
+            owner = s._user_for_athlete((event or {}).get("owner_id"))
+            if owner:
+                await run_in_threadpool(coros_client().sync, owner)
+        except Exception as exc:
+            print(f"Warning: COROS look after Strava event failed: {exc!r}")
     return {"ok": True}
 
 
