@@ -165,3 +165,13 @@ class StaleStopTests(FollowUpTests):
         self.db._commit()
         self.assertEqual(self.builds.stop_unresponsive(1), [b["id"]])
         self.assertEqual(self.builds._row(b["id"])["status"], "stopped")
+
+    def test_old_build_with_a_recent_heartbeat_stays_active(self):
+        import time
+        b = self.builds.start(self.chat_id, "do a long thing")
+        self.builds._set(b["id"], status="working")
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET created_at = ? WHERE id = ?",
+                                    (time.time() - chat_builds.STALE_SECONDS - 60, b["id"]))
+        self.db._commit()
+        self.assertEqual([row["id"] for row in self.builds.active(self.chat_id)], [b["id"]])
+        self.assertEqual(self.builds.stale(self.chat_id), [])

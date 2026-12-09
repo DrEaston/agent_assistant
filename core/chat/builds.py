@@ -508,13 +508,13 @@ class Builds:
         A queued build holds nothing (so two waiting builds can't deadlock). Others' claims are released here."""
         self.claims._conn()  # the claim tables exist before the join below
         rows = self._conn().execute(
-            "SELECT DISTINCT b.id, b.status, b.created_at, w.state AS work_state, w.branch, w.pull_request "
+            "SELECT DISTINCT b.id, b.status, b.updated_at, w.state AS work_state, w.branch, w.pull_request "
             "FROM dieter_build_claims c JOIN dieter_chat_builds b ON b.id = c.build_id "
             "LEFT JOIN dieter_build_work w ON w.id = b.work_id WHERE c.state = 'active' AND b.user_id = ?",
             (user_id,)).fetchall()
         keep = []
         for r in rows:
-            if r["status"] in ("starting", "working") and r["created_at"] > time.time() - STALE_SECONDS:
+            if r["status"] in ("starting", "working") and r["updated_at"] > time.time() - STALE_SECONDS:
                 keep.append(r["id"])
             elif r["status"] != "queued" and r["work_state"] == "open" and (r["branch"] or r["pull_request"]):
                 keep.append(r["id"])
@@ -592,7 +592,7 @@ class Builds:
             pass
         return bool(self._conn().execute(
             "SELECT 1 FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' AND status IN ('starting', 'working') "
-            "AND created_at > ?", (user_id, time.time() - STALE_SECONDS)).fetchone())
+            "AND updated_at > ?", (user_id, time.time() - STALE_SECONDS)).fetchone())
 
     def codex_status(self, user_id):
         """Read the worker heartbeat separately from build activity. Timestamps are Unix seconds."""
@@ -634,7 +634,7 @@ class Builds:
             return
         conn = self._conn()
         if conn.execute("SELECT 1 FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' AND (status = 'queued' "
-                        "OR (status IN ('starting', 'working') AND created_at > ?))",
+                        "OR (status IN ('starting', 'working') AND updated_at > ?))",
                         (user_id, time.time() - STALE_SECONDS)).fetchone():
             return
         going = self.running(user_id)
@@ -992,7 +992,7 @@ class Builds:
         """Something is already queued, or a Codex build is going."""
         return bool(self._conn().execute(
             "SELECT 1 FROM dieter_chat_builds WHERE user_id = ? AND (status = 'queued' OR (model = 'codex' AND "
-            "status IN ('starting', 'working') AND created_at > ?))", (user_id, time.time() - STALE_SECONDS)).fetchone())
+            "status IN ('starting', 'working') AND updated_at > ?))", (user_id, time.time() - STALE_SECONDS)).fetchone())
 
     def failed_twice(self, report_id=None, project_id=None):
         """The last two builds on this report or project both failed (a plan limit isn't a failure)."""
@@ -1056,7 +1056,7 @@ class Builds:
 
     def project_eligible(self, project_id):
         last = self._latest_for("project_id", project_id)
-        if last and last["status"] in ("queued", "starting", "working") and last["created_at"] > time.time() - STALE_SECONDS:
+        if last and last["status"] in ("queued", "starting", "working") and last["updated_at"] > time.time() - STALE_SECONDS:
             return False
         if last and last["status"] == "replied" and last.get("pull_request") and                 self._pr_for_build(last) not in ("merged", "closed"):
             return False  # its pull request is still open (or GitHub can't say): wait for it, don't build on it again
@@ -1237,7 +1237,7 @@ class Builds:
     def active(self, chat_id):
         rows = self._conn().execute(
             "SELECT id, status, pull_request, run_url, created_at FROM dieter_chat_builds WHERE chat_id = ? AND "
-            "status IN ('starting', 'working') AND created_at > ? ORDER BY id", (int(chat_id), time.time() - STALE_SECONDS))
+            "status IN ('starting', 'working') AND updated_at > ? ORDER BY id", (int(chat_id), time.time() - STALE_SECONDS))
         return [dict(r) for r in rows.fetchall()]
 
     def stale(self, chat_id):
@@ -1266,7 +1266,7 @@ class Builds:
         rows = self._conn().execute(
             "SELECT b.id, b.chat_id, b.status, b.model, b.pull_request, b.run_url, b.created_at, b.request, b.progress, b.project_id, c.title "
             "FROM dieter_chat_builds b LEFT JOIN dieter_chats c ON c.id = b.chat_id "
-            "WHERE b.user_id = ? AND b.status IN ('starting', 'working') AND b.created_at > ? ORDER BY b.id DESC",
+            "WHERE b.user_id = ? AND b.status IN ('starting', 'working') AND b.updated_at > ? ORDER BY b.id DESC",
             (user_id, time.time() - STALE_SECONDS))
         found = [dict(r) for r in rows.fetchall()]
         for b in found:
@@ -1340,12 +1340,12 @@ class Builds:
     def latest(self, chat_id):
         """This conversation's newest build, with its status in words (a run that never called back: didn't finish)."""
         row = self._conn().execute(
-            "SELECT id, status, model, pull_request, run_url, created_at FROM dieter_chat_builds WHERE chat_id = ? "
+            "SELECT id, status, model, pull_request, run_url, created_at, updated_at FROM dieter_chat_builds WHERE chat_id = ? "
             "ORDER BY id DESC LIMIT 1", (int(chat_id),)).fetchone()
         if not row:
             return None
         build = dict(row)
-        if build["status"] in ("starting", "working") and build["created_at"] <= time.time() - STALE_SECONDS:
+        if build["status"] in ("starting", "working") and build["updated_at"] <= time.time() - STALE_SECONDS:
             build["status"] = "failed"
         build["running"] = build["status"] in ("starting", "working")
         build["label"] = build_label(build)
