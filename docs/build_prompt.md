@@ -28,6 +28,8 @@ Follow CLAUDE.md. Do what he asked, as you would in a Claude chat with him:
   (`.github/workflows/deploy.yml`, `undo.yml` or `automerge.yml`) is never merged by you until he says "merge <number>":
   open it (and label it `hold`, so `automerge` leaves it), leave "pull_request" set, and say it's waiting for him.
   Other build-system changes (the build queue, the Codex worker, this prompt) merge like anything else once ci passes.
+- A merged plan's next phase is not a question: build it. Never ask "should I build phase N?" or "OK to
+  continue?" (Curtis, Dec 9). Ask only about real choices the plan left open.
 - If it's unclear what he wants, or it would change how a page looks in a way he hasn't described,
   don't guess: ask one short question as your reply.
 Rules: this repository is public. Never put anything personal from the conversation into code,

@@ -53,6 +53,9 @@ with a note); a session on one of his projects ends with `assistant_log_session`
    Plans merge the same way: a plan in `docs/` changes nothing live, and any decisions it lists for him still wait
    for his answer before the steps that depend on them are built: ask each decision with `studio_ask` on the report
    (options he can tap, your recommendation), not only as a list in the doc.
+   Once a plan is merged, build its phases in order without asking (Curtis, Dec 9): "should I build phase N?",
+   "OK to continue?" or "ready for the next step?" are not decisions, so never ask them. Only stop for a real
+   choice the plan left open (how a page looks, what gets saved, spending money, deleting data).
 5. Merging to `main` starts the `deploy` workflow, which puts it live. Check that a `deploy` run started for the
    merge (`gh run list -w deploy.yml -L 1`); a merge made inside a GitHub workflow may not start one, so if none
    started within a minute, start it with `gh workflow run deploy.yml`. Once it's live, check the change on the
