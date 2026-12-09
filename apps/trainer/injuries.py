@@ -7,6 +7,7 @@ the source has no id.  Nothing in this module infers causality or a missing symp
 
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 
@@ -18,6 +19,8 @@ STATUSES = ("captured", "needs_review", "reviewed")
 LINK_BASES = ("stated", "time_matched", "reviewed")
 SYMPTOM_WORDS = ("pain", "sore", "soreness", "hurt", "hurting", "ache", "aching", "niggle",
                  "tight", "tightness", "tender", "swollen", "swelling")
+BODY_LOCATIONS = ("achilles", "ankle", "arch", "calf", "foot", "groin", "hamstring", "heel",
+                  "hip", "knee", "quad", "shin", "toe")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tr_injury_episodes (
@@ -61,6 +64,7 @@ def ensure(db):
     conn = db.connect()
     if not getattr(db, "_injuries_ready", False):
         conn.executescript(SCHEMA)
+        _normalize_existing(conn)
         db._commit()
         db._injuries_ready = True
     return conn
@@ -98,6 +102,86 @@ def _fingerprint(user_id, data):
     return hashlib.sha256(json.dumps(stable, separators=(",", ":")).encode()).hexdigest()
 
 
+def _structured_fields(text, **hints):
+    """Extract only explicit, low-ambiguity injury fields from a person's words."""
+    lowered = _clean(text).casefold()
+    fields = {}
+    for location in BODY_LOCATIONS:
+        if re.search(rf"\b{re.escape(location)}s?\b", lowered):
+            fields["body_location"] = location
+            break
+    if re.search(r"\bleft\b", lowered):
+        fields["laterality"] = "left"
+    elif re.search(r"\bright\b", lowered):
+        fields["laterality"] = "right"
+    elif re.search(r"\b(both|bilateral)\b", lowered):
+        fields["laterality"] = "both"
+    symptom_forms = (
+        ("swelling", ("swollen", "swelling")), ("tightness", ("tight", "tightness")),
+        ("soreness", ("sore", "soreness")), ("aching", ("ache", "aching")),
+        ("pain", ("pain", "hurt", "hurting")), ("tenderness", ("tender",)),
+        ("niggle", ("niggle",)),
+    )
+    for label, words in symptom_forms:
+        if any(re.search(rf"\b{word}\b", lowered) for word in words):
+            fields["symptom"] = label
+            break
+    if re.search(r"\b(worse|worsening|more painful|more sore)\b", lowered):
+        fields["trend"] = "worsening"
+    elif re.search(r"\b(better|improving|less painful|less sore)\b", lowered):
+        fields["trend"] = "improving"
+    elif re.search(r"\b(gone|resolved|no longer|doesn't hurt|does not hurt)\b", lowered):
+        fields["trend"] = "resolved"
+    elif re.search(r"\b(same|unchanged|still)\b", lowered):
+        fields["trend"] = "unchanged"
+    elif fields.get("symptom"):
+        fields["trend"] = "new"
+    contexts = (("next_morning", r"\b(next morning|morning after)\b"),
+                ("during", r"\b(during|while running|mid[- ]run)\b"),
+                ("start", r"\b(at the start|starting out|early in)\b"),
+                ("end", r"\b(near the end|at the end|late in)\b"),
+                ("after", r"\b(after|post[- ]run|afterward)\b"),
+                ("rest", r"\b(at rest|resting)\b"))
+    for context, pattern in contexts:
+        if re.search(pattern, lowered):
+            fields["context"] = context
+            break
+    severity = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:/|out of\s+)(10)\b", lowered)
+    if severity:
+        fields.update(severity=float(severity.group(1)), severity_min=0, severity_max=10,
+                      severity_unit="rating")
+    for key, value in hints.items():
+        if value not in (None, "", "unknown"):
+            fields[key] = value
+    fields.setdefault("laterality", "unknown")
+    fields.setdefault("trend", "unknown")
+    fields.setdefault("context", "unknown")
+    return fields
+
+
+def _normalize_existing(conn):
+    """Fill blank normalized fields in previously captured evidence without changing its words."""
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "tr_injury_observations" not in tables:
+        return 0
+    rows = conn.execute(
+        "SELECT id,original_text,body_location,laterality,symptom,trend,context "
+        "FROM tr_injury_observations WHERE body_location='' OR symptom='' OR laterality='' OR trend='' OR context=''"
+    ).fetchall()
+    changed = 0
+    for row in rows:
+        parsed = _structured_fields(row["original_text"])
+        values = {key: row[key] or parsed.get(key, "") for key in
+                  ("body_location", "laterality", "symptom", "trend", "context")}
+        values["laterality"] = values["laterality"] or "unknown"
+        values["trend"] = values["trend"] or "unknown"
+        values["context"] = values["context"] or "unknown"
+        conn.execute("UPDATE tr_injury_observations SET body_location=?,laterality=?,symptom=?,trend=?,context=? "
+                     "WHERE id=?", (*values.values(), row["id"]))
+        changed += 1
+    return changed
+
+
 def create_episode(db, user_id, title, body_location="", laterality="unknown"):
     title = _clean(title, 200)
     if not user_id or not title:
@@ -120,6 +204,7 @@ def record(db, user_id, original_text, source_kind, reported_at=None, **values):
             "reported_at": _time(reported_at, required=True),
             "observed_start": _time(values.get("observed_start")),
             "observed_end": _time(values.get("observed_end"))}
+    normalized = _structured_fields(original_text, **values)
     source_id = _clean(values.get("source_id"), 200) or None
     fingerprint = _fingerprint(user_id, data)
     conn = ensure(db)
@@ -136,16 +221,16 @@ def record(db, user_id, original_text, source_kind, reported_at=None, **values):
     if supersedes and not conn.execute("SELECT 1 FROM tr_injury_observations WHERE id=? AND user_id=?",
                                        (supersedes, user_id)).fetchone():
         raise Invalid("The observation being corrected does not belong to this person.")
-    severity = values.get("severity")
+    severity = normalized.get("severity")
     severity = float(severity) if severity not in (None, "") else None
     fields = (user_id, episode_id, source_kind, source_id, original_text, _clean(values.get("reporter"), 100),
               data["reported_at"], data["observed_start"], data["observed_end"],
               _choice(values.get("observed_precision"), PRECISIONS, "observed_precision"),
-              _clean(values.get("body_location"), 100),
-              _choice(values.get("laterality"), LATERALITIES, "laterality"),
-              _clean(values.get("symptom"), 100), severity, values.get("severity_min"), values.get("severity_max"),
-              _clean(values.get("severity_unit"), 30), _choice(values.get("trend"), TRENDS, "trend"),
-              _clean(values.get("training_effect"), 300), _choice(values.get("context"), CONTEXTS, "context"),
+              _clean(normalized.get("body_location"), 100),
+              _choice(normalized.get("laterality"), LATERALITIES, "laterality"),
+              _clean(normalized.get("symptom"), 100), severity, normalized.get("severity_min"), normalized.get("severity_max"),
+              _clean(normalized.get("severity_unit"), 30), _choice(normalized.get("trend"), TRENDS, "trend"),
+              _clean(values.get("training_effect"), 300), _choice(normalized.get("context"), CONTEXTS, "context"),
               _clean(values.get("intervention_text")), _clean(values.get("intervention_label"), 100),
               _clean(values.get("response_text")), _clean(values.get("response_label"), 100),
               _choice(values.get("interpretation_status"), STATUSES, "interpretation_status", "captured"),
@@ -230,6 +315,37 @@ def _symptom_text(*parts):
     return text if any(word in lowered for word in SYMPTOM_WORDS) else ""
 
 
+def _symptom_segments(text):
+    """Return distinct explicit symptom clauses; otherwise preserve the statement as one item."""
+    text = _clean(text)
+    clauses = [_clean(part) for part in re.split(r"\s*(?:[.;]|\bbut\b|\band\b)\s*", text,
+                                                 flags=re.IGNORECASE) if _clean(part)]
+    symptoms, identities = [], set()
+    for part in clauses:
+        parsed = _structured_fields(part)
+        if not _symptom_text(part) or not parsed.get("body_location"):
+            continue
+        identity = (parsed.get("body_location"), parsed.get("laterality"), parsed.get("symptom"))
+        if identity not in identities:
+            symptoms.append(part)
+            identities.add(identity)
+    return symptoms if len(symptoms) > 1 else [text]
+
+
+def record_symptom_statement(db, user_id, text, source_kind, source_id, **values):
+    """Capture each explicit symptom clause while retaining stable source identities."""
+    segments = _symptom_segments(text)
+    results = []
+    for index, segment in enumerate(segments, 1):
+        segment_source = str(source_id) if len(segments) == 1 else f"{source_id}:{index}"
+        segment_values = dict(values)
+        if len(segments) > 1:
+            for key in ("body_location", "laterality", "symptom", "severity", "trend", "context"):
+                segment_values.pop(key, None)
+        results.append(record(db, user_id, segment, source_kind, source_id=segment_source, **segment_values))
+    return results
+
+
 def capture_reflection(db, user_id, reflection_id):
     """Copy a symptom-bearing run reflection into injury evidence, once."""
     conn = ensure(db)
@@ -243,12 +359,18 @@ def capture_reflection(db, user_id, reflection_id):
     if not text:
         return None, False
     original = _clean("; ".join(part for part in (row["notes"], row["feel"], flags) if part))
-    return record(db, user_id, original, "run_reflection", source_id=str(row["id"]),
-                  reported_at=row["updated_at"] or row["created_at"],
-                  observed_start=row["started_at"] or None, observed_precision="instant",
-                  workout_ids=[str(row["imported_workout_id"])], link_basis="stated",
-                  interpretation_status="needs_review",
-                  uncertainty="Captured conservatively; normalized symptom and location need review.")
+    results = []
+    segments = _symptom_segments(original)
+    for index, segment in enumerate(segments, 1):
+        source_id = str(row["id"]) if len(segments) == 1 else f"{row['id']}:{index}"
+        results.append(record(
+            db, user_id, segment, "run_reflection", source_id=source_id,
+            reported_at=row["updated_at"] or row["created_at"],
+            observed_start=row["started_at"] or None, observed_precision="instant",
+            workout_ids=[str(row["imported_workout_id"])], link_basis="stated",
+            interpretation_status="needs_review",
+            uncertainty="Normalized only from explicit words; ambiguous details still need review."))
+    return results[0][0], any(created for _, created in results)
 
 
 def _backfill_candidates(db, user_id):
@@ -261,12 +383,15 @@ def _backfill_candidates(db, user_id):
         for row in rows:
             text = _symptom_text(row["answer"], row["read"], row["sore_where"])
             if text:
-                yield {"source_kind": "recovery_checkin", "source_id": str(row["id"]),
-                       "original_text": row["answer"], "reported_at": row["answered_at"],
-                       "body_location": row["sore_where"],
-                       "symptom": row["read"] if row["read"] in ("sore", "hurting") else "",
-                       "observed_precision": "unknown", "interpretation_status": "needs_review",
-                       "uncertainty": "Historical check-in did not state a precise observed time."}
+                segments = _symptom_segments(row["answer"])
+                for index, segment in enumerate(segments, 1):
+                    source_id = str(row["id"]) if len(segments) == 1 else f"{row['id']}:{index}"
+                    yield {"source_kind": "recovery_checkin", "source_id": source_id,
+                           "original_text": segment, "reported_at": row["answered_at"],
+                           "body_location": row["sore_where"] if len(segments) == 1 else "",
+                           "symptom": row["read"] if len(segments) == 1 and row["read"] in ("sore", "hurting") else "",
+                           "observed_precision": "unknown", "interpretation_status": "needs_review",
+                           "uncertainty": "Historical check-in did not state a precise observed time."}
     if "trainer_run_reflections" in tables:
         rows = conn.execute(
             "SELECT r.*,w.started_at FROM trainer_run_reflections r JOIN trainer_imported_workouts w "
@@ -276,12 +401,15 @@ def _backfill_candidates(db, user_id):
             text = _symptom_text(row["notes"], row["feel"], flags)
             if text:
                 original = _clean("; ".join(part for part in (row["notes"], row["feel"], flags) if part))
-                yield {"source_kind": "run_reflection", "source_id": str(row["id"]),
-                       "original_text": original, "reported_at": row["created_at"],
-                       "observed_start": row["started_at"] or None, "observed_precision": "instant",
-                       "workout_ids": [str(row["imported_workout_id"])], "link_basis": "stated",
-                       "interpretation_status": "needs_review",
-                       "uncertainty": "Imported conservatively; normalized symptom and location need review."}
+                segments = _symptom_segments(original)
+                for index, segment in enumerate(segments, 1):
+                    source_id = str(row["id"]) if len(segments) == 1 else f"{row['id']}:{index}"
+                    yield {"source_kind": "run_reflection", "source_id": source_id,
+                           "original_text": segment, "reported_at": row["created_at"],
+                           "observed_start": row["started_at"] or None, "observed_precision": "instant",
+                           "workout_ids": [str(row["imported_workout_id"])], "link_basis": "stated",
+                           "interpretation_status": "needs_review",
+                           "uncertainty": "Normalized only from explicit words; ambiguous details still need review."}
 
 
 def backfill(db, user_id, dry_run=True):
