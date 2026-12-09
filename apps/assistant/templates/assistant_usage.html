@@ -20,8 +20,9 @@
   {% for q in quick %}<form method="post" action="/apps/assistant/usage/quick" class="card stack">
   <input type="hidden" name="provider" value="{{ q.provider }}">
   <strong>{{ q.label }}</strong>
-  <div class="field"><label for="quick-{{ q.provider }}-left">% left this week</label><input id="quick-{{ q.provider }}-left" name="remaining_percent" type="number" min="0" max="100" step="0.1" inputmode="decimal" required></div>
-  <div class="field"><label for="quick-{{ q.provider }}-reset">Resets</label><input id="quick-{{ q.provider }}-reset" name="reset_at" type="datetime-local"></div>
+  <div class="field"><label for="quick-{{ q.provider }}-used">% used this week</label><input id="quick-{{ q.provider }}-used" name="used_percent" type="number" min="0" max="100" step="0.1" inputmode="decimal" required></div>
+  <div class="field"><label for="quick-{{ q.provider }}-day">Resets on</label><select id="quick-{{ q.provider }}-day" name="reset_day"><option value="">Not sure</option>{% for day in weekdays %}<option value="{{ loop.index0 }}"{% if loop.index0 == q.reset_day %} selected{% endif %}>{{ day }}</option>{% endfor %}</select></div>
+  <div class="field"><label for="quick-{{ q.provider }}-time">At (your time)</label><input id="quick-{{ q.provider }}-time" name="reset_time" type="time" value="{{ q.reset_time }}"></div>
   <button type="submit" class="primary">Save {{ q.label }}</button>
   <p class="small muted">{{ q.hint }}</p></form>{% endfor %}
   </div>{% endcall %}
