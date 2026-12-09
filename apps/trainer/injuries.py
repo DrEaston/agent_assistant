@@ -171,10 +171,12 @@ def _normalize_existing(db, conn):
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "tr_injury_observations" not in tables:
         return 0
-    if conn.execute("SELECT 1 FROM tr_injury_migrations WHERE name='structured-observations-v2'").fetchone():
+    migration_name = "structured-observations-v3"
+    if conn.execute("SELECT 1 FROM tr_injury_migrations WHERE name=?", (migration_name,)).fetchone():
         return 0
     rows = conn.execute(
-        "SELECT id,original_text,body_location,laterality,symptom,trend,context "
+        "SELECT id,source_id,original_text,body_location,laterality,symptom,severity,severity_min,severity_max,"
+        "severity_unit,trend,context "
         "FROM tr_injury_observations WHERE supersedes_id IS NULL ORDER BY id"
     ).fetchall()
     changed = 0
@@ -187,18 +189,23 @@ def _normalize_existing(db, conn):
         values["context"] = values["context"] or "unknown"
         conn.execute("UPDATE tr_injury_observations SET body_location=?,laterality=?,symptom=?,trend=?,context=? "
                      "WHERE id=?", (*values.values(), row["id"]))
+        if row["severity"] is None and parsed.get("severity") is not None:
+            conn.execute(
+                "UPDATE tr_injury_observations SET severity=?,severity_min=?,severity_max=?,severity_unit=? WHERE id=?",
+                (parsed["severity"], parsed["severity_min"], parsed["severity_max"],
+                 parsed["severity_unit"], row["id"]))
         changed += 1
         segments = _symptom_segments(row["original_text"])
-        if len(segments) > 1:
+        if len(segments) > 1 and ":normalized:" not in (row["source_id"] or ""):
             original = conn.execute("SELECT * FROM tr_injury_observations WHERE id=?", (row["id"],)).fetchone()
             for index, segment in enumerate(segments, 1):
-                parsed_segment = _structured_fields(segment)
+                parsed_segment = _structured_fields(segment["structured_text"])
                 replacement_id, created = record(
                     db, original["user_id"], original["original_text"], original["source_kind"],
                     source_id=f"{original['source_id'] or original['id']}:normalized:{index}",
                     reported_at=original["reported_at"], observed_start=original["observed_start"],
                     observed_end=original["observed_end"], observed_precision=original["observed_precision"],
-                    _structured_text=segment, body_location=parsed_segment.get("body_location", ""),
+                    _structured_text=segment["structured_text"], body_location=parsed_segment.get("body_location", ""),
                     laterality=parsed_segment.get("laterality", "unknown"),
                     symptom=parsed_segment.get("symptom", ""), severity=parsed_segment.get("severity"),
                     severity_min=parsed_segment.get("severity_min"), severity_max=parsed_segment.get("severity_max"),
@@ -217,7 +224,7 @@ def _normalize_existing(db, conn):
                         (replacement_id, original["id"]))
                     changed += 1
     conn.execute("INSERT INTO tr_injury_migrations (name,completed_at) VALUES (?,?)",
-                 ("structured-observations-v2", _time(None, required=True)))
+                 (migration_name, _time(None, required=True)))
     return changed
 
 
@@ -356,20 +363,24 @@ def _symptom_text(*parts):
 
 
 def _symptom_segments(text):
-    """Return distinct explicit symptom clauses; otherwise preserve the statement as one item."""
+    """Return distinct located symptoms, including conservative shared-symptom shorthand."""
     text = _clean(text)
     clauses = [_clean(part) for part in re.split(r"\s*(?:[.;]|\bbut\b|\band\b)\s*", text,
                                                  flags=re.IGNORECASE) if _clean(part)]
+    parsed_clauses = [(part, _structured_fields(part)) for part in clauses]
+    explicit_symptoms = {parsed.get("symptom") for _, parsed in parsed_clauses if parsed.get("symptom")}
+    shared_symptom = next(iter(explicit_symptoms)) if len(explicit_symptoms) == 1 else None
     symptoms, identities = [], set()
-    for part in clauses:
-        parsed = _structured_fields(part)
-        if not _symptom_text(part) or not parsed.get("body_location"):
+    for part, parsed in parsed_clauses:
+        if not parsed.get("body_location") or (not parsed.get("symptom") and not shared_symptom):
             continue
+        structured_text = part if parsed.get("symptom") else f"{part} {shared_symptom}"
+        parsed = _structured_fields(structured_text)
         identity = (parsed.get("body_location"), parsed.get("laterality"), parsed.get("symptom"))
         if identity not in identities:
-            symptoms.append(part)
+            symptoms.append({"text": text, "structured_text": structured_text})
             identities.add(identity)
-    return symptoms if len(symptoms) > 1 else [text]
+    return symptoms if len(symptoms) > 1 else [{"text": text, "structured_text": text}]
 
 
 def record_symptom_statement(db, user_id, text, source_kind, source_id, **values):
@@ -382,7 +393,8 @@ def record_symptom_statement(db, user_id, text, source_kind, source_id, **values
         if len(segments) > 1:
             for key in ("body_location", "laterality", "symptom", "severity", "trend", "context"):
                 segment_values.pop(key, None)
-        results.append(record(db, user_id, segment, source_kind, source_id=segment_source, **segment_values))
+        results.append(record(db, user_id, segment["text"], source_kind, source_id=segment_source,
+                              _structured_text=segment["structured_text"], **segment_values))
     return results
 
 
@@ -404,7 +416,8 @@ def capture_reflection(db, user_id, reflection_id):
     for index, segment in enumerate(segments, 1):
         source_id = str(row["id"]) if len(segments) == 1 else f"{row['id']}:{index}"
         results.append(record(
-            db, user_id, segment, "run_reflection", source_id=source_id,
+            db, user_id, segment["text"], "run_reflection", source_id=source_id,
+            _structured_text=segment["structured_text"],
             reported_at=row["updated_at"] or row["created_at"],
             observed_start=row["started_at"] or None, observed_precision="instant",
             workout_ids=[str(row["imported_workout_id"])], link_basis="stated",
@@ -427,7 +440,8 @@ def _backfill_candidates(db, user_id):
                 for index, segment in enumerate(segments, 1):
                     source_id = str(row["id"]) if len(segments) == 1 else f"{row['id']}:{index}"
                     yield {"source_kind": "recovery_checkin", "source_id": source_id,
-                           "original_text": segment, "reported_at": row["answered_at"],
+                           "original_text": segment["text"], "_structured_text": segment["structured_text"],
+                           "reported_at": row["answered_at"],
                            "body_location": row["sore_where"] if len(segments) == 1 else "",
                            "symptom": row["read"] if len(segments) == 1 and row["read"] in ("sore", "hurting") else "",
                            "observed_precision": "unknown", "interpretation_status": "needs_review",
@@ -445,7 +459,8 @@ def _backfill_candidates(db, user_id):
                 for index, segment in enumerate(segments, 1):
                     source_id = str(row["id"]) if len(segments) == 1 else f"{row['id']}:{index}"
                     yield {"source_kind": "run_reflection", "source_id": source_id,
-                           "original_text": segment, "reported_at": row["created_at"],
+                           "original_text": segment["text"], "_structured_text": segment["structured_text"],
+                           "reported_at": row["created_at"],
                            "observed_start": row["started_at"] or None, "observed_precision": "instant",
                            "workout_ids": [str(row["imported_workout_id"])], "link_basis": "stated",
                            "interpretation_status": "needs_review",
