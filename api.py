@@ -56,7 +56,7 @@ from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
 from apps.kitchen import pages as kitchen_pages
 from apps.launcher import today as today_page
-from apps.assistant import reading as assistant_reading, routes as assistant_routes
+from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
 from apps.music import routes as music_routes
 from apps.issues import routes as studio_routes
 from apps.registry import app_shell_for_path, global_nav_apps, launcher_cards
@@ -5229,6 +5229,7 @@ def api_reopen_scheduler_item(item_id: int):
 @app.delete("/api/scheduler/{item_id}")
 def api_delete_scheduler_item(item_id: int):
     """Delete a scheduler item."""
+    assistant_calendar.Sync(db).delete(item_id, get_current_user_id())
     db.delete_scheduler_item(item_id)
     return {"status": "success"}
 
@@ -6795,6 +6796,7 @@ def toggle_scheduler_note_form(
         raise HTTPException(status_code=404, detail="Scheduler item not found")
     notes = toggle_scheduler_note_checkbox(item.get("notes") or "", line_index)
     db.update_scheduler_item(item_id, notes=notes)
+    assistant_calendar.Sync(db).sync(dict(db.get_scheduler_item(item_id)), get_current_user_id())
     return RedirectResponse(url=safe_redirect_path(next, "/apps/assistant/scheduler"), status_code=303)
 
 @app.post("/scheduler/{item_id}/notes/add")
@@ -6818,6 +6820,7 @@ def add_scheduler_note_form(
         return RedirectResponse(url=safe_redirect_path(next, "/apps/assistant/scheduler"), status_code=303)
     if result["added"]:
         db.update_scheduler_item(item_id, notes=result["notes"])
+        assistant_calendar.Sync(db).sync(dict(db.get_scheduler_item(item_id)), get_current_user_id())
     if wants_json:
         return {
             "status": "success",
@@ -6837,11 +6840,13 @@ def make_scheduler_notes_checklist_form(
     if not item:
         raise HTTPException(status_code=404, detail="Scheduler item not found")
     db.update_scheduler_item(item_id, notes=make_scheduler_notes_checklist(item.get("notes") or ""))
+    assistant_calendar.Sync(db).sync(dict(db.get_scheduler_item(item_id)), get_current_user_id())
     return RedirectResponse(url=safe_redirect_path(next, "/apps/assistant/scheduler"), status_code=303)
 
 @app.post("/scheduler/{item_id}/delete")
 def delete_scheduler_item_form(item_id: int, next: str = Form("/apps/assistant/scheduler")):
     """Delete a scheduler item from the planner UI."""
+    assistant_calendar.Sync(db).delete(item_id, get_current_user_id())
     db.delete_scheduler_item(item_id)
     return RedirectResponse(url=safe_redirect_path(next, "/apps/assistant/scheduler"), status_code=303)
 
