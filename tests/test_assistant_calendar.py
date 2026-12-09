@@ -128,5 +128,33 @@ class AssistantCalendarTests(unittest.TestCase):
         client.update_event.assert_not_called()
         self.assertEqual(sync.store.status(self.user_id)["needs_attention"], True)
 
+    def test_conflicts_are_bounded_paginated_reduced_and_exclude_dieter_calendar(self):
+        client = mock.Mock(); client.refresh.return_value = {"access_token":"access"}
+        client.calendar_list.side_effect = [
+            {"items":[{"id":"dieter-calendar"},{"id":"personal"}], "nextPageToken":"more"},
+            {"items":[{"id":"work"}]},
+        ]
+        client.events.side_effect = [
+            {"items":[{"summary":"Private title", "start":{"dateTime":"2027-01-12T10:45:00-05:00"}, "end":{"dateTime":"2027-01-12T11:15:00-05:00"}}], "nextPageToken":"events-more"},
+            {"items":[]},
+            {"items":[{"start":{"date":"2027-01-12"}, "end":{"date":"2027-01-13"}}]},
+        ]
+        sync = self._connected_sync(client)
+        busy = sync.conflicts("2027-01-12T08:30", "2027-01-12T09:30", self.user_id)
+        self.assertEqual(len(busy), 2)
+        self.assertNotIn("Private title", repr(busy))
+        self.assertEqual([call.args[0] for call in client.events.call_args_list], ["personal", "personal", "work"])
+
+    def test_conflict_warns_before_save_and_can_be_confirmed(self):
+        data = {"title":"Conflict check block","scheduled_for":"2027-01-12","start_time":"08:30","duration":"60"}
+        with mock.patch.object(calendar.Sync, "conflicts", return_value=[{"start":"2027-01-12T08:45","end":"2027-01-12T09:00"}]):
+            warning = self.client.post("/scheduler/create", data=data)
+        self.assertEqual(warning.status_code, 200)
+        self.assertIn("overlaps another calendar event", warning.text)
+        self.assertFalse(any(r["title"] == "Conflict check block" for r in self.db.get_scheduler_items(limit=100)))
+        saved = self.client.post("/scheduler/create", data={**data, "allow_conflict":"true"}, follow_redirects=False)
+        self.assertEqual(saved.status_code, 303)
+        self.assertTrue(any(r["title"] == "Conflict check block" for r in self.db.get_scheduler_items(limit=100)))
+
 
 if __name__ == "__main__": unittest.main()
