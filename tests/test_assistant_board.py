@@ -34,11 +34,11 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(panels["Alpha"]["waiting_label"], "Ready to pick up")
 
     def test_project_can_record_worker_requirements_without_waiting_on_him(self):
-        saved = self.board.set_execution_requirements(self.alpha, ["pc_repo", "dieter_connector", "pc_repo"])
-        self.assertEqual(saved, ["dieter_connector", "pc_repo"])
+        saved = self.board.set_execution_requirements(self.alpha, ["pc_repo", "needs_gpu", "dieter_connector", "pc_repo"])
+        self.assertEqual(saved, ["dieter_connector", "needs_gpu", "pc_repo"])
         state = self.board.state(self.alpha)
         self.assertEqual(state["waiting_on"], "nobody")
-        self.assertEqual(state["execution_requirements_json"], '["dieter_connector", "pc_repo"]')
+        self.assertEqual(state["execution_requirements_json"], '["dieter_connector", "needs_gpu", "pc_repo"]')
         with self.assertRaises(board.Invalid):
             self.board.set_execution_requirements(self.alpha, ["any_path"])
 
@@ -127,15 +127,16 @@ class BoardPageTests(unittest.TestCase):
         cls.user_id = user_id
 
     def test_board_and_kitchen_screen(self):
+        name = f"Gamma {self.user_id}"
         token = set_current_user_id(self.user_id)
         try:
-            project = self.api.db.add_project("Gamma", "A test project")
+            project = self.api.db.add_project(name, "A test project")
             self.api.assistant_routes.board_store().ask(self.api.notify_routes.store(), project, "Pick a name?")
         finally:
             reset_current_user_id(token)
         page = self.client.get("/apps/assistant/board")
         self.assertEqual(page.status_code, 200)
-        self.assertIn("Gamma", page.text)
+        self.assertIn(name, page.text)
         self.assertIn("Pick a name?", page.text)
         self.assertIn('class="dock"', page.text)
         kitchen = self.client.get("/apps/assistant/board?kitchen=1").text
@@ -145,11 +146,12 @@ class BoardPageTests(unittest.TestCase):
 
     def test_board_links_a_project_with_a_build_running(self):
         from core.chat import routes as chat_routes
+        name = f"Delta build-link test {self.user_id}"
         token = set_current_user_id(self.user_id)
         try:
-            project = self.api.db.add_project("Delta build-link test", "Another test project")
+            project = self.api.db.add_project(name, "Another test project")
             builds = chat_routes.builds()
-            chat_id = builds._project_chat(project, "Delta build-link test")
+            chat_id = builds._project_chat(project, name)
             cur = builds._queue_project(self.user_id, chat_id, "work on it", project)
             builds._conn().execute("UPDATE dieter_chat_builds SET status = 'working' WHERE id = ?", (cur.lastrowid,))
             builds.db._commit()

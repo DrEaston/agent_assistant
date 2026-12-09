@@ -279,8 +279,8 @@ class StudioTests(unittest.TestCase):
         report_id = self.add_report(title="Use the private connector")
         store = routes.store()
         self.assertEqual(store.report(report_id)["execution_requirements"], [])
-        store.set_execution_requirements(report_id, ["dieter_connector", "pc_repo", "pc_repo"])
-        self.assertEqual(store.report(report_id)["execution_requirements"], ["dieter_connector", "pc_repo"])
+        store.set_execution_requirements(report_id, ["dieter_connector", "needs_gpu", "pc_repo", "pc_repo"])
+        self.assertEqual(store.report(report_id)["execution_requirements"], ["dieter_connector", "needs_gpu", "pc_repo"])
         with self.assertRaisesRegex(ValueError, "pc_repo"):
             store.set_execution_requirements(report_id, ["arbitrary_path"])
 

@@ -35,7 +35,7 @@ FRESH = re.compile(r"\b(start fresh|start over|new pull request|new pr|from scra
 NAMED_PR = re.compile(r"(?:\bon|#|pull request|\bpr)\s*#?(\d{1,6})\b", re.I)
 PROGRESS_GAP, PROGRESS_KEEP = 5, 30
 REDIRECT_SECONDS = 180  # a message the running build hasn't picked up this long: stop it and start again with it
-STALE_SECONDS = 2 * 3600  # a run that never called back
+STALE_SECONDS = 10 * 60  # a run that has not sent a heartbeat or progress update
 IDLE_PER_DAY = 100  # builds the picker starts by itself in a day, across everything (Studio #69; 100 from Dec 6, his call)
 IDLE_PER_PROJECT_DAY = 6  # doubled Dec 6, his call
 REPORT_PER_DAY = 12  # builds on one report in a day (chaining and the picker together; doubled Dec 6, his call)
@@ -653,6 +653,7 @@ class Builds:
                  if isinstance(r, str)} & LOCAL_REPO_ALLOWLIST
         return {"dieter_repo": bool(capabilities.get("dieter_repo", True)),
                 "dieter_connector": bool(capabilities.get("dieter_connector")),
+                "gpu": bool(capabilities.get("gpu")),
                 "local_repos": sorted(local)}
 
     def _requirements_for(self, build):
@@ -680,7 +681,8 @@ class Builds:
                 return None
         return set(requirements), local_repo
 
-    CLAUDE_CAPABILITIES = {"dieter_repo": True, "dieter_connector": False, "local_repos": []}  # Claude in the cloud
+    CLAUDE_CAPABILITIES = {"dieter_repo": True, "dieter_connector": False, "gpu": False,
+                           "local_repos": []}  # Claude in the cloud
 
     def can_run(self, build, runner, user_id=None):
         """One answer for every start path: can this runner do this build? Claude (cloud) has the Dieter repository
@@ -708,6 +710,8 @@ class Builds:
             return False
         requirements, local_repo = current
         if "dieter_connector" in requirements and not capabilities["dieter_connector"]:
+            return False
+        if "needs_gpu" in requirements and not capabilities["gpu"]:
             return False
         if "pc_repo" in requirements and (not local_repo or local_repo not in capabilities["local_repos"]):
             return False
@@ -1241,8 +1245,20 @@ class Builds:
         for Stop (so he can clear them) but not for anything that waits on a build."""
         rows = self._conn().execute(
             "SELECT id FROM dieter_chat_builds WHERE chat_id = ? AND status IN ('starting', 'working') "
-            "AND created_at <= ? ORDER BY id", (int(chat_id), time.time() - STALE_SECONDS))
+            "AND updated_at <= ? ORDER BY id", (int(chat_id), time.time() - STALE_SECONDS))
         return [r["id"] for r in rows.fetchall()]
+
+    def stop_unresponsive(self, user_id):
+        """Safety net: close builds whose runner has sent no heartbeat for ten minutes."""
+        rows = self._conn().execute(
+            "SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status IN ('starting', 'working') "
+            "AND updated_at <= ? ORDER BY id", (int(user_id), time.time() - STALE_SECONDS)).fetchall()
+        stopped = []
+        for row in rows:
+            build, _ = self.stop(row["id"])
+            if build:
+                stopped.append(build["id"])
+        return stopped
 
     def running(self, user_id):
         """Every build of his still going, newest first, with its conversation's title (the Now screen)."""
@@ -1468,7 +1484,7 @@ class Builds:
         if build["status"] not in ("starting", "working", "queued"):
             return None, "That build isn't running any more."
         problem = ""
-        stale = build["status"] in ("starting", "working") and float(build["created_at"] or 0) <= time.time() - STALE_SECONDS
+        stale = build["status"] in ("starting", "working") and float(build["updated_at"] or 0) <= time.time() - STALE_SECONDS
         if build["run_url"] and not stale:  # a stale build has no live run to cancel: just mark it stopped
             try:
                 self.cancel(build["run_url"], build.get("repo") or None)
@@ -1566,7 +1582,7 @@ class Builds:
 
     def update(self, build_id, status="", reply="", pull_request=None, run_url="", title="", what="",
                post_ready=None, branch="", notes="", progress="", plan_limit=False, limit_reset=None,
-               merged_pull_request=None):
+               merged_pull_request=None, completed=False):
         """The workflow calling back: progress, or its reply (added to the conversation as Dieter's). A pull request
         whose tests passed goes in his For you list (post_ready(user_id, number, title, what))."""
         build = self._row(build_id)
@@ -1591,6 +1607,8 @@ class Builds:
             except (TypeError, ValueError):
                 pass
         if reply:
+            fields["status"] = "failed" if status == "failed" else "replied"
+        elif completed:
             fields["status"] = "failed" if status == "failed" else "replied"
         elif status in ("working", "failed"):
             fields["status"] = status
