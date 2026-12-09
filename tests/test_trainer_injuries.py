@@ -207,7 +207,7 @@ class InjuryEvidenceTests(unittest.TestCase):
         self.assertIn("counterexamples", comparison)
         self.assertIn("non-causal", comparison)
         self.assertIn("missing coverage", comparison)
-        self.assertIn("not a diagnosis", patterns)
+        self.assertIn("as a diagnosis", patterns)
         self.assertIn("caused", patterns)
 
 
