@@ -1,8 +1,7 @@
 # Strava misses short, hard running: a Sprint / Intensity Load Score
 
-Portfolio write-up draft for the capstone (project 11). Method and limits are final; the **Results** section is
-filled in only from numbers rebuilt from the stored data (acceptance check 3 in `docs/capstone_plan.md`). Nothing
-below is a result until it has a number next to it.
+Portfolio write-up draft for the capstone (project 11). Method and limits are final; the **Results** section was
+rebuilt from the stored data on Dec 9, 2026 (acceptance check 3 in `docs/capstone_plan.md`).
 
 ## The question
 
@@ -32,19 +31,21 @@ sessions, and can simple rules on pace streams find those efforts?
 
 ## Results
 
-To fill from the rebuilt numbers; each gets a chart of summary figures only.
+The rebuild included 1,012 Strava runs; 977 had a readable saved pace series. The automatically derived labels were
+887 easy, 41 threshold, 22 track reps, 20 strides, 20 hill sprints, 12 races, 6 short reps and 4 tempo runs.
 
-| Item | Status |
+| Item | Result |
 | --- | --- |
-| Label counts by session type | not yet rebuilt |
-| H1 exploratory (past runs): recall, precision | not yet rebuilt |
-| H1 confirmatory (Dec 2 on): recall, precision | not yet rebuilt; needs enough labelled forward runs |
-| H2: Relative Effort per minute, short intense vs easy | not yet rebuilt |
-| Track session of Nov 28 (18x400) flagged high leg load | not yet checked |
+| H1 exploratory (past runs) | 4 runs with stated counts; 22 of 24 stated efforts matched. Recall 0.917 and precision 0.880, so both cleared the 0.85 exploratory threshold. |
+| H1 confirmatory (Dec 2 on) | No qualifying forward run had both a stated count and a readable series, so the confirmatory test cannot be estimated yet. |
+| H2: Relative Effort per minute | 60 short-intense runs had a median of 0.81, versus 0.73 across 788 similar-length easy runs. The mean difference was 0.03 with a 95% bootstrap interval of -0.11 to 0.17. This does not support the hypothesis that Relative Effort per minute is lower for short-intense sessions. |
+| Track session of Nov 28 (18x400) | The stored title and description labels did not identify this session, so the planned case check could not be run. |
 
-Planned figures: (1) detected vs stated rep counts, (2) Relative Effort per minute by session type with intervals,
-(3) leg load by session type. Screenshots: the run page and weekly page in Dieter, taken from the demo data so no
-real route or stream appears.
+The summary-only figures are [runs by session type](capstone_results/labels.svg),
+[Relative Effort per minute](capstone_results/relative_effort.svg), and
+[median leg load by session type](capstone_results/leg_load.svg). The underlying summary numbers are in
+[`results.json`](capstone_results/results.json). No route, stream or per-run row is included. Screenshots of the run
+and weekly pages still need to be taken from demo data so no real route or stream appears.
 
 ## Limitations
 
@@ -67,6 +68,6 @@ those summaries are published.
 ## Before it is published
 
 1. Rebuild every number and chart with one command from the stored data: `python scripts/capstone_report.py --user <id>`
-   (written; it needs a run on the live data, then the Results table above is filled from `results.json`).
+   (completed Dec 9, 2026; repeat before publication if the stored runs change).
 2. Re-read Strava's current API agreement and check this page against it.
 3. Independent review and Curtis's sign-off (`docs/review_process.md`, steps 4 to 6).
