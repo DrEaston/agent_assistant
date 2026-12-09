@@ -189,8 +189,9 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
         chats.add(chat_id, "user", text, private=private, client_id=client_id)
     if text.lower().strip(" .!") in ("stop", "stop build", "stop the build", "stop builds"):
         # Typing "Stop build" stops it; it never starts a new one.
+        stale = builds().stale(chat_id)
         going = builds().active(chat_id)
-        ids = [b["id"] for b in going] or builds().stale(chat_id)
+        ids = stale or [b["id"] for b in going]
         if ids:
             for i in ids:
                 builds().stop(i)
@@ -526,6 +527,7 @@ def sweep_idle(user_id):
         from apps.issues import routes as issues_routes
 
         b = builds()
+        b.stop_unresponsive(user_id)
         if not b.idle_room(user_id):
             b.drain(user_id)
             return 0
@@ -601,7 +603,8 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            post_ready=_setup["post_ready"] if body.get("tests_passed") or row.get("repo") else None,
                            branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""),
                            progress=str(body.get("progress") or ""), plan_limit=bool(body.get("plan_limit")),
-                           limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"))
+                           limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"),
+                           completed=any(key in body for key in ("reply", "report_status", "project")))
     if done and number:
         # The runner reports its pull request before it waits for CI. Create held build-system merge items in
         # this request; Cloud Run may not receive another request until the hourly backstop sweep.

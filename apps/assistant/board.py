@@ -119,10 +119,10 @@ class Board:
     def set_execution_requirements(self, project_id, requirements=()):
         """Record worker capabilities needed by the project's next action."""
         project = self._project(project_id)
-        allowed = {"pc_repo", "dieter_connector"}
+        allowed = {"pc_repo", "dieter_connector", "needs_gpu"}
         requirements = sorted(set(requirements or ()))
         if any(r not in allowed for r in requirements):
-            raise Invalid("requirements can contain pc_repo and dieter_connector.")
+            raise Invalid("requirements can contain pc_repo, dieter_connector, and needs_gpu.")
         conn = self._conn()
         conn.execute(
             "INSERT INTO assistant_board (user_id, project_id, execution_requirements_json, updated_at) "
