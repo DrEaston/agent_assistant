@@ -16,13 +16,30 @@
   <div class="small muted">{{ r.source_label }} · verified {{ r.observed_label }} ({{ r.age_label }})</div></div>{% else %}{{ ui.empty("No verified readings yet.") }}{% endfor %}</div>
   {% if p.unsupported %}<p class="small muted">{% for reason in p.unsupported.values() %}{{ reason }}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}{% endcall %}{% endfor %}
 
-  {% call ui.section("Add a verified reading") %}<form method="post" action="/apps/assistant/usage/snapshot" class="card stack">
+  {% call ui.section("Quick reading") %}<div class="stat-grid">
+  {% for q in quick %}<form method="post" action="/apps/assistant/usage/quick" class="card stack">
+  <input type="hidden" name="provider" value="{{ q.provider }}">
+  <strong>{{ q.label }}</strong>
+  <div class="field"><label for="quick-{{ q.provider }}-left">% left this week</label><input id="quick-{{ q.provider }}-left" name="remaining_percent" type="number" min="0" max="100" step="0.1" inputmode="decimal" required></div>
+  <div class="field"><label for="quick-{{ q.provider }}-reset">Resets</label><input id="quick-{{ q.provider }}-reset" name="reset_at" type="datetime-local"></div>
+  <button type="submit" class="primary">Save {{ q.label }}</button>
+  <p class="small muted">{{ q.hint }}</p></form>{% endfor %}
+  </div>{% endcall %}
+
+  {% call ui.section() %}<details class="card"><summary>Add a reading with all fields</summary><form method="post" action="/apps/assistant/usage/snapshot" class="stack gap-above">
   <p class="small muted">Copy exactly what the provider shows. For Claude, use the Usage screen or Claude Code <code>/status</code>; choose Claude chat or Claude Code to match the source, and only call it shared when Anthropic does. Unsupported combinations are rejected, never recorded as zero.</p>
-  <label>Provider<select name="provider"><option value="openai">OpenAI</option><option value="anthropic">Claude</option></select></label>
-  <label>Product<select name="product"><option value="shared_agent_pool">OpenAI shared agent pool / Codex</option><option value="chatgpt">ChatGPT</option><option value="claude_chat">Claude chat</option><option value="claude_code">Claude Code</option><option value="api">Provider API</option></select></label>
-  <label>Usage kind<select name="usage_kind"><option value="allowance">Included allowance</option><option value="purchased_credits">Purchased credits</option><option value="api_spend">API spending</option></select></label>
-  <label>Period<select name="period_kind"><option value="rolling">Rolling</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="credits">Credits</option></select></label>
-  <label>Provider's pool label<input name="product_pool" maxlength="100" required></label><label>Percent remaining<input name="remaining_percent" type="number" min="0" max="100" step="0.1"></label><label>Reset time<input name="reset_at" type="datetime-local"></label><label>Credit balance<input name="credit_balance" type="number" min="0" step="0.01"></label><label>Credit unit<input name="credit_unit" maxlength="30" value="credits"></label><label>Status<select name="availability"><option value="current">Current</option><option value="unavailable">Unavailable</option></select></label><label>Unavailable reason<input name="unavailable_reason" maxlength="300"></label><button type="submit" class="primary">Save verified reading</button></form>{% endcall %}
+  <div class="field"><label for="full-provider">Provider</label><select id="full-provider" name="provider"><option value="openai">OpenAI</option><option value="anthropic">Claude</option></select></div>
+  <div class="field"><label for="full-product">Product</label><select id="full-product" name="product"><option value="shared_agent_pool">OpenAI shared agent pool / Codex</option><option value="chatgpt">ChatGPT</option><option value="claude_chat">Claude chat</option><option value="claude_code">Claude Code</option><option value="api">Provider API</option></select></div>
+  <div class="field"><label for="full-kind">Usage kind</label><select id="full-kind" name="usage_kind"><option value="allowance">Included allowance</option><option value="purchased_credits">Purchased credits</option><option value="api_spend">API spending</option></select></div>
+  <div class="field"><label for="full-period">Period</label><select id="full-period" name="period_kind"><option value="rolling">Rolling</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="credits">Credits</option></select></div>
+  <div class="field"><label for="full-pool">Provider's pool label</label><input id="full-pool" name="product_pool" maxlength="100" required></div>
+  <div class="field"><label for="full-left">Percent remaining</label><input id="full-left" name="remaining_percent" type="number" min="0" max="100" step="0.1"></div>
+  <div class="field"><label for="full-reset">Reset time</label><input id="full-reset" name="reset_at" type="datetime-local"></div>
+  <div class="field"><label for="full-credits">Credit balance</label><input id="full-credits" name="credit_balance" type="number" min="0" step="0.01"></div>
+  <div class="field"><label for="full-unit">Credit unit</label><input id="full-unit" name="credit_unit" maxlength="30" value="credits"></div>
+  <div class="field"><label for="full-status">Status</label><select id="full-status" name="availability"><option value="current">Current</option><option value="unavailable">Unavailable</option></select></div>
+  <div class="field"><label for="full-reason">Unavailable reason</label><input id="full-reason" name="unavailable_reason" maxlength="300"></div>
+  <button type="submit" class="primary">Save verified reading</button></form></details>{% endcall %}
 
   {% call ui.section("Report from this PC") %}<div class="card stack"><p>Run <code>python scripts/report_ai_usage.py</code> on your PC, choose OpenAI or Anthropic, then copy the values shown by that provider. The helper keeps Claude chat and Claude Code separate.</p><p class="small muted">It reads no browser session or provider authentication. Set it up once with a revocable Dieter device token using <code>python scripts/report_ai_usage.py --setup</code>.</p></div>{% endcall %}
 

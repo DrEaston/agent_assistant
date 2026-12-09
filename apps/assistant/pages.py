@@ -111,7 +111,7 @@ def repos_page(*, tokens, new_token="", error=""):
                   current="/apps/assistant/projects", page_url="/apps/assistant/repos")
 
 
-def usage_page(*, providers, capabilities, error=""):
+def usage_page(*, providers, capabilities, quick=(), error=""):
     return render("assistant_usage.html", title="AI usage", providers=providers, capabilities=capabilities,
-                  error=error, current="/apps/assistant/usage",
+                  quick=quick, error=error, current="/apps/assistant/usage",
                   page_url="/apps/assistant/usage")
