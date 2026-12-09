@@ -1106,12 +1106,14 @@ def recent(db, user_id, limit=10, fast_only=False, races=None):
     model = model_at(_rows(db, user_id, local_today() - timedelta(weeks=FIT_WEEKS)), local_today(), races)
     cs = model["cs"]
     rows = db.connect().execute(
-        f"""SELECT s.external_id, s.day, s.efforts_json, s.hist_json, w.title, w.distance_meters
+        f"""SELECT s.external_id, s.day, s.efforts_json, s.hist_json, w.id AS workout_id,
+                   w.title, w.distance_meters
             FROM tr_run_speed s LEFT JOIN trainer_imported_workouts w
               ON w.user_id = s.user_id AND w.external_id = s.external_id AND w.source IN ('strava', 'coros')
             WHERE s.user_id = ? {"AND s.efforts_json NOT IN ('[]', '')" if fast_only else ""}
             ORDER BY s.day DESC LIMIT ?""", (user_id, limit)).fetchall()
-    return [{"id": r["external_id"], "day": r["day"], "title": r["title"] or "Run",
+    return [{"id": r["external_id"], "workout_id": r["workout_id"], "day": r["day"],
+             "title": r["title"] or "Run",
              "miles": round((r["distance_meters"] or 0) / METERS_PER_MILE, 1),
              "summary": summary(json.loads(r["efforts_json"] or "[]")),
              "efforts": [{"kind": e.get("kind")} for e in json.loads(r["efforts_json"] or "[]")],

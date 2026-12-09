@@ -271,6 +271,26 @@ class MainSiteChatTests(unittest.TestCase):
         reflect.assert_called_once()
         self.assertEqual(notes.seen, [])
 
+    def test_chat_reflection_reaches_injury_history_immediately(self):
+        external_id = str(secrets.randbelow(10 ** 9) + 10 ** 9)
+        conn = self.db.connect()
+        workout_id = conn.execute(
+            "INSERT INTO trainer_imported_workouts "
+            "(source,external_id,user_id,activity_type,title,started_at,distance_meters) "
+            "VALUES ('strava',?,?,'Run','Test run','2026-12-08T08:00:00Z',5000)",
+            (external_id, self.user_id)).lastrowid
+        self.db._commit()
+        data = self.ask("RPE 6, my ankle felt tight near the end",
+                        f"/apps/trainer?reflection_workout_id={workout_id}", script("unused"))
+        self.assertIn("Saved reflection", data["assistant_message"])
+        row = conn.execute(
+            "SELECT source_id FROM tr_injury_observations WHERE user_id=? AND source_kind='run_reflection' "
+            "ORDER BY id DESC LIMIT 1", (self.user_id,)).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row["source_id"], str(conn.execute(
+            "SELECT id FROM trainer_run_reflections WHERE imported_workout_id=? ORDER BY id DESC LIMIT 1",
+            (workout_id,)).fetchone()[0]))
+
     def test_analyze_my_run_on_a_run_page_goes_to_the_chat(self):
         # Nov 28, 2026: "analyze my run" on a run's page got the shoe prompt instead of an analysis.
         claude = script([("trainer_run", {"run_id": "21156284815"})], "Five 230s at 4:25 with full rest: good work.")
