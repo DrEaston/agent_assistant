@@ -348,7 +348,8 @@ class Builds:
                   and not self.codex_paused_until(me)) or background_codex)
         paused = self.paused_until(me)
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
-        wait = not missing and (bool(paused) or background_codex or needs_other
+        weekly_paced = not self.claude_on_weekly_pace(me)
+        wait = not missing and (bool(paused) or background_codex or needs_other or weekly_paced
                                 or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
                            "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -374,6 +375,8 @@ class Builds:
                 return {**self._row(build_id), "say": reason + " within a minute or two."}
             if paused:
                 return {**self._row(build_id), "say": "Claude is paused. This build is queued until a runner is available."}
+            if weekly_paced:
+                return {**self._row(build_id), "say": "Claude is ahead of its weekly allowance pace, so this waits until more of the week has passed or a new usage reading arrives."}
             return {**self._row(build_id), "say": "Claude is busy on other work (at most 3 builds at once, and never "
                     "two on the same area). This one waits its turn and starts by itself."}
         try:
@@ -670,6 +673,8 @@ class Builds:
         if self.paused_until(user_id):
             self._hand_to_codex(user_id)  # Claude's plan limit was reached: Codex may take the next one
             return
+        if not self.claude_on_weekly_pace(user_id):
+            return
         # Manual work returns to Claude when its pause ends. Background work stays with Codex only while that is
         # the selected, available runner; otherwise it falls back to Claude so the queue never stalls.
         if self.background_runner(user_id) == "codex":
@@ -733,6 +738,28 @@ class Builds:
                 and not self.codex_paused_until(user_id)):
             return "codex"
         return "claude"
+
+    def claude_on_weekly_pace(self, user_id):
+        """Keep Claude's reported weekly allowance available for the rest of its window.
+
+        Missing, stale, or reset-less readings preserve the old behavior. With a current reading, Claude may run
+        only when the percentage left is at least the percentage of the seven-day window still left.
+        """
+        try:
+            from core.usage_monitor import UsageMonitor
+
+            now = time.time()
+            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "anthropic")
+            weekly = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
+                      and r["period_kind"] == "weekly" and r["freshness"] == "current"
+                      and r.get("remaining_percent") is not None and r.get("reset_at")]
+            if not weekly:
+                return True
+            reading = max(weekly, key=lambda r: r["observed_at"])
+            time_left_percent = max(0, min(100, (reading["reset_at"] - now) * 100 / (7 * 86400)))
+            return reading["remaining_percent"] >= time_left_percent
+        except Exception:
+            return True
 
     def paused_until(self, user_id):
         """When the pause for the plan's limit ends (0 when not paused)."""
@@ -837,6 +864,8 @@ class Builds:
                        "Claude paused until ~" + at(until) + " - Codex is building"
             elif self.keep_working(user_id) and self.setting(user_id, "codex_seen", "0") != "0":
                 text += " (the Codex worker on your PC isn't running, so builds wait)"
+        elif not self.claude_on_weekly_pace(user_id):
+            text = "Claude is ahead of its weekly allowance pace; queued Claude work waits for the allowance clock."
         return {"on": self.keep_working(user_id), "paused": text,
                 "background_preference": self.background_preference(user_id),
                 "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed"}
@@ -853,7 +882,7 @@ class Builds:
             return False
         if self.paused_until(user_id) or self.background_runner(user_id) == "codex":
             return self.codex_alive(user_id) and not self.codex_paused_until(user_id) and not self._codex_busy(user_id)
-        return len(self.running(user_id)) < MAX_RUNNING
+        return self.claude_on_weekly_pace(user_id) and len(self.running(user_id)) < MAX_RUNNING
 
     def _codex_busy(self, user_id):
         """Something is already queued, or a Codex build is going."""
