@@ -51,6 +51,7 @@ from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, coach_chat as trainer_coach_chat, connector as trainer_connector, \
     routes as trainer_routes
 from apps.trainer import invites as trainer_invites
+from apps.trainer import injuries as trainer_injuries
 from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
 from apps.kitchen import pages as kitchen_pages
@@ -6378,6 +6379,7 @@ def handle_trainer_reflection_request(message, page_url):
         notes=message.content.strip(),
         missing_fields=fields["missing"],
     )
+    trainer_injuries.capture_reflection(db, workout["user_id"], reflection_id)
     scan_trainer_audit_insights(user_id=workout.get("user_id"))
     missing_note = f"\nMissing detail for later: {', '.join(fields['missing'])}." if fields["missing"] else ""
     return {

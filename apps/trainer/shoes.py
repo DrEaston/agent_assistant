@@ -13,7 +13,7 @@ from datetime import date, timedelta
 
 from database import get_current_user_id
 
-from . import clock, speed, strava
+from . import clock, injuries, speed, strava
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS tr_run_checkin_skips (
@@ -206,11 +206,15 @@ class ShoeStore:
                 conn.execute("UPDATE trainer_run_reflections SET rpe = COALESCE(?, rpe), notes = CASE WHEN ? != '' "
                              "THEN ? ELSE notes END, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                              (rpe, note, note, old["id"]))
+                reflection_id = old["id"]
             else:
-                conn.execute("INSERT INTO trainer_run_reflections (imported_workout_id, user_id, rpe, notes) "
-                             "VALUES (?, ?, ?, ?)", (workout_id, self._user(), rpe, note))
+                reflection_id = conn.execute(
+                    "INSERT INTO trainer_run_reflections (imported_workout_id, user_id, rpe, notes) "
+                    "VALUES (?, ?, ?, ?)", (workout_id, self._user(), rpe, note)).lastrowid
         conn.execute("DELETE FROM tr_run_checkin_skips WHERE workout_id = ? AND user_id = ?", (workout_id, self._user()))
         self._commit()
+        if rpe is not None or note:
+            injuries.capture_reflection(self.db, self._user(), reflection_id)
 
     def skip(self, workout_id):
         self._workout(workout_id)
