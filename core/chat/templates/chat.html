@@ -18,7 +18,6 @@
   <ul class="small muted" id="chat-progress" hidden></ul>
   <div class="row" id="chat-running-actions" hidden>
     <button type="button" class="quiet" id="chat-stop">Stop build</button>
-    <label class="small muted"><input type="checkbox" id="chat-ask-dieter"> Ask Dieter instead</label>
   </div>
   <form class="chat-compose" id="chat-form">
     <label class="visually-hidden" for="chat-input">Message to Dieter</label>
@@ -221,7 +220,7 @@
       try {
         const g = grant();
         const r = await fetch(`/chat/api/${CHAT_ID}/send`, { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: msg.text, client_id: msg.id, memory_unlock: g ? g.token : "", build: !!msg.build, ask_dieter: !$("chat-running-actions").hidden && $("chat-ask-dieter").checked }) });
+          body: JSON.stringify({ text: msg.text, client_id: msg.id, memory_unlock: g ? g.token : "", build: !!msg.build }) });
         const data = await r.json().catch(() => ({}));
         if (r.ok) {
           waiting.classList.remove("waiting"); waiting.innerHTML = format(data.reply);

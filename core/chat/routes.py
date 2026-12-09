@@ -188,20 +188,25 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
         chats.add(chat_id, "user", text, private=private, client_id=client_id)
     waiting = builds().waiting(chat_id)
     if waiting:  # a running build asked him something: this message is the answer, not a new request
+        runner = "Codex" if waiting.get("model") == "codex" else "Claude"
         if private:
-            say = "That was sent while restricted memories were unlocked, so it stays in Dieter. Lock them and answer again so Claude gets it."
+            say = ("That was sent while restricted memories were unlocked, so it stays in Dieter. "
+                   f"Lock them and answer again so {runner} gets it.")
         else:
             builds().answer(waiting["id"], text)
-            say = "Got it, passing that to Claude."
+            say = f"Got it, passing that to {runner}."
         chats.add(chat_id, "assistant", say)
         return {"reply": say, "do": [], "building": True}
     running = builds().active(chat_id)
-    if running and not body.get("ask_dieter") and not body.get("build"):  # a message for the build that's working
+    if running and not body.get("build"):  # a message for the build that's working
+        build = builds()._row(running[-1]["id"]) or running[-1]
+        runner = "Codex" if build.get("model") == "codex" else "Claude"
         if private:
-            say = "That was sent while restricted memories were unlocked, so it stays in Dieter. Lock them and send it again so Claude gets it."
+            say = ("That was sent while restricted memories were unlocked, so it stays in Dieter. "
+                   f"Lock them and send it again so {runner} gets it.")
         else:
             builds().add_message(running[-1]["id"], text)
-            say = "Passing that to Claude; you'll see \"Claude got it\" when it picks it up."
+            say = f"Passing that to {runner}; you'll see \"{runner} got it\" when it picks it up."
         chats.add(chat_id, "assistant", say)
         return {"reply": say, "do": [], "building": True}
     if body.get("build") or addressed_to_claude(text):  # the Build button, or a message to Claude: straight to Claude Code, no model in between
