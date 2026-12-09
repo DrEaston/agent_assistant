@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS dieter_chat_settings (
     value TEXT DEFAULT '',
     PRIMARY KEY (user_id, key)
 );
+CREATE TABLE IF NOT EXISTS dieter_codex_workers (worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL);
 """
 
 
@@ -724,7 +725,10 @@ class Builds:
         `codex_work()` also says which repository it runs in."""
         from database import reset_current_user_id, set_current_user_id
 
+        worker_id = str((capabilities or {}).get("worker_id") or "legacy")[:100]
         capabilities = self._clean_capabilities(capabilities)
+        self._conn().execute("INSERT INTO dieter_codex_workers (worker_id, seen_at) VALUES (?, ?) ON CONFLICT(worker_id) DO UPDATE SET seen_at=excluded.seen_at", (worker_id, time.time()))
+        self.db._commit()
         users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
         users.add(get_current_user_id())
         users.discard(None)  # the worker sends no session, only the build token

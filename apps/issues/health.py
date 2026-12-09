@@ -28,12 +28,18 @@ class Check:
     probe: object = None
 
 
+def _build_probe(name):
+    def probe(store):
+        from apps.issues import health_builds
+        return getattr(health_builds, name)(store.db)
+    return probe
+
 CHECKS = (
     Check("strava-run-intake", "Strava run intake", 120),
-    Check("held-build-callback", "Held build callback", 114),
-    Check("closed-pr-merge-cleanup", "Closed PR merge cleanup", 111),
-    Check("build-restart-loop", "Build restart loop", 118),
-    Check("codex-worker-identity", "Codex worker identity", 121),
+    Check("held-build-callback", "Held build callback", 114, _build_probe("held_callback")),
+    Check("closed-pr-merge-cleanup", "Closed PR merge cleanup", 111, _build_probe("closed_pr_cleanup")),
+    Check("build-restart-loop", "Build restart loop", 118, _build_probe("restart_loop")),
+    Check("codex-worker-identity", "Codex worker identity", 121, _build_probe("codex_worker")),
     Check("service-worker-click", "Service-worker click fallback", 101),
     Check("studio-now-navigation", "Studio Now navigation", 94),
     Check("completed-todo-notification", "Completed to-do notification", 99),
@@ -90,12 +96,13 @@ def set_enabled(store, key, enabled, checks=CHECKS):
     store._commit()
 
 
-def _call(probe, timeout):
+def _call(probe, timeout, store):
     results = queue.Queue(maxsize=1)
 
     def invoke():
         try:
-            result = probe()
+            try: result = probe(store)
+            except TypeError: result = probe()
             if not isinstance(result, ProbeResult):
                 raise TypeError("probe did not return ProbeResult")
             results.put(result)
@@ -178,7 +185,7 @@ def run_due_checks(store, checks=CHECKS, now=None, timeout=10, only=None):
         store._commit()
         if not changed:
             continue
-        result = _call(check.probe, timeout) if check.probe else ProbeResult(False, "Probe not installed")
+        result = _call(check.probe, timeout, store) if check.probe else ProbeResult(False, "Probe not installed")
         finished = _stamp(datetime.utcnow() if now is None else now)
         _finish(store, check, result, stamp, finished)
         outcomes.append((check.key, result.ok))
