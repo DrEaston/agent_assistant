@@ -75,6 +75,30 @@ CREATE TABLE IF NOT EXISTS studio_pictures (
     data BLOB NOT NULL,
     added_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS studio_health_checks (
+    check_key TEXT PRIMARY KEY,
+    enabled INTEGER DEFAULT 0,
+    protected_report INTEGER NOT NULL,
+    last_run TEXT,
+    last_ok TEXT,
+    state TEXT DEFAULT 'not_run',
+    failure_started TEXT,
+    detail TEXT DEFAULT '',
+    incident_report INTEGER,
+    incident_updated_at TEXT,
+    lease_until TEXT,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS studio_health_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    check_key TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    evidence TEXT DEFAULT '',
+    incident_report INTEGER
+);
+CREATE INDEX IF NOT EXISTS studio_health_runs_finished ON studio_health_runs(finished_at);
 """
 
 MAX_PICTURES = 10  # per send
