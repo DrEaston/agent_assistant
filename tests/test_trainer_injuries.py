@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from apps.trainer import injuries, recovery
+from apps.trainer import connector, injuries, recovery
 from database import Database
 
 
@@ -152,6 +152,63 @@ class InjuryEvidenceTests(unittest.TestCase):
         row = injuries.history(self.db, 1)["observations"][0]
         self.assertEqual(row["source_kind"], "run_reflection")
         self.assertEqual(row["observed_start"], "2026-12-01T08:00:00Z")
+
+    def test_sparse_comparison_stays_descriptive_and_shows_missingness(self):
+        observation = injuries.record(
+            self.db, 1, "Arch was worse", "assistant", observed_start="2026-12-06T08:00:00Z",
+            observed_precision="instant", body_location="arch", laterality="left", symptom="soreness",
+            trend="worsening")[0]
+        result = injuries.correlations(self.db, 1)
+        self.assertEqual(result["comparison"], "descriptive_only")
+        self.assertFalse(result["sample_is_comparable"])
+        self.assertEqual(result["groups"]["worsening"]["observation_count"], 1)
+        self.assertEqual(result["groups"]["worsening"]["examples"][0]["coverage"], "partial")
+        self.assertNotIn("coefficient", result)
+        self.assertEqual(result["groups"]["worsening"]["examples"][0]["observation_id"], observation)
+
+    def test_comparison_preserves_counterexamples_competing_exposures_and_interventions(self):
+        first = injuries.create_episode(self.db, 1, "First arch episode", "arch", "left")
+        second = injuries.create_episode(self.db, 1, "Second arch episode", "arch", "left")
+        self._activity("ride-before", "2026-12-01T06:00:00Z", kind="Ride")
+        self._activity("run-before", "2026-12-02T06:00:00Z", kind="Run")
+        rows = [
+            ("Worse after riding", "2026-12-01T12:00:00Z", "worsening", first, "ice"),
+            ("Worse the next day", "2026-12-02T12:00:00Z", "worsening", first, ""),
+            ("Improving despite training", "2026-12-02T10:00:00Z", "improving", second, "stretch"),
+            ("Still improving", "2026-12-03T10:00:00Z", "improving", second, ""),
+        ]
+        for text, observed, trend, episode, intervention in rows:
+            injuries.record(self.db, 1, text, "assistant", observed_start=observed,
+                            observed_precision="instant", body_location="arch", laterality="left",
+                            symptom="soreness", trend=trend, episode_id=episode,
+                            intervention_text=intervention)
+        result = injuries.correlations(self.db, 1, hours=72)
+        self.assertTrue(result["sample_is_comparable"])
+        self.assertEqual(result["competing_exposures"], ["Ride", "Run"])
+        self.assertTrue(any(item["trend"] == "improving" for item in result["counterexamples"]))
+        self.assertEqual(len(result["interventions"]), 2)
+        patterns = injuries.patterns(self.db, 1)
+        self.assertEqual(patterns["patterns"][0]["observation_count"], 4)
+        self.assertEqual(patterns["patterns"][0]["episode_count"], 2)
+
+    def test_patterns_enforce_minimum_observations_and_episodes(self):
+        episode = injuries.create_episode(self.db, 1, "One episode", "calf", "right")
+        for index in range(2):
+            injuries.record(self.db, 1, f"Calf update {index}", "assistant",
+                            observed_start=f"2026-12-0{index + 1}T08:00:00Z", trend="unchanged",
+                            body_location="calf", laterality="right", symptom="tightness", episode_id=episode)
+        self.assertEqual(injuries.patterns(self.db, 1)["patterns"], [])
+
+    def test_connector_protocol_requires_history_first_and_non_causal_wording(self):
+        injury_tools = connector.tools().tools
+        comparison = injury_tools["trainer_injury_correlations"].description.lower()
+        patterns = injury_tools["trainer_injury_patterns"].description.lower()
+        self.assertIn("after calling trainer_injury_history", comparison)
+        self.assertIn("counterexamples", comparison)
+        self.assertIn("non-causal", comparison)
+        self.assertIn("missing coverage", comparison)
+        self.assertIn("as a diagnosis", patterns)
+        self.assertIn("caused", patterns)
 
 
 if __name__ == "__main__":
