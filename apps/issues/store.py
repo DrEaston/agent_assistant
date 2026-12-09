@@ -163,6 +163,12 @@ class StudioStore:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN action_label TEXT DEFAULT ''")
             if "destination_url" not in columns:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN destination_url TEXT DEFAULT ''")
+            # Report #123 is local-model work and must wait for the separate GPU worker.
+            conn.execute(
+                "INSERT INTO studio_execution_requirements (report_id, requirements_json, updated_at) "
+                "SELECT 123, '[\"needs_gpu\"]', CURRENT_TIMESTAMP FROM app_feedback_reports WHERE id = 123 "
+                "ON CONFLICT(report_id) DO UPDATE SET requirements_json = '[\"needs_gpu\"]', "
+                "updated_at = CURRENT_TIMESTAMP")
             self.db._commit()
             self._ready = True
         return conn
@@ -485,10 +491,10 @@ class StudioStore:
         """Record capabilities an agent needs. This is scheduling data, never a Curtis task."""
         if not self.report(report_id):
             raise Invalid(f"There's no report {report_id}.")
-        allowed = {"pc_repo", "dieter_connector"}
+        allowed = {"pc_repo", "dieter_connector", "needs_gpu"}
         requirements = sorted(set(requirements or ()))
         if any(r not in allowed for r in requirements):
-            raise Invalid("requirements can contain pc_repo and dieter_connector.")
+            raise Invalid("requirements can contain pc_repo, dieter_connector, and needs_gpu.")
         self._conn().execute(
             "INSERT INTO studio_execution_requirements (report_id, requirements_json, updated_at) "
             "VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE SET "

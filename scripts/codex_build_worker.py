@@ -12,7 +12,8 @@ read from Dieter's clone. It uses the PC's own git and gh sign-in; the log never
 
 Settings (environment): DIETER_BUILD_TOKEN (required), DIETER_URL, DIETER_REPO (owner/name),
 DIETER_LOCAL_REPOS (JSON map of approved slug to checkout), DIETER_DEVICE_TOKEN (optional connector credential),
-DIETER_WORKER_HOME (default %LOCALAPPDATA%/Dieter), DIETER_CODEX_MINUTES (time limit per build, default 60).
+DIETER_WORKER_HOME (default %LOCALAPPDATA%/Dieter), DIETER_WORKER_GPU (1 on a GPU worker),
+DIETER_CODEX_MINUTES (time limit per build, default 60).
 
 `--self-test` checks, without taking any build, that this PC can do one: Codex, git and gh run, gh is signed in, and
 Dieter's repository is reachable. It prints and logs "self-test: ok" or the first thing that failed. While running,
@@ -84,7 +85,8 @@ def local_repos():
 
 def capabilities():
     return {"dieter_repo": True, "local_repos": sorted(local_repos()),
-            "dieter_connector": bool(os.environ.get("DIETER_DEVICE_TOKEN"))}
+            "dieter_connector": bool(os.environ.get("DIETER_DEVICE_TOKEN")),
+            "gpu": os.environ.get("DIETER_WORKER_GPU", "").strip().lower() in {"1", "true", "yes"}}
 
 
 def checkin():

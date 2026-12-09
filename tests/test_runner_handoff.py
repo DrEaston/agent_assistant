@@ -64,6 +64,11 @@ class RunnerHandoffTests(unittest.TestCase):
         self.assertEqual(self.b.codex_checkin({"dieter_repo": True, "dieter_connector": True}), build)
         self.assertEqual(self.b._row(build)["model"], "codex")
 
+    def test_gpu_work_waits_for_a_gpu_worker(self):
+        build = self.start(self.report(["needs_gpu"]))["id"]
+        self.assertIsNone(self.b.codex_checkin({"dieter_repo": True, "gpu": False}))
+        self.assertEqual(self.b.codex_checkin({"dieter_repo": True, "gpu": True}), build)
+
     def test_the_picker_skips_what_no_runner_can_do(self):
         report = self.report(["dieter_connector"])
         started = []
@@ -87,6 +92,11 @@ class RunnerHandoffTests(unittest.TestCase):
         self.b.set_setting(1, "codex_seen", time.time() - 3600)
         self.b.update(build, status="working")
         self.assertGreater(float(self.b.setting(1, "codex_seen")), time.time() - 5)
+
+    def test_a_terminal_callback_without_reply_closes_the_build(self):
+        build = self.start(self.report())["id"]
+        self.b.update(build, completed=True)
+        self.assertEqual(self.b._row(build)["status"], "replied")
 
     # 4. empty runs
     def test_an_empty_run_is_not_repeated_until_something_changes(self):

@@ -204,7 +204,7 @@
           lines.hidden = !running || !lines.children.length;
           const stale = data.stale || [];
           $("chat-running-actions").hidden = !running && !stale.length;
-          stopId = running ? data.running[data.running.length - 1].id : (stale.length ? stale[stale.length - 1] : null);
+          stopId = stale.length ? stale[stale.length - 1] : (running ? data.running[data.running.length - 1].id : null);
           input.placeholder = running === 1 ? "Message " + data.running[0].runner + " (working)…"
             : running ? "Message the running build…" : "Message Dieter…";
           if (!running) break;

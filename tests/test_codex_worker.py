@@ -19,6 +19,12 @@ class Done:
 
 
 class WorkerTests(unittest.TestCase):
+    def test_gpu_capability_is_explicit(self):
+        with mock.patch.dict(os.environ, {"DIETER_WORKER_GPU": "1"}):
+            self.assertTrue(worker.capabilities()["gpu"])
+        with mock.patch.dict(os.environ, {"DIETER_WORKER_GPU": ""}):
+            self.assertFalse(worker.capabilities()["gpu"])
+
     def test_app_server_turn_steers_same_build(self):
         sent = []
         events = iter([
@@ -124,7 +130,7 @@ class WorkerTests(unittest.TestCase):
                 mock.patch.object(worker.urllib.request, "urlopen", open_request):
             self.assertEqual(worker.checkin(), (9, "", "dieter-research"))
         self.assertEqual(sent[0], {"dieter_repo": True, "local_repos": ["dieter-research"],
-                                  "dieter_connector": True})
+                                  "dieter_connector": True, "gpu": False})
         self.assertNotIn("private", json.dumps(sent))
 
     def runner(self, reply=True, codex_out=""):

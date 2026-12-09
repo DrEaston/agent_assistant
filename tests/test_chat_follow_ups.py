@@ -143,8 +143,9 @@ class StaleStopTests(FollowUpTests):
         import time
         b = self.builds.start(self.chat_id, "do a thing")
         self.builds._set(b["id"], status="working", run_url="https://github.com/x/y/actions/runs/5")
-        self.builds._conn().execute("UPDATE dieter_chat_builds SET created_at = ? WHERE id = ?",
-                                    (time.time() - chat_builds.STALE_SECONDS - 60, b["id"]))
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET created_at = ?, updated_at = ? WHERE id = ?",
+                                    (time.time() - chat_builds.STALE_SECONDS - 60,
+                                     time.time() - chat_builds.STALE_SECONDS - 60, b["id"]))
         self.db._commit()
         self.assertEqual(self.builds.active(self.chat_id), [])
         self.assertEqual(self.builds.stale(self.chat_id), [b["id"]])
@@ -153,4 +154,24 @@ class StaleStopTests(FollowUpTests):
         row, say = self.builds.stop(b["id"])
         self.assertEqual(row["status"], "stopped")
         self.assertEqual(cancelled, [])
+        self.assertEqual(self.builds.stale(self.chat_id), [])
+
+    def test_unresponsive_build_is_stopped_after_ten_minutes(self):
+        import time
+        b = self.builds.start(self.chat_id, "do a thing")
+        self.builds._set(b["id"], status="working")
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET updated_at = ? WHERE id = ?",
+                                    (time.time() - chat_builds.STALE_SECONDS - 1, b["id"]))
+        self.db._commit()
+        self.assertEqual(self.builds.stop_unresponsive(1), [b["id"]])
+        self.assertEqual(self.builds._row(b["id"])["status"], "stopped")
+
+    def test_old_build_with_a_recent_heartbeat_stays_active(self):
+        import time
+        b = self.builds.start(self.chat_id, "do a long thing")
+        self.builds._set(b["id"], status="working")
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET created_at = ? WHERE id = ?",
+                                    (time.time() - chat_builds.STALE_SECONDS - 60, b["id"]))
+        self.db._commit()
+        self.assertEqual([row["id"] for row in self.builds.active(self.chat_id)], [b["id"]])
         self.assertEqual(self.builds.stale(self.chat_id), [])
