@@ -55,6 +55,19 @@ CREATE TABLE IF NOT EXISTS studio_deleted_reports (
     deleted_at TEXT DEFAULT CURRENT_TIMESTAMP,
     deleted_by TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS studio_report_delete_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TRIGGER IF NOT EXISTS studio_report_hard_delete_audit
+BEFORE DELETE ON app_feedback_reports
+BEGIN
+    INSERT INTO studio_report_delete_audit (report_id, action, actor)
+    VALUES (OLD.id, 'hard_delete', 'database');
+END;
 CREATE TABLE IF NOT EXISTS studio_report_order (
     report_id INTEGER PRIMARY KEY,
     priority TEXT DEFAULT 'normal',
@@ -343,6 +356,10 @@ class StudioStore:
         kept (a build or script never deletes for good)."""
         self._conn().execute("INSERT OR REPLACE INTO studio_deleted_reports (report_id, deleted_by) VALUES (?, ?)",
                              (int(report_id), str(by or "")[:120]))
+        self._conn().execute(
+            "INSERT INTO studio_report_delete_audit (report_id, action, actor) VALUES (?, 'soft_delete', ?)",
+            (int(report_id), str(by or "")[:120]),
+        )
         self._commit()
 
     def restore(self, report_id):

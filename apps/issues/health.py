@@ -34,17 +34,24 @@ def _build_probe(name):
         return getattr(health_builds, name)(store.db)
     return probe
 
+
+def _integrity_probe(name):
+    def probe(store):
+        from apps.issues import health_integrity
+        return getattr(health_integrity, name)(store.db)
+    return probe
+
 CHECKS = (
     Check("strava-run-intake", "Strava run intake", 120),
     Check("held-build-callback", "Held build callback", 114, _build_probe("held_callback")),
     Check("closed-pr-merge-cleanup", "Closed PR merge cleanup", 111, _build_probe("closed_pr_cleanup")),
     Check("build-restart-loop", "Build restart loop", 118, _build_probe("restart_loop")),
     Check("codex-worker-identity", "Codex worker identity", 121, _build_probe("codex_worker")),
-    Check("service-worker-click", "Service-worker click fallback", 101),
-    Check("studio-now-navigation", "Studio Now navigation", 94),
-    Check("completed-todo-notification", "Completed to-do notification", 99),
-    Check("studio-deletion-audit", "Studio deletion audit", 60),
-    Check("new-error-class", "New error class", 126),
+    Check("service-worker-click", "Service-worker click fallback", 101, _integrity_probe("service_worker_click")),
+    Check("studio-now-navigation", "Studio Now navigation", 94, _integrity_probe("studio_now_navigation")),
+    Check("completed-todo-notification", "Completed to-do notification", 99, _integrity_probe("completed_todo_notification")),
+    Check("studio-deletion-audit", "Studio deletion audit", 60, _integrity_probe("studio_deletion_audit")),
+    Check("new-error-class", "New error class", 126, _integrity_probe("new_error_class")),
 )
 
 

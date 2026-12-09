@@ -9,6 +9,7 @@ import time
 
 from apps.issues import health, routes
 from apps.issues import health_builds
+from apps.issues import health_integrity
 from apps.issues.health import Check, ProbeResult
 from apps.issues.store import StudioStore
 from core.chat.builds import Builds
@@ -164,6 +165,55 @@ class HealthCheckTests(unittest.TestCase):
         conn.executemany("INSERT INTO dieter_codex_workers VALUES (?,?)", [('one', now), ('two', now)])
         self.db._commit()
         self.assertFalse(health_builds.codex_worker(self.db, now).ok)
+
+    def test_service_worker_probe_requires_each_click_fallback(self):
+        from core.notify.routes import SERVICE_WORKER
+        class Response:
+            status_code = 200
+            text = SERVICE_WORKER
+        self.assertTrue(health_integrity.service_worker_click(fetch=lambda *a, **k: Response()).ok)
+        Response.text = SERVICE_WORKER.replace("c.navigate(target)", "c.focus()")
+        self.assertFalse(health_integrity.service_worker_click(fetch=lambda *a, **k: Response()).ok)
+
+    def test_studio_now_navigation_contract_has_selected_now_tab(self):
+        good = '{{ ui.page_header("Now", tabs=(("Now", "/apps/issues/now"),), current="/apps/issues/now") }}'
+        self.assertTrue(health_integrity.studio_now_navigation(html=good).ok)
+        self.assertFalse(health_integrity.studio_now_navigation(html='<h1>Now</h1>').ok)
+
+    def test_completed_todo_canary_closes_notification_and_cleans_only_its_rows(self):
+        notify = NotifyStore(self.db)
+        notify.post(1, "assistant", "todo:77:real", "Keep", kind="todo")
+        result = health_integrity.completed_todo_notification(self.db, "health:completed-todo-notification:test")
+        self.assertTrue(result.ok)
+        self.assertIsNotNone(notify.item(1, "todo:77:real"))
+        self.assertEqual(self.db.connect().execute(
+            "SELECT count(*) FROM scheduler_items WHERE user_id = ?", (health_integrity.CANARY_USER_ID,)
+        ).fetchone()[0], 0)
+
+    def test_report_deletion_is_soft_and_hard_delete_is_audited(self):
+        self.store._conn()  # installs the audit trigger as it does on first live Studio use
+        report = self.db.add_app_feedback_report("Delete", "Assistant", "", "", "", "", "")
+        self.assertTrue(self.db.delete_app_feedback_report(report))
+        self.assertIsNotNone(self.db.connect().execute(
+            "SELECT 1 FROM app_feedback_reports WHERE id = ?", (report,)).fetchone())
+        self.assertTrue(health_integrity.studio_deletion_audit(self.db, "2000-01-01").ok)
+
+        other = self.db.add_app_feedback_report("Bad delete", "Assistant", "", "", "", "", "")
+        self.db.connect().execute("DELETE FROM app_feedback_reports WHERE id = ?", (other,))
+        self.db._commit()
+        self.assertFalse(health_integrity.studio_deletion_audit(self.db, "2000-01-01").ok)
+
+    def test_new_error_class_compares_last_hour_with_seven_day_baseline(self):
+        conn = self.db.connect()
+        conn.execute("CREATE TABLE IF NOT EXISTS dieter_errors (id INTEGER PRIMARY KEY, at REAL, place TEXT, kind TEXT, message TEXT, code TEXT)")
+        now = time.time()
+        conn.execute("INSERT INTO dieter_errors (at,place,kind) VALUES (?,?,?)", (now - 7200, "tick", "ValueError"))
+        conn.execute("INSERT INTO dieter_errors (at,place,kind) VALUES (?,?,?)", (now - 10, "tick", "ValueError"))
+        self.db._commit()
+        self.assertTrue(health_integrity.new_error_class(self.db, now).ok)
+        conn.execute("INSERT INTO dieter_errors (at,place,kind) VALUES (?,?,?)", (now - 5, "now", "KeyError"))
+        self.db._commit()
+        self.assertFalse(health_integrity.new_error_class(self.db, now).ok)
 
 
 if __name__ == "__main__":

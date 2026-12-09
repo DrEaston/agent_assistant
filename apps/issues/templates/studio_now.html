@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Now · Studio{% endblock %}
 {% block content %}
-{{ ui.page_header("Now", crumbs=(("Dieter", "/"), ("Studio", "/apps/issues")), sub="What's happening now, what comes next, and what needs your decision.") }}
+{{ ui.page_header("Now", crumbs=(("Dieter", "/"), ("Studio", "/apps/issues")), sub="What's happening now, what comes next, and what needs your decision.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now")), current="/apps/issues/now") }}
 <main class="wrap">
 {% call ui.section("Running now" ~ (" · " ~ now.running|length if now.running else "")) %}
 {% if now.running %}<div class="card flush">{% for r in now.running %}<div class="list-row"><div class="grow stack"><a href="{{ r.chat_url }}"><strong>{{ r.title }}</strong></a><div class="small muted">{{ r.runner or "Claude" }} · {{ r.status }}</div>{% if r.claims %}<div class="small muted">Working on: {{ r.claims }}</div>{% endif %}{% if r.progress %}<div class="small">Latest: {{ r.progress }}</div>{% endif %}</div><a class="button" href="{{ r.chat_url }}">Open</a></div>{% endfor %}</div>
