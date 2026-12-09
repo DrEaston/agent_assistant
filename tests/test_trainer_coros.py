@@ -234,16 +234,32 @@ class CorosTests(unittest.TestCase):
         self.assertEqual(self.c.bring_in(self.user, today=tomorrow), 0)    # each is read once
         self.assertEqual(self.c.status(self.user)["added"], 1)
 
-    def test_strava_stops_adding_new_activities(self):
+    def test_strava_event_is_stored_when_coros_has_nothing_yet(self):
+        """Studio #120: a Strava create with no COROS row in the log is stored, never skipped."""
+        self.connect()
         sync = strava.Sync(self.db)
         sync._conn()
-        self.c._conn()
-        self.assertFalse(sync._coros_took_over(self.user, "12345"))
-        self.connect()
-        self.assertTrue(sync._coros_took_over(self.user, "12345"))
-        self.c.disconnect(self.user)
-        self.assertFalse(sync._coros_took_over(self.user, "12345"))
-        self.assertEqual(self.c.since(self.user), "")
+        detail = {"id": 21280212724, "name": "Afternoon Ride", "sport_type": "Ride", "type": "Ride",
+                  "start_date_local": "2026-12-08T15:59:52", "distance": 8302, "device_name": "COROS PACE 3"}
+        sync.call = lambda url, **kw: detail
+        sync._token = lambda user: "t"
+        sync._user_for_athlete = lambda athlete: self.user
+        result = sync.handle({"object_type": "activity", "aspect_type": "create", "object_id": "21280212724",
+                              "owner_id": "1", "updates_json": "{}"})
+        self.assertEqual(result, "stored")
+        row = self.db.connect().execute("SELECT * FROM trainer_imported_workouts WHERE external_id = "
+                                        "'21280212724'").fetchone()
+        self.assertEqual(row["source"], "strava")
+
+    def test_events_skipped_by_the_old_rule_are_put_back(self):
+        sync = strava.Sync(self.db)
+        conn = sync._conn()
+        conn.execute("INSERT INTO tr_strava_events (object_type, object_id, aspect_type, owner_id, status, error) "
+                     "VALUES ('activity', '21280212724', 'create', '1', 'done', 'skipped: COROS brings it in')")
+        self.db._commit()
+        self.assertEqual(sync.requeue_skipped(), 1)
+        self.assertEqual(conn.execute("SELECT status FROM tr_strava_events").fetchone()[0], "pending")
+        self.assertEqual(sync.requeue_skipped(), 0)
 
     def test_zwift_rides_still_come_from_strava(self):
         self.assertTrue(strava.from_coros({"device_name": "COROS PACE 3"}))
@@ -286,9 +302,6 @@ class CorosTests(unittest.TestCase):
                                 "start_date_local": local.isoformat()})
         self.assertEqual(conn.execute("SELECT strava_deleted_at FROM trainer_imported_workouts WHERE external_id = "
                                       "'555'").fetchone()[0], coros.REPLACED)
-        # and once COROS has it, Strava's copy of the same activity is skipped
-        self.assertTrue(sync._in_log_from_coros(self.user, (local - timedelta(minutes=2)).isoformat()))
-        self.assertFalse(sync._in_log_from_coros(self.user, (local + timedelta(hours=2)).isoformat()))
 
     def test_matching_requires_the_same_sport_and_later_strava_updates_labels(self):
         self.connect()

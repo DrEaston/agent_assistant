@@ -36,8 +36,15 @@ cmdkey /generic:DieterBuildToken /user:dieter /pass:$plain | Out-Null
 Remove-Variable plain
 if ($DeviceToken) {
   cmdkey /generic:DieterDeviceToken /user:dieter /pass:$DeviceToken | Out-Null
-  Remove-Variable DeviceToken
 }
+if (-not $DeviceToken) {
+  Write-Host "Make a device token in Dieter under Assistant > Tracked repos, then paste it here."
+  $deviceSecret = Read-Host "Paste the Dieter device token (hidden; leave blank to add later)" -AsSecureString
+  $deviceBlob = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($deviceSecret)
+  try { $DeviceToken = ([Runtime.InteropServices.Marshal]::PtrToStringBSTR($deviceBlob)).Trim() } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($deviceBlob) }
+  if ($DeviceToken) { cmdkey /generic:DieterDeviceToken /user:dieter /pass:$DeviceToken | Out-Null }
+}
+Remove-Variable DeviceToken -ErrorAction SilentlyContinue
 
 # Reads the token back from the credential store (CREDENTIALW on 64-bit Windows: blob size at 32, blob at 40).
 @'

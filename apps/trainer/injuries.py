@@ -176,6 +176,54 @@ def get(db, user_id, observation_id):
     return dict(row) if row else None
 
 
+def assign_episode(db, user_id, observation_id, episode_id=None):
+    """Group current evidence without changing the statement it preserves."""
+    conn = ensure(db)
+    observation = conn.execute("SELECT id,observed_start,observed_end FROM tr_injury_observations "
+                               "WHERE id=? AND user_id=?",
+                               (int(observation_id), user_id)).fetchone()
+    if not observation:
+        raise Invalid("That observation does not belong to this person.")
+    if episode_id not in (None, ""):
+        episode_id = int(episode_id)
+        if not conn.execute("SELECT 1 FROM tr_injury_episodes WHERE id=? AND user_id=?",
+                            (episode_id, user_id)).fetchone():
+            raise Invalid("That injury episode does not belong to this person.")
+    else:
+        episode_id = None
+    conn.execute("UPDATE tr_injury_observations SET episode_id=? WHERE id=? AND user_id=?",
+                 (episode_id, int(observation_id), user_id))
+    if episode_id and (observation["observed_start"] or observation["observed_end"]):
+        first = observation["observed_start"] or observation["observed_end"]
+        last = observation["observed_end"] or observation["observed_start"]
+        conn.execute("UPDATE tr_injury_episodes SET first_observed=COALESCE(MIN(first_observed,?),?), "
+                     "last_observed=COALESCE(MAX(last_observed,?),?) WHERE id=? AND user_id=?",
+                     (first, first, last, last, episode_id, user_id))
+    db._commit()
+
+
+def correct(db, user_id, observation_id, original_text, **changes):
+    """Create a current replacement while retaining the original evidence."""
+    old = get(db, user_id, observation_id)
+    if not old:
+        raise Invalid("That observation does not belong to this person.")
+    copied = {name: old.get(name) for name in (
+        "episode_id", "observed_start", "observed_end", "observed_precision", "body_location", "laterality",
+        "symptom", "severity", "severity_min", "severity_max", "severity_unit", "trend", "training_effect",
+        "context", "intervention_text", "intervention_label", "response_text", "response_label", "uncertainty")}
+    copied.update({name: value for name, value in changes.items() if value is not None})
+    copied.update({"supersedes_id": int(observation_id), "interpretation_status": "reviewed",
+                   "reporter": "Trainer injury history"})
+    corrected_id, created = record(db, user_id, original_text, "manual_correction", **copied)
+    if created:
+        conn = ensure(db)
+        conn.execute("INSERT OR IGNORE INTO tr_injury_workout_links (observation_id,user_id,workout_id,link_basis) "
+                     "SELECT ?,user_id,workout_id,link_basis FROM tr_injury_workout_links "
+                     "WHERE observation_id=? AND user_id=?", (corrected_id, int(observation_id), user_id))
+        db._commit()
+    return corrected_id, created
+
+
 def _symptom_text(*parts):
     text = _clean(" ".join(str(part or "") for part in parts))
     lowered = text.casefold()
@@ -277,7 +325,13 @@ def history(db, user_id, episode_id=None):
         "ORDER BY COALESCE(o.observed_start,o.reported_at),o.id", params).fetchall()
     episodes = conn.execute("SELECT * FROM tr_injury_episodes WHERE user_id=? ORDER BY "
                             "COALESCE(last_observed,created_at) DESC,id DESC", (user_id,)).fetchall()
-    return {"episodes": [dict(r) for r in episodes], "observations": [dict(r) for r in rows],
+    observations = [dict(r) for r in rows]
+    for observation in observations:
+        links = conn.execute("SELECT workout_id,link_basis FROM tr_injury_workout_links "
+                             "WHERE observation_id=? AND user_id=? ORDER BY workout_id",
+                             (observation["id"], user_id)).fetchall()
+        observation["workout_links"] = [dict(link) for link in links]
+    return {"episodes": [dict(r) for r in episodes], "observations": observations,
             "limitations": ["A missing symptom report is not evidence of no symptoms."]}
 
 
@@ -361,3 +415,113 @@ def exposures(db, user_id, observation_id, windows=(24, 48, 72, 168)):
     return {"observation": observation, "cutoff": cutoff.isoformat(), "windows": result,
             "limitations": ["Windows contain only activities ending before the earliest possible observation time.",
                             "Temporal association is not evidence that an activity caused a symptom."]}
+
+
+def _comparison_observations(db, user_id, episode_id=None):
+    """Reviewed/current observations that can be placed in a descriptive trend group."""
+    rows = history(db, user_id, episode_id)["observations"]
+    return [row for row in rows if row.get("trend") in ("worsening", "improving", "unchanged")
+            and (row.get("observed_start") or row.get("reported_at"))]
+
+
+def _selected_window(db, user_id, observation_id, hours):
+    result = exposures(db, user_id, observation_id, windows=(hours,))
+    return result["windows"][0]
+
+
+def correlations(db, user_id, episode_id=None, hours=72):
+    """Compare preceding exposure by symptom trend without estimating causality.
+
+    The deliberately named connector tool answers correlation questions, but this
+    implementation only returns auditable descriptive evidence. Small or uneven
+    groups never receive a coefficient or a significance-like score.
+    """
+    hours = int(hours)
+    if hours not in (24, 48, 72, 168):
+        raise Invalid("Comparison window must be 24, 48, 72 or 168 hours.")
+    observations = _comparison_observations(db, user_id, episode_id)
+    groups = {name: [] for name in ("worsening", "improving", "unchanged")}
+    sport_names = set()
+    for row in observations:
+        window = _selected_window(db, user_id, row["id"], hours)
+        sport_names.update(window["by_sport"])
+        groups[row["trend"]].append({
+            "observation_id": row["id"], "observed_start": row.get("observed_start"),
+            "context": row.get("context"), "intervention": row.get("intervention_text") or None,
+            "response": row.get("response_text") or None, "coverage": window["coverage"],
+            "activities": window["activities"], "boundary_uncertain": window["boundary_uncertain"],
+        })
+
+    summaries = {}
+    for trend, examples in groups.items():
+        by_sport = {}
+        for sport in sorted(sport_names):
+            counts, durations, distances = [], [], []
+            for example in examples:
+                matching = [a for a in example["activities"] if a["sport"] == sport]
+                counts.append(len(matching))
+                durations.append(sum(a["duration_seconds"] for a in matching
+                                     if a["duration_seconds"] is not None))
+                distances.append(sum(a["distance_meters"] for a in matching
+                                     if a["distance_meters"] is not None))
+            if any(counts):
+                by_sport[sport] = {
+                    "observations_with_exposure": sum(1 for value in counts if value),
+                    "activity_count": sum(counts), "duration_seconds": sum(durations),
+                    "distance_meters": sum(distances),
+                }
+        summaries[trend] = {"observation_count": len(examples), "by_sport": by_sport,
+                            "examples": examples}
+
+    comparable = all(len(groups[name]) >= 2 for name in ("worsening", "improving"))
+    worsening_sports = summaries["worsening"]["by_sport"]
+    counterexamples = []
+    for example in groups["improving"] + groups["unchanged"]:
+        exposed = sorted({a["sport"] for a in example["activities"] if a["sport"] in worsening_sports})
+        if exposed:
+            counterexamples.append({"observation_id": example["observation_id"], "trend":
+                                    next(row["trend"] for row in observations
+                                         if row["id"] == example["observation_id"]),
+                                    "shared_exposures": exposed})
+    competing = sorted(sport_names) if len(sport_names) > 1 else []
+    return {
+        "window_hours": hours, "comparison": "descriptive_only",
+        "sample_is_comparable": comparable, "groups": summaries,
+        "counterexamples": counterexamples, "competing_exposures": competing,
+        "interventions": [{"observation_id": row["id"], "trend": row["trend"],
+                            "intervention": row.get("intervention_text"),
+                            "response": row.get("response_text")}
+                           for row in observations if row.get("intervention_text") or row.get("response_text")],
+        "limitations": [
+            "These are descriptive temporal comparisons, not a correlation coefficient or causal estimate.",
+            "At least two worsening and two improving observations are required before groups are called comparable."
+            if not comparable else "Comparable group counts do not remove confounding or establish causation.",
+            "Imported activity coverage may be incomplete; silence is not evidence of no symptoms.",
+        ],
+    }
+
+
+def patterns(db, user_id, episode_id=None, hours=72):
+    """Return recurring descriptive groupings only when minimum evidence rules pass."""
+    comparison = correlations(db, user_id, episode_id, hours)
+    observations = _comparison_observations(db, user_id, episode_id)
+    buckets = {}
+    for row in observations:
+        key = (row.get("body_location") or "unknown", row.get("laterality") or "unknown",
+               row.get("symptom") or "unknown")
+        buckets.setdefault(key, []).append(row)
+    recurring = []
+    for (location, laterality, symptom), rows in sorted(buckets.items()):
+        episodes = {row["episode_id"] for row in rows if row.get("episode_id") is not None}
+        if len(rows) < 3 or (episode_id is None and len(episodes) < 2):
+            continue
+        recurring.append({"body_location": location, "laterality": laterality, "symptom": symptom,
+                          "observation_count": len(rows), "episode_count": len(episodes),
+                          "supporting_observation_ids": [row["id"] for row in rows],
+                          "trends": {trend: sum(1 for row in rows if row["trend"] == trend)
+                                     for trend in ("worsening", "improving", "unchanged")}})
+    return {"window_hours": int(hours), "patterns": recurring,
+            "counterexamples": comparison["counterexamples"],
+            "limitations": ["A pattern requires at least three observations and, across history, two episodes.",
+                            "Patterns are descriptive recurrences, not diagnoses, predictions or causal claims.",
+                            "Missing reports and incomplete activity coverage can change the picture."]}

@@ -79,7 +79,7 @@ CLAUDE_ONLY_NOTES = """
 
 
 def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instructions=INSTRUCTIONS, lists=None,
-                remind=None, reminder_done=None):
+                remind=None, reminder_done=None, audit=None):
     """toolsets: ToolSet / RemoteToolSet list. authenticate(request) -> user or None.
     run_as(user, fn) runs fn() with the app's current-user set (fn runs in a worker thread).
     signer(user) -> the user fields remote services need.
@@ -222,6 +222,13 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
                                     else META_TOOLS + files_first(listed)})
         if method == "tools/call":
             answer = await run_in_threadpool(run_as, user, lambda: call_tool(user, params))
+            if audit:
+                try:
+                    await run_in_threadpool(audit, user, str(params.get("name") or ""),
+                                            bool(answer and not answer.get("isError")))
+                except Exception as exc:
+                    from core import errors
+                    errors.record("connector tool audit", exc)
             if answer is None:
                 return _error(msg_id, -32602, f"Unknown tool: {params.get('name')}")
             return _result(msg_id, answer)

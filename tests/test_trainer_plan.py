@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from apps.trainer import plan
+from apps.trainer import injuries, plan
 from database import Database, reset_current_user_id, set_current_user_id
 
 MONDAY = date(2026, 11, 30)
@@ -196,6 +196,33 @@ class PageTests(unittest.TestCase):
                                                       "long_day": "sat", "weights": "2", "pilates": "2",
                                                       "strides": "2", "water_goal": "8"})
         self.assertEqual(self.client.get("/apps/trainer/history").status_code, 404)  # the older pages are gone
+
+    def test_private_injury_timeline_can_group_and_correct_evidence(self):
+        observation = injuries.record(
+            self.db, self.user_id, "My left calf felt tight", "test_page",
+            source_id=uuid.uuid4().hex, reported_at="2026-12-08T09:00:00-07:00",
+            observed_start="2026-12-08T07:00:00-07:00", observed_precision="instant",
+            body_location="calf", laterality="left", symptom="tightness", trend="new")[0]
+        page = self.client.get("/apps/trainer/injuries")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("My left calf felt tight", page.text)
+        self.assertIn("Missing reports do not mean", page.text)
+        added = self.client.post("/apps/trainer/injuries/episodes", data={
+            "title": "Calf tightness", "body_location": "calf", "laterality": "left"},
+            follow_redirects=False)
+        self.assertEqual(added.status_code, 303)
+        episode = injuries.history(self.db, self.user_id)["episodes"][0]["id"]
+        grouped = self.client.post(f"/apps/trainer/injuries/{observation}/group",
+                                   data={"episode_id": str(episode)}, follow_redirects=False)
+        self.assertEqual(grouped.status_code, 303)
+        corrected = self.client.post(f"/apps/trainer/injuries/{observation}/correct", data={
+            "original_text": "Correction: my right calf felt tight", "observed_start": "2026-12-08T07:00:00-07:00",
+            "body_location": "calf", "laterality": "right", "symptom": "tightness", "trend": "improving",
+            "context": "after", "episode_id": str(episode)}, follow_redirects=False)
+        self.assertEqual(corrected.status_code, 303)
+        current = self.client.get("/apps/trainer/injuries").text
+        self.assertIn("Correction: my right calf felt tight", current)
+        self.assertNotIn("My left calf felt tight</p>", current)
 
     def test_calendar_feed_needs_only_the_link(self):
         self.client.get("/apps/trainer/usual")
