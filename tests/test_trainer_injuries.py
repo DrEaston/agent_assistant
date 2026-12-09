@@ -135,7 +135,7 @@ class InjuryEvidenceTests(unittest.TestCase):
         conn = self.db.connect()
         conn.execute("UPDATE tr_injury_observations SET body_location='',laterality='',symptom='',trend='',context='' "
                      "WHERE id=?", (observation,))
-        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v3'")
+        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v4'")
         self.db._commit()
         self.db._injuries_ready = False
         row = injuries.get(self.db, 1, observation)
@@ -151,7 +151,7 @@ class InjuryEvidenceTests(unittest.TestCase):
         conn.execute(
             "UPDATE tr_injury_observations SET body_location='',laterality='unknown',symptom='',"
             "trend='unknown',context='unknown' WHERE id=?", (original,))
-        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v3'")
+        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v4'")
         self.db._commit()
         self.db._injuries_ready = False
 
@@ -180,6 +180,9 @@ class InjuryEvidenceTests(unittest.TestCase):
             {("calf", "left", "soreness"), ("ankle", "right", "soreness")})
         self.assertEqual({row["original_text"] for row in rows},
                          {"Left calf and right ankle soreness after the run, 3/10"})
+        self.assertEqual(
+            {(row["severity"], row["severity_min"], row["severity_max"], row["severity_unit"]) for row in rows},
+            {(3.0, 0.0, 10.0, "rating")})
 
     def test_existing_numeric_severity_is_filled_during_final_normalization(self):
         observation = injuries.record(
@@ -188,7 +191,7 @@ class InjuryEvidenceTests(unittest.TestCase):
         conn.execute(
             "UPDATE tr_injury_observations SET severity=NULL,severity_min=NULL,severity_max=NULL,severity_unit='' "
             "WHERE id=?", (observation,))
-        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v3'")
+        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v4'")
         self.db._commit()
         self.db._injuries_ready = False
 
