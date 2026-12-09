@@ -1,0 +1,71 @@
+# Merges a pull request once its `ci` tests pass, then starts the deploy (Curtis, Dec 4: "everything passing").
+# This works wherever Claude ran (phone, PC, Dieter Build, scheduled runs), even where it can't merge itself.
+# Skipped: drafts, pull requests from forks (this repo is public), and anything labelled `hold`.
+# Held for Curtis: only a pull request that changes the safety workflows (deploy, undo, automerge: the paths in
+# BUILD_SYSTEM) gets the `hold` label and a comment, so a bad change can never stop him rolling back. Everything else,
+# build system included, merges itself once ci passes (Curtis, Dec 8: turn off merge approvals; was Dec 6: hold all
+# build-system changes).
+# workflow_run always runs this file as it is on main, never a pull request's copy of it.
+name: automerge
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: automerge-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      # The safety workflows only: deploying, undoing, and this merge step itself.
+      BUILD_SYSTEM: '^\.github/workflows/(deploy|undo|automerge)\.yml$'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Merge if ready
+        id: merge
+        run: |
+          pr=$(gh pr list --head "$BRANCH" --state open --json number,isDraft,headRefOid,labels,isCrossRepository \
+                 --jq '.[0] // empty')
+          if [ -z "$pr" ]; then echo "No open pull request for $BRANCH."; exit 0; fi
+          n=$(jq -r .number <<<"$pr")
+          if [ "$(jq -r .isCrossRepository <<<"$pr")" = true ]; then echo "#$n is from a fork; skipping."; exit 0; fi
+          if [ "$(jq -r .isDraft <<<"$pr")" = true ]; then echo "#$n is a draft; skipping."; exit 0; fi
+          if jq -e '.labels[] | select(.name == "hold")' <<<"$pr" >/dev/null; then echo "#$n is on hold; skipping."; exit 0; fi
+          held=$(gh pr diff "$n" --name-only | grep -E "$BUILD_SYSTEM" || true)
+          if [ -n "$held" ]; then
+            gh pr edit "$n" --add-label hold
+            gh pr comment "$n" --body "Held for Curtis: this changes a safety workflow ($(echo $held | tr ' ' ',')). Merge it yourself when you're happy with it."
+            echo "#$n changes the build system; held."; exit 0
+          fi
+          if [ "$(jq -r .headRefOid <<<"$pr")" != "$SHA" ]; then echo "#$n has newer commits than the tested ones; its next ci run decides."; exit 0; fi
+          # Final gate (docs/build_collision_plan.md phase 3): exact tested head, containing the latest main.
+          # A branch that is behind is left for refresh-prs / an agent to update; its next ci run decides.
+          if ! reason=$(python .github/scripts/merge_gate.py "$n" "$SHA"); then
+            echo "#$n not merged: $reason"; exit 0
+          fi
+          gh pr merge "$n" --squash --delete-branch --match-head-commit "$SHA"
+          echo "merged=$n" >> "$GITHUB_OUTPUT"
+      # A merge made with this workflow's token doesn't start the deploy on its own.
+      - name: Start the deploy
+        if: steps.merge.outputs.merged
+        run: gh workflow run deploy.yml --ref main
