@@ -4,7 +4,8 @@ import secrets
 import unittest
 import uuid
 import warnings
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
@@ -34,6 +35,33 @@ class ReadingParseTests(unittest.TestCase):
                           ("VanderMeer, Jeff", "Borne", True), ("VanderMeer, Jeff", "Annihilation", False)])
         self.assertEqual(reading.author_sort("Jeff VanderMeer"), "vandermeer, jeff")
         self.assertEqual(reading.author_sort("VanderMeer, Jeff"), "vandermeer, jeff")
+
+
+class TypedTimeTests(unittest.TestCase):
+    """Studio #112 (Dec 9): he typed 1:00 pm and it was saved as 1:00 pm UTC, 6:00 am for him."""
+
+    def setUp(self):
+        patch = mock.patch.dict("os.environ", {"APP_TIMEZONE": "America/Phoenix"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def utc(self, stamp):
+        return datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+    def test_a_typed_time_is_his_time(self):
+        self.assertEqual("2026-12-15 20:00", self.utc(clock.typed_timestamp("2026-12-15T13:00")))
+
+    def test_next_weekday_is_always_ahead_and_within_a_week(self):
+        def at(day, hour, minute=0):
+            return datetime(2026, 12, day, hour, minute, tzinfo=clock.zone())
+        for now, expected in ((at(9, 8), "2026-12-15 20:00"),       # Wednesday: next Tuesday
+                              (at(15, 12, 59), "2026-12-15 20:00"),  # Tuesday, just before
+                              (at(15, 13), "2026-12-22 20:00"),      # the reset itself: a week on
+                              (at(14, 23), "2026-12-15 20:00")):     # late Monday, already Tuesday in UTC
+            self.assertEqual(expected, self.utc(clock.next_weekday_timestamp("1", "13:00", now)))
+        for day, time_text in (("7", "13:00"), ("x", "13:00"), ("1", "soon")):
+            with self.assertRaises(ValueError):
+                clock.next_weekday_timestamp(day, time_text)
 
 
 class AssistantTests(unittest.TestCase):
@@ -110,16 +138,19 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(False, saved[("weekly", 25)])
 
     def test_quick_reading_saves_what_claude_pacing_reads(self):
-        """Studio #112 (Dec 8): one number and a reset time, instead of nine fields."""
+        """Studio #112: the % he's used this week and when it resets, instead of nine fields."""
         from core.chat.builds import Builds
 
         page = self.client.get("/apps/assistant/usage").text
         self.assertIn("Quick reading", page)
         self.assertIn('action="/apps/assistant/usage/quick"', page)
         self.assertIn("Add a reading with all fields", page)
-        reset = (datetime.now() + timedelta(days=6)).strftime("%Y-%m-%dT%H:%M")
+        self.assertIn("% used this week", page)
+        self.assertNotIn("% left this week", page)
+        reset = datetime.now(clock.zone()) + timedelta(days=6)
         response = self.client.post("/apps/assistant/usage/quick", data={
-            "provider": "anthropic", "remaining_percent": "10", "reset_at": reset,
+            "provider": "anthropic", "used_percent": "90", "reset_day": str(reset.weekday()),
+            "reset_time": reset.strftime("%H:%M"),
         }, follow_redirects=False)
         self.assertEqual(303, response.status_code)
         rows = routes.usage_monitor().current(self.user_id, "anthropic")
@@ -132,7 +163,7 @@ class AssistantTests(unittest.TestCase):
         self.assertFalse(Builds(self.db, None).claude_on_weekly_pace(self.user_id))
 
         response = self.client.post("/apps/assistant/usage/quick", data={
-            "provider": "openai", "remaining_percent": "64", "reset_at": "",
+            "provider": "openai", "used_percent": "36", "reset_day": "", "reset_time": "",
         }, follow_redirects=False)
         self.assertEqual(303, response.status_code)
         codex = routes.usage_monitor().current(self.user_id, "openai")
@@ -140,9 +171,34 @@ class AssistantTests(unittest.TestCase):
                             and r["product_pool"] == "Codex shared pool" for r in codex))
 
         self.assertEqual(400, self.client.post("/apps/assistant/usage/quick", data={
-            "provider": "google", "remaining_percent": "50"}).status_code)
+            "provider": "google", "used_percent": "50"}).status_code)
         self.assertEqual(400, self.client.post("/apps/assistant/usage/quick", data={
-            "provider": "anthropic", "remaining_percent": "120"}).status_code)
+            "provider": "anthropic", "used_percent": "120"}).status_code)
+        self.assertEqual(400, self.client.post("/apps/assistant/usage/quick", data={
+            "provider": "anthropic", "used_percent": "20", "reset_day": "1"}).status_code)
+
+    def test_quick_reading_starts_on_tuesday_then_remembers_his_reset(self):
+        """Studio #112 (Dec 9): the reset is a weekday and a time, his time; a wrong-zone old reading isn't copied."""
+        user = self.db.create_user(f"quick-{uuid.uuid4().hex[:8]}@example.com", "Quick", "x", "member")
+        token = set_current_user_id(user)
+        try:
+            monitor = routes.usage_monitor()
+            self.assertEqual({"reset_day": 1, "reset_time": "13:00"},
+                             routes._quick_reset(monitor, user, "anthropic"))
+            self.assertEqual({"reset_day": "", "reset_time": ""}, routes._quick_reset(monitor, user, "openai"))
+            old = {"provider": "anthropic", "source_kind": "manual_web", "product": "claude_code",
+                   "usage_kind": "allowance", "product_pool": "Claude Code", "period_kind": "weekly",
+                   "remaining_percent": 75, "reset_at": clock.next_weekday_timestamp(1, "06:00")}
+            monitor.record_snapshot(user, old)
+            self.assertEqual("13:00", routes._quick_reset(monitor, user, "anthropic")["reset_time"])
+            routes.assistant_usage_quick("anthropic", used_percent="25", reset_day="3", reset_time="09:30")
+            self.assertEqual({"reset_day": 3, "reset_time": "09:30"},
+                             routes._quick_reset(monitor, user, "anthropic"))
+            saved = monitor.current(user, "anthropic")[0]
+            self.assertEqual(75, saved["remaining_percent"])
+            self.assertIn("9:30 AM", routes._usage_view(saved)["reset_label"])
+        finally:
+            reset_current_user_id(token)
 
     def test_usage_page_groups_providers_and_accepts_claude_readings(self):
         response = self.client.post("/apps/assistant/usage/snapshot", data={
