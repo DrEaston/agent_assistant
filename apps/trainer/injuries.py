@@ -171,13 +171,15 @@ def _normalize_existing(db, conn):
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "tr_injury_observations" not in tables:
         return 0
-    migration_name = "structured-observations-v5"
+    migration_name = "structured-observations-v6"
     if conn.execute("SELECT 1 FROM tr_injury_migrations WHERE name=?", (migration_name,)).fetchone():
         return 0
     rows = conn.execute(
         "SELECT id,source_id,original_text,body_location,laterality,symptom,severity,severity_min,severity_max,"
         "severity_unit,trend,context "
-        "FROM tr_injury_observations WHERE supersedes_id IS NULL ORDER BY id"
+        "FROM tr_injury_observations o WHERE NOT EXISTS ("
+        "SELECT 1 FROM tr_injury_observations newer "
+        "WHERE newer.user_id=o.user_id AND newer.supersedes_id=o.id) ORDER BY id"
     ).fetchall()
     shared_severity = {}
     for row in rows:
