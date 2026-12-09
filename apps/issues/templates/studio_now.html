@@ -9,6 +9,25 @@
 {% elif always_on.paused %}{{ ui.empty("Nothing running. " ~ always_on.paused) }}{% elif not always_on.on %}{{ ui.empty("Nothing running. Always on is off.") }}{% elif now.needs and not now.ready %}{{ ui.empty("Nothing running. Everything ready is waiting on you.") }}{% elif not now.ready %}{{ ui.empty("Nothing running. There is nothing ready to start.") }}{% else %}{{ ui.empty("Nothing running. Always on will start the next item shortly.") }}{% endif %}
 {% endcall %}
 
+{% call ui.section("Build timeline") %}
+<div class="timeline" data-timeline data-source="/apps/issues/now/timeline">
+  <div class="chips timeline-ranges" aria-label="Timeline range">
+    <button class="chip" type="button" data-hours="2" aria-pressed="false">Last 2 h</button>
+    <button class="chip" type="button" data-hours="6" aria-pressed="true">Last 6 h</button>
+    <button class="chip" type="button" data-hours="24" aria-pressed="false">Today</button>
+    <button class="chip" type="button" data-hours="168" aria-pressed="false">7 days</button>
+  </div>
+  <div class="timeline-key small" aria-label="Build outcomes">
+    <span class="timeline-key-shipped">Shipped</span><span class="timeline-key-checked">Checked/closed</span>
+    <span class="timeline-key-asked">Asked Curtis</span><span class="timeline-key-empty">Empty</span>
+    <span class="timeline-key-failed">Failed</span>
+  </div>
+  <p class="small muted timeline-help">Pinch to zoom or swipe sideways. Tap a build to see its live progress.</p>
+  <div class="timeline-frame"><svg class="timeline-chart" role="img" aria-label="Builds by runner over time"></svg></div>
+  <p class="small muted timeline-status" role="status">Loading build history…</p>
+</div>
+{% endcall %}
+
 {% call ui.section("Next up") %}
 {% if now.ready %}<div class="card flush">{% for s in now.ready %}<div class="list-row"><div class="grow stack"><strong>{{ loop.index }}. {{ s.title }}</strong><div class="small muted">{{ s.status }}{% if s.priority == 'high' %} · High priority{% endif %} · {{ s.runner }}{% if s.needs %} · Needs {{ s.needs }}{% endif %}</div></div></div>{% endfor %}</div>{% else %}{{ ui.empty("Nothing is queued after the current work.") }}{% endif %}
 {% endcall %}
@@ -36,3 +55,4 @@
 </div></details>
 </main>
 {% endblock %}
+{% block after %}<script src="/static/ui/dieter-timeline.js"></script>{% endblock %}

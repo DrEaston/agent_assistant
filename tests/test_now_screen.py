@@ -1,6 +1,7 @@
 """The Now screen (core/now.py): order, minutes and sections. Made-up items only."""
 
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -65,6 +66,42 @@ class NowTests(unittest.TestCase):
         ])
 
 
+class TimelineTests(unittest.TestCase):
+    def setUp(self):
+        from core.chat.builds import Builds
+        from core.chat.store import ChatStore
+
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.db = Database(str(Path(self.tmp.name) / "timeline.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        self.addCleanup(lambda: reset_current_user_id(self.token))
+        self.chats = ChatStore(self.db)
+        self.builds = Builds(self.db, self.chats, dispatch=lambda *_: None)
+
+    def _build(self, model="codex"):
+        chat = self.chats.create("Timeline test")
+        now_at = time.time()
+        cursor = self.builds._conn().execute(
+            "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, model, created_at, updated_at) "
+            "VALUES (?, 1, 'Test', 'working', ?, ?, ?)", (chat["id"], model, now_at - 60, now_at - 60))
+        self.db._commit()
+        return cursor.lastrowid
+
+    def test_timeline_uses_achievement_and_keeps_running_bars_open(self):
+        now_at = time.time()
+        shipped, asked, running = self._build(), self._build("claude"), self._build()
+        self.builds._set(shipped, status="replied", outcome="shipped", report_id=127, updated_at=now_at - 10)
+        self.builds._set(asked, status="replied", outcome="needs_curtis", question="Choose", updated_at=now_at - 5)
+        result = self.builds.timeline(1, since=now_at - 3600, now=now_at)
+        by_id = {row["id"]: row for row in result["builds"]}
+        self.assertEqual(by_id[shipped]["outcome"], "shipped")
+        self.assertEqual(by_id[asked]["outcome"], "asked")
+        self.assertTrue(by_id[running]["running"])
+        self.assertEqual(by_id[running]["end"], now_at)
+
+
 class PageTests(unittest.TestCase):
     def test_page_renders_all_three_sections(self):
         from types import SimpleNamespace
@@ -88,6 +125,9 @@ class PageTests(unittest.TestCase):
                      "/apps/issues/now/background-runner", "Use Claude first", "Paused: Claude plan limit, resumes ~14:30",
                      "Usage credits are on: overnight builds may spend them.", "Skipped until you look", "Studio #4: Broken", "Ship it?", "Merge", "Studio #9", "Start next",
                      "/apps/issues/start-next", "/apps/issues/now/answer", "Codex on your PC", "Needs Dieter access"):
+            self.assertIn(text, html)
+        for text in ("Build timeline", "Last 2 h", "Last 6 h", "Today", "7 days", "Shipped", "Checked/closed",
+                     "Asked Curtis", "Empty", "Failed", "/static/ui/dieter-timeline.js"):
             self.assertIn(text, html)
         self.assertNotIn("Queue all", html)  # only one thing is ready
         self.assertNotIn("Start now", html)

@@ -670,6 +670,15 @@ def studio_now_api(request: Request):
     return now_list(request)
 
 
+@router.get(NOW + "/timeline")
+def studio_now_timeline(request: Request):
+    """Seven days of build history; the phone chooses and zooms the visible range."""
+    admin(request)
+    from core.chat import routes as chat_routes
+
+    return chat_routes.builds().timeline(_user_id())
+
+
 @router.post(NOW + "/answer")
 def studio_now_answer(request: Request, project_id: int = Form(...), answer: str = Form("")):
     """Answer a project's question from the Now screen (the same path as Ask Dieter and assistant_answer)."""
