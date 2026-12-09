@@ -52,6 +52,9 @@ CREATE TABLE IF NOT EXISTS tr_injury_source_imports (
  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, source_kind TEXT NOT NULL,
  source_id TEXT DEFAULT '', source_version TEXT DEFAULT '', fingerprint TEXT NOT NULL, imported_at TEXT NOT NULL,
  UNIQUE(user_id, source_kind, fingerprint)
+);
+CREATE TABLE IF NOT EXISTS tr_injury_migrations (
+ name TEXT PRIMARY KEY, completed_at TEXT NOT NULL
 )
 """
 
@@ -64,9 +67,13 @@ def ensure(db):
     conn = db.connect()
     if not getattr(db, "_injuries_ready", False):
         conn.executescript(SCHEMA)
-        _normalize_existing(conn)
-        db._commit()
         db._injuries_ready = True
+        try:
+            _normalize_existing(db, conn)
+            db._commit()
+        except Exception:
+            db._injuries_ready = False
+            raise
     return conn
 
 
@@ -98,7 +105,7 @@ def _choice(value, choices, name, default="unknown"):
 
 def _fingerprint(user_id, data):
     stable = [str(user_id), data["source_kind"], data["original_text"].casefold(), data["reported_at"],
-              data.get("observed_start") or "", data.get("observed_end") or ""]
+              data.get("observed_start") or "", data.get("observed_end") or "", data.get("source_id") or ""]
     return hashlib.sha256(json.dumps(stable, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -159,19 +166,21 @@ def _structured_fields(text, **hints):
     return fields
 
 
-def _normalize_existing(conn):
-    """Fill blank normalized fields in previously captured evidence without changing its words."""
+def _normalize_existing(db, conn):
+    """Complete the one-time normalization of previously captured evidence."""
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "tr_injury_observations" not in tables:
         return 0
+    if conn.execute("SELECT 1 FROM tr_injury_migrations WHERE name='structured-observations-v2'").fetchone():
+        return 0
     rows = conn.execute(
         "SELECT id,original_text,body_location,laterality,symptom,trend,context "
-        "FROM tr_injury_observations WHERE body_location='' OR symptom='' OR laterality='' OR trend='' OR context=''"
+        "FROM tr_injury_observations WHERE supersedes_id IS NULL ORDER BY id"
     ).fetchall()
     changed = 0
     for row in rows:
         parsed = _structured_fields(row["original_text"])
-        values = {key: row[key] or parsed.get(key, "") for key in
+        values = {key: (parsed.get(key) if row[key] in (None, "", "unknown") else row[key]) or "" for key in
                   ("body_location", "laterality", "symptom", "trend", "context")}
         values["laterality"] = values["laterality"] or "unknown"
         values["trend"] = values["trend"] or "unknown"
@@ -179,6 +188,36 @@ def _normalize_existing(conn):
         conn.execute("UPDATE tr_injury_observations SET body_location=?,laterality=?,symptom=?,trend=?,context=? "
                      "WHERE id=?", (*values.values(), row["id"]))
         changed += 1
+        segments = _symptom_segments(row["original_text"])
+        if len(segments) > 1:
+            original = conn.execute("SELECT * FROM tr_injury_observations WHERE id=?", (row["id"],)).fetchone()
+            for index, segment in enumerate(segments, 1):
+                parsed_segment = _structured_fields(segment)
+                replacement_id, created = record(
+                    db, original["user_id"], original["original_text"], original["source_kind"],
+                    source_id=f"{original['source_id'] or original['id']}:normalized:{index}",
+                    reported_at=original["reported_at"], observed_start=original["observed_start"],
+                    observed_end=original["observed_end"], observed_precision=original["observed_precision"],
+                    _structured_text=segment, body_location=parsed_segment.get("body_location", ""),
+                    laterality=parsed_segment.get("laterality", "unknown"),
+                    symptom=parsed_segment.get("symptom", ""), severity=parsed_segment.get("severity"),
+                    severity_min=parsed_segment.get("severity_min"), severity_max=parsed_segment.get("severity_max"),
+                    severity_unit=parsed_segment.get("severity_unit", ""),
+                    trend=parsed_segment.get("trend", "unknown"), context=parsed_segment.get("context", "unknown"),
+                    episode_id=original["episode_id"], reporter=original["reporter"],
+                    training_effect=original["training_effect"], intervention_text=original["intervention_text"],
+                    intervention_label=original["intervention_label"], response_text=original["response_text"],
+                    response_label=original["response_label"], interpretation_status="needs_review",
+                    uncertainty="Split conservatively from explicit symptom clauses; review ambiguous details.",
+                    supersedes_id=original["id"] if index == 1 else None)
+                if created:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO tr_injury_workout_links (observation_id,user_id,workout_id,link_basis) "
+                        "SELECT ?,user_id,workout_id,link_basis FROM tr_injury_workout_links WHERE observation_id=?",
+                        (replacement_id, original["id"]))
+                    changed += 1
+    conn.execute("INSERT INTO tr_injury_migrations (name,completed_at) VALUES (?,?)",
+                 ("structured-observations-v2", _time(None, required=True)))
     return changed
 
 
@@ -200,17 +239,18 @@ def record(db, user_id, original_text, source_kind, reported_at=None, **values):
     original_text, source_kind = _clean(original_text), _clean(source_kind, 50).lower()
     if not user_id or not original_text or not source_kind:
         raise Invalid("A person, original statement and source kind are required.")
-    data = {"original_text": original_text, "source_kind": source_kind,
+    source_id = _clean(values.get("source_id"), 200) or None
+    data = {"original_text": original_text, "source_kind": source_kind, "source_id": source_id,
             "reported_at": _time(reported_at, required=True),
             "observed_start": _time(values.get("observed_start")),
             "observed_end": _time(values.get("observed_end"))}
-    normalized = _structured_fields(original_text, **values)
-    source_id = _clean(values.get("source_id"), 200) or None
+    normalized = _structured_fields(values.pop("_structured_text", original_text), **values)
     fingerprint = _fingerprint(user_id, data)
     conn = ensure(db)
-    existing = conn.execute("SELECT id FROM tr_injury_observations WHERE user_id=? AND "
-                            "((? IS NOT NULL AND source_kind=? AND source_id=?) OR fingerprint=?) LIMIT 1",
-                            (user_id, source_id, source_kind, source_id, fingerprint)).fetchone()
+    existing = conn.execute(
+        "SELECT id FROM tr_injury_observations WHERE user_id=? AND "
+        "((? IS NOT NULL AND source_kind=? AND source_id=?) OR (? IS NULL AND fingerprint=?)) LIMIT 1",
+        (user_id, source_id, source_kind, source_id, source_id, fingerprint)).fetchone()
     if existing:
         return existing["id"], False
     episode_id = values.get("episode_id")

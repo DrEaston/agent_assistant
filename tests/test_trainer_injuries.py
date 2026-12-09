@@ -135,12 +135,38 @@ class InjuryEvidenceTests(unittest.TestCase):
         conn = self.db.connect()
         conn.execute("UPDATE tr_injury_observations SET body_location='',laterality='',symptom='',trend='',context='' "
                      "WHERE id=?", (observation,))
+        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v2'")
         self.db._commit()
         self.db._injuries_ready = False
         row = injuries.get(self.db, 1, observation)
         self.assertEqual((row["body_location"], row["laterality"], row["symptom"], row["trend"], row["context"]),
                          ("knee", "right", "pain", "improving", "after"))
         self.assertEqual(row["original_text"], "Right knee pain was better after the run")
+
+    def test_existing_unknowns_are_reparsed_and_compound_rows_are_split_once(self):
+        original = injuries.record(
+            self.db, 1, "Left calf was tight and right ankle was sore after the run", "run_reflection",
+            source_id="old-7", workout_ids=["run-7"], interpretation_status="needs_review")[0]
+        conn = self.db.connect()
+        conn.execute(
+            "UPDATE tr_injury_observations SET body_location='',laterality='unknown',symptom='',"
+            "trend='unknown',context='unknown' WHERE id=?", (original,))
+        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v2'")
+        self.db._commit()
+        self.db._injuries_ready = False
+
+        current = injuries.history(self.db, 1)["observations"]
+        self.assertEqual(len(current), 2)
+        self.assertEqual(
+            {(row["body_location"], row["laterality"], row["symptom"], row["context"]) for row in current},
+            {("calf", "left", "tightness", "unknown"), ("ankle", "right", "soreness", "after")})
+        self.assertEqual({row["original_text"] for row in current},
+                         {"Left calf was tight and right ankle was sore after the run"})
+        self.assertEqual({row["workout_links"][0]["workout_id"] for row in current}, {"run-7"})
+        self.assertTrue(any(row["supersedes_id"] == original for row in current))
+
+        self.db._injuries_ready = False
+        self.assertEqual(len(injuries.history(self.db, 1)["observations"]), 2)
 
     def _activity(self, external_id, started_at, seconds=3600, kind="Ride"):
         self.db.connect().execute(
