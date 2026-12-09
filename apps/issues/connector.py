@@ -73,10 +73,17 @@ def get_report(args):
 def set_status(args):
     _admin()
     report = _report(args.get("report_id"))
-    status = args.get("status") or "done"
+    status = args.get("status")
+    note = (args.get("note") or "").strip()[:3000]
+    if not status:
+        # A note on its own keeps the report's status (Dec 9: notes without a status were closing open reports).
+        if not note:
+            raise ToolError("Give a status, a note, or both.")
+        routes.store().db.append_app_feedback_report_action(report["id"], "status", note)
+        return _brief(routes.store().report(report["id"]))
     if status not in STATUSES:
         raise ToolError(f"status is one of: {', '.join(STATUSES)}.")
-    routes.store().set_status(report["id"], status, (args.get("note") or "").strip()[:3000])
+    routes.store().set_status(report["id"], status, note)
     return _brief(routes.store().report(report["id"]))
 
 
@@ -304,7 +311,8 @@ def tools():
              "Once the fix is live, check it yourself on the live site (the tools it changed, studio_recent_errors), "
              "then mark it done with a short note: what changed, what you checked, and \"reopen if ...\". Curtis "
              "doesn't do checks (Dec 3, 2026): if part of it can't be checked from here, still mark it done and say "
-             "what wasn't verified. in_progress while working on it; open to put it back.", set_status,
+             "what wasn't verified. in_progress while working on it; open to put it back. Leave status out to "
+             "add a note without changing the status.", set_status,
              dict(REPORT_ID, status={"type": "string", "enum": list(STATUSES)}, note={"type": "string"}),
              ("report_id",)),
         Tool("studio_list_conversations", "Ask Dieter conversations",
