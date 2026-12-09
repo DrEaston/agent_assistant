@@ -170,6 +170,11 @@ class StudioTests(unittest.TestCase):
             self.assertEqual([(r["id"], r["title"], r["page"]) for r in listed], [(report_id, "Timer", "/apps/recipes")])
             report = connector.get_report({"report_id": report_id})
             self.assertEqual(report["text"], "The timer didn't ring.")
+            noted = connector.set_status({"report_id": report_id, "note": "Looking into it."})
+            self.assertEqual(noted["status"], "New")  # a note alone keeps the status
+            self.assertEqual(StudioStore(self.db).report(report_id)["history"][-1]["summary"], "Looking into it.")
+            with self.assertRaises(ToolError):
+                connector.set_status({"report_id": report_id})
             done = connector.set_status({"report_id": report_id, "status": "done", "note": "Timer chimes now."})
             self.assertEqual(done["status"], "Done")
             self.assertEqual(connector.list_reports({})["reports"], [])
