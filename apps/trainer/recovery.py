@@ -185,10 +185,11 @@ def save(db, notify, user_id, answer, read="", where=""):
     # Recovery stays the familiar check-in record. Symptom-bearing answers also
     # become first-class evidence; a repeat adapter call is harmless by source id.
     if read in ("sore", "hurting") or where:
-        injuries.record(db, user_id, answer, "recovery_checkin", reported_at=now,
-                        source_id=str(checkin_id), body_location=where,
-                        symptom=read if read in ("sore", "hurting") else "soreness",
-                        observed_precision="unknown", uncertainty="Observed time was not stated.")
+        injuries.record_symptom_statement(
+            db, user_id, answer, "recovery_checkin", str(checkin_id), reported_at=now,
+            body_location=where, symptom=read if read in ("sore", "hurting") else "soreness",
+            observed_precision="unknown", interpretation_status="needs_review",
+            uncertainty="Observed time was not stated; normalized only from explicit words.")
     if notify is not None:
         notify.done(user_id, f"recovery:{checkin_id}")
     return checkin_id
