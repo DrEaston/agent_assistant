@@ -7,9 +7,11 @@ import httpx
 
 REPO = os.getenv("DIETER_GITHUB_REPO") or "DrEaston/agent_assistant"
 API = "https://api.github.com"
-BUILD_SYSTEM_PREFIXES = (".github/",)
-BUILD_SYSTEM_FILES = {"core/chat/builds.py", "scripts/codex_build_worker.py",
-                      "scripts/install_codex_worker.ps1"}
+# Held for Curtis: only the safety workflows (deploy, undo, automerge), matching automerge.yml's BUILD_SYSTEM.
+# Other build-system changes merge themselves once ci passes (Curtis, Dec 8).
+BUILD_SYSTEM_PREFIXES = ()
+BUILD_SYSTEM_FILES = {".github/workflows/deploy.yml", ".github/workflows/undo.yml",
+                      ".github/workflows/automerge.yml"}
 
 
 def key(number, repo=REPO):
@@ -74,8 +76,7 @@ def held_pulls(request=_request):
 
 
 def _build_system_file(path):
-    return (path in BUILD_SYSTEM_FILES or path.startswith(BUILD_SYSTEM_PREFIXES)
-            or (path.startswith("docs/build_prompt") and path.endswith(".md") and "/" not in path[5:]))
+    return path in BUILD_SYSTEM_FILES
 
 
 def sync_pull(notify, user_id, number, request=_request):
