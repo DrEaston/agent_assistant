@@ -527,10 +527,27 @@ def _claude_reconnected(user):
     notify_routes.store().done_prefix(user["id"], "claude-tools:")
 
 
-app.include_router(connector_server.make_router(CONNECTOR_TOOLSETS, connector_auth.authenticate, connector_run_as,
+def _connector_authenticate(request):
+    """OAuth for people and a revocable, user-scoped device token for the laptop worker."""
+    user = connector_auth.authenticate(request)
+    if user:
+        return user
+    header = request.headers.get("authorization") or ""
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return assistant_routes.repo_store().connector_user(token.strip())
+
+
+def _audit_connector_tool(user, name, ok):
+    assistant_routes.repo_store().audit_tool_call(user, name, ok)
+
+
+app.include_router(connector_server.make_router(CONNECTOR_TOOLSETS, _connector_authenticate, connector_run_as,
                                                 signer=core_proxy.signer_user, lists=connector_auth,
                                                 remind=_remind_claude_reconnect,
-                                                reminder_done=_claude_reconnected))
+                                                reminder_done=_claude_reconnected,
+                                                audit=_audit_connector_tool))
 
 # Initialize LLM service
 try:
