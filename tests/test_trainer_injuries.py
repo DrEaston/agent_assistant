@@ -135,7 +135,7 @@ class InjuryEvidenceTests(unittest.TestCase):
         conn = self.db.connect()
         conn.execute("UPDATE tr_injury_observations SET body_location='',laterality='',symptom='',trend='',context='' "
                      "WHERE id=?", (observation,))
-        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v2'")
+        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v3'")
         self.db._commit()
         self.db._injuries_ready = False
         row = injuries.get(self.db, 1, observation)
@@ -151,7 +151,7 @@ class InjuryEvidenceTests(unittest.TestCase):
         conn.execute(
             "UPDATE tr_injury_observations SET body_location='',laterality='unknown',symptom='',"
             "trend='unknown',context='unknown' WHERE id=?", (original,))
-        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v2'")
+        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v3'")
         self.db._commit()
         self.db._injuries_ready = False
 
@@ -167,6 +167,34 @@ class InjuryEvidenceTests(unittest.TestCase):
 
         self.db._injuries_ready = False
         self.assertEqual(len(injuries.history(self.db, 1)["observations"]), 2)
+
+    def test_shared_symptom_shorthand_splits_locations_and_preserves_statement(self):
+        injuries.record_symptom_statement(
+            self.db, 1, "Left calf and right ankle soreness after the run, 3/10",
+            "recovery_checkin", "shared-1")
+
+        rows = injuries.history(self.db, 1)["observations"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(
+            {(row["body_location"], row["laterality"], row["symptom"]) for row in rows},
+            {("calf", "left", "soreness"), ("ankle", "right", "soreness")})
+        self.assertEqual({row["original_text"] for row in rows},
+                         {"Left calf and right ankle soreness after the run, 3/10"})
+
+    def test_existing_numeric_severity_is_filled_during_final_normalization(self):
+        observation = injuries.record(
+            self.db, 1, "Left calf soreness was 3/10", "assistant", source_id="old-severity")[0]
+        conn = self.db.connect()
+        conn.execute(
+            "UPDATE tr_injury_observations SET severity=NULL,severity_min=NULL,severity_max=NULL,severity_unit='' "
+            "WHERE id=?", (observation,))
+        conn.execute("DELETE FROM tr_injury_migrations WHERE name='structured-observations-v3'")
+        self.db._commit()
+        self.db._injuries_ready = False
+
+        row = injuries.get(self.db, 1, observation)
+        self.assertEqual((row["severity"], row["severity_min"], row["severity_max"], row["severity_unit"]),
+                         (3.0, 0.0, 10.0, "rating"))
 
     def _activity(self, external_id, started_at, seconds=3600, kind="Ride"):
         self.db.connect().execute(
