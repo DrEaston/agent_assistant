@@ -163,9 +163,10 @@ def check_oauth_state(state, user_id, secret):
 class Sync:
     """Live sync and the whole-history import. `call(url, method, data, token)` talks to Strava (swapped in tests)."""
 
-    def __init__(self, db, client_id="", client_secret="", call=None):
+    def __init__(self, db, client_id="", client_secret="", call=None, speed_analyzer=None):
         self.db, self.client_id, self.client_secret = db, client_id, client_secret
         self.call = call or (lambda url, method="GET", data=None, token="": http_json(url, method, data, token))
+        self.speed_analyzer = speed_analyzer
         self._ready = False
 
     def _conn(self):
@@ -416,9 +417,13 @@ class Sync:
         # otherwise keeps Strava's; COROS's copy replaces it when it arrives (coros.bring_in).
         self._store(user, detail, detail)
         if classify_strava_workout(detail.get("sport_type") or detail.get("type"), detail.get("name")).startswith("run"):
-            from . import speed  # strides: read the run's speed stream now, while it's new
+            if self.speed_analyzer is None:
+                from . import speed  # strides: read the run's speed stream now, while it's new
+                analyzer = speed.analyze
+            else:
+                analyzer = self.speed_analyzer
             try:
-                speed.analyze(self, user, event["object_id"], detail.get("start_date_local") or detail.get("start_date"))
+                analyzer(self, user, event["object_id"], detail.get("start_date_local") or detail.get("start_date"))
             except StravaError as exc:
                 print(f"Warning: couldn't read speed for run {event['object_id']}: {exc}")
         return "stored"

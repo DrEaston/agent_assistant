@@ -10,6 +10,7 @@ import time
 from apps.issues import health, routes
 from apps.issues import health_builds
 from apps.issues import health_integrity
+from apps.trainer import health as trainer_health
 from apps.issues.health import Check, ProbeResult
 from apps.issues.store import StudioStore
 from core.chat.builds import Builds
@@ -214,6 +215,26 @@ class HealthCheckTests(unittest.TestCase):
         conn.execute("INSERT INTO dieter_errors (at,place,kind) VALUES (?,?,?)", (now - 5, "now", "KeyError"))
         self.db._commit()
         self.assertFalse(health_integrity.new_error_class(self.db, now).ok)
+
+    def test_strava_canary_exercises_create_event_and_cleans_only_marked_rows(self):
+        conn = self.db.connect()
+        conn.execute("INSERT INTO trainer_imported_workouts (source,external_id,user_id,title) "
+                     "VALUES ('strava','real',1,'Keep')")
+        self.db._commit()
+        marker = f"{trainer_health.CANARY_PREFIX}test"
+        self.assertTrue(trainer_health.strava_run_intake(self.db, marker).ok)
+        self.assertIsNotNone(conn.execute("SELECT 1 FROM trainer_imported_workouts WHERE external_id='real'").fetchone())
+        self.assertIsNone(conn.execute("SELECT 1 FROM trainer_imported_workouts WHERE external_id=?", (marker,)).fetchone())
+        self.assertIsNone(conn.execute("SELECT 1 FROM tr_strava_events WHERE object_id=?", (marker,)).fetchone())
+        self.assertIsNone(conn.execute("SELECT 1 FROM trainer_profiles WHERE user_id=?",
+                                       (trainer_health.CANARY_USER_ID,)).fetchone())
+
+    def test_strava_canary_rejects_real_user_collision(self):
+        conn = self.db.connect()
+        conn.execute("INSERT INTO users (id,email,password_hash) VALUES (?, 'health@example.invalid', 'x')",
+                     (trainer_health.CANARY_USER_ID,))
+        self.db._commit()
+        self.assertFalse(trainer_health.strava_run_intake(self.db).ok)
 
 
 if __name__ == "__main__":
