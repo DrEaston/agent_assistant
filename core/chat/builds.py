@@ -1233,6 +1233,14 @@ class Builds:
             "status IN ('starting', 'working') AND created_at > ? ORDER BY id", (int(chat_id), time.time() - STALE_SECONDS))
         return [dict(r) for r in rows.fetchall()]
 
+    def stale(self, chat_id):
+        """Builds Dieter still has as working but that never called back in STALE_SECONDS. They count as running
+        for Stop (so he can clear them) but not for anything that waits on a build."""
+        rows = self._conn().execute(
+            "SELECT id FROM dieter_chat_builds WHERE chat_id = ? AND status IN ('starting', 'working') "
+            "AND created_at <= ? ORDER BY id", (int(chat_id), time.time() - STALE_SECONDS))
+        return [r["id"] for r in rows.fetchall()]
+
     def running(self, user_id):
         """Every build of his still going, newest first, with its conversation's title (the Now screen)."""
         self.chats._conn()  # the conversations table (the join below) exists even before the first chat
@@ -1410,7 +1418,8 @@ class Builds:
         if build["status"] not in ("starting", "working", "queued"):
             return None, "That build isn't running any more."
         problem = ""
-        if build["run_url"]:
+        stale = build["status"] in ("starting", "working") and float(build["created_at"] or 0) <= time.time() - STALE_SECONDS
+        if build["run_url"] and not stale:  # a stale build has no live run to cancel: just mark it stopped
             try:
                 self.cancel(build["run_url"], build.get("repo") or None)
             except Exception:
