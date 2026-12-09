@@ -254,7 +254,36 @@ def assistant_usage_page(request: Request):
                           "history": history, "warnings": warnings,
                           "summary": monitor.provider_summary(user_id, key),
                           "unsupported": capability["unsupported"]})
-    return pages.usage_page(providers=providers, capabilities=capabilities)
+    return pages.usage_page(providers=providers, capabilities=capabilities, quick=[
+        {"provider": key, "label": q["label"], "hint": q["hint"]} for key, q in QUICK_READINGS.items()])
+
+
+# The one number he usually knows (Studio #112, Dec 8): "% left this week" and when it resets. Claude's is the
+# reading Claude's weekly pacing reads (core/chat/builds.py claude_on_weekly_pace); the pool labels match the
+# PC collector's (scripts/collect_ai_usage.py), so a typed reading and an automatic one land on the same card.
+QUICK_READINGS = {
+    "anthropic": {"label": "Claude", "product": "claude_code", "product_pool": "Claude Code",
+                  "hint": "From Claude's Usage screen or Claude Code /usage: the weekly limit."},
+    "openai": {"label": "Codex", "product": "shared_agent_pool", "product_pool": "Codex shared pool",
+               "hint": "From Codex /status: the weekly limit."},
+}
+
+
+@router.post("/apps/assistant/usage/quick")
+def assistant_usage_quick(provider: str = Form(...), remaining_percent: str = Form(...), reset_at: str = Form("")):
+    quick = QUICK_READINGS.get(provider)
+    if not quick:
+        raise HTTPException(status_code=400, detail="Choose Claude or Codex.")
+    try:
+        reset = datetime.fromisoformat(reset_at).astimezone().timestamp() if reset_at else None
+        usage_monitor().record_snapshot(get_current_user_id(), {
+            "provider": provider, "source_kind": "manual_web", "product": quick["product"],
+            "usage_kind": "allowance", "product_pool": quick["product_pool"], "period_kind": "weekly",
+            "remaining_percent": remaining_percent, "reset_at": reset, "availability": "current",
+        })
+    except (InvalidSnapshot, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url="/apps/assistant/usage", status_code=303)
 
 
 @router.post("/apps/assistant/usage/snapshot")

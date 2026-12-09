@@ -109,6 +109,41 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(True, saved[("weekly", 50)])
         self.assertEqual(False, saved[("weekly", 25)])
 
+    def test_quick_reading_saves_what_claude_pacing_reads(self):
+        """Studio #112 (Dec 8): one number and a reset time, instead of nine fields."""
+        from core.chat.builds import Builds
+
+        page = self.client.get("/apps/assistant/usage").text
+        self.assertIn("Quick reading", page)
+        self.assertIn('action="/apps/assistant/usage/quick"', page)
+        self.assertIn("Add a reading with all fields", page)
+        reset = (datetime.now() + timedelta(days=6)).strftime("%Y-%m-%dT%H:%M")
+        response = self.client.post("/apps/assistant/usage/quick", data={
+            "provider": "anthropic", "remaining_percent": "10", "reset_at": reset,
+        }, follow_redirects=False)
+        self.assertEqual(303, response.status_code)
+        rows = routes.usage_monitor().current(self.user_id, "anthropic")
+        weekly = [r for r in rows if r["product"] == "claude_code" and r["period_kind"] == "weekly"]
+        self.assertEqual(1, len(weekly))
+        self.assertEqual("allowance", weekly[0]["usage_kind"])
+        self.assertEqual("Claude Code", weekly[0]["product_pool"])
+        self.assertEqual(10, weekly[0]["remaining_percent"])
+        # 10% left with ~6 of 7 days to go is ahead of pace, so Claude's pacing now holds builds back.
+        self.assertFalse(Builds(self.db, None).claude_on_weekly_pace(self.user_id))
+
+        response = self.client.post("/apps/assistant/usage/quick", data={
+            "provider": "openai", "remaining_percent": "64", "reset_at": "",
+        }, follow_redirects=False)
+        self.assertEqual(303, response.status_code)
+        codex = routes.usage_monitor().current(self.user_id, "openai")
+        self.assertTrue(any(r["product"] == "shared_agent_pool" and r["period_kind"] == "weekly"
+                            and r["product_pool"] == "Codex shared pool" for r in codex))
+
+        self.assertEqual(400, self.client.post("/apps/assistant/usage/quick", data={
+            "provider": "google", "remaining_percent": "50"}).status_code)
+        self.assertEqual(400, self.client.post("/apps/assistant/usage/quick", data={
+            "provider": "anthropic", "remaining_percent": "120"}).status_code)
+
     def test_usage_page_groups_providers_and_accepts_claude_readings(self):
         response = self.client.post("/apps/assistant/usage/snapshot", data={
             "provider": "anthropic", "product": "claude_code", "usage_kind": "allowance",
