@@ -62,10 +62,10 @@ def todo_view(item, today=None):
             "done": item.get("status") == "done", "time": time_label, "url": item.get("url") or ""}
 
 
-def home_page(*, todos, done, projects, reading, calendar=None, calendar_message="", decision_count=0, added=False):
+def home_page(*, todos, done, projects, reading, calendar=None, calendar_message="", conflict=None, decision_count=0, added=False):
     calendar = calendar or {"connected": False, "label": "Not connected", "needs_attention": False}
     return render("assistant_home.html", title="To-dos", todos=todos, done=done, projects=projects, reading=reading,
-                  calendar=calendar, calendar_message=calendar_message, decision_count=decision_count, added=added, current="/apps/assistant",
+                  calendar=calendar, calendar_message=calendar_message, conflict=conflict, decision_count=decision_count, added=added, current="/apps/assistant",
                   page_url="/apps/assistant", today=date.today().isoformat())
 
 

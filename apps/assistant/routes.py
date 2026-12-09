@@ -85,6 +85,10 @@ def safe_redirect_path(path, fallback="/"):
 @router.get("/apps/assistant")
 def assistant_app(request: Request):
     """The Assistant: to-dos (with dates), projects and reading at a glance (apps/assistant/pages.py)."""
+    return _assistant_home(request)
+
+
+def _assistant_home(request, conflict=None):
     items = [pages.todo_view(dict(r)) for r in _db().get_scheduler_items(status="open", limit=100)]
     done = [pages.todo_view(dict(r)) for r in _db().get_recent_completed_scheduler_items(limit=8)]
     books = reading.ReadingStore(_db()).books()
@@ -93,12 +97,14 @@ def assistant_app(request: Request):
     return pages.home_page(todos=items, done=done, projects=assistant_project_rows(), reading=counts,
                            calendar=calendar.Store(_db()).status(get_current_user_id()),
                            calendar_message=request.query_params.get("calendar", ""),
+                           conflict=conflict,
                            decision_count=executive_store.count(_db()))
 
 
 @router.post("/scheduler/create")
-def create_scheduler_item(title: str = Form(...), scheduled_for: str = Form(""), start_time: str = Form(""),
-                          duration: int = Form(60), notes: str = Form("")):
+def create_scheduler_item(request: Request, title: str = Form(...), scheduled_for: str = Form(""), start_time: str = Form(""),
+                          duration: int = Form(60), notes: str = Form(""), allow_conflict: bool = Form(False),
+                          ):
     """Create an untimed to-do or an explicit Phoenix time block."""
     starts_at = ends_at = ""
     if start_time:
@@ -110,6 +116,9 @@ def create_scheduler_item(title: str = Form(...), scheduled_for: str = Form(""),
             raise HTTPException(status_code=400, detail="Choose a valid start time.") from exc
         starts_at = start.isoformat(timespec="minutes")
         ends_at = (start + timedelta(minutes=duration)).isoformat(timespec="minutes")
+        if not allow_conflict and calendar.Sync(_db()).conflicts(starts_at, ends_at, get_current_user_id()):
+            return _assistant_home(request, conflict={"title": title.strip(), "scheduled_for": scheduled_for,
+                                   "start_time": start_time, "duration": duration, "notes": notes})
     item_id = _db().add_scheduler_item(title.strip(), scheduled_for=scheduled_for, notes=notes, source="manual",
                                        starts_at=starts_at, ends_at=ends_at, time_zone="America/Phoenix")
     calendar.Sync(_db()).sync(dict(_db().get_scheduler_item(item_id)), get_current_user_id())
