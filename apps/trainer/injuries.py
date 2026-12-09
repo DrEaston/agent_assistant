@@ -230,6 +230,27 @@ def _symptom_text(*parts):
     return text if any(word in lowered for word in SYMPTOM_WORDS) else ""
 
 
+def capture_reflection(db, user_id, reflection_id):
+    """Copy a symptom-bearing run reflection into injury evidence, once."""
+    conn = ensure(db)
+    row = conn.execute(
+        "SELECT r.*,w.started_at FROM trainer_run_reflections r JOIN trainer_imported_workouts w "
+        "ON w.id=r.imported_workout_id WHERE r.id=? AND r.user_id=?", (reflection_id, user_id)).fetchone()
+    if not row:
+        return None, False
+    flags = " ".join(json.loads(row["body_flags_json"] or "[]"))
+    text = _symptom_text(row["notes"], row["feel"], flags)
+    if not text:
+        return None, False
+    original = _clean("; ".join(part for part in (row["notes"], row["feel"], flags) if part))
+    return record(db, user_id, original, "run_reflection", source_id=str(row["id"]),
+                  reported_at=row["updated_at"] or row["created_at"],
+                  observed_start=row["started_at"] or None, observed_precision="instant",
+                  workout_ids=[str(row["imported_workout_id"])], link_basis="stated",
+                  interpretation_status="needs_review",
+                  uncertainty="Captured conservatively; normalized symptom and location need review.")
+
+
 def _backfill_candidates(db, user_id):
     """Yield conservative candidates from sources Trainer already owns for this person."""
     conn = ensure(db)

@@ -4,8 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from apps.trainer import connector, injuries, recovery
-from database import Database
+from apps.trainer import connector, injuries, recovery, shoes
+from database import Database, reset_current_user_id, set_current_user_id
 
 
 class InjuryEvidenceTests(unittest.TestCase):
@@ -95,6 +95,22 @@ class InjuryEvidenceTests(unittest.TestCase):
         # Running the adapter's capture again finds the same evidence.
         self.assertFalse(injuries.record(self.db, 1, "My calf is sore", "recovery_checkin",
                                          source_id=str(checkin))[1])
+
+    def test_after_run_reflection_is_captured_immediately_and_once(self):
+        self._activity("page-run", "2026-12-08T08:00:00Z", kind="Run")
+        workout = self.db.connect().execute(
+            "SELECT id FROM trainer_imported_workouts WHERE external_id='page-run'").fetchone()[0]
+        token = set_current_user_id(1)
+        try:
+            store = shoes.ShoeStore(self.db)
+            store.save(workout, feel=6, note="Ankle felt tight near the end")
+            store.save(workout, feel=6, note="Ankle felt tight near the end")
+        finally:
+            reset_current_user_id(token)
+        rows = injuries.history(self.db, 1)["observations"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source_kind"], "run_reflection")
+        self.assertEqual(rows[0]["workout_links"][0]["workout_id"], str(workout))
 
     def _activity(self, external_id, started_at, seconds=3600, kind="Ride"):
         self.db.connect().execute(
