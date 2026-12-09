@@ -352,11 +352,12 @@ class Builds:
         me = get_current_user_id()
         background = bool(idle or chained)
         background_codex = background and self.background_runner(me) == "codex"
-        codex = ((self.paused_until(me) and self.keep_working(me) and self.codex_alive(me)
+        weekly_paced = not self.claude_on_weekly_pace(me)
+        # Claude held back (plan limit, or ahead of its weekly pace): Codex takes the work when it can (Dec 9).
+        codex = (((self.paused_until(me) or weekly_paced) and self.keep_working(me) and self.codex_alive(me)
                   and not self.codex_paused_until(me)) or background_codex)
         paused = self.paused_until(me)
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
-        weekly_paced = not self.claude_on_weekly_pace(me)
         wait = not missing and (bool(paused) or background_codex or needs_other or weekly_paced
                                 or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
@@ -379,7 +380,8 @@ class Builds:
                         "(his laptop or live data), so it waits for the laptop worker."}
             if codex:
                 reason = ("Background work goes to Codex first" if background_codex else
-                          "Claude is paused for its plan limit, so Codex takes this one")
+                          "Claude is paused for its plan limit, so Codex takes this one" if paused else
+                          "Claude is ahead of its weekly allowance pace, so Codex takes this one")
                 return {**self._row(build_id), "say": reason + " within a minute or two."}
             if paused:
                 return {**self._row(build_id), "say": "Claude is paused. This build is queued until a runner is available."}
@@ -771,6 +773,7 @@ class Builds:
             self._hand_to_codex(user_id)  # Claude's plan limit was reached: Codex may take the next one
             return
         if not self.claude_on_weekly_pace(user_id):
+            self._hand_to_codex(user_id)  # ahead of Claude's weekly pace: Codex takes the next one (Dec 9)
             return
         # Manual work returns to Claude when its pause ends. Background work stays with Codex only while that is
         # the selected, available runner; otherwise it falls back to Claude so the queue never stalls.
