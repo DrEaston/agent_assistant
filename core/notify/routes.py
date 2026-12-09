@@ -140,30 +140,26 @@ self.addEventListener("push", (event) => {
     icon: "/static/ui/dieter-icon.svg", badge: "/static/ui/dieter-icon.svg",
   }));
 });
-// Tapping opens the thing the notification is about. Focus an existing Dieter tab before navigating it so Chrome
-// wakes a sleeping tab while the click still has user activation. If there is no tab, open one immediately.
+// Tapping opens the thing the notification is about. Open the page straight away with the tap's permission:
+// focusing an old tab first spends that permission, and if the old tab then won't navigate (asleep, or not
+// controlled by this worker) Chrome is left showing the old page (Dec 9, #106). A tab already on that page is reused.
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const target = new URL((event.notification.data && event.notification.data.url) || "/", self.location.origin).href;
   event.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    if (!wins.length) return self.clients.openWindow(target);
-    const w = wins[0];
+    const same = wins.find((c) => c.url === target);
+    if (same) { try { return await same.focus(); } catch (e) { /* fall through and open it */ } }
     try {
-      await w.focus();
-      await Promise.race([
-        w.navigate(target),
-        new Promise((_, reject) => setTimeout(() => reject(new Error("navigate timeout")), 1500)),
-      ]);
-      return w;
-    } catch (e) {
-      // Android can reject focus() for an existing Chrome client. Keep this inside the click promise so
-      // openWindow still gets the notification tap's user activation instead of silently doing nothing.
-      return self.clients.openWindow(target);
+      const opened = await self.clients.openWindow(target);
+      if (opened) return opened;
+    } catch (e) { /* no permission left: try moving an existing tab instead */ }
+    const mine = await self.clients.matchAll({ type: "window" });
+    for (const c of mine) {
+      try { const moved = await c.navigate(target); if (moved) return moved; } catch (e) { /* try the next one */ }
     }
   })());
-});
-"""
+});"""
 
 MANIFEST = {"name": "Dieter", "short_name": "Dieter", "start_url": "/", "scope": "/", "display": "standalone",
             "background_color": "#141518", "theme_color": "#141518",
