@@ -151,7 +151,7 @@ class CodexLaneTests(unittest.TestCase):
         self.alive()
         now = time.time()
         UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "manual", "product": "claude_code",
+            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
             "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
             "remaining_percent": 20, "reset_at": now + 4 * 86400,
         })
