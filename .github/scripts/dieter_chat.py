@@ -5,6 +5,8 @@ checkout (part of fetch): when the build continues earlier work, switch to that 
 progress "<line>": tell Dieter what Claude is deciding (one short line; prints only "progress sent").
 (progress and ask also print "He says: ..." for a message he sent while the build runs)
 ask "<question>" ["choice", ...]: post a question to him and wait up to 10 minutes; prints his answer, or "no answer".
+claim: post .dieter-claims.json (a list of files or folders you expect to change, or {"claims": [...]}) before your
+first edit; run it again to widen. If it says "blocked", stop: another build holds those files, and this one resumes later.
 reply: send .dieter-reply.json back as Dieter's reply in the conversation. With a pull request, first wait for its
 tests (the `tests` check) so the reply can say whether they passed; a passing one goes in his For you list.
 """
@@ -15,6 +17,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 DIETER = os.environ.get("DIETER_URL", "https://askdieter.ai").rstrip("/")
@@ -219,6 +222,27 @@ def progress():
         heard()
 
 
+def claim():
+    try:
+        data = json.load(open(".dieter-claims.json"))
+    except (OSError, ValueError):
+        print("claim: write .dieter-claims.json first (a JSON list of paths)")
+        sys.exit(1)
+    claims = data.get("claims") if isinstance(data, dict) else data
+    try:
+        result = dieter("POST", {"claims": claims}, "/claims")
+    except urllib.error.HTTPError as exc:
+        result = json.loads(exc.read() or b"{}")
+    if result.get("blocked_by"):
+        held = ", ".join(f"build {b['build']} ({b['claim']})" for b in result["blocked_by"])
+        print(f"blocked: {held} holds these files. Stop now; this build resumes when it finishes.")
+        sys.exit(3)
+    if not result.get("ok"):
+        print("claim rejected: " + str(result.get("error", "unknown")))
+        sys.exit(1)
+    print("claimed: " + ", ".join(result.get("added") or ["(no change)"]))
+
+
 def ask():
     """Post a question to him, then check every 15 seconds for his answer (up to DIETER_ASK_MINUTES, 10)."""
     question = sys.argv[2].strip() if len(sys.argv) > 2 else ""
@@ -247,4 +271,4 @@ def ask():
 
 
 if __name__ == "__main__":
-    {"fetch": fetch, "reply": reply, "progress": progress, "ask": ask}[sys.argv[1]]()
+    {"fetch": fetch, "reply": reply, "progress": progress, "ask": ask, "claim": claim}[sys.argv[1]]()

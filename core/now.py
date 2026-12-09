@@ -76,7 +76,7 @@ def _running(builds, now):
         except (ValueError, AttributeError, IndexError):
             last = ""
         rows.append({"title": title, "runner": "Codex" if b.get("model") == "codex" else "Claude",
-                     "progress": last, "chat_url": f"/chat/{b['chat_id']}", "pull_request": b.get("pull_request"),
+                     "progress": last, "claims": b.get("claims") or "", "chat_url": f"/chat/{b['chat_id']}", "pull_request": b.get("pull_request"),
                      "status": "starting" if b["status"] == "starting" else f"working {mins} min" if mins else "working",
                      "report_id": int(m.group(1)) if (m := STUDIO_TITLE.match(title)) else None})
     return rows
