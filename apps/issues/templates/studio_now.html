@@ -10,7 +10,7 @@
 {% endcall %}
 
 {% call ui.section("Next up") %}
-{% if now.ready %}<div class="card flush">{% for s in now.ready %}<div class="list-row"><div class="grow stack"><strong>{{ loop.index }}. {{ s.title }}</strong><div class="small muted">{{ s.status }}{% if s.priority == 'high' %} · High priority{% endif %}</div></div></div>{% endfor %}</div>{% else %}{{ ui.empty("Nothing is queued after the current work.") }}{% endif %}
+{% if now.ready %}<div class="card flush">{% for s in now.ready %}<div class="list-row"><div class="grow stack"><strong>{{ loop.index }}. {{ s.title }}</strong><div class="small muted">{{ s.status }}{% if s.priority == 'high' %} · High priority{% endif %} · {{ s.runner }}{% if s.needs %} · Needs {{ s.needs }}{% endif %}</div></div></div>{% endfor %}</div>{% else %}{{ ui.empty("Nothing is queued after the current work.") }}{% endif %}
 {% endcall %}
 
 {% call ui.section("Waiting on you" ~ (" · " ~ now.needs_summary if now.needs_summary else "")) %}

@@ -52,6 +52,18 @@ class NowTests(unittest.TestCase):
         self.assertEqual(data["done"][0]["runner"], "Codex")
         self.assertEqual(data["done"][0]["pull_request"], 250)
 
+    def test_next_up_says_what_work_needs_and_which_runner_can_take_it(self):
+        data = now.build_now(builds=[], for_you=[], questions=[], startables=[
+            {"id": 1, "title": "Ordinary Dieter work"},
+            {"id": 2, "title": "Live data work", "execution_requirements": ["dieter_connector"]},
+            {"id": 3, "title": "Local work", "execution_requirements": ["pc_repo", "dieter_connector"]},
+        ])
+        self.assertEqual([(item["runner"], item["needs"]) for item in data["ready"]], [
+            ("Claude or Codex", ""),
+            ("Codex on your PC", "Dieter access"),
+            ("Codex on your PC", "a repo on your PC and Dieter access"),
+        ])
+
 
 class PageTests(unittest.TestCase):
     def test_page_renders_all_three_sections(self):
@@ -65,7 +77,8 @@ class PageTests(unittest.TestCase):
             builds=[{"chat_id": 4, "title": "Studio #9: A thing", "status": "starting", "created_at": 1}],
             for_you=[{"title": "Ready to merge: a change", "kind": "merge", "url": "/pr"}],
             questions=[{"project_id": 2, "project": "Alpha", "question": "Ship it?"}],
-            startables=[{"id": 3, "title": "Studio #3: Other", "status": "New", "start_url": "/apps/issues/3/start?then=now"}])
+            startables=[{"id": 3, "title": "Studio #3: Other", "status": "New", "execution_requirements": ["dieter_connector"],
+                         "start_url": "/apps/issues/3/start?then=now"}])
         html = studio.render("studio_now.html", request, title="Now", now=data, builds_ready=True, current="/apps/issues/now",
                             stuck=["Studio #4: Broken"],
                             always_on={"on": True, "paused": "Paused: Claude plan limit, resumes ~14:30",
@@ -74,7 +87,7 @@ class PageTests(unittest.TestCase):
         for text in ("Running now", "Next up", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Background work: Codex first",
                      "/apps/issues/now/background-runner", "Use Claude first", "Paused: Claude plan limit, resumes ~14:30",
                      "Usage credits are on: overnight builds may spend them.", "Skipped until you look", "Studio #4: Broken", "Ship it?", "Merge", "Studio #9", "Start next",
-                     "/apps/issues/start-next", "/apps/issues/now/answer"):
+                     "/apps/issues/start-next", "/apps/issues/now/answer", "Codex on your PC", "Needs Dieter access"):
             self.assertIn(text, html)
         self.assertNotIn("Queue all", html)  # only one thing is ready
         self.assertNotIn("Start now", html)

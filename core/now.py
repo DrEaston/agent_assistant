@@ -30,6 +30,7 @@ PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
 MINUTES = {"question": 2, "question_buttons": 1, "recovery": 1, "approval": 1, "change": 3, "plan": 10, "report": 2,
            "todo": None}
 STUDIO_TITLE = re.compile(r"Studio #(\d+)")
+REQUIREMENT_LABELS = {"dieter_connector": "Dieter access", "pc_repo": "a repo on your PC"}
 
 
 def _minutes_text(items):
@@ -54,6 +55,15 @@ def _kind(item):
     if kind == "question":
         return "question"
     return "report"
+
+
+def _ready_item(item):
+    """Add the capability and runner explanation shown beside queued work."""
+    row = dict(item, minutes=None)
+    requirements = [r for r in row.get("execution_requirements") or [] if r in REQUIREMENT_LABELS]
+    row["needs"] = " and ".join(REQUIREMENT_LABELS[r] for r in requirements)
+    row["runner"] = "Codex on your PC" if requirements else "Claude or Codex"
+    return row
 
 
 def _running(builds, now):
@@ -106,7 +116,7 @@ def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away
                       "merge": kind in ("plan", "change")})
     needs.sort(key=lambda i: (PRIORITY_RANK.get(i["priority"], 1), i["minutes"] is None, i["minutes"] or 0, i["since"]))
 
-    ready = [dict(s, minutes=None) for s in startables if s.get("id") not in running_reports]
+    ready = [_ready_item(s) for s in startables if s.get("id") not in running_reports]
     ready.sort(key=lambda s: PRIORITY_RANK.get(s.get("priority"), 1))
     ready = ready[:3]
     done = [{"title": b.get("title") or "Chat", "runner": "Codex" if b.get("model") == "codex" else "Claude",
