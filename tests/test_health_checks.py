@@ -8,6 +8,7 @@ import unittest
 import time
 
 from apps.issues import health, routes
+from apps.issues import connector as issues_connector
 from apps.issues import health_builds
 from apps.issues import health_integrity
 from apps.trainer import health as trainer_health
@@ -82,6 +83,22 @@ class HealthCheckTests(unittest.TestCase):
         health.run_due_checks(self.store, (failing,), start + timedelta(hours=3))
         second = health.status(self.store, (failing,), start)["checks"][0]["incident_report"]
         self.assertNotEqual(first, second)
+
+    def test_live_diagnostic_reuses_one_incident_then_recovers(self):
+        self.add_protected()
+        first = health.run_diagnostic(self.store, "fake_fail", datetime(2026, 12, 9, 10))
+        again = health.run_diagnostic(self.store, "fake_fail", datetime(2026, 12, 9, 10, 1))
+        incident = first["check"]["incident_report"]
+        self.assertEqual(again["check"]["incident_report"], incident)
+        recovered = health.run_diagnostic(self.store, "fake_recover", datetime(2026, 12, 9, 10, 2))
+        self.assertIsNone(recovered["check"]["incident_report"])
+        self.assertEqual(self.store.report(incident)["status"], "done")
+
+    def test_health_diagnostic_is_available_to_the_connector(self):
+        schema = next(tool for tool in issues_connector.tools().list()
+                      if tool["name"] == "studio_health_diagnostic")
+        self.assertEqual(schema["inputSchema"]["properties"]["action"]["enum"],
+                         ["run_all", "fake_fail", "fake_recover"])
 
     def test_one_probe_error_does_not_stop_the_next(self):
         def broken():

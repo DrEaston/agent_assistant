@@ -201,3 +201,37 @@ def run_due_checks(store, checks=CHECKS, now=None, timeout=10, only=None):
         _finish(store, check, result, stamp, finished)
         outcomes.append((check.key, result.ok))
     return outcomes
+
+
+DIAGNOSTIC_CHECK = Check("diagnostic-incident-lifecycle", "Diagnostic incident lifecycle", 126)
+
+
+def run_diagnostic(store, action, now=None):
+    """Run an admin-requested live validation without exposing a page action."""
+    now = now or datetime.utcnow()
+    if action == "run_all":
+        for check in CHECKS:
+            set_enabled(store, check.key, True)
+        outcomes = run_due_checks(store, now=now)
+        return {"action": action, "outcomes": dict(outcomes), "health": status(store)}
+    if action not in ("fake_fail", "fake_recover"):
+        raise ValueError("action is run_all, fake_fail or fake_recover")
+
+    result = ProbeResult(action == "fake_recover",
+                         "Diagnostic recovery passed" if action == "fake_recover"
+                         else "Deliberate diagnostic failure")
+    check = Check(DIAGNOSTIC_CHECK.key, DIAGNOSTIC_CHECK.name,
+                  DIAGNOSTIC_CHECK.protected_report, lambda: result)
+    set_enabled(store, check.key, True, (check,))
+    # An explicit diagnostic is due immediately, even seconds after its prior run.
+    store._conn().execute(
+        "UPDATE studio_health_checks SET last_run = NULL, lease_until = NULL WHERE check_key = ?",
+        (check.key,),
+    )
+    store._commit()
+    run_due_checks(store, (check,), now=now)
+    row = store._conn().execute(
+        "SELECT state, detail, failure_started, incident_report, last_run FROM studio_health_checks "
+        "WHERE check_key = ?", (check.key,),
+    ).fetchone()
+    return {"action": action, "check": dict(row)}
