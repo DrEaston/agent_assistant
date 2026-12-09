@@ -231,7 +231,11 @@ def add_todo(args):
     todo_id = db().add_scheduler_item(title, scheduled_for=_date(args.get("date")), notes=str(args.get("notes") or "")[:2000],
                                       url=_todo_url(args.get("url")),
                                       source="dieter")
-    return _todo(dict(db().get_scheduler_item(todo_id)))
+    saved = dict(db().get_scheduler_item(todo_id))
+    from apps.assistant import calendar
+    from database import get_current_user_id
+    calendar.Sync(db()).sync(saved, get_current_user_id())
+    return _todo(saved)
 
 
 def update_todo(args):
@@ -240,7 +244,11 @@ def update_todo(args):
                                scheduled_for=(_date(args["date"]) if "date" in args else None),
                                notes=(str(args["notes"])[:2000] if "notes" in args else None),
                                url=(_todo_url(args["url"]) if "url" in args else None))
-    return _todo(dict(db().get_scheduler_item(item["id"])))
+    saved = dict(db().get_scheduler_item(item["id"]))
+    from apps.assistant import calendar
+    from database import get_current_user_id
+    calendar.Sync(db()).sync(saved, get_current_user_id())
+    return _todo(saved)
 
 
 def complete_todo(args):
@@ -254,7 +262,10 @@ def complete_todo(args):
     else:
         db().mark_scheduler_item_complete(item["id"])
         notify_routes.store().done_prefix(get_current_user_id(), prefix)
-    return _todo(dict(db().get_scheduler_item(item["id"])))
+    saved = dict(db().get_scheduler_item(item["id"]))
+    from apps.assistant import calendar
+    calendar.Sync(db()).sync(saved, get_current_user_id())
+    return _todo(saved)
 
 
 # ---------------------------------------------------------------- projects

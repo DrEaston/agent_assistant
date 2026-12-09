@@ -110,8 +110,9 @@ def create_scheduler_item(title: str = Form(...), scheduled_for: str = Form(""),
             raise HTTPException(status_code=400, detail="Choose a valid start time.") from exc
         starts_at = start.isoformat(timespec="minutes")
         ends_at = (start + timedelta(minutes=duration)).isoformat(timespec="minutes")
-    _db().add_scheduler_item(title.strip(), scheduled_for=scheduled_for, notes=notes, source="manual",
-                             starts_at=starts_at, ends_at=ends_at, time_zone="America/Phoenix")
+    item_id = _db().add_scheduler_item(title.strip(), scheduled_for=scheduled_for, notes=notes, source="manual",
+                                       starts_at=starts_at, ends_at=ends_at, time_zone="America/Phoenix")
+    calendar.Sync(_db()).sync(dict(_db().get_scheduler_item(item_id)), get_current_user_id())
     return RedirectResponse(url="/apps/assistant", status_code=303)
 
 
