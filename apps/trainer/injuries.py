@@ -171,7 +171,7 @@ def _normalize_existing(db, conn):
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "tr_injury_observations" not in tables:
         return 0
-    migration_name = "structured-observations-v4"
+    migration_name = "structured-observations-v5"
     if conn.execute("SELECT 1 FROM tr_injury_migrations WHERE name=?", (migration_name,)).fetchone():
         return 0
     rows = conn.execute(
@@ -179,6 +179,11 @@ def _normalize_existing(db, conn):
         "severity_unit,trend,context "
         "FROM tr_injury_observations WHERE supersedes_id IS NULL ORDER BY id"
     ).fetchall()
+    shared_severity = {}
+    for row in rows:
+        if row["severity"] is not None:
+            shared_severity.setdefault(row["original_text"], (
+                row["severity"], row["severity_min"], row["severity_max"], row["severity_unit"]))
     changed = 0
     for row in rows:
         parsed = _structured_fields(row["original_text"])
@@ -189,11 +194,15 @@ def _normalize_existing(db, conn):
         values["context"] = values["context"] or "unknown"
         conn.execute("UPDATE tr_injury_observations SET body_location=?,laterality=?,symptom=?,trend=?,context=? "
                      "WHERE id=?", (*values.values(), row["id"]))
-        if row["severity"] is None and parsed.get("severity") is not None:
+        severity = None
+        if parsed.get("severity") is not None:
+            severity = (parsed["severity"], parsed["severity_min"], parsed["severity_max"], parsed["severity_unit"])
+        elif row["original_text"] in shared_severity:
+            severity = shared_severity[row["original_text"]]
+        if row["severity"] is None and severity is not None:
             conn.execute(
                 "UPDATE tr_injury_observations SET severity=?,severity_min=?,severity_max=?,severity_unit=? WHERE id=?",
-                (parsed["severity"], parsed["severity_min"], parsed["severity_max"],
-                 parsed["severity_unit"], row["id"]))
+                (*severity, row["id"]))
         changed += 1
         segments = _symptom_segments(row["original_text"])
         if len(segments) > 1 and ":normalized:" not in (row["source_id"] or ""):
