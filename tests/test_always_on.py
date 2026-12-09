@@ -114,6 +114,13 @@ class AlwaysOnTests(unittest.TestCase):
         self.assertTrue(chat_builds.nothing_to_build("Only a live check is left."))
         self.assertFalse(chat_builds.nothing_to_build("Built it and opened a pull request."))
 
+    def test_a_wrong_repo_reply_is_an_empty_run(self):
+        reply = "This work belongs in dieter-research, so I changed nothing in this repo."
+        self.assertEqual(chat_builds.empty_outcome(reply), "wrong_repo")
+        self.assertEqual(chat_builds.empty_outcome("It lives in a different repository."), "wrong_repo")
+        self.assertTrue(chat_builds.nothing_to_build("I changed nothing."))
+        self.assertEqual(chat_builds.empty_outcome("Built it and opened a pull request."), "")
+
     def test_a_plan_limit_pauses_everything_until_its_reset(self):
         b = self.builds.start(self.chats.create("x")["id"], "w", report_id=5)
         reset = time.time() + 7200
