@@ -171,7 +171,7 @@ def _normalize_existing(db, conn):
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "tr_injury_observations" not in tables:
         return 0
-    migration_name = "structured-observations-v3"
+    migration_name = "structured-observations-v4"
     if conn.execute("SELECT 1 FROM tr_injury_migrations WHERE name=?", (migration_name,)).fetchone():
         return 0
     rows = conn.execute(
@@ -368,6 +368,7 @@ def _symptom_segments(text):
     clauses = [_clean(part) for part in re.split(r"\s*(?:[.;]|\bbut\b|\band\b)\s*", text,
                                                  flags=re.IGNORECASE) if _clean(part)]
     parsed_clauses = [(part, _structured_fields(part)) for part in clauses]
+    statement_fields = _structured_fields(text)
     explicit_symptoms = {parsed.get("symptom") for _, parsed in parsed_clauses if parsed.get("symptom")}
     shared_symptom = next(iter(explicit_symptoms)) if len(explicit_symptoms) == 1 else None
     symptoms, identities = [], set()
@@ -376,6 +377,9 @@ def _symptom_segments(text):
             continue
         structured_text = part if parsed.get("symptom") else f"{part} {shared_symptom}"
         parsed = _structured_fields(structured_text)
+        if parsed.get("severity") is None and statement_fields.get("severity") is not None:
+            structured_text = f'{structured_text} {statement_fields["severity"]:g}/10'
+            parsed = _structured_fields(structured_text)
         identity = (parsed.get("body_location"), parsed.get("laterality"), parsed.get("symptom"))
         if identity not in identities:
             symptoms.append({"text": text, "structured_text": structured_text})
