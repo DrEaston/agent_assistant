@@ -31,6 +31,7 @@ import sys
 import threading
 import time
 import urllib.request
+import socket
 from pathlib import Path
 
 DIETER = os.environ.get("DIETER_URL", "https://askdieter.ai").rstrip("/")
@@ -84,7 +85,7 @@ def local_repos():
 
 
 def capabilities():
-    return {"dieter_repo": True, "local_repos": sorted(local_repos()),
+    return {"worker_id": socket.gethostname().lower(), "dieter_repo": True, "local_repos": sorted(local_repos()),
             "dieter_connector": bool(os.environ.get("DIETER_DEVICE_TOKEN")),
             "gpu": os.environ.get("DIETER_WORKER_GPU", "").strip().lower() in {"1", "true", "yes"}}
 
