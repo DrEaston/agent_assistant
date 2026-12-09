@@ -96,9 +96,9 @@ This should be built before parallel Codex runs, in three pull requests after Cu
 
 1. **Claims and scheduling.** Add the schema, normalization and overlap rules, claim API/helper, fallback Area
    claims, picker enforcement, event log, and Now data. Both Claude and Codex use the same server-side gate.
-2. **Pull-request reconciler** (built: `refresh-prs` workflow, drafted in docs/workflow_drafts/ until it can be added to .github/workflows/, and `.github/scripts/refresh_prs.py`; it updates only when a `REFRESH_TOKEN` secret exists, because a branch updated with the workflow's own token gets no CI run; otherwise it labels `needs-refresh`). Detect behind/conflicted open work, update clean branches automatically, queue
+2. **Pull-request reconciler** (built: `.github/workflows/refresh-prs.yml` and `.github/scripts/refresh_prs.py`; it updates only when a `REFRESH_TOKEN` secret exists, because a branch updated with the workflow's own token gets no CI run; otherwise it labels `needs-refresh`). Detect behind/conflicted open work, update clean branches automatically, queue
    agent conflict resolution, keep held pull requests fresh, and show refresh state on Now.
-3. **Final merge gate** (built: `.github/scripts/merge_gate.py`; the automerge change is drafted in docs/workflow_drafts/automerge.yml for Curtis to copy, since the app cannot push workflow files; claim coverage is not checked there yet). Require latest-main ancestry, exact-head CI, and claim coverage immediately before merge.
+3. **Final merge gate** (built: `.github/scripts/merge_gate.py` and activated in `.github/workflows/automerge.yml`; claim coverage is not checked there yet). Require latest-main ancestry, exact-head CI, and claim coverage immediately before merge.
    Update the automerge workflow only in this phase; because it changes a safety workflow, that pull request gets
    `hold` and is merged only when Curtis explicitly says `merge <number>`.
 
