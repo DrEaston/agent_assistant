@@ -38,6 +38,9 @@ jobs:
       # The safety workflows only: deploying, undoing, and this merge step itself.
       BUILD_SYSTEM: '^\.github/workflows/(deploy|undo|automerge)\.yml$'
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
       - name: Merge if ready
         id: merge
         run: |
@@ -55,6 +58,11 @@ jobs:
             echo "#$n changes the build system; held."; exit 0
           fi
           if [ "$(jq -r .headRefOid <<<"$pr")" != "$SHA" ]; then echo "#$n has newer commits than the tested ones; its next ci run decides."; exit 0; fi
+          # Final gate (docs/build_collision_plan.md phase 3): exact tested head, containing the latest main.
+          # A branch that is behind is left for refresh-prs / an agent to update; its next ci run decides.
+          if ! reason=$(python .github/scripts/merge_gate.py "$n" "$SHA"); then
+            echo "#$n not merged: $reason"; exit 0
+          fi
           gh pr merge "$n" --squash --delete-branch --match-head-commit "$SHA"
           echo "merged=$n" >> "$GITHUB_OUTPUT"
       # A merge made with this workflow's token doesn't start the deploy on its own.
