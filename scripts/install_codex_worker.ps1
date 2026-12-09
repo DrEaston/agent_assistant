@@ -9,8 +9,18 @@ $home_dir = Join-Path $env:LOCALAPPDATA "Dieter"
 New-Item -ItemType Directory -Force $home_dir | Out-Null
 # The task runs its own copy, so it keeps working when this checkout moves or is cleaned up.
 $worker = Join-Path $home_dir "codex_build_worker.py"
-Copy-Item (Join-Path $PSScriptRoot "codex_build_worker.py") $worker -Force
 $python = (Get-Command python -ErrorAction Stop).Source
+
+$codexCommand = Get-Command codex -ErrorAction SilentlyContinue
+if ($codexCommand) {
+  $codex = $codexCommand.Source
+} else {
+  $codexPackage = Get-AppxPackage OpenAI.Codex -ErrorAction SilentlyContinue
+  $codex = if ($codexPackage) { Join-Path $codexPackage.InstallLocation "app\resources\codex.exe" } else { "" }
+}
+if (-not $codex -or -not (Test-Path $codex)) {
+  throw "Codex wasn't found on PATH or in the Codex desktop app. Install Codex, then rerun this installer."
+}
 
 $plain = ""
 if (Get-Command gcloud -ErrorAction SilentlyContinue) {
@@ -65,9 +75,30 @@ try { `$env:DIETER_DEVICE_TOKEN = (& "$home_dir\read_device_token.ps1") } catch 
 (Get-Content (Join-Path $home_dir "read_token.ps1") -Raw).Replace("DieterBuildToken", "DieterDeviceToken") |
   Set-Content (Join-Path $home_dir "read_device_token.ps1") -Encoding UTF8
 
-# Codex reads the bearer value from the worker process environment. The token itself never enters its config.
-& codex mcp remove dieter 2>$null | Out-Null
-& codex mcp add dieter --url "https://askdieter.ai/mcp" --bearer-token-env-var DIETER_DEVICE_TOKEN | Out-Null
+$mcpError = $null
+try {
+  & $codex mcp remove dieter 2>$null | Out-Null
+  & $codex mcp add dieter --url https://askdieter.ai/mcp --bearer-token-env-var DIETER_DEVICE_TOKEN
+  if ($LASTEXITCODE -ne 0) { throw "codex mcp add exited with code $LASTEXITCODE" }
+} catch {
+  $mcpError = $_.Exception.Message
+  Write-Warning "The Dieter connection was not configured. The worker will still be installed."
+}
+
+$runningWorkers = @(Get-CimInstance Win32_Process | Where-Object {
+  $_.CommandLine -and $_.CommandLine.Contains("codex_build_worker.py") -and $_.ProcessId -ne $PID
+})
+if ($runningWorkers.Count) {
+  $activeBuild = Test-Path (Join-Path $home_dir "codex-worker-build-active")
+  if ($activeBuild) {
+    Write-Warning "A Codex build is running. Reinstalling now will cut it off; Dieter will retry it."
+  } else {
+    Write-Host "Stopping $($runningWorkers.Count) old Codex worker process(es)."
+  }
+  $runningWorkers | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+Stop-ScheduledTask -TaskName "Dieter Codex worker" -ErrorAction SilentlyContinue
+Copy-Item (Join-Path $PSScriptRoot "codex_build_worker.py") $worker -Force
 
 $action = New-ScheduledTaskAction -Execute "powershell.exe" `
   -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$launcher`""
@@ -76,3 +107,6 @@ $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Days
 Register-ScheduledTask -TaskName "Dieter Codex worker" -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName "Dieter Codex worker"
 Write-Host "Installed. It starts when you sign in. Log: $home_dir\codex-worker.log"
+if ($mcpError) {
+  Write-Host "Dieter MCP still needs setup. Rerun: `"$codex`" mcp add dieter --url https://askdieter.ai/mcp --bearer-token-env-var DIETER_DEVICE_TOKEN"
+}
