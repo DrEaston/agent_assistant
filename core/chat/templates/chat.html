@@ -202,8 +202,9 @@
           }
           lines.replaceChildren(...all.slice(-8).concat(notes).map((t) => { const li = document.createElement("li"); li.textContent = t; return li; }));
           lines.hidden = !running || !lines.children.length;
-          $("chat-running-actions").hidden = !running;
-          stopId = running ? data.running[data.running.length - 1].id : null;
+          const stale = data.stale || [];
+          $("chat-running-actions").hidden = !running && !stale.length;
+          stopId = running ? data.running[data.running.length - 1].id : (stale.length ? stale[stale.length - 1] : null);
           input.placeholder = running === 1 ? "Message " + data.running[0].runner + " (working)…"
             : running ? "Message the running build…" : "Message Dieter…";
           if (!running) break;
@@ -285,7 +286,7 @@
     } else start(unsent);
   }
   follow();
-  if (running) poll();
+  if (running || {{ stale | tojson }}) poll();
   if (!SAVED.length) input.focus();
 })();
 </script>

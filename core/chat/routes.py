@@ -132,10 +132,11 @@ def chat_page(chat_id: int, request: Request):
         return RedirectResponse("/chat", status_code=303)
     try:
         running = len(builds().active(chat_id))
+        stale = len(builds().stale(chat_id))
     except Exception as exc:
         _log("/chat (builds)", exc)
-        running = 0
-    return _render("chat.html", request, chat=chat, running=running, chat_compose=True, builds_ready=not chat_builds.ready(),
+        running = stale = 0
+    return _render("chat.html", request, chat=chat, running=running, stale=stale, chat_compose=True, builds_ready=not chat_builds.ready(),
                    messages=[{"id": m["id"], "role": m["role"], "text": m["text"], "client_id": m["client_id"],
                               "do": m["actions"]} for m in messages])
 
@@ -186,6 +187,14 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
     private = bool(_setup["private"](unlock))
     if not done:
         chats.add(chat_id, "user", text, private=private, client_id=client_id)
+    if text.lower().strip(" .!") in ("stop", "stop build", "stop the build", "stop builds"):
+        # Typing "Stop build" stops it; it never starts a new one.
+        going = builds().active(chat_id)
+        ids = [b["id"] for b in going] or builds().stale(chat_id)
+        if ids:
+            for i in ids:
+                builds().stop(i)
+            return {"reply": "Stopped.", "do": [], "building": False}
     waiting = builds().waiting(chat_id)
     if waiting:  # a running build asked him something: this message is the answer, not a new request
         runner = "Codex" if waiting.get("model") == "codex" else "Claude"
@@ -275,7 +284,7 @@ def chat_since(chat_id: int, request: Request, after: int = 0):
                     "waiting_answer": bool(row.get("question") and not row.get("answer")),
                     "no_plan_yet": not lines and age > NO_PLAN_SECONDS})
     return {"messages": [{"id": m["id"], "role": m["role"], "text": m["text"], "do": m["actions"]} for m in new],
-            "running": out}
+            "running": out, "stale": b.stale(chat_id)}
 
 
 @router.post("/chat/api/builds/{build_id}/stop")
