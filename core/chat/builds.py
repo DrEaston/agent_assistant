@@ -21,6 +21,8 @@ import time
 
 from database import get_current_user_id
 
+from . import claims as claims_module
+
 REPO = os.getenv("DIETER_GITHUB_REPO") or "DrEaston/agent_assistant"
 WORKFLOW = "claude-chat.yml"
 REPO_WORKFLOW = "claude-build.yml"  # installed in each other repo a project lives in (scripts/install_claude_build.py)
@@ -175,7 +177,12 @@ FOLLOW_UP_NOTE = (
     "Post a progress line after every real step (so you hear him within a minute), change course to what he says, "
     "and commit and push to your branch after each step (small \"work in progress\" commits; he can stop you any "
     "time and what's pushed is kept). Notes go in .dieter-reply.json at the end. Open the pull request as a draft "
-    "(`gh pr create --draft`) and run `gh pr ready` only in your last step.")
+    "(`gh pr create --draft`) and run `gh pr ready` only in your last step. "
+    "File claims: before your first edit to the repository, write .dieter-claims.json (a JSON list of the files or "
+    "folders you expect to change; folders end with /; shared areas by name: navigation, notifications, "
+    "build-scheduler, service-worker) and run `python .github/scripts/dieter_chat.py claim`; run it again if you "
+    "need more files. If it prints \"blocked\", stop at once: another build holds those files and this one "
+    "resumes later. Never commit .dieter-claims.json.")
 
 
 def _pr_state(work):
@@ -240,6 +247,7 @@ class Builds:
         self.cancel = cancel or _cancel
         self.find_branch = find_branch or _find_branch
         self._ready = False
+        self.claims = claims_module.ClaimStore(lambda: self.db.connect(), lambda: self.db._commit())
 
     def _conn(self):
         conn = self.db.connect()
@@ -392,6 +400,8 @@ class Builds:
         going = self.running(user_id)
         if len(going) >= MAX_RUNNING or any(b["chat_id"] == int(chat_id) for b in going):
             return True
+        if self.claim_blockers(user_id, claims_module.area_claims(area)):
+            return True
         area = str(area or "").strip().lower()
         return bool(area) and any(str(self._row(b["id"]).get("area") or "").strip().lower() == area
                                   for b in going if self._row(b["id"]).get("report_id"))
@@ -479,9 +489,94 @@ class Builds:
             return True
         if row.get("repo") and any((b.get("repo") or "").lower() == row["repo"].lower() for b in rows):
             return True  # never two builds in one repo at once
+        if self.claim_blockers(row["user_id"], self._claims_for(row), exclude=row["id"]):
+            return True
         area = str(row.get("area") or "").strip().lower()
         return bool(row["report_id"] and area and any(str(b.get("area") or "").strip().lower() == area
                                                       for b in rows if b.get("report_id")))
+
+    # --- Claims: which files a build holds (docs/build_collision_plan.md, phase 1) ---
+
+    def _claims_for(self, build):
+        """A build's own claims, else the fallback from its Studio Area."""
+        return self.claims.claims(build["id"]) or claims_module.area_claims(build.get("area") or "")
+
+    def _holders(self, user_id):
+        """{build_id: claims} that count now: builds going, and builds that ended with an open branch or pull request.
+        A queued build holds nothing (so two waiting builds can't deadlock). Others' claims are released here."""
+        self.claims._conn()  # the claim tables exist before the join below
+        rows = self._conn().execute(
+            "SELECT DISTINCT b.id, b.status, b.created_at, w.state AS work_state, w.branch, w.pull_request "
+            "FROM dieter_build_claims c JOIN dieter_chat_builds b ON b.id = c.build_id "
+            "LEFT JOIN dieter_build_work w ON w.id = b.work_id WHERE c.state = 'active' AND b.user_id = ?",
+            (user_id,)).fetchall()
+        keep = []
+        for r in rows:
+            if r["status"] in ("starting", "working") and r["created_at"] > time.time() - STALE_SECONDS:
+                keep.append(r["id"])
+            elif r["status"] != "queued" and r["work_state"] == "open" and (r["branch"] or r["pull_request"]):
+                keep.append(r["id"])
+            elif r["status"] != "queued":
+                self.claims.release(r["id"])  # ended with nothing left open
+        return self.claims.holders(keep)
+
+    def claim_blockers(self, user_id, claims, exclude=None):
+        """[(build id, claim)] for builds holding something that overlaps `claims` (the one gate every start uses)."""
+        if not claims:
+            return []
+        holders = self._holders(user_id)
+        if exclude:
+            holders.pop(int(exclude), None)
+        return self.claims.conflicts(claims, holders)
+
+    def declare_claims(self, build_id, claims):
+        """The agent's claim (or widening), before it edits. Returns {"ok", "added", "blocked_by": [{build, claim}]}.
+        A build that overlaps one that started earlier is paused (back to the queue, its branch kept) and resumes when
+        that one lets go; widening into a newer build's files pauses the newer one instead."""
+        build = self._row(build_id)
+        if not build:
+            return None
+        try:
+            added = self.claims.add(build_id, claims)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc), "blocked_by": []}
+        mine = self.claims.claims(build_id)
+        blockers = self.claim_blockers(build["user_id"], mine, exclude=build_id)
+        older = [(b, c) for b, c in blockers if b < int(build_id)]
+        for other, claim in blockers:
+            if other > int(build_id) and (self._row(other) or {}).get("status") in ("starting", "working"):
+                self._pause_for_claim(other, build_id, claim)
+        if older:
+            self._pause_for_claim(build_id, older[0][0], older[0][1])
+        return {"ok": not older, "added": [c for c, _ in added],
+                "blocked_by": [{"build": b, "claim": c} for b, c in older]}
+
+    def _pause_for_claim(self, build_id, holder, claim):
+        """Stop a running build that overlaps an earlier one: cancel its run, keep its branch, queue it again."""
+        build = self._row(build_id)
+        if not build or build["status"] not in ("starting", "working"):
+            return
+        if build["run_url"]:
+            try:
+                self.cancel(build["run_url"], build.get("repo") or None)
+            except Exception:
+                pass
+        try:
+            branch = self.find_branch(build_id, build.get("repo") or None) or ""
+        except Exception:
+            branch = ""
+        if branch:
+            self._save_work(build, branch, None, f"Paused: build {holder} holds {claim}. Carry on from this branch.")
+        self._set(build_id, status="queued", run_url="")
+        self.claims.event(build_id, "wait", f"build {holder}: {claim}"[:280])
+
+    def waiting_for(self, build_id):
+        """Words for Now when a queued build is held back by a claim, else ''."""
+        build = self._row(build_id)
+        if not build:
+            return ""
+        blockers = self.claim_blockers(build["user_id"], self._claims_for(build), exclude=build_id)
+        return f"Waiting for build {blockers[0][0]}: {blockers[0][1]}" if blockers else ""
 
     # --- The Codex lane: while Claude is paused, a worker on his PC builds one at a time (docs/codex_fallback_plan.md) ---
 
@@ -643,6 +738,8 @@ class Builds:
                         continue  # Claude can start this one itself
                     if not self._worker_can_run(build, capabilities):
                         continue
+                    if self.claim_blockers(user_id, self._claims_for(build), exclude=build["id"]):
+                        continue  # an overlapping build holds these files
                     if build["project_id"]:
                         work, _ = self.continue_work("project", build["project_id"], build["request"])
                     else:
@@ -1035,6 +1132,10 @@ class Builds:
                     if area and area in areas:
                         self.why_not.append(f"report {r['id']}: area {area} already has a build")
                         continue
+                    held = self.claim_blockers(user_id, claims_module.area_claims(r.get("area") or ""))
+                    if held:
+                        self.why_not.append(f"report {r['id']}: waiting for build {held[0][0]}: {held[0][1]}")
+                        continue
                     if not self._someone_can_run({"report_id": r["id"], "user_id": user_id}, user_id):
                         self.why_not.append(f"report {r['id']}: needs something no available runner has")
                         continue
@@ -1140,7 +1241,14 @@ class Builds:
             "FROM dieter_chat_builds b LEFT JOIN dieter_chats c ON c.id = b.chat_id "
             "WHERE b.user_id = ? AND b.status IN ('starting', 'working') AND b.created_at > ? ORDER BY b.id DESC",
             (user_id, time.time() - STALE_SECONDS))
-        return [dict(r) for r in rows.fetchall()]
+        found = [dict(r) for r in rows.fetchall()]
+        for b in found:
+            try:
+                held = self.claims.claims(b["id"])
+                b["claims"] = claims_module.summary(held) if held else ""
+            except Exception:
+                b["claims"] = ""
+        return found
 
     def done_today(self, user_id):
         """Builds finished since midnight in Dieter's home time zone, newest first."""
