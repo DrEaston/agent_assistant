@@ -284,3 +284,11 @@ class PreviewQuestionTests(unittest.TestCase):
         result = now.build_now(builds=[], questions=[], for_you=[item], startables=[])
         self.assertEqual(result["needs"][0]["preview"],
                          "https://pr-206---dieter-preview-2hu6ba6ata-uc.a.run.app")
+
+
+class TimelineSwipeTests(unittest.TestCase):
+    def test_dragging_right_shows_earlier_hours(self):
+        # pan counts hours back from now, so a rightward drag (positive clientX change) must increase it.
+        from pathlib import Path
+        js = (Path(__file__).resolve().parents[1] / "core/ui/static/dieter-timeline.js").read_text()
+        self.assertIn("pan = Math.max(0, pan + (event.clientX - lastX)", js)

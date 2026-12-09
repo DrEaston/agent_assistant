@@ -65,6 +65,7 @@
   }));
   let pointers = new Map(), lastDistance = 0, lastX = 0;
   svg.addEventListener("pointerdown", event => { svg.setPointerCapture(event.pointerId); pointers.set(event.pointerId, event.clientX); lastX = event.clientX; });
+  // Dragging follows the finger: drag right to bring earlier hours in from the left (Dec 9, Curtis).
   svg.addEventListener("pointermove", event => {
     if (!pointers.has(event.pointerId)) return;
     pointers.set(event.pointerId, event.clientX); const xs = [...pointers.values()];
@@ -72,7 +73,7 @@
       const distance = Math.abs(xs[0] - xs[1]);
       if (lastDistance) zoom = Math.max(1, Math.min(24, zoom * distance / lastDistance));
       lastDistance = distance;
-    } else { pan = Math.max(0, pan - (event.clientX - lastX) / svg.clientWidth * hours / zoom); lastX = event.clientX; }
+    } else { pan = Math.max(0, pan + (event.clientX - lastX) / svg.clientWidth * hours / zoom); lastX = event.clientX; }
     draw();
   });
   const release = event => { pointers.delete(event.pointerId); lastDistance = 0; };
