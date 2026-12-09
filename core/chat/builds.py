@@ -1510,6 +1510,7 @@ def empty_outcome(reply):
 
 NOTHING_TO_BUILD = re.compile(
     r"nothing (new |left |more )?to (build|change|do|merge)|no (new )?(code )?(change|work)s? (is |are )?(needed|left|to)|"
+    r"(?:i |we )?(?:made|make) no (new )?(code )?(change|work)s?|"
     r"(only|just) (a |the )?(live )?(check|verification)\b.{0,40}\b(left|remains)|needs? (only )?a live check", re.I)
 
 
