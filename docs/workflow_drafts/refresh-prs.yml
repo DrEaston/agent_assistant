@@ -1,0 +1,32 @@
+# Keeps open pull requests (held ones too) current with main (docs/build_collision_plan.md, phase 2).
+# A clean branch that is behind main is updated so ci reruns on the new head; a conflicted one is labelled
+# `needs-refresh` for an agent. Updating a branch with this workflow's own token doesn't start ci, so it only updates
+# when the REFRESH_TOKEN secret (a token allowed to push to pull requests) exists; otherwise it labels and comments.
+name: refresh-prs
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: refresh-prs
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.REFRESH_TOKEN || secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      REFRESH_CAN_RUN_CI: ${{ secrets.REFRESH_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python .github/scripts/refresh_prs.py
