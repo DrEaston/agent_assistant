@@ -1,5 +1,7 @@
 """Encrypted Google Calendar connection for Assistant Scheduler."""
 import hashlib, hmac, json, os, time, urllib.error, urllib.parse, urllib.request
+from datetime import date, datetime, time as clock_time, timedelta
+from zoneinfo import ZoneInfo
 from cryptography.fernet import Fernet, InvalidToken
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -94,6 +96,14 @@ class GoogleClient:
         return self._request(f"{API_URL}/calendars/{urllib.parse.quote(calendar_id, safe='')}/events/{urllib.parse.quote(event_id, safe='')}", "PUT", token=token, payload=payload)
     def delete_event(self, calendar_id, event_id, token):
         return self._request(f"{API_URL}/calendars/{urllib.parse.quote(calendar_id, safe='')}/events/{urllib.parse.quote(event_id, safe='')}", "DELETE", token=token)
+    def calendar_list(self, token, page_token=""):
+        query = {"maxResults": 250}
+        if page_token: query["pageToken"] = page_token
+        return self._request(f"{API_URL}/users/me/calendarList?{urllib.parse.urlencode(query)}", token=token)
+    def events(self, calendar_id, token, time_min, time_max, page_token=""):
+        query = {"timeMin": time_min, "timeMax": time_max, "singleEvents": "true", "maxResults": 2500}
+        if page_token: query["pageToken"] = page_token
+        return self._request(f"{API_URL}/calendars/{urllib.parse.quote(calendar_id, safe='')}/events?{urllib.parse.urlencode(query)}", token=token)
 
 MARKER_VERSION = "1"
 
@@ -174,6 +184,58 @@ class Sync:
             if exc.status in (401, 403): self.store.error(user_id, "authorization")
             return False
         except CalendarError: return False
+
+    def conflicts(self, starts_at, ends_at, user_id):
+        """Return reduced busy intervals only; never retain private event details."""
+        connection = self.store.connection(user_id)
+        if not connection: return []
+        start, end = datetime.fromisoformat(starts_at), datetime.fromisoformat(ends_at)
+        if end <= start or end - start > timedelta(days=31):
+            raise CalendarError("Choose a planning window of 31 days or less.")
+        try:
+            token = self._token(user_id)
+            calendars, page = [], ""
+            while True:
+                result = self.client.calendar_list(token, page)
+                calendars.extend(c.get("id", "") for c in result.get("items", [])
+                                 if c.get("id") and not c.get("deleted") and c.get("id") != connection["google_calendar_id"])
+                page = result.get("nextPageToken", "")
+                if not page: break
+            busy = []
+            for calendar_id in calendars:
+                page = ""
+                while True:
+                    result = self.client.events(calendar_id, token, start.isoformat(), end.isoformat(), page)
+                    for event in result.get("items", []):
+                        interval = _busy_interval(event)
+                        if interval and interval[0] < end and interval[1] > start:
+                            busy.append({"start": interval[0].isoformat(), "end": interval[1].isoformat()})
+                    page = result.get("nextPageToken", "")
+                    if not page: break
+            return busy
+        except CalendarHTTPError as exc:
+            if exc.status in (401, 403): self.store.error(user_id, "authorization")
+            return []
+        except CalendarError:
+            return []
+
+
+def _busy_interval(event):
+    """Reduce a Google event to its interval without returning its private fields."""
+    if event.get("status") == "cancelled" or event.get("transparency") == "transparent": return None
+    start, end = event.get("start", {}), event.get("end", {})
+    try:
+        if start.get("dateTime") and end.get("dateTime"):
+            def local(value):
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                return (parsed.astimezone(ZoneInfo("America/Phoenix")).replace(tzinfo=None)
+                        if parsed.tzinfo else parsed)
+            return local(start["dateTime"]), local(end["dateTime"])
+        if start.get("date") and end.get("date"):
+            return datetime.combine(date.fromisoformat(start["date"]), clock_time.min), datetime.combine(date.fromisoformat(end["date"]), clock_time.min)
+    except (TypeError, ValueError):
+        return None
+    return None
 
 def authorization_url(client_id, redirect_uri, state):
     return AUTH_URL+"?"+urllib.parse.urlencode({"client_id":client_id,"redirect_uri":redirect_uri,"response_type":"code","scope":" ".join(SCOPES),"access_type":"offline","prompt":"consent","include_granted_scopes":"true","state":state})
