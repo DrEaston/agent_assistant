@@ -4955,21 +4955,21 @@ class Database:
         return True
 
     def delete_app_feedback_report(self, report_id):
-        """Delete a feedback report opened in error."""
+        """Soft-delete a feedback report opened in error, preserving its history."""
         self.connect()
         cursor = self.conn.cursor()
-        cursor.execute(
-            "SELECT destination_action_id FROM app_feedback_reports WHERE id = ?",
-            (report_id,),
-        )
-        row = cursor.fetchone()
-        if not row:
+        if not cursor.execute("SELECT 1 FROM app_feedback_reports WHERE id = ?", (report_id,)).fetchone():
             self.close()
             return False
-        action_id = row["destination_action_id"]
-        cursor.execute("DELETE FROM app_feedback_reports WHERE id = ?", (report_id,))
-        if action_id:
-            cursor.execute("DELETE FROM recommended_actions WHERE id = ?", (action_id,))
+        cursor.execute("CREATE TABLE IF NOT EXISTS studio_deleted_reports (report_id INTEGER PRIMARY KEY, "
+                       "deleted_at TEXT DEFAULT CURRENT_TIMESTAMP, deleted_by TEXT DEFAULT '')")
+        cursor.execute("CREATE TABLE IF NOT EXISTS studio_report_delete_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                       "report_id INTEGER NOT NULL, action TEXT NOT NULL, actor TEXT DEFAULT '', "
+                       "created_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        cursor.execute("INSERT OR REPLACE INTO studio_deleted_reports (report_id, deleted_by) VALUES (?, 'legacy')",
+                       (report_id,))
+        cursor.execute("INSERT INTO studio_report_delete_audit (report_id, action, actor) "
+                       "VALUES (?, 'soft_delete', 'legacy')", (report_id,))
         self._commit()
         self.close()
         return True

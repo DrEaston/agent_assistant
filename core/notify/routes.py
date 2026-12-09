@@ -129,6 +129,12 @@ def run_tick():
 
 
 # The service worker shows pushes (and opens the page when one's tapped); it has to come from the site's root.
+SERVICE_WORKER_CLICK_CONTRACT = (
+    'self.clients.openWindow(target)',
+    'c.navigate(target)',
+    'includeUncontrolled: true',
+)
+
 SERVICE_WORKER = """// Dieter's service worker: shows push notifications; tapping one opens the page it's about.
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
