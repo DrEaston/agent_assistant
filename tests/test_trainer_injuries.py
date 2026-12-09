@@ -65,6 +65,26 @@ class InjuryEvidenceTests(unittest.TestCase):
         with self.assertRaises(injuries.Invalid):
             injuries.record(self.db, 2, "Correction", "assistant", supersedes_id=first)
 
+    def test_page_correction_and_grouping_keep_the_original_audit_record(self):
+        first = injuries.record(self.db, 1, "It was the left calf", "assistant",
+                                observed_start="2026-12-06", observed_precision="day",
+                                workout_ids=["run-12"], link_basis="stated")[0]
+        episode = injuries.create_episode(self.db, 1, "Right calf tightness", "calf", "right")
+        injuries.assign_episode(self.db, 1, first, episode)
+        corrected, created = injuries.correct(
+            self.db, 1, first, "Correction: it was the right calf", body_location="calf", laterality="right",
+            symptom="tightness", trend="improving", episode_id=episode)
+        current = injuries.history(self.db, 1)
+        self.assertTrue(created)
+        self.assertEqual([row["id"] for row in current["observations"]], [corrected])
+        self.assertEqual(injuries.get(self.db, 1, corrected)["supersedes_id"], first)
+        self.assertEqual(injuries.get(self.db, 1, first)["original_text"], "It was the left calf")
+        self.assertEqual(current["observations"][0]["workout_links"],
+                         [{"workout_id": "run-12", "link_basis": "stated"}])
+        self.assertEqual(current["episodes"][0]["first_observed"], "2026-12-06")
+        with self.assertRaises(injuries.Invalid):
+            injuries.assign_episode(self.db, 2, first, episode)
+
     def test_symptom_recovery_answer_is_adapted_once(self):
         checkin = recovery.save(self.db, None, 1, "My calf is sore", "sore", "calf")
         recovery_answer = self.db.connect().execute(
