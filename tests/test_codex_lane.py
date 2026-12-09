@@ -146,6 +146,21 @@ class CodexLaneTests(unittest.TestCase):
         self.assertFalse(self.b.idle_room(1))
         self.assertIn("weekly allowance pace", self.b.always_on(1)["paused"])
 
+    def test_paced_claude_hands_queued_work_to_codex(self):
+        """Dec 9: three builds sat queued for Claude's weekly pace while Codex was idle."""
+        self.alive()
+        now = time.time()
+        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
+            "provider": "anthropic", "source_kind": "manual", "product": "claude_code",
+            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
+            "remaining_percent": 20, "reset_at": now + 4 * 86400,
+        })
+        build = self.b.start(self.chats.create("paced")["id"], "work")
+        self.assertEqual(build["status"], "queued")
+        self.assertIn("Codex takes this one", build["say"])
+        self.b.drain(1)
+        self.assertEqual(self.b.codex_checkin(), build["id"])
+
     def test_claude_runs_when_weekly_usage_is_on_pace(self):
         now = time.time()
         UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
