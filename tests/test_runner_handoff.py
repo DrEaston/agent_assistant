@@ -102,6 +102,18 @@ class RunnerHandoffTests(unittest.TestCase):
         self.db._commit()
         self.assertTrue(self.b.report_eligible(report))
 
+    def test_a_no_code_change_reply_is_treated_as_empty(self):
+        report = self.report()
+        build = self.start(report)["id"]
+        self.b.update(build, reply=(
+            "The full-day observation window has not elapsed yet. I made no code change. "
+            "Leave the report in progress and check again tomorrow."
+        ))
+        row = self.b._row(build)
+        self.assertEqual(row["outcome"], "nothing_to_build")
+        self.assertTrue(row["nothing_built"])
+        self.assertFalse(self.b.report_eligible(report))
+
     def test_a_studio_note_does_not_wake_an_empty_report(self):
         report = self.report()
         build = self.start(report)["id"]
