@@ -21,3 +21,4 @@ helper/dist/
 # Dieter chat builds (.github/workflows/claude-chat.yml): the conversation and reply, never committed
 .dieter-chat.json
 .dieter-reply.json
+.dieter-claims.json

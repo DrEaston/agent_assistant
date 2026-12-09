@@ -32,6 +32,9 @@ Follow CLAUDE.md. Do what he asked, as you would in a Claude chat with him:
   continue?" (Curtis, Dec 9). Ask only about real choices the plan left open.
 - If it's unclear what he wants, or it would change how a page looks in a way he hasn't described,
   don't guess: ask one short question as your reply.
+File claims (docs/build_collision_plan.md): before your first edit, list the files or folders you expect to change in
+.dieter-claims.json (never committed) and run `python .github/scripts/dieter_chat.py claim`; run it again to widen. If it
+says "blocked", stop: another build holds those files and this one resumes later.
 Rules: this repository is public. Never put anything personal from the conversation into code,
 commits, branch names or pull requests. Never commit .dieter-chat.json or .dieter-reply.json. Never
 spend money, change secrets or cloud settings, delete his data, or touch another repository. Don't

@@ -546,6 +546,17 @@ def sweep_idle(user_id):
         return 0
 
 
+@router.post("/chat/api/builds/{build_id}/claims")
+def build_claims(build_id: int, body: dict = Body(...), x_dieter_build: str = Header("")):
+    """The agent's claim: the files or folders it expects to change (docs/build_collision_plan.md). Can widen, never shrink."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    result = builds().declare_claims(build_id, body.get("claims"))
+    if result is None:
+        return JSONResponse({"error": "No such build."}, status_code=404)
+    return JSONResponse(result, status_code=200 if result.get("ok") or result.get("blocked_by") else 400)
+
+
 @router.get("/chat/api/builds/{build_id}/answer")
 def build_answer(build_id: int, x_dieter_build: str = Header("")):
     """The run waiting for his answer to its question asks here."""
