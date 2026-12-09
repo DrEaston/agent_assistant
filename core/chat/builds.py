@@ -1274,6 +1274,53 @@ class Builds:
             (user_id, start))
         return [dict(r) for r in rows.fetchall()]
 
+    def timeline(self, user_id, since=None, now=None):
+        """Build bars for Studio's Now timeline, including useful outcomes for older runs."""
+        now = float(now or time.time())
+        since = float(since or now - 7 * 86400)
+        self.chats._conn()
+        rows = self._conn().execute(
+            "SELECT b.id, b.chat_id, b.model, b.status, b.created_at, b.updated_at, b.pull_request, "
+            "b.report_id, b.project_id, b.progress, b.question, b.nothing_built, b.outcome, b.report_state, "
+            "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
+            "LEFT JOIN dieter_chats c ON c.id = b.chat_id WHERE b.user_id = ? AND b.created_at >= ? "
+            "ORDER BY b.created_at", (int(user_id), since)).fetchall()
+
+        def achieved(row):
+            outcome = (row.get("outcome") or "").lower().replace("-", "_")
+            if row["status"] == "failed":
+                return "failed"
+            if outcome in {"shipped", "merged", "finished"}:
+                return "shipped"
+            if outcome in {"checked", "checked_closed", "closed", "verified"}:
+                return "checked"
+            if outcome in {"asked", "needs_curtis"} or row.get("question"):
+                return "asked"
+            if outcome in EMPTY_OUTCOMES or row.get("nothing_built"):
+                return "empty"
+            if row.get("pull_request") or re.search(r"\b(?:merged|pull request|PR)\s*#?\d+", row.get("progress") or "", re.I):
+                return "shipped"
+            if row.get("report_state") == "done" or row.get("report_done_after_merge"):
+                return "checked"
+            return "checked" if row["status"] == "replied" else "running"
+
+        builds = []
+        for raw in rows:
+            row = dict(raw)
+            end = now if row["status"] in ("starting", "working") else (row["updated_at"] or row["created_at"])
+            builds.append({"id": row["id"], "chat_id": row["chat_id"],
+                           "runner": "codex" if row["model"] == "codex" else "claude",
+                           "start": row["created_at"], "end": max(end, row["created_at"] + 1),
+                           "running": row["status"] in ("starting", "working"), "outcome": achieved(row),
+                           "report_id": row["report_id"], "project_id": row["project_id"],
+                           "pull_request": row["pull_request"], "title": row["title"] or "Chat",
+                           "url": f"/chat/{row['chat_id']}"})
+        markers = [{"kind": "merge", "time": r["updated_at"], "pull_request": r["pull_request"]}
+                   for r in (dict(x) for x in self._conn().execute(
+                       "SELECT pull_request, updated_at FROM dieter_build_work WHERE user_id = ? AND state = 'merged' "
+                       "AND updated_at >= ? AND pull_request IS NOT NULL ORDER BY updated_at", (int(user_id), since)))]
+        return {"now": now, "since": since, "builds": builds, "markers": markers}
+
     def latest(self, chat_id):
         """This conversation's newest build, with its status in words (a run that never called back: didn't finish)."""
         row = self._conn().execute(
