@@ -87,6 +87,22 @@ If two answers fit, say which you'd pick and why, and let him choose. Big featur
 - `database.py` - the older shared data layer. New tables belong in the app's own `store.py`.
 - `templates/` - older pages (`base.html` and friends). New pages use `core/shell/layout.html` instead.
 
+## Filing and splitting work
+
+Dec 8, 2026: overlapping requests and patches that undid each other cost a day of rework. Whenever you file a
+Studio report, split work into follow-ups, or report a problem you found:
+
+- **Check before you claim.** Look at the live data (connector tools, every table the feature uses) and the code
+  before stating a cause. Say plainly what you checked and what you couldn't.
+- **Search open work first.** List open Studio reports. If one covers it, add a note there instead of filing a new
+  one. Don't post repeated notes on a report whose build is running: a note can restart it.
+- **One cause, one request.** When several symptoms share a cause, file one planned request for the cause, not one
+  per symptom. Close reports it makes redundant, saying which report replaced them.
+- **Order build-system work.** Use `studio_set_priority` so changes to the same shared files (builds, notify, nav,
+  the Codex worker) don't run at the same time.
+- **"Check back later" means later.** If the only thing left is waiting (a day of normal running, a deploy), end the
+  build with that outcome and don't start it again until then.
+
 ## Rules
 
 - Keep a change inside one app's folder where you can. An app folder doesn't import another app's folder
