@@ -214,7 +214,14 @@ def correct(db, user_id, observation_id, original_text, **changes):
     copied.update({name: value for name, value in changes.items() if value is not None})
     copied.update({"supersedes_id": int(observation_id), "interpretation_status": "reviewed",
                    "reporter": "Trainer injury history"})
-    return record(db, user_id, original_text, "manual_correction", **copied)
+    corrected_id, created = record(db, user_id, original_text, "manual_correction", **copied)
+    if created:
+        conn = ensure(db)
+        conn.execute("INSERT OR IGNORE INTO tr_injury_workout_links (observation_id,user_id,workout_id,link_basis) "
+                     "SELECT ?,user_id,workout_id,link_basis FROM tr_injury_workout_links "
+                     "WHERE observation_id=? AND user_id=?", (corrected_id, int(observation_id), user_id))
+        db._commit()
+    return corrected_id, created
 
 
 def _symptom_text(*parts):

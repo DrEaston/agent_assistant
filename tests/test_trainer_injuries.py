@@ -67,7 +67,8 @@ class InjuryEvidenceTests(unittest.TestCase):
 
     def test_page_correction_and_grouping_keep_the_original_audit_record(self):
         first = injuries.record(self.db, 1, "It was the left calf", "assistant",
-                                observed_start="2026-12-06", observed_precision="day")[0]
+                                observed_start="2026-12-06", observed_precision="day",
+                                workout_ids=["run-12"], link_basis="stated")[0]
         episode = injuries.create_episode(self.db, 1, "Right calf tightness", "calf", "right")
         injuries.assign_episode(self.db, 1, first, episode)
         corrected, created = injuries.correct(
@@ -78,6 +79,8 @@ class InjuryEvidenceTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in current["observations"]], [corrected])
         self.assertEqual(injuries.get(self.db, 1, corrected)["supersedes_id"], first)
         self.assertEqual(injuries.get(self.db, 1, first)["original_text"], "It was the left calf")
+        self.assertEqual(current["observations"][0]["workout_links"],
+                         [{"workout_id": "run-12", "link_basis": "stated"}])
         self.assertEqual(current["episodes"][0]["first_observed"], "2026-12-06")
         with self.assertRaises(injuries.Invalid):
             injuries.assign_episode(self.db, 2, first, episode)
