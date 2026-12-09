@@ -5,11 +5,16 @@ from pathlib import Path
 from types import SimpleNamespace
 import tempfile
 import unittest
+import time
 
 from apps.issues import health, routes
+from apps.issues import health_builds
 from apps.issues.health import Check, ProbeResult
 from apps.issues.store import StudioStore
-from database import Database
+from core.chat.builds import Builds
+from core.chat.store import ChatStore
+from core.notify.store import NotifyStore
+from database import Database, reset_current_user_id, set_current_user_id
 
 
 class HealthCheckTests(unittest.TestCase):
@@ -18,9 +23,11 @@ class HealthCheckTests(unittest.TestCase):
         self.db = Database(str(Path(self.tmp.name) / "health.db"))
         self.db.init()
         self.store = StudioStore(self.db)
+        self.user_token = set_current_user_id(1)
         self.calls = []
 
     def tearDown(self):
+        reset_current_user_id(self.user_token)
         if self.db.conn:
             self.db.conn.close()
         self.tmp.cleanup()
@@ -107,6 +114,56 @@ class HealthCheckTests(unittest.TestCase):
             current="/apps/issues/now", stuck=[], always_on={"on": True, "paused": "", "background_preference": "codex"}).body.decode()
         for text in ("Health", "Fake path", "OK", "Off", "0 breakages caught"):
             self.assertIn(text, html)
+
+    def build_stores(self):
+        builds = Builds(self.db, ChatStore(self.db), dispatch=lambda *_: None)
+        builds._conn()
+        notify = NotifyStore(self.db)
+        notify._conn()
+        return builds, notify
+
+    def test_held_callback_requires_notification_in_same_live_state(self):
+        builds, notify = self.build_stores()
+        chat = ChatStore(self.db).create("Health")['id']
+        build = builds.start(chat, "check", report_id=114)
+        builds.update(build['id'], status='replied', pull_request=7, reply='Done')
+        class Response:
+            status_code = 200
+            def json(self): return {'number': 7, 'state': 'open', 'labels': [{'name': 'hold'}]}
+        request = lambda *args, **kwargs: Response()
+        self.assertFalse(health_builds.held_callback(self.db, request).ok)
+        notify.post(1, 'studio', 'merge:7', 'Held', kind='merge')
+        self.assertTrue(health_builds.held_callback(self.db, request).ok)
+
+    def test_closed_or_conflicted_pr_notification_fails(self):
+        _, notify = self.build_stores()
+        notify.post(1, 'studio', 'merge:8', 'Merge', kind='merge')
+        class Response:
+            status_code = 200
+            def json(self): return {'number': 8, 'state': 'closed', 'merged': False}
+        self.assertFalse(health_builds.closed_pr_cleanup(self.db, lambda *a, **k: Response()).ok)
+
+    def test_restart_loop_allows_recorded_work_but_catches_empty_restarts(self):
+        builds, _ = self.build_stores(); now = time.time()
+        conn = self.db.connect()
+        for report in (118, 119):
+            for offset in range(3):
+                conn.execute("INSERT INTO dieter_chat_builds (chat_id,user_id,request,status,created_at,updated_at,report_id) VALUES (1,1,'x','failed',?,?,?)", (now-offset, now-offset, report))
+        conn.execute("UPDATE dieter_chat_builds SET pull_request=99 WHERE report_id=119")
+        self.db._commit()
+        result = health_builds.restart_loop(self.db, now)
+        self.assertFalse(result.ok)
+        self.assertIn('1 item', result.summary)
+
+    def test_codex_worker_identity_catches_offline_and_duplicates(self):
+        builds, _ = self.build_stores(); now = time.time()
+        conn = self.db.connect()
+        conn.execute("INSERT INTO dieter_chat_builds (chat_id,user_id,request,status,created_at,updated_at,model) VALUES (1,1,'x','working',?,?, 'codex')", (now, now))
+        self.db._commit()
+        self.assertFalse(health_builds.codex_worker(self.db, now).ok)
+        conn.executemany("INSERT INTO dieter_codex_workers VALUES (?,?)", [('one', now), ('two', now)])
+        self.db._commit()
+        self.assertFalse(health_builds.codex_worker(self.db, now).ok)
 
 
 if __name__ == "__main__":

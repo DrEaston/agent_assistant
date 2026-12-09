@@ -127,10 +127,12 @@ class WorkerTests(unittest.TestCase):
                             "not-approved": "C:/secret"})
         with mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "t", "DIETER_LOCAL_REPOS": value,
                                           "DIETER_DEVICE_TOKEN": "device"}), \
+                mock.patch.object(worker.socket, "gethostname", return_value="curtis_laptop"), \
                 mock.patch.object(worker.urllib.request, "urlopen", open_request):
             self.assertEqual(worker.checkin(), (9, "", "dieter-research"))
-        self.assertEqual(sent[0], {"dieter_repo": True, "local_repos": ["dieter-research"],
-                                  "dieter_connector": True, "gpu": False})
+        self.assertEqual(sent[0], {"worker_id": "curtis_laptop", "dieter_repo": True,
+                                   "local_repos": ["dieter-research"],
+                                   "dieter_connector": True, "gpu": False})
         self.assertNotIn("private", json.dumps(sent))
 
     def runner(self, reply=True, codex_out=""):
