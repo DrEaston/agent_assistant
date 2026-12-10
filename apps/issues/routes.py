@@ -381,8 +381,10 @@ def claude_state(report):
     from core.chat.store import NotFound
 
     blocked = list(report.get("blocked_by") or [])
+    approval = chat_routes.builds().report_eligibility(report["id"])
     state = {"missing": chat_builds.ready(), "startable": report["status"] in STARTABLE and not blocked,
-             "blocked_by": blocked, "chat_id": None, "build": None}
+             "blocked_by": blocked, "pending_approval": approval["pending_approval"],
+             "chat_id": None, "build": None}
     chat_id = _chat_id(report)
     if chat_id:
         try:
@@ -442,6 +444,11 @@ def start_report(report_id, chained=False, idle=False):
     if state["blocked_by"]:
         return {"started": False, "chat_id": state["chat_id"],
                 "say": "It waits for " + ", ".join(f"#{n}" for n in state["blocked_by"]) + " to be done first."}
+    if state["pending_approval"]:
+        kinds = ", ".join(item["approval_class"] for item in state["pending_approval"])
+        return {"started": False, "queued": False, "chat_id": state["chat_id"],
+                "pending_approval": state["pending_approval"],
+                "say": f"It waits for Curtis's approval ({kinds}) before a build can start."}
     if not state["startable"]:
         return {"started": False, "chat_id": state["chat_id"],
                 "say": f"It's {report['status_label']}: Start now is for reports that are New or In progress."}
@@ -501,7 +508,10 @@ def ready_reports():
     for r in store().reports("active"):
         if r["status"] not in STARTABLE or r["blocked_by"]:
             continue
-        build = claude_state(r)["build"]
+        state = claude_state(r)
+        if state.get("pending_approval"):
+            continue
+        build = state["build"]
         if build and (build["running"] or build["status"] == "queued"):
             continue
         out.append(r)
