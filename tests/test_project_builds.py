@@ -54,7 +54,7 @@ class _Base(unittest.TestCase):
 
 
 class ProjectBuildTests(_Base):
-    def test_an_answer_starts_a_build_and_the_project_says_so(self):
+    def test_studio_061_answer_starts_a_build_and_the_project_says_so(self):
         project = self.answer(0)
         self.assertTrue(project["build"]["started"])
         self.assertEqual(len(self.dispatched), 1)
@@ -124,7 +124,7 @@ class ReplyTests(ProjectBuildTests):
         state = self.board.state(self.projects[0])
         self.assertEqual((state["waiting_on"], state["question"]), ("you", "Which one?"))
 
-    def test_reply_handoff_puts_action_in_for_you_and_stops_picker(self):
+    def test_studio_093_reply_handoff_puts_action_in_for_you(self):
         self.answer(0)
         self.finish({"add_actions": ["Review the labels"], "waiting_on": "you"})
         state = self.board.state(self.projects[0])
@@ -202,7 +202,7 @@ class OtherRepoBuildTests(_Base):
         self.assertTrue(second["build"]["queued"])
         self.assertEqual(len(self.sent), 1)
 
-    def test_dispatch_url_and_workflow(self):
+    def test_studio_071_dispatch_url_and_workflow(self):
         with mock.patch("httpx.post") as post:
             post.return_value.status_code = 204
             chat_builds._dispatch(5, "Owner/some-repo")
@@ -224,7 +224,7 @@ class OtherRepoBuildTests(_Base):
         self.assertEqual(post.call_args_list[2].kwargs["json"]["ref"], "main")
         self.assertEqual(get.call_count, 2)
 
-    def test_pull_request_state_asks_the_other_repo(self):
+    def test_studio_089_pull_request_state_asks_the_other_repo(self):
         with mock.patch("httpx.get") as get:
             get.return_value.status_code = 200
             get.return_value.json.return_value = {"merged_at": None, "state": "open"}

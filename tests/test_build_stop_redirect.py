@@ -156,7 +156,7 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(r.json()["reply"], "Got it, passing that to Codex.")
         self.assertEqual(self.routes.builds().answer_for(b["id"]), "A bar chart")
 
-    def test_build_chat_has_no_ask_dieter_instead_control(self):
+    def test_studio_115_build_chat_has_no_ask_dieter_control(self):
         page = self.client.get(f"/chat/{self.chat_id}").text
         self.assertNotIn("chat-ask-dieter", page)
         self.assertNotIn("Ask Dieter instead", page)

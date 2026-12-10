@@ -46,7 +46,7 @@ class HealthCheckTests(unittest.TestCase):
         self.db.connect().execute("UPDATE app_feedback_reports SET id = ? WHERE id = ?", (number, report_id))
         self.db._commit()
 
-    def test_hourly_runner_leases_skips_and_does_not_replay(self):
+    def test_studio_126_hourly_runner_leases_skips_and_does_not_replay(self):
         check = self.check()
         health.set_enabled(self.store, check.key, True, (check,))
         now = datetime(2026, 12, 9, 10)
@@ -84,7 +84,7 @@ class HealthCheckTests(unittest.TestCase):
         second = health.status(self.store, (failing,), start)["checks"][0]["incident_report"]
         self.assertNotEqual(first, second)
 
-    def test_live_diagnostic_reuses_one_incident_then_recovers(self):
+    def test_studio_133_diagnostic_reuses_one_incident_then_recovers(self):
         self.add_protected()
         first = health.run_diagnostic(self.store, "fake_fail", datetime(2026, 12, 9, 10))
         again = health.run_diagnostic(self.store, "fake_fail", datetime(2026, 12, 9, 10, 1))
