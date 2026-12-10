@@ -23,8 +23,12 @@ Data came from Strava for the internal study. The Dec 9, 2026 review found that 
 
 - **No public analytics or derived summaries.** Policy 5.4 expressly covers aggregated, de-identified and derived
   output. The public results JSON and charts were removed after review.
-- **No AI development or evaluation on Strava data.** Policy 5.3 is broader than model training. The rule-based
-  detector avoids training, but evaluating an AI-enabled assistant with the data is not clearly permitted.
+- **No analysis, AI development or long-term storage of API copies, even privately.** Policy 5.4, 5.3 and 6.2 make
+  no exception for an athlete's own data or for research. Whether 5.3 reaches the rule-based detector by itself is
+  unclear; 5.4 applies either way.
+- **His own export is a different source.** Policy 6.6 leaves each user's bulk export unrestricted. Older runs can
+  be used for private research and model training from that export or from watch files, kept outside Dieter and
+  apart from the API copies, with the source recorded. Clause by clause: `docs/capstone_writeup.md`, Dec 10 re-check.
 - **Strava data is only shown to Curtis inside Dieter.** Per-run charts, maps and streams stay in Dieter.
 - **The draft stays internal.** Do not publish counts, correlations, effect sizes, charts, or screenshots derived
   from the API data without written permission. A publishable replacement must use a clean permitted source such
@@ -111,3 +115,4 @@ First code: `apps/trainer/legload.py` (hard efforts of 6 s to 3 min from frozen 
 | 2026-12-02 | Disclosure | Claude | While building the label queue, Claude saw v13's stride counts on the 19 seed runs (not shown to Curtis). Nothing was tuned on them |
 | 2026-12-07 | Amendment 4 | Curtis | Retired the manual labelling chore. Session types and stated rep counts now come from his existing Strava workout types, titles and descriptions; default run titles are the easy/default bucket. |
 | 2026-12-09 | Independent review | Codex | **Blocking:** the current API Policy bars the planned public analytics/derived output and creates AI-evaluation and retention concerns. Public result artifacts were removed; screenshots and publication are paused pending written permission or a clean non-Strava rebuild. The evidence also does not support the original broad claim: the confirmatory sample is empty and H2 was not supported. |
+| 2026-12-10 | Terms re-check | Claude | Re-read each blocking finding for research use (Studio #141). All three stand for data obtained through the API, private use included; the AI finding is loosened to "unclear" for the rule-based detector by itself. None of the three clauses reaches his own bulk export or direct watch files kept outside Dieter, so older runs can be used for research from those. Publishing stays paused. |

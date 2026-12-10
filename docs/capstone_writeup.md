@@ -51,7 +51,7 @@ underestimation claim. Screenshots of results were not taken.
 
 Reviewed against Strava's [API Agreement](https://www.strava.com/legal/api) and
 [API Policy](https://www.strava.com/legal/api_policy), effective June 1, 2026, on Dec 9, 2026. This is a project
-record, not legal advice.
+record, not legal advice. The first three findings were re-checked on Dec 10; that section below is the current reading.
 
 | Finding | Rank | Evidence and consequence |
 | --- | --- | --- |
@@ -64,14 +64,55 @@ record, not legal advice.
 Acceptance-check review: check 2 passed internally; check 3 passed; checks 1 and 5 did not pass on the available
 data; check 4 failed because the current Strava policy is stricter than the data rules assumed in the brief.
 
-The safe next paths are either written permission from Strava for this specific study or rebuilding the evidence
-pack from data obtained independently of the Strava API, such as a direct watch export, with provenance documented.
-Until then, do not publish results, charts, screenshots, or a portfolio narrative based on the API-derived data.
+### Re-check on Dec 10, 2026: research use and publishing, separately
+
+Studio #141 asked whether the three blocking findings are stricter than the agreement. Both documents were re-read
+(API Policy and API Agreement, effective June 1, 2026). Quoted words are Strava's.
+
+The answer depends on **how the data was obtained**. The agreement defines Strava Data as data "you access or
+collect from the Strava API Materials" (Agreement 2.3). The policy makes no exception in 5.3, 5.4 or 6.2 for an
+athlete's own data, for research, or for private use. But it also says each user may export their own data with
+Strava's Bulk Data Export Tool, and "Nothing in this Agreement is intended to limit or condition that user-facing
+right" (Policy 6.6).
+
+| Finding | Clause it rests on | Private research on the copies Dieter got through the API | Private research on his own bulk export or direct watch files | Publishing results |
+| --- | --- | --- | --- | --- |
+| 1. Summary results | Policy 5.4: no processing **or** disclosing Strava Data "for the purposes of analytics, analyses"; also covers derived and aggregated output | **Still blocking.** The Dec 9 wording was too narrow here: the clause covers doing the analysis, not only publishing it | **Not blocked by this clause**: not collected from the API | **Still blocking** for results from API copies, with or without per-run examples. For export or watch data, re-check the source's own terms first |
+| 2. AI restriction | Policy 5.3: no use "in connection with the development, training, evaluation, or operation of any AI Application", derived data included | **Still blocking** for training or evaluating a model, and for an AI assistant reading the runs. **Loosened to unclear** for the rule-based detector run by itself as a plain script: it isn't an AI model, and neither document defines "AI Application". Finding 1 still stops that use | **Not blocked by this clause** | Same as finding 1 |
+| 3. Retention | Policy 6.2: cache for at most seven days, otherwise "you may not store Strava Data"; 5.5: no building up a dataset through repeated API calls beyond the app's operational scope; 6.4: keep data only as long as its original purpose needs | **Still blocking** for keeping API copies as a research dataset. The wider question about Dieter's training log also stays open | **Not blocked by 6.2 or 5.5** if the files stay outside Dieter. Files loaded into Dieter could count as "Developer Application Data" (Agreement 2.3), which 6.4 also covers | Not a publishing rule |
+
+So no finding is cleared for the API copies. What changes is that older runs don't have to be dropped, and the
+dataset doesn't have to be rebuilt from scratch: the same history can be sourced again from his own export.
+
+**What would clear them**
+
+- *Research and model training*: request the bulk export (free, on Strava's website) and use that, plus direct
+  watch files. Keep it outside Dieter, separate from the API copies (5.4 also bars combining Strava Data with other
+  data), and record where each file came from.
+- *The API copies themselves*: written permission from Strava that names this study, its retention period and any
+  model training.
+- *Publishing*: a permitted source, a check of that source's own terms, and sign-off. Relative Effort is Strava's
+  own calculated number, so publishing anything about it needs a separate check even if it comes from the export.
+
+**Limits of this re-check**
+
+- It is a reading of the text, not legal advice. The text doesn't say outright that an exported file falls outside
+  the agreement; that is the plain reading of 2.3 and 6.6 together.
+- Developers have asked Strava these same questions in its forum
+  ([private rule-based analysis](https://communityhub.strava.com/developers-api-7/clarification-requested-deterministic-personal-coaching-analysis-under-api-policy-sections-5-4-and-6-2-13846),
+  [long-term history and exported files](https://communityhub.strava.com/developers-api-7/api-policy-6-2-retaining-an-athlete-s-own-long-term-history-14010)).
+  Neither thread had an answer from Strava when checked.
+- Policy 3.5 lets a subscriber use their own AI application with their own data through Strava's MCP for personal
+  use. It doesn't say the storage or analytics limits are lifted, so it isn't relied on here.
+- Policy 7.4 requires deleting API data within 30 days if Dieter's access is revoked or it stops using the API.
+  Get the export before changing either.
+
+Until a permitted source replaces them, do not publish results, charts, screenshots, or a portfolio narrative based
+on the API-derived data.
 
 ## Before it is published
 
-1. Resolve the three blocking terms findings above, preferably with written guidance from Strava or a clean
-   non-Strava data source.
+1. Resolve the three blocking terms findings above, using the routes in the Dec 10 re-check.
 2. Rebuild the evidence pack only from a permitted source and repeat independent review.
 3. Create screenshots only from synthetic or otherwise permitted data.
 4. Curtis's sign-off (`docs/review_process.md`, step 5).
