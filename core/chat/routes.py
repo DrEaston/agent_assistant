@@ -410,15 +410,8 @@ def _merge_report(build, merge_into, text):
         carried = " ".join(str(text or "").split())[:420]
         if not carried:
             return False
-        _setup["db"].append_app_feedback_report_action(
-            target_id, "merged_report", f"From #{source['id']}: {carried}",
-            details={"source_report": source["id"], "build_id": build["id"]})
-        # Duplicate reports are a disposition rather than a shipped behavior, so they do not require their own
-        # regression-manifest row. Do not call start_report: a running target keeps running uninterrupted.
-        _setup["db"].update_app_feedback_report_status(source["id"], "done")
-        _setup["db"].append_app_feedback_report_action(
-            source["id"], "merged_into", f"Merged into #{target_id}.",
-            details={"target_report": target_id, "build_id": build["id"]})
+        # Do not call start_report: a running target keeps running uninterrupted.
+        store.merge_duplicate(source["id"], target_id, carried, build_id=build["id"])
         builds()._set(build["id"], nothing_built=1, outcome="merged_duplicate",
                       report_state=builds().report_state(source["id"], build["user_id"]))
         _log_report_outcome(build, False, False)
