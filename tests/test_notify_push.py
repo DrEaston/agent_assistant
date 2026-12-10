@@ -184,8 +184,20 @@ class PushPageTests(unittest.TestCase):
     def test_studio_101_notification_click_recovers_from_focus_rejection(self):
         """A found client cannot strand a click when focus rejects."""
         click = self.anon.get("/sw.js").text.split('"notificationclick"', 1)[1]
-        self.assertLess(click.index("await same.focus()"), click.index("self.clients.openWindow(target)"))
-        self.assertIn("catch (e) { /* fall through and open it */ }", click)
+        self.assertLess(click.index("same.focus()"), click.index("self.clients.openWindow(target)"))
+        self.assertIn("rejected or stalled focus", click)
+
+    def test_studio_134_notification_click_times_out_stalled_focus(self):
+        """A focus promise that never settles cannot strand the notification click."""
+        click = self.anon.get("/sw.js").text.split('"notificationclick"', 1)[1]
+        focus_fallback = click[:click.index("self.clients.openWindow(target)")]
+        self.assertIn("Promise.race", focus_fallback)
+        self.assertIn("same.focus()", focus_fallback)
+        self.assertIn("setTimeout", focus_fallback)
+        self.assertIn('new Error("focus timeout")', focus_fallback)
+        self.assertIn("1500", focus_fallback)
+        self.assertIn("new URL((event.notification.data", click)
+        self.assertIn("self.location.origin", click)
 
     def test_studio_135_recovered_health_incident_keeps_click_fallback(self):
         """The recovered #101 health incident stays protected by the same fallback."""
