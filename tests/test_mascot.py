@@ -70,7 +70,7 @@ class LabTests(unittest.TestCase):
             self.store.keep(item["id"])
         return item["id"]
 
-    def test_clips_are_checked_and_bad_joins_listed_first(self):
+    def test_studio_044_animation_lab_checks_clips_and_bad_joins(self):
         spec = {"reference": "breathing", "clips": [
             {"name": "breathing", "title": "Breathing", "media_id": self.add(dragon(), "b"), "play": "loop",
              "starts": "alert", "ends": "alert", "role": "idle"},

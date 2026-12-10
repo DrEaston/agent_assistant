@@ -121,6 +121,33 @@ class AppIssueMenuTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assert_issue_menu_link(self.render_path(path, **context), expected_href)
 
+    def test_studio_012_kitchen_issue_link_uses_shared_app_menu(self):
+        self.assert_issue_menu_link(
+            self.render_path("/apps/recipes", recipe_app=SimpleNamespace(import_url=None)),
+            "/apps/issues/new?area=Kitchen%20/%20Recipes",
+        )
+
+    def test_studio_013_every_app_uses_the_shared_issue_menu(self):
+        self.test_studio_009_report_issue_lives_in_each_app_hamburger()
+
+    def test_studio_016_apps_render_one_issue_action(self):
+        for path, context in (("/apps/recipes", {"recipe_app": SimpleNamespace(import_url=None)}),
+                              ("/apps/music/playlists", {})):
+            with self.subTest(path=path):
+                self.assertEqual(1, len(self.issue_menu_links(self.render_path(path, **context))))
+
+    def test_studio_019_studio_menu_has_only_its_home_actions(self):
+        self.assertEqual(
+            [{"href": "/apps/issues", "text": "Studio", "in_app_menu": True},
+             {"href": "/apps/issues/now", "text": "Now", "in_app_menu": True}],
+            self.issues_app_menu_links(self.render_path("/apps/issues")),
+        )
+
+    def test_studio_015_studio_is_a_separate_app(self):
+        html = self.render_path("/apps/issues")
+        self.assertIn('class="app-shell app-shell-issues"', html)
+        self.assertEqual(1, len(self.studio_home_menu_links(html)))
+
     def test_planner_ask_dieter_button_uses_app_shell_action_style(self):
         html = self.render_path("/apps/assistant/planner")
 
@@ -231,6 +258,18 @@ class AppIssueMenuTests(unittest.TestCase):
 
         self.assertIn("launcher-shell-page", html)
         self.assertEqual(1, len(member_menu_links))
+
+    def test_studio_025_members_and_studio_use_their_own_clean_shells(self):
+        self.assertIn("launcher-shell-page", self.render_path("/admin/members"))
+        self.assertNotIn('href="/admin/members"', self.render_path("/apps/issues"))
+
+    def test_studio_026_studio_launcher_action_is_a_compact_link(self):
+        html = self.render_path("/apps")
+        self.assertIn('class="studio-home-bubble" href="/apps/issues">Studio</a>', html)
+        self.assertNotIn("Synthesize", html)
+
+    def test_studio_027_ask_dieter_action_uses_the_shared_header_style(self):
+        self.test_planner_ask_dieter_button_uses_app_shell_action_style()
 
     def test_issues_shell_band_does_not_render_members_shortcut(self):
         html = self.render_path("/apps/issues")

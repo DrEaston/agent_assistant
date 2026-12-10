@@ -62,7 +62,7 @@ class MediaStoreTests(unittest.TestCase):
             self.db.conn.close()
         self.tmp.cleanup()
 
-    def test_a_picture_waits_then_is_kept_with_its_transparency(self):
+    def test_studio_041_generated_picture_is_persisted_with_transparency(self):
         data = picture()
         item = self.store.add(data, "Dieter, eyes half closed", "chatgpt", source="sitting pose", prompt="close eyes")
         self.assertEqual((item["status"], item["width"], item["height"], item["has_alpha"]), ("waiting", 64, 48, True))
