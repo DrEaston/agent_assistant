@@ -464,6 +464,9 @@ def _apply_report_status(build, report_status, note, asked, merged_pull_request=
                 return "done"
             if status == "waiting" and asked:
                 return "waiting"  # ask() already set it
+            if build.get("outcome") in ("nothing_to_build", "waiting_for_observation"):
+                store.set_status(report["id"], "watching", note or "Waiting for observation; later reports may continue.")
+                return "watching"
             if execution_requirements is not None:
                 store.set_execution_requirements(report["id"], execution_requirements)
             if status == "needs_session":
@@ -504,17 +507,30 @@ def sweep_chain(user_id):
         _log("chain next step", exc)
 
 
-_LAST_IDLE_NOTE = {"text": ""}
-
-
-def _note_idle(why_not):
-    """Save why Always on started nothing despite room (once per change), where studio_recent_errors shows it."""
+def _note_idle(build_store, user_id, candidates, why_not, now=None):
+    """After two idle hours with candidates, put the skip diagnosis on Now and in recent diagnostics."""
     from core import errors
 
+    now = float(now or time.time())
+    if not candidates:
+        build_store.set_setting(user_id, "idle_warning_since", "")
+        build_store.set_setting(user_id, "idle_warning", "")
+        return ""
     text = "; ".join(why_not[:6]) or "nothing ready to start"
-    if text != _LAST_IDLE_NOTE["text"]:
-        _LAST_IDLE_NOTE["text"] = text
-        errors.note("always on: started nothing", text)
+    since = float(build_store.setting(user_id, "idle_warning_since", "0") or 0)
+    if not since:
+        build_store.set_setting(user_id, "idle_warning_since", now)
+        build_store.set_setting(user_id, "idle_warning_reasons", text)
+        return ""
+    if now - since >= 2 * 3600:
+        line = "Always on skipped buildable work: " + text
+        previous = build_store.setting(user_id, "idle_warning", "")
+        build_store.set_setting(user_id, "idle_warning", line)
+        build_store.set_setting(user_id, "idle_warning_reasons", text)
+        if line != previous:
+            errors.note("always on: started nothing for 2 hours", text)
+        return line
+    return ""
 
 
 def sweep_idle(user_id):
@@ -550,7 +566,10 @@ def sweep_idle(user_id):
 
         started = b.idle_pick(user_id, reports, start_report, projects, start_project)
         if not started:
-            _note_idle(b.why_not)
+            _note_idle(b, user_id, reports + projects, b.why_not)
+        else:
+            b.set_setting(user_id, "idle_warning_since", "")
+            b.set_setting(user_id, "idle_warning", "")
         return started
     except Exception as exc:
         _log("always on", exc)
@@ -630,6 +649,7 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                 _ask_from_report_reply(done, body.get("reply"), body.get("question"))
             _apply_report_status(done, says, body.get("status_note"), asked, body.get("merged_pull_request"),
                                  body.get("execution_requirements"))
+            builds().remember_report_state(done["id"])
     if done and done["status"] in ("replied", "failed"):
         # A Codex build can run longer than the worker heartbeat window. Its callback proves the worker is live;
         # refresh that heartbeat before Always on looks for room, so the next ready item is queued immediately.

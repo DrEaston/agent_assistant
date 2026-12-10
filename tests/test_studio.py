@@ -514,6 +514,15 @@ class StudioTests(unittest.TestCase):
         listing = self.client.get("/apps/issues").text
         self.assertIn(f"after #{then}", listing)
 
+    def test_studio_131_watching_reports_do_not_block_reports_after_them(self):
+        first, then = self.add_report(title="Observe"), self.add_report(title="Next")
+        store = routes.store()
+        store.set_order(then, after=[first])
+        self.assertEqual(store.report(then)["blocked_by"], [first])
+        store.set_status(first, "watching", "Only a day of observation remains.")
+        self.assertEqual(store.report(first)["status_label"], "Watching")
+        self.assertEqual(store.report(then)["blocked_by"], [])
+
     def test_assistants_set_priority_and_order(self):
         first = self.add_report(title="First")
         admin = self.db.create_user("curtis@example.com", "Curtis", "x", "admin")
