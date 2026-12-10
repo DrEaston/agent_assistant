@@ -607,8 +607,10 @@ def sweep_idle(user_id):
             return bool(result.get("started") or result.get("queued"))
 
         def start_project(project_id, name, note):
-            repo = next((p.get("repo") or "" for p in projects if p["id"] == project_id), "")
-            return project_builds.start_idle(b, {"id": project_id, "name": name, "note": note, "repo": repo})
+            selected = next((p for p in projects if p["id"] == project_id), {})
+            return project_builds.start_idle(b, {"id": project_id, "name": name, "note": note,
+                                                 "repo": selected.get("repo") or "",
+                                                 "action_id": selected.get("action_id")})
 
         started = b.idle_pick(user_id, reports, start_report, projects, start_project)
         if not started:

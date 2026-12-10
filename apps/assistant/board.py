@@ -261,7 +261,7 @@ class Board:
             out.append({
                 "id": project["id"], "name": project["name"],
                 "next": actions[0]["action"] if actions else "",
-                "actions": [action["action"] for action in actions],
+                "actions": actions,
                 "open": len(actions),
                 "latest": (notes[0].get("content") or "").strip().splitlines()[0][:240] if notes else "",
                 "latest_when": str(notes[0].get("created_at") or "")[:10] if notes else "",
