@@ -109,7 +109,7 @@ class MemoryFlowTests(unittest.TestCase):
         self.assertNotIn("cilantro", mine.get("/memory").text)
         self.assertIn("error", self.tool("memory_remember", text="my password is swordfish"))
 
-    def test_external_chat_submits_structured_updates_without_overwriting_memory(self):
+    def test_studio_082_external_chat_submits_updates_without_overwriting_memory(self):
         mine = self.browser(0)
         mine.post("/memory/add", data={"text": "Will race the winter 5K", "kind": "ongoing"})
         items = [
@@ -303,7 +303,7 @@ class MemoryFlowTests(unittest.TestCase):
         self.assertIn("You unlocked restricted memories", mine.get("/memory").text)
 
 
-    def test_the_page_survives_a_part_that_fails(self):
+    def test_studio_057_memory_page_survives_a_part_that_fails(self):
         """Studio #57: one failing part is left out (and logged), never a bare server error."""
         mine = self.browser(0)
         store = memory_connector.store()

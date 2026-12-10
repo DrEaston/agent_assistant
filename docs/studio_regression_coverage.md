@@ -4,18 +4,43 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 
 | Report | Disposition | Protection |
 | ---: | --- | --- |
+| #20 | `test` | `tests.test_design_rules.DesignRuleTests.test_studio_020_apps_do_not_import_each_other` |
+| #21 | `test` | `tests.test_scheduler_notes.SchedulerNoteChecklistTests.test_studio_021_make_checklist_uses_only_nested_leaf_bullets` |
+| #23 | `test` | `tests.test_scheduler_notes.SchedulerNoteChecklistTests.test_studio_023_quick_add_appends_plain_list_item` |
+| #32 | `not_behavior` | Closed as superseded by connector-driven project creation; no home-page prompt behavior was shipped. |
+| #35 | `test` | `tests.test_assistant.AssistantTests.test_studio_035_reading_and_the_bookstore` |
+| #38 | `test` | `tests.test_connector.ConnectorFlowTests.test_studio_038_file_tools_must_be_called_directly` |
+| #39 | `test` | `tests.test_connector.ConnectorFlowTests.test_studio_039_tools_added_after_connecting_are_still_reachable` |
+| #40 | `test` | `tests.test_media.SaveToolTests.test_studio_040_media_file_tool_has_direct_attachment_schema` |
+| #42 | `test` | `tests.test_media.MediaPageTests.test_studio_042_chatgpt_sees_media_through_the_connector` |
+| #43 | `not_behavior` | Closed without a code change after the proposed private-link workaround was declined. |
+| #46 | `not_testable` | The promised result is an external Dropbox metadata inventory and depends on private account access not available in CI. Replacement: Run the inventory utility against only the three approved Dropbox paths and confirm every pagination cursor is exhausted and the CSV/JSON summaries are produced. |
+| #53 | `test` | `tests.test_memory.MemoryImportTests.test_studio_053_preview_saves_nothing_then_import_sorts_everything` |
+| #54 | `test` | `tests.test_memory.MemoryLevelTests.test_studio_054_each_level_reaches_only_where_it_should` |
+| #55 | `test` | `tests.test_robin_isolation.RobinIsolationTests.test_studio_055_synthetic_user_memory_is_isolated` |
+| #56 | `test` | `tests.test_assistant_board.BoardTests.test_studio_056_panels_show_next_step_and_latest_note` |
+| #57 | `test` | `tests.test_memory_flow.MemoryFlowTests.test_studio_057_memory_page_survives_a_part_that_fails` |
 | #61 | `test` | `tests.test_project_builds.ProjectBuildTests.test_studio_061_answer_starts_a_build_and_the_project_says_so` |
+| #62 | `test` | `tests.test_connector.ConnectorFlowTests.test_studio_062_claude_gets_the_log_session_tool_and_its_instruction` |
 | #63 | `test` | `tests.test_chat_follow_ups.FollowUpTests.test_studio_063_follow_up_continues_the_same_work` |
 | #64 | `test` | `tests.test_now_screen.NowTests.test_studio_064_running_builds_show_the_assigned_runner` |
 | #65 | `test` | `tests.test_studio.StudioTests.test_studio_065_waiting_without_a_question_returns_to_progress` |
 | #66 | `test` | `tests.test_studio.StudioTests.test_studio_066_answer_my_questions_walks_one_at_a_time` |
 | #67 | `test` | `tests.test_studio.StudioTests.test_studio_067_priority_and_order` |
 | #69 | `test` | `tests.test_always_on.AlwaysOnTests.test_studio_069_reports_first_then_projects_with_three_slots` |
+| #70 | `test` | `tests.test_repo_tracking.RepoTrackingTests.test_studio_070_lives_in_is_checked_and_defaults_to_dieter` |
 | #71 | `test` | `tests.test_project_builds.OtherRepoBuildTests.test_studio_071_dispatch_url_and_workflow` |
 | #72 | `test` | `tests.test_codex_lane.CodexLaneTests.test_studio_072_paused_claude_hands_builds_to_codex_one_at_a_time` |
 | #73 | `test` | `tests.test_studio.StudioTests.test_studio_073_build_reply_can_close_a_report_or_ask` |
+| #74 | `test` | `tests.test_media.MediaPageTests.test_studio_074_upload_several_pictures_at_once` |
+| #75 | `test` | `tests.test_assistant.AssistantTests.test_studio_075_old_assistant_addresses_go_to_the_new_pages` |
 | #76 | `test` | `tests.test_codex_worker.WorkerTests.test_studio_076_other_repo_build_uses_its_clone_and_dieter_prompt` |
 | #77 | `test` | `tests.test_limit_breaker.LimitBreakerTests.test_studio_077_three_fast_failures_hand_work_to_codex` |
+| #80 | `test` | `tests.test_connector.ConnectorFlowTests.test_studio_080_current_tool_list_clears_the_old_list_warning` |
+| #81 | `test` | `tests.test_executive_log.ExecutiveLogTests.test_studio_081_pick_then_approval_then_outcome` |
+| #82 | `test` | `tests.test_memory_flow.MemoryFlowTests.test_studio_082_external_chat_submits_updates_without_overwriting_memory` |
+| #83 | `test` | `tests.test_memory_decisions.MemoryDecisionTests.test_studio_083_records_memory_decisions_and_human_corrections` |
+| #84 | `test` | `tests.test_memory_decisions.MemoryDecisionTests.test_studio_084_revision_links_to_the_decision_it_corrects` |
 | #85 | `test` | `tests.test_held_merges.HeldMergeTests.test_studio_085_merge_is_available_only_after_tests_pass` |
 | #86 | `test` | `tests.test_codex_lane.CodexLaneTests.test_studio_086_start_now_uses_claude_and_background_uses_codex` |
 | #87 | `test` | `tests.test_chat_page.ChatPageTests.test_studio_087_chat_is_not_a_studio_tab` |
@@ -26,10 +51,14 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 | #94 | `test` | `tests.test_studio.StudioTests.test_studio_094_now_navigation_and_retired_route` |
 | #95 | `test` | `tests.test_assistant.AssistantTests.test_studio_095_todo_link_opens_work_and_drives_notifications` |
 | #96 | `test` | `tests.test_capstone.LabelTests.test_studio_096_new_runs_do_not_create_labelling_chore_or_push`<br>`tests.test_capstone.LabelTests.test_capstone_project_shows_automatic_strava_label_breakdown` |
+| #97 | `test` | `tests.test_assistant_calendar.AssistantCalendarTests.test_studio_097_sync_creates_updates_and_deletes_only_tagged_event` |
 | #99 | `test` | `tests.test_assistant.AssistantTests.test_studio_099_completing_and_reopening_todo_updates_its_notification` |
+| #100 | `test` | `tests.test_assistant.AssistantTests.test_studio_100_todo_tool_uses_arizona_date_after_utc_midnight` |
 | #101 | `test` | `tests.test_notify_push.PushPageTests.test_studio_101_notification_click_recovers_from_focus_rejection` |
 | #102 | `test` | `tests.test_notify_push.PushTests.test_studio_102_post_sends_push_inside_the_request`<br>`tests.test_notify_push.PushTests.test_studio_102_webpush_marks_interrupting_notifications_urgent` |
 | #103 | `test` | `tests.test_studio.StartNowTests.test_studio_103_codex_reply_refreshes_heartbeat_before_picker` |
+| #104 | `test` | `tests.test_usage_monitor.UsageMonitorTests.test_studio_104_posts_skipped_thresholds_once_per_window` |
+| #105 | `test` | `tests.test_assistant.AssistantTests.test_studio_105_usage_page_groups_providers_and_accepts_claude_readings`<br>`tests.test_usage_monitor.UsageMonitorTests.test_studio_105_keeps_products_and_api_spending_separate` |
 | #106 | `test` | `tests.test_notify_push.PushPageTests.test_studio_106_notification_click_resolves_urls_on_the_origin` |
 | #108 | `test` | `tests.test_runner_handoff.RunnerHandoffTests.test_studio_108_connector_work_waits_for_a_capable_runner` |
 | #109 | `test` | `tests.test_studio.StudioTests.test_studio_109_last_answer_goes_to_the_next_for_you_item` |
@@ -40,6 +69,7 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 | #115 | `test` | `tests.test_build_stop_redirect.RouteTests.test_studio_115_build_chat_has_no_ask_dieter_control` |
 | #118 | `test` | `tests.test_always_on.AlwaysOnTests.test_studio_118_nothing_to_build_reply_is_not_restarted` |
 | #121 | `test` | `tests.test_codex_worker.WorkerTests.test_studio_121_codex_is_found_on_path_or_in_the_desktop_app` |
+| #122 | `test` | `tests.test_design_rules.DesignRuleTests.test_studio_122_computers_use_the_top_dock_at_narrow_widths` |
 | #126 | `test` | `tests.test_health_checks.HealthCheckTests.test_studio_126_hourly_runner_leases_skips_and_does_not_replay` |
 | #127 | `test` | `tests.test_now_screen.TimelineTests.test_studio_127_timeline_uses_achievement_and_keeps_running_bars_open` |
 | #128 | `test` | `tests.test_always_on.AlwaysOnTests.test_studio_128_wrong_repo_reply_is_an_empty_run` |

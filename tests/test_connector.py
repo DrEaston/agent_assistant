@@ -248,14 +248,14 @@ class ConnectorFlowTests(unittest.TestCase):
         init = self.rpc(tokens["access_token"], "initialize").json()["result"]
         self.assertNotIn("assistant_log_session", init["instructions"])
 
-    def test_claude_gets_the_log_session_tool_and_its_instruction(self):
+    def test_studio_062_claude_gets_the_log_session_tool_and_its_instruction(self):
         _, tokens = self.connect()
         names = {t["name"] for t in self.rpc(tokens["access_token"], "tools/list").json()["result"]["tools"]}
         self.assertIn("assistant_log_session", names)
         init = self.rpc(tokens["access_token"], "initialize").json()["result"]
         self.assertIn("assistant_log_session", init["instructions"])
 
-    def test_claude_list_puts_work_tools_first_and_flags_an_old_list(self):
+    def test_studio_080_current_tool_list_clears_the_old_list_warning(self):
         client_id, tokens = self.connect()
         token = tokens["access_token"]
         names = [t["name"] for t in self.rpc(token, "tools/list").json()["result"]["tools"]]
@@ -405,7 +405,7 @@ class ConnectorFlowTests(unittest.TestCase):
         self.assertEqual(self.rpc(token, "nope/nope").json()["error"]["code"], -32601)
         self.assertEqual(self.client.get("/mcp").status_code, 405)
 
-    def test_tools_added_after_connecting_are_still_reachable(self):
+    def test_studio_039_tools_added_after_connecting_are_still_reachable(self):
         # Clients keep the tool list from when the person connected; these two always reach every tool there is now.
         _, tokens = self.connect()
         token = tokens["access_token"]
@@ -424,7 +424,7 @@ class ConnectorFlowTests(unittest.TestCase):
         self.assertIn("no tool", use(name="music_play"))
         self.assertIn("no tool", use(name="dieter_use_tool", arguments={"name": "dieter_find_tools"}))
 
-    def test_file_tools_must_be_called_directly(self):
+    def test_studio_038_file_tools_must_be_called_directly(self):
         # ChatGPT attaches files only to tools in its own list (it reads their openai/fileParams), so the
         # dieter_use_tool wrapper refuses them with instructions instead of failing obscurely.
         _, tokens = self.connect()
