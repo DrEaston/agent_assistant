@@ -669,7 +669,8 @@ class Builds:
         return {"dieter_repo": bool(capabilities.get("dieter_repo", True)),
                 "dieter_connector": bool(capabilities.get("dieter_connector")),
                 "gpu": bool(capabilities.get("gpu")),
-                "local_repos": sorted(local)}
+                "local_repos": sorted(local),
+                "on_pc": True}  # every worker runs on one of his machines; Claude in the cloud doesn't
 
     def _requirements_for(self, build):
         """Read current scheduling state at claim time, so stale builds cannot bypass a changed project home."""
@@ -697,7 +698,7 @@ class Builds:
         return set(requirements), local_repo
 
     CLAUDE_CAPABILITIES = {"dieter_repo": True, "dieter_connector": False, "gpu": False,
-                           "local_repos": []}  # Claude in the cloud
+                           "local_repos": [], "on_pc": False}  # Claude in the cloud
 
     def can_run(self, build, runner, user_id=None):
         """One answer for every start path: can this runner do this build? Claude (cloud) has the Dieter repository
@@ -728,8 +729,15 @@ class Builds:
             return False
         if "needs_gpu" in requirements and not capabilities["gpu"]:
             return False
-        if "pc_repo" in requirements and (not local_repo or local_repo not in capabilities["local_repos"]):
-            return False
+        if "pc_repo" in requirements:
+            # A project names its PC repository. A Studio report's PC work happens in Dieter's own checkout on his
+            # machine, so any worker on his PC with the Dieter repo can take it (Dec 10: #139 sat queued for hours
+            # because no runner could ever satisfy a report's pc_repo).
+            if local_repo:
+                if local_repo not in capabilities["local_repos"]:
+                    return False
+            elif not (capabilities.get("on_pc") and capabilities["dieter_repo"]):
+                return False
         if local_repo and local_repo not in capabilities["local_repos"]:
             return False
         return bool(local_repo or capabilities["dieter_repo"])

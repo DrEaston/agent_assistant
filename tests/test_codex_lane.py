@@ -279,6 +279,21 @@ class CodexLaneTests(unittest.TestCase):
         self.assertIsNone(self.b.codex_work({"dieter_repo": True})["build"])
         self.assertEqual(self.b.codex_work({"dieter_repo": True, "dieter_connector": True})["build"], build["id"])
 
+    def test_studio_139_report_pc_work_goes_to_a_pc_worker(self):
+        # A report whose next step needs his PC runs on the laptop worker's Dieter checkout, never Claude in the cloud.
+        report = self.db.connect().execute(
+            "INSERT INTO app_feedback_reports (user_id, title, raw_feedback, status) VALUES (1, 'r', 'd', 'in_progress')"
+        ).lastrowid
+        self.db.connect().execute(
+            "CREATE TABLE IF NOT EXISTS studio_execution_requirements (report_id INTEGER PRIMARY KEY, requirements_json TEXT)"
+        )
+        self.db.connect().execute("INSERT INTO studio_execution_requirements VALUES (?, ?)", (report, '["pc_repo"]'))
+        self.db._commit()
+        self.b.set_setting(1, "codex_seen", time.time())
+        build = self.b.start(self.chats.create("pc")["id"], "work", report_id=report, idle=True)
+        self.assertFalse(self.b.can_run(self.b._row(build["id"]), "claude"))
+        self.assertEqual(self.b.codex_work({"dieter_repo": True})["build"], build["id"])
+
 
 if __name__ == "__main__":
     unittest.main()
