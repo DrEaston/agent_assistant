@@ -28,6 +28,7 @@ WORKFLOW = "claude-chat.yml"
 REPO_WORKFLOW = "claude-build.yml"  # installed in each other repo a project lives in (scripts/install_claude_build.py)
 STATUSES = {"starting": "Starting", "working": "Claude is working on it", "replied": "Claude replied",
             "failed": "Didn't finish", "stopped": "Stopped", "not_set_up": "Not set up yet", "queued": "Waiting its turn"}
+MANUAL_READING_HOURS = 6  # a typed Claude usage reading older than this counts as unknown
 MAX_RUNNING = 3  # Claude builds at once, across everything (docs/answer_restarts_plan.md, Decided)
 CONTEXT_MESSAGES = 30
 BRANCH_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
@@ -852,6 +853,11 @@ class Builds:
             return "codex"
         return "claude"
 
+    @staticmethod
+    def _typed(reading):
+        """Was this usage reading typed in by hand (not read by a script)?"""
+        return str((reading.get("payload") or {}).get("source_kind") or "").startswith("manual")
+
     def claude_on_weekly_pace(self, user_id):
         """Keep Claude's reported weekly allowance available for the rest of its window.
 
@@ -867,8 +873,16 @@ class Builds:
                       and r["period_kind"] == "weekly" and r["freshness"] == "current"
                       and r.get("remaining_percent") is not None and r.get("reset_at")]
             if not weekly:
+                # A typed reading goes stale in hours (Dec 9): treat it as unknown, and let one Claude build run at a time.
+                typed = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
+                         and r["period_kind"] == "weekly" and self._typed(r)]
+                if typed and now - max(r["observed_at"] for r in typed) > MANUAL_READING_HOURS * 3600:
+                    return not self.running(user_id)
                 return True
             reading = max(weekly, key=lambda r: r["observed_at"])
+            if (self._typed(reading)
+                    and now - reading["observed_at"] > MANUAL_READING_HOURS * 3600):
+                return not self.running(user_id)
             time_left_percent = max(0, min(100, (reading["reset_at"] - now) * 100 / (7 * 86400)))
             return reading["remaining_percent"] >= time_left_percent
         except Exception:

@@ -181,6 +181,19 @@ class CodexLaneTests(unittest.TestCase):
         })
         self.assertTrue(self.b.claude_on_weekly_pace(1))
 
+    def test_studio_112_old_manual_reading_allows_one_claude_build(self):
+        now = time.time()
+        UsageMonitor(self.db, clock=lambda: now - 7 * 3600).record_snapshot(1, {
+            "provider": "anthropic", "source_kind": "manual_quick", "product": "claude_code",
+            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
+            "remaining_percent": 1, "reset_at": now + 4 * 86400,
+        })
+        self.assertTrue(self.b.claude_on_weekly_pace(1))  # unknown, nothing running: one may start
+        self.b._conn().execute(
+            "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, model) "
+            "VALUES (1, 1, 'x', 'working', ?, ?, 'claude')", (now, now))
+        self.assertFalse(self.b.claude_on_weekly_pace(1))  # one is already going
+
     def test_claude_first_switch_keeps_background_on_claude(self):
         self.alive()
         self.b.set_setting(1, "background_runner", "claude")
