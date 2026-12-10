@@ -187,6 +187,10 @@ class PushPageTests(unittest.TestCase):
         self.assertLess(click.index("await same.focus()"), click.index("self.clients.openWindow(target)"))
         self.assertIn("catch (e) { /* fall through and open it */ }", click)
 
+    def test_studio_135_recovered_health_incident_keeps_click_fallback(self):
+        """The recovered #101 health incident stays protected by the same fallback."""
+        self.test_studio_101_notification_click_recovers_from_focus_rejection()
+
     def test_studio_106_notification_click_resolves_urls_on_the_origin(self):
         """Relative notification destinations resolve against Dieter's origin."""
         click = self.anon.get("/sw.js").text.split('"notificationclick"', 1)[1]

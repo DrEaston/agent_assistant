@@ -7,17 +7,36 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 | #7 | `test` | `tests.test_trainer_coach.CoachStoreTests.test_studio_007_coach_can_access_and_assign_an_opted_in_athlete` |
 | #9 | `test` | `tests.test_app_issue_menu.AppIssueMenuTests.test_studio_009_report_issue_lives_in_each_app_hamburger` |
 | #10 | `test` | `tests.test_trainer_coach.CoachStoreTests.test_studio_010_only_a_linked_coach_can_send_and_either_side_can_stop` |
+| #11 | `not_behavior` | The resubmit control belonged to the retired Codex-plan pipeline; Studio now builds through chat and pull requests. |
+| #12 | `test` | `tests.test_app_issue_menu.AppIssueMenuTests.test_studio_012_kitchen_issue_link_uses_shared_app_menu` |
+| #13 | `test` | `tests.test_app_issue_menu.AppIssueMenuTests.test_studio_013_every_app_uses_the_shared_issue_menu` |
+| #14 | `not_behavior` | The requested gray hamburger styling belonged to the retired Issues shell, which has been replaced by the shared app shell. |
+| #15 | `test` | `tests.test_app_issue_menu.AppIssueMenuTests.test_studio_015_studio_is_a_separate_app` |
+| #16 | `test` | `tests.test_app_issue_menu.AppIssueMenuTests.test_studio_016_apps_render_one_issue_action` |
+| #18 | `not_behavior` | The old cross-app Coming Up widget was retired when Assistant work moved to Now and app-specific shells. |
+| #19 | `test` | `tests.test_app_issue_menu.AppIssueMenuTests.test_studio_019_studio_menu_has_only_its_home_actions` |
 | #20 | `test` | `tests.test_design_rules.DesignRuleTests.test_studio_020_apps_do_not_import_each_other` |
 | #21 | `test` | `tests.test_scheduler_notes.SchedulerNoteChecklistTests.test_studio_021_make_checklist_uses_only_nested_leaf_bullets` |
+| #22 | `not_behavior` | Plan revision belonged to the retired Codex-plan approval pipeline; current Studio decisions use questions and chat follow-ups instead. |
 | #23 | `test` | `tests.test_scheduler_notes.SchedulerNoteChecklistTests.test_studio_023_quick_add_appends_plain_list_item` |
+| #24 | `not_behavior` | The old Issues progress indicator was removed with that page design and has no current shipped behavior to preserve. |
+| #25 | `test` | `tests.test_app_issue_menu.AppIssueMenuTests.test_studio_025_members_and_studio_use_their_own_clean_shells` |
+| #26 | `test` | `tests.test_app_issue_menu.AppIssueMenuTests.test_studio_026_studio_launcher_action_is_a_compact_link` |
+| #27 | `test` | `tests.test_app_issue_menu.AppIssueMenuTests.test_studio_027_ask_dieter_action_uses_the_shared_header_style` |
+| #29 | `not_behavior` | Closed as no longer relevant after the old Issues categories were replaced by one free-form Studio area. |
+| #31 | `not_behavior` | Closed as no longer relevant because the retired issue-type system, including demo mode, no longer exists. |
 | #32 | `not_behavior` | Closed as superseded by connector-driven project creation; no home-page prompt behavior was shipped. |
+| #33 | `not_behavior` | The automated evaluator targeted the retired Codex pipeline and was closed when chat builds and pull requests replaced it. |
 | #35 | `test` | `tests.test_assistant.AssistantTests.test_studio_035_reading_and_the_bookstore` |
 | #36 | `test` | `tests.test_trainer_strava.WebhookPageTests.test_studio_036_log_page_offers_manual_strava_refresh_and_export` |
+| #37 | `test` | `tests.test_thanksgiving_planner.RouteTests.test_studio_037_running_step_timers_can_be_retimed_or_cancelled` |
 | #38 | `test` | `tests.test_connector.ConnectorFlowTests.test_studio_038_file_tools_must_be_called_directly` |
 | #39 | `test` | `tests.test_connector.ConnectorFlowTests.test_studio_039_tools_added_after_connecting_are_still_reachable` |
 | #40 | `test` | `tests.test_media.SaveToolTests.test_studio_040_media_file_tool_has_direct_attachment_schema` |
+| #41 | `test` | `tests.test_media.MediaStoreTests.test_studio_041_generated_picture_is_persisted_with_transparency` |
 | #42 | `test` | `tests.test_media.MediaPageTests.test_studio_042_chatgpt_sees_media_through_the_connector` |
 | #43 | `not_behavior` | Closed without a code change after the proposed private-link workaround was declined. |
+| #44 | `test` | `tests.test_mascot.LabTests.test_studio_044_animation_lab_checks_clips_and_bad_joins` |
 | #45 | `not_testable` | The promise is that a phone-size pace color key is visually readable at a glance, which CI cannot judge meaningfully from markup alone. Replacement: Open the Trainer heat map at Android phone width and confirm the pace title, labelled ticks, and faster/slower ends remain legible without clipping. |
 | #46 | `not_testable` | The promised result is an external Dropbox metadata inventory and depends on private account access not available in CI. Replacement: Run the inventory utility against only the three approved Dropbox paths and confirm every pagination cursor is exhausted and the CSV/JSON summaries are produced. |
 | #47 | `test` | `tests.test_trainer_strava.StrideTests.test_studio_047_trainer_can_score_a_planned_workout_before_it_is_run` |
@@ -97,3 +116,4 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 | #128 | `test` | `tests.test_always_on.AlwaysOnTests.test_studio_128_wrong_repo_reply_is_an_empty_run` |
 | #129 | `test` | `tests.test_runner_handoff.RunnerHandoffTests.test_studio_129_terminal_callback_without_reply_closes_the_build` |
 | #133 | `test` | `tests.test_health_checks.HealthCheckTests.test_studio_133_diagnostic_reuses_one_incident_then_recovers` |
+| #135 | `test` | `tests.test_notify_push.PushPageTests.test_studio_135_recovered_health_incident_keeps_click_fallback` |
