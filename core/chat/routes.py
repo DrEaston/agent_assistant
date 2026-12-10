@@ -326,7 +326,7 @@ def _apply_project_reply(build, project):
         from core.notify import routes as notify_routes
 
         project_builds.apply_reply(_setup["db"], connector.board(), notify_routes.store(), build["project_id"],
-                                   project, failed=build["status"] == "failed")
+                                   project, failed=build["status"] == "failed", source_build_id=build["id"])
         if build.get("repo") and build.get("pull_request") and build["status"] != "failed":
             connector.board().set_waiting(build["project_id"], "you",
                                           f"Waiting for pull request #{build['pull_request']} to merge.")
