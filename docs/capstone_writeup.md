@@ -1,7 +1,7 @@
-# Strava misses short, hard running: a Sprint / Intensity Load Score
+# Testing a Sprint / Intensity Load Score
 
-Portfolio write-up draft for the capstone (project 11). Method and limits are final; the **Results** section was
-rebuilt from the stored data on Dec 9, 2026 (acceptance check 3 in `docs/capstone_plan.md`).
+Internal write-up draft for the capstone (project 11). Do not publish this draft or screenshots of its results.
+The independent review on Dec 9, 2026 found a blocking conflict with Strava's current API Policy.
 
 ## The question
 
@@ -31,21 +31,9 @@ sessions, and can simple rules on pace streams find those efforts?
 
 ## Results
 
-The rebuild included 1,012 Strava runs; 977 had a readable saved pace series. The automatically derived labels were
-887 easy, 41 threshold, 22 track reps, 20 strides, 20 hill sprints, 12 races, 6 short reps and 4 tempo runs.
-
-| Item | Result |
-| --- | --- |
-| H1 exploratory (past runs) | 4 runs with stated counts; 22 of 24 stated efforts matched. Recall 0.917 and precision 0.880, so both cleared the 0.85 exploratory threshold. |
-| H1 confirmatory (Dec 2 on) | No qualifying forward run had both a stated count and a readable series, so the confirmatory test cannot be estimated yet. |
-| H2: Relative Effort per minute | 60 short-intense runs had a median of 0.81, versus 0.73 across 788 similar-length easy runs. The mean difference was 0.03 with a 95% bootstrap interval of -0.11 to 0.17. This does not support the hypothesis that Relative Effort per minute is lower for short-intense sessions. |
-| Track session of Nov 28 (18x400) | The stored title and description labels did not identify this session, so the planned case check could not be run. |
-
-The summary-only figures are [runs by session type](capstone_results/labels.svg),
-[Relative Effort per minute](capstone_results/relative_effort.svg), and
-[median leg load by session type](capstone_results/leg_load.svg). The underlying summary numbers are in
-[`results.json`](capstone_results/results.json). No route, stream or per-run row is included. Screenshots of the run
-and weekly pages still need to be taken from demo data so no real route or stream appears.
+API-derived results, generated summary JSON and charts have been removed from this public repository following
+the terms review below. The study did not produce a confirmatory test of H1, and H2 did not support the proposed
+underestimation claim. Screenshots of results were not taken.
 
 ## Limitations
 
@@ -59,15 +47,31 @@ and weekly pages still need to be taken from demo data so no real route or strea
 - Relative Effort's formula is Strava's and not public in detail, so the comparison says how it behaves, not why.
 - Cycling power sprints are out of scope (no bike power data yet).
 
-## Data note
+## Terms review and independent review
 
-Per Strava's API terms (re-read before publishing): the score is hand-built rules with no model training; raw streams,
-routes, maps and per-activity tables stay inside Dieter; only counts, correlations, effect sizes and charts of
-those summaries are published.
+Reviewed against Strava's [API Agreement](https://www.strava.com/legal/api) and
+[API Policy](https://www.strava.com/legal/api_policy), effective June 1, 2026, on Dec 9, 2026. This is a project
+record, not legal advice.
+
+| Finding | Rank | Evidence and consequence |
+| --- | --- | --- |
+| Public summary results are not allowed under the current policy | **Blocking** | Policy 5.4 prohibits analytics or analyses of Strava Data, including aggregated, de-identified and derived output. Counts, effect sizes and charts therefore cannot be published merely because they omit individual activities. |
+| The study's rule evaluation conflicts with the AI restriction | **Blocking** | Policy 5.3 bars use of Strava Data for development or evaluation of an AI Application and expressly includes derived and aggregated data. The detector is rule-based rather than trained, but Dieter is an AI-enabled assistant and this evaluation is not clearly exempt. Obtain written permission before continuing this use. |
+| Retention needs a separate compliance audit | **Blocking** | Policy 6.2 limits caching to seven days and otherwise bars storing Strava Data or derived data except as permitted. Dieter's long-lived training log needs review against the registered application's purpose and current retention terms. |
+| The original conclusion was too large | **Should fix** | The exploratory detector result was encouraging, but the confirmatory sample was empty and H2 did not support the proposed underestimation claim. The title and conclusion must remain conditional even if publication later becomes permitted. |
+| Best alternative explanation | **Note** | Short-intense sessions may not be systematically underrated; session labels are noisy and Relative Effort per minute may already reflect enough cardiovascular load to erase the expected difference. |
+
+Acceptance-check review: check 2 passed internally; check 3 passed; checks 1 and 5 did not pass on the available
+data; check 4 failed because the current Strava policy is stricter than the data rules assumed in the brief.
+
+The safe next paths are either written permission from Strava for this specific study or rebuilding the evidence
+pack from data obtained independently of the Strava API, such as a direct watch export, with provenance documented.
+Until then, do not publish results, charts, screenshots, or a portfolio narrative based on the API-derived data.
 
 ## Before it is published
 
-1. Rebuild every number and chart with one command from the stored data: `python scripts/capstone_report.py --user <id>`
-   (completed Dec 9, 2026; repeat before publication if the stored runs change).
-2. Re-read Strava's current API agreement and check this page against it.
-3. Independent review and Curtis's sign-off (`docs/review_process.md`, steps 4 to 6).
+1. Resolve the three blocking terms findings above, preferably with written guidance from Strava or a clean
+   non-Strava data source.
+2. Rebuild the evidence pack only from a permitted source and repeat independent review.
+3. Create screenshots only from synthetic or otherwise permitted data.
+4. Curtis's sign-off (`docs/review_process.md`, step 5).
