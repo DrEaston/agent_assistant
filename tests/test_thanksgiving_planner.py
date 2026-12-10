@@ -733,7 +733,7 @@ class RouteTests(unittest.TestCase):
         names = [d["name"] for d in tg_router.store().get_dishes(plan["id"])]
         self.assertEqual(names.count("Olive and rosemary sourdough"), 1)
 
-    def test_step_timers_survive_editing_and_start_from_cook_mode_or_dieter(self):
+    def test_studio_037_running_step_timers_can_be_retimed_or_cancelled(self):
         self.client.get("/thanksgiving")
         plan = tg_router.store().get_plan()
         sourdough = next(d for d in tg_router.store().get_dishes(plan["id"]) if d["name"] == "Sourdough")
