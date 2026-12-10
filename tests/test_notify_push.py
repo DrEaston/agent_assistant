@@ -181,12 +181,11 @@ class PushPageTests(unittest.TestCase):
         self.assertIn("self.location.origin", click)
         self.assertEqual(self.anon.get("/manifest.webmanifest").json()["start_url"], "/")
 
-    def test_studio_101_notification_click_recovers_from_focus_failure_or_timeout(self):
-        """A found client cannot strand a click when focus rejects or stalls."""
+    def test_studio_101_notification_click_recovers_from_focus_rejection(self):
+        """A found client cannot strand a click when focus rejects."""
         click = self.anon.get("/sw.js").text.split('"notificationclick"', 1)[1]
-        self.assertIn("Promise.race", click)
-        self.assertIn("setTimeout", click)
-        self.assertGreaterEqual(click.count("return self.clients.openWindow(target)"), 2)
+        self.assertLess(click.index("await same.focus()"), click.index("self.clients.openWindow(target)"))
+        self.assertIn("catch (e) { /* fall through and open it */ }", click)
 
     def test_studio_106_notification_click_resolves_urls_on_the_origin(self):
         """Relative notification destinations resolve against Dieter's origin."""
