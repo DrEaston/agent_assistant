@@ -193,7 +193,11 @@ class HealthCheckTests(unittest.TestCase):
         conn.execute("INSERT INTO dieter_chat_builds (chat_id,user_id,request,status,created_at,updated_at,model) VALUES (1,1,'x','working',?,?, 'codex')", (now, now))
         self.db._commit()
         self.assertFalse(health_builds.codex_worker(self.db, now).ok)
-        conn.executemany("INSERT INTO dieter_codex_workers VALUES (?,?)", [('one', now), ('two', now)])
+        conn.executemany("INSERT INTO dieter_codex_workers (worker_id, seen_at) VALUES (?,?)",
+                         [('one', now), ('two', now)])
+        self.db._commit()
+        self.assertTrue(health_builds.codex_worker(self.db, now).ok)
+        conn.execute("UPDATE dieter_chat_builds SET claimed_by_worker='missing'")
         self.db._commit()
         self.assertFalse(health_builds.codex_worker(self.db, now).ok)
 
