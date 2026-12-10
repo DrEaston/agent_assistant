@@ -47,7 +47,8 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.db.get_user_by_email(email)["role"], "runner")
         welcome = client.get("/apps/trainer/welcome")
         self.assertEqual(welcome.status_code, 200)
-        self.assertIn("Connect COROS", welcome.text)
+        self.assertIn("Choose your source and consent", welcome.text)
+        self.assertNotIn('href="/apps/trainer/coros/connect"', welcome.text)
         self.assertIn("Log out", welcome.text)          # the runner bar, not the household dock
         self.assertNotIn("/apps/recipes", welcome.text)
         self.assertEqual(self.join(token)[1].status_code, 303)   # a second friend joins with the same link
@@ -55,6 +56,48 @@ class RunnerTests(unittest.TestCase):
         off = self.join(token)[1]
         self.assertEqual(off.status_code, 200)
         self.assertIn("Ask for a new one", off.text)
+
+    def test_invited_athlete_consent_is_affirmative_versioned_and_durable(self):
+        from apps.trainer import onboarding
+
+        token = self.invites.Invites(self.db).new_link(self.admin)
+        invite_id = self.invites.Invites(self.db).find(token)["id"]
+        client, _, email = self.join(token)
+        user_id = self.db.get_user_by_email(email)["id"]
+        record = onboarding.Onboarding(self.db).get(user_id)
+        self.assertEqual(record["invite_id"], invite_id)
+        self.assertIsNone(record["privacy_accepted_at"])
+        self.assertEqual(record["connection_state"], "invited")
+
+        refused = client.post("/apps/trainer/welcome/consent", data={"provider": "coros", "privacy": "yes"})
+        self.assertIn("Accept both", refused.text)
+        self.assertIsNone(onboarding.Onboarding(self.db).get(user_id)["privacy_accepted_at"])
+
+        accepted = client.post("/apps/trainer/welcome/consent", data={
+            "provider": "strava", "privacy": "yes", "terms": "yes"
+        }, follow_redirects=False)
+        self.assertEqual(accepted.status_code, 303)
+        record = onboarding.Onboarding(self.db).get(user_id)
+        self.assertEqual(record["privacy_version"], onboarding.PRIVACY_VERSION)
+        self.assertEqual(record["terms_version"], onboarding.TERMS_VERSION)
+        self.assertEqual(record["selected_provider"], "strava")
+        self.assertEqual(record["connection_state"], "consented")
+        welcome = client.get("/apps/trainer/welcome")
+        self.assertIn("Connect STRAVA", welcome.text)
+        self.assertIn('href="/apps/trainer/strava/connect"', welcome.text)
+
+    def test_invited_athlete_cannot_start_provider_oauth_before_matching_consent(self):
+        token = self.invites.Invites(self.db).new_link(self.admin)
+        client, _, _ = self.join(token)
+        blocked = client.get("/apps/trainer/coros/connect", follow_redirects=False)
+        self.assertEqual(blocked.status_code, 303)
+        self.assertIn("/apps/trainer/welcome", blocked.headers["location"])
+        client.post("/apps/trainer/welcome/consent", data={
+            "provider": "strava", "privacy": "yes", "terms": "yes"
+        })
+        still_blocked = client.get("/apps/trainer/coros/connect", follow_redirects=False)
+        self.assertEqual(still_blocked.status_code, 303)
+        self.assertIn("/apps/trainer/welcome", still_blocked.headers["location"])
 
     def test_a_new_runner_overview_says_no_runs_yet(self):
         token = self.invites.Invites(self.db).new_link(self.admin)

@@ -8,6 +8,8 @@ runner role (RUNNER_ROLE): api.py lets them open Trainer and nothing else of the
 import secrets
 from datetime import datetime
 
+from . import onboarding
+
 RUNNER_ROLE = "runner"
 
 SCHEMA = ("""CREATE TABLE IF NOT EXISTS tr_invites (
@@ -60,7 +62,8 @@ class Invites:
         conn = self._conn()
         conn.execute("INSERT INTO tr_invite_joins (invite_id, user_id, joined_at) VALUES (?, ?, ?)",
                      (invite["id"], user_id, datetime.utcnow().isoformat(timespec="seconds")))
-        conn.commit()
+        self.db._commit()
+        onboarding.Onboarding(self.db).invited(user_id, invite["id"])
         return True
 
     def joined(self):
