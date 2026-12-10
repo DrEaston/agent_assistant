@@ -1,5 +1,8 @@
 """Claude starts on a project the minute he answers its question (docs/answer_restarts_plan.md, step 1)."""
 
+import re
+from datetime import date
+
 
 def start_after_answer(project, asked, answer):
     """Called by Board.answer. Never raises: a build that can't start leaves the project for the scheduled run."""
@@ -52,7 +55,7 @@ def _log_outcome(db, project_id, reply, failed):
         pass
 
 
-def apply_reply(db, board, notify, project_id, reply, failed=False):
+def apply_reply(db, board, notify, project_id, reply, failed=False, source_build_id=None):
     """A project build's reply, applied to the project (step 2): a note on what Claude did, next actions to add or
     tick off, and who the project waits on now. reply is the reply file's "project" part:
     {"note", "add_actions": [...], "done_actions": [...], "waiting_on": "you|claude|nobody", "question", "minutes"}.
@@ -64,7 +67,7 @@ def apply_reply(db, board, notify, project_id, reply, failed=False):
         return
     note = _clean(reply.get("note"), 1500)
     if note:
-        db.add_note(project_id, f"Claude: {note}")
+        db.add_note(project_id, f"Claude: {note}", source_build_id=source_build_id)
     for text in list(reply.get("done_actions") or [])[:10]:
         found = db.find_recommended_action(project_id, _clean(text, 300))
         if found:
@@ -87,6 +90,34 @@ def apply_reply(db, board, notify, project_id, reply, failed=False):
     board.report(_clean(note or "Worked on this project after his answer.", 600), project_id)
 
 
+_DATED_RECHECK = re.compile(
+    r"\b(recheck|check again|follow up|revisit|review again)\b.*\b("
+    r"january|february|march|april|may|june|july|august|september|october|november|december|"
+    r"today|tomorrow|next week|next month|early|late|\d{4}-\d{2}-\d{2})\b", re.IGNORECASE)
+_HUMAN_ONLY = re.compile(r"\b(curtis(?:'s)?|myself|i need to|i should|i will)\b", re.IGNORECASE)
+
+
+def actionable_action(actions, today=None):
+    """First action an assistant can do now, including its stable identity.
+
+    Explicit metadata wins. Legacy rows keep the Studio #138 wording fallback so the additive migration does not
+    make old personal reminders eligible merely because their new columns start blank.
+    """
+    today = today or date.today().isoformat()
+    for action in actions or ():
+        item = dict(action) if isinstance(action, dict) else {"action": action}
+        text = str(item.get("action") or "").strip()
+        owner = str(item.get("owner") or "").strip().lower()
+        not_before = str(item.get("not_before") or "").strip()[:10]
+        if owner in {"human", "curtis", "user"} or (not_before and not_before > today):
+            continue
+        if not owner and (_DATED_RECHECK.search(text) or _HUMAN_ONLY.search(text)):
+            continue
+        if text:
+            return {"id": item.get("id"), "action": text}
+    return None
+
+
 def idle_projects(board):
     """Projects the always-on picker may start, in order ([{id, name, note}]): the ones waiting on Claude (he
     answered), then the ready ones (nobody) that have a next action. Never one waiting on him. A project whose work
@@ -106,8 +137,11 @@ def idle_projects(board):
             repo = other_repos.repo_of(p.get("lives_in"))
             if not repo or not other_repos.installed(repo):
                 continue
-        if p["waiting_on"] == "claude" or (p["waiting_on"] == "nobody" and p["open"]):
-            out.append({"id": p["id"], "name": p["name"], "note": p["next"] or p["waiting_note"], "repo": repo,
+        action = actionable_action(p.get("actions") or ([p.get("next")] if p.get("next") else []))
+        if p["waiting_on"] == "claude" or (p["waiting_on"] == "nobody" and action):
+            out.append({"id": p["id"], "name": p["name"],
+                        "note": action["action"] if action else p["waiting_note"],
+                        "action_id": action.get("id") if action else None, "repo": repo,
                         "lives_in": p.get("lives_in") or "dieter", "waiting": p["waiting_on"]})
     return out
 
@@ -119,4 +153,4 @@ def start_idle(builds, project):
     if memory_store.UNLOCKED.get():
         return False
     return builds.start_idle_project(project["id"], project["name"], project["note"],
-                                 repo=project.get("repo") or "") in ("starting", "queued")
+                                 repo=project.get("repo") or "", action_id=project.get("action_id")) in ("starting", "queued")

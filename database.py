@@ -210,10 +210,13 @@ class Database:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 project_id INTEGER NOT NULL,
                 content TEXT NOT NULL,
+                source_build_id INTEGER,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
             )
         """)
+        if "source_build_id" not in {row[1] for row in cursor.execute("PRAGMA table_info(notes)")}:
+            cursor.execute("ALTER TABLE notes ADD COLUMN source_build_id INTEGER")
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS cct_roadmap_notes (
@@ -798,6 +801,9 @@ class Database:
         self._ensure_column(cursor, "recommended_actions", "sort_order", "INTEGER DEFAULT 100")
         self._ensure_column(cursor, "recommended_actions", "status", "TEXT DEFAULT 'open'")
         self._ensure_column(cursor, "recommended_actions", "completed_at", "TEXT DEFAULT ''")
+        # Blank values identify pre-metadata rows; the picker preserves its legacy text fallback for them.
+        self._ensure_column(cursor, "recommended_actions", "owner", "TEXT DEFAULT ''")
+        self._ensure_column(cursor, "recommended_actions", "not_before", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "scheduler_items", "source", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "scheduler_items", "url", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "scheduler_items", "user_id", "INTEGER")
@@ -1797,11 +1803,12 @@ class Database:
         self.close()
         return notes
 
-    def add_note(self, project_id, content):
+    def add_note(self, project_id, content, source_build_id=None):
         """Add a note to a project."""
         self.connect()
         cursor = self.conn.cursor()
-        cursor.execute("INSERT INTO notes (project_id, content) VALUES (?, ?)", (project_id, content))
+        cursor.execute("INSERT INTO notes (project_id, content, source_build_id) VALUES (?, ?, ?)",
+                       (project_id, content, source_build_id))
         self._commit()
         self.close()
 
@@ -2196,13 +2203,13 @@ class Database:
         self.close()
         return actions
 
-    def add_recommended_action(self, project_id, action, priority="medium"):
+    def add_recommended_action(self, project_id, action, priority="medium", owner="", not_before=""):
         """Add a recommended action."""
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
-            "INSERT INTO recommended_actions (project_id, action, priority) VALUES (?, ?, ?)",
-            (project_id, action, priority),
+            "INSERT INTO recommended_actions (project_id, action, priority, owner, not_before) VALUES (?, ?, ?, ?, ?)",
+            (project_id, action, priority, str(owner or "").lower(), str(not_before or "")),
         )
         self._commit()
         action_id = cursor.lastrowid
@@ -5057,21 +5064,21 @@ class Database:
         return True
 
     def delete_app_feedback_report(self, report_id):
-        """Delete a feedback report opened in error."""
+        """Soft-delete a feedback report opened in error, preserving its history."""
         self.connect()
         cursor = self.conn.cursor()
-        cursor.execute(
-            "SELECT destination_action_id FROM app_feedback_reports WHERE id = ?",
-            (report_id,),
-        )
-        row = cursor.fetchone()
-        if not row:
+        if not cursor.execute("SELECT 1 FROM app_feedback_reports WHERE id = ?", (report_id,)).fetchone():
             self.close()
             return False
-        action_id = row["destination_action_id"]
-        cursor.execute("DELETE FROM app_feedback_reports WHERE id = ?", (report_id,))
-        if action_id:
-            cursor.execute("DELETE FROM recommended_actions WHERE id = ?", (action_id,))
+        cursor.execute("CREATE TABLE IF NOT EXISTS studio_deleted_reports (report_id INTEGER PRIMARY KEY, "
+                       "deleted_at TEXT DEFAULT CURRENT_TIMESTAMP, deleted_by TEXT DEFAULT '')")
+        cursor.execute("CREATE TABLE IF NOT EXISTS studio_report_delete_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                       "report_id INTEGER NOT NULL, action TEXT NOT NULL, actor TEXT DEFAULT '', "
+                       "created_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        cursor.execute("INSERT OR REPLACE INTO studio_deleted_reports (report_id, deleted_by) VALUES (?, 'legacy')",
+                       (report_id,))
+        cursor.execute("INSERT INTO studio_report_delete_audit (report_id, action, actor) "
+                       "VALUES (?, 'soft_delete', 'legacy')", (report_id,))
         self._commit()
         self.close()
         return True

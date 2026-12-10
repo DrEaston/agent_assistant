@@ -19,6 +19,8 @@ from database import Database, reset_current_user_id, set_current_user_id
 
 class StudioTests(unittest.TestCase):
     def setUp(self):
+        self.coverage = mock.patch("apps.issues.regression_coverage.has_disposition", return_value=True)
+        self.coverage.start()
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = Database(str(Path(self.tmp.name) / "studio.db"))
         self.db.init()
@@ -31,6 +33,7 @@ class StudioTests(unittest.TestCase):
         self.client = TestClient(app)
 
     def tearDown(self):
+        self.coverage.stop()
         routes._state.clear()
         routes._state.update(self.saved)
         if self.db.conn:
@@ -101,8 +104,25 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(StudioStore(self.db).report(report_id)["status"], "done")
         self.assertIn("Drafted title", self.client.get("/apps/issues?show=done").text)
         self.assertEqual(self.client.post(f"/apps/issues/{report_id}/status", data={"status": "bogus"}).status_code, 400)
-        self.client.post(f"/apps/issues/{report_id}/delete")
+        self.assertEqual(self.client.post(f"/apps/issues/{report_id}/delete").status_code, 400)  # needs the typed word
+        self.assertIsNotNone(StudioStore(self.db).report(report_id))
+        self.client.post(f"/apps/issues/{report_id}/delete", data={"confirm": "delete"})
         self.assertIsNone(StudioStore(self.db).report(report_id))
+        # soft delete: the row is still there, listed under Deleted, and can be restored
+        self.assertEqual(len(self.db.connect().execute("SELECT id FROM app_feedback_reports").fetchall()), 1)
+        self.assertIn("Drafted title", self.client.get("/apps/issues?show=deleted").text)
+        self.assertNotIn("Drafted title", self.client.get("/apps/issues?show=done").text)
+        self.client.post(f"/apps/issues/{report_id}/restore")
+        self.assertIsNotNone(StudioStore(self.db).report(report_id))
+
+    def test_studio_094_now_navigation_and_retired_route(self):
+        """Studio exposes Now and redirects the retired Assistant address."""
+        from apps.assistant.routes import assistant_now_moved
+
+        self.assertIn('href="/apps/issues/now">Now</a>', self.client.get("/apps/issues").text)
+        response = assistant_now_moved()
+        self.assertEqual(response.status_code, 307)
+        self.assertEqual(response.headers["location"], "/apps/issues/now")
 
     def test_phone_review_is_private_resumable_and_completes(self):
         review_id = routes.review_store().put(7, "studio", "60", "Check test answers", [
@@ -162,6 +182,11 @@ class StudioTests(unittest.TestCase):
             self.assertEqual([(r["id"], r["title"], r["page"]) for r in listed], [(report_id, "Timer", "/apps/recipes")])
             report = connector.get_report({"report_id": report_id})
             self.assertEqual(report["text"], "The timer didn't ring.")
+            noted = connector.set_status({"report_id": report_id, "note": "Looking into it."})
+            self.assertEqual(noted["status"], "New")  # a note alone keeps the status
+            self.assertEqual(StudioStore(self.db).report(report_id)["history"][-1]["summary"], "Looking into it.")
+            with self.assertRaises(ToolError):
+                connector.set_status({"report_id": report_id})
             done = connector.set_status({"report_id": report_id, "status": "done", "note": "Timer chimes now."})
             self.assertEqual(done["status"], "Done")
             self.assertEqual(connector.list_reports({})["reports"], [])
@@ -211,7 +236,7 @@ class StudioTests(unittest.TestCase):
         finally:
             reset_current_user_id(token)
 
-    def test_fixes_wait_to_be_checked_and_old_reports_are_flagged(self):
+    def test_studio_088_finished_reports_do_not_stay_in_progress(self):
         fixed, old, fresh = self.add_report(), self.add_report(title="Old"), self.add_report(title="Fresh")
         conn = self.db.connect()
         conn.execute("UPDATE app_feedback_reports SET created_at = '2026-11-01 10:00:00', updated_at = '2026-11-01 10:00:00' "
@@ -266,8 +291,8 @@ class StudioTests(unittest.TestCase):
         report_id = self.add_report(title="Use the private connector")
         store = routes.store()
         self.assertEqual(store.report(report_id)["execution_requirements"], [])
-        store.set_execution_requirements(report_id, ["dieter_connector", "pc_repo", "pc_repo"])
-        self.assertEqual(store.report(report_id)["execution_requirements"], ["dieter_connector", "pc_repo"])
+        store.set_execution_requirements(report_id, ["dieter_connector", "needs_gpu", "pc_repo", "pc_repo"])
+        self.assertEqual(store.report(report_id)["execution_requirements"], ["dieter_connector", "needs_gpu", "pc_repo"])
         with self.assertRaisesRegex(ValueError, "pc_repo"):
             store.set_execution_requirements(report_id, ["arbitrary_path"])
 
@@ -289,7 +314,7 @@ class StudioTests(unittest.TestCase):
         notify.after_post = None  # no push in tests
         return notify
 
-    def test_a_waiting_report_with_no_open_question_goes_back_to_in_progress(self):
+    def test_studio_065_waiting_without_a_question_returns_to_progress(self):
         report_id = self.add_report()
         store = routes.store()
         store.set_status(report_id, "waiting", "Next is a session on his PC.")
@@ -299,7 +324,7 @@ class StudioTests(unittest.TestCase):
         store.answer(q["id"], "A")
         self.assertEqual(store.report(report_id)["status"], "in_progress")
 
-    def test_a_builds_reply_can_close_a_report_or_ask(self):
+    def test_studio_073_build_reply_can_close_a_report_or_ask(self):
         from core.chat import routes as chat_routes
 
         report_id = self.add_report()
@@ -327,6 +352,24 @@ class StudioTests(unittest.TestCase):
         report = store.report(report_id)
         self.assertEqual(report["status"], "done")
         self.assertIn("Reopen if it breaks", json.dumps(report, default=str))
+
+    def test_studio_117_every_completion_path_requires_a_deployed_disposition(self):
+        report_id = self.add_report()
+        store = routes.store()
+        with mock.patch("apps.issues.regression_coverage.has_disposition", return_value=False):
+            with self.assertRaisesRegex(ValueError, "cannot be marked done.*report-numbered test"):
+                store.set_status(report_id, "done", "Looks good live.")
+            self.assertNotEqual(store.report(report_id)["status"], "done")
+            admin = self.db.create_user("admin@example.com", "Admin", "x", "admin")
+            token = set_current_user_id(admin)
+            try:
+                with self.assertRaisesRegex(ToolError, "cannot be marked done.*report-numbered test"):
+                    connector.set_status({"report_id": report_id, "status": "done", "note": "Looks good live."})
+            finally:
+                reset_current_user_id(token)
+        with mock.patch("apps.issues.regression_coverage.has_disposition", return_value=True):
+            store.set_status(report_id, "done", "Covered and live.")
+        self.assertEqual(store.report(report_id)["status"], "done")
 
     def test_a_question_makes_the_report_wait_on_him_and_his_answer_sends_it_back(self):
         from unittest import mock
@@ -367,7 +410,7 @@ class StudioTests(unittest.TestCase):
         finally:
             reset_current_user_id(token)
 
-    def test_answer_my_questions_walks_through_them_one_at_a_time(self):
+    def test_studio_066_answer_my_questions_walks_one_at_a_time(self):
         first, second = self.add_report(title="First"), self.add_report(title="Second")
         store = routes.store()
         store.set_order(second, priority="high")
@@ -401,7 +444,7 @@ class StudioTests(unittest.TestCase):
         self.assertIn("Answered", page)
         self.assertIn("You: Yes", page)
 
-    def test_last_studio_answer_goes_to_the_next_for_you_item(self):
+    def test_studio_109_last_answer_goes_to_the_next_for_you_item(self):
         report_id = self.add_report()
         question = routes.store().ask(report_id, "Use the shared list?", ["Yes", "No"], "Yes")
         next_item = {"title": "Read overnight build summary", "url": "/apps/assistant/board"}
@@ -441,7 +484,7 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(routes.store().report(report_id)["status"], "in_progress")  # back to Claude
         self.assertNotIn("Questions for you", self.client.get(f"/apps/issues/{report_id}").text)
 
-    def test_priority_and_order(self):
+    def test_studio_067_priority_and_order(self):
         low, first, then = self.add_report(title="Low"), self.add_report(title="First"), self.add_report(title="Then")
         store = routes.store()
         store.set_order(low, priority="low")
@@ -470,6 +513,15 @@ class StudioTests(unittest.TestCase):
         self.assertIn("Priority: High.", page)  # in the history
         listing = self.client.get("/apps/issues").text
         self.assertIn(f"after #{then}", listing)
+
+    def test_studio_131_watching_reports_do_not_block_reports_after_them(self):
+        first, then = self.add_report(title="Observe"), self.add_report(title="Next")
+        store = routes.store()
+        store.set_order(then, after=[first])
+        self.assertEqual(store.report(then)["blocked_by"], [first])
+        store.set_status(first, "watching", "Only a day of observation remains.")
+        self.assertEqual(store.report(first)["status_label"], "Watching")
+        self.assertEqual(store.report(then)["blocked_by"], [])
 
     def test_assistants_set_priority_and_order(self):
         first = self.add_report(title="First")
@@ -523,6 +575,9 @@ class StartNowTests(unittest.TestCase):
 
         from core.chat import routes as chat_routes
 
+        self.coverage = mock.patch("apps.issues.regression_coverage.has_disposition", return_value=True)
+        self.coverage.start()
+
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = Database(str(Path(self.tmp.name) / "start.db"))
         self.db.init()
@@ -543,6 +598,7 @@ class StartNowTests(unittest.TestCase):
             reporter_name="Curtis", reporter_email="", raw_feedback="The timer didn't ring.")
 
     def tearDown(self):
+        self.coverage.stop()
         self.env.stop()
         reset_current_user_id(self.token)
         routes._state.clear()
@@ -599,6 +655,43 @@ class StartNowTests(unittest.TestCase):
         self.assertIn("A: Twice", text)
         self.assertIn("no Studio tools", run["request"])
 
+    def test_studio_130_first_build_gets_open_reports_and_duplicate_is_folded(self):
+        target = self.db.add_app_feedback_report(
+            title="[Claude] Make timers reliable", area="Kitchen / Recipes", page_url="", page_title="",
+            reporter_name="Claude", reporter_email="", raw_feedback="Keep timer alerts working after navigation.")
+        curtis_report = self.db.add_app_feedback_report(
+            title="Another recipe problem", area="Kitchen / Recipes", page_url="", page_title="",
+            reporter_name="Curtis", reporter_email="", raw_feedback="A separate thing Curtis reported himself.")
+        self.start()
+        build_id = self.dispatched[0]
+        run = self.chat_routes.builds().for_run(build_id)
+        candidate = next(r for r in run["open_reports"] if r["id"] == target)
+        self.assertEqual(candidate["summary"], "Keep timer alerts working after navigation.")
+        self.assertFalse(candidate["filed_by_curtis"])
+        self.assertTrue(next(r for r in run["open_reports"] if r["id"] == curtis_report)["filed_by_curtis"])
+
+        app = FastAPI()
+        app.include_router(self.chat_routes.router)
+        client = TestClient(app)
+        with mock.patch.object(self.chat_routes.chat_builds, "token_ok", lambda t: True), \
+                mock.patch.object(self.chat_routes, "sweep_idle", return_value=0):
+            response = client.post(f"/chat/api/builds/{build_id}", json={
+                "status": "replied", "reply": f"This belongs in #{target}.",
+                "merge_into": target, "merge_text": "The timer did not ring after leaving its page."})
+        self.assertEqual(response.status_code, 200)
+        source = StudioStore(self.db).report(self.report_id)
+        folded = StudioStore(self.db).report(target)
+        self.assertEqual(source["status"], "done")
+        self.assertIn(f"Merged into #{target}", json.dumps(source["history"]))
+        self.assertIn(f"From #{self.report_id}", json.dumps(folded["history"]))
+        row = self.chat_routes.builds()._row(build_id)
+        self.assertEqual((row["nothing_built"], row["outcome"]), (1, "merged_duplicate"))
+        self.assertEqual(len(self.dispatched), 1)  # carrying the note over never starts the target
+
+        # Only the first build gets the comparison list; later builds carry on normally.
+        again = self.chat_routes.builds().start(routes._chat_id(source), "again", report_id=self.report_id)
+        self.assertNotIn("open_reports", self.chat_routes.builds().for_run(again["id"]))
+
     def test_build_reply_is_noted_on_the_report(self):
         self.start()
         app = FastAPI()
@@ -615,7 +708,7 @@ class StartNowTests(unittest.TestCase):
         self.assertIn("pull request #201", notes[0])
         self.assertIn("Next: step 3.", notes[0])
 
-    def test_a_codex_reply_refreshes_its_heartbeat_before_the_idle_picker_runs(self):
+    def test_studio_103_codex_reply_refreshes_heartbeat_before_picker(self):
         self.start()
         build_id = self.dispatched[0]
         builds = self.chat_routes.builds()
@@ -639,7 +732,7 @@ class StartNowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(alive_when_picked, [True])
 
-    def test_a_final_held_pull_request_closes_its_report_after_merge(self):
+    def test_studio_114_held_pull_request_closes_after_merge(self):
         self.start()
         app = FastAPI()
         app.include_router(self.chat_routes.router)

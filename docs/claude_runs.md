@@ -39,6 +39,9 @@ When Claude's plan is out, Codex (or any agent) can do a run by these same steps
    (`studio_set_status` with a note). Tick off a finished action
    (`assistant_complete_project_action`) or add the next one. `assistant_set_waiting`: `nobody` when the next step
    is ready, `you` when he has to do or decide something.
+   A Studio bug fix or promised behavior cannot be marked done unless its pull request adds or updates a
+   `test_studio_NNN_...` test and the report's row in `tests/studio_regressions.json`. If it truly cannot be
+   automated, record a specific `not_testable` reason and replacement check in that manifest instead.
 6. **Need him? Ask, don't guess.** Every question has to stand on its own (Curtis, Dec 7: "those questions need more context"): he reads it later, on his phone, without this run. Name the project, say in a sentence what's going on and why it's blocked, and what each option leads to; no file paths or jargon. Check first that the answer isn't already in the notes. On a Studio report: `studio_ask` (in a build: `"question"` in
    `.dieter-reply.json`; a question only in the reply text is caught as a fallback, but loses its options), one call per decision, with 2-4 short options
    he can tap and the one you recommend. A report is Waiting on you only while it has an open question for him: if the next step is a Claude session
@@ -69,7 +72,7 @@ instead of the four separate calls. At the start of a run on a project, call it 
   repo's own `claude-build` workflow, or by the Codex worker on his PC while Claude is paused, never from here) and `DrEaston/agent_assistant`. Never his other repos: don't
   attach, clone, read or push to one, even if a project mentions it (his CCT work repos especially); for anything
   outside Dieter and those repos, the work is notes and documents on the project, and questions for him.
-- Commit raw data (`data/`, `runs/`, weights, recordings) or print file contents from his private repos into logs.
+- Commit raw data (`data/`, `runs/`, weights, recordings) or research results, or print file contents from his private repos into logs.
 - When work is blocked on something only he can do (a token, a setting, a sign-in, a purchase), ask it with
   `studio_ask` (in a build, which has no `studio_ask`: the reply file's `"question"`, which Dieter turns into the
   same For you question), saying exactly what to click and what it unblocks, so it reaches For

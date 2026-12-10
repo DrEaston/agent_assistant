@@ -35,7 +35,7 @@ class FollowUpTests(unittest.TestCase):
     def finish(self, build, number=120, branch="chat-1-darker", notes="Made the list darker."):
         self.builds.update(build["id"], reply="Done.", pull_request=number, branch=branch, notes=notes)
 
-    def test_first_build_has_nothing_to_continue_then_a_follow_up_does(self):
+    def test_studio_063_follow_up_continues_the_same_work(self):
         first = self.builds.start(self.chat_id, "make the list darker")
         self.assertIsNone(self.builds.for_run(first["id"]).get("work"))
         self.finish(first)
@@ -136,3 +136,42 @@ class AskAndProgressTests(FollowUpTests):
         build = self.builds.start(self.chat_id, "x")
         self.builds.update(build["id"], reply="Done.")
         self.assertFalse(self.builds.ask(build["id"], "Still there?"))
+
+
+class StaleStopTests(FollowUpTests):
+    def test_stale_build_is_listed_and_stops_without_cancelling(self):
+        import time
+        b = self.builds.start(self.chat_id, "do a thing")
+        self.builds._set(b["id"], status="working", run_url="https://github.com/x/y/actions/runs/5")
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET created_at = ?, updated_at = ? WHERE id = ?",
+                                    (time.time() - chat_builds.STALE_SECONDS - 60,
+                                     time.time() - chat_builds.STALE_SECONDS - 60, b["id"]))
+        self.db._commit()
+        self.assertEqual(self.builds.active(self.chat_id), [])
+        self.assertEqual(self.builds.stale(self.chat_id), [b["id"]])
+        cancelled = []
+        self.builds.cancel = lambda *a: cancelled.append(a)
+        row, say = self.builds.stop(b["id"])
+        self.assertEqual(row["status"], "stopped")
+        self.assertEqual(cancelled, [])
+        self.assertEqual(self.builds.stale(self.chat_id), [])
+
+    def test_unresponsive_build_is_stopped_after_ten_minutes(self):
+        import time
+        b = self.builds.start(self.chat_id, "do a thing")
+        self.builds._set(b["id"], status="working")
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET updated_at = ? WHERE id = ?",
+                                    (time.time() - chat_builds.STALE_SECONDS - 1, b["id"]))
+        self.db._commit()
+        self.assertEqual(self.builds.stop_unresponsive(1), [b["id"]])
+        self.assertEqual(self.builds._row(b["id"])["status"], "stopped")
+
+    def test_old_build_with_a_recent_heartbeat_stays_active(self):
+        import time
+        b = self.builds.start(self.chat_id, "do a long thing")
+        self.builds._set(b["id"], status="working")
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET created_at = ? WHERE id = ?",
+                                    (time.time() - chat_builds.STALE_SECONDS - 60, b["id"]))
+        self.db._commit()
+        self.assertEqual([row["id"] for row in self.builds.active(self.chat_id)], [b["id"]])
+        self.assertEqual(self.builds.stale(self.chat_id), [])

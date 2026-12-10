@@ -3,7 +3,8 @@
 Run `python scripts/capstone_report.py --user <id>` (DB_PATH points at the database). Everything is worked out again
 from the stored runs: Strava titles, descriptions and Relative Effort, and each run's saved pace series, read with the
 frozen v13 detector and the leg load score. The output is summary numbers only (counts, medians, intervals), plus
-simple SVG charts of them: no run ids, routes, streams or per-run rows, so it is safe to publish (Strava's terms).
+simple SVG charts of them: no run ids, routes, streams or per-run rows. They're still private: Strava's terms cover
+summaries too (docs/capstone_writeup.md). Every file is marked, and scripts/check_public_files.py refuses the mark.
 """
 
 import json
@@ -20,6 +21,7 @@ H1_TYPES = SHORT_INTENSE
 THRESHOLD = 0.85
 SIMILAR = (0.5, 1.5)             # "similar length": an easy run within 0.5x to 1.5x the short-intense minutes range
 BOOTSTRAP = 2000
+MARKER = "PRIVATE-RESEARCH-" + "RESULT"     # what scripts/check_public_files.py looks for; split so this file isn't a match
 
 
 def load_runs(db, user_id):
@@ -170,6 +172,6 @@ def charts(result):
 
 def write(result, folder):
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "results.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
+    (folder / "results.json").write_text(json.dumps({**result, "marked": MARKER}, indent=2, sort_keys=True) + "\n")
     for name, svg in charts(result).items():
-        (folder / name).write_text(svg + "\n")
+        (folder / name).write_text(f"{svg}\n<!-- {MARKER} -->\n")

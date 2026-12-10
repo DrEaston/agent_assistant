@@ -62,7 +62,7 @@ class RepoTrackingTests(unittest.TestCase):
         self.assertEqual(right.status_code, 200)
         self.assertIn("build", right.json())
 
-    def test_lives_in_is_checked_and_defaults_to_dieter(self):
+    def test_studio_070_lives_in_is_checked_and_defaults_to_dieter(self):
         self.assertEqual(self.store.lives_in(self.project_id), "dieter")
         self.assertEqual(connector.update_project({"project_id": self.project_id, "lives_in": self.repo})["lives_in"],
                          f"local:{self.repo}")
@@ -102,6 +102,25 @@ class RepoTrackingTests(unittest.TestCase):
         page = self.client.post("/apps/assistant/repos/token", data={"label": "Laptop"}).text
         self.assertIn("dtr_", page)
         self.assertNotIn("dtr_", self.client.get("/apps/assistant/repos").text)
+
+    def test_device_token_can_use_mcp_and_every_tool_call_is_audited(self):
+        token = self.store.create_token("Codex worker")
+        self.client.cookies.clear()
+        body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "dieter_find_tools", "arguments": {"query": "shopping"}}}
+        answer = self.client.post("/mcp", headers={"Authorization": f"Bearer {token}"}, json=body)
+        self.assertEqual(answer.status_code, 200)
+        self.assertFalse(answer.json()["result"]["isError"])
+        calls = self.db.connect().execute(
+            "SELECT tool_name, ok FROM assistant_device_tool_calls WHERE user_id = ? ORDER BY id DESC",
+            (self.user_id,)).fetchall()
+        self.assertEqual((calls[0]["tool_name"], calls[0]["ok"]), ("dieter_find_tools", 1))
+        self.store.revoke_token([t for t in self.store.tokens() if t["label"] == "Codex worker"][-1]["id"])
+        self.assertEqual(self.client.post("/mcp", headers={"Authorization": f"Bearer {token}"}, json=body).status_code,
+                         401)
+
+    def test_device_token_never_overrides_a_valid_oauth_token(self):
+        self.assertIsNone(self.store.connector_user("not-a-device-token"))
 
     def test_a_commit_becomes_a_note_and_a_lately_line(self):
         self.store.set_lives_in(self.project_id, f"local:{self.repo}")

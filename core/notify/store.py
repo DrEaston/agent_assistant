@@ -34,6 +34,17 @@ CREATE TABLE IF NOT EXISTS dieter_notifications (
 CREATE INDEX IF NOT EXISTS dieter_notifications_open ON dieter_notifications (user_id, done_at, dismissed_at);
 """
 
+
+def complete_todo(database, notifications, user_id, item_id, done=True):
+    """Complete/reopen a to-do and its notifications as one shared operation."""
+    prefix = f"todo:{item_id}:"
+    if done:
+        database.mark_scheduler_item_complete(item_id)
+        notifications.done_prefix(user_id, prefix)
+    else:
+        database.reopen_scheduler_item(item_id)
+        notifications.reopen_prefix(user_id, prefix)
+
 APPS = {"trainer": "Trainer", "studio": "Studio", "logbook": "Logbook", "media": "Media", "memory": "Memory",
         "assistant": "Assistant", "kitchen": "Kitchen"}
 

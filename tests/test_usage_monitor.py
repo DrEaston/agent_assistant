@@ -77,7 +77,7 @@ class UsageMonitorTests(unittest.TestCase):
         with self.assertRaises(InvalidSnapshot):
             self.monitor.record_snapshot(1, self.reading(credit_balance=2, credit_unit="credits"))
 
-    def test_keeps_distinct_products_and_api_spending_separate(self):
+    def test_studio_105_keeps_products_and_api_spending_separate(self):
         self.monitor.record_snapshot(1, self.reading(product="chatgpt", product_pool="ChatGPT",
                                                      remaining_percent=40))
         spend = self.monitor.record_snapshot(1, self.reading(
@@ -121,7 +121,7 @@ class UsageMonitorTests(unittest.TestCase):
         with self.assertRaises(InvalidSnapshot):
             self.monitor.configure_warnings(1, "openai", "rolling", {0: True})
 
-    def test_posts_skipped_thresholds_once_per_window(self):
+    def test_studio_104_posts_skipped_thresholds_once_per_window(self):
         class Notifications:
             def __init__(self):
                 self.items = {}

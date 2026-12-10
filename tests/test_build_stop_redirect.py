@@ -139,13 +139,27 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(got["messages"], ["actually a bar chart"])
         self.assertEqual(self.client.get(f"/chat/api/builds/{b['id']}/messages").status_code, 401)
 
-    def test_ask_dieter_instead_goes_to_the_model(self):
+    def test_a_message_during_a_codex_build_names_codex(self):
         b = self.routes.builds().start(self.chat_id, "build it")
-        self.routes.builds().update(b["id"], status="working")
-        self.client.post(f"/chat/api/{self.chat_id}/send",
-                         json={"text": "what is a bar chart?", "client_id": "b", "ask_dieter": True})
-        self.assertEqual(len(self.answered), 1)
-        self.assertEqual(self.routes.builds().take_messages(b["id"]), [])
+        self.routes.builds()._set(b["id"], status="working", model="codex")
+        r = self.client.post(f"/chat/api/{self.chat_id}/send",
+                             json={"text": "actually a bar chart", "client_id": "b", "ask_dieter": True})
+        self.assertEqual(r.json()["reply"], 'Passing that to Codex; you\'ll see "Codex got it" when it picks it up.')
+        self.assertEqual(self.answered, [])
+        self.assertEqual(self.routes.builds().take_messages(b["id"]), ["actually a bar chart"])
+
+    def test_an_answer_to_a_codex_build_names_codex(self):
+        b = self.routes.builds().start(self.chat_id, "build it")
+        self.routes.builds()._set(b["id"], status="working", model="codex", question="Which chart?")
+        r = self.client.post(f"/chat/api/{self.chat_id}/send",
+                             json={"text": "A bar chart", "client_id": "c"})
+        self.assertEqual(r.json()["reply"], "Got it, passing that to Codex.")
+        self.assertEqual(self.routes.builds().answer_for(b["id"]), "A bar chart")
+
+    def test_studio_115_build_chat_has_no_ask_dieter_control(self):
+        page = self.client.get(f"/chat/{self.chat_id}").text
+        self.assertNotIn("chat-ask-dieter", page)
+        self.assertNotIn("Ask Dieter instead", page)
 
     def test_the_stop_route_stops_it(self):
         b = self.routes.builds().start(self.chat_id, "build it")

@@ -1,8 +1,9 @@
 """One command to rebuild the capstone's H1, H2 and 18x400 numbers and charts from stored data.
 
-    DB_PATH=projects.db python scripts/capstone_report.py --user 1 [--out docs/capstone_results]
+    DB_PATH=projects.db python scripts/capstone_report.py --user 1 [--out data/capstone_results]
 
-Writes results.json and SVG charts (summary numbers only) and prints a short summary.
+Writes results.json and SVG charts (summary numbers only) and prints a short summary. They're private: data/ is
+ignored by git, and scripts/check_public_files.py refuses to commit them from anywhere else.
 """
 
 import argparse
@@ -22,7 +23,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--user", type=int, required=True, help="Dieter user id")
     parser.add_argument("--db", default=os.getenv("DB_PATH", "projects.db"))
-    parser.add_argument("--out", default=str(ROOT / "docs" / "capstone_results"))
+    parser.add_argument("--out", default=str(ROOT / "data" / "capstone_results"))
     args = parser.parse_args(argv)
     db = Database(args.db)
     db.init()

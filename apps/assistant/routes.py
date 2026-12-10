@@ -6,7 +6,7 @@ forms are still in api.py; move them here when you touch them.
 
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
@@ -15,7 +15,7 @@ from core import now as core_now
 from core.usage_monitor import InvalidSnapshot, UsageMonitor
 from database import get_current_user_id
 
-from . import board, calendar, pages, project_builds, reading, repos
+from . import board, calendar, clock, pages, project_builds, reading, repos
 
 router = APIRouter()
 _state = {"db": None, "board": None}
@@ -53,8 +53,8 @@ def usage_monitor():
 def _usage_view(row):
     item = dict(row)
     def label(value):
-        stamp = datetime.fromtimestamp(value, timezone.utc)
-        return f"{stamp.strftime('%b')} {stamp.day}, {stamp.strftime('%I:%M %p').lstrip('0')} UTC"
+        stamp = datetime.fromtimestamp(value, clock.zone())
+        return f"{stamp.strftime('%a, %b')} {stamp.day}, {stamp.strftime('%I:%M %p').lstrip('0')}"
     item["observed_label"] = label(item["observed_at"])
     source = (item.get("payload") or {}).get("source_kind", "")
     item["source_label"] = {"codex_session_log": "Automatic (Codex session log)",
@@ -85,6 +85,10 @@ def safe_redirect_path(path, fallback="/"):
 @router.get("/apps/assistant")
 def assistant_app(request: Request):
     """The Assistant: to-dos (with dates), projects and reading at a glance (apps/assistant/pages.py)."""
+    return _assistant_home(request)
+
+
+def _assistant_home(request, conflict=None):
     items = [pages.todo_view(dict(r)) for r in _db().get_scheduler_items(status="open", limit=100)]
     done = [pages.todo_view(dict(r)) for r in _db().get_recent_completed_scheduler_items(limit=8)]
     books = reading.ReadingStore(_db()).books()
@@ -93,12 +97,14 @@ def assistant_app(request: Request):
     return pages.home_page(todos=items, done=done, projects=assistant_project_rows(), reading=counts,
                            calendar=calendar.Store(_db()).status(get_current_user_id()),
                            calendar_message=request.query_params.get("calendar", ""),
+                           conflict=conflict,
                            decision_count=executive_store.count(_db()))
 
 
 @router.post("/scheduler/create")
-def create_scheduler_item(title: str = Form(...), scheduled_for: str = Form(""), start_time: str = Form(""),
-                          duration: int = Form(60), notes: str = Form("")):
+def create_scheduler_item(request: Request, title: str = Form(...), scheduled_for: str = Form(""), start_time: str = Form(""),
+                          duration: int = Form(60), notes: str = Form(""), allow_conflict: bool = Form(False),
+                          ):
     """Create an untimed to-do or an explicit Phoenix time block."""
     starts_at = ends_at = ""
     if start_time:
@@ -110,8 +116,12 @@ def create_scheduler_item(title: str = Form(...), scheduled_for: str = Form(""),
             raise HTTPException(status_code=400, detail="Choose a valid start time.") from exc
         starts_at = start.isoformat(timespec="minutes")
         ends_at = (start + timedelta(minutes=duration)).isoformat(timespec="minutes")
-    _db().add_scheduler_item(title.strip(), scheduled_for=scheduled_for, notes=notes, source="manual",
-                             starts_at=starts_at, ends_at=ends_at, time_zone="America/Phoenix")
+        if not allow_conflict and calendar.Sync(_db()).conflicts(starts_at, ends_at, get_current_user_id()):
+            return _assistant_home(request, conflict={"title": title.strip(), "scheduled_for": scheduled_for,
+                                   "start_time": start_time, "duration": duration, "notes": notes})
+    item_id = _db().add_scheduler_item(title.strip(), scheduled_for=scheduled_for, notes=notes, source="manual",
+                                       starts_at=starts_at, ends_at=ends_at, time_zone="America/Phoenix")
+    calendar.Sync(_db()).sync(dict(_db().get_scheduler_item(item_id)), get_current_user_id())
     return RedirectResponse(url="/apps/assistant", status_code=303)
 
 
@@ -244,7 +254,60 @@ def assistant_usage_page(request: Request):
                           "history": history, "warnings": warnings,
                           "summary": monitor.provider_summary(user_id, key),
                           "unsupported": capability["unsupported"]})
-    return pages.usage_page(providers=providers, capabilities=capabilities)
+    return pages.usage_page(providers=providers, capabilities=capabilities, weekdays=clock.WEEKDAYS, quick=[
+        dict(_quick_reset(monitor, user_id, key), provider=key, label=q["label"], hint=q["hint"])
+        for key, q in QUICK_READINGS.items()])
+
+
+# The one number he usually knows (Studio #112): "% used this week", as the providers show it (Dec 9: he typed what
+# he'd used into a "% left" box), saved as what's left. The reset is a weekday and a time, his time. Claude's is the
+# reading Claude's weekly pacing reads (core/chat/builds.py claude_on_weekly_pace); the pool labels match the
+# PC collector's (scripts/collect_ai_usage.py), so a typed reading and an automatic one land on the same card.
+QUICK_READINGS = {
+    "anthropic": {"label": "Claude", "product": "claude_code", "product_pool": "Claude Code",
+                  "reset": (1, "13:00"),  # Tuesday 1:00 pm
+                  "hint": "From Claude's Usage screen or Claude Code /usage: the weekly limit."},
+    "openai": {"label": "Codex", "product": "shared_agent_pool", "product_pool": "Codex shared pool",
+               "reset": None,
+               "hint": "From Codex /status: the weekly limit. If it shows what's left, take that from 100."},
+}
+
+
+def _quick_reset(monitor, user_id, provider):
+    """The weekday and time the quick form starts on: his last one (or an automatic reading's), else the default.
+
+    "manual_web" readings are skipped: before Dec 9 their typed times were saved in the wrong time zone."""
+    quick = QUICK_READINGS[provider]
+    for row in monitor.store.history(user_id, provider, quick["product_pool"], "weekly", limit=100):
+        if (row["product"] == quick["product"] and row["reset_at"]
+                and (row.get("payload") or {}).get("source_kind") != "manual_web"):
+            at = datetime.fromtimestamp(row["reset_at"], clock.zone())
+            return {"reset_day": at.weekday(), "reset_time": at.strftime("%H:%M")}
+    day, at = quick["reset"] or ("", "")
+    return {"reset_day": day, "reset_time": at}
+
+
+@router.post("/apps/assistant/usage/quick")
+def assistant_usage_quick(provider: str = Form(...), used_percent: str = Form(...), reset_day: str = Form(""),
+                          reset_time: str = Form("")):
+    quick = QUICK_READINGS.get(provider)
+    if not quick:
+        raise HTTPException(status_code=400, detail="Choose Claude or Codex.")
+    try:
+        used = float(used_percent)
+        if not 0 <= used <= 100:
+            raise ValueError("The percentage used must be between 0 and 100.")
+        if reset_day and not reset_time:
+            raise ValueError("Add the time it resets, or choose \"Not sure\" for the day.")
+        reset = clock.next_weekday_timestamp(reset_day, reset_time) if reset_day else None
+        usage_monitor().record_snapshot(get_current_user_id(), {
+            "provider": provider, "source_kind": "manual_quick", "product": quick["product"],
+            "usage_kind": "allowance", "product_pool": quick["product_pool"], "period_kind": "weekly",
+            "remaining_percent": round(100 - used, 4), "reset_at": reset, "availability": "current",
+        })
+    except (InvalidSnapshot, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url="/apps/assistant/usage", status_code=303)
 
 
 @router.post("/apps/assistant/usage/snapshot")
@@ -254,7 +317,7 @@ def assistant_usage_snapshot(provider: str = Form("openai"), product: str = Form
                              credit_balance: str = Form(""), credit_unit: str = Form("credits"),
                              availability: str = Form("current"), unavailable_reason: str = Form("")):
     try:
-        reset = datetime.fromisoformat(reset_at).astimezone().timestamp() if reset_at else None
+        reset = clock.typed_timestamp(reset_at) if reset_at else None
         usage_monitor().record_snapshot(get_current_user_id(), {
             "provider": provider, "source_kind": "manual_web", "product": product,
             "usage_kind": usage_kind or ("purchased_credits" if period_kind == "credits" else "allowance"),

@@ -6,7 +6,7 @@ from tests.test_memory import StoreCase
 
 
 class MemoryDecisionTests(StoreCase):
-    def test_records_saves_merges_retrievals_and_human_corrections(self):
+    def test_studio_083_records_memory_decisions_and_human_corrections(self):
         note = self.store.remember("Likes made-up ridge walks", source="chatgpt")
         self.store.remember("Likes made-up ridge walks", source="claude")
         self.store.search("ridge")
@@ -22,7 +22,7 @@ class MemoryDecisionTests(StoreCase):
         columns = [r[1] for r in self.db.connect().execute("PRAGMA table_info(dieter_memory_decisions)")]
         self.assertNotIn("text", columns)
 
-    def test_model_revision_links_to_the_decision_it_corrects(self):
+    def test_studio_084_revision_links_to_the_decision_it_corrects(self):
         note = self.store.remember("A made-up earlier preference", source="chatgpt")
         original = decisions.list_events(self.db)[0]
 

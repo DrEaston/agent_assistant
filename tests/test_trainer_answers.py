@@ -5,7 +5,7 @@ import unittest
 
 
 class PaceScoringTests(unittest.TestCase):
-    def test_a_pace_becomes_the_time_per_rep(self):
+    def test_studio_059_a_named_pace_is_scored_exactly(self):
         from apps.trainer import connector
         sets = connector._with_paces([{"reps": 4, "metres": 1200, "intensity": "feel", "pace": "5:20"},
                                       {"reps": 4, "metres": 800, "intensity": "feel", "pace": "5:30/mi"},
@@ -19,7 +19,7 @@ class PaceScoringTests(unittest.TestCase):
         with self.assertRaises(connector.ToolError):
             connector._with_paces([{"reps": 1, "metres": 1000, "pace": "fast"}], "mi")
 
-    def test_the_chat_notes_ask_for_coach_like_answers(self):
+    def test_studio_058_training_answers_lead_with_a_coach_like_recommendation(self):
         from apps.trainer import connector
         notes = connector.CHAT_NOTES
         for must in ("recommendation first", "exactly two options", "is the pace fixed", "own estimate",

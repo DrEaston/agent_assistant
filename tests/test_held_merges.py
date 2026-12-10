@@ -41,7 +41,7 @@ def held(number=42, conclusion="success"):
 
 
 class HeldMergeTests(unittest.TestCase):
-    def test_finished_build_posts_build_system_pull_before_hold_label_arrives(self):
+    def test_finished_build_posts_safety_workflow_pull_before_hold_label_arrives(self):
         notify = Notifications()
         pull = held()
         pull["labels"] = []
@@ -50,19 +50,19 @@ class HeldMergeTests(unittest.TestCase):
             if path == "/pulls/42":
                 return Response(data=pull)
             if path == "/pulls/42/files":
-                return Response(data=[{"filename": "core/chat/builds.py"}])
+                return Response(data=[{"filename": ".github/workflows/deploy.yml"}])
             raise AssertionError((method, path))
 
         self.assertEqual(merges.sync_pull(notify, 1, 42, request), 1)
         self.assertEqual(notify.items[0]["key"], "merge:42")
 
-    def test_finished_build_ignores_ordinary_pull(self):
+    def test_finished_build_ignores_ordinary_and_build_queue_pulls(self):
         notify = Notifications()
         pull = held()
         pull["labels"] = []
 
         def request(method, path, **kwargs):
-            return Response(data=pull if path == "/pulls/42" else [{"filename": "apps/issues/merges.py"}])
+            return Response(data=pull if path == "/pulls/42" else [{"filename": "core/chat/builds.py"}])
 
         self.assertEqual(merges.sync_pull(notify, 1, 42, request), 0)
         self.assertEqual(notify.items, [])
@@ -111,7 +111,7 @@ class HeldMergeTests(unittest.TestCase):
 
         self.assertEqual(merges._plain_words(pull), "Keep background work moving")
 
-    def test_detail_only_allows_merge_after_tests_pass(self):
+    def test_studio_085_merge_is_available_only_after_tests_pass(self):
         pull = held(conclusion="failure")
 
         def request(method, path, **kwargs):

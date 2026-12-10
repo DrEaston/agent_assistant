@@ -181,7 +181,7 @@ EXPORT = json.dumps({"notes": [
 
 
 class MemoryImportTests(StoreCase):
-    def test_preview_saves_nothing_then_import_sorts_everything(self):
+    def test_studio_053_preview_saves_nothing_then_import_sorts_everything(self):
         records = read_export(EXPORT.encode())
         preview = {r["row"]: r["action"] for r in self.store.preview(records)}
         self.assertEqual(preview, {1: "new", 2: "new", 3: "to_check", 4: "new", 5: "problem", 6: "problem",
@@ -278,7 +278,7 @@ class MemoryLevelTests(StoreCase):
         self.private = self.store.remember("Sister lives in Denver", "about", level="private")
         self.restricted = self.store.remember("Takes a daily medication", "about", level="restricted")
 
-    def test_each_level_reaches_only_where_it_should(self):
+    def test_studio_054_each_level_reaches_only_where_it_should(self):
         block = self.store.context()
         self.assertIn("trail runs", block)
         self.assertNotIn("Denver", block)

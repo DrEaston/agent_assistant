@@ -42,16 +42,20 @@ with a note); a session on one of his projects ends with `assistant_log_session`
    deploy. So where you can't run `gh` (a Claude session on his phone or in the cloud), just leave the pull request
    open: it merges itself once green. If `gh pr merge` says it's already merged, that was `automerge`. To keep a
    pull request from merging (a draft, something he wants to look at first), open it as a draft or label it `hold`.
-   **Build-system changes wait for him** (Curtis, Dec 6), whichever agent you are (Claude, Codex, ChatGPT) and even when
-   you can run `gh pr merge`: a pull request that touches `.github/`, `core/chat/builds.py`, `scripts/codex_build_worker.py`,
-   `scripts/install_codex_worker.ps1` or `docs/build_prompt*.md` is opened with the `hold` label and left for him to
-   merge. `automerge` adds the label itself if you forget. Never merge one yourself unless he says "merge <number>".
+   **Build-system changes merge themselves too** (Curtis, Dec 8: "turn off merge approvals"; this replaces the Dec 6
+   hold). Tests, the regression tests (#117) and the health checks (#126) are the safety net, and `undo` rolls back.
+   The one exception, whichever agent you are: a pull request that changes `.github/workflows/deploy.yml`,
+   `undo.yml` or `automerge.yml` (the ways to ship and roll back) is opened with the `hold` label and left for him to
+   merge; `automerge` adds the label itself if you forget. Never merge one of those yourself unless he says "merge <number>".
    A build that pushes work in progress opens its pull request as a draft and marks it ready (`gh pr ready`) only
    when finished. When many pull requests or answers pile up, clear them as docs/claude_runs.md, "When work piles
    up", says.
    Plans merge the same way: a plan in `docs/` changes nothing live, and any decisions it lists for him still wait
    for his answer before the steps that depend on them are built: ask each decision with `studio_ask` on the report
    (options he can tap, your recommendation), not only as a list in the doc.
+   Once a plan is merged, build its phases in order without asking (Curtis, Dec 9): "should I build phase N?",
+   "OK to continue?" or "ready for the next step?" are not decisions, so never ask them. Only stop for a real
+   choice the plan left open (how a page looks, what gets saved, spending money, deleting data).
 5. Merging to `main` starts the `deploy` workflow, which puts it live. Check that a `deploy` run started for the
    merge (`gh run list -w deploy.yml -L 1`); a merge made inside a GitHub workflow may not start one, so if none
    started within a minute, start it with `gh workflow run deploy.yml`. Once it's live, check the change on the
@@ -87,6 +91,22 @@ If two answers fit, say which you'd pick and why, and let him choose. Big featur
 - `database.py` - the older shared data layer. New tables belong in the app's own `store.py`.
 - `templates/` - older pages (`base.html` and friends). New pages use `core/shell/layout.html` instead.
 
+## Filing and splitting work
+
+Dec 8, 2026: overlapping requests and patches that undid each other cost a day of rework. Whenever you file a
+Studio report, split work into follow-ups, or report a problem you found:
+
+- **Check before you claim.** Look at the live data (connector tools, every table the feature uses) and the code
+  before stating a cause. Say plainly what you checked and what you couldn't.
+- **Search open work first.** List open Studio reports. If one covers it, add a note there instead of filing a new
+  one. Don't post repeated notes on a report whose build is running: a note can restart it.
+- **One cause, one request.** When several symptoms share a cause, file one planned request for the cause, not one
+  per symptom. Close reports it makes redundant, saying which report replaced them.
+- **Order build-system work.** Use `studio_set_priority` so changes to the same shared files (builds, notify, nav,
+  the Codex worker) don't run at the same time.
+- **"Check back later" means later.** If the only thing left is waiting (a day of normal running, a deploy), end the
+  build with that outcome and don't start it again until then.
+
 ## Rules
 
 - Keep a change inside one app's folder where you can. An app folder doesn't import another app's folder
@@ -98,6 +118,9 @@ If two answers fit, say which you'd pick and why, and let him choose. Big featur
   service, deployed separately from a tag.
 - Content (recipes, menu text, photos, plans) belongs in the app's data or content files, not in code.
 - Never print, commit or log secrets. Settings come from environment variables; see `.env.example`.
+- Never commit data files or research results: the repository is public, on every branch, for good. Run
+  `python scripts/check_public_files.py --install` once per clone, before your first commit; it stops them
+  (`docs/public_repo_check.md`). Don't skip it with `--no-verify`.
 - Database changes must be additive (new tables or columns with defaults). The live data is one SQLite file
   restored from Cloud Storage at startup; there are no migrations to roll back.
 - Make a store's tables on first use (a `_conn()` that runs the schema once, like `core/media/store.py`), never

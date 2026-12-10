@@ -14,6 +14,20 @@
   </div>
   {% if calendar_message == "connected" %}<p class="notice success">Connected. Dieter calendar is ready.</p>{% endif %}
   {% if calendar_message == "disconnected" %}<p class="notice">Calendar disconnected. Existing events were left alone.</p>{% endif %}
+  {% if conflict %}
+  <div class="notice warn" role="alert">
+    <strong>That time overlaps another calendar event.</strong> Dieter will not move either event. Save this block anyway?
+    <form method="post" action="/scheduler/create" class="row gap-above">
+      <input type="hidden" name="title" value="{{ conflict.title }}">
+      <input type="hidden" name="scheduled_for" value="{{ conflict.scheduled_for }}">
+      <input type="hidden" name="start_time" value="{{ conflict.start_time }}">
+      <input type="hidden" name="duration" value="{{ conflict.duration }}">
+      <input type="hidden" name="notes" value="{{ conflict.notes }}">
+      <input type="hidden" name="allow_conflict" value="true">
+      <button type="submit" class="secondary">Save anyway</button>
+    </form>
+  </div>
+  {% endif %}
   <form method="post" action="/scheduler/create" class="card stack" aria-label="Add a to-do">
     <div class="row">
       <label class="visually-hidden" for="todo-title">To-do</label>

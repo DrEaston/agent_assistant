@@ -62,7 +62,7 @@ class MediaStoreTests(unittest.TestCase):
             self.db.conn.close()
         self.tmp.cleanup()
 
-    def test_a_picture_waits_then_is_kept_with_its_transparency(self):
+    def test_studio_041_generated_picture_is_persisted_with_transparency(self):
         data = picture()
         item = self.store.add(data, "Dieter, eyes half closed", "chatgpt", source="sitting pose", prompt="close eyes")
         self.assertEqual((item["status"], item["width"], item["height"], item["has_alpha"]), ("waiting", 64, 48, True))
@@ -178,7 +178,7 @@ class SaveToolTests(unittest.TestCase):
                                  download=lambda url: (None, "the download answered 403"))
         self.assertIn("403", str(caught.exception))
 
-    def test_save_is_a_file_tool_that_asks_first_and_list_is_read_only(self):
+    def test_studio_040_media_file_tool_has_direct_attachment_schema(self):
         tools = connector.tools().tools
         schema = tools["media_save_image"].schema()
         self.assertEqual(schema["_meta"], {"openai/fileParams": ["image"]})
@@ -269,7 +269,7 @@ class MediaPageTests(unittest.TestCase):
                                follow_redirects=False)
         self.assertIn("error=", bad.headers["location"])
 
-    def test_upload_several_pictures_at_once(self):
+    def test_studio_074_upload_several_pictures_at_once(self):
         files = [("file", (f"p{i}.png", picture(color=(40 + i, 9, 9, 0)), "image/png")) for i in range(12)]
         r = self.client.post("/media/upload", files=files, follow_redirects=False)
         self.assertEqual(r.status_code, 303)
@@ -310,7 +310,7 @@ class MediaPageTests(unittest.TestCase):
         self.assertTrue(all(i in kept for i in sent))
         self.assertEqual(kept[sent[0]]["made_by"], "claude")
 
-    def test_chatgpt_sees_it_through_the_connector(self):
+    def test_studio_042_chatgpt_sees_media_through_the_connector(self):
         sent = self.send_from_chatgpt("Through MCP", picture(color=(4, 4, 4, 0)))
         answer = TestClient(self.api.app).post(
             "/mcp", headers={"Authorization": f"Bearer {self.token}"},

@@ -56,6 +56,14 @@ CREATE TABLE IF NOT EXISTS assistant_device_requests (
     purpose TEXT NOT NULL,
     requested_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS assistant_device_tool_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    tool_name TEXT NOT NULL,
+    called_at REAL NOT NULL,
+    ok INTEGER DEFAULT 1
+);
 """
 
 
@@ -202,6 +210,33 @@ class Repos:
         conn.execute("UPDATE assistant_device_tokens SET last_used = ? WHERE id = ?", (time.time(), row["id"]))
         self.db._commit()
         return row["user_id"]
+
+    def connector_user(self, token):
+        """A signed-in user for a device-token MCP call, tagged so every tool call can be audited."""
+        token = str(token or "").strip()
+        if not token.startswith("dtr_"):
+            return None
+        conn = self._conn()
+        row = conn.execute("SELECT id, user_id FROM assistant_device_tokens WHERE token_hash = ? AND revoked = 0",
+                           (_hash(token),)).fetchone()
+        if not row:
+            return None
+        user = self.db.get_user_by_id(row["user_id"])
+        if not user or user["status"] != "active" or user["role"] == "guest":
+            return None
+        conn.execute("UPDATE assistant_device_tokens SET last_used = ? WHERE id = ?", (time.time(), row["id"]))
+        self.db._commit()
+        return dict(user, connector_app="Codex worker", device_token_id=row["id"])
+
+    def audit_tool_call(self, user, tool_name, ok=True):
+        """Record only which tool a worker token used, never its arguments or result."""
+        token_id = (user or {}).get("device_token_id")
+        if not token_id:
+            return
+        self._conn().execute(
+            "INSERT INTO assistant_device_tool_calls (token_id,user_id,tool_name,called_at,ok) VALUES (?,?,?,?,?)",
+            (int(token_id), int(user["id"]), _text(tool_name, 100), time.time(), 1 if ok else 0))
+        self.db._commit()
 
     def authorize_request(self, token, purpose, now=None, minimum_interval=2):
         """Authenticate and rate-limit a device token for a small machine endpoint."""

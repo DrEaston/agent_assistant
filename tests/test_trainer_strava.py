@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from apps.trainer import strava
+from apps.trainer import clock, strava
 from database import Database, reset_current_user_id, set_current_user_id
 
 ATHLETE = "777"
@@ -161,7 +161,7 @@ class SyncTests(unittest.TestCase):
         self.sync.receive({"subscription_id": 42, "object_type": "athlete", "object_id": ATHLETE,
                            "aspect_type": "update", "owner_id": ATHLETE, "updates": {"authorized": "false"}})
         self.assertEqual(self.sync.process(), 1)
-        self.assertEqual(self.sync.status(self.user)["broken"], date.today().isoformat())
+        self.assertEqual(self.sync.status(self.user)["broken"], clock.today().isoformat())
         self.assertIn("Strava stopped working", errors.recent()[0]["where"])
         self.db.update_trainer_strava_tokens(ATHLETE, "new", "r-new", 0, "activity:read_all")   # reconnected
         self.assertEqual(self.sync.status(self.user)["broken"], "")
@@ -295,7 +295,7 @@ class WebhookPageTests(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {"STRAVA_CLIENT_ID": "", "STRAVA_CLIENT_SECRET": ""}):
             self.assertEqual(client.get("/apps/trainer/strava/connect", follow_redirects=False).status_code, 400)
 
-    def test_log_page_and_export(self):
+    def test_studio_036_log_page_offers_manual_strava_refresh_and_export(self):
         import secrets
         from datetime import datetime, timedelta
         db = self.api.db
@@ -313,6 +313,9 @@ class WebhookPageTests(unittest.TestCase):
                                                        "title": "Barre fusion 77", "minutes": "50"})
             page = client.get("/apps/trainer/log")
             self.assertEqual(page.status_code, 200)
+            controls = (Path(__file__).parents[1] / "apps/trainer/templates/trainer_log.html").read_text(encoding="utf-8")
+            self.assertIn("Import my whole Strava history", controls)
+            self.assertIn("Sync now", controls)
             self.assertIn("Last 12 weeks", page.text)
             self.assertNotIn("Barre fusion 77", page.text)  # totals, not a list of every session
             exported = client.get("/apps/trainer/log.csv")
@@ -818,7 +821,7 @@ class StrideTests(SyncTests):
                                "rest": None})
         self.assertEqual(text, "3 miles in 17:05 (5:41/mi)")
 
-    def test_the_trainer_tools_for_dieters_chat(self):
+    def test_studio_047_trainer_can_score_a_planned_workout_before_it_is_run(self):
         from datetime import date, timedelta
         from apps.trainer import connector, routes
         monday = date.today() - timedelta(days=date.today().weekday())

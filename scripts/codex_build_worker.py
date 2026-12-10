@@ -12,7 +12,8 @@ read from Dieter's clone. It uses the PC's own git and gh sign-in; the log never
 
 Settings (environment): DIETER_BUILD_TOKEN (required), DIETER_URL, DIETER_REPO (owner/name),
 DIETER_LOCAL_REPOS (JSON map of approved slug to checkout), DIETER_DEVICE_TOKEN (optional connector credential),
-DIETER_WORKER_HOME (default %LOCALAPPDATA%/Dieter), DIETER_CODEX_MINUTES (time limit per build, default 60).
+DIETER_WORKER_HOME (default %LOCALAPPDATA%/Dieter), DIETER_WORKER_GPU (1 on a GPU worker),
+DIETER_CODEX_MINUTES (time limit per build, default 60).
 
 `--self-test` checks, without taking any build, that this PC can do one: Codex, git and gh run, gh is signed in, and
 Dieter's repository is reachable. It prints and logs "self-test: ok" or the first thing that failed. While running,
@@ -24,11 +25,13 @@ import os
 import queue
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
+import socket
 from pathlib import Path
 
 DIETER = os.environ.get("DIETER_URL", "https://askdieter.ai").rstrip("/")
@@ -37,6 +40,7 @@ HOME = Path(os.environ.get("DIETER_WORKER_HOME") or
             Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "Dieter")
 CLONE = HOME / "codex-clone"
 LOG = HOME / "codex-worker.log"
+INSTANCE_PORT = 47653  # localhost-only guard; a listening socket lives for the worker process's lifetime
 SCRIPT = ".github/scripts/dieter_chat.py"
 OTHER_PROMPT = "docs/build_prompt_repo.md"  # the prompt for a build in one of his other repositories
 REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -49,6 +53,22 @@ def log(line):
     HOME.mkdir(parents=True, exist_ok=True)
     with open(LOG, "a", encoding="utf-8") as f:
         f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+
+
+def single_instance_socket():
+    """Own a localhost port for this process's lifetime, or return None when another worker owns it."""
+    guard = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        guard.bind(("127.0.0.1", INSTANCE_PORT))
+        guard.listen(1)
+        return guard
+    except OSError:
+        guard.close()
+        return None
+
+
+def build_marker():
+    return HOME / "codex-worker-build-active"
 
 
 def local_repos():
@@ -65,8 +85,9 @@ def local_repos():
 
 
 def capabilities():
-    return {"dieter_repo": True, "local_repos": sorted(local_repos()),
-            "dieter_connector": bool(os.environ.get("DIETER_DEVICE_TOKEN"))}
+    return {"worker_id": socket.gethostname().lower(), "dieter_repo": True, "local_repos": sorted(local_repos()),
+            "dieter_connector": bool(os.environ.get("DIETER_DEVICE_TOKEN")),
+            "gpu": os.environ.get("DIETER_WORKER_GPU", "").strip().lower() in {"1", "true", "yes"}}
 
 
 def checkin():
@@ -124,6 +145,17 @@ def build_api(number, token, suffix="", body=None):
                                      headers={"X-Dieter-Build": token, "Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=10) as response:
         return json.load(response)
+
+
+def heartbeat(number, token, stop, every=60, post=None):
+    """While a build runs, tell Dieter once a minute that this worker is alive (so it never shows as offline
+    mid-build, and Claude doesn't take its queue)."""
+    post = post or (lambda: build_api(number, token, body={"status": "working"}))
+    while not stop.wait(every):
+        try:
+            post()
+        except Exception:
+            pass
 
 
 def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline):
@@ -284,6 +316,11 @@ def build(number, runner=run, token=None, repo="", local_repo=""):
     env = {**os.environ, "BUILD_ID": str(number), "DIETER_BUILD_TOKEN": token, "DIETER_URL": DIETER,
            "GITHUB_REPOSITORY": repo or REPO}
     script = SCRIPT
+    HOME.mkdir(parents=True, exist_ok=True)
+    marker = build_marker()
+    marker.write_text(str(number), encoding="ascii")
+    stop_beat = threading.Event()
+    threading.Thread(target=heartbeat, args=(number, token, stop_beat), daemon=True).start()
     try:
         if runner(["git", "worktree", "add", "--detach", str(worktree), base], clone).returncode != 0:
             return "no-worktree"
@@ -329,6 +366,8 @@ def build(number, runner=run, token=None, repo="", local_repo=""):
         report_failure(number, tail, token)
         return "failed"
     finally:
+        marker.unlink(missing_ok=True)
+        stop_beat.set()
         runner(["git", "worktree", "remove", "--force", str(worktree)], clone)
         shutil.rmtree(worktree, ignore_errors=True)
         if repo or local_repo:
@@ -406,6 +445,10 @@ def main():
         sys.exit(0 if result == "ok" else 1)
     if not os.environ.get("DIETER_BUILD_TOKEN"):
         sys.exit("DIETER_BUILD_TOKEN isn't set.")
+    instance_guard = single_instance_socket()
+    if instance_guard is None:
+        log("worker already running; stopped duplicate")
+        return
     log("worker started")
     last_alive = time.time()
     last_usage = 0.0

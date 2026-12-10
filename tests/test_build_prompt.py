@@ -18,6 +18,19 @@ class BuildPromptTests(unittest.TestCase):
         text = (ROOT / "docs/build_prompt.md").read_text()
         self.assertNotIn("You're Claude Code", text)
 
+    def test_studio_139_structured_phases_continue_in_one_run(self):
+        text = (ROOT / "docs/build_prompt.md").read_text()
+        self.assertIn("phases_completed", text)
+        self.assertIn("next_phase", text)
+        self.assertIn("same branch and pull request", text)
+
+    def test_studio_fixes_require_report_numbered_regression_coverage(self):
+        for path in (ROOT / "docs/build_prompt.md", ROOT / "docs/claude_runs.md"):
+            text = path.read_text()
+            self.assertIn("test_studio_NNN_", text, path)
+            self.assertIn("tests/studio_regressions.json", text, path)
+            self.assertIn("not_testable", text, path)
+
     def test_the_claude_workflow_follows_the_shared_prompt(self):
         workflow = (ROOT / ".github/workflows/claude-chat.yml").read_text()
         self.assertIn("docs/build_prompt.md", workflow)

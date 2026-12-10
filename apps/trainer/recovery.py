@@ -1,12 +1,10 @@
-"""Recovery check-ins (docs/notifications_plan.md): Dieter asks how he's recovering, as a chat, right after a big
-effort and otherwise every couple of days, instead of a form after every run.
+"""Recovery check-ins: Dieter asks after a hard run, or while an injury is active.
 
 - A big effort: a run with reps or a tempo (two or more fast stretches other than strides), a race or hard run, or
   BIG_POINTS speed points. Strides alone don't count. (His runs, Dec 2026: 8 x 1K at threshold scored 191; 200s
   and the turkey trot 230 to 305; stride days 10 to 105.)
-- When: as soon as a big effort has been read (within BIG_WITHIN_DAYS of it), once per run. Otherwise every
-  EVERY_DAYS days since the last check-in, if he's run since. At most one waits at a time: a newer one replaces an
-  unanswered older one.
+- When: as soon as an eligible run has been read (within BIG_WITHIN_DAYS of it), once per run. Easy runs stay quiet
+  unless an injury episode is open or a symptom was reported in the last two weeks.
 - How: a notification (core/notify) whose link opens Ask Dieter with Dieter's question already asked
   (?dieter_asks=...). He answers in his own words; the chat saves it with the trainer_save_recovery tool: his words,
   Dieter's short read (fresh / a bit tired / sore / hurting) and where it hurts if he said.
@@ -23,7 +21,7 @@ from . import clock, injuries, speed
 
 BIG_POINTS = 150
 BIG_WITHIN_DAYS = 2
-EVERY_DAYS = 2
+ACTIVE_INJURY_DAYS = 14
 READS = ("fresh", "a bit tired", "sore", "hurting")
 LONG_KINDS = {"tempo", "hard run", "3K", "5K", "10K", "half", "marathon"}
 
@@ -86,11 +84,32 @@ def big_runs(db, user_id, today=None, races=None):
     return out
 
 
+def has_active_injury(db, user_id, today=None):
+    """An open episode or a symptom report in the last two weeks keeps reflections useful."""
+    today = today or clock.today()
+    history = injuries.history(db, user_id)
+    if any((episode.get("status") or "active") == "active" for episode in history["episodes"]):
+        return True
+    cutoff = today - timedelta(days=ACTIVE_INJURY_DAYS)
+    for observation in history["observations"]:
+        instant = injuries._instant(observation.get("observed_start") or observation.get("reported_at"))
+        if instant and instant.date() >= cutoff:
+            return True
+    return False
+
+
 def _asked_runs(conn, user_id):
     ids = set()
     for row in conn.execute("SELECT run_ids FROM tr_recovery_checkins WHERE user_id = ?", (user_id,)):
-        ids.update(json.loads(row["run_ids"] or "[]"))
+        ids.update(str(run_id) for run_id in json.loads(row["run_ids"] or "[]"))
     return ids
+
+
+def _reflected_workouts(conn, user_id):
+    """Imported workout ids that already have his reflection, from any save path."""
+    return {str(row["imported_workout_id"]) for row in conn.execute(
+        "SELECT DISTINCT imported_workout_id FROM trainer_run_reflections WHERE user_id = ?",
+        (user_id,))}
 
 
 def _open(conn, user_id):
@@ -118,23 +137,22 @@ def check(db, notify, user_id, today=None, now=None, races=None):
     conn = ensure(db)
     today, now = today or clock.today(), now or time.time()
     asked = _asked_runs(conn, user_id)
-    fresh = [r for r in big_runs(db, user_id, today=today, races=races) if r["id"] not in asked]
+    reflected = _reflected_workouts(conn, user_id)
+    recent = speed.recent(db, user_id, limit=8, races=races)
+    active = has_active_injury(db, user_id, today)
+    eligible = recent if active else big_runs(db, user_id, today=today, races=races)
+    fresh = [r for r in eligible if str(r["id"]) not in asked and
+             (not r.get("workout_id") or str(r["workout_id"]) not in reflected) and
+             date.fromisoformat(str(r["day"])) >= today - timedelta(days=BIG_WITHIN_DAYS)]
     if fresh:
         run = fresh[0]
-        what = run["summary"] or "speed session"
-        question = f"How are you recovering from {_day_word(run['day'], today)} {what}?"
-        return _ask(db, conn, notify, user_id, "big_effort", [r["id"] for r in fresh], question, now)
-    # Two days from the last time he was asked OR answered (Dec 7: he answered an old question, and the 2-day one
-    # came 18 minutes later because it only counted from when the old one was asked).
-    last = conn.execute("SELECT MAX(asked_at, COALESCE(answered_at, 0)) AS at FROM tr_recovery_checkins "
-                        "WHERE user_id = ? ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
-    if _open(conn, user_id) or (last and now - last["at"] < EVERY_DAYS * 86400):
-        return None
-    since = (date.fromtimestamp(last["at"]) if last else today - timedelta(days=EVERY_DAYS))
-    ran = [r for r in speed.recent(db, user_id, limit=5, races=races) if date.fromisoformat(str(r["day"])) >= since]
-    if not ran:
-        return None
-    return _ask(db, conn, notify, user_id, "every_2_days", [], "How's your body feeling the last couple of days?", now)
+        what = run["summary"] or "run"
+        question = (f"How did {_day_word(run['day'], today)} {what} feel? "
+                    "A one-line or voice note is enough.")
+        trigger = "active_injury" if active and not is_big(
+            run.get("efforts") or [], run.get("points")) else "big_effort"
+        return _ask(db, conn, notify, user_id, trigger, [run["id"]], question, now)
+    return None
 
 
 def _ask(db, conn, notify, user_id, trigger, run_ids, question, now):
@@ -176,10 +194,11 @@ def save(db, notify, user_id, answer, read="", where=""):
     # Recovery stays the familiar check-in record. Symptom-bearing answers also
     # become first-class evidence; a repeat adapter call is harmless by source id.
     if read in ("sore", "hurting") or where:
-        injuries.record(db, user_id, answer, "recovery_checkin", reported_at=now,
-                        source_id=str(checkin_id), body_location=where,
-                        symptom=read if read in ("sore", "hurting") else "soreness",
-                        observed_precision="unknown", uncertainty="Observed time was not stated.")
+        injuries.record_symptom_statement(
+            db, user_id, answer, "recovery_checkin", str(checkin_id), reported_at=now,
+            body_location=where, symptom=read if read in ("sore", "hurting") else "soreness",
+            observed_precision="unknown", interpretation_status="needs_review",
+            uncertainty="Observed time was not stated; normalized only from explicit words.")
     if notify is not None:
         notify.done(user_id, f"recovery:{checkin_id}")
     return checkin_id

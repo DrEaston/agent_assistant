@@ -8,6 +8,7 @@ them done through the connector (apps/issues/connector.py): Curtis asks in a Cla
 The main app calls configure() at startup and includes `router`.
 """
 
+import logging
 import re
 from pathlib import Path
 from urllib.parse import quote
@@ -148,7 +149,7 @@ def _draft_title(text, page_url, page_title, area):
 @router.get(BASE)
 def studio_home(request: Request, show: str = "active"):
     admin(request)
-    which = show if show in ("active", "done", "all") else "active"
+    which = show if show in ("active", "done", "all", "deleted") else "active"
     return render("studio_index.html", request, reports=store().reports(which), show=which, counts=store().counts(),
                   questions=len(store().open_questions()))
 
@@ -380,8 +381,10 @@ def claude_state(report):
     from core.chat.store import NotFound
 
     blocked = list(report.get("blocked_by") or [])
+    approval = chat_routes.builds().report_eligibility(report["id"])
     state = {"missing": chat_builds.ready(), "startable": report["status"] in STARTABLE and not blocked,
-             "blocked_by": blocked, "chat_id": None, "build": None}
+             "blocked_by": blocked, "pending_approval": approval["pending_approval"],
+             "chat_id": None, "build": None}
     chat_id = _chat_id(report)
     if chat_id:
         try:
@@ -441,6 +444,11 @@ def start_report(report_id, chained=False, idle=False):
     if state["blocked_by"]:
         return {"started": False, "chat_id": state["chat_id"],
                 "say": "It waits for " + ", ".join(f"#{n}" for n in state["blocked_by"]) + " to be done first."}
+    if state["pending_approval"]:
+        kinds = ", ".join(item["approval_class"] for item in state["pending_approval"])
+        return {"started": False, "queued": False, "chat_id": state["chat_id"],
+                "pending_approval": state["pending_approval"],
+                "say": f"It waits for Curtis's approval ({kinds}) before a build can start."}
     if not state["startable"]:
         return {"started": False, "chat_id": state["chat_id"],
                 "say": f"It's {report['status_label']}: Start now is for reports that are New or In progress."}
@@ -477,7 +485,8 @@ def start_report(report_id, chained=False, idle=False):
         details={"chat_id": chat_id, "build_id": build["id"]})
     if build["status"] in ("starting", "queued") and report["status"] != "in_progress":
         store().set_status(report_id, "in_progress", "Claude Code is working on it (Start now)." if
-                           build["status"] == "starting" else "Waiting its turn for Claude Code (Start now).")
+                           build["status"] == "starting" else "Waiting its turn for Claude Code (Start now).",
+                           internal_transition=True)
     return {"started": build["status"] == "starting", "queued": build["status"] == "queued", "chat_id": chat_id,
             "say": build["say"]}
 
@@ -499,7 +508,10 @@ def ready_reports():
     for r in store().reports("active"):
         if r["status"] not in STARTABLE or r["blocked_by"]:
             continue
-        build = claude_state(r)["build"]
+        state = claude_state(r)
+        if state.get("pending_approval"):
+            continue
+        build = state["build"]
         if build and (build["running"] or build["status"] == "queued"):
             continue
         out.append(r)
@@ -574,6 +586,12 @@ def tick(user_id):
     from core.notify import push as push_module
     from core.notify import routes as notify_routes
 
+    from . import health
+
+    try:
+        health.run_due_checks(store())
+    except Exception as exc:
+        print(f"Warning: health checks could not run: {type(exc).__name__}")
     if not push_module.available() or not core_now.due_slot(time.time(), push_module.ZONE):
         return
     user = _state["db"].get_user_by_id(user_id)
@@ -597,8 +615,26 @@ def studio_now(request: Request):
     except Exception as exc:  # never hides the rest of Now
         print(f"Warning: the Now screen couldn't load regressions: {exc!r}")
         regressions = None
+    try:
+        from . import health
+        health_data = health.status(store())
+    except Exception as exc:
+        print(f"Warning: the Now screen couldn't load health checks: {exc!r}")
+        health_data = None
     return render("studio_now.html", request, title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
-                  always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions)
+                  always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
+                  health=health_data)
+
+
+@router.post(NOW + "/health/{check_key}")
+def studio_health_switch(check_key: str, request: Request, enabled: str = Form("")):
+    admin(request)
+    from . import health
+    try:
+        health.set_enabled(store(), check_key, enabled == "1")
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return RedirectResponse(url=NOW, status_code=303)
 
 
 @router.post(NOW + "/keep-working")
@@ -667,6 +703,15 @@ def studio_credits_reminder(request: Request):
 def studio_now_api(request: Request):
     admin(request)
     return now_list(request)
+
+
+@router.get(NOW + "/timeline")
+def studio_now_timeline(request: Request):
+    """Seven days of build history; the phone chooses and zooms the visible range."""
+    admin(request)
+    from core.chat import routes as chat_routes
+
+    return chat_routes.builds().timeline(_user_id())
 
 
 @router.post(NOW + "/answer")
@@ -767,15 +812,30 @@ def studio_status(request: Request, report_id: int, status: str = Form(...), not
     require_report(report_id)
     try:
         store().set_status(report_id, status, note.strip()[:500])
+    except Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except ValueError:
         raise HTTPException(status_code=400, detail="Unknown status")
     return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
 
 
 @router.post(BASE + "/{report_id}/delete")
-def studio_delete(request: Request, report_id: int):
+def studio_delete(request: Request, report_id: int, confirm: str = Form("")):
+    """Soft delete, and only with the word "delete" typed. Logged with who did it; restorable under Deleted."""
     admin(request)
     require_report(report_id)
-    store().delete(report_id)
+    if confirm.strip().lower() != "delete":
+        raise HTTPException(status_code=400, detail='Type "delete" to confirm.')
+    who = _user_fields(request)
+    store().delete(report_id, by=who["reporter_email"] or who["reporter_name"])
+    logging.getLogger(__name__).warning("Studio report %s deleted (soft) by %s", report_id,
+                                        who["reporter_email"] or who["reporter_name"] or "unknown")
     return RedirectResponse(url=BASE, status_code=303)
+
+
+@router.post(BASE + "/{report_id}/restore")
+def studio_restore(request: Request, report_id: int):
+    admin(request)
+    store().restore(report_id)
+    return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
 

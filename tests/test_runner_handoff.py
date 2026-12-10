@@ -1,0 +1,222 @@
+"""Claude and Codex each take only work they can do (Studio #119). Made-up data only."""
+
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from apps.issues.store import StudioStore
+from core.chat import builds as chat_builds
+from core.chat.store import ChatStore
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+class RunnerHandoffTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "h.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.chats = ChatStore(self.db)
+        self.dispatched = []
+        self.b = chat_builds.Builds(self.db, self.chats, dispatch=self.dispatched.append, pr_state=lambda w: "open")
+        self.studio = StudioStore(self.db)
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def report(self, requirements=()):
+        cur = self.db.connect().execute("INSERT INTO app_feedback_reports (title, raw_feedback, user_id) VALUES ('t', 'x', 1)")
+        self.db._commit()
+        if requirements:
+            self.studio.set_execution_requirements(cur.lastrowid, list(requirements))
+        return cur.lastrowid
+
+    def start(self, report_id, area="a"):
+        return self.b.start(self.chats.create("c")["id"], "work", report_id=report_id, area=area)
+
+    # 1. one can_run for every start path
+    def test_studio_108_connector_work_waits_for_a_capable_runner(self):
+        report = self.report(["dieter_connector"])
+        build = self.start(report)
+        self.assertEqual(build["status"], "queued")
+        self.assertEqual(self.dispatched, [])
+        self.b.drain(1)
+        self.assertEqual(self.dispatched, [])
+        self.assertEqual(self.b._row(build["id"])["status"], "queued")
+
+    def test_claude_still_starts_plain_dieter_work(self):
+        self.assertEqual(self.start(self.report())["status"], "starting")
+        self.assertEqual(len(self.dispatched), 1)
+
+    def test_only_a_worker_with_the_capability_takes_it(self):
+        build = self.start(self.report(["dieter_connector"]))["id"]
+        self.assertIsNone(self.b.codex_checkin({"dieter_repo": True}))
+        self.assertEqual(self.b.codex_checkin({"dieter_repo": True, "dieter_connector": True}), build)
+        self.assertEqual(self.b._row(build)["model"], "codex")
+
+    def test_gpu_work_waits_for_a_gpu_worker(self):
+        build = self.start(self.report(["needs_gpu"]))["id"]
+        self.assertIsNone(self.b.codex_checkin({"dieter_repo": True, "gpu": False}))
+        self.assertEqual(self.b.codex_checkin({"dieter_repo": True, "gpu": True}), build)
+
+    def test_the_picker_skips_what_no_runner_can_do(self):
+        report = self.report(["dieter_connector"])
+        started = []
+        self.b.idle_pick(1, [{"id": report, "area": "a"}], lambda i: started.append(i) or True, [], lambda *a: True)
+        self.assertEqual(started, [])
+        self.assertTrue(any("no available runner" in w for w in self.b.why_not))
+
+    # 2. alive while building
+    def test_a_running_codex_build_keeps_the_worker_alive(self):
+        self.b.codex_checkin()
+        self.b.set_setting(1, "codex_seen", time.time() - 3600)
+        self.assertFalse(self.b.codex_alive(1))
+        build = self.start(self.report())["id"]
+        self.b._set(build, model="codex", status="working", created_at=time.time())
+        self.assertTrue(self.b.codex_alive(1))
+        self.assertTrue(self.b.codex_status(1)["checked_in_recently"])
+
+    def test_a_call_from_a_codex_build_is_a_heartbeat(self):
+        build = self.start(self.report())["id"]
+        self.b._set(build, model="codex", status="working")
+        self.b.set_setting(1, "codex_seen", time.time() - 3600)
+        self.b.update(build, status="working")
+        self.assertGreater(float(self.b.setting(1, "codex_seen")), time.time() - 5)
+
+    def test_studio_129_terminal_callback_without_reply_closes_the_build(self):
+        build = self.start(self.report())["id"]
+        self.b.update(build, completed=True)
+        self.assertEqual(self.b._row(build)["status"], "replied")
+
+    def test_studio_119_real_codex_result_closes_the_build_row(self):
+        build = self.start(self.report())["id"]
+        self.b.update(build, status="replied")
+        self.assertEqual(self.b._row(build)["status"], "replied")
+
+    def test_studio_119_codex_work_preserves_worker_identity(self):
+        self.assertIsNone(self.b.codex_work({"worker_id": "gpu-workstation", "gpu": True})["build"])
+        workers = self.b._conn().execute(
+            "SELECT worker_id FROM dieter_codex_workers ORDER BY worker_id").fetchall()
+        self.assertEqual([row["worker_id"] for row in workers], ["gpu-workstation"])
+
+    # 4. empty runs
+    def test_an_empty_run_is_not_repeated_until_something_changes(self):
+        report = self.report()
+        build = self.start(report)["id"]
+        self.b.update(build, reply="There is nothing to build here.")
+        row = self.b._row(build)
+        self.assertEqual(row["outcome"], "nothing_to_build")
+        self.assertFalse(self.b.report_eligible(report))
+        self.db.connect().execute("UPDATE app_feedback_reports SET raw_feedback = 'new request text' WHERE id = ?", (report,))
+        self.db._commit()
+        self.db.connect().execute("UPDATE dieter_chat_builds SET updated_at = ? WHERE id = ?", (time.time() - 7200, build))
+        self.db._commit()
+        self.assertTrue(self.b.report_eligible(report))
+
+    def test_a_no_code_change_reply_is_treated_as_empty(self):
+        report = self.report()
+        build = self.start(report)["id"]
+        self.b.update(build, reply=(
+            "The full-day observation window has not elapsed yet. I made no code change. "
+            "Leave the report in progress and check again tomorrow."
+        ))
+        row = self.b._row(build)
+        self.assertEqual(row["outcome"], "nothing_to_build")
+        self.assertTrue(row["nothing_built"])
+        self.assertFalse(self.b.report_eligible(report))
+
+    def test_studio_131_a_new_note_or_reopen_wakes_an_empty_report(self):
+        report = self.report()
+        build = self.start(report)["id"]
+        self.b.update(build, reply="I have no access to the Dieter connector here.")
+        self.assertEqual(self.b._row(build)["outcome"], "needs_live_data")
+        self.b.remember_report_state(build)
+        self.assertFalse(self.b.report_eligible(report))
+        self.studio.set_status(report, "in_progress", "a note from a chat")
+        self.assertTrue(self.b.report_eligible(report))
+
+    def test_studio_131_stale_stop_and_ready_next_phase_stay_eligible(self):
+        report = self.report()
+        stopped = self.start(report)["id"]
+        self.b._set(stopped, status="stopped")
+        self.assertTrue(self.b.report_eligible(report))
+
+        other = self.report()
+        build = self.start(other)["id"]
+        self.b.update(build, reply="I made no code change. The next phase is ready to start.")
+        self.assertFalse(self.b._row(build)["nothing_built"])
+        self.assertTrue(self.b.report_eligible(other))
+
+    def test_studio_139_two_plan_phases_complete_in_one_build(self):
+        report = self.report()
+        build = self.start(report)["id"]
+        phases = [{"key": "intake", "title": "Shared intake"},
+                  {"key": "runner", "title": "Runner continuation"},
+                  {"key": "live", "title": "Live check"}]
+        self.assertEqual(self.b.record_phase_reply(build, phases, ["intake", "runner"], "live"), "")
+        progress = self.b.plan_progress(report)
+        self.assertEqual((progress["completed"], progress["total"], progress["next_phase"]), (2, 3, "live"))
+        ids = self.db.connect().execute(
+            "SELECT DISTINCT completed_build_id FROM studio_build_phases WHERE completed_build_id IS NOT NULL"
+        ).fetchall()
+        self.assertEqual([row[0] for row in ids], [build])
+
+    def test_studio_139_phase_progress_survives_a_stopped_build(self):
+        report = self.report()
+        first = self.start(report)["id"]
+        phases = [{"key": "one", "title": "One"}, {"key": "two", "title": "Two"}]
+        self.assertEqual(self.b.record_phase_reply(first, phases, ["one"], "two"), "")
+        self.b._set(first, status="stopped")
+        second = self.start(report, area="b")["id"]
+        self.assertEqual(self.b.record_phase_reply(second, None, ["two"], None), "")
+        self.assertEqual(self.b.plan_progress(report)["completed"], 2)
+
+    def test_studio_139_rejects_unknown_or_out_of_order_phase(self):
+        report = self.report()
+        build = self.start(report)["id"]
+        phases = [{"key": "one", "title": "One"}, {"key": "two", "title": "Two"}]
+        self.assertIn("order", self.b.record_phase_reply(build, phases, ["two"], "one"))
+        self.assertIn("unknown", self.b.record_phase_reply(build, None, ["missing"], "one"))
+        self.assertEqual(self.b.plan_progress(report)["completed"], 0)
+
+    def test_empty_runs_are_capped_at_two_an_hour(self):
+        report = self.report()
+        for _ in range(2):
+            build = self.start(report, area=f"x{_}")["id"]
+            self.b._set(build, status="replied", outcome="needs_curtis")
+        self.db.connect().execute("UPDATE dieter_chat_builds SET report_state = 'old'")
+        self.db._commit()
+        self.assertFalse(self.b.report_eligible(report))
+
+    def test_studio_138_build_notes_do_not_wake_an_empty_project(self):
+        project = self.db.add_project("Project", "Made-up project")
+        before = self.b.project_state(project)
+        self.db.add_note(project, "Claude: Too early to recheck.", source_build_id=321)
+        self.assertEqual(self.b.project_state(project), before)
+        self.db.add_note(project, "A new note from outside the build")
+        self.assertNotEqual(self.b.project_state(project), before)
+
+    # 5. reports are never hard-deleted
+    def test_deleting_a_report_is_soft_and_restorable(self):
+        report = self.report()
+        self.studio.delete(report, by="someone")
+        self.assertIsNone(self.studio.report(report))
+        self.assertEqual(self.studio.counts()["active"], 0)
+        self.assertEqual(self.studio.deleted_info(report)["deleted_by"], "someone")
+        self.assertEqual(len(self.db.connect().execute("SELECT id FROM app_feedback_reports").fetchall()), 1)
+        self.studio.restore(report)
+        self.assertIsNotNone(self.studio.report(report))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,7 +25,7 @@ def stream(segments):
 
 
 class FrozenDetectorTests(unittest.TestCase):
-    def test_the_frozen_copy_is_unchanged(self):
+    def test_studio_051_frozen_detector_is_unchanged(self):
         digest = hashlib.sha256((ROOT / "apps/trainer/capstone_v13.py").read_bytes()).hexdigest()
         self.assertEqual(digest, FROZEN_SHA256, "apps/trainer/capstone_v13.py is frozen for the capstone: "
                          "change apps/trainer/speed.py instead")
@@ -38,6 +38,12 @@ class FrozenDetectorTests(unittest.TestCase):
         reps = stream([(900, 2.9)] + [(79, 400 / 79), (90, 2.2)] * 8 + [(600, 2.8)])
         self.assertEqual([e["kind"] for e in capstone_v13.find_efforts(*reps)[0]], ["400"] * 8)
         self.assertEqual(capstone_v13.find_efforts(*stream([(3000, 2.8)]))[0], [])
+
+    def test_studio_052_capstone_plan_has_only_h1_and_h2(self):
+        plan = (ROOT / "docs/capstone_plan.md").read_text()
+        self.assertIn("Claim narrowed to H1 + H2", plan)
+        self.assertIn("leg load not validated against fatigue", plan)
+        self.assertNotIn("| H3 |", plan)
 
 
 class LabelTests(unittest.TestCase):
@@ -85,7 +91,7 @@ class LabelTests(unittest.TestCase):
         self.assertEqual([r["workout_id"] for r in page["waiting"]], [b])
         self.assertEqual(page["done"][0]["label"]["rep_metres"], 100)
 
-    def test_the_page_shows_no_dieter_numbers(self):
+    def test_studio_050_blind_label_page_shows_no_dieter_numbers(self):
         a = self.run_on("2026-01-15", "111")
         self.store.queue_runs(["111"])
         run = self.store.page()["waiting"][0]
@@ -134,7 +140,7 @@ class LabelTests(unittest.TestCase):
         with self.assertRaises(labels.Invalid):
             self.store.queue_day("2026-03-04")
 
-    def test_new_runs_do_not_create_labelling_chore_or_push(self):
+    def test_studio_096_new_runs_do_not_create_labelling_chore_or_push(self):
         from datetime import date
         from core.notify.store import NotifyStore
         notify = NotifyStore(self.db)

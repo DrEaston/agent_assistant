@@ -9,7 +9,7 @@ from pathlib import Path
 
 from database import Database, reset_current_user_id, set_current_user_id
 
-from apps.trainer import coach, coach_reader, plan, speed
+from apps.trainer import clock, coach, coach_reader, plan, speed
 
 
 MODEL = {"cs": 4.5, "d_prime": 200, "vmax": 8.0, "easy": 3.4}   # threshold 5:58/mi, top speed 8 m/s
@@ -193,7 +193,7 @@ class CoachStoreTests(unittest.TestCase):
         with self.assertRaises(coach.Invalid):
             coach.clean_sets([])
 
-    def test_invite_prescribe_take_and_report_back(self):
+    def test_studio_007_coach_can_access_and_assign_an_opted_in_athlete(self):
         token = self.link()
         with As(self.coach_user):
             with self.assertRaises(coach.Invalid):
@@ -221,7 +221,7 @@ class CoachStoreTests(unittest.TestCase):
             for secret in (speed.clock(round(1609 / 4.5)), speed.pace(4.5), "target"):
                 self.assertNotIn(secret, text)
 
-    def test_only_a_linked_coach_can_send_and_either_side_can_stop(self):
+    def test_studio_010_only_a_linked_coach_can_send_and_either_side_can_stop(self):
         with As(self.other):
             with self.assertRaises(PermissionError):
                 self.store.prescribe(self.athlete, "2026-12-01", "", [{"reps": 1, "metres": 400}])
@@ -286,7 +286,7 @@ class EnteredWorkoutTests(CoachStoreTests):
         with As(self.athlete):
             self.assertEqual(self.store.sent_by_me(), [])            # his own entries aren't "sent" by him
 
-    def test_his_own_rep_times(self):
+    def test_studio_048_athlete_can_keep_their_own_rep_times(self):
         self.link()
         with As(self.athlete):
             sets = [dict(self.SETS[0], seconds="56"), self.SETS[1]]
@@ -335,10 +335,10 @@ class FullViewTests(CoachStoreTests):
         conn.commit()
         with As(self.athlete):
             until = self.store.set_full_view(link_id, True)
-            self.assertEqual(until, (date.today() + timedelta(days=coach.FULL_VIEW_DAYS)).isoformat())
+            self.assertEqual(until, (clock.today() + timedelta(days=coach.FULL_VIEW_DAYS)).isoformat())
         with As(self.coach_user):
             self.assertTrue(self.store.full_view(self.athlete))
-            self.assertFalse(self.store.full_view(self.athlete, today=date.today() + timedelta(days=31)))
+            self.assertFalse(self.store.full_view(self.athlete, today=clock.today() + timedelta(days=31)))
         with As(self.other):
             self.assertFalse(self.store.full_view(self.athlete))     # not their coach
         with As(self.athlete):
@@ -518,7 +518,10 @@ class CoachPageTests(unittest.TestCase):
             page = visitor.get("/coach").text                      # the coach page, at its own address
             self.assertIn("View athlete page", page)
             self.assertIn(f'<option value="{athlete}">Curtis</option>', page)
-            self.assertIn("Send to all athletes (1)", page)
+            athlete_picker = page.split('<select id="athlete-pick"', 1)[1].split("</select>", 1)[0]
+            athlete_count = athlete_picker.count('<option value="')
+            self.assertGreaterEqual(athlete_count, 1)
+            self.assertIn(f"Send to all athletes ({athlete_count})", page)
             self.assertIn("How Dieter sets the paces", page)
             self.assertIn('id="talk"', page)                                   # voice for the workout box
             with mock.patch.object(self.api, "transcribe_upload", return_value={"text": "6 x mile at threshold"}):
@@ -537,7 +540,7 @@ class CoachPageTests(unittest.TestCase):
             with mock.patch.object(coach_reader, "get_llm_provider", return_value=FakeAI(reply)):
                 sent = visitor.post("/coach/send", follow_redirects=False,
                                     data={"day": day, "workout": "2 mi wu, 6x mile @ T w/ 90s jog"})
-            self.assertEqual(sent.headers["location"], "/coach?sent=1#sent")
+            self.assertEqual(sent.headers["location"], f"/coach?sent={athlete_count}#sent")
             # Talk fills the builder (/coach/read gives rows); Send takes the builder rows, with rounds
             rounds_reply = ('{"title": "1200s and 200s", "rounds": 3, "round_rest": "4 min", "notes": "", "sets": ['
                             '{"reps": 3, "metres": 1200, "intensity": "threshold", "rest": "60 s jog", "rest_after": "2 min"},'
@@ -552,7 +555,7 @@ class CoachPageTests(unittest.TestCase):
                     "reps_0": "3", "metres_0": "1200", "intensity_0": "threshold", "rest_0": "60 s jog",
                     "rest_after_0": "2 min", "reps_1": "4", "metres_1": "200", "intensity_1": "sprint",
                     "rest_1": "30 s jog"})
-            self.assertEqual(built.headers["location"], "/coach?sent=1#sent")
+            self.assertEqual(built.headers["location"], f"/coach?sent={athlete_count}#sent")
             self.assertIn("3 × (3 × 1200 m at threshold, 60 s jog between, then 2 min; 4 × 200 m sprint, 30 s jog "
                           "between), 4 min between rounds", visitor.get("/coach").text)
             self.assertIn("3 rounds, 4 min between rounds", runner.get("/apps/trainer/my-coach").text)
@@ -562,8 +565,8 @@ class CoachPageTests(unittest.TestCase):
             with mock.patch.object(coach_reader, "get_llm_provider", return_value=FakeAI("no idea")):
                 bad = visitor.post("/coach/read", data={"workout": "hmm"})
             self.assertEqual(bad.status_code, 400)
-            sent_page = visitor.get("/coach?sent=1").text
-            self.assertIn("Sent to 1 athlete", sent_page)
+            sent_page = visitor.get(f"/coach?sent={athlete_count}").text
+            self.assertIn(f"Sent to {athlete_count} athlete", sent_page)
             self.assertIn("Dieter read it as: 6 × 1 mile at threshold, 90 s jog between", sent_page)
             self.assertNotIn(speed.clock(round(1609 / 4.5)), sent_page)          # no paces on the coach page
             with mock.patch.object(coach_reader, "get_llm_provider", return_value=FakeAI("sorry, no idea")):

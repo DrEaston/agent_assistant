@@ -12,6 +12,7 @@ from core.chat.store import ChatStore
 from database import Database, reset_current_user_id, set_current_user_id
 from apps.assistant.board import Board
 from apps.assistant.repos import Repos
+from core.usage_monitor import UsageMonitor
 
 
 class CodexLaneTests(unittest.TestCase):
@@ -39,7 +40,7 @@ class CodexLaneTests(unittest.TestCase):
     def queue(self, name):
         return self.b.start(self.chats.create(name)["id"], "work")["id"]
 
-    def test_paused_claude_and_a_live_worker_hand_builds_to_codex_one_at_a_time(self):
+    def test_studio_072_paused_claude_hands_builds_to_codex_one_at_a_time(self):
         self.alive()
         self.b.pause_for_limit(1, time.time() + 7200)
         first, second = self.queue("a"), self.queue("b")
@@ -114,7 +115,7 @@ class CodexLaneTests(unittest.TestCase):
         self.assertEqual(self.b._row(later)["status"], "queued")
         self.assertEqual(self.b.codex_checkin(), build)
 
-    def test_start_now_stays_with_claude_while_background_defaults_to_codex(self):
+    def test_studio_086_start_now_uses_claude_and_background_uses_codex(self):
         self.b.set_setting(1, "codex_seen", time.time())
         self.assertIsNone(self.b.codex_checkin())
         self.assertEqual(len(self.dispatched), 0)
@@ -131,6 +132,67 @@ class CodexLaneTests(unittest.TestCase):
         self.b.set_setting(1, "codex_paused_until", time.time() + 3600)
         paused = self.b.start(self.chats.create("paused")["id"], "work", report_id=6, idle=True)
         self.assertEqual((paused["status"], paused["model"]), ("starting", "claude"))
+
+    def test_studio_110_claude_waits_when_weekly_usage_is_ahead(self):
+        now = time.time()
+        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
+            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
+            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
+            "remaining_percent": 20, "reset_at": now + 4 * 86400,
+        })
+        build = self.b.start(self.chats.create("paced")["id"], "work")
+        self.assertEqual((build["status"], build["model"]), ("queued", "claude"))
+        self.assertIn("weekly allowance pace", build["say"])
+        self.assertFalse(self.b.idle_room(1))
+        self.assertIn("weekly allowance pace", self.b.always_on(1)["paused"])
+
+    def test_paced_claude_hands_queued_work_to_codex(self):
+        """Dec 9: three builds sat queued for Claude's weekly pace while Codex was idle."""
+        self.alive()
+        now = time.time()
+        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
+            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
+            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
+            "remaining_percent": 20, "reset_at": now + 4 * 86400,
+        })
+        build = self.b.start(self.chats.create("paced")["id"], "work")
+        self.assertEqual(build["status"], "queued")
+        self.assertIn("Codex takes this one", build["say"])
+        self.b.drain(1)
+        self.assertEqual(self.b.codex_checkin(), build["id"])
+
+    def test_claude_runs_when_weekly_usage_is_on_pace(self):
+        now = time.time()
+        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
+            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
+            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
+            "remaining_percent": 80, "reset_at": now + 4 * 86400,
+        })
+        build = self.b.start(self.chats.create("paced")["id"], "work")
+        self.assertEqual((build["status"], build["model"]), ("starting", "claude"))
+
+    def test_missing_or_stale_weekly_usage_does_not_block_claude(self):
+        self.assertTrue(self.b.claude_on_weekly_pace(1))
+        now = time.time()
+        UsageMonitor(self.db, clock=lambda: now - 2 * 86400).record_snapshot(1, {
+            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
+            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
+            "remaining_percent": 1, "reset_at": now + 4 * 86400,
+        })
+        self.assertTrue(self.b.claude_on_weekly_pace(1))
+
+    def test_studio_112_old_manual_reading_allows_one_claude_build(self):
+        now = time.time()
+        UsageMonitor(self.db, clock=lambda: now - 7 * 3600).record_snapshot(1, {
+            "provider": "anthropic", "source_kind": "manual_quick", "product": "claude_code",
+            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
+            "remaining_percent": 1, "reset_at": now + 4 * 86400,
+        })
+        self.assertTrue(self.b.claude_on_weekly_pace(1))  # unknown, nothing running: one may start
+        self.b._conn().execute(
+            "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, model) "
+            "VALUES (1, 1, 'x', 'working', ?, ?, 'claude')", (now, now))
+        self.assertFalse(self.b.claude_on_weekly_pace(1))  # one is already going
 
     def test_claude_first_switch_keeps_background_on_claude(self):
         self.alive()
@@ -216,6 +278,21 @@ class CodexLaneTests(unittest.TestCase):
         build = self.b.start(self.chats.create("connector")["id"], "work", report_id=report, idle=True)
         self.assertIsNone(self.b.codex_work({"dieter_repo": True})["build"])
         self.assertEqual(self.b.codex_work({"dieter_repo": True, "dieter_connector": True})["build"], build["id"])
+
+    def test_studio_139_report_pc_work_goes_to_a_pc_worker(self):
+        # A report whose next step needs his PC runs on the laptop worker's Dieter checkout, never Claude in the cloud.
+        report = self.db.connect().execute(
+            "INSERT INTO app_feedback_reports (user_id, title, raw_feedback, status) VALUES (1, 'r', 'd', 'in_progress')"
+        ).lastrowid
+        self.db.connect().execute(
+            "CREATE TABLE IF NOT EXISTS studio_execution_requirements (report_id INTEGER PRIMARY KEY, requirements_json TEXT)"
+        )
+        self.db.connect().execute("INSERT INTO studio_execution_requirements VALUES (?, ?)", (report, '["pc_repo"]'))
+        self.db._commit()
+        self.b.set_setting(1, "codex_seen", time.time())
+        build = self.b.start(self.chats.create("pc")["id"], "work", report_id=report, idle=True)
+        self.assertFalse(self.b.can_run(self.b._row(build["id"]), "claude"))
+        self.assertEqual(self.b.codex_work({"dieter_repo": True})["build"], build["id"])
 
 
 if __name__ == "__main__":

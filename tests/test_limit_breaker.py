@@ -49,7 +49,7 @@ class LimitBreakerTests(unittest.TestCase):
         self.b._set(build, created_at=time.time() - after)
         self.b.update(build, status="failed", reply="Claude Code didn't finish this one.")
 
-    def test_three_fast_failures_in_a_row_are_the_limit_and_go_to_codex(self):
+    def test_studio_077_three_fast_failures_hand_work_to_codex(self):
         self.b.set_setting(1, "codex_seen", time.time())
         a, b, c = self.queue("a"), self.queue("b"), self.queue("c")
         self.fail(a)
@@ -140,22 +140,22 @@ class HoldBuildSystemTests(unittest.TestCase):
         raw = re.search(r"BUILD_SYSTEM: '([^']+)'", text).group(1)
         return re.compile(raw.replace("\\\\", "\\"))
 
-    def test_build_system_paths_are_held(self):
+    def test_safety_workflows_are_held(self):
         held = self.pattern()
-        for path in (".github/scripts/dieter_chat.py", ".github/workflows/deploy.yml", "core/chat/builds.py",
-                     "scripts/codex_build_worker.py", "scripts/install_codex_worker.ps1", "docs/build_prompt.md",
-                     "docs/build_prompt_repo.md"):
+        for path in (".github/workflows/deploy.yml", ".github/workflows/undo.yml", ".github/workflows/automerge.yml"):
             self.assertTrue(held.search(path), path)
 
-    def test_ordinary_changes_still_merge_themselves(self):
+    def test_build_system_changes_merge_themselves_now(self):
+        """Curtis, Dec 8: turn off merge approvals; only the ship-and-roll-back workflows still wait for him."""
         held = self.pattern()
-        for path in ("apps/trainer/legload.py", "core/chat/routes.py", "docs/claude_runs.md", "tests/test_x.py",
-                     "scripts/other.py"):
+        for path in ("core/chat/builds.py", "scripts/codex_build_worker.py", "scripts/install_codex_worker.ps1",
+                     "docs/build_prompt.md", ".github/scripts/dieter_chat.py", ".github/workflows/ci.yml",
+                     "apps/trainer/legload.py", "core/chat/routes.py", "docs/claude_runs.md", "tests/test_x.py"):
             self.assertFalse(held.search(path), path)
 
     def test_every_agent_is_told(self):
         for name in ("CLAUDE.md", "AGENTS.md"):
-            self.assertIn("core/chat/builds.py", (ROOT / name).read_text(encoding="utf-8"), name)
+            self.assertIn("undo.yml", (ROOT / name).read_text(encoding="utf-8"), name)
 
 
 class WorkerSelfTestTests(unittest.TestCase):

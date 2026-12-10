@@ -7,7 +7,7 @@ from core.reviews import Invalid as ReviewInvalid
 from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_minutes, whole_number
 from database import get_current_user_id
 
-from . import merges, routes
+from . import health, merges, routes
 from .store import PRIORITIES, STATUSES, Invalid
 
 
@@ -73,11 +73,21 @@ def get_report(args):
 def set_status(args):
     _admin()
     report = _report(args.get("report_id"))
-    status = args.get("status") or "done"
+    status = args.get("status")
+    note = (args.get("note") or "").strip()[:3000]
+    if not status:
+        # A note on its own keeps the report's status (Dec 9: notes without a status were closing open reports).
+        if not note:
+            raise ToolError("Give a status, a note, or both.")
+        result = routes.store().add_note(report["id"], note, "status")
+        return dict(_brief(routes.store().report(report["id"])), **result)
     if status not in STATUSES:
         raise ToolError(f"status is one of: {', '.join(STATUSES)}.")
-    routes.store().set_status(report["id"], status, (args.get("note") or "").strip()[:3000])
-    return _brief(routes.store().report(report["id"]))
+    try:
+        result = routes.store().set_status(report["id"], status, note)
+    except Invalid as exc:
+        raise ToolError(str(exc))
+    return dict(_brief(routes.store().report(report["id"])), **result)
 
 
 def _store_call(fn):
@@ -211,15 +221,25 @@ def request_change(args):
         raise ToolError(f"priority is one of: {', '.join(PRIORITIES)}.")
     if after is not None and not isinstance(after, list):
         raise ToolError("after is a list of report numbers, e.g. [63].")
-    report_id = db.add_app_feedback_report(title=f"[{who}] {title}", area=area, page_url="",
-                                           page_title=f"Request from {who}", reporter_name=f"{who} (for Curtis)",
-                                           reporter_email="", raw_feedback="\n".join(parts))
-    if priority or after:
+    from . import intake
+    full_title, detail = f"[{who}] {title}", "\n".join(parts)
+
+    def create():
+        return db.add_app_feedback_report(title=full_title, area=area, page_url="",
+                                          page_title=f"Request from {who}", reporter_name=f"{who} (for Curtis)",
+                                          reporter_email="", raw_feedback=detail)
+
+    result = _store_call(lambda: intake.file_request(
+        routes.store(), title=full_title, detail=detail, area=area, source=who.lower(), create=create,
+        add_to=args.get("add_to"), new_anyway=args.get("new_anyway", ""),
+        parallel_ok=args.get("parallel_ok", ""), needs_ok=args.get("needs_ok") or []))
+    if not result.get("created"):
+        return result
+    report_id = result["report_id"]
+    if priority or after is not None:
         _store_call(lambda: routes.store().set_order(report_id, priority=priority, after=after))
-    return {"report_id": report_id, "status": "open", "url": site_url(f"{routes.BASE}/{report_id}"),
-            "message": "Sent to Dieter Studio. Claude Code builds from Studio: it works out where the change goes, "
-                       "asks Curtis if anything is unclear, and opens a pull request he merges. studio_get_report "
-                       "shows its progress."}
+    result.update(status="open", url=site_url(f"{routes.BASE}/{report_id}"))
+    return result
 
 
 REPORT_ID = {"report_id": {"type": "integer", "description": "From studio_list_reports."}}
@@ -265,6 +285,15 @@ def recent_errors(args):
     return {"errors": errors.recent(max(1, min(int(args.get("limit") or 30), 200)))}
 
 
+def health_diagnostic(args):
+    """Admin-only live validation for Studio's production health system."""
+    _admin()
+    try:
+        return health.run_diagnostic(routes.store(), args.get("action"))
+    except ValueError as exc:
+        raise ToolError(str(exc))
+
+
 def tools():
     return ToolSet("studio", [
         Tool("studio_list_reports", "Studio reports",
@@ -279,6 +308,12 @@ def tools():
              "Errors on the live site (pages and tools), newest first: when, where, the kind of error, a code-level "
              "message, and the lines of code it went through. Use it to find why something failed.", recent_errors,
              {"limit": {"type": "integer", "minimum": 1, "maximum": 200}}, read_only=True),
+        Tool("studio_health_diagnostic", "Run Studio health diagnostics",
+             "Claude Code only: validate the live health system after a deploy. run_all enables and runs all ten "
+             "production checks. Call fake_fail twice to prove one incident is reused, then fake_recover to prove "
+             "that incident closes. This never sends a phone push or uses real-user canary data.", health_diagnostic,
+             {"action": {"type": "string", "enum": ["run_all", "fake_fail", "fake_recover"]}},
+             ("action",)),
         Tool("studio_ready_to_merge", "Tell him a change is ready to merge",
              "Claude Code: after a pull request you opened passes its tests, tell Curtis it's ready to merge. It goes "
              "in For you with a push to his phone, and leaves by itself once merged or closed. pull_request: its "
@@ -304,7 +339,8 @@ def tools():
              "Once the fix is live, check it yourself on the live site (the tools it changed, studio_recent_errors), "
              "then mark it done with a short note: what changed, what you checked, and \"reopen if ...\". Curtis "
              "doesn't do checks (Dec 3, 2026): if part of it can't be checked from here, still mark it done and say "
-             "what wasn't verified. in_progress while working on it; open to put it back.", set_status,
+             "what wasn't verified. in_progress while working on it; open to put it back. Leave status out to "
+             "add a note without changing the status.", set_status,
              dict(REPORT_ID, status={"type": "string", "enum": list(STATUSES)}, note={"type": "string"}),
              ("report_id",)),
         Tool("studio_list_conversations", "Ask Dieter conversations",
@@ -333,7 +369,12 @@ def tools():
               "assistant": {"type": "string", "enum": list(ASSISTANTS), "description": "Who is sending: you."},
               "priority": {"type": "string", "enum": list(PRIORITIES), "description": "Optional, if he said: high, "
                                                                                        "normal (default) or low."},
-              "after": AFTER},
+              "after": AFTER,
+              "add_to": {"type": "integer", "description": "A duplicate candidate to add this request to."},
+              "new_anyway": {"type": "string", "description": "Why this is different from likely matches."},
+              "parallel_ok": {"type": "string", "description": "Why it can safely run beside work in its area."},
+              "needs_ok": {"type": "array", "items": {"type": "string", "enum": ["money", "delete", "looks"]},
+                           "description": "Sensitive effects Curtis must approve before a build starts."}},
              ("title", "what", "done_when", "assistant")),
         Tool("studio_ask", "Ask Curtis a question on a Studio report",
              "When a report needs him to decide something (a plan's open decisions, a choice that changes how a page "

@@ -1,0 +1,70 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Injury history{% endblock %}
+{% block content %}
+{% call ui.page_header("Injury history", crumbs=(("Dieter", "/"),), tabs=tabs, current=current,
+  sub="Your private symptom evidence beside your training") %}{% endcall %}
+<main class="wrap stack">
+  {% if saved %}{% call ui.banner("ok") %}{% if saved == "episode" %}Episode added.{% elif saved == "grouped" %}Observation grouped.{% else %}Correction saved; the original remains in the audit trail.{% endif %}{% endcall %}{% endif %}
+  {% call ui.banner("info") %}This is a record of what was reported and when. Missing reports do not mean there were no symptoms, and timing does not show that training caused a symptom.{% endcall %}
+
+  {% call ui.section("Episodes") %}
+  <div class="card stack">
+    {% for episode in history.episodes %}
+    <div class="list-row">
+      <span class="grow"><strong>{{ episode.title }}</strong><br><span class="small muted">{{ episode.laterality|capitalize if episode.laterality != "unknown" }}{% if episode.body_location %} {{ episode.body_location }}{% endif %} · {{ episode.status|capitalize }}</span></span>
+      <span class="small num">{{ episode.first_observed or "Date uncertain" }}{% if episode.last_observed and episode.last_observed != episode.first_observed %}<br>to {{ episode.last_observed }}{% endif %}</span>
+    </div>
+    {% else %}<p class="muted">No episodes have been grouped yet. Observations can still appear below.</p>{% endfor %}
+    <details>
+      <summary class="button quiet">Add an episode</summary>
+      <form method="post" action="/apps/trainer/injuries/episodes" class="stack gap-above">
+        <label>Plain name<input name="title" required placeholder="For example, left arch soreness"></label>
+        <label>Body location<input name="body_location"></label>
+        <label>Side<select name="laterality"><option value="unknown">Unknown</option><option value="left">Left</option><option value="right">Right</option><option value="both">Both</option><option value="midline">Midline</option></select></label>
+        <button class="primary" type="submit">Add episode</button>
+      </form>
+    </details>
+  </div>
+  {% endcall %}
+
+  {% call ui.section("Timeline") %}
+  <div class="stack">
+    {% for event in events %}
+      {% if event.kind == "activity" %}{% set a = event.activity %}
+      <article class="card">
+        <div class="spread"><strong>{{ a.title or a.sport|capitalize }}</strong>{{ ui.tag("Training", "info") }}</div>
+        <p class="small muted">{{ event.at }}{% if a.duration_seconds %} · {{ (a.duration_seconds / 60)|round|int }} min{% endif %}{% if a.distance_meters %} · {{ (a.distance_meters / 1609.344)|round(1) }} mi{% endif %}</p>
+      </article>
+      {% else %}{% set o = event.evidence %}
+      <article class="card stack" id="observation-{{ o.id }}">
+        <div class="spread"><strong>{{ o.body_location|capitalize if o.body_location else "Symptom observation" }}{% if o.laterality != "unknown" %} · {{ o.laterality }}{% endif %}</strong>{{ ui.tag(o.trend|replace("_", " ")|capitalize, "warn" if o.trend == "worsening" else "ok" if o.trend in ("improving", "resolved") else "") }}</div>
+        <p>“{{ o.original_text }}”</p>
+        <p class="small muted">Observed {{ o.observed_start or "at an uncertain time" }}{% if o.observed_precision != "instant" %} · {{ o.observed_precision|replace("_", " ") }}{% endif %}{% if o.reported_at and o.reported_at != o.observed_start %}<br>Reported {{ o.reported_at }}{% endif %}{% if o.uncertainty %}<br>Uncertainty: {{ o.uncertainty }}{% endif %}</p>
+        {% if o.intervention_text %}<p class="small"><strong>Intervention:</strong> {{ o.intervention_text }}</p>{% endif %}
+        {% if o.response_text %}<p class="small"><strong>Response:</strong> {{ o.response_text }}</p>{% endif %}
+        {% for link in o.workout_links %}<p class="small muted">Linked training {{ link.workout_id }} · {{ link.link_basis|replace("_", " ") }} link</p>{% endfor %}
+        <details><summary>Group or correct this observation</summary>
+          <form method="post" action="/apps/trainer/injuries/{{ o.id }}/group" class="inline-form gap-above">
+            <select name="episode_id"><option value="">No episode</option>{% for episode in history.episodes %}<option value="{{ episode.id }}"{% if o.episode_id == episode.id %} selected{% endif %}>{{ episode.title }}</option>{% endfor %}</select>
+            <button type="submit">Save group</button>
+          </form>
+          <form method="post" action="/apps/trainer/injuries/{{ o.id }}/correct" class="stack gap-above">
+            <label>Correct statement<textarea class="short" name="original_text" required>{{ o.original_text }}</textarea></label>
+            <label>Observed date or time<input name="observed_start" value="{{ o.observed_start or '' }}" placeholder="YYYY-MM-DD or ISO date/time"></label>
+            <label>Body location<input name="body_location" value="{{ o.body_location }}"></label>
+            <label>Side<select name="laterality">{% for value in ("unknown", "left", "right", "both", "midline") %}<option value="{{ value }}"{% if o.laterality == value %} selected{% endif %}>{{ value|capitalize }}</option>{% endfor %}</select></label>
+            <label>Symptom<input name="symptom" value="{{ o.symptom }}"></label>
+            <label>Trend<select name="trend">{% for value in ("unknown", "new", "improving", "unchanged", "worsening", "resolved") %}<option value="{{ value }}"{% if o.trend == value %} selected{% endif %}>{{ value|capitalize }}</option>{% endfor %}</select></label>
+            <label>Context<select name="context">{% for value in ("unknown", "rest", "start", "during", "end", "after", "next_morning") %}<option value="{{ value }}"{% if o.context == value %} selected{% endif %}>{{ value|replace("_", " ")|capitalize }}</option>{% endfor %}</select></label>
+            <input type="hidden" name="episode_id" value="{{ o.episode_id or '' }}">
+            <button type="submit">Save correction</button>
+          </form>
+        </details>
+      </article>
+      {% endif %}
+    {% else %}{{ ui.empty("No injury observations yet. When you tell Dieter about a symptom, it will appear here with the training around it.") }}{% endfor %}
+  </div>
+  {% endcall %}
+</main>
+{% endblock %}

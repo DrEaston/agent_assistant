@@ -16,7 +16,9 @@ import json
 import re
 from datetime import datetime, timedelta
 
-STATUSES = ("open", "in_progress", "needs_session", "waiting", "ready_for_review", "done")
+from . import regression_coverage
+
+STATUSES = ("open", "in_progress", "needs_session", "waiting", "watching", "ready_for_review", "done")
 STATUS_LABELS = {
     "open": "New",
     "triaged": "New",
@@ -24,10 +26,11 @@ STATUS_LABELS = {
     "in_progress": "In progress",
     "needs_session": "Needs a session on your laptop",
     "waiting": "Waiting on you",
+    "watching": "Watching",
     "ready_for_review": "Ready to check",
     "done": "Done",
 }
-ACTIVE = ("open", "triaged", "sent", "in_progress", "needs_session", "waiting", "ready_for_review")
+ACTIVE = ("open", "triaged", "sent", "in_progress", "needs_session", "waiting", "watching", "ready_for_review")
 PRIORITIES = ("high", "normal", "low")
 PRIORITY_LABELS = {"high": "High", "normal": "Normal", "low": "Low"}
 WHO = {"claude": "Claude", "chatgpt": "ChatGPT", "curtis": "Curtis"}
@@ -50,6 +53,24 @@ CREATE TABLE IF NOT EXISTS studio_execution_requirements (
     requirements_json TEXT DEFAULT '[]',
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS studio_deleted_reports (
+    report_id INTEGER PRIMARY KEY,
+    deleted_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    deleted_by TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS studio_report_delete_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TRIGGER IF NOT EXISTS studio_report_hard_delete_audit
+BEFORE DELETE ON app_feedback_reports
+BEGIN
+    INSERT INTO studio_report_delete_audit (report_id, action, actor)
+    VALUES (OLD.id, 'hard_delete', 'database');
+END;
 CREATE TABLE IF NOT EXISTS studio_report_order (
     report_id INTEGER PRIMARY KEY,
     priority TEXT DEFAULT 'normal',
@@ -66,6 +87,35 @@ CREATE TABLE IF NOT EXISTS studio_regressions (
     decided_by TEXT DEFAULT '',
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS studio_intake_metadata (
+    report_id INTEGER PRIMARY KEY,
+    source TEXT DEFAULT '',
+    new_anyway_reason TEXT DEFAULT '',
+    parallel_ok_reason TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS studio_approval_requirements (
+    report_id INTEGER NOT NULL,
+    approval_class TEXT NOT NULL,
+    state TEXT DEFAULT 'pending',
+    question_id INTEGER,
+    answer TEXT DEFAULT '',
+    approved_by TEXT DEFAULT '',
+    answered_at TEXT,
+    PRIMARY KEY (report_id, approval_class)
+);
+CREATE TABLE IF NOT EXISTS studio_deferred_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL,
+    source_build_id INTEGER NOT NULL,
+    action TEXT DEFAULT 'note',
+    note TEXT NOT NULL,
+    delivered_build_id INTEGER,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS studio_deferred_notes_pending
+ON studio_deferred_notes(report_id, delivered_build_id, id);
 CREATE TABLE IF NOT EXISTS studio_pictures (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     report_id INTEGER NOT NULL,
@@ -75,6 +125,30 @@ CREATE TABLE IF NOT EXISTS studio_pictures (
     data BLOB NOT NULL,
     added_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS studio_health_checks (
+    check_key TEXT PRIMARY KEY,
+    enabled INTEGER DEFAULT 0,
+    protected_report INTEGER NOT NULL,
+    last_run TEXT,
+    last_ok TEXT,
+    state TEXT DEFAULT 'not_run',
+    failure_started TEXT,
+    detail TEXT DEFAULT '',
+    incident_report INTEGER,
+    incident_updated_at TEXT,
+    lease_until TEXT,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS studio_health_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    check_key TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    evidence TEXT DEFAULT '',
+    incident_report INTEGER
+);
+CREATE INDEX IF NOT EXISTS studio_health_runs_finished ON studio_health_runs(finished_at);
 """
 
 MAX_PICTURES = 10  # per send
@@ -158,6 +232,12 @@ class StudioStore:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN action_label TEXT DEFAULT ''")
             if "destination_url" not in columns:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN destination_url TEXT DEFAULT ''")
+            # Report #123 is local-model work and must wait for the separate GPU worker.
+            conn.execute(
+                "INSERT INTO studio_execution_requirements (report_id, requirements_json, updated_at) "
+                "SELECT 123, '[\"needs_gpu\"]', CURRENT_TIMESTAMP FROM app_feedback_reports WHERE id = 123 "
+                "ON CONFLICT(report_id) DO UPDATE SET requirements_json = '[\"needs_gpu\"]', "
+                "updated_at = CURRENT_TIMESTAMP")
             self.db._commit()
             self._ready = True
         return conn
@@ -179,13 +259,17 @@ class StudioStore:
 
     def reports(self, which="active"):
         self.settle_waiting()
-        sql = "SELECT * FROM app_feedback_reports"
+        sql = "SELECT * FROM app_feedback_reports WHERE "
         params = ()
+        if which == "deleted":
+            sql += "id IN (SELECT report_id FROM studio_deleted_reports)"
+        else:
+            sql += "id NOT IN (SELECT report_id FROM studio_deleted_reports)"
         if which == "active":
-            sql += f" WHERE COALESCE(status, 'open') IN ({','.join('?' * len(ACTIVE))})"
+            sql += f" AND COALESCE(status, 'open') IN ({','.join('?' * len(ACTIVE))})"
             params = ACTIVE
         elif which == "done":
-            sql += " WHERE status = 'done'"
+            sql += " AND status = 'done'"
         sql += " ORDER BY created_at DESC, id DESC LIMIT 200"
         rows = self._conn().execute(sql, params).fetchall()
         order, questions, done = self._order_map(), self._open_question_counts(), self._done_ids()
@@ -199,7 +283,8 @@ class StudioStore:
 
     def report(self, report_id):
         self.settle_waiting()
-        row = self._conn().execute("SELECT * FROM app_feedback_reports WHERE id = ?", (report_id,)).fetchone()
+        row = self._conn().execute("SELECT * FROM app_feedback_reports WHERE id = ? AND id NOT IN "
+                                   "(SELECT report_id FROM studio_deleted_reports)", (report_id,)).fetchone()
         return self._shape(row, self._order_map(), self._open_question_counts(), self._done_ids()) if row else None
 
     def _order_map(self):
@@ -212,10 +297,12 @@ class StudioStore:
             "SELECT report_id, count(*) AS n FROM studio_questions WHERE answered_at IS NULL GROUP BY 1")}
 
     def _done_ids(self):
-        return {r[0] for r in self._conn().execute("SELECT id FROM app_feedback_reports WHERE status = 'done'")}
+        return {r[0] for r in self._conn().execute("SELECT id FROM app_feedback_reports WHERE status IN ('done', 'watching') "
+            "AND id NOT IN (SELECT report_id FROM studio_deleted_reports)")}
 
     def counts(self):
-        rows = self._conn().execute("SELECT COALESCE(status, 'open') AS status, count(*) AS n FROM app_feedback_reports GROUP BY 1")
+        rows = self._conn().execute("SELECT COALESCE(status, 'open') AS status, count(*) AS n FROM app_feedback_reports "
+            "WHERE id NOT IN (SELECT report_id FROM studio_deleted_reports) GROUP BY 1")
         counts = {"active": 0, "done": 0}
         for row in rows:
             counts["done" if row["status"] == "done" else "active"] += row["n"]
@@ -242,7 +329,7 @@ class StudioStore:
         report["old_plan"] = report.get("audit_plan") or ""
         report["created"] = str(report.get("created_at") or "")[:10]
         report["age_days"] = _days_since(report.get("created_at"))
-        report["stale"] = status in ACTIVE and status not in ("ready_for_review", "waiting") and \
+        report["stale"] = status in ACTIVE and status not in ("ready_for_review", "waiting", "watching") and \
             _days_since(report.get("updated_at") or report.get("created_at")) >= STALE_DAYS
         placed = (order or {}).get(report["id"]) or {"priority": "normal", "after": []}
         report["priority"] = placed["priority"]
@@ -258,13 +345,93 @@ class StudioStore:
 
     # ------------------------------------------------------------ changes
 
-    def set_status(self, report_id, status, note=""):
+    def _active_build(self, report_id):
+        """The report build whose immutable input must not be changed by a new note."""
+        try:
+            row = self._conn().execute(
+                "SELECT id, status FROM dieter_chat_builds WHERE report_id = ? "
+                "AND status IN ('starting', 'working') ORDER BY id DESC LIMIT 1", (int(report_id),)).fetchone()
+        except Exception:
+            return None  # Studio can be initialized before the additive build tables.
+        return dict(row) if row else None
+
+    def add_note(self, report_id, note, action="note"):
+        """Append a report note, deferring delivery when a build already has its input snapshot."""
+        note = str(note or "").strip()
+        if not note:
+            raise Invalid("Give a note.")
+        active = self._active_build(report_id)
+        self.db.append_app_feedback_report_action(report_id, action, note,
+                                                   details={"build_id": active["id"]} if active else None)
+        if active:
+            self._conn().execute(
+                "INSERT INTO studio_deferred_notes (report_id, source_build_id, action, note) VALUES (?, ?, ?, ?)",
+                (int(report_id), active["id"], str(action or "note")[:60], note[:3000]))
+            self._commit()
+        return {"saved_for_next_build": bool(active),
+                "message": "saved for the next build." if active else "saved."}
+
+    def set_status(self, report_id, status, note="", internal_transition=False):
         if status not in STATUSES:
             raise ValueError(status)
+        if status == "done" and not regression_coverage.has_disposition(report_id):
+            raise Invalid(
+                f"Studio #{report_id} cannot be marked done until the deployed "
+                "tests/studio_regressions.json has its report-numbered test or disposition.")
+        active = None if internal_transition else self._active_build(report_id)
+        if active:
+            result = self.add_note(report_id, note or f"Requested {STATUS_LABELS[status]}.", "status")
+            result["status_unchanged"] = True
+            return result
         self._conn().execute("UPDATE app_feedback_reports SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                              (status, report_id))
         self._commit()
         self.db.append_app_feedback_report_action(report_id, "status", note or f"Marked {STATUS_LABELS[status]}.")
+        return {"saved_for_next_build": False, "message": "saved.", "status_unchanged": False}
+
+    def save_intake_metadata(self, report_id, source="", new_anyway_reason="", parallel_ok_reason=""):
+        self._conn().execute(
+            "INSERT OR REPLACE INTO studio_intake_metadata "
+            "(report_id, source, new_anyway_reason, parallel_ok_reason) VALUES (?, ?, ?, ?)",
+            (int(report_id), _clean(source, 40), _clean(new_anyway_reason, 500),
+             _clean(parallel_ok_reason, 500)))
+        self._commit()
+
+    def require_approvals(self, report_id, classes, asked_by=""):
+        """Record sensitive-work gates and create one reusable question for each class."""
+        labels = {
+            "money": ("May this work spend money?", ["Yes, approve spending", "No, do not spend"]),
+            "delete": ("May this work delete data?", ["Yes, approve deletion", "No, keep the data"]),
+            "looks": ("May this work change how the page looks?", ["Yes, approve the appearance change",
+                                                                     "No, keep its current appearance"]),
+        }
+        saved = []
+        for approval_class in classes:
+            row = self._conn().execute(
+                "SELECT * FROM studio_approval_requirements WHERE report_id = ? AND approval_class = ?",
+                (int(report_id), approval_class)).fetchone()
+            if row:
+                saved.append(dict(row))
+                continue
+            question, options = labels[approval_class]
+            self._conn().execute(
+                "INSERT INTO studio_approval_requirements (report_id, approval_class) VALUES (?, ?)",
+                (int(report_id), approval_class))
+            self._commit()
+            q = self.ask(report_id, question, options, options[0],
+                         "This approval must come from Curtis before a build can start.", asked_by)
+            self._conn().execute(
+                "UPDATE studio_approval_requirements SET question_id = ? WHERE report_id = ? AND approval_class = ?",
+                (q["id"], int(report_id), approval_class))
+            self._commit()
+            saved.append({"report_id": int(report_id), "approval_class": approval_class,
+                          "state": "pending", "question_id": q["id"]})
+        return saved
+
+    def pending_approvals(self, report_id):
+        return [dict(r) for r in self._conn().execute(
+            "SELECT * FROM studio_approval_requirements WHERE report_id = ? AND state != 'approved' "
+            "ORDER BY approval_class", (int(report_id),))]
 
     def add_pictures(self, report_id, files):
         """Keep pictures on the report, in order. files: [(filename, content_type, bytes)]. Returns how many."""
@@ -295,15 +462,26 @@ class StudioStore:
                                    "WHERE report_id = ? AND id = ?", (report_id, picture_id)).fetchone()
         return dict(row) if row else None
 
-    def delete(self, report_id):
-        conn = self._conn()
-        conn.execute("DELETE FROM studio_pictures WHERE report_id = ?", (report_id,))
-        conn.execute("DELETE FROM app_feedback_reports WHERE id = ?", (report_id,))
-        conn.execute("DELETE FROM studio_questions WHERE report_id = ?", (report_id,))
-        conn.execute("DELETE FROM studio_execution_requirements WHERE report_id = ?", (report_id,))
-        conn.execute("DELETE FROM studio_report_order WHERE report_id = ?", (report_id,))
-        conn.execute("DELETE FROM studio_regressions WHERE report_id = ?", (report_id,))
+    def delete(self, report_id, by=""):
+        """Soft delete: the report and everything on it (pictures, questions, requirements, order, regression
+        record) stay in the database and can be restored. Studio shows it under Deleted; who deleted it and when is
+        kept (a build or script never deletes for good)."""
+        self._conn().execute("INSERT OR REPLACE INTO studio_deleted_reports (report_id, deleted_by) VALUES (?, ?)",
+                             (int(report_id), str(by or "")[:120]))
+        self._conn().execute(
+            "INSERT INTO studio_report_delete_audit (report_id, action, actor) VALUES (?, 'soft_delete', ?)",
+            (int(report_id), str(by or "")[:120]),
+        )
         self._commit()
+
+    def restore(self, report_id):
+        self._conn().execute("DELETE FROM studio_deleted_reports WHERE report_id = ?", (int(report_id),))
+        self._commit()
+
+    def deleted_info(self, report_id):
+        row = self._conn().execute("SELECT deleted_at, deleted_by FROM studio_deleted_reports WHERE report_id = ?",
+                                   (int(report_id),)).fetchone()
+        return dict(row) if row else None
 
     # ------------------------------------------------------------ priority and order
 
@@ -466,10 +644,10 @@ class StudioStore:
         """Record capabilities an agent needs. This is scheduling data, never a Curtis task."""
         if not self.report(report_id):
             raise Invalid(f"There's no report {report_id}.")
-        allowed = {"pc_repo", "dieter_connector"}
+        allowed = {"pc_repo", "dieter_connector", "needs_gpu"}
         requirements = sorted(set(requirements or ()))
         if any(r not in allowed for r in requirements):
-            raise Invalid("requirements can contain pc_repo and dieter_connector.")
+            raise Invalid("requirements can contain pc_repo, dieter_connector, and needs_gpu.")
         self._conn().execute(
             "INSERT INTO studio_execution_requirements (report_id, requirements_json, updated_at) "
             "VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE SET "
@@ -550,8 +728,18 @@ class StudioStore:
         answer = str(answer or "").strip()[:2000]
         if not answer:
             raise Invalid("What's the answer?")
+        approval = self._conn().execute(
+            "SELECT * FROM studio_approval_requirements WHERE question_id = ?", (q["id"],)).fetchone()
+        if approval and by != "curtis":
+            raise Invalid("Only Curtis's recorded answer can satisfy this approval.")
         self._conn().execute("UPDATE studio_questions SET answer = ?, answered_at = CURRENT_TIMESTAMP WHERE id = ?",
                              (answer, q["id"]))
+        if approval:
+            approved = answer.casefold().startswith("yes")
+            self._conn().execute(
+                "UPDATE studio_approval_requirements SET state = ?, answer = ?, approved_by = ?, "
+                "answered_at = CURRENT_TIMESTAMP WHERE question_id = ?",
+                ("approved" if approved else "denied", answer, by, q["id"]))
         self._commit()
         self.db.append_app_feedback_report_action(q["report_id"], "answered",
                                                   f"Q: {q['question']}\nCurtis: {answer}")

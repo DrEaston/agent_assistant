@@ -24,7 +24,7 @@ class ExecutiveLogTests(unittest.TestCase):
     def row(self):
         return dict(store._conn(self.db).execute("SELECT * FROM executive_decisions ORDER BY id DESC").fetchone())
 
-    def test_pick_then_approval_then_outcome(self):
+    def test_studio_081_pick_then_approval_then_outcome(self):
         store.log_decision(self.db, "project", 7, "project 7", [{"kind": "project", "id": 7}], "ready", {"running": 0})
         self.assertTrue(store.record_approval(self.db, "project", 7, "answered"))
         self.assertTrue(store.record_outcome(self.db, "project", 7, "asked", "needs a choice"))

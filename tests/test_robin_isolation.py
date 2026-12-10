@@ -47,7 +47,7 @@ class RobinIsolationTests(unittest.TestCase):
                 reset_current_user_id(s.token)
         return Ctx()
 
-    def test_robin_has_forty_notes_and_the_other_person_does_not_see_them(self):
+    def test_studio_055_synthetic_user_memory_is_isolated(self):
         self.assertEqual(len(robin.NOTES), 40)
         with self.as_user(ROBIN):
             self.assertEqual(sum(self.store.counts().values()), 40)

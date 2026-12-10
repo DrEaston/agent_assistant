@@ -18,7 +18,6 @@
   <ul class="small muted" id="chat-progress" hidden></ul>
   <div class="row" id="chat-running-actions" hidden>
     <button type="button" class="quiet" id="chat-stop">Stop build</button>
-    <label class="small muted"><input type="checkbox" id="chat-ask-dieter"> Ask Dieter instead</label>
   </div>
   <form class="chat-compose" id="chat-form">
     <label class="visually-hidden" for="chat-input">Message to Dieter</label>
@@ -203,8 +202,9 @@
           }
           lines.replaceChildren(...all.slice(-8).concat(notes).map((t) => { const li = document.createElement("li"); li.textContent = t; return li; }));
           lines.hidden = !running || !lines.children.length;
-          $("chat-running-actions").hidden = !running;
-          stopId = running ? data.running[data.running.length - 1].id : null;
+          const stale = data.stale || [];
+          $("chat-running-actions").hidden = !running && !stale.length;
+          stopId = stale.length ? stale[stale.length - 1] : (running ? data.running[data.running.length - 1].id : null);
           input.placeholder = running === 1 ? "Message " + data.running[0].runner + " (working)…"
             : running ? "Message the running build…" : "Message Dieter…";
           if (!running) break;
@@ -221,7 +221,7 @@
       try {
         const g = grant();
         const r = await fetch(`/chat/api/${CHAT_ID}/send`, { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: msg.text, client_id: msg.id, memory_unlock: g ? g.token : "", build: !!msg.build, ask_dieter: !$("chat-running-actions").hidden && $("chat-ask-dieter").checked }) });
+          body: JSON.stringify({ text: msg.text, client_id: msg.id, memory_unlock: g ? g.token : "", build: !!msg.build }) });
         const data = await r.json().catch(() => ({}));
         if (r.ok) {
           waiting.classList.remove("waiting"); waiting.innerHTML = format(data.reply);
@@ -286,7 +286,7 @@
     } else start(unsent);
   }
   follow();
-  if (running) poll();
+  if (running || {{ stale | tojson }}) poll();
   if (!SAVED.length) input.focus();
 })();
 </script>

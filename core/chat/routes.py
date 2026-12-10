@@ -132,10 +132,11 @@ def chat_page(chat_id: int, request: Request):
         return RedirectResponse("/chat", status_code=303)
     try:
         running = len(builds().active(chat_id))
+        stale = len(builds().stale(chat_id))
     except Exception as exc:
         _log("/chat (builds)", exc)
-        running = 0
-    return _render("chat.html", request, chat=chat, running=running, chat_compose=True, builds_ready=not chat_builds.ready(),
+        running = stale = 0
+    return _render("chat.html", request, chat=chat, running=running, stale=stale, chat_compose=True, builds_ready=not chat_builds.ready(),
                    messages=[{"id": m["id"], "role": m["role"], "text": m["text"], "client_id": m["client_id"],
                               "do": m["actions"]} for m in messages])
 
@@ -186,22 +187,36 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
     private = bool(_setup["private"](unlock))
     if not done:
         chats.add(chat_id, "user", text, private=private, client_id=client_id)
+    if text.lower().strip(" .!") in ("stop", "stop build", "stop the build", "stop builds"):
+        # Typing "Stop build" stops it; it never starts a new one.
+        stale = builds().stale(chat_id)
+        going = builds().active(chat_id)
+        ids = stale or [b["id"] for b in going]
+        if ids:
+            for i in ids:
+                builds().stop(i)
+            return {"reply": "Stopped.", "do": [], "building": False}
     waiting = builds().waiting(chat_id)
     if waiting:  # a running build asked him something: this message is the answer, not a new request
+        runner = "Codex" if waiting.get("model") == "codex" else "Claude"
         if private:
-            say = "That was sent while restricted memories were unlocked, so it stays in Dieter. Lock them and answer again so Claude gets it."
+            say = ("That was sent while restricted memories were unlocked, so it stays in Dieter. "
+                   f"Lock them and answer again so {runner} gets it.")
         else:
             builds().answer(waiting["id"], text)
-            say = "Got it, passing that to Claude."
+            say = f"Got it, passing that to {runner}."
         chats.add(chat_id, "assistant", say)
         return {"reply": say, "do": [], "building": True}
     running = builds().active(chat_id)
-    if running and not body.get("ask_dieter") and not body.get("build"):  # a message for the build that's working
+    if running and not body.get("build"):  # a message for the build that's working
+        build = builds()._row(running[-1]["id"]) or running[-1]
+        runner = "Codex" if build.get("model") == "codex" else "Claude"
         if private:
-            say = "That was sent while restricted memories were unlocked, so it stays in Dieter. Lock them and send it again so Claude gets it."
+            say = ("That was sent while restricted memories were unlocked, so it stays in Dieter. "
+                   f"Lock them and send it again so {runner} gets it.")
         else:
             builds().add_message(running[-1]["id"], text)
-            say = "Passing that to Claude; you'll see \"Claude got it\" when it picks it up."
+            say = f"Passing that to {runner}; you'll see \"{runner} got it\" when it picks it up."
         chats.add(chat_id, "assistant", say)
         return {"reply": say, "do": [], "building": True}
     if body.get("build") or addressed_to_claude(text):  # the Build button, or a message to Claude: straight to Claude Code, no model in between
@@ -270,7 +285,7 @@ def chat_since(chat_id: int, request: Request, after: int = 0):
                     "waiting_answer": bool(row.get("question") and not row.get("answer")),
                     "no_plan_yet": not lines and age > NO_PLAN_SECONDS})
     return {"messages": [{"id": m["id"], "role": m["role"], "text": m["text"], "do": m["actions"]} for m in new],
-            "running": out}
+            "running": out, "stale": b.stale(chat_id)}
 
 
 @router.post("/chat/api/builds/{build_id}/stop")
@@ -311,7 +326,7 @@ def _apply_project_reply(build, project):
         from core.notify import routes as notify_routes
 
         project_builds.apply_reply(_setup["db"], connector.board(), notify_routes.store(), build["project_id"],
-                                   project, failed=build["status"] == "failed")
+                                   project, failed=build["status"] == "failed", source_build_id=build["id"])
         if build.get("repo") and build.get("pull_request") and build["status"] != "failed":
             connector.board().set_waiting(build["project_id"], "you",
                                           f"Waiting for pull request #{build['pull_request']} to merge.")
@@ -367,6 +382,52 @@ def _apply_report_reply(build, reply):
             reset_current_user_id(token)
     except Exception as exc:
         _log("report note from build", exc)
+
+
+def _merge_report(build, merge_into, text):
+    """Fold this first-build report into an active report without starting or waking another build."""
+    try:
+        target_id = int(merge_into)
+    except (TypeError, ValueError):
+        return False
+    if not build.get("report_id") or target_id == int(build["report_id"]):
+        return False
+    prior = builds()._conn().execute(
+        "SELECT 1 FROM dieter_chat_builds WHERE report_id = ? AND id < ? LIMIT 1",
+        (build["report_id"], build["id"])).fetchone()
+    if prior:
+        return False
+    from database import reset_current_user_id, set_current_user_id
+
+    token = set_current_user_id(build["user_id"])
+    try:
+        from apps.issues import routes as issues_routes
+
+        store = issues_routes.store()
+        source, target = store.report(build["report_id"]), store.report(target_id)
+        if not source or not target or target["status"] == "done" or target.get("user_id") != build["user_id"]:
+            return False
+        carried = " ".join(str(text or "").split())[:420]
+        if not carried:
+            return False
+        _setup["db"].append_app_feedback_report_action(
+            target_id, "merged_report", f"From #{source['id']}: {carried}",
+            details={"source_report": source["id"], "build_id": build["id"]})
+        # Duplicate reports are a disposition rather than a shipped behavior, so they do not require their own
+        # regression-manifest row. Do not call start_report: a running target keeps running uninterrupted.
+        _setup["db"].update_app_feedback_report_status(source["id"], "done")
+        _setup["db"].append_app_feedback_report_action(
+            source["id"], "merged_into", f"Merged into #{target_id}.",
+            details={"target_report": target_id, "build_id": build["id"]})
+        builds()._set(build["id"], nothing_built=1, outcome="merged_duplicate",
+                      report_state=builds().report_state(source["id"], build["user_id"]))
+        _log_report_outcome(build, False, False)
+        return True
+    except Exception as exc:
+        _log("merge duplicate report", exc)
+        return False
+    finally:
+        reset_current_user_id(token)
 
 
 QUESTION_LINE = re.compile(r"[^.!?\n]*\?")
@@ -449,6 +510,9 @@ def _apply_report_status(build, report_status, note, asked, merged_pull_request=
                 return "done"
             if status == "waiting" and asked:
                 return "waiting"  # ask() already set it
+            if build.get("outcome") in ("nothing_to_build", "waiting_for_observation"):
+                store.set_status(report["id"], "watching", note or "Waiting for observation; later reports may continue.")
+                return "watching"
             if execution_requirements is not None:
                 store.set_execution_requirements(report["id"], execution_requirements)
             if status == "needs_session":
@@ -489,17 +553,30 @@ def sweep_chain(user_id):
         _log("chain next step", exc)
 
 
-_LAST_IDLE_NOTE = {"text": ""}
-
-
-def _note_idle(why_not):
-    """Save why Always on started nothing despite room (once per change), where studio_recent_errors shows it."""
+def _note_idle(build_store, user_id, candidates, why_not, now=None):
+    """After two idle hours with candidates, put the skip diagnosis on Now and in recent diagnostics."""
     from core import errors
 
+    now = float(now or time.time())
+    if not candidates:
+        build_store.set_setting(user_id, "idle_warning_since", "")
+        build_store.set_setting(user_id, "idle_warning", "")
+        return ""
     text = "; ".join(why_not[:6]) or "nothing ready to start"
-    if text != _LAST_IDLE_NOTE["text"]:
-        _LAST_IDLE_NOTE["text"] = text
-        errors.note("always on: started nothing", text)
+    since = float(build_store.setting(user_id, "idle_warning_since", "0") or 0)
+    if not since:
+        build_store.set_setting(user_id, "idle_warning_since", now)
+        build_store.set_setting(user_id, "idle_warning_reasons", text)
+        return ""
+    if now - since >= 2 * 3600:
+        line = "Always on skipped buildable work: " + text
+        previous = build_store.setting(user_id, "idle_warning", "")
+        build_store.set_setting(user_id, "idle_warning", line)
+        build_store.set_setting(user_id, "idle_warning_reasons", text)
+        if line != previous:
+            errors.note("always on: started nothing for 2 hours", text)
+        return line
+    return ""
 
 
 def sweep_idle(user_id):
@@ -512,6 +589,7 @@ def sweep_idle(user_id):
         from apps.issues import routes as issues_routes
 
         b = builds()
+        b.stop_unresponsive(user_id)
         if not b.idle_room(user_id):
             b.drain(user_id)
             return 0
@@ -529,16 +607,32 @@ def sweep_idle(user_id):
             return bool(result.get("started") or result.get("queued"))
 
         def start_project(project_id, name, note):
-            repo = next((p.get("repo") or "" for p in projects if p["id"] == project_id), "")
-            return project_builds.start_idle(b, {"id": project_id, "name": name, "note": note, "repo": repo})
+            selected = next((p for p in projects if p["id"] == project_id), {})
+            return project_builds.start_idle(b, {"id": project_id, "name": name, "note": note,
+                                                 "repo": selected.get("repo") or "",
+                                                 "action_id": selected.get("action_id")})
 
         started = b.idle_pick(user_id, reports, start_report, projects, start_project)
         if not started:
-            _note_idle(b.why_not)
+            _note_idle(b, user_id, reports + projects, b.why_not)
+        else:
+            b.set_setting(user_id, "idle_warning_since", "")
+            b.set_setting(user_id, "idle_warning", "")
         return started
     except Exception as exc:
         _log("always on", exc)
         return 0
+
+
+@router.post("/chat/api/builds/{build_id}/claims")
+def build_claims(build_id: int, body: dict = Body(...), x_dieter_build: str = Header("")):
+    """The agent's claim: the files or folders it expects to change (docs/build_collision_plan.md). Can widen, never shrink."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    result = builds().declare_claims(build_id, body.get("claims"))
+    if result is None:
+        return JSONResponse({"error": "No such build."}, status_code=404)
+    return JSONResponse(result, status_code=200 if result.get("ok") or result.get("blocked_by") else 400)
 
 
 @router.get("/chat/api/builds/{build_id}/answer")
@@ -570,13 +664,19 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
     except (TypeError, ValueError):
         number = None
     row = builds()._row(build_id) or {}
+    if any(key in body for key in ("plan_phases", "phases_completed", "next_phase")):
+        phase_error = builds().record_phase_reply(
+            build_id, body.get("plan_phases"), body.get("phases_completed"), body.get("next_phase"))
+        if phase_error:
+            return JSONResponse({"error": phase_error, "continue": True}, status_code=409)
     done = builds().update(build_id, status=str(body.get("status") or ""), reply=str(body.get("reply") or ""),
                            pull_request=number, run_url=str(body.get("run_url") or ""),
                            title=str(body.get("title") or ""), what=str(body.get("what") or ""),
                            post_ready=_setup["post_ready"] if body.get("tests_passed") or row.get("repo") else None,
                            branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""),
                            progress=str(body.get("progress") or ""), plan_limit=bool(body.get("plan_limit")),
-                           limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"))
+                           limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"),
+                           completed=any(key in body for key in ("reply", "report_status", "project")))
     if done and number:
         # The runner reports its pull request before it waits for CI. Create held build-system merge items in
         # this request; Cloud Run may not receive another request until the hourly backstop sweep.
@@ -595,13 +695,20 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
         _apply_project_reply(done, body.get("project"))
         builds().remember_project_state(done["id"])
     if done and done.get("report_id") and body.get("reply") and done["status"] in ("replied", "failed"):
-        _apply_report_reply(done, body.get("reply"))
+        merged_report = done["status"] == "replied" and _merge_report(
+            done, body.get("merge_into"), body.get("merge_text"))
+        if not merged_report:
+            _apply_report_reply(done, body.get("reply"))
         if done["status"] == "replied":
+            if merged_report:
+                sweep_idle(done["user_id"])
+                return {"ok": True, "status": done["status"]}
             says = str(body.get("report_status") or "").strip().lower()
             asked = None if says in ("done", "in_progress") else \
                 _ask_from_report_reply(done, body.get("reply"), body.get("question"))
             _apply_report_status(done, says, body.get("status_note"), asked, body.get("merged_pull_request"),
                                  body.get("execution_requirements"))
+            builds().remember_report_state(done["id"])
     if done and done["status"] in ("replied", "failed"):
         # A Codex build can run longer than the worker heartbeat window. Its callback proves the worker is live;
         # refresh that heartbeat before Always on looks for room, so the next ready item is queued immediately.

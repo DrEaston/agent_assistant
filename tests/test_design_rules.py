@@ -32,6 +32,11 @@ def without_scripts(text):
 
 
 class DesignRuleTests(unittest.TestCase):
+    def test_studio_122_computers_use_the_top_dock_at_narrow_widths(self):
+        css = CSS.read_text(encoding="utf-8")
+        computer_query = "@media (min-width: 900px), (hover: hover) and (pointer: fine)"
+        self.assertGreaterEqual(css.count(computer_query), 3)
+
     def test_shopping_lists_use_the_shared_layout(self):
         names = {path.name for path, _ in new_style_templates()}
         self.assertTrue({"shop_index.html", "shop_new.html", "shop_list.html"} <= names)
@@ -64,7 +69,7 @@ class DesignRuleTests(unittest.TestCase):
             if found:
                 self.assertIn(f'[data-accent="{found.group(1)}"]', css, manifest)
 
-    def test_apps_do_not_import_each_other(self):
+    def test_studio_020_apps_do_not_import_each_other(self):
         app_names = {p.name for p in APPS.iterdir() if p.is_dir() and (p / "__init__.py").exists()}
         problems = []
         for path in APPS.rglob("*.py"):

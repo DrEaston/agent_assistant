@@ -68,10 +68,10 @@ There are two ways Codex keeps Dieter going. Check which one is happening before
 - A project: `assistant_log_session`.
 
 **Never, as the stand-in:**
-- Merge a pull request labelled `hold`, or one that changes the build system (`.github/`, `core/chat/builds.py`,
-  `scripts/codex_build_worker.py`, `scripts/install_codex_worker.ps1`, `docs/build_prompt*.md`), even when
-  `gh pr merge` works for you, unless he says "merge <number>". Open it with the `hold` label (`automerge` adds it
-  if you forget).
+- Merge a pull request labelled `hold`, or one that changes the safety workflows (`.github/workflows/deploy.yml`,
+  `undo.yml`, `automerge.yml`), even when `gh pr merge` works for you, unless he says "merge <number>". Open it with
+  the `hold` label (`automerge` adds it if you forget). Other build-system changes (`core/chat/builds.py`, the Codex
+  worker, the prompts) merge themselves once ci passes (Curtis, Dec 8).
 - Fix Dieter's build system to get yourself unstuck without asking him: propose it as its own report.
 - Change limits, Always on, usage or credit settings, or anything on his accounts.
 
