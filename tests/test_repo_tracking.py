@@ -62,7 +62,7 @@ class RepoTrackingTests(unittest.TestCase):
         self.assertEqual(right.status_code, 200)
         self.assertIn("build", right.json())
 
-    def test_lives_in_is_checked_and_defaults_to_dieter(self):
+    def test_studio_070_lives_in_is_checked_and_defaults_to_dieter(self):
         self.assertEqual(self.store.lives_in(self.project_id), "dieter")
         self.assertEqual(connector.update_project({"project_id": self.project_id, "lives_in": self.repo})["lives_in"],
                          f"local:{self.repo}")

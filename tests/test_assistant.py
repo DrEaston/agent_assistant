@@ -200,7 +200,7 @@ class AssistantTests(unittest.TestCase):
         finally:
             reset_current_user_id(token)
 
-    def test_usage_page_groups_providers_and_accepts_claude_readings(self):
+    def test_studio_105_usage_page_groups_providers_and_accepts_claude_readings(self):
         response = self.client.post("/apps/assistant/usage/snapshot", data={
             "provider": "anthropic", "product": "claude_code", "usage_kind": "allowance",
             "period_kind": "weekly", "product_pool": "Claude Code", "remaining_percent": "55",
@@ -240,7 +240,7 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(400, self.client.post("/api/usage/snapshots", json=bad,
                                                headers={"Authorization": f"Bearer {another}"}).status_code)
 
-    def test_todo_tool_uses_arizona_date_after_utc_midnight(self):
+    def test_studio_100_todo_tool_uses_arizona_date_after_utc_midnight(self):
         from unittest import mock
         from zoneinfo import ZoneInfo
 
@@ -358,7 +358,7 @@ class AssistantTests(unittest.TestCase):
         with self.assertRaises(ToolError):
             connector.update_book({"book_id": book["id"], "rating": 9})
 
-    def test_reading_and_the_bookstore(self):
+    def test_studio_035_reading_and_the_bookstore(self):
         book = connector.add_book({"title": "Piranesi", "author": "Susanna Clarke", "high_priority": True})
         connector.add_book({"title": "Jonathan Strange", "author": "Clarke, Susanna"})
         listing = connector.reading_list({"bookstore": True})
@@ -378,7 +378,7 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(r.status_code, 303)
         self.assertEqual(reading.ReadingStore(self.db).book(book["id"])["status"], "read")
 
-    def test_old_addresses_go_to_the_new_pages(self):
+    def test_studio_075_old_assistant_addresses_go_to_the_new_pages(self):
         for old, new in (("/apps/assistant/planner", "/apps/assistant"), ("/apps/assistant/scheduler", "/apps/assistant"),
                          ("/projects", "/apps/assistant/projects")):
             r = self.client.get(old, follow_redirects=False)
