@@ -62,6 +62,11 @@ class CollectTests(unittest.TestCase):
             for s in collect.codex_snapshots(LIMITS, now - 60) + collect.claude_snapshots(
                     {"rate_limits": {"five_hour": {"used_percentage": 1, "resets_at": now + 3600}}}, now - 5):
                 monitor.record_snapshot(1, s)
+            # Database.close() intentionally keeps the app's shared connection alive. This
+            # standalone Windows test owns its database, so release the file before temp cleanup.
+            if db.conn is not None:
+                db.conn.close()
+                db.conn = None
 
 
 if __name__ == "__main__":
