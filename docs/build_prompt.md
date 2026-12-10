@@ -51,6 +51,13 @@ Finish by writing .dieter-reply.json: {"reply": "<what you did or your answer, f
 the answer, a few short paragraphs or a list at most, markdown ok>", "pull_request": <number or null>,
 "title": "<the change in a few words, his words>", "what": "<one sentence: what he'll see>"}.
 
+For work backed by a multi-phase plan, also return `plan_phases` as the ordered `[{"key", "title"}]` list
+(on its first structured reply), `phases_completed` as the ordered keys completed by this build, and `next_phase`
+as the first unfinished key or null. Dieter validates these against stored progress. Completing a phase is not a
+reason to end the run: continue into the next phase on the same branch and pull request while there is no genuine
+question, approval, dependency, collision, failing test, usage limit, or hard run cap. Record every phase finished
+in this run in one reply. Never infer continuation from prose such as "next phase is ready."
+
 For a Studio report, include `report_status` and `status_note`: use `done` when this is the last step. If its pull
 request must stay open for Curtis, Dieter waits to apply `done` until GitHub reports that pull request merged;
 otherwise use `done` only after everything is merged and live;

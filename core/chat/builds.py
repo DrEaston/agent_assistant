@@ -91,6 +91,14 @@ CREATE TABLE IF NOT EXISTS dieter_chat_settings (
     PRIMARY KEY (user_id, key)
 );
 CREATE TABLE IF NOT EXISTS dieter_codex_workers (worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS studio_plan_phases (
+    report_id INTEGER NOT NULL, phase_key TEXT NOT NULL, title TEXT DEFAULT '', position INTEGER NOT NULL,
+    PRIMARY KEY (report_id, phase_key)
+);
+CREATE TABLE IF NOT EXISTS studio_build_phases (
+    report_id INTEGER NOT NULL, phase_key TEXT NOT NULL, started_build_id INTEGER, completed_build_id INTEGER,
+    started_at REAL, completed_at REAL, PRIMARY KEY (report_id, phase_key)
+);
 """
 
 
@@ -165,6 +173,10 @@ FOLLOW_UP_NOTE = (
     "PC or connector capabilities (keep it \"in_progress\" and add \"execution_requirements\" containing "
     "\"pc_repo\", \"dieter_connector\", or both) or another build (use \"in_progress\"). Do not use "
     "\"needs_session\" for new replies. Never leave a report Waiting on him without a question. "
+    "For a report with structured plan progress, .dieter-chat.json includes plan_progress. Return plan_phases "
+    "(ordered key/title objects on the first structured reply), phases_completed (ordered keys completed in this "
+    "build), and next_phase (the first unfinished key or null). Completing one phase is progress, not a reason to "
+    "end: keep going on the same branch and pull request unless a real blocker or hard run cap stops you. "
     "A Studio bug fix or promised behavior cannot be reported done without adding or updating a "
     "`test_studio_NNN_...` regression test and its `tests/studio_regressions.json` row; when automation is "
     "impossible, that row must give a specific `not_testable` reason and replacement check. "
@@ -287,6 +299,81 @@ class Builds:
     def _row(self, build_id):
         row = self._conn().execute("SELECT * FROM dieter_chat_builds WHERE id = ?", (int(build_id),)).fetchone()
         return dict(row) if row else None
+
+    def plan_progress(self, report_id):
+        """Structured plan state shared by runners and Now; empty for prose-only plans."""
+        if not report_id:
+            return {"phases": [], "completed": 0, "total": 0, "next_phase": None}
+        rows = self._conn().execute(
+            "SELECT p.phase_key, p.title, p.position, x.started_build_id, x.completed_build_id "
+            "FROM studio_plan_phases p LEFT JOIN studio_build_phases x "
+            "ON x.report_id=p.report_id AND x.phase_key=p.phase_key "
+            "WHERE p.report_id=? ORDER BY p.position", (int(report_id),)).fetchall()
+        phases = [dict(row) for row in rows]
+        remaining = [phase for phase in phases if not phase.get("completed_build_id")]
+        return {"phases": phases, "completed": len(phases) - len(remaining), "total": len(phases),
+                "next_phase": remaining[0]["phase_key"] if remaining else None}
+
+    def record_phase_reply(self, build_id, plan_phases=None, phases_completed=None, next_phase=None):
+        """Register and validate ordered phase progress. Return an error instead of guessing."""
+        build = self._row(build_id)
+        if not build or not build.get("report_id"):
+            return ""
+        report_id = int(build["report_id"])
+        if plan_phases:
+            clean = []
+            for position, phase in enumerate(plan_phases):
+                if not isinstance(phase, dict):
+                    return "plan_phases must contain objects with key and title"
+                key = str(phase.get("key") or "").strip()[:80]
+                title = " ".join(str(phase.get("title") or "").split())[:160]
+                if not key or any(key == old[0] for old in clean):
+                    return "plan phase keys must be non-empty and unique"
+                clean.append((key, title, position))
+            existing = self.plan_progress(report_id)["phases"]
+            if existing and [row["phase_key"] for row in existing] != [row[0] for row in clean]:
+                return "plan_phases cannot change after progress has been recorded"
+            if not existing:
+                self._conn().executemany(
+                    "INSERT INTO studio_plan_phases (report_id,phase_key,title,position) VALUES (?,?,?,?)",
+                    [(report_id, key, title, position) for key, title, position in clean])
+                self.db._commit()
+        progress = self.plan_progress(report_id)
+        completed = [str(key).strip() for key in (phases_completed or []) if str(key).strip()]
+        known = [phase["phase_key"] for phase in progress["phases"]]
+        if completed and not known:
+            return "phases_completed requires plan_phases on the first structured reply"
+        if any(key not in known for key in completed):
+            return "phases_completed contains an unknown phase key"
+        already = {phase["phase_key"] for phase in progress["phases"] if phase.get("completed_build_id")}
+        expected = [key for key in known if key not in already]
+        if completed != expected[:len(completed)]:
+            return "phases_completed must follow the stored plan order"
+        projected_next = expected[len(completed)] if len(completed) < len(expected) else None
+        stated_next = str(next_phase or "").strip() or None
+        if stated_next != projected_next:
+            return "next_phase must name the first unfinished phase (or be null when the plan is complete)"
+        now = time.time()
+        for key in completed:
+            self._conn().execute(
+                "INSERT INTO studio_build_phases (report_id,phase_key,started_build_id,completed_build_id,started_at,completed_at) "
+                "VALUES (?,?,?,?,?,?) ON CONFLICT(report_id,phase_key) DO UPDATE SET "
+                "completed_build_id=excluded.completed_build_id,completed_at=excluded.completed_at,"
+                "started_build_id=COALESCE(studio_build_phases.started_build_id,excluded.started_build_id),"
+                "started_at=COALESCE(studio_build_phases.started_at,excluded.started_at)",
+                (report_id, key, int(build_id), int(build_id), now, now))
+        if completed:
+            self.db._commit()
+        progress = self.plan_progress(report_id)
+        if progress["next_phase"]:
+            self._conn().execute(
+                "INSERT INTO studio_build_phases (report_id,phase_key,started_build_id,started_at) VALUES (?,?,?,?) "
+                "ON CONFLICT(report_id,phase_key) DO UPDATE SET "
+                "started_build_id=COALESCE(studio_build_phases.started_build_id,excluded.started_build_id),"
+                "started_at=COALESCE(studio_build_phases.started_at,excluded.started_at)",
+                (report_id, progress["next_phase"], int(build_id), now))
+            self.db._commit()
+        return ""
 
     def report_eligibility(self, report_id):
         """The build-system gate shared by every way a Studio build can start.
@@ -1346,7 +1433,8 @@ class Builds:
         """Every build of his still going, newest first, with its conversation's title (the Now screen)."""
         self.chats._conn()  # the conversations table (the join below) exists even before the first chat
         rows = self._conn().execute(
-            "SELECT b.id, b.chat_id, b.status, b.model, b.pull_request, b.run_url, b.created_at, b.request, b.progress, b.project_id, c.title "
+            "SELECT b.id, b.chat_id, b.status, b.model, b.pull_request, b.run_url, b.created_at, b.request, b.progress, "
+            "b.project_id, b.report_id, c.title "
             "FROM dieter_chat_builds b LEFT JOIN dieter_chats c ON c.id = b.chat_id "
             "WHERE b.user_id = ? AND b.status IN ('starting', 'working') AND b.updated_at > ? ORDER BY b.id DESC",
             (user_id, time.time() - STALE_SECONDS))
@@ -1357,6 +1445,10 @@ class Builds:
                 b["claims"] = claims_module.summary(held) if held else ""
             except Exception:
                 b["claims"] = ""
+            phase = self.plan_progress(b.get("report_id"))
+            if phase["total"]:
+                b["phase_progress"] = phase
+                b["phase_summary"] = f"{phase['completed']} of {phase['total']} phases completed in this build"
         return found
 
     def done_today(self, user_id):
@@ -1456,6 +1548,9 @@ class Builds:
                 "conversation": [{"role": m["role"], "text": m["text"]} for m in messages[-CONTEXT_MESSAGES:]],
                 "earlier_builds": [dict(r) for r in earlier]}
         if build.get("report_id"):
+            progress = self.plan_progress(build["report_id"])
+            if progress["total"]:
+                data["plan_progress"] = progress
             try:
                 deferred = self._conn().execute(
                     "SELECT id, action, note, created_at FROM studio_deferred_notes "
