@@ -197,7 +197,7 @@ class PageTests(unittest.TestCase):
                                                       "strides": "2", "water_goal": "8"})
         self.assertEqual(self.client.get("/apps/trainer/history").status_code, 404)  # the older pages are gone
 
-    def test_private_injury_timeline_can_group_and_correct_evidence(self):
+    def test_studio_124_private_injury_timeline_groups_and_corrects_evidence(self):
         observation = injuries.record(
             self.db, self.user_id, "My left calf felt tight", "test_page",
             source_id=uuid.uuid4().hex, reported_at="2026-12-08T09:00:00-07:00",

@@ -4,22 +4,35 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 
 | Report | Disposition | Protection |
 | ---: | --- | --- |
+| #7 | `test` | `tests.test_trainer_coach.CoachStoreTests.test_studio_007_coach_can_access_and_assign_an_opted_in_athlete` |
+| #9 | `test` | `tests.test_app_issue_menu.AppIssueMenuTests.test_studio_009_report_issue_lives_in_each_app_hamburger` |
+| #10 | `test` | `tests.test_trainer_coach.CoachStoreTests.test_studio_010_only_a_linked_coach_can_send_and_either_side_can_stop` |
 | #20 | `test` | `tests.test_design_rules.DesignRuleTests.test_studio_020_apps_do_not_import_each_other` |
 | #21 | `test` | `tests.test_scheduler_notes.SchedulerNoteChecklistTests.test_studio_021_make_checklist_uses_only_nested_leaf_bullets` |
 | #23 | `test` | `tests.test_scheduler_notes.SchedulerNoteChecklistTests.test_studio_023_quick_add_appends_plain_list_item` |
 | #32 | `not_behavior` | Closed as superseded by connector-driven project creation; no home-page prompt behavior was shipped. |
 | #35 | `test` | `tests.test_assistant.AssistantTests.test_studio_035_reading_and_the_bookstore` |
+| #36 | `test` | `tests.test_trainer_strava.WebhookPageTests.test_studio_036_log_page_offers_manual_strava_refresh_and_export` |
 | #38 | `test` | `tests.test_connector.ConnectorFlowTests.test_studio_038_file_tools_must_be_called_directly` |
 | #39 | `test` | `tests.test_connector.ConnectorFlowTests.test_studio_039_tools_added_after_connecting_are_still_reachable` |
 | #40 | `test` | `tests.test_media.SaveToolTests.test_studio_040_media_file_tool_has_direct_attachment_schema` |
 | #42 | `test` | `tests.test_media.MediaPageTests.test_studio_042_chatgpt_sees_media_through_the_connector` |
 | #43 | `not_behavior` | Closed without a code change after the proposed private-link workaround was declined. |
+| #45 | `not_testable` | The promise is that a phone-size pace color key is visually readable at a glance, which CI cannot judge meaningfully from markup alone. Replacement: Open the Trainer heat map at Android phone width and confirm the pace title, labelled ticks, and faster/slower ends remain legible without clipping. |
 | #46 | `not_testable` | The promised result is an external Dropbox metadata inventory and depends on private account access not available in CI. Replacement: Run the inventory utility against only the three approved Dropbox paths and confirm every pagination cursor is exhausted and the CSV/JSON summaries are produced. |
+| #47 | `test` | `tests.test_trainer_strava.StrideTests.test_studio_047_trainer_can_score_a_planned_workout_before_it_is_run` |
+| #48 | `test` | `tests.test_trainer_coach.EnteredWorkoutTests.test_studio_048_athlete_can_keep_their_own_rep_times` |
+| #49 | `not_behavior` | The next-day legs prompt was explicitly cancelled before it was built when the fatigue hypothesis was removed. |
+| #50 | `test` | `tests.test_capstone.LabelTests.test_studio_050_blind_label_page_shows_no_dieter_numbers` |
+| #51 | `test` | `tests.test_capstone.FrozenDetectorTests.test_studio_051_frozen_detector_is_unchanged` |
+| #52 | `test` | `tests.test_capstone.FrozenDetectorTests.test_studio_052_capstone_plan_has_only_h1_and_h2` |
 | #53 | `test` | `tests.test_memory.MemoryImportTests.test_studio_053_preview_saves_nothing_then_import_sorts_everything` |
 | #54 | `test` | `tests.test_memory.MemoryLevelTests.test_studio_054_each_level_reaches_only_where_it_should` |
 | #55 | `test` | `tests.test_robin_isolation.RobinIsolationTests.test_studio_055_synthetic_user_memory_is_isolated` |
 | #56 | `test` | `tests.test_assistant_board.BoardTests.test_studio_056_panels_show_next_step_and_latest_note` |
 | #57 | `test` | `tests.test_memory_flow.MemoryFlowTests.test_studio_057_memory_page_survives_a_part_that_fails` |
+| #58 | `test` | `tests.test_trainer_answers.PaceScoringTests.test_studio_058_training_answers_lead_with_a_coach_like_recommendation` |
+| #59 | `test` | `tests.test_trainer_answers.PaceScoringTests.test_studio_059_a_named_pace_is_scored_exactly` |
 | #61 | `test` | `tests.test_project_builds.ProjectBuildTests.test_studio_061_answer_starts_a_build_and_the_project_says_so` |
 | #62 | `test` | `tests.test_connector.ConnectorFlowTests.test_studio_062_claude_gets_the_log_session_tool_and_its_instruction` |
 | #63 | `test` | `tests.test_chat_follow_ups.FollowUpTests.test_studio_063_follow_up_continues_the_same_work` |
@@ -27,6 +40,7 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 | #65 | `test` | `tests.test_studio.StudioTests.test_studio_065_waiting_without_a_question_returns_to_progress` |
 | #66 | `test` | `tests.test_studio.StudioTests.test_studio_066_answer_my_questions_walks_one_at_a_time` |
 | #67 | `test` | `tests.test_studio.StudioTests.test_studio_067_priority_and_order` |
+| #68 | `not_testable` | The shipped promise is a visual Trainer polish whose value and correctness depend on real-data phone rendering, not a stable machine-checkable behavior. Replacement: Review the Trainer home and week pages in the authenticated phone-size preview, checking the sticky week column and compact stat layout against real runs. |
 | #69 | `test` | `tests.test_always_on.AlwaysOnTests.test_studio_069_reports_first_then_projects_with_three_slots` |
 | #70 | `test` | `tests.test_repo_tracking.RepoTrackingTests.test_studio_070_lives_in_is_checked_and_defaults_to_dieter` |
 | #71 | `test` | `tests.test_project_builds.OtherRepoBuildTests.test_studio_071_dispatch_url_and_workflow` |
@@ -36,6 +50,8 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 | #75 | `test` | `tests.test_assistant.AssistantTests.test_studio_075_old_assistant_addresses_go_to_the_new_pages` |
 | #76 | `test` | `tests.test_codex_worker.WorkerTests.test_studio_076_other_repo_build_uses_its_clone_and_dieter_prompt` |
 | #77 | `test` | `tests.test_limit_breaker.LimitBreakerTests.test_studio_077_three_fast_failures_hand_work_to_codex` |
+| #78 | `not_behavior` | The per-run manual labelling prompt was deliberately removed and superseded by automatic Strava-derived labels in report 96. |
+| #79 | `not_behavior` | The manual new-run labelling flow was deliberately removed and superseded by automatic Strava-derived labels in report 96. |
 | #80 | `test` | `tests.test_connector.ConnectorFlowTests.test_studio_080_current_tool_list_clears_the_old_list_warning` |
 | #81 | `test` | `tests.test_executive_log.ExecutiveLogTests.test_studio_081_pick_then_approval_then_outcome` |
 | #82 | `test` | `tests.test_memory_flow.MemoryFlowTests.test_studio_082_external_chat_submits_updates_without_overwriting_memory` |
@@ -47,6 +63,8 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 | #88 | `test` | `tests.test_studio.StudioTests.test_studio_088_finished_reports_do_not_stay_in_progress` |
 | #89 | `test` | `tests.test_project_builds.OtherRepoBuildTests.test_studio_089_pull_request_state_asks_the_other_repo` |
 | #90 | `test` | `tests.test_now_screen.NowTests.test_studio_090_next_up_is_limited_and_done_today_is_plain` |
+| #91 | `not_behavior` | Closed as a duplicate of report 92, whose manual labelling prompt was later superseded by report 96. |
+| #92 | `not_behavior` | The capstone manual-labelling prompt was deliberately superseded by automatic Strava-derived labels in report 96. |
 | #93 | `test` | `tests.test_project_builds.ReplyTests.test_studio_093_reply_handoff_puts_action_in_for_you` |
 | #94 | `test` | `tests.test_studio.StudioTests.test_studio_094_now_navigation_and_retired_route` |
 | #95 | `test` | `tests.test_assistant.AssistantTests.test_studio_095_todo_link_opens_work_and_drives_notifications` |
@@ -60,6 +78,7 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 | #104 | `test` | `tests.test_usage_monitor.UsageMonitorTests.test_studio_104_posts_skipped_thresholds_once_per_window` |
 | #105 | `test` | `tests.test_assistant.AssistantTests.test_studio_105_usage_page_groups_providers_and_accepts_claude_readings`<br>`tests.test_usage_monitor.UsageMonitorTests.test_studio_105_keeps_products_and_api_spending_separate` |
 | #106 | `test` | `tests.test_notify_push.PushPageTests.test_studio_106_notification_click_resolves_urls_on_the_origin` |
+| #107 | `test` | `tests.test_trainer_coros.CorosTests.test_studio_107_new_watch_runs_come_from_coros_into_the_log` |
 | #108 | `test` | `tests.test_runner_handoff.RunnerHandoffTests.test_studio_108_connector_work_waits_for_a_capable_runner` |
 | #109 | `test` | `tests.test_studio.StudioTests.test_studio_109_last_answer_goes_to_the_next_for_you_item` |
 | #110 | `test` | `tests.test_codex_lane.CodexLaneTests.test_studio_110_claude_waits_when_weekly_usage_is_ahead` |
@@ -68,8 +87,11 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 | #114 | `test` | `tests.test_studio.StartNowTests.test_studio_114_held_pull_request_closes_after_merge` |
 | #115 | `test` | `tests.test_build_stop_redirect.RouteTests.test_studio_115_build_chat_has_no_ask_dieter_control` |
 | #118 | `test` | `tests.test_always_on.AlwaysOnTests.test_studio_118_nothing_to_build_reply_is_not_restarted` |
+| #120 | `test` | `tests.test_trainer_coros.CorosTests.test_studio_120_strava_is_stored_when_coros_has_nothing_yet` |
 | #121 | `test` | `tests.test_codex_worker.WorkerTests.test_studio_121_codex_is_found_on_path_or_in_the_desktop_app` |
 | #122 | `test` | `tests.test_design_rules.DesignRuleTests.test_studio_122_computers_use_the_top_dock_at_narrow_widths` |
+| #124 | `test` | `tests.test_trainer_injuries.InjuryEvidenceTests.test_studio_124_connector_requires_history_first_and_non_causal_wording`<br>`tests.test_trainer_plan.PageTests.test_studio_124_private_injury_timeline_groups_and_corrects_evidence` |
+| #125 | `test` | `tests.test_trainer_injuries.InjuryEvidenceTests.test_studio_125_after_run_reflection_reaches_injury_history_once`<br>`tests.test_trainer_recovery.RecoveryTests.test_studio_125_existing_reflection_suppresses_recovery_prompt` |
 | #126 | `test` | `tests.test_health_checks.HealthCheckTests.test_studio_126_hourly_runner_leases_skips_and_does_not_replay` |
 | #127 | `test` | `tests.test_now_screen.TimelineTests.test_studio_127_timeline_uses_achievement_and_keeps_running_bars_open` |
 | #128 | `test` | `tests.test_always_on.AlwaysOnTests.test_studio_128_wrong_repo_reply_is_an_empty_run` |

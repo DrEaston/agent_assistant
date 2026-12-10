@@ -295,7 +295,7 @@ class WebhookPageTests(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {"STRAVA_CLIENT_ID": "", "STRAVA_CLIENT_SECRET": ""}):
             self.assertEqual(client.get("/apps/trainer/strava/connect", follow_redirects=False).status_code, 400)
 
-    def test_log_page_and_export(self):
+    def test_studio_036_log_page_offers_manual_strava_refresh_and_export(self):
         import secrets
         from datetime import datetime, timedelta
         db = self.api.db
@@ -313,6 +313,9 @@ class WebhookPageTests(unittest.TestCase):
                                                        "title": "Barre fusion 77", "minutes": "50"})
             page = client.get("/apps/trainer/log")
             self.assertEqual(page.status_code, 200)
+            controls = (Path(__file__).parents[1] / "apps/trainer/templates/trainer_log.html").read_text(encoding="utf-8")
+            self.assertIn("Import my whole Strava history", controls)
+            self.assertIn("Sync now", controls)
             self.assertIn("Last 12 weeks", page.text)
             self.assertNotIn("Barre fusion 77", page.text)  # totals, not a list of every session
             exported = client.get("/apps/trainer/log.csv")
@@ -818,7 +821,7 @@ class StrideTests(SyncTests):
                                "rest": None})
         self.assertEqual(text, "3 miles in 17:05 (5:41/mi)")
 
-    def test_the_trainer_tools_for_dieters_chat(self):
+    def test_studio_047_trainer_can_score_a_planned_workout_before_it_is_run(self):
         from datetime import date, timedelta
         from apps.trainer import connector, routes
         monday = date.today() - timedelta(days=date.today().weekday())
