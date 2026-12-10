@@ -250,7 +250,7 @@ class AssistantTests(unittest.TestCase):
             fake_datetime.now.side_effect = lambda zone=None: utc_time.astimezone(zone) if zone else utc_time
             self.assertEqual(connector.list_todos({})["today"], "2026-12-07")
 
-    def test_todo_link_opens_work_and_drives_notifications(self):
+    def test_studio_095_todo_link_opens_work_and_drives_notifications(self):
         from unittest import mock
 
         today = self.api.app_today()
@@ -272,7 +272,7 @@ class AssistantTests(unittest.TestCase):
         with self.assertRaises(ToolError):
             connector.update_todo({"todo_id": todo["id"], "url": "javascript:alert(1)"})
 
-    def test_completing_and_reopening_todo_updates_its_notification(self):
+    def test_studio_099_completing_and_reopening_todo_updates_its_notification(self):
         today = self.api.app_today()
         todo = connector.add_todo({"title": "Pick screenshots", "date": today.isoformat()})
         self.api._tick_todos(self.user_id)

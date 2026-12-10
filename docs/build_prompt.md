@@ -16,6 +16,9 @@ Follow CLAUDE.md. Do what he asked, as you would in a Claude chat with him:
   request against main with `gh pr create` (title in his words; the description says in plain English
   what changes for him and how to check it). One pull request. Continuing an earlier build's pull
   request (he approved or asked for changes): push to its branch instead.
+- For a Studio bug fix or promised behavior, add or update a `test_studio_NNN_...` regression test and its
+  `tests/studio_regressions.json` row before reporting it done. If automation is impossible, record a specific
+  `not_testable` reason and replacement check in the manifest.
 - A question, an idea to talk over, or a plan: answer it; change nothing.
 - Merging (Curtis, Dec 4: the agent merges everything once its tests pass): after opening or updating
   the pull request, wait for its `ci` check (`gh pr checks <n> --watch`). Green: `gh pr merge <n>
