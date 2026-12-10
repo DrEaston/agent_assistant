@@ -1090,7 +1090,8 @@ class Builds:
     def project_state(self, project_id):
         """Fingerprint notes, actions and waiting state so a real change wakes an empty project run."""
         conn = self._conn()
-        note = conn.execute("SELECT COALESCE(MAX(id), 0) FROM notes WHERE project_id = ?",
+        note = conn.execute("SELECT COALESCE(MAX(id), 0) FROM notes WHERE project_id = ? "
+                            "AND source_build_id IS NULL",
                             (int(project_id),)).fetchone()[0]
         actions = conn.execute("SELECT COALESCE(MAX(id), 0), COUNT(*), COALESCE(SUM(status = 'done'), 0) "
                                "FROM recommended_actions WHERE project_id = ?",

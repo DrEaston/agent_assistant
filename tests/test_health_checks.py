@@ -175,6 +175,18 @@ class HealthCheckTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn('1 item', result.summary)
 
+    def test_studio_138_restart_loop_names_empty_project_runs(self):
+        self.build_stores(); now = time.time()
+        conn = self.db.connect()
+        for offset in range(3):
+            conn.execute("INSERT INTO dieter_chat_builds "
+                         "(chat_id,user_id,request,status,created_at,updated_at,project_id) "
+                         "VALUES (1,1,'x','replied',?,?,18)", (now-offset, now-offset))
+        self.db._commit()
+        result = health_builds.restart_loop(self.db, now)
+        self.assertFalse(result.ok)
+        self.assertIn("1 project", result.summary)
+
     def test_codex_worker_identity_catches_offline_and_duplicates(self):
         builds, _ = self.build_stores(); now = time.time()
         conn = self.db.connect()
