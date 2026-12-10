@@ -72,7 +72,7 @@ instead of the four separate calls. At the start of a run on a project, call it 
   repo's own `claude-build` workflow, or by the Codex worker on his PC while Claude is paused, never from here) and `DrEaston/agent_assistant`. Never his other repos: don't
   attach, clone, read or push to one, even if a project mentions it (his CCT work repos especially); for anything
   outside Dieter and those repos, the work is notes and documents on the project, and questions for him.
-- Commit raw data (`data/`, `runs/`, weights, recordings) or print file contents from his private repos into logs.
+- Commit raw data (`data/`, `runs/`, weights, recordings) or research results, or print file contents from his private repos into logs.
 - When work is blocked on something only he can do (a token, a setting, a sign-in, a purchase), ask it with
   `studio_ask` (in a build, which has no `studio_ask`: the reply file's `"question"`, which Dieter turns into the
   same For you question), saying exactly what to click and what it unblocks, so it reaches For
