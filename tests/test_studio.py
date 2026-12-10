@@ -19,6 +19,8 @@ from database import Database, reset_current_user_id, set_current_user_id
 
 class StudioTests(unittest.TestCase):
     def setUp(self):
+        self.coverage = mock.patch("apps.issues.regression_coverage.has_disposition", return_value=True)
+        self.coverage.start()
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = Database(str(Path(self.tmp.name) / "studio.db"))
         self.db.init()
@@ -31,6 +33,7 @@ class StudioTests(unittest.TestCase):
         self.client = TestClient(app)
 
     def tearDown(self):
+        self.coverage.stop()
         routes._state.clear()
         routes._state.update(self.saved)
         if self.db.conn:
@@ -563,6 +566,9 @@ class StartNowTests(unittest.TestCase):
 
         from core.chat import routes as chat_routes
 
+        self.coverage = mock.patch("apps.issues.regression_coverage.has_disposition", return_value=True)
+        self.coverage.start()
+
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = Database(str(Path(self.tmp.name) / "start.db"))
         self.db.init()
@@ -583,6 +589,7 @@ class StartNowTests(unittest.TestCase):
             reporter_name="Curtis", reporter_email="", raw_feedback="The timer didn't ring.")
 
     def tearDown(self):
+        self.coverage.stop()
         self.env.stop()
         reset_current_user_id(self.token)
         routes._state.clear()
