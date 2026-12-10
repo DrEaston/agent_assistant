@@ -801,6 +801,8 @@ def studio_status(request: Request, report_id: int, status: str = Form(...), not
     require_report(report_id)
     try:
         store().set_status(report_id, status, note.strip()[:500])
+    except Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except ValueError:
         raise HTTPException(status_code=400, detail="Unknown status")
     return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)

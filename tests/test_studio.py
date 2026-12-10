@@ -350,6 +350,24 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(report["status"], "done")
         self.assertIn("Reopen if it breaks", json.dumps(report, default=str))
 
+    def test_studio_117_every_completion_path_requires_a_deployed_disposition(self):
+        report_id = self.add_report()
+        store = routes.store()
+        with mock.patch("apps.issues.regression_coverage.has_disposition", return_value=False):
+            with self.assertRaisesRegex(ValueError, "cannot be marked done.*report-numbered test"):
+                store.set_status(report_id, "done", "Looks good live.")
+            self.assertNotEqual(store.report(report_id)["status"], "done")
+            admin = self.db.create_user("admin@example.com", "Admin", "x", "admin")
+            token = set_current_user_id(admin)
+            try:
+                with self.assertRaisesRegex(ToolError, "cannot be marked done.*report-numbered test"):
+                    connector.set_status({"report_id": report_id, "status": "done", "note": "Looks good live."})
+            finally:
+                reset_current_user_id(token)
+        with mock.patch("apps.issues.regression_coverage.has_disposition", return_value=True):
+            store.set_status(report_id, "done", "Covered and live.")
+        self.assertEqual(store.report(report_id)["status"], "done")
+
     def test_a_question_makes_the_report_wait_on_him_and_his_answer_sends_it_back(self):
         from unittest import mock
 

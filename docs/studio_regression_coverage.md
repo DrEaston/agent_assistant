@@ -105,6 +105,7 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 | #113 | `test` | `tests.test_regressions.RegressionTests.test_studio_113_words_that_mean_it_used_to_work` |
 | #114 | `test` | `tests.test_studio.StartNowTests.test_studio_114_held_pull_request_closes_after_merge` |
 | #115 | `test` | `tests.test_build_stop_redirect.RouteTests.test_studio_115_build_chat_has_no_ask_dieter_control` |
+| #117 | `test` | `tests.test_studio.StudioTests.test_studio_117_every_completion_path_requires_a_deployed_disposition` |
 | #118 | `test` | `tests.test_always_on.AlwaysOnTests.test_studio_118_nothing_to_build_reply_is_not_restarted` |
 | #120 | `test` | `tests.test_trainer_coros.CorosTests.test_studio_120_strava_is_stored_when_coros_has_nothing_yet` |
 | #121 | `test` | `tests.test_codex_worker.WorkerTests.test_studio_121_codex_is_found_on_path_or_in_the_desktop_app` |
