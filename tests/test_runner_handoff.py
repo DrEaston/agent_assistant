@@ -98,6 +98,17 @@ class RunnerHandoffTests(unittest.TestCase):
         self.b.update(build, completed=True)
         self.assertEqual(self.b._row(build)["status"], "replied")
 
+    def test_studio_119_real_codex_result_closes_the_build_row(self):
+        build = self.start(self.report())["id"]
+        self.b.update(build, status="replied")
+        self.assertEqual(self.b._row(build)["status"], "replied")
+
+    def test_studio_119_codex_work_preserves_worker_identity(self):
+        self.assertIsNone(self.b.codex_work({"worker_id": "gpu-workstation", "gpu": True})["build"])
+        workers = self.b._conn().execute(
+            "SELECT worker_id FROM dieter_codex_workers ORDER BY worker_id").fetchall()
+        self.assertEqual([row["worker_id"] for row in workers], ["gpu-workstation"])
+
     # 4. empty runs
     def test_an_empty_run_is_not_repeated_until_something_changes(self):
         report = self.report()
