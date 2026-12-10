@@ -18,6 +18,12 @@ class BuildPromptTests(unittest.TestCase):
         text = (ROOT / "docs/build_prompt.md").read_text()
         self.assertNotIn("You're Claude Code", text)
 
+    def test_studio_139_structured_phases_continue_in_one_run(self):
+        text = (ROOT / "docs/build_prompt.md").read_text()
+        self.assertIn("phases_completed", text)
+        self.assertIn("next_phase", text)
+        self.assertIn("same branch and pull request", text)
+
     def test_studio_fixes_require_report_numbered_regression_coverage(self):
         for path in (ROOT / "docs/build_prompt.md", ROOT / "docs/claude_runs.md"):
             text = path.read_text()

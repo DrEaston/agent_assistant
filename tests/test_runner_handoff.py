@@ -157,6 +157,38 @@ class RunnerHandoffTests(unittest.TestCase):
         self.assertFalse(self.b._row(build)["nothing_built"])
         self.assertTrue(self.b.report_eligible(other))
 
+    def test_studio_139_two_plan_phases_complete_in_one_build(self):
+        report = self.report()
+        build = self.start(report)["id"]
+        phases = [{"key": "intake", "title": "Shared intake"},
+                  {"key": "runner", "title": "Runner continuation"},
+                  {"key": "live", "title": "Live check"}]
+        self.assertEqual(self.b.record_phase_reply(build, phases, ["intake", "runner"], "live"), "")
+        progress = self.b.plan_progress(report)
+        self.assertEqual((progress["completed"], progress["total"], progress["next_phase"]), (2, 3, "live"))
+        ids = self.db.connect().execute(
+            "SELECT DISTINCT completed_build_id FROM studio_build_phases WHERE completed_build_id IS NOT NULL"
+        ).fetchall()
+        self.assertEqual([row[0] for row in ids], [build])
+
+    def test_studio_139_phase_progress_survives_a_stopped_build(self):
+        report = self.report()
+        first = self.start(report)["id"]
+        phases = [{"key": "one", "title": "One"}, {"key": "two", "title": "Two"}]
+        self.assertEqual(self.b.record_phase_reply(first, phases, ["one"], "two"), "")
+        self.b._set(first, status="stopped")
+        second = self.start(report, area="b")["id"]
+        self.assertEqual(self.b.record_phase_reply(second, None, ["two"], None), "")
+        self.assertEqual(self.b.plan_progress(report)["completed"], 2)
+
+    def test_studio_139_rejects_unknown_or_out_of_order_phase(self):
+        report = self.report()
+        build = self.start(report)["id"]
+        phases = [{"key": "one", "title": "One"}, {"key": "two", "title": "Two"}]
+        self.assertIn("order", self.b.record_phase_reply(build, phases, ["two"], "one"))
+        self.assertIn("unknown", self.b.record_phase_reply(build, None, ["missing"], "one"))
+        self.assertEqual(self.b.plan_progress(report)["completed"], 0)
+
     def test_empty_runs_are_capped_at_two_an_hour(self):
         report = self.report()
         for _ in range(2):
