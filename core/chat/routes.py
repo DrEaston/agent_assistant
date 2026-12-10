@@ -662,6 +662,11 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
     except (TypeError, ValueError):
         number = None
     row = builds()._row(build_id) or {}
+    if any(key in body for key in ("plan_phases", "phases_completed", "next_phase")):
+        phase_error = builds().record_phase_reply(
+            build_id, body.get("plan_phases"), body.get("phases_completed"), body.get("next_phase"))
+        if phase_error:
+            return JSONResponse({"error": phase_error, "continue": True}, status_code=409)
     done = builds().update(build_id, status=str(body.get("status") or ""), reply=str(body.get("reply") or ""),
                            pull_request=number, run_url=str(body.get("run_url") or ""),
                            title=str(body.get("title") or ""), what=str(body.get("what") or ""),
