@@ -21,6 +21,7 @@
   </div>
 
   {% if checkin_run and not trainer_viewing %}
+  <p><a href="{{ page_url }}?reflection_workout_id={{ checkin_run.workout_id }}&amp;dieter_asks=How%20did%20this%20run%20feel%3F%20A%20one-line%20or%20voice%20note%20is%20enough.">Reflect on this run</a></p>
   {% call ui.section("After the run") %}
   {% if saved.shoe or saved.feel or saved.note %}
   <div class="card stack">

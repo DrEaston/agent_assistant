@@ -2,15 +2,34 @@
 {% import "components.html" as ui %}
 {% block title %}Now · Studio{% endblock %}
 {% block content %}
-{{ ui.page_header("Now", crumbs=(("Dieter", "/"), ("Studio", "/apps/issues")), sub="What's happening now, what comes next, and what needs your decision.") }}
+{{ ui.page_header("Now", crumbs=(("Dieter", "/"), ("Studio", "/apps/issues")), sub="What's happening now, what comes next, and what needs your decision.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now")), current="/apps/issues/now") }}
 <main class="wrap">
 {% call ui.section("Running now" ~ (" · " ~ now.running|length if now.running else "")) %}
-{% if now.running %}<div class="card flush">{% for r in now.running %}<div class="list-row"><div class="grow stack"><a href="{{ r.chat_url }}"><strong>{{ r.title }}</strong></a><div class="small muted">{{ r.runner or "Claude" }} · {{ r.status }}</div>{% if r.progress %}<div class="small">Latest: {{ r.progress }}</div>{% endif %}</div><a class="button" href="{{ r.chat_url }}">Open</a></div>{% endfor %}</div>
+{% if now.running %}<div class="card flush">{% for r in now.running %}<div class="list-row"><div class="grow stack"><a href="{{ r.chat_url }}"><strong>{{ r.title }}</strong></a><div class="small muted">{{ r.runner or "Claude" }} · {{ r.status }}</div>{% if r.claims %}<div class="small muted">Working on: {{ r.claims }}</div>{% endif %}{% if r.progress %}<div class="small">Latest: {{ r.progress }}</div>{% endif %}</div><a class="button" href="{{ r.chat_url }}">Open</a></div>{% endfor %}</div>
 {% elif always_on.paused %}{{ ui.empty("Nothing running. " ~ always_on.paused) }}{% elif not always_on.on %}{{ ui.empty("Nothing running. Always on is off.") }}{% elif now.needs and not now.ready %}{{ ui.empty("Nothing running. Everything ready is waiting on you.") }}{% elif not now.ready %}{{ ui.empty("Nothing running. There is nothing ready to start.") }}{% else %}{{ ui.empty("Nothing running. Always on will start the next item shortly.") }}{% endif %}
 {% endcall %}
 
+{% call ui.section("Build timeline") %}
+<div class="timeline" data-timeline data-source="/apps/issues/now/timeline">
+  <div class="chips timeline-ranges" aria-label="Timeline range">
+    <button class="chip" type="button" data-hours="2" aria-pressed="false">Last 2 h</button>
+    <button class="chip" type="button" data-hours="6" aria-pressed="true">Last 6 h</button>
+    <button class="chip" type="button" data-hours="24" aria-pressed="false">Today</button>
+    <button class="chip" type="button" data-hours="168" aria-pressed="false">7 days</button>
+  </div>
+  <div class="timeline-key small" aria-label="Build outcomes">
+    <span class="timeline-key-shipped">Shipped</span><span class="timeline-key-checked">Checked/closed</span>
+    <span class="timeline-key-asked">Asked Curtis</span><span class="timeline-key-empty">Empty</span>
+    <span class="timeline-key-failed">Failed</span>
+  </div>
+  <p class="small muted timeline-help">Pinch to zoom or swipe sideways. Tap a build to see its live progress.</p>
+  <div class="timeline-frame"><svg class="timeline-chart" role="img" aria-label="Builds by runner over time"></svg></div>
+  <p class="small muted timeline-status" role="status">Loading build history…</p>
+</div>
+{% endcall %}
+
 {% call ui.section("Next up") %}
-{% if now.ready %}<div class="card flush">{% for s in now.ready %}<div class="list-row"><div class="grow stack"><strong>{{ loop.index }}. {{ s.title }}</strong><div class="small muted">{{ s.status }}{% if s.priority == 'high' %} · High priority{% endif %}</div></div></div>{% endfor %}</div>{% else %}{{ ui.empty("Nothing is queued after the current work.") }}{% endif %}
+{% if now.ready %}<div class="card flush">{% for s in now.ready %}<div class="list-row"><div class="grow stack"><strong>{{ loop.index }}. {{ s.title }}</strong><div class="small muted">{{ s.status }}{% if s.priority == 'high' %} · High priority{% endif %} · {{ s.runner }}{% if s.needs %} · Needs {{ s.needs }}{% endif %}</div></div></div>{% endfor %}</div>{% else %}{{ ui.empty("Nothing is queued after the current work.") }}{% endif %}
 {% endcall %}
 
 {% call ui.section("Waiting on you" ~ (" · " ~ now.needs_summary if now.needs_summary else "")) %}
@@ -20,6 +39,11 @@
 {% call ui.section("Done today") %}
 {% if now.done %}<div class="card flush">{% for d in now.done %}<a class="link-row" href="{{ d.chat_url }}"><span class="label-stack"><span class="title">{{ d.title }}</span><span class="small muted">Finished by {{ d.runner }}{% if d.pull_request %} · pull request #{{ d.pull_request }}{% endif %}</span></span><span class="chev" aria-hidden="true">›</span></a>{% endfor %}</div>{% else %}{{ ui.empty("Nothing has finished today yet.") }}{% endif %}
 {% endcall %}
+
+{% if health %}{% call ui.section("Health") %}
+<div class="card stack"><strong>{{ health.caught }} breakage{% if health.caught != 1 %}s{% endif %} caught in the last 7 days.</strong><div class="small muted">Live checks for paths that have broken before.</div></div>
+<div class="card flush">{% for h in health.checks %}<div class="list-row"><div class="grow stack"><div><strong>{{ h.name }}</strong> <span class="muted">Â· protects #{{ h.protected_report }}</span></div><div class="small muted">{% if not h.enabled %}Off{% elif h.state == 'ok' %}OK{% elif h.state == 'failing' %}Failing{% else %}Not run{% endif %}{% if h.last_run %} Â· last ran {{ h.last_run }} UTC{% endif %}{% if h.state == 'failing' and h.last_ok %} Â· last passed {{ h.last_ok }} UTC{% endif %}</div>{% if h.detail %}<div class="small">{{ h.detail }}</div>{% endif %}{% if h.incident_report %}<a href="/apps/issues/{{ h.incident_report }}">Open incident #{{ h.incident_report }}</a>{% endif %}</div><form method="post" action="/apps/issues/now/health/{{ h.check_key }}"><input type="hidden" name="enabled" value="{{ '0' if h.enabled else '1' }}"><button type="submit" class="quiet">Turn {{ 'off' if h.enabled else 'on' }}</button></form></div>{% endfor %}</div>
+{% endcall %}{% endif %}
 
 {% if regressions %}{% call ui.section("Regressions") %}
 <div class="card stack"><div><strong>{{ regressions.this_week }} this week</strong> <span class="muted">· {{ regressions.last_week }} last week</span></div><div class="small muted">Reports about something that used to work. The goal is none.</div></div>
@@ -36,3 +60,4 @@
 </div></details>
 </main>
 {% endblock %}
+{% block after %}<script src="/static/ui/dieter-timeline.js"></script>{% endblock %}

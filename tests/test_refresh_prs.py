@@ -1,0 +1,65 @@
+import importlib.util
+import pathlib
+import unittest
+
+spec = importlib.util.spec_from_file_location(
+    "refresh_prs", pathlib.Path(__file__).parent.parent / ".github" / "scripts" / "refresh_prs.py")
+refresh_prs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(refresh_prs)
+
+
+def pull(number, state, labels=(), fork=False):
+    return {"number": number, "mergeStateStatus": state, "isCrossRepository": fork,
+            "labels": [{"name": name} for name in labels]}
+
+
+class Recorder:
+    def __init__(self, fail_update=False):
+        self.calls = []
+        self.fail_update = fail_update
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        return (1 if self.fail_update and args[0] == "api" else 0), ""
+
+
+class RefreshTests(unittest.TestCase):
+    def test_clean_behind_branch_is_updated_once(self):
+        run = Recorder()
+        self.assertEqual(refresh_prs.refresh([pull(5, "BEHIND")], run, can_run_ci=True), {"5": "update"})
+        self.assertEqual(len(run.calls), 1)
+        self.assertIn("pulls/5/update-branch", run.calls[0][-1])
+
+    def test_held_and_draft_pulls_are_refreshed_too(self):
+        run = Recorder()
+        refresh_prs.refresh([pull(5, "BEHIND", labels=["hold"])], run, can_run_ci=True)
+        self.assertEqual(run.calls[0][0], "api")
+
+    def test_without_a_ci_token_a_behind_branch_is_only_flagged(self):
+        run = Recorder()
+        self.assertEqual(refresh_prs.refresh([pull(5, "BEHIND")], run), {"5": "flag-behind"})
+        self.assertFalse(any(call[0] == "api" for call in run.calls))
+        self.assertIn("--add-label", run.calls[0])
+
+    def test_conflict_is_flagged_once_not_every_pass(self):
+        run = Recorder()
+        refresh_prs.refresh([pull(5, "DIRTY")], run, can_run_ci=True)
+        self.assertEqual([c[1] for c in run.calls], ["edit", "comment"])
+        again = Recorder()
+        refresh_prs.refresh([pull(5, "DIRTY", labels=["needs-refresh"])], again, can_run_ci=True)
+        self.assertEqual(again.calls, [])
+
+    def test_failed_update_is_treated_as_conflict(self):
+        run = Recorder(fail_update=True)
+        self.assertEqual(refresh_prs.refresh([pull(5, "BEHIND")], run, can_run_ci=True), {"5": "flag-conflict"})
+
+    def test_current_branch_loses_stale_label_and_forks_are_untouched(self):
+        run = Recorder()
+        done = refresh_prs.refresh([pull(5, "CLEAN", labels=["needs-refresh"]), pull(6, "BEHIND", fork=True),
+                                    pull(7, "UNKNOWN")], run, can_run_ci=True)
+        self.assertEqual(done, {"5": "clear"})
+        self.assertIn("--remove-label", run.calls[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -32,6 +32,11 @@ def without_scripts(text):
 
 
 class DesignRuleTests(unittest.TestCase):
+    def test_computers_use_the_top_dock_at_narrow_widths(self):
+        css = CSS.read_text(encoding="utf-8")
+        computer_query = "@media (min-width: 900px), (hover: hover) and (pointer: fine)"
+        self.assertGreaterEqual(css.count(computer_query), 3)
+
     def test_shopping_lists_use_the_shared_layout(self):
         names = {path.name for path, _ in new_style_templates()}
         self.assertTrue({"shop_index.html", "shop_new.html", "shop_list.html"} <= names)

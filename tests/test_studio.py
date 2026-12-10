@@ -101,8 +101,16 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(StudioStore(self.db).report(report_id)["status"], "done")
         self.assertIn("Drafted title", self.client.get("/apps/issues?show=done").text)
         self.assertEqual(self.client.post(f"/apps/issues/{report_id}/status", data={"status": "bogus"}).status_code, 400)
-        self.client.post(f"/apps/issues/{report_id}/delete")
+        self.assertEqual(self.client.post(f"/apps/issues/{report_id}/delete").status_code, 400)  # needs the typed word
+        self.assertIsNotNone(StudioStore(self.db).report(report_id))
+        self.client.post(f"/apps/issues/{report_id}/delete", data={"confirm": "delete"})
         self.assertIsNone(StudioStore(self.db).report(report_id))
+        # soft delete: the row is still there, listed under Deleted, and can be restored
+        self.assertEqual(len(self.db.connect().execute("SELECT id FROM app_feedback_reports").fetchall()), 1)
+        self.assertIn("Drafted title", self.client.get("/apps/issues?show=deleted").text)
+        self.assertNotIn("Drafted title", self.client.get("/apps/issues?show=done").text)
+        self.client.post(f"/apps/issues/{report_id}/restore")
+        self.assertIsNotNone(StudioStore(self.db).report(report_id))
 
     def test_studio_094_now_navigation_and_retired_route(self):
         """Studio exposes Now and redirects the retired Assistant address."""
@@ -171,6 +179,11 @@ class StudioTests(unittest.TestCase):
             self.assertEqual([(r["id"], r["title"], r["page"]) for r in listed], [(report_id, "Timer", "/apps/recipes")])
             report = connector.get_report({"report_id": report_id})
             self.assertEqual(report["text"], "The timer didn't ring.")
+            noted = connector.set_status({"report_id": report_id, "note": "Looking into it."})
+            self.assertEqual(noted["status"], "New")  # a note alone keeps the status
+            self.assertEqual(StudioStore(self.db).report(report_id)["history"][-1]["summary"], "Looking into it.")
+            with self.assertRaises(ToolError):
+                connector.set_status({"report_id": report_id})
             done = connector.set_status({"report_id": report_id, "status": "done", "note": "Timer chimes now."})
             self.assertEqual(done["status"], "Done")
             self.assertEqual(connector.list_reports({})["reports"], [])
@@ -275,8 +288,8 @@ class StudioTests(unittest.TestCase):
         report_id = self.add_report(title="Use the private connector")
         store = routes.store()
         self.assertEqual(store.report(report_id)["execution_requirements"], [])
-        store.set_execution_requirements(report_id, ["dieter_connector", "pc_repo", "pc_repo"])
-        self.assertEqual(store.report(report_id)["execution_requirements"], ["dieter_connector", "pc_repo"])
+        store.set_execution_requirements(report_id, ["dieter_connector", "needs_gpu", "pc_repo", "pc_repo"])
+        self.assertEqual(store.report(report_id)["execution_requirements"], ["dieter_connector", "needs_gpu", "pc_repo"])
         with self.assertRaisesRegex(ValueError, "pc_repo"):
             store.set_execution_requirements(report_id, ["arbitrary_path"])
 

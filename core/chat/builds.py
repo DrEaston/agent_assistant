@@ -21,6 +21,8 @@ import time
 
 from database import get_current_user_id
 
+from . import claims as claims_module
+
 REPO = os.getenv("DIETER_GITHUB_REPO") or "DrEaston/agent_assistant"
 WORKFLOW = "claude-chat.yml"
 REPO_WORKFLOW = "claude-build.yml"  # installed in each other repo a project lives in (scripts/install_claude_build.py)
@@ -33,7 +35,7 @@ FRESH = re.compile(r"\b(start fresh|start over|new pull request|new pr|from scra
 NAMED_PR = re.compile(r"(?:\bon|#|pull request|\bpr)\s*#?(\d{1,6})\b", re.I)
 PROGRESS_GAP, PROGRESS_KEEP = 5, 30
 REDIRECT_SECONDS = 180  # a message the running build hasn't picked up this long: stop it and start again with it
-STALE_SECONDS = 2 * 3600  # a run that never called back
+STALE_SECONDS = 10 * 60  # a run that has not sent a heartbeat or progress update
 IDLE_PER_DAY = 100  # builds the picker starts by itself in a day, across everything (Studio #69; 100 from Dec 6, his call)
 IDLE_PER_PROJECT_DAY = 6  # doubled Dec 6, his call
 REPORT_PER_DAY = 12  # builds on one report in a day (chaining and the picker together; doubled Dec 6, his call)
@@ -87,6 +89,7 @@ CREATE TABLE IF NOT EXISTS dieter_chat_settings (
     value TEXT DEFAULT '',
     PRIMARY KEY (user_id, key)
 );
+CREATE TABLE IF NOT EXISTS dieter_codex_workers (worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL);
 """
 
 
@@ -178,7 +181,12 @@ FOLLOW_UP_NOTE = (
     "Post a progress line after every real step (so you hear him within a minute), change course to what he says, "
     "and commit and push to your branch after each step (small \"work in progress\" commits; he can stop you any "
     "time and what's pushed is kept). Notes go in .dieter-reply.json at the end. Open the pull request as a draft "
-    "(`gh pr create --draft`) and run `gh pr ready` only in your last step.")
+    "(`gh pr create --draft`) and run `gh pr ready` only in your last step. "
+    "File claims: before your first edit to the repository, write .dieter-claims.json (a JSON list of the files or "
+    "folders you expect to change; folders end with /; shared areas by name: navigation, notifications, "
+    "build-scheduler, service-worker) and run `python .github/scripts/dieter_chat.py claim`; run it again if you "
+    "need more files. If it prints \"blocked\", stop at once: another build holds those files and this one "
+    "resumes later. Never commit .dieter-claims.json.")
 
 
 def _pr_state(work):
@@ -243,6 +251,7 @@ class Builds:
         self.cancel = cancel or _cancel
         self.find_branch = find_branch or _find_branch
         self._ready = False
+        self.claims = claims_module.ClaimStore(lambda: self.db.connect(), lambda: self.db._commit())
 
     def _conn(self):
         conn = self.db.connect()
@@ -266,7 +275,8 @@ class Builds:
                                  ("nothing_built", "INTEGER DEFAULT 0"), ("project_state", "TEXT DEFAULT ''"),
                                  ("model", "TEXT DEFAULT 'claude'"),
                                  ("report_done_after_merge", "INTEGER DEFAULT 0"),
-                                 ("report_done_note", "TEXT DEFAULT ''")):
+                                 ("report_done_note", "TEXT DEFAULT ''"),
+                                 ("outcome", "TEXT DEFAULT ''"), ("report_state", "TEXT DEFAULT ''")):
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
             self.db._commit()
@@ -346,10 +356,13 @@ class Builds:
         me = get_current_user_id()
         background = bool(idle or chained)
         background_codex = background and self.background_runner(me) == "codex"
-        codex = ((self.paused_until(me) and self.keep_working(me) and self.codex_alive(me)
+        weekly_paced = not self.claude_on_weekly_pace(me)
+        # Claude held back (plan limit, or ahead of its weekly pace): Codex takes the work when it can (Dec 9).
+        codex = (((self.paused_until(me) or weekly_paced) and self.keep_working(me) and self.codex_alive(me)
                   and not self.codex_paused_until(me)) or background_codex)
         paused = self.paused_until(me)
-        wait = not missing and (bool(paused) or background_codex
+        needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
+        wait = not missing and (bool(paused) or background_codex or needs_other or weekly_paced
                                 or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
                            "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -358,7 +371,7 @@ class Builds:
                             report_id, str(area or "")[:60], int(rank), 1 if chained else 0, 1 if idle else 0))
         self.db._commit()
         build_id = cur.lastrowid
-        if background_codex:
+        if background_codex or (needs_other and self.codex_alive(me)):
             self._set(build_id, model="codex")
         if missing:
             self._set(build_id, status="not_set_up")
@@ -366,12 +379,18 @@ class Builds:
                     + " missing), so Claude can't start this now. It's saved here; the twice-a-day Claude run picks "
                       "up Studio requests in the meantime."}
         if wait:
+            if needs_other:
+                return {**self._row(build_id), "say": "This one needs something Claude in the cloud doesn't have "
+                        "(his laptop or live data), so it waits for the laptop worker."}
             if codex:
                 reason = ("Background work goes to Codex first" if background_codex else
-                          "Claude is paused for its plan limit, so Codex takes this one")
+                          "Claude is paused for its plan limit, so Codex takes this one" if paused else
+                          "Claude is ahead of its weekly allowance pace, so Codex takes this one")
                 return {**self._row(build_id), "say": reason + " within a minute or two."}
             if paused:
                 return {**self._row(build_id), "say": "Claude is paused. This build is queued until a runner is available."}
+            if weekly_paced:
+                return {**self._row(build_id), "say": "Claude is ahead of its weekly allowance pace, so this waits until more of the week has passed or a new usage reading arrives."}
             return {**self._row(build_id), "say": "Claude is busy on other work (at most 3 builds at once, and never "
                     "two on the same area). This one waits its turn and starts by itself."}
         try:
@@ -386,6 +405,8 @@ class Builds:
         """3 builds already going, one in this conversation, or (for a report) one on the same area."""
         going = self.running(user_id)
         if len(going) >= MAX_RUNNING or any(b["chat_id"] == int(chat_id) for b in going):
+            return True
+        if self.claim_blockers(user_id, claims_module.area_claims(area)):
             return True
         area = str(area or "").strip().lower()
         return bool(area) and any(str(self._row(b["id"]).get("area") or "").strip().lower() == area
@@ -474,17 +495,108 @@ class Builds:
             return True
         if row.get("repo") and any((b.get("repo") or "").lower() == row["repo"].lower() for b in rows):
             return True  # never two builds in one repo at once
+        if self.claim_blockers(row["user_id"], self._claims_for(row), exclude=row["id"]):
+            return True
         area = str(row.get("area") or "").strip().lower()
         return bool(row["report_id"] and area and any(str(b.get("area") or "").strip().lower() == area
                                                       for b in rows if b.get("report_id")))
 
+    # --- Claims: which files a build holds (docs/build_collision_plan.md, phase 1) ---
+
+    def _claims_for(self, build):
+        """A build's own claims, else the fallback from its Studio Area."""
+        return self.claims.claims(build["id"]) or claims_module.area_claims(build.get("area") or "")
+
+    def _holders(self, user_id):
+        """{build_id: claims} that count now: builds going, and builds that ended with an open branch or pull request.
+        A queued build holds nothing (so two waiting builds can't deadlock). Others' claims are released here."""
+        self.claims._conn()  # the claim tables exist before the join below
+        rows = self._conn().execute(
+            "SELECT DISTINCT b.id, b.status, b.updated_at, w.state AS work_state, w.branch, w.pull_request "
+            "FROM dieter_build_claims c JOIN dieter_chat_builds b ON b.id = c.build_id "
+            "LEFT JOIN dieter_build_work w ON w.id = b.work_id WHERE c.state = 'active' AND b.user_id = ?",
+            (user_id,)).fetchall()
+        keep = []
+        for r in rows:
+            if r["status"] in ("starting", "working") and r["updated_at"] > time.time() - STALE_SECONDS:
+                keep.append(r["id"])
+            elif r["status"] != "queued" and r["work_state"] == "open" and (r["branch"] or r["pull_request"]):
+                keep.append(r["id"])
+            elif r["status"] != "queued":
+                self.claims.release(r["id"])  # ended with nothing left open
+        return self.claims.holders(keep)
+
+    def claim_blockers(self, user_id, claims, exclude=None):
+        """[(build id, claim)] for builds holding something that overlaps `claims` (the one gate every start uses)."""
+        if not claims:
+            return []
+        holders = self._holders(user_id)
+        if exclude:
+            holders.pop(int(exclude), None)
+        return self.claims.conflicts(claims, holders)
+
+    def declare_claims(self, build_id, claims):
+        """The agent's claim (or widening), before it edits. Returns {"ok", "added", "blocked_by": [{build, claim}]}.
+        A build that overlaps one that started earlier is paused (back to the queue, its branch kept) and resumes when
+        that one lets go; widening into a newer build's files pauses the newer one instead."""
+        build = self._row(build_id)
+        if not build:
+            return None
+        try:
+            added = self.claims.add(build_id, claims)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc), "blocked_by": []}
+        mine = self.claims.claims(build_id)
+        blockers = self.claim_blockers(build["user_id"], mine, exclude=build_id)
+        older = [(b, c) for b, c in blockers if b < int(build_id)]
+        for other, claim in blockers:
+            if other > int(build_id) and (self._row(other) or {}).get("status") in ("starting", "working"):
+                self._pause_for_claim(other, build_id, claim)
+        if older:
+            self._pause_for_claim(build_id, older[0][0], older[0][1])
+        return {"ok": not older, "added": [c for c, _ in added],
+                "blocked_by": [{"build": b, "claim": c} for b, c in older]}
+
+    def _pause_for_claim(self, build_id, holder, claim):
+        """Stop a running build that overlaps an earlier one: cancel its run, keep its branch, queue it again."""
+        build = self._row(build_id)
+        if not build or build["status"] not in ("starting", "working"):
+            return
+        if build["run_url"]:
+            try:
+                self.cancel(build["run_url"], build.get("repo") or None)
+            except Exception:
+                pass
+        try:
+            branch = self.find_branch(build_id, build.get("repo") or None) or ""
+        except Exception:
+            branch = ""
+        if branch:
+            self._save_work(build, branch, None, f"Paused: build {holder} holds {claim}. Carry on from this branch.")
+        self._set(build_id, status="queued", run_url="")
+        self.claims.event(build_id, "wait", f"build {holder}: {claim}"[:280])
+
+    def waiting_for(self, build_id):
+        """Words for Now when a queued build is held back by a claim, else ''."""
+        build = self._row(build_id)
+        if not build:
+            return ""
+        blockers = self.claim_blockers(build["user_id"], self._claims_for(build), exclude=build_id)
+        return f"Waiting for build {blockers[0][0]}: {blockers[0][1]}" if blockers else ""
+
     # --- The Codex lane: while Claude is paused, a worker on his PC builds one at a time (docs/codex_fallback_plan.md) ---
 
     def codex_alive(self, user_id):
+        """The worker checked in lately, or a Codex build is going (a long build doesn't check in, so it would
+        otherwise look offline and Claude would take its queue)."""
         try:
-            return float(self.setting(user_id, "codex_seen", "0") or 0) > time.time() - CODEX_ALIVE
+            if float(self.setting(user_id, "codex_seen", "0") or 0) > time.time() - CODEX_ALIVE:
+                return True
         except ValueError:
-            return False
+            pass
+        return bool(self._conn().execute(
+            "SELECT 1 FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' AND status IN ('starting', 'working') "
+            "AND updated_at > ?", (user_id, time.time() - STALE_SECONDS)).fetchone())
 
     def codex_status(self, user_id):
         """Read the worker heartbeat separately from build activity. Timestamps are Unix seconds."""
@@ -496,7 +608,7 @@ class Builds:
             "SELECT id AS build_id, status, repo, pull_request, updated_at FROM dieter_chat_builds "
             "WHERE user_id = ? AND model = 'codex' ORDER BY updated_at DESC, id DESC LIMIT 5", (user_id,)
         ).fetchall()
-        return {"last_checkin": seen or None, "checked_in_recently": seen > time.time() - CODEX_ALIVE,
+        return {"last_checkin": seen or None, "checked_in_recently": self.codex_alive(user_id),
                 "claude_paused_until": self.paused_until(user_id) or None,
                 "codex_paused_until": self.codex_paused_until(user_id) or None,
                 "always_on": self.keep_working(user_id), "recent_builds": [dict(row) for row in rows]}
@@ -526,7 +638,7 @@ class Builds:
             return
         conn = self._conn()
         if conn.execute("SELECT 1 FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' AND (status = 'queued' "
-                        "OR (status IN ('starting', 'working') AND created_at > ?))",
+                        "OR (status IN ('starting', 'working') AND updated_at > ?))",
                         (user_id, time.time() - STALE_SECONDS)).fetchone():
             return
         going = self.running(user_id)
@@ -545,6 +657,7 @@ class Builds:
                  if isinstance(r, str)} & LOCAL_REPO_ALLOWLIST
         return {"dieter_repo": bool(capabilities.get("dieter_repo", True)),
                 "dieter_connector": bool(capabilities.get("dieter_connector")),
+                "gpu": bool(capabilities.get("gpu")),
                 "local_repos": sorted(local)}
 
     def _requirements_for(self, build):
@@ -572,12 +685,37 @@ class Builds:
                 return None
         return set(requirements), local_repo
 
+    CLAUDE_CAPABILITIES = {"dieter_repo": True, "dieter_connector": False, "gpu": False,
+                           "local_repos": []}  # Claude in the cloud
+
+    def can_run(self, build, runner, user_id=None):
+        """One answer for every start path: can this runner do this build? Claude (cloud) has the Dieter repository
+        only. Codex has what its worker last reported at check-in (the Dieter repository until it has)."""
+        if runner == "claude":
+            capabilities = self.CLAUDE_CAPABILITIES
+        else:
+            uid = user_id if user_id is not None else build.get("user_id")
+            try:
+                capabilities = self._clean_capabilities(json.loads(self.setting(uid, "codex_capabilities", "") or "{}"))
+            except (ValueError, TypeError):
+                capabilities = self._clean_capabilities({})
+        return self._worker_can_run(build, capabilities)
+
+    def _someone_can_run(self, build, user_id):
+        return self.can_run(build, "claude") or (self.codex_alive(user_id) and self.can_run(build, "codex", user_id))
+
+    def needs_codex(self, build):
+        """Claude can't do it (needs a laptop repository or the connector) but the Codex worker could."""
+        return not self.can_run(build, "claude") and self.can_run(build, "codex")
+
     def _worker_can_run(self, build, capabilities):
         current = self._requirements_for(build)
         if current is None:
             return False
         requirements, local_repo = current
         if "dieter_connector" in requirements and not capabilities["dieter_connector"]:
+            return False
+        if "needs_gpu" in requirements and not capabilities["gpu"]:
             return False
         if "pc_repo" in requirements and (not local_repo or local_repo not in capabilities["local_repos"]):
             return False
@@ -590,28 +728,37 @@ class Builds:
         `codex_work()` also says which repository it runs in."""
         from database import reset_current_user_id, set_current_user_id
 
+        worker_id = str((capabilities or {}).get("worker_id") or "legacy")[:100]
         capabilities = self._clean_capabilities(capabilities)
+        self._conn().execute("INSERT INTO dieter_codex_workers (worker_id, seen_at) VALUES (?, ?) ON CONFLICT(worker_id) DO UPDATE SET seen_at=excluded.seen_at", (worker_id, time.time()))
+        self.db._commit()
         users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
         users.add(get_current_user_id())
         users.discard(None)  # the worker sends no session, only the build token
         for user_id in users:
             self.set_setting(user_id, "codex_seen", time.time())
+            self.set_setting(user_id, "codex_capabilities", json.dumps(capabilities))
             token = set_current_user_id(user_id)
             try:
                 self.drain(user_id)
                 if self.codex_paused_until(user_id):
                     continue
                 rows = self._conn().execute("SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
-                                            "AND model = 'codex' ORDER BY rank, id", (user_id,)).fetchall()
+                                            "ORDER BY rank, id", (user_id,)).fetchall()
                 for row in rows:
                     build = self._row(row["id"])
+                    if build["model"] != "codex" and self.can_run(build, "claude"):
+                        continue  # Claude can start this one itself
                     if not self._worker_can_run(build, capabilities):
                         continue
+                    if self.claim_blockers(user_id, self._claims_for(build), exclude=build["id"]):
+                        continue  # an overlapping build holds these files
                     if build["project_id"]:
                         work, _ = self.continue_work("project", build["project_id"], build["request"])
                     else:
                         work, _ = self.continue_work("chat", build["chat_id"], build["request"])
-                    self._set(row["id"], work_id=work["id"] if work else None, status="starting", created_at=time.time())
+                    self._set(row["id"], work_id=work["id"] if work else None, status="starting", created_at=time.time(),
+                              model="codex")
                     return row["id"]
             finally:
                 reset_current_user_id(token)
@@ -636,6 +783,9 @@ class Builds:
         if self.paused_until(user_id):
             self._hand_to_codex(user_id)  # Claude's plan limit was reached: Codex may take the next one
             return
+        if not self.claude_on_weekly_pace(user_id):
+            self._hand_to_codex(user_id)  # ahead of Claude's weekly pace: Codex takes the next one (Dec 9)
+            return
         # Manual work returns to Claude when its pause ends. Background work stays with Codex only while that is
         # the selected, available runner; otherwise it falls back to Claude so the queue never stalls.
         if self.background_runner(user_id) == "codex":
@@ -653,6 +803,8 @@ class Builds:
             for row in (dict(r) for r in queued):
                 if row.get("model") == "codex":
                     continue  # waiting for the Codex worker
+                if not self.can_run(row, "claude"):
+                    continue  # needs the laptop worker; its check-in takes it, Claude never starts it
                 going = self.running(user_id)
                 if len(going) >= MAX_RUNNING:
                     break
@@ -697,6 +849,28 @@ class Builds:
                 and not self.codex_paused_until(user_id)):
             return "codex"
         return "claude"
+
+    def claude_on_weekly_pace(self, user_id):
+        """Keep Claude's reported weekly allowance available for the rest of its window.
+
+        Missing, stale, or reset-less readings preserve the old behavior. With a current reading, Claude may run
+        only when the percentage left is at least the percentage of the seven-day window still left.
+        """
+        try:
+            from core.usage_monitor import UsageMonitor
+
+            now = time.time()
+            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "anthropic")
+            weekly = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
+                      and r["period_kind"] == "weekly" and r["freshness"] == "current"
+                      and r.get("remaining_percent") is not None and r.get("reset_at")]
+            if not weekly:
+                return True
+            reading = max(weekly, key=lambda r: r["observed_at"])
+            time_left_percent = max(0, min(100, (reading["reset_at"] - now) * 100 / (7 * 86400)))
+            return reading["remaining_percent"] >= time_left_percent
+        except Exception:
+            return True
 
     def paused_until(self, user_id):
         """When the pause for the plan's limit ends (0 when not paused)."""
@@ -801,6 +975,8 @@ class Builds:
                        "Claude paused until ~" + at(until) + " - Codex is building"
             elif self.keep_working(user_id) and self.setting(user_id, "codex_seen", "0") != "0":
                 text += " (the Codex worker on your PC isn't running, so builds wait)"
+        elif not self.claude_on_weekly_pace(user_id):
+            text = "Claude is ahead of its weekly allowance pace; queued Claude work waits for the allowance clock."
         return {"on": self.keep_working(user_id), "paused": text,
                 "background_preference": self.background_preference(user_id),
                 "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed"}
@@ -817,13 +993,13 @@ class Builds:
             return False
         if self.paused_until(user_id) or self.background_runner(user_id) == "codex":
             return self.codex_alive(user_id) and not self.codex_paused_until(user_id) and not self._codex_busy(user_id)
-        return len(self.running(user_id)) < MAX_RUNNING
+        return self.claude_on_weekly_pace(user_id) and len(self.running(user_id)) < MAX_RUNNING
 
     def _codex_busy(self, user_id):
         """Something is already queued, or a Codex build is going."""
         return bool(self._conn().execute(
             "SELECT 1 FROM dieter_chat_builds WHERE user_id = ? AND (status = 'queued' OR (model = 'codex' AND "
-            "status IN ('starting', 'working') AND created_at > ?))", (user_id, time.time() - STALE_SECONDS)).fetchone())
+            "status IN ('starting', 'working') AND updated_at > ?))", (user_id, time.time() - STALE_SECONDS)).fetchone())
 
     def failed_twice(self, report_id=None, project_id=None):
         """The last two builds on this report or project both failed (a plan limit isn't a failure)."""
@@ -837,6 +1013,29 @@ class Builds:
                                    (int(value),)).fetchone()
         return dict(row) if row else None
 
+    def report_state(self, report_id, user_id=None):
+        """What would change a report's answer: its text, its requirements and which questions are answered, and
+        what the runners can do now. Not Studio status notes: a note from a chat must not restart a build."""
+        conn = self._conn()
+        text = ""
+        try:
+            row = conn.execute("SELECT title, raw_feedback FROM app_feedback_reports WHERE id = ?",
+                               (int(report_id),)).fetchone()
+            text = f"{row[0]}|{row[1]}" if row else ""
+            answered = conn.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM studio_questions WHERE report_id = ? "
+                                    "AND answered_at IS NOT NULL", (int(report_id),)).fetchone()
+        except Exception:
+            answered = (0, 0)
+        build = {"report_id": int(report_id), "user_id": user_id}
+        can = (self.can_run(build, "claude"),
+               bool(user_id is not None and self.codex_alive(user_id) and self.can_run(build, "codex", user_id)))
+        wanted = sorted((self._requirements_for(build) or (set(), ""))[0])
+        return repr((hash_text(text), tuple(answered), wanted, can))
+
+    def _recent_empty(self, column, value):
+        return self._conn().execute(f"SELECT count(*) AS n FROM dieter_chat_builds WHERE {column} = ? AND outcome != '' "
+                                    "AND updated_at > ?", (int(value), time.time() - 3600)).fetchone()["n"]
+
     def report_eligible(self, report_id):
         """The picker may start this report: not 6 builds on it today, the last two not both failures, nothing of
         it running, and its last build didn't leave a pull request still waiting to be decided (or one GitHub can't
@@ -845,10 +1044,17 @@ class Builds:
         if self.failed_twice(report_id=report_id) or self._count("report_id = ?", (int(report_id),)) >= REPORT_PER_DAY:
             return False
         last = self._latest_for("report_id", report_id)
+        if self._recent_empty("report_id", report_id) >= EMPTY_PER_HOUR:
+            return False
         if last is None or last["status"] == "failed":
             return True
         if last["status"] != "replied":
             return False
+        if last.get("outcome") in EMPTY_OUTCOMES:
+            user = last.get("user_id")
+            if last.get("report_state") == self.report_state(report_id, user):
+                return False  # same answer as last time: wait for a new answer, request text or capability
+            return True
         if last.get("nothing_built"):
             return False  # it said there's nothing to build (or only a live check is left): don't spend another run
         if last.get("pull_request"):
@@ -857,10 +1063,12 @@ class Builds:
 
     def project_eligible(self, project_id):
         last = self._latest_for("project_id", project_id)
-        if last and last["status"] in ("queued", "starting", "working") and last["created_at"] > time.time() - STALE_SECONDS:
+        if last and last["status"] in ("queued", "starting", "working") and last["updated_at"] > time.time() - STALE_SECONDS:
             return False
         if last and last["status"] == "replied" and last.get("pull_request") and                 self._pr_for_build(last) not in ("merged", "closed"):
             return False  # its pull request is still open (or GitHub can't say): wait for it, don't build on it again
+        if self._recent_empty("project_id", project_id) >= EMPTY_PER_HOUR:
+            return False
         if (last and last["status"] == "replied" and last.get("nothing_built")
                 and last["updated_at"] > time.time() - 86400
                 and last.get("project_state") == self.project_state(project_id)):
@@ -938,6 +1146,13 @@ class Builds:
                     if area and area in areas:
                         self.why_not.append(f"report {r['id']}: area {area} already has a build")
                         continue
+                    held = self.claim_blockers(user_id, claims_module.area_claims(r.get("area") or ""))
+                    if held:
+                        self.why_not.append(f"report {r['id']}: waiting for build {held[0][0]}: {held[0][1]}")
+                        continue
+                    if not self._someone_can_run({"report_id": r["id"], "user_id": user_id}, user_id):
+                        self.why_not.append(f"report {r['id']}: needs something no available runner has")
+                        continue
                     if not self.report_eligible(r["id"]):
                         self.why_not.append(f"report {r['id']}: not eligible (limit, failures, open pull request or nothing to build)")
                         continue
@@ -953,6 +1168,9 @@ class Builds:
                             continue
                         if p["id"] in busy_projects or (p.get("repo") or "").lower() in busy_repos:
                             self.why_not.append(f"project {p['id']}: it or its repo already has a build")
+                            continue
+                        if not self._someone_can_run({"project_id": p["id"], "user_id": user_id}, user_id):
+                            self.why_not.append(f"project {p['id']}: needs something no available runner has")
                             continue
                         if not self.project_eligible(p["id"]):
                             self.why_not.append(f"project {p['id']}: not eligible (daily limit or failures)")
@@ -1026,8 +1244,28 @@ class Builds:
     def active(self, chat_id):
         rows = self._conn().execute(
             "SELECT id, status, pull_request, run_url, created_at FROM dieter_chat_builds WHERE chat_id = ? AND "
-            "status IN ('starting', 'working') AND created_at > ? ORDER BY id", (int(chat_id), time.time() - STALE_SECONDS))
+            "status IN ('starting', 'working') AND updated_at > ? ORDER BY id", (int(chat_id), time.time() - STALE_SECONDS))
         return [dict(r) for r in rows.fetchall()]
+
+    def stale(self, chat_id):
+        """Builds Dieter still has as working but that never called back in STALE_SECONDS. They count as running
+        for Stop (so he can clear them) but not for anything that waits on a build."""
+        rows = self._conn().execute(
+            "SELECT id FROM dieter_chat_builds WHERE chat_id = ? AND status IN ('starting', 'working') "
+            "AND updated_at <= ? ORDER BY id", (int(chat_id), time.time() - STALE_SECONDS))
+        return [r["id"] for r in rows.fetchall()]
+
+    def stop_unresponsive(self, user_id):
+        """Safety net: close builds whose runner has sent no heartbeat for ten minutes."""
+        rows = self._conn().execute(
+            "SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status IN ('starting', 'working') "
+            "AND updated_at <= ? ORDER BY id", (int(user_id), time.time() - STALE_SECONDS)).fetchall()
+        stopped = []
+        for row in rows:
+            build, _ = self.stop(row["id"])
+            if build:
+                stopped.append(build["id"])
+        return stopped
 
     def running(self, user_id):
         """Every build of his still going, newest first, with its conversation's title (the Now screen)."""
@@ -1035,9 +1273,16 @@ class Builds:
         rows = self._conn().execute(
             "SELECT b.id, b.chat_id, b.status, b.model, b.pull_request, b.run_url, b.created_at, b.request, b.progress, b.project_id, c.title "
             "FROM dieter_chat_builds b LEFT JOIN dieter_chats c ON c.id = b.chat_id "
-            "WHERE b.user_id = ? AND b.status IN ('starting', 'working') AND b.created_at > ? ORDER BY b.id DESC",
+            "WHERE b.user_id = ? AND b.status IN ('starting', 'working') AND b.updated_at > ? ORDER BY b.id DESC",
             (user_id, time.time() - STALE_SECONDS))
-        return [dict(r) for r in rows.fetchall()]
+        found = [dict(r) for r in rows.fetchall()]
+        for b in found:
+            try:
+                held = self.claims.claims(b["id"])
+                b["claims"] = claims_module.summary(held) if held else ""
+            except Exception:
+                b["claims"] = ""
+        return found
 
     def done_today(self, user_id):
         """Builds finished since midnight in Dieter's home time zone, newest first."""
@@ -1052,15 +1297,62 @@ class Builds:
             (user_id, start))
         return [dict(r) for r in rows.fetchall()]
 
+    def timeline(self, user_id, since=None, now=None):
+        """Build bars for Studio's Now timeline, including useful outcomes for older runs."""
+        now = float(now or time.time())
+        since = float(since or now - 7 * 86400)
+        self.chats._conn()
+        rows = self._conn().execute(
+            "SELECT b.id, b.chat_id, b.model, b.status, b.created_at, b.updated_at, b.pull_request, "
+            "b.report_id, b.project_id, b.progress, b.question, b.nothing_built, b.outcome, b.report_state, "
+            "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
+            "LEFT JOIN dieter_chats c ON c.id = b.chat_id WHERE b.user_id = ? AND b.created_at >= ? "
+            "ORDER BY b.created_at", (int(user_id), since)).fetchall()
+
+        def achieved(row):
+            outcome = (row.get("outcome") or "").lower().replace("-", "_")
+            if row["status"] == "failed":
+                return "failed"
+            if outcome in {"shipped", "merged", "finished"}:
+                return "shipped"
+            if outcome in {"checked", "checked_closed", "closed", "verified"}:
+                return "checked"
+            if outcome in {"asked", "needs_curtis"} or row.get("question"):
+                return "asked"
+            if outcome in EMPTY_OUTCOMES or row.get("nothing_built"):
+                return "empty"
+            if row.get("pull_request") or re.search(r"\b(?:merged|pull request|PR)\s*#?\d+", row.get("progress") or "", re.I):
+                return "shipped"
+            if row.get("report_state") == "done" or row.get("report_done_after_merge"):
+                return "checked"
+            return "checked" if row["status"] == "replied" else "running"
+
+        builds = []
+        for raw in rows:
+            row = dict(raw)
+            end = now if row["status"] in ("starting", "working") else (row["updated_at"] or row["created_at"])
+            builds.append({"id": row["id"], "chat_id": row["chat_id"],
+                           "runner": "codex" if row["model"] == "codex" else "claude",
+                           "start": row["created_at"], "end": max(end, row["created_at"] + 1),
+                           "running": row["status"] in ("starting", "working"), "outcome": achieved(row),
+                           "report_id": row["report_id"], "project_id": row["project_id"],
+                           "pull_request": row["pull_request"], "title": row["title"] or "Chat",
+                           "url": f"/chat/{row['chat_id']}"})
+        markers = [{"kind": "merge", "time": r["updated_at"], "pull_request": r["pull_request"]}
+                   for r in (dict(x) for x in self._conn().execute(
+                       "SELECT pull_request, updated_at FROM dieter_build_work WHERE user_id = ? AND state = 'merged' "
+                       "AND updated_at >= ? AND pull_request IS NOT NULL ORDER BY updated_at", (int(user_id), since)))]
+        return {"now": now, "since": since, "builds": builds, "markers": markers}
+
     def latest(self, chat_id):
         """This conversation's newest build, with its status in words (a run that never called back: didn't finish)."""
         row = self._conn().execute(
-            "SELECT id, status, model, pull_request, run_url, created_at FROM dieter_chat_builds WHERE chat_id = ? "
+            "SELECT id, status, model, pull_request, run_url, created_at, updated_at FROM dieter_chat_builds WHERE chat_id = ? "
             "ORDER BY id DESC LIMIT 1", (int(chat_id),)).fetchone()
         if not row:
             return None
         build = dict(row)
-        if build["status"] in ("starting", "working") and build["created_at"] <= time.time() - STALE_SECONDS:
+        if build["status"] in ("starting", "working") and build["updated_at"] <= time.time() - STALE_SECONDS:
             build["status"] = "failed"
         build["running"] = build["status"] in ("starting", "working")
         build["label"] = build_label(build)
@@ -1199,7 +1491,8 @@ class Builds:
         if build["status"] not in ("starting", "working", "queued"):
             return None, "That build isn't running any more."
         problem = ""
-        if build["run_url"]:
+        stale = build["status"] in ("starting", "working") and float(build["updated_at"] or 0) <= time.time() - STALE_SECONDS
+        if build["run_url"] and not stale:  # a stale build has no live run to cancel: just mark it stopped
             try:
                 self.cancel(build["run_url"], build.get("repo") or None)
             except Exception:
@@ -1296,7 +1589,7 @@ class Builds:
 
     def update(self, build_id, status="", reply="", pull_request=None, run_url="", title="", what="",
                post_ready=None, branch="", notes="", progress="", plan_limit=False, limit_reset=None,
-               merged_pull_request=None):
+               merged_pull_request=None, completed=False):
         """The workflow calling back: progress, or its reply (added to the conversation as Dieter's). A pull request
         whose tests passed goes in his For you list (post_ready(user_id, number, title, what))."""
         build = self._row(build_id)
@@ -1306,6 +1599,8 @@ class Builds:
             if reply and status != "failed":
                 self._save_work(build, branch, pull_request, notes)
             return self._row(build_id)
+        if build.get("model") == "codex" and build["status"] in ("starting", "working"):
+            self.set_setting(build["user_id"], "codex_seen", time.time())  # any call from the build is a heartbeat
         if progress and build["status"] in ("starting", "working"):
             self.add_progress(build_id, progress)
         fields = {}
@@ -1320,10 +1615,19 @@ class Builds:
                 pass
         if reply:
             fields["status"] = "failed" if status == "failed" else "replied"
+        elif completed:
+            fields["status"] = "failed" if status == "failed" else "replied"
         elif status in ("working", "failed"):
             fields["status"] = status
         if reply and status != "failed" and not pull_request and not build["pull_request"] and nothing_to_build(reply):
             fields["nothing_built"] = 1  # the picker leaves this report alone until he starts it himself
+        if reply and status != "failed" and not pull_request and not build["pull_request"]:
+            outcome = empty_outcome(reply)
+            if outcome:  # why it couldn't go on: not tried again until something relevant changes
+                fields["outcome"] = outcome
+                fields["nothing_built"] = 1
+                if build.get("report_id"):
+                    fields["report_state"] = self.report_state(build["report_id"], build["user_id"])
         handoff_to_codex = False
         if (not plan_limit and fields.get("status") == "failed" and build.get("model") != "codex"
                 and GENERIC_FAIL in str(reply or "") and self._looks_like_limit(build)):
@@ -1376,9 +1680,43 @@ class Builds:
         return self._row(build_id)
 
 
+EMPTY_OUTCOMES = ("nothing_to_build", "needs_live_data", "needs_pc_repo", "needs_curtis", "wrong_repo")
+EMPTY_PER_HOUR = 2  # empty runs on one item per hour, whatever changed
+
+NEEDS_LIVE_DATA = re.compile(r"no access to (the )?(dieter|live|connector|studio)|connector (is )?(not|isn't) available|"
+                             r"(need|needs|requires?) (the )?(dieter )?connector|live (trainer )?data", re.I)
+NEEDS_PC_REPO = re.compile(r"(local|laptop|pc) (repo|repository|checkout)|no access to (the )?(local|laptop|pc)", re.I)
+
+
+WRONG_REPO = re.compile(r"(belongs?|goes|lives?|is|are) (in|for|to) (the )?(\w+[-/])?dieter-research|"
+                        r"(different|another|other|separate|wrong) (repo|repository)|"
+                        r"not (in|for) (this|the dieter) (repo|repository)", re.I)
+
+
+def empty_outcome(reply):
+    """Why a run with no pull request couldn't go on, or "" when it did something (or we can't tell)."""
+    text = str(reply or "")
+    if NEEDS_PC_REPO.search(text):
+        return "needs_pc_repo"
+    if NEEDS_LIVE_DATA.search(text):
+        return "needs_live_data"
+    if WRONG_REPO.search(text):
+        return "wrong_repo"
+    if nothing_to_build(text):
+        return "nothing_to_build"
+    return ""
+
+
 NOTHING_TO_BUILD = re.compile(
     r"nothing (new |left |more )?to (build|change|do|merge)|no (new )?(code )?(change|work)s? (is |are )?(needed|left|to)|"
+    r"(?:i |we )?(?:made|make) no (new )?(code )?(change|work)s?|(?:changed|built|touched) nothing|"
     r"(only|just) (a |the )?(live )?(check|verification)\b.{0,40}\b(left|remains)|needs? (only )?a live check", re.I)
+
+
+def hash_text(text):
+    import hashlib
+
+    return hashlib.sha1(str(text).encode()).hexdigest()[:12]
 
 
 def nothing_to_build(reply):

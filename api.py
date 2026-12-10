@@ -51,11 +51,12 @@ from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, coach_chat as trainer_coach_chat, connector as trainer_connector, \
     routes as trainer_routes
 from apps.trainer import invites as trainer_invites
+from apps.trainer import injuries as trainer_injuries
 from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
 from apps.kitchen import pages as kitchen_pages
 from apps.launcher import today as today_page
-from apps.assistant import reading as assistant_reading, routes as assistant_routes
+from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
 from apps.music import routes as music_routes
 from apps.issues import routes as studio_routes
 from apps.registry import app_shell_for_path, global_nav_apps, launcher_cards
@@ -283,7 +284,8 @@ def _startable_studio(user_id, admin):
     from apps.issues.routes import STARTABLE
 
     return [{"id": r["id"], "title": f"Studio #{r['id']}: {r['title']}", "status": r["status_label"],
-             "priority": r["priority"], "start_url": f"/apps/issues/{r['id']}/start?then=now"}
+             "priority": r["priority"], "execution_requirements": r.get("execution_requirements") or [],
+             "start_url": f"/apps/issues/{r['id']}/start?then=now"}
             for r in studio_routes.store().reports("active") if r["status"] in STARTABLE and not r["blocked_by"]]
 
 
@@ -527,10 +529,27 @@ def _claude_reconnected(user):
     notify_routes.store().done_prefix(user["id"], "claude-tools:")
 
 
-app.include_router(connector_server.make_router(CONNECTOR_TOOLSETS, connector_auth.authenticate, connector_run_as,
+def _connector_authenticate(request):
+    """OAuth for people and a revocable, user-scoped device token for the laptop worker."""
+    user = connector_auth.authenticate(request)
+    if user:
+        return user
+    header = request.headers.get("authorization") or ""
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return assistant_routes.repo_store().connector_user(token.strip())
+
+
+def _audit_connector_tool(user, name, ok):
+    assistant_routes.repo_store().audit_tool_call(user, name, ok)
+
+
+app.include_router(connector_server.make_router(CONNECTOR_TOOLSETS, _connector_authenticate, connector_run_as,
                                                 signer=core_proxy.signer_user, lists=connector_auth,
                                                 remind=_remind_claude_reconnect,
-                                                reminder_done=_claude_reconnected))
+                                                reminder_done=_claude_reconnected,
+                                                audit=_audit_connector_tool))
 
 # Initialize LLM service
 try:
@@ -5210,6 +5229,7 @@ def api_reopen_scheduler_item(item_id: int):
 @app.delete("/api/scheduler/{item_id}")
 def api_delete_scheduler_item(item_id: int):
     """Delete a scheduler item."""
+    assistant_calendar.Sync(db).delete(item_id, get_current_user_id())
     db.delete_scheduler_item(item_id)
     return {"status": "success"}
 
@@ -6360,6 +6380,7 @@ def handle_trainer_reflection_request(message, page_url):
         notes=message.content.strip(),
         missing_fields=fields["missing"],
     )
+    trainer_injuries.capture_reflection(db, workout["user_id"], reflection_id)
     scan_trainer_audit_insights(user_id=workout.get("user_id"))
     missing_note = f"\nMissing detail for later: {', '.join(fields['missing'])}." if fields["missing"] else ""
     return {
@@ -6775,6 +6796,7 @@ def toggle_scheduler_note_form(
         raise HTTPException(status_code=404, detail="Scheduler item not found")
     notes = toggle_scheduler_note_checkbox(item.get("notes") or "", line_index)
     db.update_scheduler_item(item_id, notes=notes)
+    assistant_calendar.Sync(db).sync(dict(db.get_scheduler_item(item_id)), get_current_user_id())
     return RedirectResponse(url=safe_redirect_path(next, "/apps/assistant/scheduler"), status_code=303)
 
 @app.post("/scheduler/{item_id}/notes/add")
@@ -6798,6 +6820,7 @@ def add_scheduler_note_form(
         return RedirectResponse(url=safe_redirect_path(next, "/apps/assistant/scheduler"), status_code=303)
     if result["added"]:
         db.update_scheduler_item(item_id, notes=result["notes"])
+        assistant_calendar.Sync(db).sync(dict(db.get_scheduler_item(item_id)), get_current_user_id())
     if wants_json:
         return {
             "status": "success",
@@ -6817,11 +6840,13 @@ def make_scheduler_notes_checklist_form(
     if not item:
         raise HTTPException(status_code=404, detail="Scheduler item not found")
     db.update_scheduler_item(item_id, notes=make_scheduler_notes_checklist(item.get("notes") or ""))
+    assistant_calendar.Sync(db).sync(dict(db.get_scheduler_item(item_id)), get_current_user_id())
     return RedirectResponse(url=safe_redirect_path(next, "/apps/assistant/scheduler"), status_code=303)
 
 @app.post("/scheduler/{item_id}/delete")
 def delete_scheduler_item_form(item_id: int, next: str = Form("/apps/assistant/scheduler")):
     """Delete a scheduler item from the planner UI."""
+    assistant_calendar.Sync(db).delete(item_id, get_current_user_id())
     db.delete_scheduler_item(item_id)
     return RedirectResponse(url=safe_redirect_path(next, "/apps/assistant/scheduler"), status_code=303)
 

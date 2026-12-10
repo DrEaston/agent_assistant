@@ -132,10 +132,11 @@ def chat_page(chat_id: int, request: Request):
         return RedirectResponse("/chat", status_code=303)
     try:
         running = len(builds().active(chat_id))
+        stale = len(builds().stale(chat_id))
     except Exception as exc:
         _log("/chat (builds)", exc)
-        running = 0
-    return _render("chat.html", request, chat=chat, running=running, chat_compose=True, builds_ready=not chat_builds.ready(),
+        running = stale = 0
+    return _render("chat.html", request, chat=chat, running=running, stale=stale, chat_compose=True, builds_ready=not chat_builds.ready(),
                    messages=[{"id": m["id"], "role": m["role"], "text": m["text"], "client_id": m["client_id"],
                               "do": m["actions"]} for m in messages])
 
@@ -186,22 +187,36 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
     private = bool(_setup["private"](unlock))
     if not done:
         chats.add(chat_id, "user", text, private=private, client_id=client_id)
+    if text.lower().strip(" .!") in ("stop", "stop build", "stop the build", "stop builds"):
+        # Typing "Stop build" stops it; it never starts a new one.
+        stale = builds().stale(chat_id)
+        going = builds().active(chat_id)
+        ids = stale or [b["id"] for b in going]
+        if ids:
+            for i in ids:
+                builds().stop(i)
+            return {"reply": "Stopped.", "do": [], "building": False}
     waiting = builds().waiting(chat_id)
     if waiting:  # a running build asked him something: this message is the answer, not a new request
+        runner = "Codex" if waiting.get("model") == "codex" else "Claude"
         if private:
-            say = "That was sent while restricted memories were unlocked, so it stays in Dieter. Lock them and answer again so Claude gets it."
+            say = ("That was sent while restricted memories were unlocked, so it stays in Dieter. "
+                   f"Lock them and answer again so {runner} gets it.")
         else:
             builds().answer(waiting["id"], text)
-            say = "Got it, passing that to Claude."
+            say = f"Got it, passing that to {runner}."
         chats.add(chat_id, "assistant", say)
         return {"reply": say, "do": [], "building": True}
     running = builds().active(chat_id)
-    if running and not body.get("ask_dieter") and not body.get("build"):  # a message for the build that's working
+    if running and not body.get("build"):  # a message for the build that's working
+        build = builds()._row(running[-1]["id"]) or running[-1]
+        runner = "Codex" if build.get("model") == "codex" else "Claude"
         if private:
-            say = "That was sent while restricted memories were unlocked, so it stays in Dieter. Lock them and send it again so Claude gets it."
+            say = ("That was sent while restricted memories were unlocked, so it stays in Dieter. "
+                   f"Lock them and send it again so {runner} gets it.")
         else:
             builds().add_message(running[-1]["id"], text)
-            say = "Passing that to Claude; you'll see \"Claude got it\" when it picks it up."
+            say = f"Passing that to {runner}; you'll see \"{runner} got it\" when it picks it up."
         chats.add(chat_id, "assistant", say)
         return {"reply": say, "do": [], "building": True}
     if body.get("build") or addressed_to_claude(text):  # the Build button, or a message to Claude: straight to Claude Code, no model in between
@@ -270,7 +285,7 @@ def chat_since(chat_id: int, request: Request, after: int = 0):
                     "waiting_answer": bool(row.get("question") and not row.get("answer")),
                     "no_plan_yet": not lines and age > NO_PLAN_SECONDS})
     return {"messages": [{"id": m["id"], "role": m["role"], "text": m["text"], "do": m["actions"]} for m in new],
-            "running": out}
+            "running": out, "stale": b.stale(chat_id)}
 
 
 @router.post("/chat/api/builds/{build_id}/stop")
@@ -512,6 +527,7 @@ def sweep_idle(user_id):
         from apps.issues import routes as issues_routes
 
         b = builds()
+        b.stop_unresponsive(user_id)
         if not b.idle_room(user_id):
             b.drain(user_id)
             return 0
@@ -539,6 +555,17 @@ def sweep_idle(user_id):
     except Exception as exc:
         _log("always on", exc)
         return 0
+
+
+@router.post("/chat/api/builds/{build_id}/claims")
+def build_claims(build_id: int, body: dict = Body(...), x_dieter_build: str = Header("")):
+    """The agent's claim: the files or folders it expects to change (docs/build_collision_plan.md). Can widen, never shrink."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    result = builds().declare_claims(build_id, body.get("claims"))
+    if result is None:
+        return JSONResponse({"error": "No such build."}, status_code=404)
+    return JSONResponse(result, status_code=200 if result.get("ok") or result.get("blocked_by") else 400)
 
 
 @router.get("/chat/api/builds/{build_id}/answer")
@@ -576,7 +603,8 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            post_ready=_setup["post_ready"] if body.get("tests_passed") or row.get("repo") else None,
                            branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""),
                            progress=str(body.get("progress") or ""), plan_limit=bool(body.get("plan_limit")),
-                           limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"))
+                           limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"),
+                           completed=any(key in body for key in ("reply", "report_status", "project")))
     if done and number:
         # The runner reports its pull request before it waits for CI. Create held build-system merge items in
         # this request; Cloud Run may not receive another request until the hourly backstop sweep.

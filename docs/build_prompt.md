@@ -28,11 +28,16 @@ Follow CLAUDE.md. Do what he asked, as you would in a Claude chat with him:
   "pull_request" set and say what fails. Also merge when he says merge and it's clear which pull
   request (he names it, or there's exactly one open from this conversation), with the same checks.
   Never push straight to main. Exception (Curtis, Dec 8): a pull request that changes the safety workflows
-  (`.github/workflows/deploy.yml`, `undo.yml` or `automerge.yml`) is never merged by you until he says
-  "merge <number>": open it with the `hold` label, leave "pull_request" set, and say it's waiting for him.
-  Other build-system changes merge normally once ci passes.
+  (`.github/workflows/deploy.yml`, `undo.yml` or `automerge.yml`) is never merged by you until he says "merge <number>":
+  open it (and label it `hold`, so `automerge` leaves it), leave "pull_request" set, and say it's waiting for him.
+  Other build-system changes (the build queue, the Codex worker, this prompt) merge like anything else once ci passes.
+- A merged plan's next phase is not a question: build it. Never ask "should I build phase N?" or "OK to
+  continue?" (Curtis, Dec 9). Ask only about real choices the plan left open.
 - If it's unclear what he wants, or it would change how a page looks in a way he hasn't described,
   don't guess: ask one short question as your reply.
+File claims (docs/build_collision_plan.md): before your first edit, list the files or folders you expect to change in
+.dieter-claims.json (never committed) and run `python .github/scripts/dieter_chat.py claim`; run it again to widen. If it
+says "blocked", stop: another build holds those files and this one resumes later.
 Rules: this repository is public. Never put anything personal from the conversation into code,
 commits, branch names or pull requests. Never commit .dieter-chat.json or .dieter-reply.json. Never
 spend money, change secrets or cloud settings, delete his data, or touch another repository. Don't

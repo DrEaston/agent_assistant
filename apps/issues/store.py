@@ -50,6 +50,24 @@ CREATE TABLE IF NOT EXISTS studio_execution_requirements (
     requirements_json TEXT DEFAULT '[]',
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS studio_deleted_reports (
+    report_id INTEGER PRIMARY KEY,
+    deleted_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    deleted_by TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS studio_report_delete_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TRIGGER IF NOT EXISTS studio_report_hard_delete_audit
+BEFORE DELETE ON app_feedback_reports
+BEGIN
+    INSERT INTO studio_report_delete_audit (report_id, action, actor)
+    VALUES (OLD.id, 'hard_delete', 'database');
+END;
 CREATE TABLE IF NOT EXISTS studio_report_order (
     report_id INTEGER PRIMARY KEY,
     priority TEXT DEFAULT 'normal',
@@ -75,6 +93,30 @@ CREATE TABLE IF NOT EXISTS studio_pictures (
     data BLOB NOT NULL,
     added_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS studio_health_checks (
+    check_key TEXT PRIMARY KEY,
+    enabled INTEGER DEFAULT 0,
+    protected_report INTEGER NOT NULL,
+    last_run TEXT,
+    last_ok TEXT,
+    state TEXT DEFAULT 'not_run',
+    failure_started TEXT,
+    detail TEXT DEFAULT '',
+    incident_report INTEGER,
+    incident_updated_at TEXT,
+    lease_until TEXT,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS studio_health_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    check_key TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    evidence TEXT DEFAULT '',
+    incident_report INTEGER
+);
+CREATE INDEX IF NOT EXISTS studio_health_runs_finished ON studio_health_runs(finished_at);
 """
 
 MAX_PICTURES = 10  # per send
@@ -158,6 +200,12 @@ class StudioStore:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN action_label TEXT DEFAULT ''")
             if "destination_url" not in columns:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN destination_url TEXT DEFAULT ''")
+            # Report #123 is local-model work and must wait for the separate GPU worker.
+            conn.execute(
+                "INSERT INTO studio_execution_requirements (report_id, requirements_json, updated_at) "
+                "SELECT 123, '[\"needs_gpu\"]', CURRENT_TIMESTAMP FROM app_feedback_reports WHERE id = 123 "
+                "ON CONFLICT(report_id) DO UPDATE SET requirements_json = '[\"needs_gpu\"]', "
+                "updated_at = CURRENT_TIMESTAMP")
             self.db._commit()
             self._ready = True
         return conn
@@ -179,13 +227,17 @@ class StudioStore:
 
     def reports(self, which="active"):
         self.settle_waiting()
-        sql = "SELECT * FROM app_feedback_reports"
+        sql = "SELECT * FROM app_feedback_reports WHERE "
         params = ()
+        if which == "deleted":
+            sql += "id IN (SELECT report_id FROM studio_deleted_reports)"
+        else:
+            sql += "id NOT IN (SELECT report_id FROM studio_deleted_reports)"
         if which == "active":
-            sql += f" WHERE COALESCE(status, 'open') IN ({','.join('?' * len(ACTIVE))})"
+            sql += f" AND COALESCE(status, 'open') IN ({','.join('?' * len(ACTIVE))})"
             params = ACTIVE
         elif which == "done":
-            sql += " WHERE status = 'done'"
+            sql += " AND status = 'done'"
         sql += " ORDER BY created_at DESC, id DESC LIMIT 200"
         rows = self._conn().execute(sql, params).fetchall()
         order, questions, done = self._order_map(), self._open_question_counts(), self._done_ids()
@@ -199,7 +251,8 @@ class StudioStore:
 
     def report(self, report_id):
         self.settle_waiting()
-        row = self._conn().execute("SELECT * FROM app_feedback_reports WHERE id = ?", (report_id,)).fetchone()
+        row = self._conn().execute("SELECT * FROM app_feedback_reports WHERE id = ? AND id NOT IN "
+                                   "(SELECT report_id FROM studio_deleted_reports)", (report_id,)).fetchone()
         return self._shape(row, self._order_map(), self._open_question_counts(), self._done_ids()) if row else None
 
     def _order_map(self):
@@ -212,10 +265,12 @@ class StudioStore:
             "SELECT report_id, count(*) AS n FROM studio_questions WHERE answered_at IS NULL GROUP BY 1")}
 
     def _done_ids(self):
-        return {r[0] for r in self._conn().execute("SELECT id FROM app_feedback_reports WHERE status = 'done'")}
+        return {r[0] for r in self._conn().execute("SELECT id FROM app_feedback_reports WHERE status = 'done' "
+            "AND id NOT IN (SELECT report_id FROM studio_deleted_reports)")}
 
     def counts(self):
-        rows = self._conn().execute("SELECT COALESCE(status, 'open') AS status, count(*) AS n FROM app_feedback_reports GROUP BY 1")
+        rows = self._conn().execute("SELECT COALESCE(status, 'open') AS status, count(*) AS n FROM app_feedback_reports "
+            "WHERE id NOT IN (SELECT report_id FROM studio_deleted_reports) GROUP BY 1")
         counts = {"active": 0, "done": 0}
         for row in rows:
             counts["done" if row["status"] == "done" else "active"] += row["n"]
@@ -295,15 +350,26 @@ class StudioStore:
                                    "WHERE report_id = ? AND id = ?", (report_id, picture_id)).fetchone()
         return dict(row) if row else None
 
-    def delete(self, report_id):
-        conn = self._conn()
-        conn.execute("DELETE FROM studio_pictures WHERE report_id = ?", (report_id,))
-        conn.execute("DELETE FROM app_feedback_reports WHERE id = ?", (report_id,))
-        conn.execute("DELETE FROM studio_questions WHERE report_id = ?", (report_id,))
-        conn.execute("DELETE FROM studio_execution_requirements WHERE report_id = ?", (report_id,))
-        conn.execute("DELETE FROM studio_report_order WHERE report_id = ?", (report_id,))
-        conn.execute("DELETE FROM studio_regressions WHERE report_id = ?", (report_id,))
+    def delete(self, report_id, by=""):
+        """Soft delete: the report and everything on it (pictures, questions, requirements, order, regression
+        record) stay in the database and can be restored. Studio shows it under Deleted; who deleted it and when is
+        kept (a build or script never deletes for good)."""
+        self._conn().execute("INSERT OR REPLACE INTO studio_deleted_reports (report_id, deleted_by) VALUES (?, ?)",
+                             (int(report_id), str(by or "")[:120]))
+        self._conn().execute(
+            "INSERT INTO studio_report_delete_audit (report_id, action, actor) VALUES (?, 'soft_delete', ?)",
+            (int(report_id), str(by or "")[:120]),
+        )
         self._commit()
+
+    def restore(self, report_id):
+        self._conn().execute("DELETE FROM studio_deleted_reports WHERE report_id = ?", (int(report_id),))
+        self._commit()
+
+    def deleted_info(self, report_id):
+        row = self._conn().execute("SELECT deleted_at, deleted_by FROM studio_deleted_reports WHERE report_id = ?",
+                                   (int(report_id),)).fetchone()
+        return dict(row) if row else None
 
     # ------------------------------------------------------------ priority and order
 
@@ -466,10 +532,10 @@ class StudioStore:
         """Record capabilities an agent needs. This is scheduling data, never a Curtis task."""
         if not self.report(report_id):
             raise Invalid(f"There's no report {report_id}.")
-        allowed = {"pc_repo", "dieter_connector"}
+        allowed = {"pc_repo", "dieter_connector", "needs_gpu"}
         requirements = sorted(set(requirements or ()))
         if any(r not in allowed for r in requirements):
-            raise Invalid("requirements can contain pc_repo and dieter_connector.")
+            raise Invalid("requirements can contain pc_repo, dieter_connector, and needs_gpu.")
         self._conn().execute(
             "INSERT INTO studio_execution_requirements (report_id, requirements_json, updated_at) "
             "VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE SET "

@@ -22,9 +22,16 @@
   </div>
   <form method="post" action="/apps/assistant/repos/token" class="row gap-above">
     <label class="visually-hidden" for="token-label">Name</label>
-    <input class="grow" type="text" id="token-label" name="label" maxlength="60" placeholder="Name, like My PC">
+    <input class="grow" type="text" id="token-label" name="label" maxlength="60" placeholder="Name, like Codex worker">
     <button type="submit" class="primary">Make a token</button>
   </form>
+  {% endcall %}
+
+  {% call ui.section("Codex worker access") %}
+  <div class="card stack">
+    <p>Make a token named <strong>Codex worker</strong>, then run <code>scripts/install_codex_worker.ps1</code> on the laptop and paste it when asked.</p>
+    <p class="small muted">It is stored in Windows Credential Manager, belongs only to your Dieter account, logs each Dieter tool it uses, and stops working as soon as you revoke it here.</p>
+  </div>
   {% endcall %}
 
   {% call ui.section("How to track a repo") %}

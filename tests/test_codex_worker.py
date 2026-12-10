@@ -19,6 +19,12 @@ class Done:
 
 
 class WorkerTests(unittest.TestCase):
+    def test_gpu_capability_is_explicit(self):
+        with mock.patch.dict(os.environ, {"DIETER_WORKER_GPU": "1"}):
+            self.assertTrue(worker.capabilities()["gpu"])
+        with mock.patch.dict(os.environ, {"DIETER_WORKER_GPU": ""}):
+            self.assertFalse(worker.capabilities()["gpu"])
+
     def test_app_server_turn_steers_same_build(self):
         sent = []
         events = iter([
@@ -78,6 +84,35 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("ReadIntPtr($p,40)", text)
         self.assertIn('"dieter-research", "calcium-explorer", "residency-study"', text)
         self.assertIn("DieterDeviceToken", text)
+        self.assertIn("Get-AppxPackage OpenAI.Codex", text)
+        self.assertIn("--bearer-token-env-var DIETER_DEVICE_TOKEN", text)
+        self.assertIn("The worker will still be installed", text)
+        self.assertIn("A Codex build is running", text)
+
+    def test_a_second_worker_cannot_acquire_the_instance_guard(self):
+        probe = worker.socket.socket(worker.socket.AF_INET, worker.socket.SOCK_STREAM)
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        with mock.patch.object(worker, "INSTANCE_PORT", port):
+            first = worker.single_instance_socket()
+            self.assertIsNotNone(first)
+            try:
+                self.assertIsNone(worker.single_instance_socket())
+            finally:
+                first.close()
+
+    def test_build_marker_exists_only_while_a_build_is_running(self):
+        seen = []
+        ordinary = self.runner()
+
+        def run(cmd, cwd, env=None, **kw):
+            seen.append(worker.build_marker().exists())
+            return ordinary(cmd, cwd, env, **kw)
+
+        self.assertEqual(worker.build(17, run, "t"), "replied")
+        self.assertTrue(any(seen))
+        self.assertFalse(worker.build_marker().exists())
 
     def test_checkin_advertises_only_configured_approved_slugs_and_no_paths(self):
         sent = []
@@ -92,10 +127,12 @@ class WorkerTests(unittest.TestCase):
                             "not-approved": "C:/secret"})
         with mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "t", "DIETER_LOCAL_REPOS": value,
                                           "DIETER_DEVICE_TOKEN": "device"}), \
+                mock.patch.object(worker.socket, "gethostname", return_value="curtis_laptop"), \
                 mock.patch.object(worker.urllib.request, "urlopen", open_request):
             self.assertEqual(worker.checkin(), (9, "", "dieter-research"))
-        self.assertEqual(sent[0], {"dieter_repo": True, "local_repos": ["dieter-research"],
-                                  "dieter_connector": True})
+        self.assertEqual(sent[0], {"worker_id": "curtis_laptop", "dieter_repo": True,
+                                   "local_repos": ["dieter-research"],
+                                   "dieter_connector": True, "gpu": False})
         self.assertNotIn("private", json.dumps(sent))
 
     def runner(self, reply=True, codex_out=""):

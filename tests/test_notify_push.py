@@ -171,16 +171,12 @@ class PushPageTests(unittest.TestCase):
         sw = self.anon.get("/sw.js")
         self.assertEqual(sw.status_code, 200)
         self.assertIn("showNotification", sw.text)
-        # Focus first so a sleeping tab wakes while the click still has user activation, then bound navigation.
+        # Open the target first with the tap's permission; focusing an old tab first left Chrome on the old page.
         click = sw.text[sw.text.index('"notificationclick"'):]
-        self.assertLess(click.index("await w.focus()"), click.index("w.navigate(target)"))
-        self.assertIn("w.navigate(target)", click)
-        self.assertIn("Promise.race", click)
-        self.assertIn("setTimeout", click)
-        self.assertIn("if (!wins.length) return self.clients.openWindow(target)", click)
-        # Android Chrome may find a client but reject focus(); that path must still open the target.
-        self.assertGreaterEqual(click.count("return self.clients.openWindow(target)"), 2)
-        self.assertLess(click.index("await w.focus()"), click.rindex("return self.clients.openWindow(target)"))
+        self.assertIn("c.url === target", click)
+        self.assertLess(click.index("self.clients.openWindow(target)"), click.index("c.navigate(target)"))
+        self.assertNotIn("w.focus()", click)
+        self.assertIn("if (opened) return opened", click)
         self.assertIn("new URL((event.notification.data", click)
         self.assertIn("self.location.origin", click)
         self.assertEqual(self.anon.get("/manifest.webmanifest").json()["start_url"], "/")

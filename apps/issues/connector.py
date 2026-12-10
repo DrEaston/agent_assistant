@@ -7,7 +7,7 @@ from core.reviews import Invalid as ReviewInvalid
 from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_minutes, whole_number
 from database import get_current_user_id
 
-from . import merges, routes
+from . import health, merges, routes
 from .store import PRIORITIES, STATUSES, Invalid
 
 
@@ -73,10 +73,17 @@ def get_report(args):
 def set_status(args):
     _admin()
     report = _report(args.get("report_id"))
-    status = args.get("status") or "done"
+    status = args.get("status")
+    note = (args.get("note") or "").strip()[:3000]
+    if not status:
+        # A note on its own keeps the report's status (Dec 9: notes without a status were closing open reports).
+        if not note:
+            raise ToolError("Give a status, a note, or both.")
+        routes.store().db.append_app_feedback_report_action(report["id"], "status", note)
+        return _brief(routes.store().report(report["id"]))
     if status not in STATUSES:
         raise ToolError(f"status is one of: {', '.join(STATUSES)}.")
-    routes.store().set_status(report["id"], status, (args.get("note") or "").strip()[:3000])
+    routes.store().set_status(report["id"], status, note)
     return _brief(routes.store().report(report["id"]))
 
 
@@ -265,6 +272,15 @@ def recent_errors(args):
     return {"errors": errors.recent(max(1, min(int(args.get("limit") or 30), 200)))}
 
 
+def health_diagnostic(args):
+    """Admin-only live validation for Studio's production health system."""
+    _admin()
+    try:
+        return health.run_diagnostic(routes.store(), args.get("action"))
+    except ValueError as exc:
+        raise ToolError(str(exc))
+
+
 def tools():
     return ToolSet("studio", [
         Tool("studio_list_reports", "Studio reports",
@@ -279,6 +295,12 @@ def tools():
              "Errors on the live site (pages and tools), newest first: when, where, the kind of error, a code-level "
              "message, and the lines of code it went through. Use it to find why something failed.", recent_errors,
              {"limit": {"type": "integer", "minimum": 1, "maximum": 200}}, read_only=True),
+        Tool("studio_health_diagnostic", "Run Studio health diagnostics",
+             "Claude Code only: validate the live health system after a deploy. run_all enables and runs all ten "
+             "production checks. Call fake_fail twice to prove one incident is reused, then fake_recover to prove "
+             "that incident closes. This never sends a phone push or uses real-user canary data.", health_diagnostic,
+             {"action": {"type": "string", "enum": ["run_all", "fake_fail", "fake_recover"]}},
+             ("action",)),
         Tool("studio_ready_to_merge", "Tell him a change is ready to merge",
              "Claude Code: after a pull request you opened passes its tests, tell Curtis it's ready to merge. It goes "
              "in For you with a push to his phone, and leaves by itself once merged or closed. pull_request: its "
@@ -304,7 +326,8 @@ def tools():
              "Once the fix is live, check it yourself on the live site (the tools it changed, studio_recent_errors), "
              "then mark it done with a short note: what changed, what you checked, and \"reopen if ...\". Curtis "
              "doesn't do checks (Dec 3, 2026): if part of it can't be checked from here, still mark it done and say "
-             "what wasn't verified. in_progress while working on it; open to put it back.", set_status,
+             "what wasn't verified. in_progress while working on it; open to put it back. Leave status out to "
+             "add a note without changing the status.", set_status,
              dict(REPORT_ID, status={"type": "string", "enum": list(STATUSES)}, note={"type": "string"}),
              ("report_id",)),
         Tool("studio_list_conversations", "Ask Dieter conversations",

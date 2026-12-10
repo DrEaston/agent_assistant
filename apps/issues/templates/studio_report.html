@@ -202,7 +202,14 @@
   {% endif %}
 
   {% call ui.section() %}
-  {{ ui.delete_button("/apps/issues/" ~ report.id ~ "/delete", label="Delete report", confirm_label="Delete") }}
+  <details class="confirm">
+    <summary class="button quiet danger">Delete report</summary>
+    <form method="post" action="/apps/issues/{{ report.id }}/delete" class="row">
+      <span class="muted">It moves to Deleted and can be restored. Type delete to confirm.</span>
+      <input type="text" name="confirm" autocomplete="off" aria-label="Type delete to confirm" required>
+      <button type="submit" class="danger">Delete</button>
+    </form>
+  </details>
   {% endcall %}
 </main>
 {% endblock %}

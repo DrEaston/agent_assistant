@@ -56,16 +56,16 @@ class CollectTests(unittest.TestCase):
             db = database.Database(str(Path(tmp) / "t.db")) if hasattr(database, "Database") else None
             if db is None:
                 self.skipTest("no Database class")
-            try:
-                monitor = UsageMonitor(db)
-                import time
-                now = time.time()
-                for s in collect.codex_snapshots(LIMITS, now - 60) + collect.claude_snapshots(
-                        {"rate_limits": {"five_hour": {"used_percentage": 1, "resets_at": now + 3600}}}, now - 5):
-                    monitor.record_snapshot(1, s)
-            finally:
-                if db.conn is not None:
-                    db.conn.close()
+            monitor = UsageMonitor(db)
+            import time
+            now = time.time()
+            for s in collect.codex_snapshots(LIMITS, now - 60) + collect.claude_snapshots(
+                    {"rate_limits": {"five_hour": {"used_percentage": 1, "resets_at": now + 3600}}}, now - 5):
+                monitor.record_snapshot(1, s)
+            # Database.close intentionally keeps the app's shared connection alive. This
+            # test owns its temporary database, so release it before Windows removes it.
+            db.conn.close()
+            db.conn = None
 
 
 if __name__ == "__main__":
