@@ -54,6 +54,17 @@ class _Base(unittest.TestCase):
 
 
 class ProjectBuildTests(_Base):
+    def test_studio_138_picker_skips_dated_and_human_only_actions(self):
+        board = mock.Mock()
+        board.panels.return_value = [{
+            "id": 18, "name": "Project", "away": False, "lives_in": "dieter", "waiting_on": "nobody",
+            "open": 3, "next": "Recheck the Fellows page in early January",
+            "actions": ["Recheck the Fellows page in early January", "Curtis write the model myself",
+                        "Build the experiment harness"], "waiting_note": "",
+        }]
+        picked = project_builds.idle_projects(board)
+        self.assertEqual([p["note"] for p in picked], ["Build the experiment harness"])
+
     def test_studio_061_answer_starts_a_build_and_the_project_says_so(self):
         project = self.answer(0)
         self.assertTrue(project["build"]["started"])

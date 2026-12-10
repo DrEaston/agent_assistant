@@ -210,10 +210,13 @@ class Database:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 project_id INTEGER NOT NULL,
                 content TEXT NOT NULL,
+                source_build_id INTEGER,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
             )
         """)
+        if "source_build_id" not in {row[1] for row in cursor.execute("PRAGMA table_info(notes)")}:
+            cursor.execute("ALTER TABLE notes ADD COLUMN source_build_id INTEGER")
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS cct_roadmap_notes (
@@ -1728,11 +1731,12 @@ class Database:
         self.close()
         return notes
 
-    def add_note(self, project_id, content):
+    def add_note(self, project_id, content, source_build_id=None):
         """Add a note to a project."""
         self.connect()
         cursor = self.conn.cursor()
-        cursor.execute("INSERT INTO notes (project_id, content) VALUES (?, ?)", (project_id, content))
+        cursor.execute("INSERT INTO notes (project_id, content, source_build_id) VALUES (?, ?, ?)",
+                       (project_id, content, source_build_id))
         self._commit()
         self.close()
 

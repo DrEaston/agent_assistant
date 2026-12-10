@@ -166,6 +166,14 @@ class RunnerHandoffTests(unittest.TestCase):
         self.db._commit()
         self.assertFalse(self.b.report_eligible(report))
 
+    def test_studio_138_build_notes_do_not_wake_an_empty_project(self):
+        project = self.db.add_project("Project", "Made-up project")
+        before = self.b.project_state(project)
+        self.db.add_note(project, "Claude: Too early to recheck.", source_build_id=321)
+        self.assertEqual(self.b.project_state(project), before)
+        self.db.add_note(project, "A new note from outside the build")
+        self.assertNotEqual(self.b.project_state(project), before)
+
     # 5. reports are never hard-deleted
     def test_deleting_a_report_is_soft_and_restorable(self):
         report = self.report()
