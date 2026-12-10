@@ -372,6 +372,16 @@ class Builds:
                             report_id, str(area or "")[:60], int(rank), 1 if chained else 0, 1 if idle else 0))
         self.db._commit()
         build_id = cur.lastrowid
+        if report_id:
+            # Notes written after the previous build took its snapshot belong to this build, once.
+            try:
+                conn.execute(
+                    "UPDATE studio_deferred_notes SET delivered_build_id = ?, delivered_at = CURRENT_TIMESTAMP "
+                    "WHERE report_id = ? AND delivered_build_id IS NULL AND source_build_id != ?",
+                    (build_id, int(report_id), build_id))
+                self.db._commit()
+            except Exception:
+                pass  # Studio creates this additive table on first use.
         if background_codex or (needs_other and self.codex_alive(me)):
             self._set(build_id, model="codex")
         if missing:
@@ -1407,6 +1417,15 @@ class Builds:
                 "conversation": [{"role": m["role"], "text": m["text"]} for m in messages[-CONTEXT_MESSAGES:]],
                 "earlier_builds": [dict(r) for r in earlier]}
         if build.get("report_id"):
+            try:
+                deferred = self._conn().execute(
+                    "SELECT id, action, note, created_at FROM studio_deferred_notes "
+                    "WHERE report_id = ? AND delivered_build_id = ? ORDER BY id",
+                    (build["report_id"], build["id"])).fetchall()
+                if deferred:
+                    data["deferred_notes"] = [dict(row) for row in deferred]
+            except Exception:
+                pass  # old databases initialize the additive Studio table on first Store use
             prior = self._conn().execute(
                 "SELECT 1 FROM dieter_chat_builds WHERE report_id = ? AND id < ? LIMIT 1",
                 (build["report_id"], build["id"])).fetchone()

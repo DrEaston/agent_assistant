@@ -104,6 +104,18 @@ CREATE TABLE IF NOT EXISTS studio_approval_requirements (
     answered_at TEXT,
     PRIMARY KEY (report_id, approval_class)
 );
+CREATE TABLE IF NOT EXISTS studio_deferred_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL,
+    source_build_id INTEGER NOT NULL,
+    action TEXT DEFAULT 'note',
+    note TEXT NOT NULL,
+    delivered_build_id INTEGER,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS studio_deferred_notes_pending
+ON studio_deferred_notes(report_id, delivered_build_id, id);
 CREATE TABLE IF NOT EXISTS studio_pictures (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     report_id INTEGER NOT NULL,
@@ -333,17 +345,49 @@ class StudioStore:
 
     # ------------------------------------------------------------ changes
 
-    def set_status(self, report_id, status, note=""):
+    def _active_build(self, report_id):
+        """The report build whose immutable input must not be changed by a new note."""
+        try:
+            row = self._conn().execute(
+                "SELECT id, status FROM dieter_chat_builds WHERE report_id = ? "
+                "AND status IN ('starting', 'working') ORDER BY id DESC LIMIT 1", (int(report_id),)).fetchone()
+        except Exception:
+            return None  # Studio can be initialized before the additive build tables.
+        return dict(row) if row else None
+
+    def add_note(self, report_id, note, action="note"):
+        """Append a report note, deferring delivery when a build already has its input snapshot."""
+        note = str(note or "").strip()
+        if not note:
+            raise Invalid("Give a note.")
+        active = self._active_build(report_id)
+        self.db.append_app_feedback_report_action(report_id, action, note,
+                                                   details={"build_id": active["id"]} if active else None)
+        if active:
+            self._conn().execute(
+                "INSERT INTO studio_deferred_notes (report_id, source_build_id, action, note) VALUES (?, ?, ?, ?)",
+                (int(report_id), active["id"], str(action or "note")[:60], note[:3000]))
+            self._commit()
+        return {"saved_for_next_build": bool(active),
+                "message": "saved for the next build." if active else "saved."}
+
+    def set_status(self, report_id, status, note="", internal_transition=False):
         if status not in STATUSES:
             raise ValueError(status)
         if status == "done" and not regression_coverage.has_disposition(report_id):
             raise Invalid(
                 f"Studio #{report_id} cannot be marked done until the deployed "
                 "tests/studio_regressions.json has its report-numbered test or disposition.")
+        active = None if internal_transition else self._active_build(report_id)
+        if active:
+            result = self.add_note(report_id, note or f"Requested {STATUS_LABELS[status]}.", "status")
+            result["status_unchanged"] = True
+            return result
         self._conn().execute("UPDATE app_feedback_reports SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                              (status, report_id))
         self._commit()
         self.db.append_app_feedback_report_action(report_id, "status", note or f"Marked {STATUS_LABELS[status]}.")
+        return {"saved_for_next_build": False, "message": "saved.", "status_unchanged": False}
 
     def save_intake_metadata(self, report_id, source="", new_anyway_reason="", parallel_ok_reason=""):
         self._conn().execute(
