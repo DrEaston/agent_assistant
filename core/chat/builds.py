@@ -90,7 +90,9 @@ CREATE TABLE IF NOT EXISTS dieter_chat_settings (
     value TEXT DEFAULT '',
     PRIMARY KEY (user_id, key)
 );
-CREATE TABLE IF NOT EXISTS dieter_codex_workers (worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS dieter_codex_workers (
+    worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL, capabilities_json TEXT DEFAULT '{}'
+);
 CREATE TABLE IF NOT EXISTS studio_plan_phases (
     report_id INTEGER NOT NULL, phase_key TEXT NOT NULL, title TEXT DEFAULT '', position INTEGER NOT NULL,
     PRIMARY KEY (report_id, phase_key)
@@ -292,6 +294,11 @@ class Builds:
                                  ("outcome", "TEXT DEFAULT ''"), ("report_state", "TEXT DEFAULT ''")):
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
+            if "claimed_by_worker" not in have:
+                conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN claimed_by_worker TEXT DEFAULT ''")
+            worker_have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_codex_workers)")}
+            if "capabilities_json" not in worker_have:
+                conn.execute("ALTER TABLE dieter_codex_workers ADD COLUMN capabilities_json TEXT DEFAULT '{}'")
             self.db._commit()
             self._ready = True
         return conn
@@ -715,7 +722,10 @@ class Builds:
     def codex_alive(self, user_id):
         """The worker checked in lately, or a Codex build is going (a long build doesn't check in, so it would
         otherwise look offline and Claude would take its queue)."""
-        try:
+        if self._conn().execute("SELECT 1 FROM dieter_codex_workers WHERE seen_at > ? LIMIT 1",
+                                (time.time() - CODEX_ALIVE,)).fetchone():
+            return True
+        try:  # compatibility during the first deploy, before an installed worker has checked in again
             if float(self.setting(user_id, "codex_seen", "0") or 0) > time.time() - CODEX_ALIVE:
                 return True
         except ValueError:
@@ -726,10 +736,8 @@ class Builds:
 
     def codex_status(self, user_id):
         """Read the worker heartbeat separately from build activity. Timestamps are Unix seconds."""
-        try:
-            seen = float(self.setting(user_id, "codex_seen", "0") or 0)
-        except ValueError:
-            seen = 0
+        row = self._conn().execute("SELECT max(seen_at) AS seen FROM dieter_codex_workers").fetchone()
+        seen = float(row["seen"] or 0)
         rows = self._conn().execute(
             "SELECT id AS build_id, status, repo, pull_request, updated_at FROM dieter_chat_builds "
             "WHERE user_id = ? AND model = 'codex' ORDER BY updated_at DESC, id DESC LIMIT 5", (user_id,)
@@ -820,13 +828,30 @@ class Builds:
         only. Codex has what its worker last reported at check-in (the Dieter repository until it has)."""
         if runner == "claude":
             capabilities = self.CLAUDE_CAPABILITIES
-        else:
-            uid = user_id if user_id is not None else build.get("user_id")
-            try:
-                capabilities = self._clean_capabilities(json.loads(self.setting(uid, "codex_capabilities", "") or "{}"))
-            except (ValueError, TypeError):
-                capabilities = self._clean_capabilities({})
+            return self._worker_can_run(build, capabilities)
+        workers = self._recent_workers()
+        if workers:
+            return any(self._worker_can_run(build, capabilities) for _, capabilities in workers)
+        uid = user_id if user_id is not None else build.get("user_id")
+        try:  # compatibility with the capability snapshot written by the previous release
+            capabilities = self._clean_capabilities(json.loads(self.setting(uid, "codex_capabilities", "") or "{}"))
+        except (TypeError, ValueError):
+            capabilities = self._clean_capabilities({})
         return self._worker_can_run(build, capabilities)
+
+    def _recent_workers(self):
+        """Each live machine keeps its own capabilities; check-in order never changes another machine's routing."""
+        rows = self._conn().execute(
+            "SELECT worker_id, capabilities_json FROM dieter_codex_workers WHERE seen_at > ? ORDER BY worker_id",
+            (time.time() - CODEX_ALIVE,)).fetchall()
+        workers = []
+        for row in rows:
+            try:
+                capabilities = self._clean_capabilities(json.loads(row["capabilities_json"] or "{}"))
+            except (TypeError, ValueError):
+                capabilities = self._clean_capabilities({})
+            workers.append((row["worker_id"], capabilities))
+        return workers
 
     def _someone_can_run(self, build, user_id):
         return self.can_run(build, "claude") or (self.codex_alive(user_id) and self.can_run(build, "codex", user_id))
@@ -864,14 +889,15 @@ class Builds:
 
         worker_id = str((capabilities or {}).get("worker_id") or "legacy")[:100]
         capabilities = self._clean_capabilities(capabilities)
-        self._conn().execute("INSERT INTO dieter_codex_workers (worker_id, seen_at) VALUES (?, ?) ON CONFLICT(worker_id) DO UPDATE SET seen_at=excluded.seen_at", (worker_id, time.time()))
+        self._conn().execute(
+            "INSERT INTO dieter_codex_workers (worker_id, seen_at, capabilities_json) VALUES (?, ?, ?) "
+            "ON CONFLICT(worker_id) DO UPDATE SET seen_at=excluded.seen_at, capabilities_json=excluded.capabilities_json",
+            (worker_id, time.time(), json.dumps(capabilities, sort_keys=True)))
         self.db._commit()
         users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
         users.add(get_current_user_id())
         users.discard(None)  # the worker sends no session, only the build token
         for user_id in users:
-            self.set_setting(user_id, "codex_seen", time.time())
-            self.set_setting(user_id, "codex_capabilities", json.dumps(capabilities))
             token = set_current_user_id(user_id)
             try:
                 self.drain(user_id)
@@ -894,7 +920,7 @@ class Builds:
                     else:
                         work, _ = self.continue_work("chat", build["chat_id"], build["request"])
                     self._set(row["id"], work_id=work["id"] if work else None, status="starting", created_at=time.time(),
-                              model="codex")
+                              model="codex", claimed_by_worker=worker_id)
                     return row["id"]
             finally:
                 reset_current_user_id(token)
@@ -1787,18 +1813,23 @@ class Builds:
 
     def update(self, build_id, status="", reply="", pull_request=None, run_url="", title="", what="",
                post_ready=None, branch="", notes="", progress="", plan_limit=False, limit_reset=None,
-               merged_pull_request=None, completed=False):
+               merged_pull_request=None, completed=False, worker_id=""):
         """The workflow calling back: progress, or its reply (added to the conversation as Dieter's). A pull request
         whose tests passed goes in his For you list (post_ready(user_id, number, title, what))."""
         build = self._row(build_id)
         if not build:
             return None
+        worker_id = str(worker_id or "")[:100]
+        owner = str(build.get("claimed_by_worker") or "")
+        if worker_id and owner and worker_id != owner:
+            return None
         if build["status"] == "stopped":  # he stopped it: a late call from the run saves its branch, nothing more
             if reply and status != "failed":
                 self._save_work(build, branch, pull_request, notes)
             return self._row(build_id)
-        if build.get("model") == "codex" and build["status"] in ("starting", "working"):
-            self.set_setting(build["user_id"], "codex_seen", time.time())  # any call from the build is a heartbeat
+        if build.get("model") == "codex" and build["status"] in ("starting", "working") and owner:
+            self._conn().execute("UPDATE dieter_codex_workers SET seen_at=? WHERE worker_id=?", (time.time(), owner))
+            self.db._commit()
         if progress and build["status"] in ("starting", "working"):
             self.add_progress(build_id, progress)
         fields = {}

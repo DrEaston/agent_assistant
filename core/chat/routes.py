@@ -669,7 +669,8 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            branch=str(body.get("branch") or ""), notes=str(body.get("notes") or ""),
                            progress=str(body.get("progress") or ""), plan_limit=bool(body.get("plan_limit")),
                            limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"),
-                           completed=any(key in body for key in ("reply", "report_status", "project")))
+                           completed=any(key in body for key in ("reply", "report_status", "project")),
+                           worker_id=body.get("worker_id"))
     if done and number:
         # The runner reports its pull request before it waits for CI. Create held build-system merge items in
         # this request; Cloud Run may not receive another request until the hourly backstop sweep.
@@ -703,10 +704,6 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                                  body.get("execution_requirements"))
             builds().remember_report_state(done["id"])
     if done and done["status"] in ("replied", "failed"):
-        # A Codex build can run longer than the worker heartbeat window. Its callback proves the worker is live;
-        # refresh that heartbeat before Always on looks for room, so the next ready item is queued immediately.
-        if done.get("model") == "codex":
-            builds().set_setting(done["user_id"], "codex_seen", time.time())
         try:
             from apps.issues import merges
             from core.notify import routes as notify_routes
