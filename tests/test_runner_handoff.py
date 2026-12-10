@@ -79,7 +79,8 @@ class RunnerHandoffTests(unittest.TestCase):
     # 2. alive while building
     def test_a_running_codex_build_keeps_the_worker_alive(self):
         self.b.codex_checkin()
-        self.b.set_setting(1, "codex_seen", time.time() - 3600)
+        self.db.connect().execute("UPDATE dieter_codex_workers SET seen_at=?", (time.time() - 3600,))
+        self.db._commit()
         self.assertFalse(self.b.codex_alive(1))
         build = self.start(self.report())["id"]
         self.b._set(build, model="codex", status="working", created_at=time.time())
@@ -87,11 +88,15 @@ class RunnerHandoffTests(unittest.TestCase):
         self.assertTrue(self.b.codex_status(1)["checked_in_recently"])
 
     def test_a_call_from_a_codex_build_is_a_heartbeat(self):
+        self.b.codex_checkin({"worker_id": "test"})
         build = self.start(self.report())["id"]
-        self.b._set(build, model="codex", status="working")
-        self.b.set_setting(1, "codex_seen", time.time() - 3600)
-        self.b.update(build, status="working")
-        self.assertGreater(float(self.b.setting(1, "codex_seen")), time.time() - 5)
+        self.b._set(build, model="codex", status="working", claimed_by_worker="test")
+        self.db.connect().execute("UPDATE dieter_codex_workers SET seen_at=?", (time.time() - 3600,))
+        self.db._commit()
+        self.b.update(build, status="working", worker_id="test")
+        seen = self.db.connect().execute(
+            "SELECT seen_at FROM dieter_codex_workers WHERE worker_id='test'").fetchone()["seen_at"]
+        self.assertGreater(seen, time.time() - 5)
 
     def test_studio_129_terminal_callback_without_reply_closes_the_build(self):
         build = self.start(self.report())["id"]
@@ -108,6 +113,44 @@ class RunnerHandoffTests(unittest.TestCase):
         workers = self.b._conn().execute(
             "SELECT worker_id FROM dieter_codex_workers ORDER BY worker_id").fetchall()
         self.assertEqual([row["worker_id"] for row in workers], ["gpu-workstation"])
+
+    def test_studio_149_capabilities_stay_with_each_worker_regardless_of_checkin_order(self):
+        self.assertIsNone(self.b.codex_checkin(
+            {"worker_id": "gpu", "dieter_repo": True, "gpu": True}))
+        self.assertIsNone(self.b.codex_checkin(
+            {"worker_id": "ordinary", "dieter_repo": True, "gpu": False}))
+        build = self.start(self.report(["needs_gpu"]))["id"]
+        self.assertIsNone(self.b.codex_checkin(
+            {"worker_id": "ordinary", "dieter_repo": True, "gpu": False}))
+        self.assertEqual(self.b.codex_checkin(
+            {"worker_id": "gpu", "dieter_repo": True, "gpu": True}), build)
+        self.assertEqual(self.b._row(build)["claimed_by_worker"], "gpu")
+
+    def test_studio_149_heartbeat_refreshes_only_the_worker_that_owns_the_build(self):
+        self.b.codex_checkin({"worker_id": "alpha", "dieter_repo": True})
+        self.b.codex_checkin({"worker_id": "beta", "dieter_repo": True})
+        build = self.start(self.report())
+        self.b._set(build["id"], model="codex", status="working", claimed_by_worker="alpha")
+        old = time.time() - 3600
+        self.db.connect().execute("UPDATE dieter_codex_workers SET seen_at=?", (old,))
+        self.db._commit()
+        self.assertIsNone(self.b.update(build["id"], status="working", worker_id="beta"))
+        self.assertEqual(self.b.update(build["id"], status="working", worker_id="alpha")["status"], "working")
+        seen = {r["worker_id"]: r["seen_at"] for r in self.db.connect().execute(
+            "SELECT worker_id, seen_at FROM dieter_codex_workers")}
+        self.assertGreater(seen["alpha"], time.time() - 5)
+        self.assertEqual(seen["beta"], old)
+
+    def test_studio_149_offline_owner_does_not_stop_another_workers_build(self):
+        first = self.start(self.report())["id"]
+        second = self.start(self.report(), area="b")["id"]
+        now = time.time()
+        self.b._set(first, model="codex", status="working", claimed_by_worker="offline", updated_at=now - 1000)
+        self.b._set(second, model="codex", status="working", claimed_by_worker="online", updated_at=now)
+        self.db.connect().execute("UPDATE dieter_chat_builds SET updated_at=? WHERE id=?", (now - 1000, first))
+        self.db._commit()
+        self.assertEqual(self.b.stop_unresponsive(1), [first])
+        self.assertEqual(self.b._row(second)["status"], "working")
 
     # 4. empty runs
     def test_an_empty_run_is_not_repeated_until_something_changes(self):

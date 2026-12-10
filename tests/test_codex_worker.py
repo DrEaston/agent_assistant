@@ -135,6 +135,20 @@ class WorkerTests(unittest.TestCase):
                                    "dieter_connector": True, "gpu": False})
         self.assertNotIn("private", json.dumps(sent))
 
+    def test_studio_149_build_callbacks_identify_the_worker(self):
+        sent = []
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): return None
+            def read(self): return b'{}'
+        def open_request(request, timeout):
+            sent.append(json.loads(request.data))
+            return Response()
+        with mock.patch.object(worker.socket, "gethostname", return_value="machine-a"), \
+                mock.patch.object(worker.urllib.request, "urlopen", open_request):
+            worker.build_api(12, "token", body={"status": "working"})
+        self.assertEqual(sent, [{"status": "working", "worker_id": "machine-a"}])
+
     def runner(self, reply=True, codex_out=""):
         def run(cmd, cwd, env=None, **kw):
             self.calls.append((cmd, env, kw))

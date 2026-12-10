@@ -31,7 +31,6 @@ import sys
 import threading
 import time
 import urllib.request
-import socket
 from pathlib import Path
 
 DIETER = os.environ.get("DIETER_URL", "https://askdieter.ai").rstrip("/")
@@ -140,6 +139,8 @@ def run(cmd, cwd, env=None, **kw):
 
 
 def build_api(number, token, suffix="", body=None):
+    if body is not None:
+        body = {**body, "worker_id": capabilities()["worker_id"]}
     request = urllib.request.Request(f"{DIETER}/chat/api/builds/{int(number)}{suffix}",
                                      data=None if body is None else json.dumps(body).encode(),
                                      headers={"X-Dieter-Build": token, "Content-Type": "application/json"})

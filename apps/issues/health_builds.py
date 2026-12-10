@@ -35,7 +35,13 @@ def restart_loop(db, now=None):
     return _result(not bad, f"{len(bad)} item(s){detail} started more than twice without a branch or PR" if bad else "No report or project is restarting without recorded work")
 
 def codex_worker(db, now=None):
-    conn=db.connect(); now=now or time.time(); identities={r['worker_id'] for r in conn.execute("SELECT worker_id FROM dieter_codex_workers WHERE seen_at>=?",(now-300,))}; running=conn.execute("SELECT count(*) FROM dieter_chat_builds WHERE model='codex' AND status IN ('starting','working')").fetchone()[0]
-    if len(identities)>1: return _result(False,f"{len(identities)} Codex worker identities checked in recently")
-    if running and not identities: return _result(False,"A Codex build is running but its worker is offline")
-    return _result(True,f"{len(identities)} live Codex worker; {running} running build(s)")
+    conn = db.connect(); now = now or time.time()
+    identities = {r['worker_id'] for r in conn.execute(
+        "SELECT worker_id FROM dieter_codex_workers WHERE seen_at>=?", (now-300,))}
+    running = conn.execute(
+        "SELECT claimed_by_worker FROM dieter_chat_builds WHERE model='codex' "
+        "AND status IN ('starting','working')").fetchall()
+    offline = {r['claimed_by_worker'] for r in running if r['claimed_by_worker'] and r['claimed_by_worker'] not in identities}
+    if offline or (running and not identities):
+        return _result(False, "A Codex build is running but its owning worker is offline")
+    return _result(True, f"{len(identities)} live Codex worker(s); {len(running)} running build(s)")

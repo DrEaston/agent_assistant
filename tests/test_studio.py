@@ -759,8 +759,10 @@ class StartNowTests(unittest.TestCase):
         self.start()
         build_id = self.dispatched[0]
         builds = self.chat_routes.builds()
-        builds._set(build_id, model="codex")
-        builds.set_setting(1, "codex_seen", time.time() - 600)
+        builds.codex_checkin({"worker_id": "test"})
+        builds._set(build_id, model="codex", claimed_by_worker="test")
+        builds._conn().execute("UPDATE dieter_codex_workers SET seen_at=?", (time.time() - 600,))
+        self.db._commit()
         app = FastAPI()
         app.include_router(self.chat_routes.router)
         client = TestClient(app)
@@ -774,7 +776,7 @@ class StartNowTests(unittest.TestCase):
                 mock.patch.object(self.chat_routes, "sweep_chain"), \
                 mock.patch.object(self.chat_routes, "sweep_idle", side_effect=picked):
             response = client.post(f"/chat/api/builds/{build_id}",
-                                   json={"status": "replied", "reply": "Finished."})
+                                   json={"status": "replied", "reply": "Finished.", "worker_id": "test"})
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(alive_when_picked, [True])
