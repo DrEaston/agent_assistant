@@ -53,7 +53,7 @@ class AlwaysOnTests(unittest.TestCase):
         self.assertEqual(self.pick(reports=[{"id": 6, "area": "Kitchen"}]), 0)
         self.assertIn("report 6: area kitchen already has a build", self.builds.why_not)
 
-    def test_reports_first_in_order_then_projects_and_never_more_than_three(self):
+    def test_studio_069_reports_first_then_projects_with_three_slots(self):
         reports = [{"id": 5, "area": "A"}, {"id": 6, "area": "B"}]
         projects = [{"id": 1, "name": "P1"}, {"id": 2, "name": "P2"}]
         self.assertEqual(self.pick(reports, projects), 3)
@@ -104,7 +104,7 @@ class AlwaysOnTests(unittest.TestCase):
         self.builds.update(one["id"], status="failed", reply="Broke.")
         self.assertEqual(self.pick([{"id": 7, "area": ""}]), 1)
 
-    def test_a_nothing_to_build_reply_is_not_restarted(self):
+    def test_studio_118_nothing_to_build_reply_is_not_restarted(self):
         b = self.builds.start(self.chats.create("x")["id"], "w", report_id=5)
         self.builds.update(b["id"], reply="Nothing new to build, needs a live check and marking done.")
         self.assertEqual(self.pick([{"id": 5, "area": ""}]), 0)
@@ -114,7 +114,7 @@ class AlwaysOnTests(unittest.TestCase):
         self.assertTrue(chat_builds.nothing_to_build("Only a live check is left."))
         self.assertFalse(chat_builds.nothing_to_build("Built it and opened a pull request."))
 
-    def test_a_wrong_repo_reply_is_an_empty_run(self):
+    def test_studio_128_wrong_repo_reply_is_an_empty_run(self):
         reply = "This work belongs in dieter-research, so I changed nothing in this repo."
         self.assertEqual(chat_builds.empty_outcome(reply), "wrong_repo")
         self.assertEqual(chat_builds.empty_outcome("It lives in a different repository."), "wrong_repo")

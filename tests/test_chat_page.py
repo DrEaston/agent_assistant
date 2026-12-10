@@ -261,7 +261,7 @@ class ChatPageTests(unittest.TestCase):
             self.assertIn("stays in Dieter", private["reply"])
             self.assertEqual(len(started), 1)
 
-    def test_the_chat_page_has_a_box_and_starts_one_conversation(self):
+    def test_studio_087_chat_is_not_a_studio_tab(self):
         me = self.browser(0)
         self.assertIn('id="home-form"', me.get("/chat").text)
         url = me.post("/chat/api/start").json()["url"]

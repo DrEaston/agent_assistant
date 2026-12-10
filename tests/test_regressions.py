@@ -46,7 +46,7 @@ class RegressionTests(unittest.TestCase):
         conn.commit()
         return report_id
 
-    def test_words_that_mean_it_used_to_work(self):
+    def test_studio_113_words_that_mean_it_used_to_work(self):
         for text in ("The Now tab is missing again", "Pushes stopped working yesterday", "It used to show my runs",
                      "We fixed this before and it broke"):
             self.assertTrue(looks_like_regression(text)[0], text)

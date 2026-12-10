@@ -49,7 +49,7 @@ class LimitBreakerTests(unittest.TestCase):
         self.b._set(build, created_at=time.time() - after)
         self.b.update(build, status="failed", reply="Claude Code didn't finish this one.")
 
-    def test_three_fast_failures_in_a_row_are_the_limit_and_go_to_codex(self):
+    def test_studio_077_three_fast_failures_hand_work_to_codex(self):
         self.b.set_setting(1, "codex_seen", time.time())
         a, b, c = self.queue("a"), self.queue("b"), self.queue("c")
         self.fail(a)

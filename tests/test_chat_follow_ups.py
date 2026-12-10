@@ -35,7 +35,7 @@ class FollowUpTests(unittest.TestCase):
     def finish(self, build, number=120, branch="chat-1-darker", notes="Made the list darker."):
         self.builds.update(build["id"], reply="Done.", pull_request=number, branch=branch, notes=notes)
 
-    def test_first_build_has_nothing_to_continue_then_a_follow_up_does(self):
+    def test_studio_063_follow_up_continues_the_same_work(self):
         first = self.builds.start(self.chat_id, "make the list darker")
         self.assertIsNone(self.builds.for_run(first["id"]).get("work"))
         self.finish(first)

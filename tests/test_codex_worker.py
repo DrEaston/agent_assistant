@@ -63,7 +63,7 @@ class WorkerTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_codex_is_found_on_the_path_or_inside_the_desktop_app(self):
+    def test_studio_121_codex_is_found_on_path_or_in_the_desktop_app(self):
         with mock.patch.dict(os.environ, {"DIETER_CODEX": ""}), mock.patch.object(worker.shutil, "which",
                                                                                  return_value="/bin/codex"):
             self.assertEqual(worker.codex_exe(), "/bin/codex")
@@ -168,7 +168,7 @@ class WorkerTests(unittest.TestCase):
         self.assertFalse((worker.HOME / "codex-build-7").exists())
         self.assertTrue(all(str(worker.CLONE) not in c[0][-1] or c[0][0] == "git" for c in self.calls if c[0][0] == "codex"))
 
-    def test_a_build_in_another_repo_uses_its_own_clone_and_dieters_prompt(self):
+    def test_studio_076_other_repo_build_uses_its_clone_and_dieter_prompt(self):
         def run(cmd, cwd, env=None, **kw):
             self.calls.append((cmd, env, kw))
             if cmd[:3] == ["git", "symbolic-ref", "--short"]:

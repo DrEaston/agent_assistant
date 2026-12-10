@@ -233,7 +233,7 @@ class StudioTests(unittest.TestCase):
         finally:
             reset_current_user_id(token)
 
-    def test_fixes_wait_to_be_checked_and_old_reports_are_flagged(self):
+    def test_studio_088_finished_reports_do_not_stay_in_progress(self):
         fixed, old, fresh = self.add_report(), self.add_report(title="Old"), self.add_report(title="Fresh")
         conn = self.db.connect()
         conn.execute("UPDATE app_feedback_reports SET created_at = '2026-11-01 10:00:00', updated_at = '2026-11-01 10:00:00' "
@@ -311,7 +311,7 @@ class StudioTests(unittest.TestCase):
         notify.after_post = None  # no push in tests
         return notify
 
-    def test_a_waiting_report_with_no_open_question_goes_back_to_in_progress(self):
+    def test_studio_065_waiting_without_a_question_returns_to_progress(self):
         report_id = self.add_report()
         store = routes.store()
         store.set_status(report_id, "waiting", "Next is a session on his PC.")
@@ -321,7 +321,7 @@ class StudioTests(unittest.TestCase):
         store.answer(q["id"], "A")
         self.assertEqual(store.report(report_id)["status"], "in_progress")
 
-    def test_a_builds_reply_can_close_a_report_or_ask(self):
+    def test_studio_073_build_reply_can_close_a_report_or_ask(self):
         from core.chat import routes as chat_routes
 
         report_id = self.add_report()
@@ -389,7 +389,7 @@ class StudioTests(unittest.TestCase):
         finally:
             reset_current_user_id(token)
 
-    def test_answer_my_questions_walks_through_them_one_at_a_time(self):
+    def test_studio_066_answer_my_questions_walks_one_at_a_time(self):
         first, second = self.add_report(title="First"), self.add_report(title="Second")
         store = routes.store()
         store.set_order(second, priority="high")
@@ -423,7 +423,7 @@ class StudioTests(unittest.TestCase):
         self.assertIn("Answered", page)
         self.assertIn("You: Yes", page)
 
-    def test_last_studio_answer_goes_to_the_next_for_you_item(self):
+    def test_studio_109_last_answer_goes_to_the_next_for_you_item(self):
         report_id = self.add_report()
         question = routes.store().ask(report_id, "Use the shared list?", ["Yes", "No"], "Yes")
         next_item = {"title": "Read overnight build summary", "url": "/apps/assistant/board"}
@@ -463,7 +463,7 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(routes.store().report(report_id)["status"], "in_progress")  # back to Claude
         self.assertNotIn("Questions for you", self.client.get(f"/apps/issues/{report_id}").text)
 
-    def test_priority_and_order(self):
+    def test_studio_067_priority_and_order(self):
         low, first, then = self.add_report(title="Low"), self.add_report(title="First"), self.add_report(title="Then")
         store = routes.store()
         store.set_order(low, priority="low")
