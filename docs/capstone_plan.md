@@ -18,16 +18,17 @@ Dec 2, 2026, with the amendments in the review log (made before any capstone res
 
 ## Data rules (Strava terms)
 
-Data comes from Strava for now. The write-up stays within Strava's API Agreement:
+Data came from Strava for the internal study. The Dec 9, 2026 review found that the planned public write-up does
+**not** stay within the API Policy effective June 1, 2026:
 
-- **No model training on Strava data.** The score is hand-built rules, not a trained model. (The November 2024
-  agreement banned using Strava data for AI/ML training. The current version, effective June 1, 2026, should be
-  checked for that clause again before publishing. Either way, we don't train on it.) Machine learning for the
-  residency uses other data (calcium imaging, COROS exports).
+- **No public analytics or derived summaries.** Policy 5.4 expressly covers aggregated, de-identified and derived
+  output. The public results JSON and charts were removed after review.
+- **No AI development or evaluation on Strava data.** Policy 5.3 is broader than model training. The rule-based
+  detector avoids training, but evaluating an AI-enabled assistant with the data is not clearly permitted.
 - **Strava data is only shown to Curtis inside Dieter.** Per-run charts, maps and streams stay in Dieter.
-- **The public write-up publishes method, code and summary results**: counts, correlations, effect sizes, and
-  charts of those summaries. No raw streams, routes, maps or per-activity tables. Example workouts are described
-  in words or drawn from a COROS/watch export of the same session, not from Strava.
+- **The draft stays internal.** Do not publish counts, correlations, effect sizes, charts, or screenshots derived
+  from the API data without written permission. A publishable replacement must use a clean permitted source such
+  as direct watch exports and document its provenance.
 - **It's a complement, not a copy.** The score measures what Relative Effort leaves out. It doesn't recreate
   Strava features.
 - Before anything is published, the agreement is re-read and the write-up checked against it (review step 4).
@@ -109,3 +110,4 @@ First code: `apps/trainer/legload.py` (hard efforts of 6 s to 3 min from frozen 
 | 2026-12-02 | Amendment 3 | Curtis | H3 and the next-day legs prompt dropped: he doesn't want a daily question. Claim narrowed to H1 + H2; leg load not validated against fatigue |
 | 2026-12-02 | Disclosure | Claude | While building the label queue, Claude saw v13's stride counts on the 19 seed runs (not shown to Curtis). Nothing was tuned on them |
 | 2026-12-07 | Amendment 4 | Curtis | Retired the manual labelling chore. Session types and stated rep counts now come from his existing Strava workout types, titles and descriptions; default run titles are the easy/default bucket. |
+| 2026-12-09 | Independent review | Codex | **Blocking:** the current API Policy bars the planned public analytics/derived output and creates AI-evaluation and retention concerns. Public result artifacts were removed; screenshots and publication are paused pending written permission or a clean non-Strava rebuild. The evidence also does not support the original broad claim: the confirmatory sample is empty and H2 was not supported. |
