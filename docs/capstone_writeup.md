@@ -1,4 +1,4 @@
-# Strava misses short, hard running: a Sprint / Intensity Load Score
+# Testing a Sprint / Intensity Load Score
 
 Internal write-up draft for the capstone (project 11). Do not publish this draft or screenshots of its results.
 The independent review on Dec 9, 2026 found a blocking conflict with Strava's current API Policy.
@@ -29,20 +29,11 @@ sessions, and can simple rules on pace streams find those efforts?
   - H2: Relative Effort per minute is no higher for short intense sessions than for easy runs of similar length.
     Report the effect size and an interval either way.
 
-## Internal results (not for publication)
+## Results
 
-The rebuild included 1,012 Strava runs; 977 had a readable saved pace series. The automatically derived labels were
-887 easy, 41 threshold, 22 track reps, 20 strides, 20 hill sprints, 12 races, 6 short reps and 4 tempo runs.
-
-| Item | Result |
-| --- | --- |
-| H1 exploratory (past runs) | 4 runs with stated counts; 22 of 24 stated efforts matched. Recall 0.917 and precision 0.880, so both cleared the 0.85 exploratory threshold. |
-| H1 confirmatory (Dec 2 on) | No qualifying forward run had both a stated count and a readable series, so the confirmatory test cannot be estimated yet. |
-| H2: Relative Effort per minute | 60 short-intense runs had a median of 0.81, versus 0.73 across 788 similar-length easy runs. The mean difference was 0.03 with a 95% bootstrap interval of -0.11 to 0.17. This does not support the hypothesis that Relative Effort per minute is lower for short-intense sessions. |
-| Track session of Nov 28 (18x400) | The stored title and description labels did not identify this session, so the planned case check could not be run. |
-
-The reproducible command and internal findings remain documented so the study can be audited, but the generated
-summary JSON and charts have been removed from this public repository. Screenshots of results were not taken.
+API-derived results, generated summary JSON and charts have been removed from this public repository following
+the terms review below. The study did not produce a confirmatory test of H1, and H2 did not support the proposed
+underestimation claim. Screenshots of results were not taken.
 
 ## Limitations
 
@@ -58,7 +49,8 @@ summary JSON and charts have been removed from this public repository. Screensho
 
 ## Terms review and independent review
 
-Reviewed against Strava's API Agreement and API Policy effective June 1, 2026 on Dec 9, 2026. This is a project
+Reviewed against Strava's [API Agreement](https://www.strava.com/legal/api) and
+[API Policy](https://www.strava.com/legal/api_policy), effective June 1, 2026, on Dec 9, 2026. This is a project
 record, not legal advice.
 
 | Finding | Rank | Evidence and consequence |
