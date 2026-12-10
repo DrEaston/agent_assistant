@@ -19,6 +19,8 @@ from database import Database, reset_current_user_id, set_current_user_id
 
 class StudioTests(unittest.TestCase):
     def setUp(self):
+        self.coverage = mock.patch("apps.issues.regression_coverage.has_disposition", return_value=True)
+        self.coverage.start()
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = Database(str(Path(self.tmp.name) / "studio.db"))
         self.db.init()
@@ -31,6 +33,7 @@ class StudioTests(unittest.TestCase):
         self.client = TestClient(app)
 
     def tearDown(self):
+        self.coverage.stop()
         routes._state.clear()
         routes._state.update(self.saved)
         if self.db.conn:
@@ -350,6 +353,24 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(report["status"], "done")
         self.assertIn("Reopen if it breaks", json.dumps(report, default=str))
 
+    def test_studio_117_every_completion_path_requires_a_deployed_disposition(self):
+        report_id = self.add_report()
+        store = routes.store()
+        with mock.patch("apps.issues.regression_coverage.has_disposition", return_value=False):
+            with self.assertRaisesRegex(ValueError, "cannot be marked done.*report-numbered test"):
+                store.set_status(report_id, "done", "Looks good live.")
+            self.assertNotEqual(store.report(report_id)["status"], "done")
+            admin = self.db.create_user("admin@example.com", "Admin", "x", "admin")
+            token = set_current_user_id(admin)
+            try:
+                with self.assertRaisesRegex(ToolError, "cannot be marked done.*report-numbered test"):
+                    connector.set_status({"report_id": report_id, "status": "done", "note": "Looks good live."})
+            finally:
+                reset_current_user_id(token)
+        with mock.patch("apps.issues.regression_coverage.has_disposition", return_value=True):
+            store.set_status(report_id, "done", "Covered and live.")
+        self.assertEqual(store.report(report_id)["status"], "done")
+
     def test_a_question_makes_the_report_wait_on_him_and_his_answer_sends_it_back(self):
         from unittest import mock
 
@@ -545,6 +566,9 @@ class StartNowTests(unittest.TestCase):
 
         from core.chat import routes as chat_routes
 
+        self.coverage = mock.patch("apps.issues.regression_coverage.has_disposition", return_value=True)
+        self.coverage.start()
+
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = Database(str(Path(self.tmp.name) / "start.db"))
         self.db.init()
@@ -565,6 +589,7 @@ class StartNowTests(unittest.TestCase):
             reporter_name="Curtis", reporter_email="", raw_feedback="The timer didn't ring.")
 
     def tearDown(self):
+        self.coverage.stop()
         self.env.stop()
         reset_current_user_id(self.token)
         routes._state.clear()
