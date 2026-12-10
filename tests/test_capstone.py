@@ -134,7 +134,7 @@ class LabelTests(unittest.TestCase):
         with self.assertRaises(labels.Invalid):
             self.store.queue_day("2026-03-04")
 
-    def test_new_runs_do_not_create_labelling_chore_or_push(self):
+    def test_studio_096_new_runs_do_not_create_labelling_chore_or_push(self):
         from datetime import date
         from core.notify.store import NotifyStore
         notify = NotifyStore(self.db)

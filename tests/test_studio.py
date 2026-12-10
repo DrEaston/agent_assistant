@@ -104,6 +104,15 @@ class StudioTests(unittest.TestCase):
         self.client.post(f"/apps/issues/{report_id}/delete")
         self.assertIsNone(StudioStore(self.db).report(report_id))
 
+    def test_studio_094_now_navigation_and_retired_route(self):
+        """Studio exposes Now and redirects the retired Assistant address."""
+        from apps.assistant.routes import assistant_now_moved
+
+        self.assertIn('href="/apps/issues/now">Now</a>', self.client.get("/apps/issues").text)
+        response = assistant_now_moved()
+        self.assertEqual(response.status_code, 307)
+        self.assertEqual(response.headers["location"], "/apps/issues/now")
+
     def test_phone_review_is_private_resumable_and_completes(self):
         review_id = routes.review_store().put(7, "studio", "60", "Check test answers", [
             {"prompt": "Which tool should answer this?", "proposed": "search"},
@@ -615,7 +624,7 @@ class StartNowTests(unittest.TestCase):
         self.assertIn("pull request #201", notes[0])
         self.assertIn("Next: step 3.", notes[0])
 
-    def test_a_codex_reply_refreshes_its_heartbeat_before_the_idle_picker_runs(self):
+    def test_studio_103_codex_reply_refreshes_heartbeat_before_picker(self):
         self.start()
         build_id = self.dispatched[0]
         builds = self.chat_routes.builds()
@@ -639,7 +648,7 @@ class StartNowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(alive_when_picked, [True])
 
-    def test_a_final_held_pull_request_closes_its_report_after_merge(self):
+    def test_studio_114_held_pull_request_closes_after_merge(self):
         self.start()
         app = FastAPI()
         app.include_router(self.chat_routes.router)

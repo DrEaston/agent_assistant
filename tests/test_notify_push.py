@@ -88,7 +88,7 @@ class PushTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertIn("How are the legs?", self.sent[0])
 
-    def test_post_sends_before_it_returns(self):
+    def test_studio_102_post_sends_push_inside_the_request(self):
         self.push.subscribe(1, SUB)
         self.notify.after_post = self.push.soon
         with mock.patch.object(push, "quiet", return_value=False):
@@ -97,7 +97,7 @@ class PushTests(unittest.TestCase):
         self.assertIsNotNone(self.notify.item(1, "question:1")["pushed_at"])
         self.assertEqual(item_id, self.notify.item(1, "question:1")["id"])
 
-    def test_webpush_marks_interrupting_notifications_urgent(self):
+    def test_studio_102_webpush_marks_interrupting_notifications_urgent(self):
         sent = mock.Mock(return_value=SimpleNamespace(status_code=201))
         vapid = SimpleNamespace(from_pem=mock.Mock(return_value="private-key"))
         modules = {
@@ -184,6 +184,19 @@ class PushPageTests(unittest.TestCase):
         self.assertIn("new URL((event.notification.data", click)
         self.assertIn("self.location.origin", click)
         self.assertEqual(self.anon.get("/manifest.webmanifest").json()["start_url"], "/")
+
+    def test_studio_101_notification_click_recovers_from_focus_failure_or_timeout(self):
+        """A found client cannot strand a click when focus rejects or stalls."""
+        click = self.anon.get("/sw.js").text.split('"notificationclick"', 1)[1]
+        self.assertIn("Promise.race", click)
+        self.assertIn("setTimeout", click)
+        self.assertGreaterEqual(click.count("return self.clients.openWindow(target)"), 2)
+
+    def test_studio_106_notification_click_resolves_urls_on_the_origin(self):
+        """Relative notification destinations resolve against Dieter's origin."""
+        click = self.anon.get("/sw.js").text.split('"notificationclick"', 1)[1]
+        self.assertIn("new URL((event.notification.data", click)
+        self.assertIn("self.location.origin", click)
 
     def test_the_clock_needs_its_token(self):
         self.assertEqual(self.anon.post("/cron/notify-tick").status_code, 401)

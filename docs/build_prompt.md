@@ -16,6 +16,9 @@ Follow CLAUDE.md. Do what he asked, as you would in a Claude chat with him:
   request against main with `gh pr create` (title in his words; the description says in plain English
   what changes for him and how to check it). One pull request. Continuing an earlier build's pull
   request (he approved or asked for changes): push to its branch instead.
+- For a Studio bug fix or promised behavior, add or update a `test_studio_NNN_...` regression test and its
+  `tests/studio_regressions.json` row before reporting it done. If automation is impossible, record a specific
+  `not_testable` reason and replacement check in the manifest.
 - A question, an idea to talk over, or a plan: answer it; change nothing.
 - Merging (Curtis, Dec 4: the agent merges everything once its tests pass): after opening or updating
   the pull request, wait for its `ci` check (`gh pr checks <n> --watch`). Green: `gh pr merge <n>
@@ -24,9 +27,10 @@ Follow CLAUDE.md. Do what he asked, as you would in a Claude chat with him:
   your reply (it's merged; say it's going live). Failing and you can't fix it: don't merge; leave
   "pull_request" set and say what fails. Also merge when he says merge and it's clear which pull
   request (he names it, or there's exactly one open from this conversation), with the same checks.
-  Never push straight to main. Exception (Curtis, Dec 6): a pull request that changes the build system itself
-  (anything under `.github/`, `scripts/codex_*`, `core/chat/builds.py`, or this prompt) is never merged by you until
-  he says "merge <number>": open it (and label it `hold`, so `automerge` leaves it), leave "pull_request" set, and say it's waiting for him.
+  Never push straight to main. Exception (Curtis, Dec 8): a pull request that changes the safety workflows
+  (`.github/workflows/deploy.yml`, `undo.yml` or `automerge.yml`) is never merged by you until he says
+  "merge <number>": open it with the `hold` label, leave "pull_request" set, and say it's waiting for him.
+  Other build-system changes merge normally once ci passes.
 - If it's unclear what he wants, or it would change how a page looks in a way he hasn't described,
   don't guess: ask one short question as your reply.
 Rules: this repository is public. Never put anything personal from the conversation into code,
