@@ -119,9 +119,9 @@ class PageTests(unittest.TestCase):
         html = studio.render("studio_now.html", request, title="Now", now=data, builds_ready=True, current="/apps/issues/now",
                             stuck=["Studio #4: Broken"],
                             always_on={"on": True, "paused": "Paused: Claude plan limit, resumes ~14:30",
-                                       "background_preference": "codex",
+                                       "runner_preference": "codex", "background_preference": "codex",
                                        "credits_reminder": True}).body.decode()
-        for text in ("Running now", "Next up", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Background work: Codex first",
+        for text in ("Running now", "Next up", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "All work: Codex first",
                      "/apps/issues/now/background-runner", "Use Claude first", "Paused: Claude plan limit, resumes ~14:30",
                      "Usage credits are on: overnight builds may spend them.", "Skipped until you look", "Studio #4: Broken", "Ship it?", "Merge", "Studio #9", "Start next",
                      "/apps/issues/start-next", "/apps/issues/now/answer", "Codex on your PC", "Needs Dieter access"):
@@ -143,10 +143,10 @@ class PageTests(unittest.TestCase):
             {"id": 3, "title": "Studio #3: A", "status": "New"}, {"id": 4, "title": "Studio #4: B", "status": "New"}])
         html = studio.render("studio_now.html", request, title="Now", now=data, builds_ready=True, current="/apps/issues/now",
                             stuck=[],
-                            always_on={"on": False, "paused": "", "background_preference": "claude",
+                            always_on={"on": False, "paused": "", "runner_preference": "claude", "background_preference": "claude",
                                        "credits_reminder": True}).body.decode()
         self.assertIn("Turn on", html)
-        self.assertIn("Background work: Claude first", html)
+        self.assertIn("All work: Claude first", html)
         self.assertNotIn("Usage credits are on", html)
         self.assertEqual((html.count("Start next"), html.count("Queue all")), (1, 1))
 

@@ -652,12 +652,12 @@ def studio_keep_working(request: Request, on: str = Form("")):
 
 @router.post(NOW + "/background-runner")
 def studio_background_runner(request: Request, runner: str = Form("codex")):
-    """Choose which runner Always on and chained builds try first."""
+    """Choose which runner every build tries first."""
     admin(request)
     from core.chat import routes as chat_routes
 
     user = _user_id()
-    chat_routes.builds().set_setting(user, "background_runner", "claude" if runner == "claude" else "codex")
+    chat_routes.builds().set_setting(user, "runner_preference", "claude" if runner == "claude" else "codex")
     chat_routes.builds().drain(user)
     chat_routes.sweep_idle(user)
     return RedirectResponse(url=NOW, status_code=303)
