@@ -516,6 +516,88 @@ class StudioStore:
             self.db.append_app_feedback_report_action(report_id, "order", " ".join(bits))
         return new
 
+    def merge_duplicate(self, source_id, target_id, carried, build_id=None, before_commit=None):
+        """Atomically fold source into target without weakening dependency ordering."""
+        source_id, target_id = int(source_id), int(target_id)
+        if source_id == target_id:
+            raise Invalid("A report cannot be merged into itself.")
+        carried = " ".join(str(carried or "").split())[:420]
+        if not carried:
+            raise Invalid("The merge needs a note to carry over.")
+        conn = self._conn()
+        rows = {int(row["id"]): dict(row) for row in conn.execute(
+            "SELECT id, status, user_id, audit_action_history_json FROM app_feedback_reports")}
+        source, target = rows.get(source_id), rows.get(target_id)
+        if not source or not target or target["status"] == "done" or source["user_id"] != target["user_id"]:
+            raise Invalid("Both reports must be active reports for the same person.")
+
+        def history(report):
+            value = _loads(report.get("audit_action_history_json"), [])
+            return value if isinstance(value, list) else []
+
+        marker = str(build_id) if build_id is not None else ""
+        if source["status"] == "done" and any(
+                item.get("action") == "merged_into" and
+                str((item.get("details") or {}).get("target_report")) == str(target_id) and
+                (not marker or str((item.get("details") or {}).get("build_id")) == marker)
+                for item in history(source)):
+            return True
+        if source["status"] == "done":
+            raise Invalid("The source report is already done.")
+
+        order = self._order_map()
+        priorities = {rid: (order.get(rid) or {}).get("priority", "normal") for rid in rows}
+        graph = {rid: list((order.get(rid) or {}).get("after", [])) for rid in rows}
+        graph[target_id] = sorted(set(graph[target_id] + graph[source_id]) - {source_id, target_id})
+        for rid, prerequisites in graph.items():
+            if source_id in prerequisites:
+                graph[rid] = sorted((set(prerequisites) - {source_id}) | ({target_id} if rid != target_id else set()))
+
+        visiting, visited = set(), set()
+        def visit(rid):
+            if rid in visiting:
+                raise Invalid("Merging these reports would create a dependency cycle.")
+            if rid in visited:
+                return
+            visiting.add(rid)
+            for prerequisite in graph.get(rid, []):
+                visit(prerequisite)
+            visiting.remove(rid)
+            visited.add(rid)
+        for rid in graph:
+            visit(rid)
+
+        now = datetime.utcnow().isoformat(timespec="seconds")
+        target_details, source_details = {"source_report": str(source_id)}, {"target_report": str(target_id)}
+        if marker:
+            target_details["build_id"] = source_details["build_id"] = marker
+        target_history = history(target) + [{"action": "merged_report", "summary": f"From #{source_id}: {carried}",
+                                             "details": target_details, "at": now}]
+        source_history = history(source) + [{"action": "merged_into", "summary": f"Merged into #{target_id}.",
+                                             "details": source_details, "at": now}]
+        conn.execute("SAVEPOINT merge_duplicate")
+        try:
+            for rid, prerequisites in graph.items():
+                if prerequisites != (order.get(rid) or {}).get("after", []):
+                    conn.execute(
+                        "INSERT INTO studio_report_order (report_id, priority, after_json, updated_at) "
+                        "VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE SET "
+                        "after_json = excluded.after_json, updated_at = excluded.updated_at",
+                        (rid, priorities[rid], json.dumps(prerequisites)))
+            conn.execute("UPDATE app_feedback_reports SET audit_action_history_json = ?, updated_at = CURRENT_TIMESTAMP "
+                         "WHERE id = ?", (json.dumps(target_history), target_id))
+            conn.execute("UPDATE app_feedback_reports SET status = 'done', audit_action_history_json = ?, "
+                         "updated_at = CURRENT_TIMESTAMP WHERE id = ?", (json.dumps(source_history), source_id))
+            if before_commit:
+                before_commit()
+            conn.execute("RELEASE SAVEPOINT merge_duplicate")
+            self._commit()
+        except Exception:
+            conn.execute("ROLLBACK TO SAVEPOINT merge_duplicate")
+            conn.execute("RELEASE SAVEPOINT merge_duplicate")
+            raise
+        return True
+
     # ------------------------------------------------------------ regressions (Studio #113)
 
     def _log_regression(self, report_id, regression, why, correction=False):

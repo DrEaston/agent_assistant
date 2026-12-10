@@ -692,6 +692,53 @@ class StartNowTests(unittest.TestCase):
         again = self.chat_routes.builds().start(routes._chat_id(source), "again", report_id=self.report_id)
         self.assertNotIn("open_reports", self.chat_routes.builds().for_run(again["id"]))
 
+    def test_studio_148_merge_preserves_dependencies_atomically_and_is_retry_safe(self):
+        studio = StudioStore(self.db)
+        prerequisite = self.db.add_app_feedback_report(
+            title="Prerequisite", area="Assistant", page_url="", page_title="", reporter_name="Claude",
+            reporter_email="", raw_feedback="First work")
+        target = self.db.add_app_feedback_report(
+            title="Target", area="Assistant", page_url="", page_title="", reporter_name="Claude",
+            reporter_email="", raw_feedback="Unfinished canonical work")
+        downstream = self.db.add_app_feedback_report(
+            title="Downstream", area="Assistant", page_url="", page_title="", reporter_name="Claude",
+            reporter_email="", raw_feedback="Must remain blocked")
+        studio.set_order(self.report_id, after=[prerequisite])
+        studio.set_order(downstream, after=[self.report_id])
+
+        def interrupted():
+            raise RuntimeError("simulated interruption")
+
+        with self.assertRaises(RuntimeError):
+            studio.merge_duplicate(self.report_id, target, "Carry this over.", build_id=901,
+                                   before_commit=interrupted)
+        self.assertNotEqual(studio.report(self.report_id)["status"], "done")
+        self.assertEqual(studio.report(target)["after"], [])
+        self.assertEqual(studio.report(downstream)["after"], [self.report_id])
+
+        self.assertTrue(studio.merge_duplicate(self.report_id, target, "Carry this over.", build_id=901))
+        self.assertTrue(studio.merge_duplicate(self.report_id, target, "Carry this over.", build_id=901))
+        self.assertEqual(studio.report(target)["after"], [prerequisite])
+        self.assertEqual(studio.report(downstream)["after"], [target])
+        self.assertEqual(studio.report(downstream)["blocked_by"], [target])
+        self.assertEqual(sum(h["action"] == "merged_report" for h in studio.report(target)["history"]), 1)
+
+        cycle_source = self.db.add_app_feedback_report(
+            title="Cycle source", area="Assistant", page_url="", page_title="", reporter_name="Claude",
+            reporter_email="", raw_feedback="Source")
+        cycle_target = self.db.add_app_feedback_report(
+            title="Cycle target", area="Assistant", page_url="", page_title="", reporter_name="Claude",
+            reporter_email="", raw_feedback="Target")
+        cycle_prerequisite = self.db.add_app_feedback_report(
+            title="Cycle prerequisite", area="Assistant", page_url="", page_title="", reporter_name="Claude",
+            reporter_email="", raw_feedback="Prerequisite")
+        studio.set_order(cycle_source, after=[cycle_prerequisite])
+        studio.set_order(cycle_prerequisite, after=[cycle_target])
+        with self.assertRaisesRegex(Exception, "dependency cycle"):
+            studio.merge_duplicate(cycle_source, cycle_target, "Would make a cycle.", build_id=902)
+        self.assertNotEqual(studio.report(cycle_source)["status"], "done")
+        self.assertEqual(studio.report(cycle_target)["after"], [])
+
     def test_build_reply_is_noted_on_the_report(self):
         self.start()
         app = FastAPI()
