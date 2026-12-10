@@ -478,7 +478,8 @@ def start_report(report_id, chained=False, idle=False):
         details={"chat_id": chat_id, "build_id": build["id"]})
     if build["status"] in ("starting", "queued") and report["status"] != "in_progress":
         store().set_status(report_id, "in_progress", "Claude Code is working on it (Start now)." if
-                           build["status"] == "starting" else "Waiting its turn for Claude Code (Start now).")
+                           build["status"] == "starting" else "Waiting its turn for Claude Code (Start now).",
+                           internal_transition=True)
     return {"started": build["status"] == "starting", "queued": build["status"] == "queued", "chat_id": chat_id,
             "say": build["say"]}
 

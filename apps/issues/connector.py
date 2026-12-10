@@ -79,15 +79,15 @@ def set_status(args):
         # A note on its own keeps the report's status (Dec 9: notes without a status were closing open reports).
         if not note:
             raise ToolError("Give a status, a note, or both.")
-        routes.store().db.append_app_feedback_report_action(report["id"], "status", note)
-        return _brief(routes.store().report(report["id"]))
+        result = routes.store().add_note(report["id"], note, "status")
+        return dict(_brief(routes.store().report(report["id"])), **result)
     if status not in STATUSES:
         raise ToolError(f"status is one of: {', '.join(STATUSES)}.")
     try:
-        routes.store().set_status(report["id"], status, note)
+        result = routes.store().set_status(report["id"], status, note)
     except Invalid as exc:
         raise ToolError(str(exc))
-    return _brief(routes.store().report(report["id"]))
+    return dict(_brief(routes.store().report(report["id"])), **result)
 
 
 def _store_call(fn):
