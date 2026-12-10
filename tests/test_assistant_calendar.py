@@ -74,7 +74,7 @@ class AssistantCalendarTests(unittest.TestCase):
         calendar.Store(self.db, key).save(self.user_id, "refresh", calendar.SCOPES, "dieter-calendar")
         return calendar.Sync(self.db, client=client, key=key, client_id="client", client_secret="secret")
 
-    def test_sync_creates_updates_and_deletes_only_tagged_event(self):
+    def test_studio_097_sync_creates_updates_and_deletes_only_tagged_event(self):
         item_id = self.db.add_scheduler_item("Workout", starts_at="2027-01-12T08:30", ends_at="2027-01-12T09:30")
         item = dict(self.db.get_scheduler_item(item_id))
         client = mock.Mock()

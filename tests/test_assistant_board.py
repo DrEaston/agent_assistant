@@ -27,7 +27,7 @@ class BoardTests(unittest.TestCase):
         reset_current_user_id(self.token)
         self.tmp.cleanup()
 
-    def test_panels_show_next_step_and_latest_note(self):
+    def test_studio_056_panels_show_next_step_and_latest_note(self):
         panels = {p["name"]: p for p in self.board.panels()}
         self.assertEqual(panels["Alpha"]["next"], "Write the outline")
         self.assertEqual(panels["Beta"]["latest"], "Drafted the intro")

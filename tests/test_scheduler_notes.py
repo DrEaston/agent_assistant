@@ -12,7 +12,7 @@ class SchedulerNoteChecklistTests(unittest.TestCase):
             api.make_scheduler_notes_checklist(notes),
         )
 
-    def test_make_checklist_uses_only_nested_leaf_bullets(self):
+    def test_studio_021_make_checklist_uses_only_nested_leaf_bullets(self):
         notes = "\n".join(
             [
                 "- Morning",
@@ -76,7 +76,7 @@ class SchedulerNoteChecklistTests(unittest.TestCase):
             result["notes"],
         )
 
-    def test_quick_add_appends_plain_list_item(self):
+    def test_studio_023_quick_add_appends_plain_list_item(self):
         item = {"title": "Home improvement", "notes": "- paint"}
 
         result = api.append_scheduler_quick_add_note(item, "spackle")
