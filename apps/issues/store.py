@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 
 from . import regression_coverage
 
-STATUSES = ("open", "in_progress", "needs_session", "waiting", "ready_for_review", "done")
+STATUSES = ("open", "in_progress", "needs_session", "waiting", "watching", "ready_for_review", "done")
 STATUS_LABELS = {
     "open": "New",
     "triaged": "New",
@@ -26,10 +26,11 @@ STATUS_LABELS = {
     "in_progress": "In progress",
     "needs_session": "Needs a session on your laptop",
     "waiting": "Waiting on you",
+    "watching": "Watching",
     "ready_for_review": "Ready to check",
     "done": "Done",
 }
-ACTIVE = ("open", "triaged", "sent", "in_progress", "needs_session", "waiting", "ready_for_review")
+ACTIVE = ("open", "triaged", "sent", "in_progress", "needs_session", "waiting", "watching", "ready_for_review")
 PRIORITIES = ("high", "normal", "low")
 PRIORITY_LABELS = {"high": "High", "normal": "Normal", "low": "Low"}
 WHO = {"claude": "Claude", "chatgpt": "ChatGPT", "curtis": "Curtis"}
@@ -267,7 +268,7 @@ class StudioStore:
             "SELECT report_id, count(*) AS n FROM studio_questions WHERE answered_at IS NULL GROUP BY 1")}
 
     def _done_ids(self):
-        return {r[0] for r in self._conn().execute("SELECT id FROM app_feedback_reports WHERE status = 'done' "
+        return {r[0] for r in self._conn().execute("SELECT id FROM app_feedback_reports WHERE status IN ('done', 'watching') "
             "AND id NOT IN (SELECT report_id FROM studio_deleted_reports)")}
 
     def counts(self):
@@ -299,7 +300,7 @@ class StudioStore:
         report["old_plan"] = report.get("audit_plan") or ""
         report["created"] = str(report.get("created_at") or "")[:10]
         report["age_days"] = _days_since(report.get("created_at"))
-        report["stale"] = status in ACTIVE and status not in ("ready_for_review", "waiting") and \
+        report["stale"] = status in ACTIVE and status not in ("ready_for_review", "waiting", "watching") and \
             _days_since(report.get("updated_at") or report.get("created_at")) >= STALE_DAYS
         placed = (order or {}).get(report["id"]) or {"priority": "normal", "after": []}
         report["priority"] = placed["priority"]

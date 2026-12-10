@@ -124,13 +124,27 @@ class RunnerHandoffTests(unittest.TestCase):
         self.assertTrue(row["nothing_built"])
         self.assertFalse(self.b.report_eligible(report))
 
-    def test_a_studio_note_does_not_wake_an_empty_report(self):
+    def test_studio_131_a_new_note_or_reopen_wakes_an_empty_report(self):
         report = self.report()
         build = self.start(report)["id"]
         self.b.update(build, reply="I have no access to the Dieter connector here.")
         self.assertEqual(self.b._row(build)["outcome"], "needs_live_data")
-        self.studio.set_status(report, "in_progress", "a note from a chat")
+        self.b.remember_report_state(build)
         self.assertFalse(self.b.report_eligible(report))
+        self.studio.set_status(report, "in_progress", "a note from a chat")
+        self.assertTrue(self.b.report_eligible(report))
+
+    def test_studio_131_stale_stop_and_ready_next_phase_stay_eligible(self):
+        report = self.report()
+        stopped = self.start(report)["id"]
+        self.b._set(stopped, status="stopped")
+        self.assertTrue(self.b.report_eligible(report))
+
+        other = self.report()
+        build = self.start(other)["id"]
+        self.b.update(build, reply="I made no code change. The next phase is ready to start.")
+        self.assertFalse(self.b._row(build)["nothing_built"])
+        self.assertTrue(self.b.report_eligible(other))
 
     def test_empty_runs_are_capped_at_two_an_hour(self):
         report = self.report()

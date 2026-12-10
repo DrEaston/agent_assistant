@@ -53,6 +53,17 @@ class AlwaysOnTests(unittest.TestCase):
         self.assertEqual(self.pick(reports=[{"id": 6, "area": "Kitchen"}]), 0)
         self.assertIn("report 6: area kitchen already has a build", self.builds.why_not)
 
+    def test_studio_131_warns_after_two_idle_hours_with_skip_reasons(self):
+        from core.chat import routes
+
+        candidates = [{"id": 6, "area": "Kitchen"}]
+        reasons = ["report 6: area kitchen already has a build"]
+        self.assertEqual(routes._note_idle(self.builds, 1, candidates, reasons, now=1000), "")
+        self.assertEqual(routes._note_idle(self.builds, 1, candidates, reasons, now=8199), "")
+        warning = routes._note_idle(self.builds, 1, candidates, reasons, now=8200)
+        self.assertIn("report 6", warning)
+        self.assertEqual(self.builds.always_on(1)["idle_warning"], warning)
+
     def test_studio_069_reports_first_then_projects_with_three_slots(self):
         reports = [{"id": 5, "area": "A"}, {"id": 6, "area": "B"}]
         projects = [{"id": 1, "name": "P1"}, {"id": 2, "name": "P2"}]
