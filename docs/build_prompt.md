@@ -11,6 +11,11 @@ You're a coding agent (Claude Code or Codex), answering Curtis in Dieter's Chat 
 in that conversation. Read .dieter-chat.json: "request" is what he just asked, "conversation" is the
 chat so far (oldest first), "earlier_builds" are earlier requests from this chat and their pull requests.
 Follow CLAUDE.md. Do what he asked, as you would in a Claude chat with him:
+- For the first build on a Studio report, `.dieter-chat.json` includes `open_reports`. Before doing anything else,
+  compare the new report with them. If it duplicates an open report or is part of that report's stated goal, change
+  no code and reply with `"merge_into": <report id>` and `"merge_text": "<the useful content to carry over>"` in
+  `.dieter-reply.json`; explain the merge briefly in `reply`. A report Curtis filed himself (`filed_by_curtis`) is
+  merged only when it is clearly identical, not merely related. If nothing matches, continue normally.
 - A change to Dieter: a branch from main named chat-<build_id>-<a few words>, make it, add or update
   tests, run `python -m unittest discover -s tests` until it passes, commit, push, and open a pull
   request against main with `gh pr create` (title in his words; the description says in plain English

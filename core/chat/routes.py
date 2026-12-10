@@ -384,6 +384,52 @@ def _apply_report_reply(build, reply):
         _log("report note from build", exc)
 
 
+def _merge_report(build, merge_into, text):
+    """Fold this first-build report into an active report without starting or waking another build."""
+    try:
+        target_id = int(merge_into)
+    except (TypeError, ValueError):
+        return False
+    if not build.get("report_id") or target_id == int(build["report_id"]):
+        return False
+    prior = builds()._conn().execute(
+        "SELECT 1 FROM dieter_chat_builds WHERE report_id = ? AND id < ? LIMIT 1",
+        (build["report_id"], build["id"])).fetchone()
+    if prior:
+        return False
+    from database import reset_current_user_id, set_current_user_id
+
+    token = set_current_user_id(build["user_id"])
+    try:
+        from apps.issues import routes as issues_routes
+
+        store = issues_routes.store()
+        source, target = store.report(build["report_id"]), store.report(target_id)
+        if not source or not target or target["status"] == "done" or target.get("user_id") != build["user_id"]:
+            return False
+        carried = " ".join(str(text or "").split())[:420]
+        if not carried:
+            return False
+        _setup["db"].append_app_feedback_report_action(
+            target_id, "merged_report", f"From #{source['id']}: {carried}",
+            details={"source_report": source["id"], "build_id": build["id"]})
+        # Duplicate reports are a disposition rather than a shipped behavior, so they do not require their own
+        # regression-manifest row. Do not call start_report: a running target keeps running uninterrupted.
+        _setup["db"].update_app_feedback_report_status(source["id"], "done")
+        _setup["db"].append_app_feedback_report_action(
+            source["id"], "merged_into", f"Merged into #{target_id}.",
+            details={"target_report": target_id, "build_id": build["id"]})
+        builds()._set(build["id"], nothing_built=1, outcome="merged_duplicate",
+                      report_state=builds().report_state(source["id"], build["user_id"]))
+        _log_report_outcome(build, False, False)
+        return True
+    except Exception as exc:
+        _log("merge duplicate report", exc)
+        return False
+    finally:
+        reset_current_user_id(token)
+
+
 QUESTION_LINE = re.compile(r"[^.!?\n]*\?")
 
 
@@ -642,8 +688,14 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
         _apply_project_reply(done, body.get("project"))
         builds().remember_project_state(done["id"])
     if done and done.get("report_id") and body.get("reply") and done["status"] in ("replied", "failed"):
-        _apply_report_reply(done, body.get("reply"))
+        merged_report = done["status"] == "replied" and _merge_report(
+            done, body.get("merge_into"), body.get("merge_text"))
+        if not merged_report:
+            _apply_report_reply(done, body.get("reply"))
         if done["status"] == "replied":
+            if merged_report:
+                sweep_idle(done["user_id"])
+                return {"ok": True, "status": done["status"]}
             says = str(body.get("report_status") or "").strip().lower()
             asked = None if says in ("done", "in_progress") else \
                 _ask_from_report_reply(done, body.get("reply"), body.get("question"))
