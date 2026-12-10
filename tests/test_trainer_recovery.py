@@ -69,7 +69,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertIsNotNone(recovery.open_checkin(self.db, 1))
         self.assertIsNone(self.check(now=time.time() + 60))
 
-    def test_does_not_prompt_for_a_run_with_an_existing_reflection(self):
+    def test_studio_125_existing_reflection_suppresses_recovery_prompt(self):
         conn = self.db.connect()
         workout_id = conn.execute(
             "INSERT INTO trainer_imported_workouts (source, external_id, user_id, activity_type, title, started_at) "

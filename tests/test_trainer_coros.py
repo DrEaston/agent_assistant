@@ -216,7 +216,7 @@ class CorosTests(unittest.TestCase):
         self.fake.activities.append({"labelId": label, "sportType": sport_type, "date": int(local.strftime("%Y%m%d"))})
         self.fake.files[label] = fit_file(start, **kw)
 
-    def test_new_runs_come_from_coros_into_the_log(self):
+    def test_studio_107_new_watch_runs_come_from_coros_into_the_log(self):
         self.connect()
         since = datetime.fromisoformat(self.c.since(self.user)).replace(tzinfo=timezone.utc)
         self.add("OLD", since - timedelta(hours=3))                       # before the switch: Strava has it
@@ -234,7 +234,7 @@ class CorosTests(unittest.TestCase):
         self.assertEqual(self.c.bring_in(self.user, today=tomorrow), 0)    # each is read once
         self.assertEqual(self.c.status(self.user)["added"], 1)
 
-    def test_strava_event_is_stored_when_coros_has_nothing_yet(self):
+    def test_studio_120_strava_is_stored_when_coros_has_nothing_yet(self):
         """Studio #120: a Strava create with no COROS row in the log is stored, never skipped."""
         self.connect()
         sync = strava.Sync(self.db)

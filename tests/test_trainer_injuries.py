@@ -96,7 +96,7 @@ class InjuryEvidenceTests(unittest.TestCase):
         self.assertFalse(injuries.record(self.db, 1, "My calf is sore", "recovery_checkin",
                                          source_id=str(checkin))[1])
 
-    def test_after_run_reflection_is_captured_immediately_and_once(self):
+    def test_studio_125_after_run_reflection_reaches_injury_history_once(self):
         self._activity("page-run", "2026-12-08T08:00:00Z", kind="Run")
         workout = self.db.connect().execute(
             "SELECT id FROM trainer_imported_workouts WHERE external_id='page-run'").fetchone()[0]
@@ -368,7 +368,7 @@ class InjuryEvidenceTests(unittest.TestCase):
                             body_location="calf", laterality="right", symptom="tightness", episode_id=episode)
         self.assertEqual(injuries.patterns(self.db, 1)["patterns"], [])
 
-    def test_connector_protocol_requires_history_first_and_non_causal_wording(self):
+    def test_studio_124_connector_requires_history_first_and_non_causal_wording(self):
         injury_tools = connector.tools().tools
         comparison = injury_tools["trainer_injury_correlations"].description.lower()
         patterns = injury_tools["trainer_injury_patterns"].description.lower()
