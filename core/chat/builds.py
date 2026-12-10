@@ -979,7 +979,8 @@ class Builds:
             text = "Claude is ahead of its weekly allowance pace; queued Claude work waits for the allowance clock."
         return {"on": self.keep_working(user_id), "paused": text,
                 "background_preference": self.background_preference(user_id),
-                "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed"}
+                "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed",
+                "idle_warning": self.setting(user_id, "idle_warning", "")}
 
     def _count(self, where, params):
         return self._conn().execute(f"SELECT count(*) AS n FROM dieter_chat_builds WHERE {where} AND created_at > ?",
@@ -1014,14 +1015,14 @@ class Builds:
         return dict(row) if row else None
 
     def report_state(self, report_id, user_id=None):
-        """What would change a report's answer: its text, its requirements and which questions are answered, and
-        what the runners can do now. Not Studio status notes: a note from a chat must not restart a build."""
+        """Fingerprint changes that make an empty report worth trying again."""
         conn = self._conn()
         text = ""
         try:
-            row = conn.execute("SELECT title, raw_feedback FROM app_feedback_reports WHERE id = ?",
+            row = conn.execute("SELECT title, raw_feedback, status, audit_action_history_json "
+                               "FROM app_feedback_reports WHERE id = ?",
                                (int(report_id),)).fetchone()
-            text = f"{row[0]}|{row[1]}" if row else ""
+            text = "|".join(str(value or "") for value in row) if row else ""
             answered = conn.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM studio_questions WHERE report_id = ? "
                                     "AND answered_at IS NOT NULL", (int(report_id),)).fetchone()
         except Exception:
@@ -1031,6 +1032,12 @@ class Builds:
                bool(user_id is not None and self.codex_alive(user_id) and self.can_run(build, "codex", user_id)))
         wanted = sorted((self._requirements_for(build) or (set(), ""))[0])
         return repr((hash_text(text), tuple(answered), wanted, can))
+
+    def remember_report_state(self, build_id):
+        """Remember state after this build's own note, so only a later change wakes an empty run."""
+        build = self._row(build_id)
+        if build and build.get("report_id") and build.get("outcome") in EMPTY_OUTCOMES:
+            self._set(build_id, report_state=self.report_state(build["report_id"], build["user_id"]))
 
     def _recent_empty(self, column, value):
         return self._conn().execute(f"SELECT count(*) AS n FROM dieter_chat_builds WHERE {column} = ? AND outcome != '' "
@@ -1048,6 +1055,8 @@ class Builds:
             return False
         if last is None or last["status"] == "failed":
             return True
+        if last["status"] == "stopped":
+            return not last.get("pull_request") or self._pr_for_build(last) in ("merged", "closed")
         if last["status"] != "replied":
             return False
         if last.get("outcome") in EMPTY_OUTCOMES:
@@ -1619,7 +1628,8 @@ class Builds:
             fields["status"] = "failed" if status == "failed" else "replied"
         elif status in ("working", "failed"):
             fields["status"] = status
-        if reply and status != "failed" and not pull_request and not build["pull_request"] and nothing_to_build(reply):
+        if (reply and status != "failed" and not pull_request and not build["pull_request"]
+                and nothing_to_build(reply) and not next_phase_ready(reply)):
             fields["nothing_built"] = 1  # the picker leaves this report alone until he starts it himself
         if reply and status != "failed" and not pull_request and not build["pull_request"]:
             outcome = empty_outcome(reply)
@@ -1680,7 +1690,7 @@ class Builds:
         return self._row(build_id)
 
 
-EMPTY_OUTCOMES = ("nothing_to_build", "needs_live_data", "needs_pc_repo", "needs_curtis", "wrong_repo")
+EMPTY_OUTCOMES = ("nothing_to_build", "waiting_for_observation", "needs_live_data", "needs_pc_repo", "needs_curtis", "wrong_repo")
 EMPTY_PER_HOUR = 2  # empty runs on one item per hour, whatever changed
 
 NEEDS_LIVE_DATA = re.compile(r"no access to (the )?(dieter|live|connector|studio)|connector (is )?(not|isn't) available|"
@@ -1702,7 +1712,9 @@ def empty_outcome(reply):
         return "needs_live_data"
     if WRONG_REPO.search(text):
         return "wrong_repo"
-    if nothing_to_build(text):
+    if waiting_for_observation(text):
+        return "waiting_for_observation"
+    if nothing_to_build(text) and not next_phase_ready(text):
         return "nothing_to_build"
     return ""
 
@@ -1722,6 +1734,19 @@ def hash_text(text):
 def nothing_to_build(reply):
     """A reply that says there's nothing left for a build to do (so starting another would only spend plan usage)."""
     return bool(NOTHING_TO_BUILD.search(str(reply or "")))
+
+
+NEXT_PHASE_READY = re.compile(r"\b(next|following) (phase|step)\b.{0,50}\b(ready|can (start|begin)|is next)\b", re.I)
+WAITING_FOR_OBSERVATION = re.compile(
+    r"\b(waiting|watching|observe|observation)\b.{0,60}\b(hours?|day|overnight|later|running)\b", re.I)
+
+
+def next_phase_ready(reply):
+    return bool(NEXT_PHASE_READY.search(str(reply or "")))
+
+
+def waiting_for_observation(reply):
+    return bool(WAITING_FOR_OBSERVATION.search(str(reply or "")))
 
 
 def parse_reply(text):
