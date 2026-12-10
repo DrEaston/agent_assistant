@@ -155,7 +155,14 @@ self.addEventListener("notificationclick", (event) => {
   event.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const same = wins.find((c) => c.url === target);
-    if (same) { try { return await same.focus(); } catch (e) { /* fall through and open it */ } }
+    if (same) {
+      try {
+        return await Promise.race([
+          same.focus(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("focus timeout")), 1500)),
+        ]);
+      } catch (e) { /* rejected or stalled focus: fall through and open it */ }
+    }
     try {
       const opened = await self.clients.openWindow(target);
       if (opened) return opened;
