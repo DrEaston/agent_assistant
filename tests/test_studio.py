@@ -655,6 +655,43 @@ class StartNowTests(unittest.TestCase):
         self.assertIn("A: Twice", text)
         self.assertIn("no Studio tools", run["request"])
 
+    def test_studio_130_first_build_gets_open_reports_and_duplicate_is_folded(self):
+        target = self.db.add_app_feedback_report(
+            title="[Claude] Make timers reliable", area="Kitchen / Recipes", page_url="", page_title="",
+            reporter_name="Claude", reporter_email="", raw_feedback="Keep timer alerts working after navigation.")
+        curtis_report = self.db.add_app_feedback_report(
+            title="Another recipe problem", area="Kitchen / Recipes", page_url="", page_title="",
+            reporter_name="Curtis", reporter_email="", raw_feedback="A separate thing Curtis reported himself.")
+        self.start()
+        build_id = self.dispatched[0]
+        run = self.chat_routes.builds().for_run(build_id)
+        candidate = next(r for r in run["open_reports"] if r["id"] == target)
+        self.assertEqual(candidate["summary"], "Keep timer alerts working after navigation.")
+        self.assertFalse(candidate["filed_by_curtis"])
+        self.assertTrue(next(r for r in run["open_reports"] if r["id"] == curtis_report)["filed_by_curtis"])
+
+        app = FastAPI()
+        app.include_router(self.chat_routes.router)
+        client = TestClient(app)
+        with mock.patch.object(self.chat_routes.chat_builds, "token_ok", lambda t: True), \
+                mock.patch.object(self.chat_routes, "sweep_idle", return_value=0):
+            response = client.post(f"/chat/api/builds/{build_id}", json={
+                "status": "replied", "reply": f"This belongs in #{target}.",
+                "merge_into": target, "merge_text": "The timer did not ring after leaving its page."})
+        self.assertEqual(response.status_code, 200)
+        source = StudioStore(self.db).report(self.report_id)
+        folded = StudioStore(self.db).report(target)
+        self.assertEqual(source["status"], "done")
+        self.assertIn(f"Merged into #{target}", json.dumps(source["history"]))
+        self.assertIn(f"From #{self.report_id}", json.dumps(folded["history"]))
+        row = self.chat_routes.builds()._row(build_id)
+        self.assertEqual((row["nothing_built"], row["outcome"]), (1, "merged_duplicate"))
+        self.assertEqual(len(self.dispatched), 1)  # carrying the note over never starts the target
+
+        # Only the first build gets the comparison list; later builds carry on normally.
+        again = self.chat_routes.builds().start(routes._chat_id(source), "again", report_id=self.report_id)
+        self.assertNotIn("open_reports", self.chat_routes.builds().for_run(again["id"]))
+
     def test_build_reply_is_noted_on_the_report(self):
         self.start()
         app = FastAPI()

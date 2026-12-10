@@ -1391,6 +1391,24 @@ class Builds:
         data = {"instructions": FOLLOW_UP_NOTE, "build_id": build["id"], "request": build["request"], "chat_title": chat["title"],
                 "conversation": [{"role": m["role"], "text": m["text"]} for m in messages[-CONTEXT_MESSAGES:]],
                 "earlier_builds": [dict(r) for r in earlier]}
+        if build.get("report_id"):
+            prior = self._conn().execute(
+                "SELECT 1 FROM dieter_chat_builds WHERE report_id = ? AND id < ? LIMIT 1",
+                (build["report_id"], build["id"])).fetchone()
+            if not prior:
+                active = ("open", "triaged", "sent", "in_progress", "needs_session", "waiting", "watching",
+                          "ready_for_review")
+                marks = ",".join("?" for _ in active)
+                rows = self._conn().execute(
+                    f"SELECT id, title, status, area, raw_feedback, reporter_name FROM app_feedback_reports "
+                    f"WHERE user_id = ? AND id != ? AND COALESCE(status, 'open') IN ({marks}) "
+                    "ORDER BY id",
+                    (build["user_id"], build["report_id"], *active)).fetchall()
+                data["open_reports"] = [{
+                    "id": r["id"], "title": r["title"], "status": r["status"] or "open", "area": r["area"] or "",
+                    "summary": " ".join(str(r["raw_feedback"] or "").split())[:300],
+                    "filed_by_curtis": str(r["reporter_name"] or "").strip().lower() == "curtis",
+                } for r in rows]
         if project:
             data["project"] = project
         if build.get("repo"):
@@ -1692,7 +1710,8 @@ class Builds:
         return self._row(build_id)
 
 
-EMPTY_OUTCOMES = ("nothing_to_build", "waiting_for_observation", "needs_live_data", "needs_pc_repo", "needs_curtis", "wrong_repo")
+EMPTY_OUTCOMES = ("nothing_to_build", "waiting_for_observation", "needs_live_data", "needs_pc_repo", "needs_curtis",
+                  "wrong_repo", "merged_duplicate")
 EMPTY_PER_HOUR = 2  # empty runs on one item per hour, whatever changed
 
 NEEDS_LIVE_DATA = re.compile(r"no access to (the )?(dieter|live|connector|studio)|connector (is )?(not|isn't) available|"

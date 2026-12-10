@@ -111,6 +111,7 @@
   {"report": 127, "kind": "test", "tests": ["tests.test_now_screen.TimelineTests.test_studio_127_timeline_uses_achievement_and_keeps_running_bars_open"]},
   {"report": 128, "kind": "test", "tests": ["tests.test_always_on.AlwaysOnTests.test_studio_128_wrong_repo_reply_is_an_empty_run"]},
   {"report": 129, "kind": "test", "tests": ["tests.test_runner_handoff.RunnerHandoffTests.test_studio_129_terminal_callback_without_reply_closes_the_build"]},
+  {"report": 130, "kind": "test", "tests": ["tests.test_studio.StartNowTests.test_studio_130_first_build_gets_open_reports_and_duplicate_is_folded"]},
   {"report": 131, "kind": "test", "tests": ["tests.test_always_on.AlwaysOnTests.test_studio_131_warns_after_two_idle_hours_with_skip_reasons", "tests.test_runner_handoff.RunnerHandoffTests.test_studio_131_a_new_note_or_reopen_wakes_an_empty_report", "tests.test_runner_handoff.RunnerHandoffTests.test_studio_131_stale_stop_and_ready_next_phase_stay_eligible", "tests.test_studio.StudioTests.test_studio_131_watching_reports_do_not_block_reports_after_them"]},
   {"report": 133, "kind": "test", "tests": ["tests.test_health_checks.HealthCheckTests.test_studio_133_diagnostic_reuses_one_incident_then_recovers"]},
   {"report": 134, "kind": "test", "tests": ["tests.test_notify_push.PushPageTests.test_studio_134_notification_click_times_out_stalled_focus"]},
