@@ -30,18 +30,25 @@ class StudioIntakeTests(unittest.TestCase):
             create=lambda: self.add(title, detail, area), **options)
 
     def test_studio_139_duplicate_requires_explicit_merge_or_reasoned_override(self):
-        existing = self.add("Make Studio filing rules automatic", "Stop assistants filing duplicate Studio work")
+        existing = self.add(
+            "[Claude] Studio tools enforce the filing rules (duplicates, order, notes, phases) "
+            "instead of relying on instructions",
+            "Stop assistants filing duplicate Studio work",
+        )
         before = len(self.store.reports("active"))
-        rejected = self.file("Make Studio filing rules automatic", "Stop assistants filing duplicate Studio work")
+        rejected = self.file(
+            "[Claude] Studio tools enforce the filing rules (duplicate live check)",
+            "Harmless live verification for the existing Studio report.",
+        )
         self.assertFalse(rejected["created"])
         self.assertEqual(rejected["matches"][0]["id"], existing)
         self.assertEqual(len(self.store.reports("active")), before)
 
-        merged = self.file("Make Studio filing rules automatic", "Also enforce this for ChatGPT", add_to=existing)
+        merged = self.file("Studio tools enforce the filing rules", "Also enforce this for ChatGPT", add_to=existing)
         self.assertEqual(merged["merged_into"], existing)
         self.assertIn("Also enforce this for ChatGPT", str(self.store.report(existing)["history"]))
 
-        created = self.file("Make Studio filing rules automatic", "This is a separate connector experiment",
+        created = self.file("Studio tools enforce the filing rules", "This is a separate connector experiment",
                             new_anyway="It exercises a separate connector.")
         self.assertTrue(created["created"])
         metadata = self.db.connect().execute(

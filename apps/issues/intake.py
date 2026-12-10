@@ -16,10 +16,22 @@ def _match_reason(title, detail, report):
     proposed_title = re.sub(r"^\[[^]]+\]\s*", "", str(title or "")).lower()
     existing_title = re.sub(r"^\[[^]]+\]\s*", "", str(report.get("title") or "")).lower()
     title_score = SequenceMatcher(None, proposed_title, existing_title).ratio()
+    proposed_title_words = _words(proposed_title)
+    existing_title_words = _words(existing_title)
+    shared_title_words = proposed_title_words & existing_title_words
+    title_overlap = len(shared_title_words) / max(1, min(len(proposed_title_words), len(existing_title_words)))
+    proposed_title_parts = re.findall(r"[a-z0-9]+", proposed_title)
+    existing_title_parts = re.findall(r"[a-z0-9]+", existing_title)
+    title_phrase = SequenceMatcher(None, proposed_title_parts, existing_title_parts).find_longest_match().size
+    title_phrase_overlap = title_phrase / max(1, min(len(proposed_title_parts), len(existing_title_parts)))
     proposed = _words(f"{title} {detail}")
     existing = _words(f"{report.get('title', '')} {report.get('raw_feedback', '')}")
     overlap = len(proposed & existing) / max(1, min(len(proposed), len(existing)))
     if title_score >= .72:
+        return "The titles describe the same change."
+    if len(shared_title_words) >= 5 and title_overlap >= .72:
+        return "The titles describe the same change."
+    if title_phrase >= 5 and title_phrase_overlap >= .65:
         return "The titles describe the same change."
     if len(proposed & existing) >= 4 and overlap >= .68:
         return "The requests use the same distinctive terms."
