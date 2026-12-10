@@ -45,7 +45,7 @@ class RunnerHandoffTests(unittest.TestCase):
         return self.b.start(self.chats.create("c")["id"], "work", report_id=report_id, area=area)
 
     # 1. one can_run for every start path
-    def test_claude_never_starts_a_build_that_needs_the_connector(self):
+    def test_studio_108_connector_work_waits_for_a_capable_runner(self):
         report = self.report(["dieter_connector"])
         build = self.start(report)
         self.assertEqual(build["status"], "queued")
@@ -93,7 +93,7 @@ class RunnerHandoffTests(unittest.TestCase):
         self.b.update(build, status="working")
         self.assertGreater(float(self.b.setting(1, "codex_seen")), time.time() - 5)
 
-    def test_a_terminal_callback_without_reply_closes_the_build(self):
+    def test_studio_129_terminal_callback_without_reply_closes_the_build(self):
         build = self.start(self.report())["id"]
         self.b.update(build, completed=True)
         self.assertEqual(self.b._row(build)["status"], "replied")

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from apps.trainer import strava
+from apps.trainer import clock, strava
 from database import Database, reset_current_user_id, set_current_user_id
 
 ATHLETE = "777"
@@ -161,7 +161,7 @@ class SyncTests(unittest.TestCase):
         self.sync.receive({"subscription_id": 42, "object_type": "athlete", "object_id": ATHLETE,
                            "aspect_type": "update", "owner_id": ATHLETE, "updates": {"authorized": "false"}})
         self.assertEqual(self.sync.process(), 1)
-        self.assertEqual(self.sync.status(self.user)["broken"], date.today().isoformat())
+        self.assertEqual(self.sync.status(self.user)["broken"], clock.today().isoformat())
         self.assertIn("Strava stopped working", errors.recent()[0]["where"])
         self.db.update_trainer_strava_tokens(ATHLETE, "new", "r-new", 0, "activity:read_all")   # reconnected
         self.assertEqual(self.sync.status(self.user)["broken"], "")

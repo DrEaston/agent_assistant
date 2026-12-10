@@ -67,7 +67,7 @@ class GateTests(unittest.TestCase):
         self.builds.update(build["id"], status="working", run_url=f"https://github.com/o/r/actions/runs/{build['id']}")
         return build["id"]
 
-    def test_second_build_pauses_and_resumes(self):
+    def test_studio_111_overlapping_build_pauses_and_resumes(self):
         a, b = self.running_build(), self.running_build()
         self.assertTrue(self.builds.declare_claims(a, ["navigation", "docs/a.md"])["ok"])
         result = self.builds.declare_claims(b, ["templates/base.html"])  # inside navigation

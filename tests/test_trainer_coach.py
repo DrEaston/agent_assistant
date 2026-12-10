@@ -9,7 +9,7 @@ from pathlib import Path
 
 from database import Database, reset_current_user_id, set_current_user_id
 
-from apps.trainer import coach, coach_reader, plan, speed
+from apps.trainer import clock, coach, coach_reader, plan, speed
 
 
 MODEL = {"cs": 4.5, "d_prime": 200, "vmax": 8.0, "easy": 3.4}   # threshold 5:58/mi, top speed 8 m/s
@@ -335,10 +335,10 @@ class FullViewTests(CoachStoreTests):
         conn.commit()
         with As(self.athlete):
             until = self.store.set_full_view(link_id, True)
-            self.assertEqual(until, (date.today() + timedelta(days=coach.FULL_VIEW_DAYS)).isoformat())
+            self.assertEqual(until, (clock.today() + timedelta(days=coach.FULL_VIEW_DAYS)).isoformat())
         with As(self.coach_user):
             self.assertTrue(self.store.full_view(self.athlete))
-            self.assertFalse(self.store.full_view(self.athlete, today=date.today() + timedelta(days=31)))
+            self.assertFalse(self.store.full_view(self.athlete, today=clock.today() + timedelta(days=31)))
         with As(self.other):
             self.assertFalse(self.store.full_view(self.athlete))     # not their coach
         with As(self.athlete):

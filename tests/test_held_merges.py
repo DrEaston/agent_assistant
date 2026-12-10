@@ -111,7 +111,7 @@ class HeldMergeTests(unittest.TestCase):
 
         self.assertEqual(merges._plain_words(pull), "Keep background work moving")
 
-    def test_detail_only_allows_merge_after_tests_pass(self):
+    def test_studio_085_merge_is_available_only_after_tests_pass(self):
         pull = held(conclusion="failure")
 
         def request(method, path, **kwargs):

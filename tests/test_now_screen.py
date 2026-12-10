@@ -12,7 +12,7 @@ from database import Database, reset_current_user_id, set_current_user_id
 
 
 class NowTests(unittest.TestCase):
-    def test_running_builds_show_the_assigned_runner(self):
+    def test_studio_064_running_builds_show_the_assigned_runner(self):
         data = now.build_now(builds=[{"chat_id": 1, "status": "working", "model": "codex"},
                                      {"chat_id": 2, "status": "working", "model": "claude"}],
                              questions=[], for_you=[], startables=[])
@@ -45,7 +45,7 @@ class NowTests(unittest.TestCase):
         self.assertEqual([s["id"] for s in data["ready"]], [70])  # #64 is already running
         self.assertEqual(data["needs_summary"], "")
 
-    def test_next_up_is_limited_and_done_today_is_plain(self):
+    def test_studio_090_next_up_is_limited_and_done_today_is_plain(self):
         data = now.build_now(builds=[], for_you=[], questions=[], startables=[
             {"id": n, "title": f"Studio #{n}", "priority": "normal"} for n in range(1, 6)], completed=[
             {"chat_id": 8, "title": "Studio #8: Finished", "model": "codex", "pull_request": 250}])
@@ -89,7 +89,7 @@ class TimelineTests(unittest.TestCase):
         self.db._commit()
         return cursor.lastrowid
 
-    def test_timeline_uses_achievement_and_keeps_running_bars_open(self):
+    def test_studio_127_timeline_uses_achievement_and_keeps_running_bars_open(self):
         now_at = time.time()
         shipped, asked, running = self._build(), self._build("claude"), self._build()
         self.builds._set(shipped, status="replied", outcome="shipped", report_id=127, updated_at=now_at - 10)

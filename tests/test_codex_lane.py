@@ -40,7 +40,7 @@ class CodexLaneTests(unittest.TestCase):
     def queue(self, name):
         return self.b.start(self.chats.create(name)["id"], "work")["id"]
 
-    def test_paused_claude_and_a_live_worker_hand_builds_to_codex_one_at_a_time(self):
+    def test_studio_072_paused_claude_hands_builds_to_codex_one_at_a_time(self):
         self.alive()
         self.b.pause_for_limit(1, time.time() + 7200)
         first, second = self.queue("a"), self.queue("b")
@@ -115,7 +115,7 @@ class CodexLaneTests(unittest.TestCase):
         self.assertEqual(self.b._row(later)["status"], "queued")
         self.assertEqual(self.b.codex_checkin(), build)
 
-    def test_start_now_stays_with_claude_while_background_defaults_to_codex(self):
+    def test_studio_086_start_now_uses_claude_and_background_uses_codex(self):
         self.b.set_setting(1, "codex_seen", time.time())
         self.assertIsNone(self.b.codex_checkin())
         self.assertEqual(len(self.dispatched), 0)
@@ -133,7 +133,7 @@ class CodexLaneTests(unittest.TestCase):
         paused = self.b.start(self.chats.create("paused")["id"], "work", report_id=6, idle=True)
         self.assertEqual((paused["status"], paused["model"]), ("starting", "claude"))
 
-    def test_claude_waits_when_weekly_usage_is_ahead_of_time(self):
+    def test_studio_110_claude_waits_when_weekly_usage_is_ahead(self):
         now = time.time()
         UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
             "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
