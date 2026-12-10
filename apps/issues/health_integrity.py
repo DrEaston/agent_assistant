@@ -3,8 +3,6 @@
 from datetime import datetime, timedelta
 import time
 
-import requests
-
 from core.notify.store import NotifyStore
 
 
@@ -17,18 +15,13 @@ def _result(ok, summary):
     return ProbeResult(ok, summary)
 
 
-def service_worker_click(db=None, fetch=requests.get):
-    from core.connector.tools import site_url
-    from core.notify.routes import SERVICE_WORKER_CLICK_CONTRACT
-    try:
-        response = fetch(site_url("/sw.js"), timeout=5)
-    except requests.RequestException:
-        return _result(False, "Live service worker could not be fetched")
-    if response.status_code != 200:
-        return _result(False, f"Live service worker returned HTTP {response.status_code}")
-    missing = [marker for marker in SERVICE_WORKER_CLICK_CONTRACT if marker not in response.text]
-    return _result(not missing, "Live click handler has focus/open/navigation fallbacks" if not missing
-                   else "Live click handler is missing a required fallback")
+def service_worker_click(db=None, source=None):
+    """Check the service worker served by this deployed process without calling back into it."""
+    from core.notify.routes import SERVICE_WORKER, SERVICE_WORKER_CLICK_CONTRACT
+    source = SERVICE_WORKER if source is None else source
+    missing = [marker for marker in SERVICE_WORKER_CLICK_CONTRACT if marker not in source]
+    return _result(not missing, "Deployed click handler has focus/open/navigation fallbacks" if not missing
+                   else "Deployed click handler is missing a required fallback")
 
 
 def studio_now_navigation(db=None, html=None):
