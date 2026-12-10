@@ -87,6 +87,23 @@ CREATE TABLE IF NOT EXISTS studio_regressions (
     decided_by TEXT DEFAULT '',
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS studio_intake_metadata (
+    report_id INTEGER PRIMARY KEY,
+    source TEXT DEFAULT '',
+    new_anyway_reason TEXT DEFAULT '',
+    parallel_ok_reason TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS studio_approval_requirements (
+    report_id INTEGER NOT NULL,
+    approval_class TEXT NOT NULL,
+    state TEXT DEFAULT 'pending',
+    question_id INTEGER,
+    answer TEXT DEFAULT '',
+    approved_by TEXT DEFAULT '',
+    answered_at TEXT,
+    PRIMARY KEY (report_id, approval_class)
+);
 CREATE TABLE IF NOT EXISTS studio_pictures (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     report_id INTEGER NOT NULL,
@@ -327,6 +344,50 @@ class StudioStore:
                              (status, report_id))
         self._commit()
         self.db.append_app_feedback_report_action(report_id, "status", note or f"Marked {STATUS_LABELS[status]}.")
+
+    def save_intake_metadata(self, report_id, source="", new_anyway_reason="", parallel_ok_reason=""):
+        self._conn().execute(
+            "INSERT OR REPLACE INTO studio_intake_metadata "
+            "(report_id, source, new_anyway_reason, parallel_ok_reason) VALUES (?, ?, ?, ?)",
+            (int(report_id), _clean(source, 40), _clean(new_anyway_reason, 500),
+             _clean(parallel_ok_reason, 500)))
+        self._commit()
+
+    def require_approvals(self, report_id, classes, asked_by=""):
+        """Record sensitive-work gates and create one reusable question for each class."""
+        labels = {
+            "money": ("May this work spend money?", ["Yes, approve spending", "No, do not spend"]),
+            "delete": ("May this work delete data?", ["Yes, approve deletion", "No, keep the data"]),
+            "looks": ("May this work change how the page looks?", ["Yes, approve the appearance change",
+                                                                     "No, keep its current appearance"]),
+        }
+        saved = []
+        for approval_class in classes:
+            row = self._conn().execute(
+                "SELECT * FROM studio_approval_requirements WHERE report_id = ? AND approval_class = ?",
+                (int(report_id), approval_class)).fetchone()
+            if row:
+                saved.append(dict(row))
+                continue
+            question, options = labels[approval_class]
+            self._conn().execute(
+                "INSERT INTO studio_approval_requirements (report_id, approval_class) VALUES (?, ?)",
+                (int(report_id), approval_class))
+            self._commit()
+            q = self.ask(report_id, question, options, options[0],
+                         "This approval must come from Curtis before a build can start.", asked_by)
+            self._conn().execute(
+                "UPDATE studio_approval_requirements SET question_id = ? WHERE report_id = ? AND approval_class = ?",
+                (q["id"], int(report_id), approval_class))
+            self._commit()
+            saved.append({"report_id": int(report_id), "approval_class": approval_class,
+                          "state": "pending", "question_id": q["id"]})
+        return saved
+
+    def pending_approvals(self, report_id):
+        return [dict(r) for r in self._conn().execute(
+            "SELECT * FROM studio_approval_requirements WHERE report_id = ? AND state != 'approved' "
+            "ORDER BY approval_class", (int(report_id),))]
 
     def add_pictures(self, report_id, files):
         """Keep pictures on the report, in order. files: [(filename, content_type, bytes)]. Returns how many."""
@@ -623,8 +684,18 @@ class StudioStore:
         answer = str(answer or "").strip()[:2000]
         if not answer:
             raise Invalid("What's the answer?")
+        approval = self._conn().execute(
+            "SELECT * FROM studio_approval_requirements WHERE question_id = ?", (q["id"],)).fetchone()
+        if approval and by != "curtis":
+            raise Invalid("Only Curtis's recorded answer can satisfy this approval.")
         self._conn().execute("UPDATE studio_questions SET answer = ?, answered_at = CURRENT_TIMESTAMP WHERE id = ?",
                              (answer, q["id"]))
+        if approval:
+            approved = answer.casefold().startswith("yes")
+            self._conn().execute(
+                "UPDATE studio_approval_requirements SET state = ?, answer = ?, approved_by = ?, "
+                "answered_at = CURRENT_TIMESTAMP WHERE question_id = ?",
+                ("approved" if approved else "denied", answer, by, q["id"]))
         self._commit()
         self.db.append_app_feedback_report_action(q["report_id"], "answered",
                                                   f"Q: {q['question']}\nCurtis: {answer}")
