@@ -288,6 +288,27 @@ class Builds:
         row = self._conn().execute("SELECT * FROM dieter_chat_builds WHERE id = ?", (int(build_id),)).fetchone()
         return dict(row) if row else None
 
+    def report_eligibility(self, report_id):
+        """The build-system gate shared by every way a Studio build can start.
+
+        Approval requirements are created by Studio intake, but the runner owns the
+        final check so queued cloud and laptop work cannot bypass them.
+        """
+        if not report_id:
+            return {"eligible": True, "pending_approval": []}
+        conn = self._conn()
+        table = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                             "AND name = 'studio_approval_requirements'").fetchone()
+        rows = [] if not table else conn.execute(
+            "SELECT approval_class, state, question_id FROM studio_approval_requirements "
+            "WHERE report_id = ? AND state != 'approved' ORDER BY approval_class",
+            (int(report_id),)).fetchall()
+        pending = [dict(row) for row in rows]
+        return {"eligible": not pending, "pending_approval": pending}
+
+    def _report_may_start(self, build):
+        return self.report_eligibility((build or {}).get("report_id"))["eligible"]
+
     def _send(self, build_id):
         """Start the build's workflow: in the project's own repo when it has one, else here."""
         repo = (self._row(build_id) or {}).get("repo") or ""
@@ -362,8 +383,10 @@ class Builds:
         codex = (((self.paused_until(me) or weekly_paced) and self.keep_working(me) and self.codex_alive(me)
                   and not self.codex_paused_until(me)) or background_codex)
         paused = self.paused_until(me)
+        approval = self.report_eligibility(report_id)
+        approval_wait = not approval["eligible"]
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
-        wait = not missing and (bool(paused) or background_codex or needs_other or weekly_paced
+        wait = not missing and (approval_wait or bool(paused) or background_codex or needs_other or weekly_paced
                                 or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
                            "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -390,6 +413,10 @@ class Builds:
                     + " missing), so Claude can't start this now. It's saved here; the twice-a-day Claude run picks "
                       "up Studio requests in the meantime."}
         if wait:
+            if approval_wait:
+                kinds = ", ".join(item["approval_class"] for item in approval["pending_approval"])
+                return {**self._row(build_id), "pending_approval": approval["pending_approval"],
+                        "say": f"This waits for Curtis's approval ({kinds}) before a runner can claim it."}
             if needs_other:
                 return {**self._row(build_id), "say": "This one needs something Claude in the cloud doesn't have "
                         "(his laptop or live data), so it waits for the laptop worker."}
@@ -766,6 +793,8 @@ class Builds:
                                             "ORDER BY rank, id", (user_id,)).fetchall()
                 for row in rows:
                     build = self._row(row["id"])
+                    if not self._report_may_start(build):
+                        continue
                     if build["model"] != "codex" and self.can_run(build, "claude"):
                         continue  # Claude can start this one itself
                     if not self._worker_can_run(build, capabilities):
@@ -822,6 +851,8 @@ class Builds:
             queued = self._conn().execute("SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
                                           "ORDER BY rank, id", (user_id,)).fetchall()
             for row in (dict(r) for r in queued):
+                if not self._report_may_start(row):
+                    continue
                 if row.get("model") == "codex":
                     continue  # waiting for the Codex worker
                 if not self.can_run(row, "claude"):

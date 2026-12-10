@@ -67,5 +67,63 @@ class DeferredNoteTests(unittest.TestCase):
         self.assertNotIn("deferred_notes", self.builds.for_run(third["id"]))
 
 
+class ApprovalGateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "studio-139-approval.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        self.studio = StudioStore(self.db)
+        self.studio._conn()
+        self.chats = ChatStore(self.db)
+        self.dispatched = []
+        self.builds = Builds(self.db, self.chats, dispatch=self.dispatched.append)
+        self.report_id = self.db.add_app_feedback_report(
+            title="Approval gate", area="Assistant", page_url="", page_title="", raw_feedback="test",
+            reporter_name="Curtis", reporter_email="")
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def queued_build(self, model="claude"):
+        chat = self.chats.create("Approval gate")
+        build = self.builds.start(chat["id"], "work", report_id=self.report_id, area="Assistant")
+        self.builds._set(build["id"], status="queued", model=model)
+        return build["id"]
+
+    def test_studio_139_pending_approval_blocks_cloud_start_and_picker(self):
+        requirement = self.studio.require_approvals(self.report_id, ["looks"])[0]
+        gate = self.builds.report_eligibility(self.report_id)
+        self.assertFalse(gate["eligible"])
+        self.assertEqual(gate["pending_approval"][0]["approval_class"], "looks")
+
+        build_id = self.queued_build()
+        self.builds.drain(1)
+        self.assertEqual(self.builds._row(build_id)["status"], "queued")
+        self.assertEqual(self.dispatched, [])
+
+        with self.assertRaisesRegex(Exception, "Only Curtis"):
+            self.studio.answer(requirement["question_id"], "Yes, approve the appearance change", by="assistant")
+        self.assertFalse(self.builds.report_eligibility(self.report_id)["eligible"])
+
+        self.studio.answer(requirement["question_id"], "Yes, approve the appearance change", by="curtis")
+        self.assertTrue(self.builds.report_eligibility(self.report_id)["eligible"])
+        self.builds.drain(1)
+        self.assertEqual(self.builds._row(build_id)["status"], "starting")
+        self.assertEqual(self.dispatched, [build_id])
+
+    def test_studio_139_pending_approval_blocks_laptop_worker_claim(self):
+        self.studio.require_approvals(self.report_id, ["money"])
+        build_id = self.queued_build(model="codex")
+        self.assertEqual(self.dispatched, [])
+        with mock.patch.object(self.builds, "drain"):
+            claimed = self.builds.codex_checkin({"worker_id": "test", "dieter_repo": True, "on_pc": True})
+        self.assertIsNone(claimed)
+        self.assertEqual(self.builds._row(build_id)["status"], "queued")
+
+
 if __name__ == "__main__":
     unittest.main()
