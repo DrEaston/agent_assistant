@@ -1130,6 +1130,13 @@ class Database:
         owner_user_id = self._active_user_id()
         self.connect()
         cursor = self.conn.cursor()
+        owned = cursor.execute(
+            "SELECT 1 FROM projects WHERE id = ? AND user_id = ?",
+            (project_id, owner_user_id),
+        ).fetchone()
+        if not owned:
+            self.close()
+            return False
         cursor.execute(
             """
             INSERT INTO project_shares (project_id, owner_user_id, shared_with_user_id, permission)
@@ -1141,12 +1148,45 @@ class Database:
         )
         self._commit()
         self.close()
+        return True
+
+    def unshare_project(self, project_id, shared_with_user_id):
+        """Revoke a project share, but only when the active user owns it."""
+        owner_user_id = self._active_user_id()
+        self.connect()
+        cursor = self.conn.cursor()
+        cursor.execute(
+            """
+            DELETE FROM project_shares
+            WHERE project_id = ? AND shared_with_user_id = ? AND owner_user_id = ?
+              AND EXISTS (
+                  SELECT 1 FROM projects
+                  WHERE projects.id = project_shares.project_id
+                    AND projects.user_id = ?
+              )
+            """,
+            (project_id, shared_with_user_id, owner_user_id, owner_user_id),
+        )
+        changed = cursor.rowcount > 0
+        self._commit()
+        self.close()
+        return changed
 
     def share_recipe(self, recipe_kind, recipe_id, shared_with_user_id, permission="view"):
         """Share a recipe meal/component with another user."""
         owner_user_id = self._active_user_id()
+        table = {"meal": "recipe_complete_meals", "component": "recipe_components"}.get(recipe_kind)
+        if not table:
+            return False
         self.connect()
         cursor = self.conn.cursor()
+        owned = cursor.execute(
+            f"SELECT 1 FROM {table} WHERE id = ? AND user_id = ?",
+            (recipe_id, owner_user_id),
+        ).fetchone()
+        if not owned:
+            self.close()
+            return False
         cursor.execute(
             """
             INSERT INTO recipe_shares (recipe_kind, recipe_id, owner_user_id, shared_with_user_id, permission)
@@ -1158,6 +1198,35 @@ class Database:
         )
         self._commit()
         self.close()
+        return True
+
+    def unshare_recipe(self, recipe_kind, recipe_id, shared_with_user_id):
+        """Revoke a recipe share, but only when the active user owns it."""
+        owner_user_id = self._active_user_id()
+        table = {"meal": "recipe_complete_meals", "component": "recipe_components"}.get(recipe_kind)
+        if not table:
+            return False
+        self.connect()
+        cursor = self.conn.cursor()
+        owned = cursor.execute(
+            f"SELECT 1 FROM {table} WHERE id = ? AND user_id = ?",
+            (recipe_id, owner_user_id),
+        ).fetchone()
+        if not owned:
+            self.close()
+            return False
+        cursor.execute(
+            """
+            DELETE FROM recipe_shares
+            WHERE recipe_kind = ? AND recipe_id = ?
+              AND shared_with_user_id = ? AND owner_user_id = ?
+            """,
+            (recipe_kind, recipe_id, shared_with_user_id, owner_user_id),
+        )
+        changed = cursor.rowcount > 0
+        self._commit()
+        self.close()
+        return changed
 
     def share_recipe_library_with_all_users(self):
         """Share every owned recipe record with every other user as view-only."""
@@ -2817,15 +2886,26 @@ class Database:
         if not updates:
             return
         updates.append("updated_at = CURRENT_TIMESTAMP")
-        params.append(meal_id)
+        user_id = self._active_user_id()
+        params.extend((meal_id, user_id, user_id))
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
-            f"UPDATE recipe_complete_meals SET {', '.join(updates)} WHERE id = ?",
+            f"""UPDATE recipe_complete_meals SET {', '.join(updates)}
+                WHERE id = ? AND (
+                    user_id = ? OR EXISTS (
+                        SELECT 1 FROM recipe_shares
+                        WHERE recipe_kind = 'meal'
+                          AND recipe_id = recipe_complete_meals.id
+                          AND shared_with_user_id = ? AND permission = 'edit'
+                    )
+                )""",
             params,
         )
+        changed = cursor.rowcount > 0
         self._commit()
         self.close()
+        return changed
 
     def create_saved_recipe_meal(self, title, ingredients_text, instructions_text, visibility="shared"):
         """Create a complete meal assembled from selected recipe components."""
@@ -3101,15 +3181,26 @@ class Database:
         if not updates:
             return
         updates.append("updated_at = CURRENT_TIMESTAMP")
-        params.append(component_id)
+        user_id = self._active_user_id()
+        params.extend((component_id, user_id, user_id))
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
-            f"UPDATE recipe_components SET {', '.join(updates)} WHERE id = ?",
+            f"""UPDATE recipe_components SET {', '.join(updates)}
+                WHERE id = ? AND (
+                    user_id = ? OR EXISTS (
+                        SELECT 1 FROM recipe_shares
+                        WHERE recipe_kind = 'component'
+                          AND recipe_id = recipe_components.id
+                          AND shared_with_user_id = ? AND permission = 'edit'
+                    )
+                )""",
             params,
         )
+        changed = cursor.rowcount > 0
         self._commit()
         self.close()
+        return changed
 
     def set_recipe_favorite(self, recipe_kind, recipe_id, is_favorite=True):
         """Set or clear the active user's favorite marker for a recipe."""
@@ -4607,6 +4698,8 @@ class Database:
     def add_trainer_session(self, workout_id, scheduled_for="", notes="", user_id=None, assigned_by_coach_user_id=None):
         """Schedule a Trainer workout session."""
         athlete_user_id = user_id or self._active_user_id()
+        if athlete_user_id and not self.can_view_trainer_user(athlete_user_id):
+            return None
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
@@ -4688,12 +4781,14 @@ class Database:
                 completed_at = CURRENT_TIMESTAMP,
                 notes = CASE WHEN ? != '' THEN ? ELSE notes END,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
-            (notes, notes, session_id),
+            (notes, notes, session_id, self._active_user_id()),
         )
+        changed = cursor.rowcount > 0
         self._commit()
         self.close()
+        return changed
 
     def reopen_trainer_session(self, session_id):
         """Move a completed Trainer session back to upcoming."""
@@ -4703,20 +4798,27 @@ class Database:
             """
             UPDATE trainer_workout_sessions
             SET status = 'upcoming', completed_at = '', updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
-            (session_id,),
+            (session_id, self._active_user_id()),
         )
+        changed = cursor.rowcount > 0
         self._commit()
         self.close()
+        return changed
 
     def delete_trainer_session(self, session_id):
         """Delete a Trainer workout session."""
         self.connect()
         cursor = self.conn.cursor()
-        cursor.execute("DELETE FROM trainer_workout_sessions WHERE id = ?", (session_id,))
+        cursor.execute(
+            "DELETE FROM trainer_workout_sessions WHERE id = ? AND user_id = ?",
+            (session_id, self._active_user_id()),
+        )
+        changed = cursor.rowcount > 0
         self._commit()
         self.close()
+        return changed
 
     def create_priority_review(self, summary, model, raw_response, instructions):
         """Persist a priority review and its pending instructions."""

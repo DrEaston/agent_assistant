@@ -1,0 +1,17 @@
+[
+  {
+    "report": 142,
+    "test": "tests/test_studio_142_multi_user_readiness.py",
+    "covers": [
+      "session account isolation",
+      "project object IDs, sharing, and revocation",
+      "private recipe object IDs and edit permissions",
+      "Trainer activity and session ownership",
+      "coach grant revocation"
+    ],
+    "replacement_checks": [
+      "tests/test_memory_flow.py covers browser and connector memory isolation",
+      "full unittest discovery protects existing single-user behavior"
+    ]
+  }
+]
