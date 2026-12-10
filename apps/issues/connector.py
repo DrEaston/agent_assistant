@@ -221,15 +221,25 @@ def request_change(args):
         raise ToolError(f"priority is one of: {', '.join(PRIORITIES)}.")
     if after is not None and not isinstance(after, list):
         raise ToolError("after is a list of report numbers, e.g. [63].")
-    report_id = db.add_app_feedback_report(title=f"[{who}] {title}", area=area, page_url="",
-                                           page_title=f"Request from {who}", reporter_name=f"{who} (for Curtis)",
-                                           reporter_email="", raw_feedback="\n".join(parts))
-    if priority or after:
+    from . import intake
+    full_title, detail = f"[{who}] {title}", "\n".join(parts)
+
+    def create():
+        return db.add_app_feedback_report(title=full_title, area=area, page_url="",
+                                          page_title=f"Request from {who}", reporter_name=f"{who} (for Curtis)",
+                                          reporter_email="", raw_feedback=detail)
+
+    result = _store_call(lambda: intake.file_request(
+        routes.store(), title=full_title, detail=detail, area=area, source=who.lower(), create=create,
+        add_to=args.get("add_to"), new_anyway=args.get("new_anyway", ""),
+        parallel_ok=args.get("parallel_ok", ""), needs_ok=args.get("needs_ok") or []))
+    if not result.get("created"):
+        return result
+    report_id = result["report_id"]
+    if priority or after is not None:
         _store_call(lambda: routes.store().set_order(report_id, priority=priority, after=after))
-    return {"report_id": report_id, "status": "open", "url": site_url(f"{routes.BASE}/{report_id}"),
-            "message": "Sent to Dieter Studio. Claude Code builds from Studio: it works out where the change goes, "
-                       "asks Curtis if anything is unclear, and opens a pull request he merges. studio_get_report "
-                       "shows its progress."}
+    result.update(status="open", url=site_url(f"{routes.BASE}/{report_id}"))
+    return result
 
 
 REPORT_ID = {"report_id": {"type": "integer", "description": "From studio_list_reports."}}
@@ -359,7 +369,12 @@ def tools():
               "assistant": {"type": "string", "enum": list(ASSISTANTS), "description": "Who is sending: you."},
               "priority": {"type": "string", "enum": list(PRIORITIES), "description": "Optional, if he said: high, "
                                                                                        "normal (default) or low."},
-              "after": AFTER},
+              "after": AFTER,
+              "add_to": {"type": "integer", "description": "A duplicate candidate to add this request to."},
+              "new_anyway": {"type": "string", "description": "Why this is different from likely matches."},
+              "parallel_ok": {"type": "string", "description": "Why it can safely run beside work in its area."},
+              "needs_ok": {"type": "array", "items": {"type": "string", "enum": ["money", "delete", "looks"]},
+                           "description": "Sensitive effects Curtis must approve before a build starts."}},
              ("title", "what", "done_when", "assistant")),
         Tool("studio_ask", "Ask Curtis a question on a Studio report",
              "When a report needs him to decide something (a plan's open decisions, a choice that changes how a page "
