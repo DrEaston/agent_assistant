@@ -766,8 +766,10 @@ class Builds:
 
     def codex_work(self, capabilities=None):
         """checkin plus where the build runs: {"build": number or None, "repo": owner/repo, "" for Dieter's own}."""
-        capabilities = self._clean_capabilities(capabilities)
-        number = self.codex_checkin(capabilities)
+        reported = capabilities if isinstance(capabilities, dict) else {}
+        worker_id = str(reported.get("worker_id") or "legacy")[:100]
+        capabilities = self._clean_capabilities(reported)
+        number = self.codex_checkin({**capabilities, "worker_id": worker_id})
         build = self._row(number) if number else None
         current = self._requirements_for(build) if build else None
         result = {"build": number, "repo": (build.get("repo") or "") if build else ""}
@@ -1622,7 +1624,7 @@ class Builds:
                 fields["pull_request"] = int(merged_pull_request)
             except (TypeError, ValueError):
                 pass
-        if reply:
+        if reply or status == "replied":
             fields["status"] = "failed" if status == "failed" else "replied"
         elif completed:
             fields["status"] = "failed" if status == "failed" else "replied"

@@ -102,6 +102,7 @@
   {"report": 115, "kind": "test", "tests": ["tests.test_build_stop_redirect.RouteTests.test_studio_115_build_chat_has_no_ask_dieter_control"]},
   {"report": 117, "kind": "test", "tests": ["tests.test_studio.StudioTests.test_studio_117_every_completion_path_requires_a_deployed_disposition"]},
   {"report": 118, "kind": "test", "tests": ["tests.test_always_on.AlwaysOnTests.test_studio_118_nothing_to_build_reply_is_not_restarted"]},
+  {"report": 119, "kind": "test", "tests": ["tests.test_runner_handoff.RunnerHandoffTests.test_studio_119_real_codex_result_closes_the_build_row", "tests.test_runner_handoff.RunnerHandoffTests.test_studio_119_codex_work_preserves_worker_identity"]},
   {"report": 120, "kind": "test", "tests": ["tests.test_trainer_coros.CorosTests.test_studio_120_strava_is_stored_when_coros_has_nothing_yet"]},
   {"report": 121, "kind": "test", "tests": ["tests.test_codex_worker.WorkerTests.test_studio_121_codex_is_found_on_path_or_in_the_desktop_app"]},
   {"report": 122, "kind": "test", "tests": ["tests.test_design_rules.DesignRuleTests.test_studio_122_computers_use_the_top_dock_at_narrow_widths"]},
