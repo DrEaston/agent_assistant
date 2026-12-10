@@ -109,7 +109,7 @@ class AppIssueMenuTests(unittest.TestCase):
         self.assertTrue(issue_links[0]["in_app_menu"])
         self.assertEqual(expected_href, issue_links[0]["href"])
 
-    def test_app_hamburgers_link_to_shared_issue_route(self):
+    def test_studio_009_report_issue_lives_in_each_app_hamburger(self):
         cases = [
             ("/apps/recipes", {"recipe_app": SimpleNamespace(import_url=None)}, "/apps/issues/new?area=Kitchen%20/%20Recipes"),
             ("/apps/trainer", {"trainer_mode": "athlete"}, "/apps/issues/new?area=Trainer"),
