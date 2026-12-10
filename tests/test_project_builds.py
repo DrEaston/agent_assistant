@@ -65,6 +65,30 @@ class ProjectBuildTests(_Base):
         picked = project_builds.idle_projects(board)
         self.assertEqual([p["note"] for p in picked], ["Build the experiment harness"])
 
+    def test_studio_140_explicit_eligibility_and_selected_action_reach_worker(self):
+        stored_id = self.db.add_recommended_action(
+            self.projects[0], "Build for Curtis early", owner="assistant", not_before="2026-12-01")
+        stored = dict(self.db.get_recommended_action(stored_id))
+        self.assertEqual((stored["owner"], stored["not_before"]), ("assistant", "2026-12-01"))
+
+        board = mock.Mock()
+        board.panels.return_value = [{
+            "id": 18, "name": "Project", "away": False, "lives_in": "dieter", "waiting_on": "nobody",
+            "open": 3, "next": "Build for Curtis early",
+            "actions": [
+                {"id": 1, "action": "Build for Curtis early", "owner": "assistant", "not_before": ""},
+                {"id": 2, "action": "Build a future item", "owner": "assistant", "not_before": "2099-01-01"},
+                {"id": 3, "action": "Build a human item", "owner": "human", "not_before": ""},
+            ], "waiting_note": "",
+        }]
+
+        picked = project_builds.idle_projects(board)
+        self.assertEqual((picked[0]["action_id"], picked[0]["note"]), (1, "Build for Curtis early"))
+
+        self.assertTrue(project_builds.start_idle(self.builds, picked[0]))
+        run = self.builds.for_run(self.dispatched[0])
+        self.assertIn("Selected action #1: Build for Curtis early", run["request"])
+
     def test_studio_061_answer_starts_a_build_and_the_project_says_so(self):
         project = self.answer(0)
         self.assertTrue(project["build"]["started"])

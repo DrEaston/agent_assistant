@@ -801,6 +801,9 @@ class Database:
         self._ensure_column(cursor, "recommended_actions", "sort_order", "INTEGER DEFAULT 100")
         self._ensure_column(cursor, "recommended_actions", "status", "TEXT DEFAULT 'open'")
         self._ensure_column(cursor, "recommended_actions", "completed_at", "TEXT DEFAULT ''")
+        # Blank values identify pre-metadata rows; the picker preserves its legacy text fallback for them.
+        self._ensure_column(cursor, "recommended_actions", "owner", "TEXT DEFAULT ''")
+        self._ensure_column(cursor, "recommended_actions", "not_before", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "scheduler_items", "source", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "scheduler_items", "url", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "scheduler_items", "user_id", "INTEGER")
@@ -2131,13 +2134,13 @@ class Database:
         self.close()
         return actions
 
-    def add_recommended_action(self, project_id, action, priority="medium"):
+    def add_recommended_action(self, project_id, action, priority="medium", owner="", not_before=""):
         """Add a recommended action."""
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
-            "INSERT INTO recommended_actions (project_id, action, priority) VALUES (?, ?, ?)",
-            (project_id, action, priority),
+            "INSERT INTO recommended_actions (project_id, action, priority, owner, not_before) VALUES (?, ?, ?, ?, ?)",
+            (project_id, action, priority, str(owner or "").lower(), str(not_before or "")),
         )
         self._commit()
         action_id = cursor.lastrowid

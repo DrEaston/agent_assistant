@@ -591,12 +591,13 @@ class Builds:
         self.db._commit()
         return cur
 
-    def start_idle_project(self, project_id, name, waiting_note="", repo=""):
+    def start_idle_project(self, project_id, name, waiting_note="", repo="", action_id=None):
         """The picker's start on a project nobody asked about today (Studio #69). Returns the build's status."""
         user_id = get_current_user_id()
         chat_id = self._project_chat(project_id, name)
-        text = ("Claude's picking this project up on its own" + (f" (where it stands: {waiting_note})" if waiting_note else "")
-                + ".")
+        selected = (f" Selected action #{int(action_id)}: {waiting_note}." if action_id else
+                    (f" Where it stands: {waiting_note}." if waiting_note else ""))
+        text = "Claude's picking this project up on its own." + selected
         self.chats.add(chat_id, "user", text)
         request = (f"Work on project #{int(project_id)}: read the project in this file (\"project\"), take its next "
                    "action in this repository (one pull request at most, never push to main), and if you need him, ask "
