@@ -470,17 +470,17 @@ class Builds:
         work, _ = self.continue_work("chat", chat_id, request, fresh)
         missing = ready()
         me = get_current_user_id()
-        background = bool(idle or chained)
-        background_codex = background and self.background_runner(me) == "codex"
+        codex_first = (self.runner_preference(me) == "codex" and self.codex_alive(me)
+                       and not self.codex_paused_until(me))
         weekly_paced = not self.claude_on_weekly_pace(me)
         # Claude held back (plan limit, or ahead of its weekly pace): Codex takes the work when it can (Dec 9).
         codex = (((self.paused_until(me) or weekly_paced) and self.keep_working(me) and self.codex_alive(me)
-                  and not self.codex_paused_until(me)) or background_codex)
+                  and not self.codex_paused_until(me)) or codex_first)
         paused = self.paused_until(me)
         approval = self.report_eligibility(report_id)
         approval_wait = not approval["eligible"]
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
-        wait = not missing and (approval_wait or bool(paused) or background_codex or needs_other or weekly_paced
+        wait = not missing and (approval_wait or bool(paused) or codex_first or needs_other or weekly_paced
                                 or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
                            "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -499,7 +499,7 @@ class Builds:
                 self.db._commit()
             except Exception:
                 pass  # Studio creates this additive table on first use.
-        if background_codex or (needs_other and self.codex_alive(me)):
+        if codex or (needs_other and self.codex_alive(me)):
             self._set(build_id, model="codex")
         if missing:
             self._set(build_id, status="not_set_up")
@@ -515,7 +515,7 @@ class Builds:
                 return {**self._row(build_id), "say": "This one needs something Claude in the cloud doesn't have "
                         "(his laptop or live data), so it waits for the laptop worker."}
             if codex:
-                reason = ("Background work goes to Codex first" if background_codex else
+                reason = ("Work goes to Codex first" if codex_first else
                           "Claude is paused for its plan limit, so Codex takes this one" if paused else
                           "Claude is ahead of its weekly allowance pace, so Codex takes this one")
                 return {**self._row(build_id), "say": reason + " within a minute or two."}
@@ -894,6 +894,11 @@ class Builds:
             "ON CONFLICT(worker_id) DO UPDATE SET seen_at=excluded.seen_at, capabilities_json=excluded.capabilities_json",
             (worker_id, time.time(), json.dumps(capabilities, sort_keys=True)))
         self.db._commit()
+        if self._conn().execute(
+            "SELECT 1 FROM dieter_chat_builds WHERE claimed_by_worker = ? AND model = 'codex' "
+            "AND status IN ('starting', 'working') AND updated_at > ?", (worker_id, time.time() - STALE_SECONDS)
+        ).fetchone():
+            return None  # one lane per machine; another live worker may still claim another build
         users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
         users.add(get_current_user_id())
         users.discard(None)  # the worker sends no session, only the build token
@@ -950,14 +955,13 @@ class Builds:
         if not self.claude_on_weekly_pace(user_id):
             self._hand_to_codex(user_id)  # ahead of Claude's weekly pace: Codex takes the next one (Dec 9)
             return
-        # Manual work returns to Claude when its pause ends. Background work stays with Codex only while that is
-        # the selected, available runner; otherwise it falls back to Claude so the queue never stalls.
-        if self.background_runner(user_id) == "codex":
-            self._conn().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE user_id = ? AND status = 'queued' "
-                                 "AND model = 'codex' AND idle = 0 AND chained = 0", (user_id,))
-        else:
+        # One preference governs every source. Reservations move only while queued, never during active work.
+        if self.runner_preference(user_id) == "claude" or not self.codex_alive(user_id):
             self._conn().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE user_id = ? AND status = 'queued' "
                                  "AND model = 'codex'", (user_id,))
+        else:
+            self._conn().execute("UPDATE dieter_chat_builds SET model = 'codex' WHERE user_id = ? AND status = 'queued' "
+                                 "AND model = 'claude'", (user_id,))
         self.db._commit()
         token = set_current_user_id(user_id)
         try:
@@ -1006,12 +1010,17 @@ class Builds:
         return self.setting(user_id, "keep_working", "1") != "0"
 
     def background_preference(self, user_id):
-        """The runner he wants Always on and chained work to try first (Codex is the new default)."""
-        return "claude" if self.setting(user_id, "background_runner", "codex") == "claude" else "codex"
+        """Compatibility name for the one preference shown on Now."""
+        return self.runner_preference(user_id)
+
+    def runner_preference(self, user_id):
+        """The saved preference for every build; read the old background-only key during rollout."""
+        value = self.setting(user_id, "runner_preference", "") or self.setting(user_id, "background_runner", "codex")
+        return "claude" if value == "claude" else "codex"
 
     def background_runner(self, user_id):
         """The runner background work can use now; unavailable or limited Codex falls back to Claude."""
-        if (self.background_preference(user_id) == "codex" and self.codex_alive(user_id)
+        if (self.runner_preference(user_id) == "codex" and self.codex_alive(user_id)
                 and not self.codex_paused_until(user_id)):
             return "codex"
         return "claude"
@@ -1157,7 +1166,8 @@ class Builds:
         elif not self.claude_on_weekly_pace(user_id):
             text = "Claude is ahead of its weekly allowance pace; queued Claude work waits for the allowance clock."
         return {"on": self.keep_working(user_id), "paused": text,
-                "background_preference": self.background_preference(user_id),
+                "runner_preference": self.runner_preference(user_id),
+                "background_preference": self.runner_preference(user_id),
                 "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed",
                 "idle_warning": self.setting(user_id, "idle_warning", "")}
 

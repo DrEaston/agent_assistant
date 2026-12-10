@@ -34,6 +34,8 @@ class LimitBreakerTests(unittest.TestCase):
         self.dispatched = []
         self.pr = "open"
         self.b = chat_builds.Builds(self.db, self.chats, dispatch=self.dispatched.append, pr_state=lambda w: self.pr)
+        # These fixtures exercise detection of Claude failures, independent of #151's Codex-first default.
+        self.b.set_setting(1, "runner_preference", "claude")
 
     def tearDown(self):
         reset_current_user_id(self.token)

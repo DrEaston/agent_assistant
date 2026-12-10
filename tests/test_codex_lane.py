@@ -56,6 +56,7 @@ class CodexLaneTests(unittest.TestCase):
 
     def test_the_build_that_hits_claudes_limit_is_requeued_for_codex(self):
         self.alive()
+        self.b.set_setting(1, "runner_preference", "claude")
         build = self.queue("a")
         self.assertEqual(self.dispatched, [build])
 
@@ -119,11 +120,11 @@ class CodexLaneTests(unittest.TestCase):
         self.b.set_setting(1, "codex_seen", time.time())
         self.assertIsNone(self.b.codex_checkin())
         self.assertEqual(len(self.dispatched), 0)
-        self.queue("a")
-        self.assertEqual(len(self.dispatched), 1)  # Claude's workflow, as before
+        manual = self.queue("a")
+        self.assertEqual((self.b._row(manual)["status"], self.b._row(manual)["model"]), ("queued", "codex"))
         background = self.b.start(self.chats.create("background")["id"], "work", report_id=5, idle=True)
         self.assertEqual((background["status"], background["model"]), ("queued", "codex"))
-        self.assertEqual(self.b.codex_checkin(), background["id"])
+        self.assertEqual(self.b.codex_checkin(), manual)
 
     def test_background_falls_back_to_claude_when_codex_is_offline_or_paused(self):
         offline = self.b.start(self.chats.create("offline")["id"], "work", report_id=5, idle=True)
@@ -157,7 +158,7 @@ class CodexLaneTests(unittest.TestCase):
         })
         build = self.b.start(self.chats.create("paced")["id"], "work")
         self.assertEqual(build["status"], "queued")
-        self.assertIn("Codex takes this one", build["say"])
+        self.assertIn("Codex first", build["say"])
         self.b.drain(1)
         self.assertEqual(self.b.codex_checkin(), build["id"])
 
@@ -231,8 +232,8 @@ class CodexLaneTests(unittest.TestCase):
         waiting = self.queue("b")
         self.b.set_setting(1, "paused_until", "0")
         self.b.drain(1)
-        self.assertEqual(self.dispatched, [waiting])
-        self.assertEqual(self.b._row(waiting)["model"], "claude")
+        self.assertEqual(self.dispatched, [])
+        self.assertEqual(self.b._row(waiting)["model"], "codex")
         self.assertEqual(self.b._row(build)["model"], "codex")  # the running one finishes where it started
 
     def test_the_status_line_says_codex_is_building(self):
