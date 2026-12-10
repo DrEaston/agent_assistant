@@ -118,6 +118,9 @@ Studio report, split work into follow-ups, or report a problem you found:
   service, deployed separately from a tag.
 - Content (recipes, menu text, photos, plans) belongs in the app's data or content files, not in code.
 - Never print, commit or log secrets. Settings come from environment variables; see `.env.example`.
+- Never commit data files or research results: the repository is public, on every branch, for good. Run
+  `python scripts/check_public_files.py --install` once per clone, before your first commit; it stops them
+  (`docs/public_repo_check.md`). Don't skip it with `--no-verify`.
 - Database changes must be additive (new tables or columns with defaults). The live data is one SQLite file
   restored from Cloud Storage at startup; there are no migrations to roll back.
 - Make a store's tables on first use (a `_conn()` that runs the schema once, like `core/media/store.py`), never

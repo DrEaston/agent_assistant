@@ -44,7 +44,9 @@ File claims (docs/build_collision_plan.md): before your first edit, list the fil
 .dieter-claims.json (never committed) and run `python .github/scripts/dieter_chat.py claim`; run it again to widen. If it
 says "blocked", stop: another build holds those files and this one resumes later.
 Rules: this repository is public. Never put anything personal from the conversation into code,
-commits, branch names or pull requests. Never commit .dieter-chat.json or .dieter-reply.json. Never
+commits, branch names or pull requests. Never commit .dieter-chat.json or .dieter-reply.json. Before
+your first commit run `python scripts/check_public_files.py --install`: it stops a commit that holds private research
+results or data files (docs/public_repo_check.md). Never get round it. Never
 spend money, change secrets or cloud settings, delete his data, or touch another repository. Don't
 change apps/kitchen/thanksgiving/ unless the request is about Thanksgiving.
 Finish by writing .dieter-reply.json: {"reply": "<what you did or your answer, for his phone: lead with

@@ -11,6 +11,8 @@ __pycache__/
 uploads/
 tmp/
 data/
+runs/
+docs/capstone_results/
 helper/.venv/
 helper/build/
 helper/dist/
