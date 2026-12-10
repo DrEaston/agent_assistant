@@ -83,7 +83,10 @@ def set_status(args):
         return _brief(routes.store().report(report["id"]))
     if status not in STATUSES:
         raise ToolError(f"status is one of: {', '.join(STATUSES)}.")
-    routes.store().set_status(report["id"], status, note)
+    try:
+        routes.store().set_status(report["id"], status, note)
+    except Invalid as exc:
+        raise ToolError(str(exc))
     return _brief(routes.store().report(report["id"]))
 
 

@@ -16,6 +16,8 @@ import json
 import re
 from datetime import datetime, timedelta
 
+from . import regression_coverage
+
 STATUSES = ("open", "in_progress", "needs_session", "waiting", "ready_for_review", "done")
 STATUS_LABELS = {
     "open": "New",
@@ -316,6 +318,10 @@ class StudioStore:
     def set_status(self, report_id, status, note=""):
         if status not in STATUSES:
             raise ValueError(status)
+        if status == "done" and not regression_coverage.has_disposition(report_id):
+            raise Invalid(
+                f"Studio #{report_id} cannot be marked done until the deployed "
+                "tests/studio_regressions.json has its report-numbered test or disposition.")
         self._conn().execute("UPDATE app_feedback_reports SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                              (status, report_id))
         self._commit()
