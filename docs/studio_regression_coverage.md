@@ -116,6 +116,7 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 | #127 | `test` | `tests.test_now_screen.TimelineTests.test_studio_127_timeline_uses_achievement_and_keeps_running_bars_open` |
 | #128 | `test` | `tests.test_always_on.AlwaysOnTests.test_studio_128_wrong_repo_reply_is_an_empty_run` |
 | #129 | `test` | `tests.test_runner_handoff.RunnerHandoffTests.test_studio_129_terminal_callback_without_reply_closes_the_build` |
+| #130 | `test` | `tests.test_studio.StartNowTests.test_studio_130_first_build_gets_open_reports_and_duplicate_is_folded` |
 | #131 | `test` | `tests.test_always_on.AlwaysOnTests.test_studio_131_warns_after_two_idle_hours_with_skip_reasons`<br>`tests.test_runner_handoff.RunnerHandoffTests.test_studio_131_a_new_note_or_reopen_wakes_an_empty_report`<br>`tests.test_runner_handoff.RunnerHandoffTests.test_studio_131_stale_stop_and_ready_next_phase_stay_eligible`<br>`tests.test_studio.StudioTests.test_studio_131_watching_reports_do_not_block_reports_after_them` |
 | #133 | `test` | `tests.test_health_checks.HealthCheckTests.test_studio_133_diagnostic_reuses_one_incident_then_recovers` |
 | #134 | `test` | `tests.test_notify_push.PushPageTests.test_studio_134_notification_click_times_out_stalled_focus` |
