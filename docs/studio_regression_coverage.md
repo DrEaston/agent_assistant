@@ -121,3 +121,4 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 | #133 | `test` | `tests.test_health_checks.HealthCheckTests.test_studio_133_diagnostic_reuses_one_incident_then_recovers` |
 | #134 | `test` | `tests.test_notify_push.PushPageTests.test_studio_134_notification_click_times_out_stalled_focus` |
 | #135 | `test` | `tests.test_notify_push.PushPageTests.test_studio_135_recovered_health_incident_keeps_click_fallback` |
+| #137 | `test` | `tests.test_health_checks.HealthCheckTests.test_studio_137_service_worker_probe_does_not_make_a_self_request` |

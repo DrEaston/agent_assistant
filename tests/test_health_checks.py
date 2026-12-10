@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import tempfile
 import unittest
+from unittest import mock
 import time
 
 from apps.issues import health, routes
@@ -186,12 +187,15 @@ class HealthCheckTests(unittest.TestCase):
 
     def test_service_worker_probe_requires_each_click_fallback(self):
         from core.notify.routes import SERVICE_WORKER
-        class Response:
-            status_code = 200
-            text = SERVICE_WORKER
-        self.assertTrue(health_integrity.service_worker_click(fetch=lambda *a, **k: Response()).ok)
-        Response.text = SERVICE_WORKER.replace("c.navigate(target)", "c.focus()")
-        self.assertFalse(health_integrity.service_worker_click(fetch=lambda *a, **k: Response()).ok)
+        self.assertTrue(health_integrity.service_worker_click(source=SERVICE_WORKER).ok)
+        broken = SERVICE_WORKER.replace("c.navigate(target)", "c.focus()")
+        self.assertFalse(health_integrity.service_worker_click(source=broken).ok)
+
+    def test_studio_137_service_worker_probe_does_not_make_a_self_request(self):
+        with mock.patch("core.connector.tools.site_url", side_effect=AssertionError("self-requested Dieter")):
+            result = health_integrity.service_worker_click()
+        self.assertTrue(result.ok)
+        self.assertIn("Deployed click handler", result.summary)
 
     def test_studio_now_navigation_contract_has_selected_now_tab(self):
         good = '{{ ui.page_header("Now", tabs=(("Now", "/apps/issues/now"),), current="/apps/issues/now") }}'
