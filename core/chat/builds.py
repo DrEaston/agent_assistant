@@ -445,6 +445,14 @@ class Builds:
         if not user_id:
             return None
         conn = self._conn()
+        candidates = conn.execute(
+            "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+            "AND (status='queued' OR (status='working' AND lease_until<=?)) ORDER BY rank, id",
+            (user_id, lanes.CLAUDE_DUET, now)).fetchall()
+        eligible = [dict(row) for row in candidates
+                    if self.report_lane(row["report_id"]) == lanes.CLAUDE_DUET
+                    and self._report_may_start(dict(row), lanes.CLAUDE_DUET)
+                    and not self.claim_blockers(user_id, self._claims_for(dict(row)), exclude=row["id"])]
         conn.execute("BEGIN IMMEDIATE")
         try:
             active = conn.execute(
@@ -454,22 +462,19 @@ class Builds:
             if active:
                 build_id = active["id"]
             else:
-                candidate = conn.execute(
-                    "SELECT id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
-                    "AND (status='queued' OR (status='working' AND lease_until<=?)) "
-                    "ORDER BY rank, id LIMIT 1", (user_id, lanes.CLAUDE_DUET, now)).fetchone()
-                if not candidate:
-                    conn.rollback()
-                    return None
-                build_id = candidate["id"]
-                token = secrets.token_urlsafe(24)
-                changed = conn.execute(
-                    "UPDATE dieter_chat_builds SET status='working', model=?, claimed_by_worker=?, "
-                    "lease_token=?, lease_until=?, updated_at=? WHERE id=? AND "
-                    "(status='queued' OR (status='working' AND lease_until<=?))",
-                    (lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, token,
-                     now + self.DUET_LEASE_SECONDS, now, build_id, now)).rowcount
-                if not changed:
+                build_id = None
+                for candidate in eligible:
+                    token = secrets.token_urlsafe(24)
+                    changed = conn.execute(
+                        "UPDATE dieter_chat_builds SET status='working', model=?, claimed_by_worker=?, "
+                        "lease_token=?, lease_until=?, updated_at=? WHERE id=? AND "
+                        "(status='queued' OR (status='working' AND lease_until<=?))",
+                        (lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, token,
+                         now + self.DUET_LEASE_SECONDS, now, candidate["id"], now)).rowcount
+                    if changed:
+                        build_id = candidate["id"]
+                        break
+                if build_id is None:
                     conn.rollback()
                     return None
             conn.commit()
