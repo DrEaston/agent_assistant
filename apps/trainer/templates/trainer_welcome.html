@@ -7,13 +7,31 @@
     sub="Two minutes to set up. After that, Dieter reads every run on its own.") %}{% endcall %}
 <main class="wrap">
   <ol class="card stack welcome-steps">
+    {% if consent and not consent.privacy_accepted_at %}
     <li>
-      <strong>Connect COROS</strong>
+      <strong>Choose your source and consent</strong>
+      <p>Dieter keeps your provider connection and training data in your Trainer account. Your provider data is not used to train AI models.</p>
+      {% if consent_error %}<p class="banner warn" role="alert">{{ consent_error }}</p>{% endif %}
+      <form method="post" action="/apps/trainer/welcome/consent" class="stack">
+        <label><input type="radio" name="provider" value="coros" required> COROS</label>
+        <label><input type="radio" name="provider" value="strava" required> Strava</label>
+        <label><input type="checkbox" name="privacy" value="yes" required> I accept the <a href="/privacy">privacy notice</a> ({{ privacy_version }}).</label>
+        <label><input type="checkbox" name="terms" value="yes" required> I consent to this private Trainer pilot ({{ terms_version }}).</label>
+        <button type="submit" class="button primary">Continue</button>
+      </form>
+    </li>
+    {% endif %}
+    <li>
+      <strong>Connect {% if consent and consent.selected_provider %}{{ consent.selected_provider|upper }}{% else %}COROS{% endif %}</strong>
       {% if coros_status.connected %}
         <p>{{ ui.tag("Connected", "ok") }} {% if coros_status.history_left %}Your past runs are coming in: {{ coros_status.added }} so far. COROS sends {{ coros_status.per_day }} a day, newest first, so a year of running takes about a week.{% else %}{{ coros_status.added }} activities read.{% endif %}</p>
-      {% else %}
+      {% elif not consent or consent.privacy_accepted_at %}
         <p>Sign in with your COROS account. Dieter reads your runs and rides, past and future, and shows them only to you.</p>
+        {% if consent and consent.selected_provider == "strava" %}
+        <p><a class="button primary" href="/apps/trainer/strava/connect">Connect Strava</a></p>
+        {% else %}
         <p><a class="button primary" href="/apps/trainer/coros/connect">Connect COROS</a></p>
+        {% endif %}
       {% endif %}
     </li>
     <li>
