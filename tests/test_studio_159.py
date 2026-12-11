@@ -1,0 +1,64 @@
+"""Claude Duet lane reservation and attribution (Studio #159, phase 1)."""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from apps.issues.store import StudioStore
+from core.chat.builds import Builds
+from core.chat.store import ChatStore
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+class DuetLaneReservationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "duet.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        self.env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        self.env.start()
+        self.sent = []
+        self.chats = ChatStore(self.db)
+        self.builds = Builds(self.db, self.chats, dispatch=self.sent.append)
+        self.studio = StudioStore(self.db)
+
+    def tearDown(self):
+        self.env.stop()
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def report(self):
+        cur = self.db.connect().execute(
+            "INSERT INTO app_feedback_reports (title, raw_feedback, user_id) VALUES ('Duet work', 'Test', 1)")
+        self.db._commit()
+        return cur.lastrowid
+
+    def test_studio_159_duet_assignment_is_durable_and_visible(self):
+        report = self.report()
+        self.studio.set_builder_lane(report, "claude_duet")
+        shaped = self.studio.report(report)
+        self.assertEqual((shaped["builder_lane"], shaped["builder_lane_label"]),
+                         ("claude_duet", "Claude Duet"))
+        self.assertEqual(StudioStore(self.db).builder_lane(report), "claude_duet")
+
+    def test_studio_159_claude_and_codex_skip_duet_reserved_report(self):
+        report = self.report()
+        self.studio.set_builder_lane(report, "claude_duet")
+        build = self.builds.start(self.chats.create("Duet work")["id"], "work", report_id=report)
+
+        stored = self.builds._row(build["id"])
+        self.assertEqual((stored["status"], stored["builder_lane"]), ("queued", "claude_duet"))
+        self.assertEqual(self.sent, [])
+        self.assertIsNone(self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True}))
+        self.builds.drain(1)
+        self.assertEqual(self.builds._row(build["id"])["status"], "queued")
+        self.assertEqual(self.sent, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
