@@ -438,6 +438,81 @@ class Builds:
         return row[0] if row else ""
 
     DUET_LEASE_SECONDS = 15 * 60
+    DUET_UNCLAIMED_SECONDS = 2 * 60 * 60
+
+    def duet_available(self, user_id):
+        """Whether a fresh reading says the externally polled Duet credit is usable now."""
+        try:
+            from core.usage_monitor import UsageMonitor
+
+            rows = UsageMonitor(self.db).current(user_id, "anthropic")
+            readings = [row for row in rows if row["product"] == lanes.CLAUDE_DUET
+                        and row["usage_kind"] == "credit_spend"]
+            if not readings:
+                return False
+            latest = max(readings, key=lambda row: (row["observed_at"], row["id"]))
+            return (latest["availability"] == "current" and latest["freshness"] == "current"
+                    and bool(latest.get("reset_at")) and latest["reset_at"] > time.time())
+        except Exception:
+            return False
+
+    def duet_room(self, user_id):
+        """Duet is an extra lane, capped at one queued or live attempt."""
+        if not self.duet_available(user_id):
+            return False
+        row = self._conn().execute(
+            "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+            "AND status IN ('queued','starting','working') LIMIT 1",
+            (int(user_id), lanes.CLAUDE_DUET)).fetchone()
+        return row is None
+
+    def _set_report_lane(self, report_id, lane):
+        self._conn().execute(
+            "CREATE TABLE IF NOT EXISTS studio_report_lanes (report_id INTEGER PRIMARY KEY, "
+            "lane TEXT NOT NULL DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        self._conn().execute(
+            "INSERT INTO studio_report_lanes (report_id,lane,updated_at) VALUES (?,?,CURRENT_TIMESTAMP) "
+            "ON CONFLICT(report_id) DO UPDATE SET lane=excluded.lane,updated_at=CURRENT_TIMESTAMP",
+            (int(report_id), str(lane or "")))
+        self.db._commit()
+
+    def recover_duet(self, user_id):
+        """Atomically return unclaimed/expired or unavailable Duet attempts to the normal scheduler."""
+        now = time.time()
+        available = self.duet_available(user_id)
+        rows = self._conn().execute(
+            "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+            "AND status IN ('queued','working') ORDER BY id",
+            (int(user_id), lanes.CLAUDE_DUET)).fetchall()
+        recovered = []
+        for raw in rows:
+            build = dict(raw)
+            stale = (build["status"] == "queued" and build["created_at"] <= now - self.DUET_UNCLAIMED_SECONDS)
+            expired = (build["status"] == "working" and build["lease_until"] <= now)
+            if available and not stale and not expired:
+                continue
+            fallback = self.background_runner(user_id)
+            conn = self._conn()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                changed = conn.execute(
+                    "UPDATE dieter_chat_builds SET status='queued', model=?, builder_lane=?, "
+                    "claimed_by_worker='',lease_token='',lease_until=0,updated_at=? WHERE id=? AND user_id=? "
+                    "AND builder_lane=? AND status=? AND lease_until=?",
+                    (fallback, fallback, now, build["id"], int(user_id), lanes.CLAUDE_DUET,
+                     build["status"], build["lease_until"])).rowcount
+                if changed:
+                    conn.execute(
+                        "INSERT INTO studio_report_lanes (report_id,lane,updated_at) VALUES (?,'',CURRENT_TIMESTAMP) "
+                        "ON CONFLICT(report_id) DO UPDATE SET lane='',updated_at=CURRENT_TIMESTAMP",
+                        (build["report_id"],))
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            if changed:
+                recovered.append(build["id"])
+        return recovered
 
     def duet_claim(self, worker_id):
         """Atomically lease one queued Duet attempt for the signed-in owner."""
@@ -942,6 +1017,9 @@ class Builds:
         if runner == "claude":
             capabilities = self.CLAUDE_CAPABILITIES
             return self._worker_can_run(build, capabilities)
+        if runner == lanes.CLAUDE_DUET:
+            capabilities = dict(self.CLAUDE_CAPABILITIES, dieter_connector=True)
+            return self._worker_can_run(build, capabilities)
         workers = self._recent_workers()
         if workers:
             return any(self._worker_can_run(build, capabilities) for _, capabilities in workers)
@@ -967,7 +1045,9 @@ class Builds:
         return workers
 
     def _someone_can_run(self, build, user_id):
-        return self.can_run(build, "claude") or (self.codex_alive(user_id) and self.can_run(build, "codex", user_id))
+        return (self.can_run(build, "claude")
+                or (self.codex_alive(user_id) and self.can_run(build, "codex", user_id))
+                or (self.duet_available(user_id) and self.can_run(build, lanes.CLAUDE_DUET, user_id)))
 
     def needs_codex(self, build):
         """Claude can't do it (needs a laptop repository or the connector) but the Codex worker could."""
@@ -1328,6 +1408,8 @@ class Builds:
         builds one at a time, so the picker hands it the next thing as each one ends)."""
         if not self.keep_working(user_id) or self._count("user_id = ? AND idle = 1", (user_id,)) >= IDLE_PER_DAY:
             return False
+        if self.duet_room(user_id):
+            return True
         if self.paused_until(user_id) or self.background_runner(user_id) == "codex":
             return self.codex_alive(user_id) and not self.codex_paused_until(user_id) and not self._codex_busy(user_id)
         return self.claude_on_weekly_pace(user_id) and len(self.running(user_id)) < MAX_RUNNING
@@ -1477,6 +1559,7 @@ class Builds:
         started, tried = 0, set()
         self.why_not = []
         try:
+            self.recover_duet(user_id)
             self.drain(user_id)
             while self.idle_room(user_id):
                 going = [self._row(b["id"]) for b in self.running(user_id)]
@@ -1502,8 +1585,21 @@ class Builds:
                     if not self.report_eligible(r["id"]):
                         self.why_not.append(f"report {r['id']}: not eligible (limit, failures, open pull request or nothing to build)")
                         continue
+                    use_duet = (self.duet_room(user_id)
+                                and self.can_run({"report_id": r["id"], "user_id": user_id},
+                                                 lanes.CLAUDE_DUET, user_id))
+                    ordinary_room = (len(self.running(user_id)) < MAX_RUNNING
+                                     and (self.background_runner(user_id) != "codex"
+                                          or not self._codex_busy(user_id)))
+                    if not use_duet and not ordinary_room:
+                        self.why_not.append(f"report {r['id']}: available runner lanes are full")
+                        continue
                     tried.add(key)
+                    if use_duet:
+                        self._set_report_lane(r["id"], lanes.CLAUDE_DUET)
                     began = bool(start_report(r["id"]))
+                    if use_duet and not began:
+                        self._set_report_lane(r["id"], "")
                     if began:
                         self._log_pick("report", r["id"], reports, projects, tried, "next ready Studio report")
                         break
