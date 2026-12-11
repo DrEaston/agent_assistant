@@ -7,9 +7,10 @@ from .store import UsageStore
 from .capabilities import CAPABILITIES, provider_capabilities
 
 PERIODS = {"rolling", "daily", "weekly", "monthly", "credits"}
-USAGE_KINDS = {"allowance", "purchased_credits", "api_spend"}
+USAGE_KINDS = {"allowance", "purchased_credits", "credit_spend", "api_spend"}
 AVAILABILITY = {"current", "unavailable"}
-SOURCES = {"manual_web", "manual_quick", "manual_cli", "codex_session_log", "claude_statusline"}
+SOURCES = {"manual_web", "manual_quick", "manual_cli", "connector_agent", "codex_session_log",
+           "claude_statusline"}
 WINDOW_SECONDS = {"rolling": 5 * 3600, "daily": 24 * 3600, "weekly": 7 * 24 * 3600}
 BUILD_RUNNERS = {"codex_local", "claude_local", "claude_cloud"}
 BUILD_AVAILABILITY = {"current", "unavailable"}
@@ -227,16 +228,19 @@ class UsageMonitor:
             unit = _text(raw.get("credit_unit"), "credit_unit", 30) if balance is not None else None
             if period != "credits" or spend is not None:
                 raise InvalidSnapshot("purchased credits need the credits period and cannot contain API spend.")
-        elif usage_kind == "api_spend":
-            if remaining is not None or balance is not None or reset is not None or raw.get("credit_unit") is not None:
-                raise InvalidSnapshot("API spending cannot contain allowance or credit values.")
+        elif usage_kind in {"credit_spend", "api_spend"}:
+            if remaining is not None or balance is not None or raw.get("credit_unit") is not None:
+                raise InvalidSnapshot("Spending cannot contain allowance or credit balance values.")
+            if usage_kind == "api_spend" and reset is not None:
+                raise InvalidSnapshot("API spending cannot contain a reset time.")
             currency = _text(raw.get("currency"), "currency", 10).upper() if spend is not None else None
             unit = None
         else:
             if balance is not None or raw.get("credit_unit") is not None:
                 raise InvalidSnapshot("allowance readings cannot contain a credit balance.")
             unit = None
-        value = balance if usage_kind == "purchased_credits" else spend if usage_kind == "api_spend" else remaining
+        value = balance if usage_kind == "purchased_credits" else spend if usage_kind in {
+            "credit_spend", "api_spend"} else remaining
         if availability == "current" and value is None:
             raise InvalidSnapshot("a current reading needs its displayed value.")
         pool = _text(raw.get("product_pool"), "product_pool", 100)
@@ -282,7 +286,8 @@ class UsageMonitor:
         item["change"] = None
         item["projection"] = None
         field = ("credit_balance" if item["usage_kind"] == "purchased_credits" else
-                 "spend_amount" if item["usage_kind"] == "api_spend" else "remaining_percent")
+                 "spend_amount" if item["usage_kind"] in {"credit_spend", "api_spend"}
+                 else "remaining_percent")
         if previous and previous["window_identity"] == item["window_identity"]:
             before, after = previous[field], item[field]
             if before is not None and after is not None:

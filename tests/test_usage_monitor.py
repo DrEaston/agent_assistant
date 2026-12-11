@@ -96,6 +96,20 @@ class UsageMonitorTests(unittest.TestCase):
         with self.assertRaises(InvalidSnapshot):
             self.monitor.record_snapshot(1, self.reading(credit_balance=2, credit_unit="credits"))
 
+    def test_studio_158_duet_credit_spend_stays_separate_from_claude_plan(self):
+        self.monitor.record_snapshot(1, self.reading(
+            provider="anthropic", source_kind="connector_agent", product="claude_chat",
+            product_pool="Claude plan", period_kind="weekly", remaining_percent=50,
+            reset_at=NOW + 4 * 24 * 3600))
+        credit = self.monitor.record_snapshot(1, self.reading(
+            provider="anthropic", source_kind="connector_agent", product="claude_duet",
+            usage_kind="credit_spend", product_pool="Claude Duet credit", period_kind="credits",
+            remaining_percent=None, spend_amount=2, currency="usd", reset_at=NOW + 29 * 24 * 3600))
+        rows = self.monitor.current(1, "anthropic")
+        self.assertEqual({"claude_chat", "claude_duet"}, {row["product"] for row in rows})
+        self.assertEqual((2, "USD"), (credit["spend_amount"], credit["currency"]))
+        self.assertEqual(NOW + 29 * 24 * 3600, credit["reset_at"])
+
     def test_studio_105_keeps_products_and_api_spending_separate(self):
         self.monitor.record_snapshot(1, self.reading(product="chatgpt", product_pool="ChatGPT",
                                                      remaining_percent=40))
