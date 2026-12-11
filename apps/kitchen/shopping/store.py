@@ -39,6 +39,12 @@ CREATE TABLE IF NOT EXISTS recipe_grocery_links (
     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (list_id, source_app, source_key)
 );
+CREATE TABLE IF NOT EXISTS kitchen_pantry (
+    user_id INTEGER NOT NULL,
+    item_key TEXT NOT NULL,
+    marked_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, item_key)
+);
 """
 
 
@@ -160,6 +166,21 @@ class ShoppingStore:
                          (list_id, key[:200]))
         else:
             conn.execute("DELETE FROM recipe_grocery_checks WHERE list_id = ? AND item_key = ?", (list_id, key))
+        self._commit()
+
+    def get_pantry(self):
+        rows = self._conn().execute(
+            "SELECT item_key FROM kitchen_pantry WHERE user_id = ?", (self._user(),)).fetchall()
+        return {row[0] for row in rows}
+
+    def set_pantry(self, key, have):
+        conn = self._conn()
+        if have:
+            conn.execute("INSERT OR IGNORE INTO kitchen_pantry (user_id, item_key) VALUES (?, ?)",
+                         (self._user(), key[:200]))
+        else:
+            conn.execute("DELETE FROM kitchen_pantry WHERE user_id = ? AND item_key = ?",
+                         (self._user(), key))
         self._commit()
 
     def get_extras(self, list_id):
