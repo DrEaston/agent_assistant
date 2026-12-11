@@ -701,9 +701,20 @@ def easy_speed(db, user_id, today=None):
     than 5 runs are read)."""
     ensure(db)
     since = ((today or local_today()) - timedelta(weeks=FIT_WEEKS)).isoformat()
-    usual = sorted(r[0] for r in db.connect().execute(
-        "SELECT usual_mps FROM tr_run_speed WHERE user_id = ? AND day >= ? AND usual_mps > 0",
-        (user_id, since)).fetchall())
+    from . import source_policy
+
+    until = (today or local_today()).isoformat()
+    sql = ("SELECT DISTINCT s.usual_mps, w.source FROM tr_run_speed s "
+           "JOIN trainer_imported_workouts w ON w.user_id=s.user_id AND w.external_id=s.external_id "
+           "WHERE s.user_id = ? AND s.day BETWEEN ? AND ? AND s.usual_mps > 0")
+    try:
+        rows = db.connect().execute(sql + " AND COALESCE(w.strava_deleted_at, '') = ''",
+                                    (user_id, since, until)).fetchall()
+    except Exception as exc:
+        if "no such column: w.strava_deleted_at" not in str(exc):
+            raise
+        rows = db.connect().execute(sql, (user_id, since, until)).fetchall()
+    usual = sorted(r["usual_mps"] for r in rows if source_policy.allows(r["source"], "owner_calculation"))
     return statistics.median(usual[:max(1, len(usual) // 2)]) if len(usual) >= 5 else None
 
 
@@ -897,10 +908,11 @@ def _save_empty(db, user_id, external_id, day):
 # ---------------------------------------------------------------- week by week
 
 
-def _rows(db, user_id, since):
+def _rows(db, user_id, since, until=None):
     ensure(db)
-    rows = db.connect().execute("SELECT * FROM tr_run_speed WHERE user_id = ? AND day >= ? ORDER BY day",
-                                (user_id, since.isoformat())).fetchall()
+    until = until or date.max
+    rows = db.connect().execute("SELECT * FROM tr_run_speed WHERE user_id = ? AND day BETWEEN ? AND ? ORDER BY day",
+                                (user_id, since.isoformat(), until.isoformat())).fetchall()
     out = []
     for r in rows:
         out.append({"id": r["external_id"], "day": date.fromisoformat(r["day"]),

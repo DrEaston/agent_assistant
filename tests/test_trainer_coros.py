@@ -8,11 +8,12 @@ import json
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from apps.trainer import capstone_labels, coros, fit, speed, strava
+from apps.trainer import baseline, capstone_labels, coros, fit, speed, strava
 from database import Database
 
 MCP = "https://mcpus.coros.com/mcp"
@@ -141,6 +142,19 @@ class NewRunnerHistoryTests(unittest.TestCase):
         self.assertEqual(sorted(got), sorted(["R2", "R20", "R40", "R100", "R200", "R300"]))
         self.assertFalse(self.c.status(self.user)["history_left"])
         self.assertEqual(self.c.get(f"history_done_{self.user}"), "1")
+
+    def test_studio_157_backfill_refreshes_once_after_an_out_of_order_batch(self):
+        CorosTests.connect(self)
+        today = datetime.utcnow().date()
+        now = datetime.utcnow().replace(tzinfo=timezone.utc, minute=0, second=0, microsecond=0)
+        for days_ago in (2, 9, 5):
+            CorosTests.add(self, f"B{days_ago}", now - timedelta(days=days_ago), seconds=900)
+
+        with patch.object(baseline, "refresh", wraps=baseline.refresh) as refresh:
+            added = self.c.bring_in(self.user, today=today)
+
+        self.assertEqual(added, 3)
+        refresh.assert_called_once_with(self.db, self.user, today=today)
 
     def test_disconnect_forgets_the_history_plan(self):
         CorosTests.connect(self)

@@ -90,10 +90,17 @@ def _rows(db, user_id, since):
 
 def _max_hr(rows):
     """His working max heart rate: the 98th percentile of recorded maxima (one spike doesn't set it)."""
+    return _max_hr_evidence(rows)[0]
+
+
+def _max_hr_evidence(rows):
+    """Working max HR and the evidence behind it, so consumers can label estimates."""
     peaks = sorted(r["max_heartrate"] for r in rows if r.get("max_heartrate"))
     if len(peaks) < 5:
-        return 190.0
-    return float(peaks[min(len(peaks) - 1, int(len(peaks) * 0.98))])
+        return 190.0, {"source": "estimated_default", "recorded_maxima": len(peaks), "estimated": True}
+    value = float(peaks[min(len(peaks) - 1, int(len(peaks) * 0.98))])
+    return value, {"source": "recorded_maxima_98th_percentile", "recorded_maxima": len(peaks),
+                   "estimated": False}
 
 
 def load(row, max_hr):
