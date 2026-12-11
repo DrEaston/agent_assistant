@@ -439,10 +439,11 @@ class Builds:
 
     DUET_LEASE_SECONDS = 15 * 60
 
-    def duet_claim(self):
+    def duet_claim(self, worker_id):
         """Atomically lease one queued Duet attempt for the signed-in owner."""
         user_id, now = get_current_user_id(), time.time()
-        if not user_id:
+        worker_id = str(worker_id or "").strip()[:100]
+        if not user_id or not worker_id:
             return None
         conn = self._conn()
         candidates = conn.execute(
@@ -457,8 +458,8 @@ class Builds:
         try:
             active = conn.execute(
                 "SELECT id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
-                "AND status='working' AND lease_until>? ORDER BY id LIMIT 1",
-                (user_id, lanes.CLAUDE_DUET, now)).fetchone()
+                "AND status='working' AND claimed_by_worker=? AND lease_until>? ORDER BY id LIMIT 1",
+                (user_id, lanes.CLAUDE_DUET, worker_id, now)).fetchone()
             if active:
                 build_id = active["id"]
             else:
@@ -468,9 +469,9 @@ class Builds:
                     changed = conn.execute(
                         "UPDATE dieter_chat_builds SET status='working', model=?, claimed_by_worker=?, "
                         "lease_token=?, lease_until=?, updated_at=? WHERE id=? AND "
-                        "(status='queued' OR (status='working' AND lease_until<=?))",
-                        (lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, token,
-                         now + self.DUET_LEASE_SECONDS, now, candidate["id"], now)).rowcount
+                        "builder_lane=? AND (status='queued' OR (status='working' AND lease_until<=?))",
+                        (lanes.CLAUDE_DUET, worker_id, token,
+                         now + self.DUET_LEASE_SECONDS, now, candidate["id"], lanes.CLAUDE_DUET, now)).rowcount
                     if changed:
                         build_id = candidate["id"]
                         break
@@ -483,20 +484,21 @@ class Builds:
             raise
         return self._row(build_id)
 
-    def duet_renew(self, build_id, lease_token, progress=""):
+    def duet_renew(self, build_id, lease_token, worker_id, progress=""):
         now = time.time()
         changed = self._conn().execute(
             "UPDATE dieter_chat_builds SET lease_until=?, updated_at=? WHERE id=? AND user_id=? "
-            "AND builder_lane=? AND status='working' AND lease_token=? AND lease_until>?",
+            "AND builder_lane=? AND status='working' AND claimed_by_worker=? "
+            "AND lease_token=? AND lease_until>?",
             (now + self.DUET_LEASE_SECONDS, now, int(build_id), get_current_user_id(),
-             lanes.CLAUDE_DUET, str(lease_token or ""), now)).rowcount
+             lanes.CLAUDE_DUET, str(worker_id or "")[:100], str(lease_token or ""), now)).rowcount
         self.db._commit()
         if changed and progress:
             self.add_progress(build_id, progress)
         return bool(changed)
 
-    def duet_release(self, build_id, lease_token, reason):
-        if not self.duet_renew(build_id, lease_token):
+    def duet_release(self, build_id, lease_token, worker_id, reason):
+        if not self.duet_renew(build_id, lease_token, worker_id):
             return False
         if reason:
             self.add_progress(build_id, "Released: " + " ".join(str(reason).split())[:180])

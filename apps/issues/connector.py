@@ -199,13 +199,14 @@ def _duet_packet(build):
 
 def duet_claim(args):
     _admin()
-    build = _duet_builds().duet_claim()
+    worker_id = str(args.get("worker_id") or "").strip()
+    build = _duet_builds().duet_claim(worker_id)
     if not build:
         for report in routes.ready_reports():
             if report.get("builder_lane") == "claude_duet":
                 routes.start_report(report["id"])
                 break
-        build = _duet_builds().duet_claim()
+        build = _duet_builds().duet_claim(worker_id)
     return ({"claimed": True, **_duet_packet(build)} if build else
             {"claimed": False, "message": "No eligible Claude Duet work is ready."})
 
@@ -213,7 +214,8 @@ def duet_claim(args):
 def duet_progress(args):
     _admin()
     build_id = whole_number(args.get("build_id"), "build_id")
-    if not _duet_builds().duet_renew(build_id, args.get("lease_token"), args.get("progress") or ""):
+    if not _duet_builds().duet_renew(build_id, args.get("lease_token"), args.get("worker_id"),
+                                     args.get("progress") or ""):
         raise ToolError("That Claude Duet lease is missing, expired, or no longer active. Claim again.")
     return _duet_packet(_duet_builds()._row(build_id))
 
@@ -221,7 +223,8 @@ def duet_progress(args):
 def duet_release(args):
     _admin()
     if not _duet_builds().duet_release(whole_number(args.get("build_id"), "build_id"),
-                                       args.get("lease_token"), args.get("reason") or "Not buildable"):
+                                       args.get("lease_token"), args.get("worker_id"),
+                                       args.get("reason") or "Not buildable"):
         raise ToolError("That Claude Duet lease is missing, expired, or no longer active.")
     return {"released": True}
 
@@ -230,10 +233,13 @@ def duet_complete(args):
     _admin()
     build_id = whole_number(args.get("build_id"), "build_id")
     row = _duet_builds()._row(build_id)
+    worker_id = str(args.get("worker_id") or "")[:100]
+    lease_token = str(args.get("lease_token") or "")
     if (row and row.get("user_id") == get_current_user_id() and row.get("builder_lane") == "claude_duet"
+            and row.get("claimed_by_worker") == worker_id and row.get("lease_token") == lease_token
             and row.get("status") in ("replied", "failed", "stopped")):
         return {"completed": True, "status": row["status"]}
-    if not _duet_builds().duet_renew(build_id, args.get("lease_token")):
+    if not _duet_builds().duet_renew(build_id, lease_token, worker_id):
         raise ToolError("That Claude Duet lease is missing, expired, or no longer active.")
     reply = args.get("result")
     if not isinstance(reply, dict):
@@ -244,7 +250,7 @@ def duet_complete(args):
         raise ToolError("Dieter rejected the structured build reply.")
     row = _duet_builds()._row(build_id)
     if row and row.get("status") in ("replied", "failed", "stopped"):
-        _duet_builds()._set(build_id, lease_token="", lease_until=0)
+        _duet_builds()._set(build_id, lease_until=0)
     return {"completed": True, "status": (row or {}).get("status")}
 
 
@@ -364,19 +370,24 @@ def tools():
     return ToolSet("studio", [
         Tool("studio_duet_claim", "Claim Claude Duet work",
              "Claude Duet only: atomically lease the next eligible assigned Studio report and return its normal "
-             "build packet. Retrying returns the active lease.", duet_claim, {}),
+             "build packet. Retrying returns that worker's active lease.", duet_claim,
+             {"worker_id": {"type": "string"}}, ("worker_id",)),
         Tool("studio_duet_progress", "Renew Claude Duet work",
              "Claude Duet only: renew an active lease and optionally append one short progress line.", duet_progress,
              {"build_id": {"type": "integer"}, "lease_token": {"type": "string"},
-              "progress": {"type": "string"}}, ("build_id", "lease_token")),
+              "worker_id": {"type": "string"},
+              "progress": {"type": "string"}}, ("build_id", "lease_token", "worker_id")),
         Tool("studio_duet_complete", "Complete Claude Duet work",
              "Claude Duet only: submit the standard structured build reply through the normal completion path.",
              duet_complete, {"build_id": {"type": "integer"}, "lease_token": {"type": "string"},
-                              "result": {"type": "object"}}, ("build_id", "lease_token", "result")),
+                              "worker_id": {"type": "string"},
+                              "result": {"type": "object"}},
+             ("build_id", "lease_token", "worker_id", "result")),
         Tool("studio_duet_release", "Release Claude Duet work",
              "Claude Duet only: end an attempt before code changes when the packet is not buildable.", duet_release,
              {"build_id": {"type": "integer"}, "lease_token": {"type": "string"},
-              "reason": {"type": "string"}}, ("build_id", "lease_token", "reason")),
+              "worker_id": {"type": "string"},
+              "reason": {"type": "string"}}, ("build_id", "lease_token", "worker_id", "reason")),
         Tool("studio_list_reports", "Studio reports",
              "Problems and change requests Curtis jotted down with \"Report a problem\" inside Dieter, newest first: "
              "title, status, app area and the page he was on.", list_reports,

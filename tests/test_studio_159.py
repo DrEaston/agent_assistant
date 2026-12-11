@@ -75,15 +75,15 @@ class DuetLaneReservationTests(unittest.TestCase):
         self.studio.set_builder_lane(report, "claude_duet")
         build = self.builds.start(self.chats.create("Duet work")["id"], "work", report_id=report)
 
-        first = self.builds.duet_claim()
-        retry = self.builds.duet_claim()
+        first = self.builds.duet_claim("worker-a")
+        retry = self.builds.duet_claim("worker-a")
         self.assertEqual(first["id"], build["id"])
         self.assertEqual(retry["id"], build["id"])
         self.assertEqual(first["lease_token"], retry["lease_token"])
         before = retry["lease_until"]
-        self.assertTrue(self.builds.duet_renew(build["id"], first["lease_token"], "Running tests"))
+        self.assertTrue(self.builds.duet_renew(build["id"], first["lease_token"], "worker-a", "Running tests"))
         self.assertGreaterEqual(self.builds._row(build["id"])["lease_until"], before)
-        self.assertFalse(self.builds.duet_renew(build["id"], "wrong"))
+        self.assertFalse(self.builds.duet_renew(build["id"], "wrong", "worker-a"))
 
     def test_studio_159_duet_claim_obeys_approval_and_file_claim_gates(self):
         approval_report = self.report()
@@ -104,7 +104,7 @@ class DuetLaneReservationTests(unittest.TestCase):
                                         report_id=claim_report)
         self.builds.claims.add(claim_build["id"], ["core/chat/builds.py"])
 
-        self.assertIsNone(self.builds.duet_claim())
+        self.assertIsNone(self.builds.duet_claim("worker-a"))
         self.assertEqual(self.builds._row(approval_build["id"])["status"], "queued")
         self.assertEqual(self.builds._row(claim_build["id"])["status"], "queued")
 
@@ -112,25 +112,26 @@ class DuetLaneReservationTests(unittest.TestCase):
         report = self.report()
         self.studio.set_builder_lane(report, "claude_duet")
         build = self.builds.start(self.chats.create("Recover")["id"], "work", report_id=report)
-        first = self.builds.duet_claim()
+        first = self.builds.duet_claim("worker-a")
         self.builds._set(build["id"], lease_until=0)
-        recovered = self.builds.duet_claim()
+        recovered = self.builds.duet_claim("worker-a")
         self.assertEqual(recovered["id"], first["id"])
         self.assertNotEqual(recovered["lease_token"], first["lease_token"])
 
         self.builds._set(build["id"], status="queued", lease_token="", lease_until=0)
         self.studio.set_builder_lane(report, "")
-        self.assertIsNone(self.builds.duet_claim())
+        self.assertIsNone(self.builds.duet_claim("worker-a"))
 
     def test_studio_159_completion_retry_is_idempotent(self):
         report = self.report()
         self.studio.set_builder_lane(report, "claude_duet")
         build = self.builds.start(self.chats.create("Complete")["id"], "work", report_id=report)
-        lease = self.builds.duet_claim()
-        self.builds._set(build["id"], status="replied", lease_token="", lease_until=0)
+        lease = self.builds.duet_claim("worker-a")
+        self.builds._set(build["id"], status="replied", lease_until=0)
         with mock.patch.object(connector, "_admin"), \
                 mock.patch.object(connector, "_duet_builds", return_value=self.builds):
             result = connector.duet_complete({"build_id": build["id"], "lease_token": lease["lease_token"],
+                                               "worker_id": "worker-a",
                                                "result": {"reply": "done"}})
         self.assertEqual(result, {"completed": True, "status": "replied"})
 
@@ -144,9 +145,10 @@ class DuetLaneReservationTests(unittest.TestCase):
         report = self.report()
         self.studio.set_builder_lane(report, "claude_duet")
         build = self.builds.start(self.chats.create("Duet work")["id"], "work", report_id=report)
-        lease = self.builds.duet_claim()
+        lease = self.builds.duet_claim("worker-a")
 
-        self.assertTrue(self.builds.duet_release(build["id"], lease["lease_token"], "Missing repository access"))
+        self.assertTrue(self.builds.duet_release(build["id"], lease["lease_token"], "worker-a",
+                                                 "Missing repository access"))
         self.assertEqual(self.builds._row(build["id"])["status"], "failed")
         self.assertEqual(self.studio.builder_lane(report), "claude_duet")
 
@@ -155,7 +157,7 @@ class DuetLaneReservationTests(unittest.TestCase):
         self.studio.set_builder_lane(report, "claude_duet")
         chat = self.chats.create("Duet work")
         build = self.builds.start(chat["id"], "work", report_id=report)
-        claimed = self.builds.duet_claim()
+        claimed = self.builds.duet_claim("worker-a")
 
         latest = self.builds.latest(chat["id"])
         self.assertEqual(build_label(latest), "Claude Duet is working on it")
