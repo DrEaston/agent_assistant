@@ -61,6 +61,24 @@ def get_list(args):
     return _view(_list(args.get("list_id")))
 
 
+def week_list(args):
+    """The newest active list, flattened for a grocery-ordering connector."""
+    lists = shopping.store().get_lists("active", 1)
+    if not lists:
+        return {"shopping_list": None, "items": [], "message": "There is no active Kitchen shopping list."}
+    grocery_list = lists[0]
+    items = shopping.list_items(grocery_list)
+    checked = items["checked"]
+    plain = [
+        {"name": item["text"], "amount": item.get("amount") or "", "aisle": section["name"]}
+        for section in items["sections"]
+        if section["name"] != shopping.shopping_list.PANTRY_CHECK
+        for item in section["items"]
+        if item["key"] not in checked
+    ]
+    return {"shopping_list": _brief(grocery_list, items), "items": plain}
+
+
 def add_items(args):
     grocery_list = _list(args.get("list_id"))
     for line in text_list(args.get("items"), "items"):
@@ -241,6 +259,10 @@ def tools():
              "Every item on a list by aisle: key (use it to check off or remove), name, amount to buy, which meals "
              "it's for, whether it's checked, and whether it was typed in.", get_list, LIST_ID, ("list_id",),
              read_only=True),
+        Tool("kitchen_week_list", "This week's grocery items",
+             "The unchecked items to buy from the newest active Kitchen shopping list, as plain name, amount and "
+             "aisle fields. Items marked Have it are omitted. Use this when filling a grocery cart in another "
+             "service; the person still reviews and checks out there.", week_list, {}, read_only=True),
         Tool("kitchen_add_items", "Add to a shopping list",
              "Add typed-in items to a list, e.g. [\"2 lemons\", \"foil\"].", add_items,
              dict(LIST_ID, items=STRINGS), ("list_id", "items")),

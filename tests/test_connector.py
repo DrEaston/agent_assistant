@@ -468,6 +468,23 @@ class ConnectorFlowTests(unittest.TestCase):
         self.assertEqual([i["text"] for a in done["next_trip"]["aisles"] for i in a["items"]], ["whole milk"])
         self.assertIn("no shopping list", self.tool(token, "kitchen_get_shopping_list", list_id=999999)["error"])
 
+    def test_studio_116_week_list_is_plain_and_omits_checked_and_pantry_items(self):
+        _, tokens = self.connect()
+        token = tokens["access_token"]
+        made = self.tool(token, "kitchen_create_shopping_list", title="This week",
+                         items=["3 apples", "bread", "olive oil"])
+        keys = {item["text"]: item["key"] for aisle in made["aisles"] for item in aisle["items"]}
+        self.tool(token, "kitchen_check_items", list_id=made["id"], keys=[keys["bread"]])
+        conn = self.db.connect()
+        conn.execute("INSERT OR IGNORE INTO kitchen_pantry (user_id, item_key) VALUES (?, ?)",
+                     (self.user_id, keys["olive oil"]))
+        conn.commit()
+
+        week = self.tool(token, "kitchen_week_list")
+
+        self.assertEqual(week["shopping_list"]["id"], made["id"])
+        self.assertEqual(week["items"], [{"name": "3 apples", "amount": "", "aisle": "Produce"}])
+
     def test_other_people_cant_reach_my_lists(self):
         _, tokens = self.connect()
         mine = self.tool(tokens["access_token"], "kitchen_create_shopping_list", items=["secret sauce"])
