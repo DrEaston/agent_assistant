@@ -208,7 +208,7 @@ class AssistantTests(unittest.TestCase):
         }, follow_redirects=False)
         self.assertEqual(303, response.status_code)
         page = self.client.get("/apps/assistant/usage").text
-        self.assertIn("At a glance", page)
+        self.assertIn("Provider allowances", page)
         self.assertIn("Claude Code", page)
         self.assertIn("55.0% remaining", page)
         self.assertIn("OpenAI", page)
@@ -217,6 +217,21 @@ class AssistantTests(unittest.TestCase):
         self.assertIn("Gemini", page)
         self.assertIn("Not connected", page)
         self.assertNotIn(">0% remaining<", page)
+
+    def test_studio_155_usage_page_has_one_card_per_provider_and_explicit_missing_state(self):
+        # Studio #155: the provider summary is the only set of allowance cards, with honest missing states.
+        page = self.client.get("/apps/assistant/usage").text
+        self.assertIn("Provider allowances", page)
+        self.assertEqual(1, page.count("<strong>OpenAI</strong>"))
+        self.assertIn("Usage reading unavailable.", page)
+
+    def test_studio_155_usage_view_formats_reset_countdown_and_pacing(self):
+        row = {"observed_at": 2_000_000_000, "age_seconds": 60, "reset_at": 2_000_302_400,
+               "reset_seconds": 302_400, "payload": {"source_kind": "codex_session_log"},
+               "pace": {"consumed_percent": 40, "elapsed_percent": 50, "difference": -10}}
+        view = routes._usage_view(row)
+        self.assertEqual("in 3 days 12 h", view["reset_countdown"])
+        self.assertEqual("10 points under elapsed pace", view["pace_label"])
 
     def test_usage_device_endpoint_authenticates_validates_and_rate_limits(self):
         device_user = self.db.create_user(f"device-{uuid.uuid4().hex[:8]}@example.com", "Device User", "x", "member")

@@ -10,6 +10,7 @@ PERIODS = {"rolling", "daily", "weekly", "monthly", "credits"}
 USAGE_KINDS = {"allowance", "purchased_credits", "api_spend"}
 AVAILABILITY = {"current", "unavailable"}
 SOURCES = {"manual_web", "manual_quick", "manual_cli", "codex_session_log", "claude_statusline"}
+WINDOW_SECONDS = {"rolling": 5 * 3600, "daily": 24 * 3600, "weekly": 7 * 24 * 3600}
 
 
 class InvalidSnapshot(ValueError):
@@ -208,9 +209,19 @@ class UsageMonitor:
         item = dict(row)
         age = max(0, now - item["observed_at"])
         stale_after = CAPABILITIES[item["provider"]]["freshness"].get(item["period_kind"], 24 * 3600)
+        reset_expired = item.get("reset_at") is not None and item["reset_at"] <= now
         item["freshness"] = "unavailable" if item["availability"] == "unavailable" else (
-            "stale" if age > stale_after else "current")
+            "stale" if age > stale_after or reset_expired else "current")
         item["age_seconds"] = age
+        item["reset_seconds"] = max(0, item["reset_at"] - now) if item.get("reset_at") else None
+        item["pace"] = None
+        duration = WINDOW_SECONDS.get(item["period_kind"])
+        if (duration and item["freshness"] == "current" and item["usage_kind"] == "allowance"
+                and item.get("remaining_percent") is not None and item.get("reset_at") is not None):
+            elapsed_percent = max(0, min(100, 100 * (now - (item["reset_at"] - duration)) / duration))
+            consumed_percent = 100 - item["remaining_percent"]
+            item["pace"] = {"consumed_percent": consumed_percent, "elapsed_percent": elapsed_percent,
+                            "difference": consumed_percent - elapsed_percent}
         item["reset_detected"] = bool(previous and previous["window_identity"] != item["window_identity"])
         item["change"] = None
         item["projection"] = None

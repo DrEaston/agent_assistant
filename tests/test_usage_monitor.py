@@ -57,6 +57,25 @@ class UsageMonitorTests(unittest.TestCase):
         self.assertEqual("stale", by_period["rolling"]["freshness"])
         self.assertEqual("current", by_period["weekly"]["freshness"])
 
+    def test_studio_155_expired_allowance_windows_are_stale(self):
+        self.monitor.record_snapshot(1, self.reading(reset_at=NOW - 1, observed_at=NOW - 60))
+        self.assertEqual("stale", self.monitor.current(1, "openai")[0]["freshness"])
+
+    def test_studio_155_current_windows_show_pacing_and_worker_samples_are_deduplicated(self):
+        self.monitor.record_snapshot(1, self.reading(source_kind="manual_quick", observed_at=NOW - 120,
+                                                     remaining_percent=70,
+                                                     reset_at=NOW + 3.5 * 24 * 3600,
+                                                     period_kind="weekly"))
+        self.monitor.record_snapshot(1, self.reading(source_kind="codex_session_log", observed_at=NOW - 60,
+                                                     remaining_percent=60,
+                                                     reset_at=NOW + 3.5 * 24 * 3600,
+                                                     period_kind="weekly"))
+        current = self.monitor.current(1, "openai")
+        self.assertEqual(1, len(current))
+        self.assertEqual(60, current[0]["remaining_percent"])
+        self.assertAlmostEqual(40, current[0]["pace"]["consumed_percent"])
+        self.assertAlmostEqual(50, current[0]["pace"]["elapsed_percent"], places=1)
+
     def test_projects_only_comparable_declining_current_values(self):
         self.monitor.record_snapshot(1, self.reading(observed_at=NOW - 3600, remaining_percent=80))
         self.monitor.record_snapshot(1, self.reading(observed_at=NOW - 60, remaining_percent=60))
