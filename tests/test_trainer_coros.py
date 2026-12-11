@@ -112,7 +112,7 @@ class MemoryBlobs:
 
 
 class NewRunnerHistoryTests(unittest.TestCase):
-    """A runner invited in (no Strava): his past year comes from COROS too, newest first, within COROS's daily limit."""
+    """A runner invited in gets complete COROS history newest first, within COROS's daily limit."""
 
     def setUp(self):
         self.db = Database(str(Path(tempfile.mkdtemp()) / "t.db"))
@@ -121,10 +121,10 @@ class NewRunnerHistoryTests(unittest.TestCase):
         self.fake, self.blobs = FakeCoros(), MemoryBlobs()
         self.c = coros.Coros(self.db, self.blobs, call=self.fake, mcp_url=MCP)
 
-    def test_past_year_comes_in_newest_first(self):
+    def test_complete_history_comes_in_newest_first(self):
         CorosTests.connect(self)
         since = datetime.fromisoformat(self.c.since(self.user))
-        self.assertLess(since, datetime.utcnow() - timedelta(days=360))   # a year back, not "from now on"
+        self.assertLess(abs((since - datetime.utcnow()).total_seconds()), 10)
         today = datetime.utcnow().date()
         now = datetime.utcnow().replace(tzinfo=timezone.utc, minute=0, second=0, microsecond=0)
         for days_ago in (2, 20, 40, 100, 200, 300, 400):   # the 400-day one is past the year
@@ -133,13 +133,13 @@ class NewRunnerHistoryTests(unittest.TestCase):
         first = self.c.bring_in(self.user, today=today)
         self.assertGreaterEqual(first, 2)   # the last two weeks and the month before
         got = []
-        for _ in range(15):   # one older month listed per pass
+        for _ in range(45):   # one older month listed per pass, then a quiet-year boundary
             self.c.bring_in(self.user, today=today)
         rows = self.db.connect().execute("SELECT external_id FROM trainer_imported_workouts WHERE source = 'coros' "
                                          "ORDER BY id").fetchall()
         got = [r[0] for r in rows]
         self.assertEqual(got[:2], ["R2", "R20"])                           # newest first
-        self.assertEqual(sorted(got), sorted(["R2", "R20", "R40", "R100", "R200", "R300"]))
+        self.assertEqual(sorted(got), sorted(["R2", "R20", "R40", "R100", "R200", "R300", "R400"]))
         self.assertFalse(self.c.status(self.user)["history_left"])
         self.assertEqual(self.c.get(f"history_done_{self.user}"), "1")
 
@@ -233,20 +233,20 @@ class CorosTests(unittest.TestCase):
     def test_studio_107_new_watch_runs_come_from_coros_into_the_log(self):
         self.connect()
         since = datetime.fromisoformat(self.c.since(self.user)).replace(tzinfo=timezone.utc)
-        self.add("OLD", since - timedelta(hours=3))                       # before the switch: Strava has it
+        self.add("OLD", since - timedelta(hours=3))                       # history now keeps COROS's own fact too
         self.add("NEW", since + timedelta(minutes=5), rep_every=120)      # after: comes from COROS
         tomorrow = (since + timedelta(days=1)).date()
-        self.assertEqual(self.c.bring_in(self.user, today=tomorrow), 1)
+        self.assertEqual(self.c.bring_in(self.user, today=tomorrow), 2)
         rows = self.db.connect().execute("SELECT * FROM trainer_imported_workouts WHERE source = 'coros'").fetchall()
         self.assertEqual([(r["external_id"], r["activity_type"], r["workout_category"]) for r in rows],
-                         [("NEW", "Run", "run")])
-        self.assertTrue(rows[0]["started_at_local"])
+                         [("NEW", "Run", "run"), ("OLD", "Run", "run")])
+        self.assertTrue(all(row["started_at_local"] for row in rows))
         kept = self.db.connect().execute("SELECT * FROM tr_run_speed WHERE external_id = 'NEW'").fetchone()
         self.assertTrue(kept["series"])
         self.assertGreater(len(json.loads(kept["efforts_json"])), 3)       # the 6 m/s bursts were found
         self.assertIn(f"coros/{self.user}/NEW.fit", self.blobs.files)
         self.assertEqual(self.c.bring_in(self.user, today=tomorrow), 0)    # each is read once
-        self.assertEqual(self.c.status(self.user)["added"], 1)
+        self.assertEqual(self.c.status(self.user)["added"], 2)
 
     def test_studio_120_strava_is_stored_when_coros_has_nothing_yet(self):
         """Studio #120: a Strava create with no COROS row in the log is stored, never skipped."""

@@ -44,8 +44,8 @@ PROTOCOL = "2025-06-18"
 FIT_PER_DAY = 50          # COROS: 50 FIT files per person per 24 hours (shared by both FIT tools)
 FIT_PER_PASS = 5          # fetched per pass, so a visit stays quick
 RECENT_DAYS = 14          # each pass lists this far back (querySportRecords has no paging)
-HISTORY_DAYS = 365        # a runner with no Strava history gets this much of the past from COROS
 HISTORY_WINDOW = 30       # listed a month at a time, one older month per pass
+HISTORY_EMPTY_WINDOWS = 12  # a quiet year is a safe provider-history boundary for this running app
 HISTORY_PER_PASS = 10     # files per pass while the past is coming in (COROS allows 50 a day)
 PASS_EVERY = 10 * 60      # seconds between passes when Trainer or Today opens (COROS has no push)
 FIT_SPORTS = {1: "Run", 2: "Ride", 5: "Swim", 10: "WeightTraining", 11: "Walk", 17: "Hike"}  # FIT sport -> type
@@ -221,12 +221,20 @@ def _start_text(start):
         return "", ""
     text = str(start)
     if re.fullmatch(r"\d{8}", text):
-        return f"{text[:4]}-{text[4:6]}-{text[6:]}", ""
+        try:
+            parsed = datetime.strptime(text, "%Y%m%d")
+        except ValueError:
+            return "", ""
+        return parsed.date().isoformat(), ""
     if re.fullmatch(r"\d{9,13}", text):
         seconds = int(text) / (1000 if len(text) > 10 else 1)
         stamp = datetime.utcfromtimestamp(seconds).isoformat(timespec="seconds")
         return stamp[:10], stamp
-    return text[:10], text[:19]
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return "", ""
+    return parsed.date().isoformat(), parsed.isoformat(timespec="seconds")
 
 
 def fit_files(result):
@@ -353,11 +361,10 @@ class Coros:
         self.db._commit()
         if not self.get(f"since_{user_id}"):
             now = datetime.utcnow()
-            if self._has_strava_history(user_id):   # Strava brought in his past: from now on, COROS
-                self.put(f"since_{user_id}", now.isoformat(timespec="seconds"))
-            else:   # a new runner: his past comes from COROS too, newest first
-                self.put(f"since_{user_id}", (now - timedelta(days=HISTORY_DAYS)).isoformat(timespec="seconds"))
-                self.put(f"history_until_{user_id}", (now.date() - timedelta(days=RECENT_DAYS + 1)).isoformat())
+            # `since` remains the hand-over point for ordinary new-activity sync. History has its own cursor so
+            # every athlete gets their complete COROS record even when Strava already supplied older workouts.
+            self.put(f"since_{user_id}", now.isoformat(timespec="seconds"))
+            self._ensure_history(user_id, now.date())
         return tokens
 
     @staticmethod
@@ -385,24 +392,42 @@ class Coros:
                                               "source = 'strava' LIMIT 1", (user_id,)).fetchone())
 
     def history_left(self, user_id):
-        """Older months still to list, or listed activities still to read, from a new runner's past."""
-        until = self.get(f"history_until_{user_id}")
-        since = self.since(user_id)
-        if until and since and until >= since[:10]:
+        """Older windows still to list, or listed activities still to read."""
+        if self.get(f"history_state_{user_id}") != "complete":
             return True
-        return bool(since and self._conn().execute(
-            "SELECT 1 FROM tr_coros_activities WHERE user_id = ? AND fit_at = '' AND fit_error = '' AND day >= ? "
-            "LIMIT 1", (user_id, _day_before(since))).fetchone())
+        return bool(self._conn().execute(
+            "SELECT 1 FROM tr_coros_activities WHERE user_id = ? AND fit_at = '' AND fit_error = '' LIMIT 1",
+            (user_id,)).fetchone())
+
+    def _ensure_history(self, user_id, today):
+        """Initialize old connections lazily; persisted keys make restarts repeat-safe."""
+        if not self.get(f"history_state_{user_id}"):
+            self.put(f"history_state_{user_id}", "listing")
+            self.put(f"history_cursor_{user_id}", (today - timedelta(days=RECENT_DAYS + 1)).isoformat())
 
     def _list_history(self, user_id):
-        """One older month of a new runner's past, until HISTORY_DAYS back."""
-        until, since = self.get(f"history_until_{user_id}"), self.since(user_id)
-        if not until or not since or until < since[:10]:
+        """Persist one older window. The first empty older window is refreshed once, then completes the walk."""
+        if self.get(f"history_state_{user_id}") == "complete":
             return
-        end = date.fromisoformat(until)
-        start = max(end - timedelta(days=HISTORY_WINDOW - 1), date.fromisoformat(since[:10]))
-        self.list_window(user_id, start, end)
-        self.put(f"history_until_{user_id}", (start - timedelta(days=1)).isoformat())
+        end = date.fromisoformat(self.get(f"history_cursor_{user_id}"))
+        start = end - timedelta(days=HISTORY_WINDOW - 1)
+        found = self.list_window(user_id, start, end)
+        if found:
+            self.put(f"history_cursor_{user_id}", (start - timedelta(days=1)).isoformat())
+            self.put(f"history_last_window_{user_id}", f"{start.isoformat()}..{end.isoformat()}:{found}")
+            self.put(f"history_empty_windows_{user_id}", "0")
+            return
+        if self.get(f"history_empty_refreshed_{user_id}") != end.isoformat():
+            # Repeat the boundary once: a late/out-of-order provider page must not prematurely end history.
+            self.put(f"history_empty_refreshed_{user_id}", end.isoformat())
+            return
+        empty = int(self.get(f"history_empty_windows_{user_id}") or 0) + 1
+        self.put(f"history_empty_windows_{user_id}", empty)
+        if empty < HISTORY_EMPTY_WINDOWS:
+            self.put(f"history_cursor_{user_id}", (start - timedelta(days=1)).isoformat())
+        else:
+            self.put(f"history_state_{user_id}", "complete")
+            self.put(f"history_completed_at_{user_id}", datetime.utcnow().isoformat(timespec="seconds"))
 
     def since(self, user_id):
         """When COROS took over from Strava for him (UTC), or "" when it hasn't."""
@@ -434,8 +459,8 @@ class Coros:
             pass
         finally:
             conn.execute("DELETE FROM tr_coros_tokens WHERE user_id = ?", (user_id,))
-            conn.execute("DELETE FROM tr_coros_sync WHERE key IN (?, ?)",   # Strava brings them in again
-                         (f"since_{user_id}", f"history_until_{user_id}"))
+            conn.execute("DELETE FROM tr_coros_sync WHERE key LIKE ? OR key = ?",
+                         (f"history_%_{user_id}", f"since_{user_id}"))
             self.db._commit()
 
     def _access(self, user_id, force=False):
@@ -511,7 +536,13 @@ class Coros:
             conn.execute(
                 "INSERT INTO tr_coros_activities (user_id, label_id, sport_type, name, day, started_at, distance_m, "
                 "seconds, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, label_id) DO UPDATE SET "
-                "raw_json = excluded.raw_json, name = excluded.name",
+                "raw_json = excluded.raw_json, name = excluded.name, "
+                "sport_type = COALESCE(excluded.sport_type, tr_coros_activities.sport_type), "
+                "day = CASE WHEN excluded.day != '' THEN excluded.day ELSE tr_coros_activities.day END, "
+                "started_at = CASE WHEN excluded.started_at != '' THEN excluded.started_at "
+                "ELSE tr_coros_activities.started_at END, "
+                "distance_m = COALESCE(excluded.distance_m, tr_coros_activities.distance_m), "
+                "seconds = COALESCE(excluded.seconds, tr_coros_activities.seconds)",
                 (user_id, r["label_id"], r["sport_type"], r["name"], day, started,
                  float(r["distance"]) if str(r["distance"] or "").replace(".", "", 1).isdigit() else None,
                  float(r["seconds"]) if str(r["seconds"] or "").replace(".", "", 1).isdigit() else None,
@@ -572,6 +603,7 @@ class Coros:
         if not cutoff:
             return 0
         today = today or date.today()
+        self._ensure_history(user_id, today)
         self.list_window(user_id, today - timedelta(days=RECENT_DAYS), today)
         history = self.history_left(user_id)
         if history:
@@ -581,8 +613,8 @@ class Coros:
         conn = self._conn()
         rows = conn.execute(   # unknown list dates are eligible: the FIT timestamp is authoritative
             "SELECT * FROM tr_coros_activities WHERE user_id = ? AND fit_error = '' AND "
-            "(fit_at = '' OR started_at = '' OR day = '' OR day < '2000-01-01') AND (day = '' OR day >= ?) "
-            "ORDER BY CASE WHEN day = '' THEN 0 ELSE 1 END DESC, day DESC", (user_id, _day_before(cutoff))).fetchall()
+            "(fit_at = '' OR started_at = '' OR day = '') "
+            "ORDER BY CASE WHEN day = '' THEN 0 ELSE 1 END DESC, day DESC", (user_id,)).fetchall()
         added = 0
         for row in rows[:max(0, room)]:
             try:
@@ -590,13 +622,15 @@ class Coros:
                 if run is None:
                     run = self._download(user_id, row)
             except CorosError as exc:
+                message = str(exc)
+                if any(word in message.lower() for word in ("rate", "limit", "429", "temporar", "timeout")):
+                    self.put(f"history_pause_{user_id}", message[:300])
+                    break
                 conn.execute("UPDATE tr_coros_activities SET fit_error = ?, fit_at = ? WHERE user_id = ? AND "
-                             "label_id = ?", (str(exc)[:300], datetime.utcnow().isoformat(timespec="seconds"),
+                             "label_id = ?", (message[:300], datetime.utcnow().isoformat(timespec="seconds"),
                                               user_id, row["label_id"]))
                 self.db._commit()
                 continue
-            if run["start"] and run["start"].replace(tzinfo=None).isoformat() < cutoff:
-                continue  # recorded before the switch: that one came from Strava
             # COROS's copy wins: one Strava brought in first (e.g. a Zwift ride that reaches both) is replaced
             add_to_log(self.db, user_id, row["label_id"], row["name"], run,
                        replaces=strava_copy(self.db, user_id, _local(run), FIT_SPORTS.get(run["sport"], "Workout")))
@@ -658,7 +692,10 @@ class Coros:
                 "failed": counts["failed"] or 0, "runs": counts["runs"] or 0, "oldest": counts["oldest"] or "",
                 "newest": counts["newest"] or "", "used_today": self.used_today(user_id), "per_day": FIT_PER_DAY,
                 "since": self.since(user_id), "added": self.added(user_id), "test": self.last_test(user_id),
-                "history_left": self.history_left(user_id),
+                "history_left": self.history_left(user_id), "history_state": self.get(f"history_state_{user_id}"),
+                "history_cursor": self.get(f"history_cursor_{user_id}"),
+                "history_completed_at": self.get(f"history_completed_at_{user_id}"),
+                "history_pause": self.get(f"history_pause_{user_id}"),
                 "last_list": self.get(f"last_list_{user_id}"),
                 "last_error": last_error["fit_error"] if last_error else ""}
 
@@ -777,6 +814,16 @@ def add_to_log(db, user_id, label_id, name, run, replaces=None):
             (replaces["external_id"], replaces["raw_json"], replaces["workout_category"],
              replaces["perceived_exertion"], replaces["gear_id"], replaces["gear_name"], new["id"]))
     db._commit()
+    from .activity_history import ActivityHistory
+    imported = sync._conn().execute(
+        "SELECT id FROM trainer_imported_workouts WHERE source='coros' AND external_id=? AND user_id=?",
+        (str(label_id), user_id),
+    ).fetchone()
+    ActivityHistory(db).upsert_activity(
+        user_id, "coros", kind, run["start"], external_id=str(label_id), distance_m=run["distance_m"],
+        elapsed_s=run["elapsed_s"], imported_workout_id=imported["id"],
+        provenance={"provider": "coros", "fit": True},
+    )
     if kind in ("Ride", "VirtualRide") and run["records"]:
         from . import rides
         rides.keep(db, user_id, str(label_id), local.date().isoformat(), fit.streams(run))
