@@ -5,6 +5,7 @@ provider-independent audit trail used by every current and future adapter.
 """
 
 from datetime import datetime, timezone
+import secrets
 
 
 PRIVACY_VERSION = "2026-11-28"
@@ -25,6 +26,13 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS tr_athlete_onboarding (
     completed_at TEXT,
     revoked_at TEXT
 )"""
+OAUTH_SCHEMA = """CREATE TABLE IF NOT EXISTS tr_athlete_oauth_states (
+    nonce TEXT PRIMARY KEY, user_id INTEGER NOT NULL, provider TEXT NOT NULL,
+    created_at TEXT NOT NULL, used_at TEXT
+)"""
+IDENTITY_INDEX = """CREATE UNIQUE INDEX IF NOT EXISTS tr_athlete_provider_identity
+ ON tr_athlete_onboarding(selected_provider, provider_account_id)
+ WHERE provider_account_id != ''"""
 
 
 def _now():
@@ -38,6 +46,8 @@ class Onboarding:
     def _conn(self):
         conn = self.db.connect()
         conn.execute(SCHEMA)
+        conn.execute(OAUTH_SCHEMA)
+        conn.execute(IDENTITY_INDEX)
         return conn
 
     def get(self, user_id):
@@ -79,4 +89,58 @@ class Onboarding:
             return True
         accepted = bool(record["privacy_accepted_at"] and record["terms_accepted_at"])
         return accepted and (provider is None or record["selected_provider"] == provider)
+
+    def begin_oauth(self, user_id, provider):
+        if provider not in PROVIDERS or not self.consented(user_id, provider):
+            raise ValueError("Consent to this provider before connecting it.")
+        nonce = secrets.token_urlsafe(24)
+        self._conn().execute(
+            "INSERT INTO tr_athlete_oauth_states (nonce,user_id,provider,created_at) VALUES (?,?,?,?)",
+            (nonce, user_id, provider, _now()),
+        )
+        self.db._commit()
+        return nonce
+
+    def consume_oauth(self, user_id, provider, nonce):
+        row = self._conn().execute(
+            "SELECT * FROM tr_athlete_oauth_states WHERE nonce = ?", (nonce or "",)
+        ).fetchone()
+        try:
+            age = datetime.now(timezone.utc) - datetime.fromisoformat(row["created_at"]) if row else None
+        except ValueError:
+            age = None
+        if (not row or row["user_id"] != user_id or row["provider"] != provider or row["used_at"]
+                or age is None or age.total_seconds() > 3600):
+            return False
+        changed = self._conn().execute(
+            "UPDATE tr_athlete_oauth_states SET used_at = ? WHERE nonce = ? AND used_at IS NULL", (_now(), nonce)
+        )
+        self.db._commit()
+        return changed.rowcount == 1
+
+    def connected(self, user_id, provider, account_id):
+        account_id = str(account_id or "").strip()
+        if provider not in PROVIDERS or not account_id:
+            raise ValueError("The provider did not identify the athlete account.")
+        try:
+            self._conn().execute(
+                "UPDATE tr_athlete_onboarding SET selected_provider=?, provider_account_id=?, "
+                "connection_state='connected', completed_at=?, revoked_at=NULL WHERE user_id=?",
+                (provider, account_id, _now(), user_id),
+            )
+            self.db._commit()
+        except Exception as exc:
+            if "UNIQUE constraint failed" in str(exc):
+                raise ValueError("That provider account is already linked to another Dieter account.") from None
+            raise
+        return self.get(user_id)
+
+    def revoked(self, user_id, provider):
+        record = self.get(user_id)
+        if record and record["selected_provider"] == provider:
+            self._conn().execute(
+                "UPDATE tr_athlete_onboarding SET connection_state='revoked', revoked_at=? WHERE user_id=?",
+                (_now(), user_id),
+            )
+            self.db._commit()
 

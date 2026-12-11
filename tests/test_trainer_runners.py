@@ -99,6 +99,41 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(still_blocked.status_code, 303)
         self.assertIn("/apps/trainer/welcome", still_blocked.headers["location"])
 
+    def test_studio_143_source_policy_and_provider_identity_fail_closed(self):
+        from apps.trainer import onboarding, source_policy, strava
+
+        self.assertTrue(source_policy.allows("coros", "ai"))
+        self.assertTrue(source_policy.allows("strava", "owner_calculation"))
+        self.assertFalse(source_policy.allows("strava", "ai"))
+        self.assertFalse(source_policy.allows("strava", "coach"))
+        self.assertFalse(source_policy.allows("future-provider", "store"))
+
+        first_token = self.invites.Invites(self.db).new_link(self.admin)
+        first_client, _, first_email = self.join(first_token)
+        first_id = self.db.get_user_by_email(first_email)["id"]
+        first_client.post("/apps/trainer/welcome/consent", data={
+            "provider": "strava", "privacy": "yes", "terms": "yes"
+        })
+        records = onboarding.Onboarding(self.db)
+        nonce = records.begin_oauth(first_id, "strava")
+        state = strava.oauth_state(first_id, "secret", nonce)
+        self.assertTrue(strava.check_oauth_state(state, first_id, "secret", nonce))
+        self.assertTrue(records.consume_oauth(first_id, "strava", nonce))
+        self.assertFalse(records.consume_oauth(first_id, "strava", nonce))  # replay
+        provider_id = "synthetic-" + uuid.uuid4().hex
+        records.connected(first_id, "strava", provider_id)
+
+        second_token = self.invites.Invites(self.db).new_link(self.admin)
+        second_client, _, second_email = self.join(second_token)
+        second_id = self.db.get_user_by_email(second_email)["id"]
+        second_client.post("/apps/trainer/welcome/consent", data={
+            "provider": "strava", "privacy": "yes", "terms": "yes"
+        })
+        with self.assertRaisesRegex(ValueError, "already linked"):
+            records.connected(second_id, "strava", provider_id)
+        records.revoked(first_id, "strava")
+        self.assertEqual(records.get(first_id)["connection_state"], "revoked")
+
     def test_a_new_runner_overview_says_no_runs_yet(self):
         token = self.invites.Invites(self.db).new_link(self.admin)
         client, _, _ = self.join(token)

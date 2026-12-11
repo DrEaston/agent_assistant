@@ -30,7 +30,7 @@ from urllib.parse import urlencode
 
 from core import errors
 from database import reset_current_user_id, set_current_user_id
-from . import clock
+from . import clock, source_policy
 
 API = "https://www.strava.com/api/v3"
 TOKEN_URL = "https://www.strava.com/oauth/token"
@@ -149,15 +149,15 @@ def http_json(url, method="GET", data=None, access_token="", opener=None):
         raise StravaError(f"Couldn't reach Strava: {exc.reason}") from None
 
 
-def oauth_state(user_id, secret):
+def oauth_state(user_id, secret, nonce=""):
     """A state for Strava's sign-in tied to the signed-in Dieter user, so the callback can't be replayed for another."""
-    payload = str(user_id or 0)
+    payload = f"{user_id or 0}:strava:{nonce}"
     signature = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{payload}:{signature}"
 
 
-def check_oauth_state(state, user_id, secret):
-    return bool(state and hmac.compare_digest(state, oauth_state(user_id, secret)))
+def check_oauth_state(state, user_id, secret, nonce=""):
+    return bool(state and hmac.compare_digest(state, oauth_state(user_id, secret, nonce)))
 
 
 class Sync:
@@ -227,15 +227,28 @@ class Sync:
             "client_id": self.client_id, "client_secret": self.client_secret, "code": code,
             "grant_type": "authorization_code"})
         athlete = payload.get("athlete") or {}
+        granted = {part.strip() for part in (scope or payload.get("scope", "")).split(",") if part.strip()}
+        if not {"read", "activity:read_all"}.issubset(granted):
+            raise StravaError("Strava did not grant read and activity:read_all access.")
         self.db.update_trainer_strava_tokens(
             athlete_id=athlete.get("id", ""), access_token=payload.get("access_token", ""),
             refresh_token=payload.get("refresh_token", ""), expires_at=payload.get("expires_at", 0),
-            scope=scope or payload.get("scope", ""))
+            scope=",".join(sorted(granted)))
         return payload
 
-    def disconnect(self):
-        """Forget the signed-in person's Strava tokens. Runs already in their log stay."""
-        self.db.clear_trainer_strava_tokens()
+    def disconnect(self, user_id=None):
+        """Revoke remotely when possible, then forget tokens. Runs already in the log stay."""
+        user_id = user_id or self.db._active_user_id()
+        profile = self.db.get_trainer_profile(user_id)
+        token = (dict(profile).get("strava_access_token") if profile else "") or ""
+        try:
+            if token:
+                self.call("https://www.strava.com/oauth/deauthorize", method="POST", token=token)
+        except Exception:
+            # Local disconnect must still stop imports when Strava cannot confirm revocation.
+            pass
+        finally:
+            self.db.clear_trainer_strava_tokens()
 
     # ------------------------------------------------------------ Strava access stopped working
 
@@ -348,6 +361,7 @@ class Sync:
         return fresh.get("access_token", "")
 
     def _store(self, user_id, activity, detail=None, needs_detail=False):
+        source_policy.require("strava", "store")
         payload = strava_activity_import_payload(activity, detail)
         merged = {**(activity or {}), **(detail or {})}
         linked = self._matching_coros(user_id, merged.get("start_date_local") or merged.get("start_date"),

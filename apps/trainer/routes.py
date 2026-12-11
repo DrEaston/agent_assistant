@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, recovery, rides, runpage, shoes, speed, strava
+from . import analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, recovery, rides, runpage, shoes, source_policy, speed, strava
 from .manifest import APP
 
 _state = {"db": None}
@@ -45,6 +45,8 @@ async def view_as(request: Request):
         return
     athlete_id = int(raw)
     if not coach.CoachStore(_state["db"]).full_view(athlete_id):
+        return
+    if not source_policy.user_allows(_state["db"], athlete_id, "coach"):
         return
     if request.method not in ("GET", "HEAD"):
         raise HTTPException(status_code=403, detail="You're viewing someone else's Trainer: it's read-only.")
@@ -1255,7 +1257,8 @@ def trainer_strava_connect(request: Request):
     if not client.configured():
         raise HTTPException(status_code=400, detail="Strava is not configured. Set STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET.")
     redirect_uri = os.getenv("STRAVA_REDIRECT_URI", "") or str(request.url_for("trainer_strava_callback"))
-    state = strava.oauth_state(get_current_user_id(), _strava_state_secret())
+    nonce = onboarding.Onboarding(_state["db"]).begin_oauth(get_current_user_id(), "strava")
+    state = strava.oauth_state(get_current_user_id(), _strava_state_secret(), nonce)
     return RedirectResponse(url=client.authorize_url(redirect_uri, state), status_code=303)
 
 
@@ -1266,10 +1269,17 @@ def trainer_strava_callback(code: str = "", scope: str = "", state: str = "", er
         raise HTTPException(status_code=400, detail=f"Strava authorization failed: {error}")
     if not code:
         raise HTTPException(status_code=400, detail="Missing Strava authorization code.")
-    if not strava.check_oauth_state(state, get_current_user_id(), _strava_state_secret()):
+    nonce = state.split(":", 3)[2] if state.count(":") >= 3 else ""
+    records = onboarding.Onboarding(_state["db"])
+    if not strava.check_oauth_state(state, get_current_user_id(), _strava_state_secret(), nonce) \
+            or not records.consume_oauth(get_current_user_id(), "strava", nonce):
         raise HTTPException(status_code=400, detail="Strava authorization state did not match.")
     try:
-        sync().connect(code, scope)
+        payload = sync().connect(code, scope)
+        records.connected(get_current_user_id(), "strava", (payload.get("athlete") or {}).get("id"))
+    except ValueError as exc:
+        sync().disconnect(get_current_user_id())
+        raise HTTPException(status_code=502, detail=f"Strava request failed: {exc}")
     except strava.StravaError as exc:
         raise HTTPException(status_code=502, detail=f"Strava request failed: {exc}")
     return RedirectResponse(url=BASE + "/log?strava_connected=1", status_code=303)
@@ -1278,7 +1288,9 @@ def trainer_strava_callback(code: str = "", scope: str = "", state: str = "", er
 @router.post(BASE + "/strava/disconnect")
 def trainer_strava_disconnect():
     """Disconnect the signed-in athlete's Strava."""
-    sync().disconnect()
+    user = get_current_user_id()
+    sync().disconnect(user)
+    onboarding.Onboarding(_state["db"]).revoked(user, "strava")
     return RedirectResponse(url=BASE + "/log", status_code=303)
 
 
@@ -1302,7 +1314,12 @@ def coros_callback(code: str = "", state: str = "", error: str = "", error_descr
         return back(BASE + "/log?problem=" + f"COROS: {error_description or error}"[:200].replace("&", " ") + "#coros")
     client = coros_client()
     try:
-        client.finish(get_current_user_id(), state, code)
+        tokens = client.finish(get_current_user_id(), state, code)
+        account_id = client.account_id(tokens)
+        onboarding.Onboarding(_state["db"]).connected(get_current_user_id(), "coros", account_id)
+    except ValueError as exc:
+        client.disconnect(get_current_user_id())
+        return back(BASE + "/log?problem=" + str(exc)[:200].replace("&", " ") + "#coros")
     except coros.CorosError as exc:
         return back(BASE + "/log?problem=" + str(exc)[:200].replace("&", " ") + "#coros")
     client.sync(get_current_user_id(), force=True)
@@ -1327,7 +1344,9 @@ def coros_test():
 
 @router.post(BASE + "/coros/disconnect")
 def coros_disconnect():
-    coros_client().disconnect(get_current_user_id())
+    user = get_current_user_id()
+    coros_client().disconnect(user)
+    onboarding.Onboarding(_state["db"]).revoked(user, "coros")
     return back(BASE + "/log#coros")
 
 
