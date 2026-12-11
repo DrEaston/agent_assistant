@@ -82,7 +82,44 @@ def _running(builds, now):
     return rows
 
 
-def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away=(), sessions=(), completed=(), now=None):
+def projected_work(reports, running, duration_estimates=None):
+    """Dependency-aware ordinal projection. No clock times are manufactured for queued work."""
+    duration_estimates = duration_estimates or {}
+    running_ids = {row.get("report_id") for row in running}
+    blocked, candidates = [], []
+    for report in reports:
+        row = dict(report)
+        row["id"] = int(row["id"])
+        deps = [int(n) for n in row.get("blocked_by") or []]
+        row["dependency_links"] = [{"id": n, "url": f"/apps/issues/{n}"} for n in deps]
+        row["url"] = f"/apps/issues/{row['id']}"
+        row["waiting_days"] = max(int(row.get("age_days") or 0), 0)
+        if deps or row.get("open_questions"):
+            row["reason"] = ("Waiting for " + ", ".join(f"#{n}" for n in deps)) if deps else "Waiting for an answer"
+            blocked.append(row)
+        else:
+            candidates.append(row)
+    candidates.sort(key=lambda r: (0 if r["id"] in running_ids else 1,
+                                   PRIORITY_RANK.get(r.get("priority"), 1), r["id"]))
+    for position, row in enumerate(candidates, 1):
+        runner = "codex" if row.get("execution_requirements") else "claude"
+        row["runner"] = "Codex on your PC" if runner == "codex" else "Claude or Codex"
+        row["position"], row["running"] = position, row["id"] in running_ids
+        row["estimate_minutes"] = duration_estimates.get(runner)
+        row["estimate_text"] = (f"roughly {row['estimate_minutes']} min (estimate)"
+                                if row["estimate_minutes"] else "duration unknown")
+        row["critical"] = any(row["id"] in (other.get("blocked_by") or []) for other in reports)
+    blocked.sort(key=lambda r: (-len(r.get("blocked_by") or []), -r["waiting_days"], r["id"]))
+    claude_running = sum(1 for row in running if row.get("runner") == "Claude")
+    codex_running = sum(1 for row in running if row.get("runner") == "Codex")
+    capacity = [f"Claude: {max(3 - claude_running, 0)} of 3 slots idle",
+                f"Codex: {'busy' if codex_running else 'idle if the PC worker is online'}"]
+    return {"projected": candidates, "blocked": blocked, "capacity": capacity,
+            "known_runners": sorted({r["runner"] for r in candidates})}
+
+
+def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away=(), sessions=(), completed=(),
+              reports=(), duration_estimates=None, now=None):
     """The three sections. builds: running Chat builds; for_you: For you items; questions: the Board's open
     questions ([{project_id, project, question, since}]); startables: add_startable items; away: projects whose
     work lives on his PC and have a next action ([{id, name, next, lives_label}]): Claude's builds can't reach them."""
@@ -121,7 +158,8 @@ def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away
     ready = ready[:3]
     done = [{"title": b.get("title") or "Chat", "runner": "Codex" if b.get("model") == "codex" else "Claude",
              "chat_url": f"/chat/{b['chat_id']}", "pull_request": b.get("pull_request")} for b in completed]
-    return {"running": running, "needs": needs, "needs_summary": _minutes_text(needs) if needs else "",
+    projection = projected_work(reports, running, duration_estimates) if reports else {"projected": [], "blocked": [], "capacity": [], "known_runners": []}
+    return {"running": running, "projection": projection, "needs": needs, "needs_summary": _minutes_text(needs) if needs else "",
             "ready": ready, "runs": list(runs), "pulls": [dict(p) for p in pulls],
             "away": [dict(a) for a in away], "done": done}
 

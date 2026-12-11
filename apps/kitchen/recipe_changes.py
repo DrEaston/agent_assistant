@@ -122,11 +122,16 @@ def history(db, recipe_id):
             continue
         if not fields:
             continue  # feedback that changed nothing
+        if fields == ["created_from"]:
+            out.append({"id": row["id"], "when": str(row.get("created_at") or "")[:16],
+                        "summary": row.get("summary") or "", "request": "", "fields": fields,
+                        "before": {}, "after": after, "diffs": [], "restorable": False})
+            continue
         out.append({"id": row["id"], "when": str(row.get("created_at") or "")[:16], "summary": row.get("summary") or "",
                     "request": row.get("user_message") or "", "fields": fields,
                     "before": {f: before.get(f, "") for f in fields}, "after": {f: after.get(f, "") for f in fields},
                     "diffs": [{"label": label, "lines": line_diff(before.get(f, ""), after.get(f, ""))}
-                              for f, label in FIELDS if f in fields]})
+                              for f, label in FIELDS if f in fields], "restorable": True})
     return out
 
 

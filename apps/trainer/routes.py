@@ -6,56 +6,28 @@ were removed in Nov 2026; Strava's connect/callback/disconnect endpoints are sti
 """
 
 import csv
+import contextvars
 import io
 import json
 import os
 from datetime import date, timedelta
 from pathlib import Path
 
-import contextvars
 import threading
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, recovery, rides, runpage, shoes, source_policy, speed, strava
+from . import analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, recovery, rides, runpage, shoes, speed, strava
 from .manifest import APP
 
 _state = {"db": None}
-VIEW_COOKIE = "trainer_view_as"
 _viewing = contextvars.ContextVar("trainer_viewing", default=None)
-# Pages that always belong to the person signed in, even while a coach is viewing an athlete's Trainer.
-OWN_PAGES = ("/apps/trainer/athletes", "/apps/trainer/my-coach", "/apps/trainer/coach-invite",
-             "/apps/trainer/coaching-links", "/apps/trainer/view-as", "/apps/trainer/strava/", "/strava/",
-             "/trainer-calendar/",
-             "/apps/trainer/injuries",
-             "/coach")   # the coach page and its forms: sending a workout works while viewing an athlete
-
-
-async def view_as(request: Request):
-    """Temporary full view (coach.FULL_VIEW_DAYS): a coach the owner allowed sees the owner's Trainer pages as the
-    owner, read-only. Nothing else changes: any other page or form stays the coach's own, and forms are refused."""
-    raw = request.cookies.get(VIEW_COOKIE, "")
-    path = request.url.path
-    if not raw.isdigit() or path.startswith(OWN_PAGES) or not get_current_user_id():
-        return
-    athlete_id = int(raw)
-    if not coach.CoachStore(_state["db"]).full_view(athlete_id):
-        return
-    if not source_policy.user_allows(_state["db"], athlete_id, "coach"):
-        return
-    if request.method not in ("GET", "HEAD"):
-        raise HTTPException(status_code=403, detail="You're viewing someone else's Trainer: it's read-only.")
-    name = coach.CoachStore(_state["db"])._name(athlete_id)
-    _viewing.set({"athlete_id": athlete_id, "name": name, "viewer_id": get_current_user_id()})
-    set_current_user_id(athlete_id)   # this request only (the sign-in middleware resets it afterwards)
-
-
-router = APIRouter(dependencies=[Depends(view_as)])
+router = APIRouter()
 _templates = ui.templates(Path(__file__).parent / "templates")
 BASE = "/apps/trainer"
 REPORT_URL = BASE + "/feedback"
@@ -763,7 +735,7 @@ def my_coach(request: Request, error: str = "", workout: str = "", day: str = ""
     invite_url = f"{str(request.base_url).rstrip('/')}{BASE}/coach-invite/{invite['token']}" if invite else ""
     return render("trainer_my_coach.html", title="My coach", current=BASE + "/my-coach", page_url=BASE + "/my-coach",
                   coaches=c.my_coaches(), workouts=workouts, invite=invite, invite_url=invite_url,
-                  has_model=bool(model.get("cs")), is_owner=c.is_owner(), full_view_days=coach.FULL_VIEW_DAYS,
+                  has_model=bool(model.get("cs")),
                   intensities=coach.INTENSITIES, error=error, pace_unit=_pace_unit(),
                   entry={"workout": workout, "day": day or clock.today().isoformat(), "coach_id": coach_id})
 
@@ -870,16 +842,6 @@ def _coach_home():
     return "/coach" if row and row["role"] == coach.PASSCODE_ROLE else BASE + "/athletes"
 
 
-def _athlete_model(athlete_id):
-    """The athlete's speed model, worked out for a coach. Only called while the athlete has full view on for
-    this coach (temporary; to be blocked for Strava-sourced data before Trainer is shared more widely)."""
-    token = set_current_user_id(athlete_id)
-    try:
-        return coach.athlete_model(_state["db"], athlete_id, races=plan.race_bests(store().settings()))
-    finally:
-        reset_current_user_id(token)
-
-
 @router.get(BASE + "/athletes")
 def my_athletes(request: Request, athlete: int = 0):
     """The coach's landing page: pick an athlete to open their profile, and send a workout."""
@@ -955,18 +917,6 @@ async def coach_send(request: Request):
     return back(f"/coach?sent={count}#sent")
 
 
-@router.post("/coach/view")
-def coach_view(request: Request, athlete_id: str = Form("")):
-    """Open the chosen athlete's Trainer, read-only (their full view for this coach)."""
-    if not athlete_id.isdigit() or not coaching().full_view(int(athlete_id)):
-        return coach_page(request, error="That athlete's page isn't open to you right now. Sign out and in again "
-                                         "with the passcode to renew it.")
-    response = back(BASE)
-    response.set_cookie(VIEW_COOKIE, athlete_id, max_age=12 * 3600, httponly=True, samesite="lax",
-                        secure=request.url.scheme == "https")
-    return response
-
-
 @router.get(BASE + "/athletes/open")
 def open_athlete(athlete: int = 0):
     return back(f"{BASE}/athletes/{athlete}" if athlete else _coach_home())
@@ -985,18 +935,9 @@ async def send_workout(request: Request):
 def athlete_page(request: Request, athlete_id: int, sent: str = ""):
     c = coaching()
     link, workouts = _coach(c.sent_to, athlete_id)
-    paces = []
-    if c.full_view(athlete_id):   # temporary: the athlete's own switch on My coach
-        model = _athlete_model(athlete_id)
-        paces = coach.pace_profile(model)
-        token = set_current_user_id(athlete_id)
-        try:
-            _fit(workouts, model)
-        finally:
-            reset_current_user_id(token)
     return render("trainer_athlete.html", title=link["name"], current=BASE + "/athletes",
                   page_url=f"{BASE}/athletes/{athlete_id}", athlete=link, workouts=workouts, sent=bool(sent),
-                  paces=paces, show_paces=bool(link["full_view_until"]), coach_home=_coach_home())
+                  paces=[], show_paces=False, coach_home=_coach_home())
 
 
 @router.post(BASE + "/athletes/{athlete_id}/prescribe")
@@ -1017,31 +958,6 @@ def withdraw_workout(athlete_id: int, prescription_id: int):
     _coach(coaching().withdraw, prescription_id)
     home = _coach_home()
     return back(home + "#sent" if home == "/coach" else f"{BASE}/athletes/{athlete_id}")
-
-
-@router.post(BASE + "/coaching-links/{link_id}/full-view")
-def full_view_switch(link_id: int, on: str = Form("")):
-    """The owner turns a coach's temporary full view on (for coach.FULL_VIEW_DAYS) or off."""
-    _coach(coaching().set_full_view, link_id, bool(on))
-    return back(BASE + "/my-coach#coaches")
-
-
-@router.post(BASE + "/athletes/{athlete_id}/view")
-def start_viewing(request: Request, athlete_id: int):
-    """A coach with full view opens the athlete's Trainer (read-only) until they tap Stop viewing."""
-    if not coaching().full_view(athlete_id):
-        raise HTTPException(status_code=403, detail="Full view isn't on for this athlete.")
-    response = back(BASE)
-    response.set_cookie(VIEW_COOKIE, str(athlete_id), max_age=12 * 3600, httponly=True, samesite="lax",
-                        secure=request.url.scheme == "https")
-    return response
-
-
-@router.post(BASE + "/view-as/stop")
-def stop_viewing():
-    response = back(_coach_home())
-    response.delete_cookie(VIEW_COOKIE)
-    return response
 
 
 # ---------------------------------------------------------------- Sunday check-in

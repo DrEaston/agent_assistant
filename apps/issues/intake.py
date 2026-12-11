@@ -67,7 +67,9 @@ def file_request(store, *, title, detail, area, source, create, add_to=None, new
         if int(add_to) not in match_ids:
             raise Invalid("add_to must name one of the active duplicate candidates.")
         store.db.append_app_feedback_report_action(int(add_to), "note", detail)
+        approvals = store.require_approvals(int(add_to), needs_ok, asked_by=source) if needs_ok else []
         return {"created": False, "merged_into": int(add_to), "matches": matches,
+                "pending_approval": [a["approval_class"] for a in approvals],
                 "message": f"Added to Studio report #{int(add_to)}; no new report was created."}
     if matches and not str(new_anyway or "").strip():
         return {"created": False, "matches": matches,

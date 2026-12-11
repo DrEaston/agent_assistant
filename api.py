@@ -48,13 +48,13 @@ from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normaliz
 from apps.kitchen import thanksgiving_archive
 from core import internal as core_internal, proxy as core_proxy, ui as core_ui
 from apps.kitchen.shopping import router as shopping
-from apps.trainer import coach as trainer_coach, coach_chat as trainer_coach_chat, connector as trainer_connector, \
-    routes as trainer_routes
+from apps.trainer import coach as trainer_coach, connector as trainer_connector, routes as trainer_routes
 from apps.trainer import invites as trainer_invites
 from apps.trainer import injuries as trainer_injuries
 from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
 from apps.kitchen import pages as kitchen_pages
+from apps.kitchen.cookbooks import CookbookStore
 from apps.launcher import today as today_page
 from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
 from apps.music import routes as music_routes
@@ -713,20 +713,13 @@ def is_passcode_coach(user):
 
 
 # What the passcode coach account may open. Anything else sends it back to its athletes.
-PASSCODE_COACH_PATHS = ("/apps/trainer/athletes", "/apps/trainer/view-as", "/apps/trainer/coaching-links",
+PASSCODE_COACH_PATHS = ("/apps/trainer/athletes", "/apps/trainer/coaching-links",
                         "/logout", "/coach", "/static/", "/favicon.ico")
 
 
 def passcode_coach_allowed(request):
     path = request.url.path
-    if path.startswith(PASSCODE_COACH_PATHS):
-        return True
-    # Full view (the athlete's switch on My coach): their Trainer pages, read-only (apps/trainer/routes.py view_as).
-    viewing = request.cookies.get(trainer_routes.VIEW_COOKIE, "").isdigit()
-    # Ask Dieter about the athlete they're viewing (apps/trainer/coach_chat.py checks full view on every message).
-    if viewing and path in ("/api/dieter/action", "/api/dieter/warm") and request.method == "POST":
-        return True
-    return path.startswith("/apps/trainer") and request.method in READ_ONLY_METHODS and viewing
+    return path.startswith(PASSCODE_COACH_PATHS)
 
 
 # Runners (friends invited to Dieter Trainer, apps/trainer/invites.py) open Trainer and nothing else of the household's
@@ -829,10 +822,7 @@ async def load_authenticated_user(request: Request, call_next):
             if request.url.path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
                 return JSONResponse({"detail": "This coach sign-in only opens the coach pages."}, status_code=403)
             return RedirectResponse(url="/coach", status_code=303)
-        # A runner who coaches someone may Ask Dieter about the athlete they're viewing (apps/trainer/coach_chat.py).
-        coach_asking = (path in ("/api/dieter/action", "/api/dieter/warm") and request.method == "POST"
-                        and request.cookies.get(trainer_routes.VIEW_COOKIE, "").isdigit())
-        if is_runner(user) and not path.startswith(RUNNER_PATHS) and not shared_recipe and not coach_asking:
+        if is_runner(user) and not path.startswith(RUNNER_PATHS) and not shared_recipe:
             if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
                 return JSONResponse({"detail": "Runner accounts open Dieter Trainer only."}, status_code=403)
             return RedirectResponse(url="/apps/trainer", status_code=303)
@@ -1644,7 +1634,9 @@ def shopping_meal_sources(meal_ids):
         title = item.get("title") or "Meal"
         text = ""
         if kind == "complete_meal" and item.get("source_id"):
-            meal = dict_from_row(db.get_recipe_complete_meal(item["source_id"]))
+            cookbook = CookbookStore(db)
+            allowed = cookbook.can_view("meal", item["source_id"])
+            meal = dict_from_row(db.get_recipe_complete_meal(item["source_id"])) if allowed else None
             if meal:
                 text = prepare_recipe_complete_meals([meal])[0].get("display_ingredients_text") or ""
         elif kind == "manual_item":
@@ -1656,8 +1648,11 @@ def shopping_meal_sources(meal_ids):
         else:
             text = "\n".join(component_shopping_text(component_id) for component_id in item["component_ids"]
                              if not isinstance(component_id, dict))
+        source_url = item.get("source_url") or ""
+        if kind == "complete_meal" and item.get("source_id") and not allowed:
+            source_url = ""
         sources.append({"id": item["id"], "title": title, "text": text,
-                        "url": item.get("source_url") or "", "status": item.get("status")})
+                        "url": source_url, "status": item.get("status")})
     return sources
 
 def shopping_pending_meals():
@@ -4770,22 +4765,6 @@ def dieter_chat_warm():
     return {"ok": True}
 
 
-def coach_view_reply(message, athlete_id):
-    """Ask Dieter for a coach viewing an athlete: read-only answers about the athlete. Not kept in the coach's chat
-    log or memory (it's the athlete's training, and their recovery words)."""
-    user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
-    try:
-        result = connector_run_as(user, lambda: trainer_coach_chat.answer(
-            db, athlete_id, message.content, message.conversation_history or [], message.page_url, message.page_title))
-    except Exception as exc:
-        core_errors.record("Ask Dieter (coach view)", exc)
-        return {"assistant_message": "Sorry, I lost my train of thought. Try that again?", "do": [],
-                "changed_fields": [], "model": "claude"}
-    core_conversations.add(db, user_id=get_current_user_id(), said="(coach view: not saved)", reply="",
-                           answered_by="claude coach view", page_url=message.page_url, page_title="")
-    return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [], "model": "claude"}
-
-
 def dieter_chat_reply(message):
     user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
     try:
@@ -4830,15 +4809,10 @@ def kitchen_recipe_restore(meal_id: int, change_id: int):
 @app.post("/api/dieter/action")
 def api_dieter_action(message: DieterActionMessage, request: Request):
     """Ask Dieter: answer, then save the exchange (core/conversations.py) so Claude can see what went wrong.
-    While he has restricted memories unlocked, the words aren't saved (they may repeat a restricted note).
-    A coach viewing an athlete's Trainer gets Ask Dieter about that athlete (apps/trainer/coach_chat.py)."""
-    if (message.page_url or "").startswith("/apps/trainer"):
-        athlete_id = trainer_coach_chat.viewing(db, request)
-        if athlete_id:
-            return coach_view_reply(message, athlete_id)
+    While he has restricted memories unlocked, the words aren't saved (they may repeat a restricted note)."""
     user_row = db.get_user_by_id(get_current_user_id()) if get_current_user_id() else None
-    if is_runner(user_row) or is_passcode_coach(user_row):  # only coach view's Ask Dieter, never the household's
-        return {"assistant_message": "Ask Dieter works here while you're viewing an athlete's Trainer.", "do": [],
+    if is_runner(user_row) or is_passcode_coach(user_row):
+        return {"assistant_message": "Ask Dieter isn't available to coach or runner accounts.", "do": [],
                 "changed_fields": [], "model": "none"}
     private = memory_connector.store().is_unlocked(message.memory_unlock)
     said = "(private: restricted memories were unlocked; not saved)" if private else message.content
@@ -5244,9 +5218,11 @@ def api_share_recipe_meal(meal_id: int, share: ShareIn, request: Request):
     target_user = dict_from_row(db.get_user_by_email(share.email))
     if not target_user:
         raise HTTPException(status_code=404, detail="No user with that email exists.")
-    permission = share.permission if share.permission in {"view", "edit"} else "view"
-    db.share_recipe("meal", meal_id, target_user["id"], permission)
-    return {"status": "success", "shared_with": target_user["email"], "permission": permission}
+    if share.permission != "view":
+        raise HTTPException(status_code=400, detail="Personal recipes are shared view-only.")
+    if not db.share_recipe("meal", meal_id, target_user["id"], "view"):
+        raise HTTPException(status_code=400, detail="Recipes can only be shared view-only with another active user.")
+    return {"status": "success", "shared_with": target_user["display_name"], "permission": "view"}
 
 
 @app.post("/api/recipes/components/{component_id}/share")
@@ -5259,9 +5235,11 @@ def api_share_recipe_component(component_id: int, share: ShareIn, request: Reque
     target_user = dict_from_row(db.get_user_by_email(share.email))
     if not target_user:
         raise HTTPException(status_code=404, detail="No user with that email exists.")
-    permission = share.permission if share.permission in {"view", "edit"} else "view"
-    db.share_recipe("component", component_id, target_user["id"], permission)
-    return {"status": "success", "shared_with": target_user["email"], "permission": permission}
+    if share.permission != "view":
+        raise HTTPException(status_code=400, detail="Personal recipes are shared view-only.")
+    if not db.share_recipe("component", component_id, target_user["id"], "view"):
+        raise HTTPException(status_code=400, detail="Recipes can only be shared view-only with another active user.")
+    return {"status": "success", "shared_with": target_user["display_name"], "permission": "view"}
 
 
 def share_project_with_email(project_id, email, permission, request):
@@ -5289,8 +5267,10 @@ def share_recipe_with_email(recipe_kind, recipe_id, email, permission, request):
     target_user = dict_from_row(db.get_user_by_email(email))
     if not target_user:
         raise HTTPException(status_code=404, detail="No user with that email exists.")
-    permission = permission if permission in {"view", "edit"} else "view"
-    db.share_recipe(recipe_kind, recipe_id, target_user["id"], permission)
+    if permission != "view":
+        raise HTTPException(status_code=400, detail="Personal recipes are shared view-only.")
+    if not db.share_recipe(recipe_kind, recipe_id, target_user["id"], "view"):
+        raise HTTPException(status_code=400, detail="Choose another active Kitchen account.")
     return target_user
 
 PROJECT_STARTER_TYPES = {
@@ -5728,7 +5708,7 @@ def coach_logout(request: Request):
         db.delete_session(hash_session_token(token))
     response = RedirectResponse(url="/coach", status_code=303)
     response.delete_cookie(COACH_COOKIE_NAME)
-    response.delete_cookie(trainer_routes.VIEW_COOKIE)
+    response.delete_cookie("trainer_view_as")  # clear the retired full-view cookie on older browsers
     return response
 
 
@@ -7037,11 +7017,32 @@ def kitchen_recipe_page(request: Request, meal_id: int):
     else:
         sections = [(None, meal["display_ingredients_text"].splitlines())]
     plan_item = next((row for row in planned_meal_rows() if row["source_id"] == meal_id), None)
+    cookbook = CookbookStore(db)
     return kitchen_pages.recipe_page(meal=meal, sections=sections, plan_item=plan_item,
                                      cooked=request.query_params.get("cooked") == "1",
                                      history=kitchen_recipe_changes.history(db, meal_id),
                                      pending_cards=kitchen_recipe_changes.pending_cards(db, meal_id),
-                                     restored=request.query_params.get("restored") == "1")
+                                     restored=request.query_params.get("restored") == "1",
+                                     lineage=cookbook.lineage("meal", meal_id),
+                                     cooking_note=cookbook.cooking_note("meal", meal_id),
+                                     note_history=cookbook.cooking_note_history("meal", meal_id))
+
+
+@app.post("/apps/recipes/meals/{meal_id}/cooking-note")
+def save_recipe_cooking_note(meal_id: int, note: str = Form("")):
+    """Save the active cook's private note for a recipe they can currently view."""
+    if not CookbookStore(db).save_cooking_note("meal", meal_id, note):
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}#my-note", status_code=303)
+
+
+@app.post("/apps/recipes/meals/{meal_id}/variations")
+def save_recipe_meal_variation(meal_id: int):
+    """Save a visible recipe as an independent copy owned by the active cook."""
+    copy_id = CookbookStore(db).copy_meal(meal_id)
+    if copy_id is None:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return RedirectResponse(url=f"/apps/recipes/meals/{copy_id}", status_code=303)
 
 
 @app.get("/apps/recipes/meals/{meal_id}/details")
@@ -7068,6 +7069,8 @@ def recipe_meal_detail_page(request: Request, meal_id: int):
             if section["key"] in BAKING_SECTION_LABELS
         },
         "change_log": change_log,
+        "recipe_shares": [dict(row) for row in db.get_recipe_shares("meal", meal_id)],
+        "lineage": CookbookStore(db).lineage("meal", meal_id),
         "cooked_prompt": request.query_params.get("cooked") == "1",
     })
     template = jinja_env.get_template("recipe_meal_detail.html")
@@ -7142,6 +7145,7 @@ def recipe_component_detail_page(request: Request, component_id: int):
             if section["key"] in BAKING_SECTION_LABELS
         },
         "change_log": change_log,
+        "recipe_shares": [dict(row) for row in db.get_recipe_shares("component", component_id)],
     })
     template = jinja_env.get_template("recipe_component_detail.html")
     html = template.render(context)
@@ -7298,6 +7302,8 @@ def save_selected_recipe_meal_form(
 @app.post("/apps/recipes/meal-plan/meals/{meal_id}/add")
 def add_complete_meal_to_plan_form(meal_id: int, next: str = Form("")):
     """Add a complete meal to the pending meal plan, then go back where you were (or to This week)."""
+    if not CookbookStore(db).can_view("meal", meal_id):
+        raise HTTPException(status_code=404, detail="Complete meal not found")
     meal = dict_from_row(db.get_recipe_complete_meal(meal_id))
     if not meal:
         raise HTTPException(status_code=404, detail="Complete meal not found")
@@ -7345,6 +7351,13 @@ def share_recipe_meal_form(
     return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}", status_code=303)
 
 
+@app.post("/apps/recipes/meals/{meal_id}/shares/{user_id}/delete")
+def unshare_recipe_meal_form(meal_id: int, user_id: int):
+    if not db.unshare_recipe("meal", meal_id, user_id):
+        raise HTTPException(status_code=403, detail="Only the owner can revoke an active share.")
+    return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}/details", status_code=303)
+
+
 @app.post("/apps/recipes/meal-plan/components/add")
 def add_component_meal_to_plan_form(
     meal_name: str = Form(""),
@@ -7387,6 +7400,13 @@ def share_recipe_component_form(
 ):
     """Share a recipe component from the detail page."""
     share_recipe_with_email("component", component_id, email, permission, request)
+    return RedirectResponse(url=f"/apps/recipes/components/{component_id}", status_code=303)
+
+
+@app.post("/apps/recipes/components/{component_id}/shares/{user_id}/delete")
+def unshare_recipe_component_form(component_id: int, user_id: int):
+    if not db.unshare_recipe("component", component_id, user_id):
+        raise HTTPException(status_code=403, detail="Only the owner can revoke an active share.")
     return RedirectResponse(url=f"/apps/recipes/components/{component_id}", status_code=303)
 
 

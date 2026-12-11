@@ -232,9 +232,9 @@ def post_question(question, user_id=None):
         print(f"Warning: could not post a Studio question to For you: {exc!r}")
 
 
-def answer_question(question_id, answer, user_id=None):
-    """Save his answer (store.answer) and take the question off For you."""
-    saved = store().answer(question_id, answer)
+def answer_question(question_id, answer, user_id=None, by="curtis"):
+    """Save an attributed answer and take the question off For you."""
+    saved = store().answer(question_id, answer, by=by)
     notify, user_id = _notify(), user_id or _user_id()
     if notify and user_id:
         try:
@@ -569,6 +569,12 @@ def _now_for(user, admin_user, for_you):
         except Exception as exc:  # one part's trouble never hides the rest
             print(f"Warning: the Now screen couldn't load {name}: {exc!r}")
             parts[name] = []
+    try:
+        parts["reports"] = store().reports("active")
+        parts["duration_estimates"] = chat_routes.builds().duration_estimates(user)
+    except Exception as exc:
+        print(f"Warning: the Now projection couldn't load: {exc!r}")
+        parts["reports"], parts["duration_estimates"] = [], {}
     return core_now.build_now(**parts)
 
 

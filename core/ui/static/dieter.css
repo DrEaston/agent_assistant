@@ -779,6 +779,12 @@ body:has(.landing), body:has(.share-page) { background: #0b0d10; padding-bottom:
 .timeline-bar-label { fill: #fff; font-size: 10px; font-weight: 700; pointer-events: none; }
 .timeline-marker { stroke: var(--ok-ink); stroke-width: 2; }
 .timeline-marker-label { fill: var(--ok-ink); font-size: 9px; }
+.work-projection { display: grid; gap: var(--s3); }
+.projection-flow { display: grid; gap: var(--s2); margin: 0; padding: 0; list-style: none; }
+.projection-item { position: relative; padding: var(--s3); border-left: .35rem solid var(--line); border-radius: var(--r-card); background: var(--panel-sunk); }
+.projection-item::before { content: counter(list-item); display: inline-grid; place-items: center; width: 1.5rem; height: 1.5rem; margin-right: var(--s2); border-radius: 50%; background: var(--panel); color: var(--muted); font-size: .75rem; font-weight: 700; }
+.projection-item.is-running { border-left-color: var(--accent); }
+.projection-capacity { padding-inline: var(--s3); }
 @media (prefers-color-scheme: dark) {
   .timeline-key-shipped, .timeline-build-shipped { --timeline-color: #60a5fa; }
   .timeline-key-checked, .timeline-build-checked { --timeline-color: #22d3ee; }

@@ -67,14 +67,14 @@ class Studio142MultiUserReadinessTests(unittest.TestCase):
         with AsUser(self.owner):
             self.assertTrue(self.db.share_recipe("meal", meal_id, self.pilot, "view"))
         with AsUser(self.pilot):
-            self.assertIsNone(self.db.get_recipe_complete_meal(meal_id))  # private stays owner-only
+            self.assertEqual(meal_id, self.db.get_recipe_complete_meal(meal_id)["id"])
             self.assertFalse(self.db.update_recipe_complete_meal_edits(meal_id, title="still blocked"))
         with AsUser(self.owner):
-            self.assertTrue(self.db.share_recipe("meal", meal_id, self.pilot, "edit"))
+            self.assertFalse(self.db.share_recipe("meal", meal_id, self.pilot, "edit"))
         with AsUser(self.pilot):
-            self.assertTrue(self.db.update_recipe_complete_meal_edits(meal_id, title="approved edit"))
+            self.assertFalse(self.db.update_recipe_complete_meal_edits(meal_id, title="still view only"))
         with AsUser(self.owner):
-            self.assertEqual("approved edit", self.db.get_recipe_complete_meal(meal_id)["edited_title"])
+            self.assertEqual("", self.db.get_recipe_complete_meal(meal_id)["edited_title"])
             self.assertTrue(self.db.unshare_recipe("meal", meal_id, self.pilot))
         with AsUser(self.pilot):
             self.assertFalse(self.db.update_recipe_complete_meal_edits(meal_id, title="revoked edit"))

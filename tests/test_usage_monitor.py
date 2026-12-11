@@ -202,6 +202,31 @@ class UsageMonitorTests(unittest.TestCase):
                                                 remaining_percent=None, reset_at=None, credit_balance=8,
                                                 credit_unit="credits"))
 
+    def test_studio_136_build_tokens_are_attributed_and_retries_replace_cumulative_values(self):
+        reading = {"provider": "openai", "runner": "codex_local", "session_id": "thread-1",
+                   "model": "codex", "source_kind": "codex_app_server", "input_tokens": 10,
+                   "cached_input_tokens": 4, "output_tokens": 2, "reasoning_tokens": 1}
+        first = self.monitor.record_build_usage(7, 1360, reading)
+        reading.update(input_tokens=18, output_tokens=5)
+        second = self.monitor.record_build_usage(7, 1360, reading)
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual((18, 5), (second["input_tokens"], second["output_tokens"]))
+        self.monitor.record_build_usage(7, 1360, dict(reading, session_id="thread-2", input_tokens=3))
+        self.assertEqual(2, len(self.monitor.build_usage(7, 1360)))
+        self.assertEqual([], self.monitor.build_usage(8, 1360))
+
+    def test_build_tokens_keep_missing_values_unknown_and_reject_private_shapes(self):
+        saved = self.monitor.record_build_usage(1, 2, {
+            "provider": "anthropic", "runner": "claude_cloud", "source_kind": "runner_unavailable",
+            "availability": "unavailable", "unavailable_reason": "Runner exposes no counters"})
+        self.assertIsNone(saved["input_tokens"])
+        self.assertEqual("", saved["session_id"])
+        for bad in ({"prompt": "private"}, {"input_tokens": -1}, {"input_tokens": 1.5}):
+            payload = {"provider": "openai", "runner": "codex_local", "session_id": "s",
+                       "source_kind": "codex_app_server", **bad}
+            with self.assertRaises(InvalidSnapshot):
+                self.monitor.record_build_usage(1, 2, payload)
+
 
 if __name__ == "__main__":
     unittest.main()

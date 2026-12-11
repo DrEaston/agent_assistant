@@ -29,6 +29,20 @@
 </div>
 {% endcall %}
 
+{% set projection = now.projection|default({"projected": [], "blocked": [], "capacity": [], "known_runners": []}) %}
+{% call ui.section("Projected work") %}
+<div class="work-projection" aria-label="Projected work in dependency order">
+  <p class="small muted">Order, not promised start times. Durations are rough historical estimates where available.</p>
+  {% if projection.projected %}<ol class="projection-flow">{% for item in projection.projected %}
+    <li class="projection-item{% if item.running %} is-running{% endif %}"><a href="{{ item.url }}"><strong>#{{ item.id }} {{ item.title }}</strong></a><div class="small muted">{{ "Running" if item.running else item.runner }} · {{ item.estimate_text }}{% if item.critical %} · Unblocks other work{% endif %}</div></li>
+  {% endfor %}</ol>{% else %}{{ ui.empty("No work is ready to project.") }}{% endif %}
+  <div class="small muted projection-capacity">Runner availability: {% if projection.capacity %}{{ projection.capacity|join(" · ") }}{% else %}none known{% endif %}.</div>
+</div>
+<div class="stack gap-above" aria-label="Blocked work"><strong>Blocked{% if projection.blocked %} · {{ projection.blocked|length }}{% endif %}</strong>
+{% if projection.blocked %}<div class="card flush">{% for item in projection.blocked %}<div class="list-row"><div class="grow stack"><a href="{{ item.url }}"><strong>#{{ item.id }} {{ item.title }}</strong></a><div class="small muted">{{ item.reason }} · waiting {{ item.waiting_days }} day{{ "s" if item.waiting_days != 1 }}</div>{% if item.dependency_links %}<div class="small">Depends on {% for dependency in item.dependency_links %}<a href="{{ dependency.url }}">#{{ dependency.id }}</a>{{ ", " if not loop.last }}{% endfor %}</div>{% endif %}</div></div>{% endfor %}</div>{% else %}<div class="small muted">Nothing is blocked.</div>{% endif %}
+</div>
+{% endcall %}
+
 {% call ui.section("Next up") %}
 {% if now.ready %}<div class="card flush">{% for s in now.ready %}<div class="list-row"><div class="grow stack"><strong>{{ loop.index }}. {{ s.title }}</strong><div class="small muted">{{ s.status }}{% if s.priority == 'high' %} · High priority{% endif %} · {{ s.runner }}{% if s.needs %} · Needs {{ s.needs }}{% endif %}</div></div></div>{% endfor %}</div>{% else %}{{ ui.empty("Nothing is queued after the current work.") }}{% endif %}
 {% endcall %}
