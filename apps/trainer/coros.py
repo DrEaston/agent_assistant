@@ -601,6 +601,9 @@ class Coros:
             add_to_log(self.db, user_id, row["label_id"], row["name"], run,
                        replaces=strava_copy(self.db, user_id, _local(run), FIT_SPORTS.get(run["sport"], "Workout")))
             added += 1
+        if added:
+            from . import baseline
+            baseline.refresh(self.db, user_id, today=today)
         if history and not self.history_left(user_id) and self.get(f"history_done_{user_id}") != "1":
             # The past is all in: work every run's summary out again now his easy pace is known (the first ones
             # read had nothing to compare with). speed.refresh does it a batch at a time.
@@ -780,8 +783,6 @@ def add_to_log(db, user_id, label_id, name, run, replaces=None):
     if kind == "Run" and run["records"]:
         speed._keep(db, user_id, str(label_id), local.date().isoformat(), fit.streams(run),
                     speed.easy_speed(db, user_id))
-    from . import baseline
-    baseline.refresh(db, user_id, today=local.date())
 
 
 def compare(db, user_id, label_id, run):
