@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from core.connector.tools import Tool, ToolError, ToolSet, site_url
 from database import get_current_user_id
 
-from . import clock, coach, injuries, labels, plan, recovery, routes, runpage, source_policy, speed, strava
+from . import activity_history, clock, coach, injuries, labels, plan, recovery, routes, runpage, source_policy, speed, strava
 
 CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools). Recovery check-ins: when you've asked how he's recovering
 (your first message in the conversation) and he answers, reply like a training partner: brief, warm, and ask one
@@ -477,8 +477,23 @@ def queue_for_labels(args):
     return {**result, "url": site_url("/apps/trainer/labels")}
 
 
+def history_coverage(args):
+    user = _user()
+    month = str(args.get("month") or "")
+    if month and (len(month) != 7 or month[4] != "-"):
+        raise ToolError("month must look like 2025-06")
+    result = activity_history.ActivityHistory(routes._state["db"]).coverage(user, month or None)
+    result["url"] = site_url("/apps/trainer/history/coverage" + (f"?month={month}" if month else ""))
+    return result
+
+
 def tools():
     return ToolSet("trainer", [
+        Tool("trainer_history_coverage", "Owned run history coverage",
+             "Monthly Strava versus COROS+Zepp run counts and matches. Pass month for its Strava-only and owned-only "
+             "dated lists. This is read-only and never replaces or deletes either source.",
+             history_coverage, {"month": {"type": "string", "description": "A month like 2025-06."}},
+             read_only=True),
         Tool("trainer_sync_status", "Is Strava syncing?",
              "Whether Strava is connected and live sync is on, recent Strava events and their outcome, how far the "
              "history import got, and the newest session in his log.", sync_status, {}, read_only=True),

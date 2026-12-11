@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, recovery, rides, runpage, shoes, speed, strava, zepp
+from . import activity_history, analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, recovery, rides, runpage, shoes, speed, strava, zepp
 from .manifest import APP
 
 _state = {"db": None}
@@ -58,6 +58,10 @@ def coros_client():
 
 def zepp_importer():
     return zepp.ZeppImporter(_state["db"])
+
+
+def history():
+    return activity_history.ActivityHistory(_state["db"])
 
 
 def _here(request, path):
@@ -1152,6 +1156,16 @@ def sync_now():
 def zepp_import_page():
     return render("trainer_zepp_import.html", title="Import Zepp history", current=BASE + "/log",
                   page_url=BASE + "/zepp/import", result=None, error="")
+
+
+@router.get(BASE + "/history/coverage")
+def history_coverage(month: str = ""):
+    user = get_current_user_id()
+    selected = month if len(month) == 7 and month[4] == "-" else ""
+    coverage = history().coverage(user, selected or None)
+    return render("trainer_history_coverage.html", title="History coverage", current=BASE + "/log",
+                  page_url=BASE + "/history/coverage", coverage=coverage,
+                  coros_status=coros_client().status(user), zepp_status=history().latest_import(user))
 
 
 @router.post(BASE + "/zepp/import")

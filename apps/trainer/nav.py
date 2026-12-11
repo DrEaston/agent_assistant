@@ -16,5 +16,7 @@ PAGES = [
          "(monday: that week's Monday).", "/apps/trainer/speed/{monday}", {"monday": "date"}),
     Page("trainer.week", "This week", "The planned week day by day: runs, strides, weights, Pilates.", "/apps/trainer/week"),
     Page("trainer.log", "Training log", "Every session from Strava and added by hand.", "/apps/trainer/log"),
+    Page("trainer.history_coverage", "History coverage", "Monthly Strava and owned-watch run coverage, with unmatched details.",
+         "/apps/trainer/history/coverage"),
     Page("trainer.usual", "Usual week", "His usual week, miles target and race times.", "/apps/trainer/usual"),
 ]
