@@ -5,7 +5,9 @@ import unittest
 from pathlib import Path
 
 from apps.kitchen.cookbooks import CookbookStore
-from apps.kitchen import recipe_changes
+from apps.kitchen import connector as kitchen_connector, recipe_changes
+from apps.kitchen.shopping import router as shopping
+from core.connector.tools import ToolError
 from database import Database, reset_current_user_id, set_current_user_id
 
 
@@ -144,6 +146,85 @@ class Studio144PersonalCookbooksTests(unittest.TestCase):
             self.assertEqual("", self.store.cooking_note("meal", meal_id))
             self.assertEqual([], self.store.cooking_note_history("meal", meal_id))
             self.assertFalse(self.store.save_cooking_note("meal", meal_id, "Cannot change after revocation"))
+
+    def test_studio_144_synthetic_two_cook_permission_and_compatibility_gate(self):
+        import api
+
+        old_db = api.db
+        old_shopping = dict(shopping._state)
+        self.addCleanup(setattr, api, "db", old_db)
+        self.addCleanup(shopping._state.update, old_shopping)
+        api.db = self.db
+        shopping.configure(
+            self.db,
+            meal_sources=api.shopping_meal_sources,
+            pending_meals=api.shopping_pending_meals,
+            component_sources=api.shopping_component_sources,
+        )
+
+        with AsUser(self.owner):
+            source_id = self.db.create_saved_recipe_meal(
+                "Synthetic roast", "2 carrots\n1 onion", "Roast until tender", "private"
+            )
+            private_id = self.db.create_saved_recipe_meal(
+                "Owner-only synthetic salad", "lettuce", "Toss", "private"
+            )
+            self.assertTrue(self.store.save_cooking_note("meal", source_id, "Owner note"))
+            self.assertEqual(
+                {source_id, private_id},
+                {row["id"] for row in self.db.get_recipe_complete_meals()},
+            )
+            shared = kitchen_connector.share_recipe(
+                {"recipe_id": source_id, "recipient_email": "pilot@example.com"}
+            )
+            self.assertEqual({"recipe_id": source_id, "shared_with": "Pilot", "permission": "view"}, shared)
+
+        with AsUser(self.pilot):
+            self.assertEqual(
+                [source_id], [row["id"] for row in self.db.get_recipe_complete_meals()]
+            )
+            self.assertIsNone(self.db.get_recipe_complete_meal(private_id))
+            self.assertEqual("", kitchen_connector.get_recipe({"recipe_id": source_id})["my_cooking_note"])
+            kitchen_connector.save_cooking_note({"recipe_id": source_id, "note": "Pilot note"})
+            variation_id = self.store.copy_meal(source_id)
+            self.assertTrue(
+                self.db.update_recipe_complete_meal_edits(
+                    variation_id, title="Pilot roast", ingredients_text="3 carrots"
+                )
+            )
+            self.db.add_recipe_change_log(
+                "meal", variation_id, "independent edit", "Changed pilot variation",
+                ["title", "ingredients_text"], {}, {}, "test",
+            )
+            plan_id = self.db.add_recipe_meal_plan_item(
+                "complete_meal", "Synthetic roast", source_id
+            )
+            before_revoke = api.shopping_meal_sources([plan_id])[0]
+            self.assertIn("carrots", before_revoke["text"])
+            self.assertTrue(before_revoke["url"].endswith(f"/{source_id}"))
+
+        with AsUser(self.owner):
+            self.assertEqual("Owner note", self.store.cooking_note("meal", source_id))
+            self.assertEqual("2 carrots\n1 onion", self.db.get_recipe_complete_meal(source_id)["ingredients_text"])
+            kitchen_connector.revoke_recipe_share(
+                {"recipe_id": source_id, "recipient_email": "pilot@example.com"}
+            )
+
+        with AsUser(self.pilot):
+            self.assertIsNone(self.db.get_recipe_complete_meal(source_id))
+            with self.assertRaises(ToolError):
+                kitchen_connector.get_recipe({"recipe_id": source_id})
+            after_revoke = api.shopping_meal_sources([plan_id])[0]
+            self.assertEqual("", after_revoke["text"])
+            self.assertEqual("", after_revoke["url"])
+            variation = self.db.get_recipe_complete_meal(variation_id)
+            self.assertEqual("Pilot roast", variation["edited_title"])
+            self.assertEqual("3 carrots", variation["edited_ingredients_text"])
+            self.assertEqual("Pilot roast", kitchen_connector.get_recipe({"recipe_id": variation_id})["title"])
+            self.assertEqual("Owner", self.store.lineage("meal", variation_id)["parent_owner_name"])
+            self.assertFalse(self.store.lineage("meal", variation_id)["parent_visible"])
+            self.assertEqual(2, len(recipe_changes.history(self.db, variation_id)))
+            self.assertEqual("", self.store.cooking_note("meal", source_id))
 
 
 if __name__ == "__main__":
