@@ -32,10 +32,12 @@ CAPABILITIES = {
                             "periods": {"rolling", "daily", "weekly", "monthly"}},
             "claude_code": {"label": "Claude Code", "usage_kinds": {"allowance"},
                             "periods": {"rolling", "daily", "weekly", "monthly"}},
+            "claude_duet": {"label": "Claude Duet", "usage_kinds": {"credit_spend"},
+                             "periods": {"credits"}, "separate_card": True},
             "api": {"label": "Anthropic API", "usage_kinds": {"api_spend"},
                     "periods": {"monthly"}},
         },
-        "unsupported": {"purchased_credits": "Not reported by the initial manual source."},
+        "unsupported": {"purchased_credits": "A remaining Claude credit balance is not shown."},
     },
     "google": {
         "label": "Gemini",

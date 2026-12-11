@@ -233,6 +233,21 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual("in 3 days 12 h", view["reset_countdown"])
         self.assertEqual("10 points under elapsed pace", view["pace_label"])
 
+    def test_studio_158_duet_reports_credit_through_connector_and_gets_its_own_card(self):
+        names = {tool["name"] for tool in connector.tools().list()}
+        self.assertIn("assistant_report_usage_snapshot", names)
+        saved = connector.report_usage_snapshot({
+            "provider": "anthropic", "product": "claude_duet", "usage_kind": "credit_spend",
+            "product_pool": "Claude Duet credit", "period_kind": "credits",
+            "spend_amount": 2, "currency": "USD", "reset_at": datetime.now().timestamp() + 86400,
+        })
+        self.assertTrue(saved["saved"])
+        page = self.client.get("/apps/assistant/usage").text
+        self.assertIn("<strong>Claude Duet</strong>", page)
+        self.assertIn("USD 2.0 used", page)
+        self.assertIn("Credit ends", page)
+        self.assertIn("Reported by connected agent", page)
+
     def test_usage_device_endpoint_authenticates_validates_and_rate_limits(self):
         device_user = self.db.create_user(f"device-{uuid.uuid4().hex[:8]}@example.com", "Device User", "x", "member")
         user_context = set_current_user_id(device_user)
