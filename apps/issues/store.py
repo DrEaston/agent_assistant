@@ -78,6 +78,11 @@ CREATE TABLE IF NOT EXISTS studio_report_order (
     after_json TEXT DEFAULT '[]',
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS studio_report_lanes (
+    report_id INTEGER PRIMARY KEY,
+    lane TEXT NOT NULL DEFAULT '',
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS studio_regressions (
     report_id INTEGER PRIMARY KEY,
     regression INTEGER DEFAULT 0,
@@ -344,9 +349,33 @@ class StudioStore:
             "SELECT requirements_json FROM studio_execution_requirements WHERE report_id = ?", (report["id"],)
         ).fetchone()
         report["execution_requirements"] = _loads(requirement[0], []) if requirement else []
+        lane = self._conn().execute(
+            "SELECT lane FROM studio_report_lanes WHERE report_id = ?", (report["id"],)
+        ).fetchone()
+        report["builder_lane"] = lane[0] if lane else ""
+        from core.chat import lanes
+        report["builder_lane_label"] = lanes.label(report["builder_lane"]) if lane else ""
         return report
 
     # ------------------------------------------------------------ changes
+
+    def set_builder_lane(self, report_id, lane):
+        """Durably reserve a report for one builder lane; blank restores normal scheduling."""
+        from core.chat import lanes
+
+        lane = str(lane or "").strip()
+        if lane and lane not in lanes.LANES:
+            raise Invalid("Unknown builder lane.")
+        self._conn().execute(
+            "INSERT INTO studio_report_lanes (report_id, lane, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "
+            "ON CONFLICT(report_id) DO UPDATE SET lane=excluded.lane, updated_at=CURRENT_TIMESTAMP",
+            (int(report_id), lane))
+        self._commit()
+
+    def builder_lane(self, report_id):
+        row = self._conn().execute(
+            "SELECT lane FROM studio_report_lanes WHERE report_id = ?", (int(report_id),)).fetchone()
+        return row[0] if row else ""
 
     def _active_build(self, report_id):
         """The report build whose immutable input must not be changed by a new note."""
