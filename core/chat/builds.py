@@ -327,10 +327,18 @@ class Builds:
         return {"phases": phases, "completed": len(phases) - len(remaining), "total": len(phases),
                 "next_phase": remaining[0]["phase_key"] if remaining else None}
 
+    def report_plan_complete(self, report_id):
+        """True when no registered phase remains (reports without structured plans are complete here)."""
+        return self.plan_progress(report_id)["next_phase"] is None
+
     def record_phase_reply(self, build_id, plan_phases=None, phases_completed=None, next_phase=None):
         """Register and validate ordered phase progress. Return an error instead of guessing."""
         build = self._row(build_id)
         if not build or not build.get("report_id"):
+            return ""
+        # A callback belongs to one build attempt. Once that attempt is stopped it may save
+        # branch details, but it must never advance shared plan state.
+        if build.get("status") == "stopped":
             return ""
         report_id = int(build["report_id"])
         if plan_phases:

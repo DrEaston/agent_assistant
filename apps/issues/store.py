@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS studio_questions (
     asked_by TEXT DEFAULT '',
     asked_at TEXT DEFAULT CURRENT_TIMESTAMP,
     answer TEXT DEFAULT '',
+    answered_by TEXT DEFAULT '',
     answered_at TEXT
 );
 CREATE TABLE IF NOT EXISTS studio_execution_requirements (
@@ -232,6 +233,8 @@ class StudioStore:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN action_label TEXT DEFAULT ''")
             if "destination_url" not in columns:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN destination_url TEXT DEFAULT ''")
+            if "answered_by" not in columns:
+                conn.execute("ALTER TABLE studio_questions ADD COLUMN answered_by TEXT DEFAULT ''")
             # Report #123 is local-model work and must wait for the separate GPU worker.
             conn.execute(
                 "INSERT INTO studio_execution_requirements (report_id, requirements_json, updated_at) "
@@ -814,17 +817,19 @@ class StudioStore:
             "SELECT * FROM studio_approval_requirements WHERE question_id = ?", (q["id"],)).fetchone()
         if approval and by != "curtis":
             raise Invalid("Only Curtis's recorded answer can satisfy this approval.")
-        self._conn().execute("UPDATE studio_questions SET answer = ?, answered_at = CURRENT_TIMESTAMP WHERE id = ?",
-                             (answer, q["id"]))
+        self._conn().execute(
+            "UPDATE studio_questions SET answer = ?, answered_by = ?, answered_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (answer, _clean(by, 40), q["id"]))
         if approval:
-            approved = answer.casefold().startswith("yes")
+            approved = bool(q["options"]) and answer == q["options"][0]
             self._conn().execute(
                 "UPDATE studio_approval_requirements SET state = ?, answer = ?, approved_by = ?, "
                 "answered_at = CURRENT_TIMESTAMP WHERE question_id = ?",
                 ("approved" if approved else "denied", answer, by, q["id"]))
         self._commit()
+        label = "Curtis" if by == "curtis" else (WHO.get(by, "") or _clean(by, 40) or "Assistant").title()
         self.db.append_app_feedback_report_action(q["report_id"], "answered",
-                                                  f"Q: {q['question']}\nCurtis: {answer}")
+                                                  f"Q: {q['question']}\n{label}: {answer}")
         left = self._conn().execute("SELECT count(*) FROM studio_questions WHERE report_id = ? AND answered_at IS NULL",
                                     (q["report_id"],)).fetchone()[0]
         report = self.report(q["report_id"])

@@ -714,6 +714,9 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                 sweep_idle(done["user_id"])
                 return {"ok": True, "status": done["status"]}
             says = str(body.get("report_status") or "").strip().lower()
+            # A runner cannot close a report while its registered plan still has work.
+            if says == "done" and not builds().report_plan_complete(done["report_id"]):
+                says = "in_progress"
             asked = None if says in ("done", "in_progress") else \
                 _ask_from_report_reply(done, body.get("reply"), body.get("question"))
             _apply_report_status(done, says, body.get("status_note"), asked, body.get("merged_pull_request"),
