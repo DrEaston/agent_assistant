@@ -102,6 +102,7 @@ Generated from `tests/studio_regressions.json`. Edit the manifest, then update t
 | #109 | `test` | `tests.test_studio.StudioTests.test_studio_109_last_answer_goes_to_the_next_for_you_item` |
 | #110 | `test` | `tests.test_codex_lane.CodexLaneTests.test_studio_110_claude_waits_when_weekly_usage_is_ahead` |
 | #111 | `test` | `tests.test_build_claims.GateTests.test_studio_111_overlapping_build_pauses_and_resumes` |
+| #112 | `test` | `tests.test_refresh_claude_usage.ClaudeUsageRefreshTests.test_studio_112_fresh_reading_skips_claude`<br>`tests.test_refresh_claude_usage.ClaudeUsageRefreshTests.test_studio_112_stale_reading_runs_smallest_claude_session_with_scoped_token` |
 | #113 | `test` | `tests.test_regressions.RegressionTests.test_studio_113_words_that_mean_it_used_to_work` |
 | #114 | `test` | `tests.test_studio.StartNowTests.test_studio_114_held_pull_request_closes_after_merge` |
 | #115 | `test` | `tests.test_build_stop_redirect.RouteTests.test_studio_115_build_chat_has_no_ask_dieter_control` |
