@@ -2774,6 +2774,8 @@ class Database:
 
     def get_recipe_complete_meals(self):
         """Get faithful complete-meal records copied from recipe cards."""
+        from apps.kitchen.cookbooks import CookbookStore
+        CookbookStore(self).sync()
         self.connect()
         cursor = self.conn.cursor()
         user_id = self._active_user_id()
@@ -2811,15 +2813,13 @@ class Database:
                 AND recipe_favorites.user_id = ?
             WHERE (
                 ? IS NULL
-                OR COALESCE(recipe_complete_meals.visibility, 'shared') = 'shared'
                 OR recipe_complete_meals.user_id = ?
                 OR recipe_shares.shared_with_user_id = ?
             )
-              AND (COALESCE(recipe_complete_meals.visibility, 'shared') != 'private' OR recipe_complete_meals.user_id = ?)
             ORDER BY recipe_complete_meals.updated_at DESC, recipe_complete_meals.id DESC
             """
             ,
-            (user_id, user_id, user_id, user_id, user_id, user_id, user_id),
+            (user_id, user_id, user_id, user_id, user_id, user_id),
         )
         meals = cursor.fetchall()
         self.close()
@@ -2827,6 +2827,8 @@ class Database:
 
     def get_recipe_complete_meal(self, meal_id):
         """Get one complete meal."""
+        from apps.kitchen.cookbooks import CookbookStore
+        CookbookStore(self).sync()
         self.connect()
         cursor = self.conn.cursor()
         user_id = self._active_user_id()
@@ -2865,13 +2867,11 @@ class Database:
             WHERE recipe_complete_meals.id = ?
               AND (
                 ? IS NULL
-                OR COALESCE(recipe_complete_meals.visibility, 'shared') = 'shared'
                 OR recipe_complete_meals.user_id = ?
                 OR recipe_shares.shared_with_user_id = ?
               )
-              AND (COALESCE(recipe_complete_meals.visibility, 'shared') != 'private' OR recipe_complete_meals.user_id = ?)
             """,
-            (user_id, user_id, user_id, meal_id, user_id, user_id, user_id, user_id),
+            (user_id, user_id, user_id, meal_id, user_id, user_id, user_id),
         )
         meal = cursor.fetchone()
         self.close()
@@ -3091,6 +3091,8 @@ class Database:
 
     def get_recipe_components(self):
         """Get analyzed meal components such as sides, mains, sauces, and toppings."""
+        from apps.kitchen.cookbooks import CookbookStore
+        CookbookStore(self).sync()
         self.connect()
         cursor = self.conn.cursor()
         user_id = self._active_user_id()
@@ -3117,15 +3119,13 @@ class Database:
                 AND recipe_favorites.user_id = ?
             WHERE (
                 ? IS NULL
-                OR COALESCE(recipe_components.visibility, 'shared') = 'shared'
                 OR recipe_components.user_id = ?
                 OR recipe_shares.shared_with_user_id = ?
             )
-              AND (COALESCE(recipe_components.visibility, 'shared') != 'private' OR recipe_components.user_id = ?)
             ORDER BY recipe_components.updated_at DESC, recipe_components.id DESC
             """
             ,
-            (user_id, user_id, user_id, user_id, user_id, user_id, user_id),
+            (user_id, user_id, user_id, user_id, user_id, user_id),
         )
         components = cursor.fetchall()
         self.close()
@@ -3133,6 +3133,8 @@ class Database:
 
     def get_recipe_component(self, component_id):
         """Get one analyzed meal component."""
+        from apps.kitchen.cookbooks import CookbookStore
+        CookbookStore(self).sync()
         self.connect()
         cursor = self.conn.cursor()
         user_id = self._active_user_id()
@@ -3160,13 +3162,11 @@ class Database:
             WHERE recipe_components.id = ?
               AND (
                 ? IS NULL
-                OR COALESCE(recipe_components.visibility, 'shared') = 'shared'
                 OR recipe_components.user_id = ?
                 OR recipe_shares.shared_with_user_id = ?
               )
-              AND (COALESCE(recipe_components.visibility, 'shared') != 'private' OR recipe_components.user_id = ?)
             """,
-            (user_id, user_id, user_id, component_id, user_id, user_id, user_id, user_id),
+            (user_id, user_id, user_id, component_id, user_id, user_id, user_id),
         )
         component = cursor.fetchone()
         self.close()
