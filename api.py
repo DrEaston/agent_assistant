@@ -48,8 +48,7 @@ from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normaliz
 from apps.kitchen import thanksgiving_archive
 from core import internal as core_internal, proxy as core_proxy, ui as core_ui
 from apps.kitchen.shopping import router as shopping
-from apps.trainer import coach as trainer_coach, coach_chat as trainer_coach_chat, connector as trainer_connector, \
-    routes as trainer_routes
+from apps.trainer import coach as trainer_coach, connector as trainer_connector, routes as trainer_routes
 from apps.trainer import invites as trainer_invites
 from apps.trainer import injuries as trainer_injuries
 from apps.trainer.strava import (  # noqa: E402
@@ -713,20 +712,13 @@ def is_passcode_coach(user):
 
 
 # What the passcode coach account may open. Anything else sends it back to its athletes.
-PASSCODE_COACH_PATHS = ("/apps/trainer/athletes", "/apps/trainer/view-as", "/apps/trainer/coaching-links",
+PASSCODE_COACH_PATHS = ("/apps/trainer/athletes", "/apps/trainer/coaching-links",
                         "/logout", "/coach", "/static/", "/favicon.ico")
 
 
 def passcode_coach_allowed(request):
     path = request.url.path
-    if path.startswith(PASSCODE_COACH_PATHS):
-        return True
-    # Full view (the athlete's switch on My coach): their Trainer pages, read-only (apps/trainer/routes.py view_as).
-    viewing = request.cookies.get(trainer_routes.VIEW_COOKIE, "").isdigit()
-    # Ask Dieter about the athlete they're viewing (apps/trainer/coach_chat.py checks full view on every message).
-    if viewing and path in ("/api/dieter/action", "/api/dieter/warm") and request.method == "POST":
-        return True
-    return path.startswith("/apps/trainer") and request.method in READ_ONLY_METHODS and viewing
+    return path.startswith(PASSCODE_COACH_PATHS)
 
 
 # Runners (friends invited to Dieter Trainer, apps/trainer/invites.py) open Trainer and nothing else of the household's
@@ -829,10 +821,7 @@ async def load_authenticated_user(request: Request, call_next):
             if request.url.path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
                 return JSONResponse({"detail": "This coach sign-in only opens the coach pages."}, status_code=403)
             return RedirectResponse(url="/coach", status_code=303)
-        # A runner who coaches someone may Ask Dieter about the athlete they're viewing (apps/trainer/coach_chat.py).
-        coach_asking = (path in ("/api/dieter/action", "/api/dieter/warm") and request.method == "POST"
-                        and request.cookies.get(trainer_routes.VIEW_COOKIE, "").isdigit())
-        if is_runner(user) and not path.startswith(RUNNER_PATHS) and not shared_recipe and not coach_asking:
+        if is_runner(user) and not path.startswith(RUNNER_PATHS) and not shared_recipe:
             if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
                 return JSONResponse({"detail": "Runner accounts open Dieter Trainer only."}, status_code=403)
             return RedirectResponse(url="/apps/trainer", status_code=303)
@@ -4770,22 +4759,6 @@ def dieter_chat_warm():
     return {"ok": True}
 
 
-def coach_view_reply(message, athlete_id):
-    """Ask Dieter for a coach viewing an athlete: read-only answers about the athlete. Not kept in the coach's chat
-    log or memory (it's the athlete's training, and their recovery words)."""
-    user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
-    try:
-        result = connector_run_as(user, lambda: trainer_coach_chat.answer(
-            db, athlete_id, message.content, message.conversation_history or [], message.page_url, message.page_title))
-    except Exception as exc:
-        core_errors.record("Ask Dieter (coach view)", exc)
-        return {"assistant_message": "Sorry, I lost my train of thought. Try that again?", "do": [],
-                "changed_fields": [], "model": "claude"}
-    core_conversations.add(db, user_id=get_current_user_id(), said="(coach view: not saved)", reply="",
-                           answered_by="claude coach view", page_url=message.page_url, page_title="")
-    return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [], "model": "claude"}
-
-
 def dieter_chat_reply(message):
     user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
     try:
@@ -4830,15 +4803,10 @@ def kitchen_recipe_restore(meal_id: int, change_id: int):
 @app.post("/api/dieter/action")
 def api_dieter_action(message: DieterActionMessage, request: Request):
     """Ask Dieter: answer, then save the exchange (core/conversations.py) so Claude can see what went wrong.
-    While he has restricted memories unlocked, the words aren't saved (they may repeat a restricted note).
-    A coach viewing an athlete's Trainer gets Ask Dieter about that athlete (apps/trainer/coach_chat.py)."""
-    if (message.page_url or "").startswith("/apps/trainer"):
-        athlete_id = trainer_coach_chat.viewing(db, request)
-        if athlete_id:
-            return coach_view_reply(message, athlete_id)
+    While he has restricted memories unlocked, the words aren't saved (they may repeat a restricted note)."""
     user_row = db.get_user_by_id(get_current_user_id()) if get_current_user_id() else None
-    if is_runner(user_row) or is_passcode_coach(user_row):  # only coach view's Ask Dieter, never the household's
-        return {"assistant_message": "Ask Dieter works here while you're viewing an athlete's Trainer.", "do": [],
+    if is_runner(user_row) or is_passcode_coach(user_row):
+        return {"assistant_message": "Ask Dieter isn't available to coach or runner accounts.", "do": [],
                 "changed_fields": [], "model": "none"}
     private = memory_connector.store().is_unlocked(message.memory_unlock)
     said = "(private: restricted memories were unlocked; not saved)" if private else message.content
@@ -5728,7 +5696,7 @@ def coach_logout(request: Request):
         db.delete_session(hash_session_token(token))
     response = RedirectResponse(url="/coach", status_code=303)
     response.delete_cookie(COACH_COOKIE_NAME)
-    response.delete_cookie(trainer_routes.VIEW_COOKIE)
+    response.delete_cookie("trainer_view_as")  # clear the retired full-view cookie on older browsers
     return response
 
 

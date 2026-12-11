@@ -159,7 +159,27 @@ def heartbeat(number, token, stop, every=60, post=None):
             pass
 
 
-def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline):
+def _codex_usage_payload(thread, params, outcome, started_at, ended_at=None):
+    """Translate only App Server's numeric cumulative counters; ignore all other event data."""
+    usage = params.get("tokenUsage") or {}
+    total = usage.get("total") or usage.get("totalTokenUsage") or {}
+    names = {"inputTokens": "input_tokens", "cachedInputTokens": "cached_input_tokens",
+             "outputTokens": "output_tokens", "reasoningOutputTokens": "reasoning_tokens"}
+    payload = {"provider": "openai", "runner": "codex_local", "session_id": thread,
+               "source_kind": "codex_app_server", "availability": "current",
+               "started_at": started_at, "ended_at": ended_at or time.time(), "outcome": outcome}
+    for source, target in names.items():
+        value = total.get(source)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            payload[target] = value
+    payload["duration_seconds"] = max(0, payload["ended_at"] - started_at)
+    model = params.get("model")
+    if isinstance(model, str) and model.strip():
+        payload["model"] = model.strip()[:100]
+    return payload
+
+
+def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, telemetry=None):
     """Drive one App Server turn and forward Dieter redirects while it runs."""
     sequence = 0
 
@@ -198,19 +218,33 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline):
     account = call("account/read", {"refreshToken": False}).get("account") or {}
     if account.get("type") != "chatgpt":
         raise RuntimeError("The Dieter bridge requires a ChatGPT sign-in")
+    started_at = time.time()
     thread = call("thread/start", {"cwd": str(worktree), "approvalPolicy": "never",
                                    "sandbox": "workspace-write"})["thread"]["id"]
     progress(f"Started Codex session {thread}")
     turn = call("turn/start", {"threadId": thread, "input": [text_input(prompt)]})["turn"]["id"]
     next_poll = 0
     pending = None
+    token_params = None
+
+    def finish(outcome):
+        if telemetry:
+            if token_params:
+                telemetry(_codex_usage_payload(thread, token_params, outcome, started_at))
+            else:
+                telemetry({"provider": "openai", "runner": "codex_local", "session_id": thread,
+                           "source_kind": "runner_unavailable", "availability": "unavailable",
+                           "unavailable_reason": "App Server supplied no token counters", "outcome": outcome,
+                           "started_at": started_at, "ended_at": time.time()})
+        return outcome
+
     while time.monotonic() < deadline:
         if pending is None and time.monotonic() >= next_poll:
             updates = poll()
             next_poll = time.monotonic() + 3
             if updates.get("stopped"):
                 request("turn/interrupt", {"threadId": thread, "turnId": turn})
-                return "stopped"
+                return finish("stopped")
             if updates.get("messages"):
                 pending = request("turn/steer", {"threadId": thread, "expectedTurnId": turn,
                                                   "input": [text_input(m) for m in updates["messages"]]})
@@ -223,10 +257,12 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline):
                 raise RuntimeError("Codex could not accept the redirect")
             pending = None
         params = event.get("params") or {}
+        if event.get("method") == "thread/tokenUsage/updated" and params.get("threadId") == thread:
+            token_params = params
         if event.get("method") == "turn/completed" and params.get("threadId") == thread:
             completed = params.get("turn") or {}
             if completed.get("id") == turn:
-                return "completed" if completed.get("status") == "completed" else "failed"
+                return finish("completed" if completed.get("status") == "completed" else "failed")
     request("turn/interrupt", {"threadId": thread, "turnId": turn})
     raise TimeoutError("Codex turn timed out")
 
@@ -254,9 +290,15 @@ def run_interactive(number, token, worktree, env, prompt, timeout):
 
         threading.Thread(target=read, daemon=True).start()
         try:
+            def telemetry(payload):
+                try:
+                    build_api(number, token, "/token-usage", payload)
+                except Exception:
+                    pass
+
             return interactive_turn(send, events.get, lambda: build_api(number, token, "/messages"),
                                     lambda line: build_api(number, token, body={"status": "working", "progress": line}),
-                                    worktree, prompt, time.monotonic() + timeout)
+                                    worktree, prompt, time.monotonic() + timeout, telemetry)
         finally:
             if child.poll() is None:
                 child.terminate()

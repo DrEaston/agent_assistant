@@ -320,42 +320,30 @@ class EnteredWorkoutTests(CoachStoreTests):
         self.assertGreater(fit["load"], 0)
 
 
-class FullViewTests(CoachStoreTests):
-    """Temporary full view: only Dieter's owner can give it, it ends by itself, and stopping coaching ends it."""
-
-    def test_only_the_owner_can_turn_it_on_and_it_ends_by_itself(self):
-        from datetime import date, timedelta
+class CoachGrantBoundaryTests(CoachStoreTests):
+    def test_studio_143_coach_grant_is_limited_and_revocation_is_immediate(self):
         self.link()
-        with As(self.athlete):
-            link_id = self.store.my_coaches()[0]["link_id"]
-            with self.assertRaises(PermissionError):
-                self.store.set_full_view(link_id, True)              # not the owner
-        conn = self.db.connect()
-        conn.execute("UPDATE users SET role = 'admin' WHERE id = ?", (self.athlete,))
-        conn.commit()
-        with As(self.athlete):
-            until = self.store.set_full_view(link_id, True)
-            self.assertEqual(until, (clock.today() + timedelta(days=coach.FULL_VIEW_DAYS)).isoformat())
-        with As(self.coach_user):
-            self.assertTrue(self.store.full_view(self.athlete))
-            self.assertFalse(self.store.full_view(self.athlete, today=clock.today() + timedelta(days=31)))
-        with As(self.other):
-            self.assertFalse(self.store.full_view(self.athlete))     # not their coach
-        with As(self.athlete):
-            self.store.set_full_view(link_id, False)
         with As(self.coach_user):
             self.assertFalse(self.store.full_view(self.athlete))
+            pid = self.store.prescribe(self.athlete, "2026-12-01", "Easy run", [{"reps": 1, "metres": 5000}])
         with As(self.athlete):
-            self.store.set_full_view(link_id, True)
+            link_id = self.store.my_coaches()[0]["link_id"]
             self.store.end(link_id)
+            self.assertEqual(self.store.my_coaches(), [])
         with As(self.coach_user):
-            self.assertFalse(self.store.full_view(self.athlete))     # stopping coaching ends it at once
+            self.assertEqual(self.store.my_athletes(), [])
+            with self.assertRaises(PermissionError):
+                self.store.sent_to(self.athlete)
+            with self.assertRaises(PermissionError):
+                self.store.prescribe(self.athlete, "2026-12-02", "Another", [{"reps": 1, "metres": 5000}])
+            with self.assertRaises(PermissionError):
+                self.store.withdraw(pid)
 
 
 class CoachPasscodeTests(CoachStoreTests):
-    """/coach: one shared passcode opens a coach account linked to Dieter's owner, with full view."""
+    """/coach: one shared passcode opens a coach account with the same limited coach grant."""
 
-    def test_passcode_links_the_coach_to_the_owner_with_full_view(self):
+    def test_passcode_links_the_coach_to_the_owner_without_full_view(self):
         conn = self.db.connect()
         conn.execute("UPDATE users SET role = 'admin' WHERE id = ?", (self.athlete,))
         conn.commit()
@@ -367,7 +355,7 @@ class CoachPasscodeTests(CoachStoreTests):
         with As(coach_id):
             athletes = self.store.my_athletes()
             self.assertEqual([a["athlete_id"] for a in athletes], [self.athlete])
-            self.assertTrue(self.store.full_view(self.athlete))
+            self.assertFalse(self.store.full_view(self.athlete))
             self.assertEqual(self.store.send_to_all("2026-12-01", "Miles", [{"reps": 6, "metres": 1609,
                                                                              "intensity": "threshold"}]), 1)
             self.assertEqual(self.store.sent_by_me()[0]["athlete"], "Curtis")
@@ -455,48 +443,7 @@ class CoachPageTests(unittest.TestCase):
         stranger = self.client_for(self.make_user("Stranger"))
         self.assertEqual(stranger.get(f"/apps/trainer/athletes/{athlete}").status_code, 403)
         # Full view is the owner's only, and not on by default
-        self.assertEqual(coaching.post(f"/apps/trainer/athletes/{athlete}/view").status_code, 403)
-
-    def test_temporary_full_view_is_read_only_and_owner_only(self):
-        athlete, coach_user = self.make_user("Owner"), self.make_user("Daniel")
-        conn = self.api.db.connect()
-        conn.execute("UPDATE users SET role = 'admin' WHERE id = ?", (athlete,))
-        conn.commit()
-        owner, daniel = self.client_for(athlete), self.client_for(coach_user)
-        owner.post("/apps/trainer/my-coach/invite")
-        token = owner.get("/apps/trainer/my-coach").text.split("/apps/trainer/coach-invite/")[1].split('"')[0]
-        daniel.post(f"/apps/trainer/coach-invite/{token}")
-        page = owner.get("/apps/trainer/my-coach").text
-        self.assertIn("Turn on full view", page)
-        link_id = page.split("/apps/trainer/coaching-links/")[1].split("/")[0]
-        owner.post(f"/apps/trainer/coaching-links/{link_id}/full-view", data={"on": "1"})
-        self.assertIn("View Owner", daniel.get(f"/apps/trainer/athletes/{athlete}").text)
-        # while full view is on (temporary), the coach's athlete page shows the paces Dieter picked
-        from unittest import mock
-        with mock.patch.object(coach, "athlete_model", return_value=dict(MODEL)):
-            daniel.post(f"/apps/trainer/athletes/{athlete}/prescribe",
-                        data={"day": "2026-12-01", "title": "Miles", "reps_0": "6", "metres_0": "1609",
-                              "intensity_0": "threshold"})
-            profile = daniel.get(f"/apps/trainer/athletes/{athlete}").text
-        self.assertIn(f"{speed.pace(4.5)}/mi", profile)                     # threshold in the pace table
-        self.assertIn(speed.clock(round(1609 / 4.5)), profile)              # the rep time on the sent workout
-        daniel.post(f"/apps/trainer/athletes/{athlete}/view")
-        week = daniel.get("/apps/trainer/week")
-        self.assertEqual(week.status_code, 200)
-        self.assertIn("Viewing Owner's Trainer, read-only", week.text)
-        # Read-only: forms are refused while viewing
-        self.assertEqual(daniel.post("/apps/trainer/sessions/add", data={"day": "2026-12-01", "kind": "easy"},
-                                     follow_redirects=False).status_code, 403)
-        # His own coach pages stay his
-        self.assertIn("Owner", daniel.get("/apps/trainer/athletes").text)
-        daniel.post("/apps/trainer/view-as/stop")
-        self.assertNotIn("read-only", daniel.get("/apps/trainer/week").text)
-        # Turned off: the cookie alone does nothing
-        owner.post(f"/apps/trainer/coaching-links/{link_id}/full-view")
-        self.assertNotIn(speed.clock(round(1609 / 4.5)), daniel.get(f"/apps/trainer/athletes/{athlete}").text)
-        daniel.cookies.set("trainer_view_as", str(athlete))
-        self.assertNotIn("Viewing Owner", daniel.get("/apps/trainer/week").text)
-
+        self.assertEqual(coaching.post(f"/apps/trainer/athletes/{athlete}/view").status_code, 404)
 
     def test_coach_page_behind_the_passcode(self):
         from unittest import mock
@@ -577,23 +524,14 @@ class CoachPageTests(unittest.TestCase):
             home = runner.get("/apps/trainer").text
             self.assertIn("New from your coach", home)
             self.assertIn(speed.clock(round(1609 / 4.5)), home)
-            # the coach opens his athlete page (read-only) and sees the pace Dieter picked
-            visitor.post("/coach/view", data={"athlete_id": str(athlete)})
-            viewing = visitor.get("/apps/trainer")
-            self.assertEqual(viewing.status_code, 200)
-            self.assertIn("Viewing Curtis's Trainer, read-only", viewing.text)
-            self.assertIn("Coming up from the coach", viewing.text)
-            self.assertIn(speed.clock(round(1609 / 4.5)), viewing.text)
-            self.assertNotIn("Put it on my plan", viewing.text)
-            # while still viewing, the coach page's forms keep working (they're the coach's own)
+            # The passcode coach remains limited to coach pages and cannot open the athlete's Trainer.
+            self.assertEqual(visitor.post("/coach/view", data={"athlete_id": str(athlete)}).status_code, 404)
+            self.assertEqual(visitor.get("/apps/trainer", follow_redirects=False).headers["location"], "/coach")
+            # The coach page's forms keep working.
             with mock.patch.object(coach_reader, "get_llm_provider", return_value=FakeAI(reply)):
                 again = visitor.post("/coach/send", follow_redirects=False,
                                      data={"day": day, "workout": "6x mile @ T w/ 90s jog"})
             self.assertEqual(again.status_code, 303, again.text[:200])
-            self.assertEqual(visitor.post("/coach/view", data={"athlete_id": str(athlete)},
-                                          follow_redirects=False).status_code, 303)
-            stopped = visitor.post("/apps/trainer/view-as/stop", follow_redirects=False)
-            self.assertEqual(stopped.headers["location"], "/coach")
         self.assertIn("New from Coach", runner.get("/").text)
 
     def test_coach_sign_in_never_replaces_your_own(self):

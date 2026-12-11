@@ -11,6 +11,18 @@
     return node;
   };
   const label = build => build.report_id ? `#${build.report_id}` : (build.project_id ? "Project" : build.outcome.replace("_", " "));
+  const usageText = build => {
+    const usage = build.token_usage || {}, names = [["input_tokens", "input"], ["cached_input_tokens", "cached input"],
+      ["cache_write_tokens", "cache write"], ["output_tokens", "output"], ["reasoning_tokens", "reasoning"]];
+    const counts = names.map(([key, name]) => `${name}: ${usage[key] == null ? "Not available" : usage[key].toLocaleString()}`).join("; ");
+    const sessions = (build.usage_sessions || []).map(session => {
+      const id = session.session_id ? ` session ${session.session_id.slice(0, 8)}` : "";
+      const model = session.model ? ` ${session.model}` : "";
+      const duration = session.duration_seconds == null ? "" : `, ${Math.round(session.duration_seconds)}s`;
+      return `${session.provider || "provider"}${model}, ${session.runner || "runner"}${id}${duration}`;
+    }).join("; ");
+    return `${counts}${sessions ? `. ${sessions}` : ". Usage: Not available"}`;
+  };
   function arrange(builds) {
     return ["codex", "claude"].map(runner => {
       const selected = builds.filter(build => build.runner === runner), rows = [];
@@ -46,6 +58,7 @@
         const bx = x(Math.max(build.start, start)), width = Math.max(x(Math.min(build.end, end)) - bx, 3);
         const by = ly + 20 + build.stack * (ROW + GAP);
         const link = el("a", { href: build.url, class: "timeline-build-link", "aria-label": `${label(build)}, ${build.outcome}` });
+        link.append(el("title", {}, `${label(build)} · ${usageText(build)}`));
         link.append(el("rect", { x: bx, y: by, width, height: ROW, class: `timeline-build timeline-build-${build.outcome}` }));
         if (width > 42) link.append(el("text", { x: bx + 5, y: by + 19, class: "timeline-bar-label" }, label(build)));
         svg.append(link);
@@ -56,7 +69,8 @@
       svg.append(el("line", { x1: mx, y1: 2, x2: mx, y2: TOP - 2, class: "timeline-marker" }));
       svg.append(el("text", { x: mx + 3, y: 9, class: "timeline-marker-label" }, `PR #${marker.pull_request}`));
     });
-    status.textContent = visible.length ? `${visible.length} build${visible.length === 1 ? "" : "s"} in view` : "No builds in this range.";
+    const total = visible.reduce((sum, build) => sum + Object.values(build.token_usage || {}).reduce((part, value) => part + (value || 0), 0), 0);
+    status.textContent = visible.length ? `${visible.length} build${visible.length === 1 ? "" : "s"} in view${total ? ` · ${total.toLocaleString()} attributable tokens` : " · token counts Not available"}` : "No builds in this range.";
   }
   root.querySelectorAll("[data-hours]").forEach(button => button.addEventListener("click", () => {
     hours = Number(button.dataset.hours); zoom = 1; pan = 0;
