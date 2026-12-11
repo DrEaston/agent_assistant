@@ -75,6 +75,20 @@
     </section>
   </div>
 
+  <section class="card gap-above" id="my-note" aria-labelledby="my-note-title">
+    <h2 id="my-note-title">My cooking note</h2>
+    <p class="small muted">Private to you, even when this recipe is shared.</p>
+    <form method="post" action="/apps/recipes/meals/{{ meal.id }}/cooking-note" class="stack gap-above">
+      <textarea name="note" rows="4" maxlength="4000" placeholder="What would you change next time?">{{ cooking_note }}</textarea>
+      <div><button type="submit">Save my note</button></div>
+    </form>
+    {% if note_history|length > 1 %}
+    <details class="small gap-above"><summary>Earlier notes</summary>
+      {% for entry in note_history[1:] %}<p><span class="muted">{{ entry.created_at }}</span><br>{{ entry.note or "(cleared)" }}</p>{% endfor %}
+    </details>
+    {% endif %}
+  </section>
+
   {% if history %}
   <section class="card gap-above" id="history" aria-labelledby="history-title">
     <h2 id="history-title">Recipe history</h2>
