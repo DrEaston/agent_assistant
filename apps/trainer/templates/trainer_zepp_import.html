@@ -1,0 +1,21 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Import Zepp history{% endblock %}
+{% block content %}
+{% call ui.page_header("Import Zepp history", crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer"), ("Log", "/apps/trainer/log")), tabs=tabs, current=current,
+    sub="Add runs from your own Zepp or Amazfit export without changing anything from Strava.") %}{% endcall %}
+<main class="wrap stack">
+  {% if error %}{% call ui.banner("warn") %}{{ error }}{% endcall %}{% endif %}
+  {% if result %}{% call ui.banner("ok") %}Imported {{ result.accepted }} runs. Skipped {{ result.skipped }} malformed rows.{% endcall %}
+    {% if result.recognized_not_imported %}<p class="small muted">Recognized but left alone for now: {{ result.recognized_not_imported|join(", ") }}.</p>{% endif %}
+  {% endif %}
+  {% call ui.section("Choose your export") %}
+  <form class="card stack" method="post" action="/apps/trainer/zepp/import" enctype="multipart/form-data">
+    <p>Upload the password-free export zip, or select its SPORT and HEARTRATE_AUTO CSV files. Other health tables are recognized but are not imported.</p>
+    <label>Zepp files <input type="file" name="files" accept=".zip,.csv,text/csv,application/zip" multiple required></label>
+    <p class="small muted">The upload is processed immediately and is not kept. Maximum upload: 25 MB.</p>
+    <button class="primary" type="submit">Import runs</button>
+  </form>
+  {% endcall %}
+</main>
+{% endblock %}
