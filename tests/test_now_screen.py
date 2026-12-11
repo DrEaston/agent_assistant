@@ -119,6 +119,30 @@ class TimelineTests(unittest.TestCase):
         self.assertIsNone(row["token_usage"]["reasoning_tokens"])
         self.assertEqual(2, len(row["usage_sessions"]))
 
+    def test_studio_147_duration_estimate_uses_completed_history(self):
+        ended = time.time()
+        build = self._build("codex")
+        self.builds._set(build, status="replied", created_at=ended - 600, updated_at=ended)
+        self.assertEqual(self.builds.duration_estimates(1)["codex"], 10)
+
+
+class ProjectedWorkTests(unittest.TestCase):
+    def test_studio_147_separates_ready_running_blocked_and_unknown_estimates(self):
+        data = now.build_now(builds=[{"chat_id": 1, "title": "Studio #7: Running", "status": "working", "model": "codex", "created_at": 1}],
+                             questions=[], for_you=[], startables=[], duration_estimates={"claude": 12}, reports=[
+            {"id": 7, "title": "Running", "priority": "normal", "blocked_by": [], "age_days": 1},
+            {"id": 8, "title": "Ready", "priority": "high", "blocked_by": [], "age_days": 2,
+             "execution_requirements": ["pc_repo"]},
+            {"id": 9, "title": "Blocked", "priority": "normal", "blocked_by": [7], "age_days": 5},
+        ], now=100)
+        projection = data["projection"]
+        self.assertEqual([item["id"] for item in projection["projected"]], [7, 8])
+        self.assertEqual(projection["projected"][0]["estimate_text"], "roughly 12 min (estimate)")
+        self.assertEqual(projection["projected"][1]["estimate_text"], "duration unknown")
+        self.assertEqual((projection["blocked"][0]["id"], projection["blocked"][0]["waiting_days"]), (9, 5))
+        self.assertEqual(projection["blocked"][0]["dependency_links"][0]["url"], "/apps/issues/7")
+        self.assertEqual(projection["capacity"], ["Claude: 3 of 3 slots idle", "Codex: busy"])
+
 
 class PageTests(unittest.TestCase):
     def test_page_renders_all_three_sections(self):
@@ -146,6 +170,8 @@ class PageTests(unittest.TestCase):
             self.assertIn(text, html)
         for text in ("Build timeline", "Last 2 h", "Last 6 h", "Today", "7 days", "Shipped", "Checked/closed",
                      "Asked Curtis", "Empty", "Failed", "/static/ui/dieter-timeline.js"):
+            self.assertIn(text, html)
+        for text in ("Projected work", "Order, not promised start times", "Blocked", "Runner availability"):
             self.assertIn(text, html)
         self.assertNotIn("Queue all", html)  # only one thing is ready
         self.assertNotIn("Start now", html)

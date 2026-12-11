@@ -1202,6 +1202,23 @@ class Builds:
                 "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed",
                 "idle_warning": self.setting(user_id, "idle_warning", "")}
 
+    def duration_estimates(self, user_id):
+        """Rough runner medians from recent completed builds; never promised start times."""
+        rows = self._conn().execute(
+            "SELECT model, updated_at - created_at AS seconds FROM dieter_chat_builds "
+            "WHERE user_id = ? AND status = 'replied' AND updated_at > created_at "
+            "AND updated_at - created_at BETWEEN 60 AND 14400 ORDER BY updated_at DESC LIMIT 60",
+            (int(user_id),)).fetchall()
+        grouped = {"claude": [], "codex": []}
+        for row in rows:
+            grouped["codex" if row["model"] == "codex" else "claude"].append(float(row["seconds"]) / 60)
+        estimates = {}
+        for runner, values in grouped.items():
+            if values:
+                values.sort()
+                estimates[runner] = max(1, round(values[len(values) // 2]))
+        return estimates
+
     def _count(self, where, params):
         return self._conn().execute(f"SELECT count(*) AS n FROM dieter_chat_builds WHERE {where} AND created_at > ?",
                                     (*params, time.time() - 86400)).fetchone()["n"]
