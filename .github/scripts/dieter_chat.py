@@ -150,6 +150,25 @@ def read_limit():
     """Did a failed run stop because the plan's usage limit was reached? Reads the action's output file."""
     if os.environ.get("CLAUDE_OUTCOME") == "success":
         return False, None
+
+
+def report_claude_token_availability(post=dieter):
+    """Claude's supported action output has no machine-readable token counters; record that fact once per run."""
+    outcome = os.environ.get("CLAUDE_OUTCOME")
+    if not outcome:
+        return False
+    runner = "claude_cloud" if os.environ.get("GITHUB_ACTIONS") == "true" else "claude_local"
+    payload = {"provider": "anthropic", "runner": runner, "source_kind": "runner_unavailable",
+               "availability": "unavailable", "unavailable_reason": "Runner exposes no token counters",
+               "outcome": outcome}
+    run_id = str(os.environ.get("GITHUB_RUN_ID") or "").strip()
+    if run_id:
+        payload["session_id"] = run_id
+    try:
+        post("POST", payload, "/token-usage")
+        return True
+    except Exception:
+        return False
     path = os.path.join(os.environ.get("RUNNER_TEMP", ""), "claude-execution-output.json")
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -159,6 +178,7 @@ def read_limit():
 
 
 def reply():
+    report_claude_token_availability()
     run_url = os.environ.get("RUN_URL", "")
     try:
         with open(REPLY_FILE, encoding="utf-8") as f:
