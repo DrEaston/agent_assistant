@@ -5212,9 +5212,11 @@ def api_share_recipe_meal(meal_id: int, share: ShareIn, request: Request):
     target_user = dict_from_row(db.get_user_by_email(share.email))
     if not target_user:
         raise HTTPException(status_code=404, detail="No user with that email exists.")
-    permission = share.permission if share.permission in {"view", "edit"} else "view"
-    db.share_recipe("meal", meal_id, target_user["id"], permission)
-    return {"status": "success", "shared_with": target_user["email"], "permission": permission}
+    if share.permission != "view":
+        raise HTTPException(status_code=400, detail="Personal recipes are shared view-only.")
+    if not db.share_recipe("meal", meal_id, target_user["id"], "view"):
+        raise HTTPException(status_code=400, detail="Recipes can only be shared view-only with another active user.")
+    return {"status": "success", "shared_with": target_user["display_name"], "permission": "view"}
 
 
 @app.post("/api/recipes/components/{component_id}/share")
@@ -5227,9 +5229,11 @@ def api_share_recipe_component(component_id: int, share: ShareIn, request: Reque
     target_user = dict_from_row(db.get_user_by_email(share.email))
     if not target_user:
         raise HTTPException(status_code=404, detail="No user with that email exists.")
-    permission = share.permission if share.permission in {"view", "edit"} else "view"
-    db.share_recipe("component", component_id, target_user["id"], permission)
-    return {"status": "success", "shared_with": target_user["email"], "permission": permission}
+    if share.permission != "view":
+        raise HTTPException(status_code=400, detail="Personal recipes are shared view-only.")
+    if not db.share_recipe("component", component_id, target_user["id"], "view"):
+        raise HTTPException(status_code=400, detail="Recipes can only be shared view-only with another active user.")
+    return {"status": "success", "shared_with": target_user["display_name"], "permission": "view"}
 
 
 def share_project_with_email(project_id, email, permission, request):
@@ -5257,8 +5261,10 @@ def share_recipe_with_email(recipe_kind, recipe_id, email, permission, request):
     target_user = dict_from_row(db.get_user_by_email(email))
     if not target_user:
         raise HTTPException(status_code=404, detail="No user with that email exists.")
-    permission = permission if permission in {"view", "edit"} else "view"
-    db.share_recipe(recipe_kind, recipe_id, target_user["id"], permission)
+    if permission != "view":
+        raise HTTPException(status_code=400, detail="Personal recipes are shared view-only.")
+    if not db.share_recipe(recipe_kind, recipe_id, target_user["id"], "view"):
+        raise HTTPException(status_code=400, detail="Choose another active Kitchen account.")
     return target_user
 
 PROJECT_STARTER_TYPES = {
@@ -7036,6 +7042,7 @@ def recipe_meal_detail_page(request: Request, meal_id: int):
             if section["key"] in BAKING_SECTION_LABELS
         },
         "change_log": change_log,
+        "recipe_shares": [dict(row) for row in db.get_recipe_shares("meal", meal_id)],
         "cooked_prompt": request.query_params.get("cooked") == "1",
     })
     template = jinja_env.get_template("recipe_meal_detail.html")
@@ -7110,6 +7117,7 @@ def recipe_component_detail_page(request: Request, component_id: int):
             if section["key"] in BAKING_SECTION_LABELS
         },
         "change_log": change_log,
+        "recipe_shares": [dict(row) for row in db.get_recipe_shares("component", component_id)],
     })
     template = jinja_env.get_template("recipe_component_detail.html")
     html = template.render(context)
@@ -7313,6 +7321,13 @@ def share_recipe_meal_form(
     return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}", status_code=303)
 
 
+@app.post("/apps/recipes/meals/{meal_id}/shares/{user_id}/delete")
+def unshare_recipe_meal_form(meal_id: int, user_id: int):
+    if not db.unshare_recipe("meal", meal_id, user_id):
+        raise HTTPException(status_code=403, detail="Only the owner can revoke an active share.")
+    return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}/details", status_code=303)
+
+
 @app.post("/apps/recipes/meal-plan/components/add")
 def add_component_meal_to_plan_form(
     meal_name: str = Form(""),
@@ -7355,6 +7370,13 @@ def share_recipe_component_form(
 ):
     """Share a recipe component from the detail page."""
     share_recipe_with_email("component", component_id, email, permission, request)
+    return RedirectResponse(url=f"/apps/recipes/components/{component_id}", status_code=303)
+
+
+@app.post("/apps/recipes/components/{component_id}/shares/{user_id}/delete")
+def unshare_recipe_component_form(component_id: int, user_id: int):
+    if not db.unshare_recipe("component", component_id, user_id):
+        raise HTTPException(status_code=403, detail="Only the owner can revoke an active share.")
     return RedirectResponse(url=f"/apps/recipes/components/{component_id}", status_code=303)
 
 
