@@ -67,7 +67,7 @@ class Studio142MultiUserReadinessTests(unittest.TestCase):
         with AsUser(self.owner):
             self.assertTrue(self.db.share_recipe("meal", meal_id, self.pilot, "view"))
         with AsUser(self.pilot):
-            self.assertIsNone(self.db.get_recipe_complete_meal(meal_id))  # private stays owner-only
+            self.assertEqual(meal_id, self.db.get_recipe_complete_meal(meal_id)["id"])
             self.assertFalse(self.db.update_recipe_complete_meal_edits(meal_id, title="still blocked"))
         with AsUser(self.owner):
             self.assertTrue(self.db.share_recipe("meal", meal_id, self.pilot, "edit"))

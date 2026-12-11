@@ -1,0 +1,109 @@
+"""Owned cookbook metadata and the single recipe access policy for Kitchen."""
+
+from database import get_current_user_id
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS recipe_cookbook_entries (
+    recipe_kind TEXT NOT NULL,
+    recipe_id INTEGER NOT NULL,
+    owner_user_id INTEGER NOT NULL REFERENCES users(id),
+    parent_kind TEXT,
+    parent_id INTEGER,
+    original_kind TEXT,
+    original_id INTEGER,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (recipe_kind, recipe_id)
+);
+CREATE INDEX IF NOT EXISTS recipe_cookbook_owner
+    ON recipe_cookbook_entries(owner_user_id, recipe_kind, recipe_id);
+CREATE TABLE IF NOT EXISTS recipe_cooking_notes (
+    recipe_kind TEXT NOT NULL,
+    recipe_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (recipe_kind, recipe_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS recipe_cooking_note_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipe_kind TEXT NOT NULL,
+    recipe_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+TABLES = {"meal": "recipe_complete_meals", "component": "recipe_components"}
+
+
+class CookbookStore:
+    def __init__(self, db):
+        self.db = db
+        self._ready = False
+
+    def _conn(self):
+        conn = self.db.connect()
+        if not self._ready:
+            conn.executescript(SCHEMA)
+            self._backfill(conn)
+            self.db._commit()
+            self._ready = True
+        return conn
+
+    @staticmethod
+    def _backfill(conn):
+        """Give legacy rows a deterministic owner without changing recipe content."""
+        fallback = conn.execute("SELECT MIN(id) FROM users").fetchone()[0]
+        if fallback is None:
+            return
+        for kind, table in TABLES.items():
+            conn.execute(
+                f"""INSERT OR IGNORE INTO recipe_cookbook_entries
+                    (recipe_kind, recipe_id, owner_user_id)
+                    SELECT ?, id, COALESCE(user_id, ?) FROM {table}""",
+                (kind, fallback),
+            )
+            conn.execute(f"UPDATE {table} SET user_id = ? WHERE user_id IS NULL", (fallback,))
+
+    def sync(self):
+        """Add ownership metadata for recipes created through existing import paths."""
+        conn = self._conn()
+        self._backfill(conn)
+        self.db._commit()
+
+    def owner(self, recipe_kind, recipe_id):
+        if recipe_kind not in TABLES:
+            return None
+        self.sync()
+        row = self._conn().execute(
+            """SELECT e.owner_user_id, u.display_name
+               FROM recipe_cookbook_entries e
+               JOIN users u ON u.id = e.owner_user_id
+               WHERE e.recipe_kind = ? AND e.recipe_id = ?""",
+            (recipe_kind, recipe_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def is_owner(self, recipe_kind, recipe_id, user_id=None):
+        user_id = get_current_user_id() if user_id is None else user_id
+        owner = self.owner(recipe_kind, recipe_id)
+        return bool(owner and user_id is not None and owner["owner_user_id"] == user_id)
+
+    def can_view(self, recipe_kind, recipe_id, user_id=None):
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None:
+            return True  # Compatibility for trusted single-user jobs without request context.
+        if self.is_owner(recipe_kind, recipe_id, user_id):
+            return True
+        return self._conn().execute(
+            """SELECT 1 FROM recipe_shares
+               WHERE recipe_kind = ? AND recipe_id = ? AND shared_with_user_id = ?""",
+            (recipe_kind, recipe_id, user_id),
+        ).fetchone() is not None
+
+    def can_copy(self, recipe_kind, recipe_id, user_id=None):
+        return self.can_view(recipe_kind, recipe_id, user_id)
+

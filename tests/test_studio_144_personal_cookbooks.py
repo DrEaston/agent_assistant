@@ -1,0 +1,69 @@
+"""Studio #144 owned cookbook foundation."""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from apps.kitchen.cookbooks import CookbookStore
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+class AsUser:
+    def __init__(self, user_id):
+        self.user_id = user_id
+
+    def __enter__(self):
+        self.token = set_current_user_id(self.user_id)
+
+    def __exit__(self, *_):
+        reset_current_user_id(self.token)
+
+
+class Studio144PersonalCookbooksTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "cookbooks.db"))
+        self.db.init()
+        self.owner = self.db.create_user("owner@example.com", "Owner", "x")
+        self.pilot = self.db.create_user("pilot@example.com", "Pilot", "x")
+        self.store = CookbookStore(self.db)
+
+    def tearDown(self):
+        if self.db.conn is not None:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def test_studio_144_owned_cookbooks_require_owner_or_explicit_share(self):
+        with AsUser(self.owner):
+            meal_id = self.db.create_saved_recipe_meal("Synthetic soup", "water", "warm")
+            self.store.sync()
+            self.assertTrue(self.store.is_owner("meal", meal_id))
+            self.assertEqual("Owner", self.store.owner("meal", meal_id)["display_name"])
+        with AsUser(self.pilot):
+            self.assertFalse(self.store.can_view("meal", meal_id))
+            self.assertEqual([], list(self.db.get_recipe_complete_meals()))
+            self.assertIsNone(self.db.get_recipe_complete_meal(meal_id))
+        with AsUser(self.owner):
+            self.assertTrue(self.db.share_recipe("meal", meal_id, self.pilot, "view"))
+        with AsUser(self.pilot):
+            self.assertTrue(self.store.can_view("meal", meal_id))
+            self.assertTrue(self.store.can_copy("meal", meal_id))
+            self.assertEqual(meal_id, self.db.get_recipe_complete_meal(meal_id)["id"])
+
+    def test_studio_144_legacy_recipes_get_deterministic_owner_metadata(self):
+        conn = self.db.connect()
+        conn.execute(
+            """INSERT INTO recipe_complete_meals
+               (source_group_id, title, status, user_id) VALUES (-99, 'Legacy synthetic', 'ready', NULL)"""
+        )
+        meal_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        self.db._commit()
+        self.store.sync()
+        self.assertEqual(self.owner, self.store.owner("meal", meal_id)["owner_user_id"])
+        self.assertEqual(self.owner, conn.execute(
+            "SELECT user_id FROM recipe_complete_meals WHERE id = ?", (meal_id,)
+        ).fetchone()[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
