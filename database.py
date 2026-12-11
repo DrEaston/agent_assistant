@@ -1179,10 +1179,10 @@ class Database:
         return changed
 
     def share_recipe(self, recipe_kind, recipe_id, shared_with_user_id, permission="view"):
-        """Share a recipe meal/component with another user."""
+        """Share a recipe meal/component view-only with a known, active user."""
         owner_user_id = self._active_user_id()
         table = {"meal": "recipe_complete_meals", "component": "recipe_components"}.get(recipe_kind)
-        if not table:
+        if not table or permission != "view" or not owner_user_id or shared_with_user_id == owner_user_id:
             return False
         self.connect()
         cursor = self.conn.cursor()
@@ -1191,6 +1191,13 @@ class Database:
             (recipe_id, owner_user_id),
         ).fetchone()
         if not owned:
+            self.close()
+            return False
+        recipient = cursor.execute(
+            "SELECT 1 FROM users WHERE id = ? AND status = 'active'",
+            (shared_with_user_id,),
+        ).fetchone()
+        if not recipient:
             self.close()
             return False
         cursor.execute(
@@ -1205,6 +1212,21 @@ class Database:
         self._commit()
         self.close()
         return True
+
+    def get_recipe_shares(self, recipe_kind, recipe_id):
+        """List safe attribution for a recipe's active shares, for its owner only."""
+        owner_user_id = self._active_user_id()
+        self.connect()
+        rows = self.conn.execute(
+            """SELECT s.shared_with_user_id, u.display_name
+               FROM recipe_shares s
+               JOIN users u ON u.id = s.shared_with_user_id
+               WHERE s.recipe_kind = ? AND s.recipe_id = ? AND s.owner_user_id = ?
+               ORDER BY lower(u.display_name), s.shared_with_user_id""",
+            (recipe_kind, recipe_id, owner_user_id),
+        ).fetchall()
+        self.close()
+        return rows
 
     def unshare_recipe(self, recipe_kind, recipe_id, shared_with_user_id):
         """Revoke a recipe share, but only when the active user owns it."""
@@ -2774,6 +2796,8 @@ class Database:
 
     def get_recipe_complete_meals(self):
         """Get faithful complete-meal records copied from recipe cards."""
+        from apps.kitchen.cookbooks import CookbookStore
+        CookbookStore(self).sync()
         self.connect()
         cursor = self.conn.cursor()
         user_id = self._active_user_id()
@@ -2811,15 +2835,13 @@ class Database:
                 AND recipe_favorites.user_id = ?
             WHERE (
                 ? IS NULL
-                OR COALESCE(recipe_complete_meals.visibility, 'shared') = 'shared'
                 OR recipe_complete_meals.user_id = ?
                 OR recipe_shares.shared_with_user_id = ?
             )
-              AND (COALESCE(recipe_complete_meals.visibility, 'shared') != 'private' OR recipe_complete_meals.user_id = ?)
             ORDER BY recipe_complete_meals.updated_at DESC, recipe_complete_meals.id DESC
             """
             ,
-            (user_id, user_id, user_id, user_id, user_id, user_id, user_id),
+            (user_id, user_id, user_id, user_id, user_id, user_id),
         )
         meals = cursor.fetchall()
         self.close()
@@ -2827,6 +2849,8 @@ class Database:
 
     def get_recipe_complete_meal(self, meal_id):
         """Get one complete meal."""
+        from apps.kitchen.cookbooks import CookbookStore
+        CookbookStore(self).sync()
         self.connect()
         cursor = self.conn.cursor()
         user_id = self._active_user_id()
@@ -2865,13 +2889,11 @@ class Database:
             WHERE recipe_complete_meals.id = ?
               AND (
                 ? IS NULL
-                OR COALESCE(recipe_complete_meals.visibility, 'shared') = 'shared'
                 OR recipe_complete_meals.user_id = ?
                 OR recipe_shares.shared_with_user_id = ?
               )
-              AND (COALESCE(recipe_complete_meals.visibility, 'shared') != 'private' OR recipe_complete_meals.user_id = ?)
             """,
-            (user_id, user_id, user_id, meal_id, user_id, user_id, user_id, user_id),
+            (user_id, user_id, user_id, meal_id, user_id, user_id, user_id),
         )
         meal = cursor.fetchone()
         self.close()
@@ -2894,19 +2916,12 @@ class Database:
             return
         updates.append("updated_at = CURRENT_TIMESTAMP")
         user_id = self._active_user_id()
-        params.extend((meal_id, user_id, user_id))
+        params.extend((meal_id, user_id))
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
             f"""UPDATE recipe_complete_meals SET {', '.join(updates)}
-                WHERE id = ? AND (
-                    user_id = ? OR EXISTS (
-                        SELECT 1 FROM recipe_shares
-                        WHERE recipe_kind = 'meal'
-                          AND recipe_id = recipe_complete_meals.id
-                          AND shared_with_user_id = ? AND permission = 'edit'
-                    )
-                )""",
+                WHERE id = ? AND user_id = ?""",
             params,
         )
         changed = cursor.rowcount > 0
@@ -3091,6 +3106,8 @@ class Database:
 
     def get_recipe_components(self):
         """Get analyzed meal components such as sides, mains, sauces, and toppings."""
+        from apps.kitchen.cookbooks import CookbookStore
+        CookbookStore(self).sync()
         self.connect()
         cursor = self.conn.cursor()
         user_id = self._active_user_id()
@@ -3117,15 +3134,13 @@ class Database:
                 AND recipe_favorites.user_id = ?
             WHERE (
                 ? IS NULL
-                OR COALESCE(recipe_components.visibility, 'shared') = 'shared'
                 OR recipe_components.user_id = ?
                 OR recipe_shares.shared_with_user_id = ?
             )
-              AND (COALESCE(recipe_components.visibility, 'shared') != 'private' OR recipe_components.user_id = ?)
             ORDER BY recipe_components.updated_at DESC, recipe_components.id DESC
             """
             ,
-            (user_id, user_id, user_id, user_id, user_id, user_id, user_id),
+            (user_id, user_id, user_id, user_id, user_id, user_id),
         )
         components = cursor.fetchall()
         self.close()
@@ -3133,6 +3148,8 @@ class Database:
 
     def get_recipe_component(self, component_id):
         """Get one analyzed meal component."""
+        from apps.kitchen.cookbooks import CookbookStore
+        CookbookStore(self).sync()
         self.connect()
         cursor = self.conn.cursor()
         user_id = self._active_user_id()
@@ -3160,13 +3177,11 @@ class Database:
             WHERE recipe_components.id = ?
               AND (
                 ? IS NULL
-                OR COALESCE(recipe_components.visibility, 'shared') = 'shared'
                 OR recipe_components.user_id = ?
                 OR recipe_shares.shared_with_user_id = ?
               )
-              AND (COALESCE(recipe_components.visibility, 'shared') != 'private' OR recipe_components.user_id = ?)
             """,
-            (user_id, user_id, user_id, component_id, user_id, user_id, user_id, user_id),
+            (user_id, user_id, user_id, component_id, user_id, user_id, user_id),
         )
         component = cursor.fetchone()
         self.close()
@@ -3189,19 +3204,12 @@ class Database:
             return
         updates.append("updated_at = CURRENT_TIMESTAMP")
         user_id = self._active_user_id()
-        params.extend((component_id, user_id, user_id))
+        params.extend((component_id, user_id))
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
             f"""UPDATE recipe_components SET {', '.join(updates)}
-                WHERE id = ? AND (
-                    user_id = ? OR EXISTS (
-                        SELECT 1 FROM recipe_shares
-                        WHERE recipe_kind = 'component'
-                          AND recipe_id = recipe_components.id
-                          AND shared_with_user_id = ? AND permission = 'edit'
-                    )
-                )""",
+                WHERE id = ? AND user_id = ?""",
             params,
         )
         changed = cursor.rowcount > 0

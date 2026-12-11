@@ -183,6 +183,16 @@ class ChatPageTests(unittest.TestCase):
         self.assertEqual(read["request"], "Add a dark mode toggle")
         self.assertIn("Add a dark mode toggle", [m["text"] for m in read["conversation"]])
 
+        usage_url = f"/chat/api/builds/{build_id}/token-usage"
+        self.assertEqual(anyone.post(usage_url, json={}).status_code, 401)
+        usage = anyone.post(usage_url, headers={"X-Dieter-Build": "build-secret"}, json={
+            "provider": "openai", "runner": "codex_local", "session_id": "thread-1",
+            "source_kind": "codex_app_server", "input_tokens": 12, "output_tokens": 3})
+        self.assertEqual(usage.status_code, 200)
+        self.assertEqual(anyone.post(usage_url, headers={"X-Dieter-Build": "build-secret"},
+                                     json={"provider": "openai", "runner": "codex_local",
+                                           "source_kind": "codex_app_server", "prompt": "no"}).status_code, 422)
+
         done = anyone.post(f"/chat/api/builds/{build_id}", headers={"X-Dieter-Build": "build-secret"},
                            json={"status": "replied", "reply": "Done: a toggle in Settings.", "pull_request": 120,
                                  "title": "Dark mode toggle", "tests_passed": True})

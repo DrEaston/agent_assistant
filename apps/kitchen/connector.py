@@ -5,6 +5,7 @@ from datetime import datetime
 from core.connector.tools import STRINGS, Tool, ToolError, ToolSet, site_url, text_list, whole_number
 
 from . import recipe_changes
+from .cookbooks import CookbookStore
 from .shopping import router as shopping
 
 
@@ -140,8 +141,38 @@ def get_recipe(args):
     recipe = local_library_recipe(shopping._state["db"], whole_number(args.get("recipe_id"), "recipe_id"))
     if not recipe:
         raise ToolError(f"There's no recipe {args.get('recipe_id')} in the library.")
-    return {"id": recipe["source_meal_id"], "title": recipe["name"], "ingredients": recipe["ingredients_text"],
-            "instructions": recipe["instructions_text"], "make_ahead": recipe.get("notes") or ""}
+    recipe_id = recipe["source_meal_id"]
+    return {"id": recipe_id, "title": recipe["name"], "ingredients": recipe["ingredients_text"],
+            "instructions": recipe["instructions_text"], "make_ahead": recipe.get("notes") or "",
+            "my_cooking_note": CookbookStore(shopping._state["db"]).cooking_note("meal", recipe_id)}
+
+
+def save_cooking_note(args):
+    db = shopping._state["db"]
+    recipe_id = whole_number(args.get("recipe_id"), "recipe_id")
+    store = CookbookStore(db)
+    if not store.save_cooking_note("meal", recipe_id, args.get("note") or ""):
+        raise ToolError(f"There's no recipe {recipe_id} in this cook's library.")
+    return {"recipe_id": recipe_id, "my_cooking_note": store.cooking_note("meal", recipe_id)}
+
+
+def share_recipe(args):
+    db = shopping._state["db"]
+    recipe_id = whole_number(args.get("recipe_id"), "recipe_id")
+    recipe = db.get_recipe_complete_meal(recipe_id)
+    target = db.get_user_by_email(str(args.get("recipient_email") or ""))
+    if not recipe or not target or not db.share_recipe("meal", recipe_id, target["id"], "view"):
+        raise ToolError("That recipe cannot be shared with that Kitchen account.")
+    return {"recipe_id": recipe_id, "shared_with": target["display_name"], "permission": "view"}
+
+
+def revoke_recipe_share(args):
+    db = shopping._state["db"]
+    recipe_id = whole_number(args.get("recipe_id"), "recipe_id")
+    target = db.get_user_by_email(str(args.get("recipient_email") or ""))
+    if not target or not db.unshare_recipe("meal", recipe_id, target["id"]):
+        raise ToolError("There is no owner-controlled share to revoke for that Kitchen account.")
+    return {"recipe_id": recipe_id, "revoked_for": target["display_name"]}
 
 
 def propose_recipe_change(args):
@@ -240,8 +271,21 @@ def tools():
              "Search the recipe library by words in the title (empty query lists them all).", search_recipes,
              {"query": {"type": "string"}}, read_only=True),
         Tool("kitchen_get_recipe", "Read a recipe",
-             "A library recipe's ingredients, instructions and make-ahead notes.", get_recipe,
+             "A library recipe's ingredients, instructions, make-ahead notes and this cook's private note.", get_recipe,
              {"recipe_id": {"type": "integer"}}, ("recipe_id",), read_only=True),
+        Tool("kitchen_save_cooking_note", "Save my cooking note",
+             "Save or replace this cook's private note for a visible recipe. It is never shared with other cooks.",
+             save_cooking_note, {"recipe_id": {"type": "integer"}, "note": {"type": "string"}},
+             ("recipe_id", "note")),
+        Tool("kitchen_share_recipe", "Share a recipe",
+             "Give one existing Kitchen account view-only access to a recipe the person owns, only when asked.",
+             share_recipe, {"recipe_id": {"type": "integer"}, "recipient_email": {"type": "string"}},
+             ("recipe_id", "recipient_email")),
+        Tool("kitchen_revoke_recipe_share", "Revoke recipe access",
+             "Immediately remove one Kitchen account's access to a recipe the person owns, only when asked.",
+             revoke_recipe_share,
+             {"recipe_id": {"type": "integer"}, "recipient_email": {"type": "string"}},
+             ("recipe_id", "recipient_email"), destructive=True),
         Tool("kitchen_propose_recipe_change", "Propose a recipe change",
              "Suggest a change to a library recipe. Nothing is saved: the person gets a review card (old and new "
              "lines) and saves it themselves. Give the full new text of each part you change.", propose_recipe_change,

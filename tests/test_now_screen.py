@@ -101,6 +101,24 @@ class TimelineTests(unittest.TestCase):
         self.assertTrue(by_id[running]["running"])
         self.assertEqual(by_id[running]["end"], now_at)
 
+    def test_studio_136_timeline_sums_distinct_sessions_and_keeps_unknowns(self):
+        from core.usage_monitor import UsageMonitor
+
+        build = self._build()
+        monitor = UsageMonitor(self.db)
+        base = {"provider": "openai", "runner": "codex_local", "source_kind": "codex_app_server"}
+        monitor.record_build_usage(1, build, dict(base, session_id="one", input_tokens=10,
+                                                  cached_input_tokens=5, output_tokens=2))
+        monitor.record_build_usage(1, build, dict(base, session_id="one", input_tokens=12,
+                                                  cached_input_tokens=6, output_tokens=3))
+        monitor.record_build_usage(1, build, dict(base, session_id="two", input_tokens=4, output_tokens=1))
+        row = self.builds.timeline(1)["builds"][0]
+        self.assertEqual((16, 6, 4), (row["token_usage"]["input_tokens"],
+                                     row["token_usage"]["cached_input_tokens"],
+                                     row["token_usage"]["output_tokens"]))
+        self.assertIsNone(row["token_usage"]["reasoning_tokens"])
+        self.assertEqual(2, len(row["usage_sessions"]))
+
     def test_studio_147_duration_estimate_uses_completed_history(self):
         ended = time.time()
         build = self._build("codex")

@@ -404,7 +404,7 @@ class StudioTests(unittest.TestCase):
                 self.assertIsNotNone(notify.item(admin, routes.question_key(asked["question_id"]))["done_at"])
                 report = connector.get_report({"report_id": report_id})
                 self.assertEqual(report["questions"][0]["answer"], "Own page")
-                self.assertIn("Curtis: Own page", report["history"][-2]["note"])
+                self.assertIn("Assistant: Own page", report["history"][-2]["note"])
                 with self.assertRaises(ToolError):
                     connector.answer({"question_id": asked["question_id"], "answer": "again"})
         finally:

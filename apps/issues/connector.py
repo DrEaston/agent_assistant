@@ -125,10 +125,13 @@ def open_questions(args):
 
 
 def answer(args):
-    """He answered a Studio question in a chat: save it (only what he said)."""
+    """Relay an answer from a chat without treating the assistant as Curtis."""
     _admin()
     question_id = whole_number(args.get("question_id"), "question_id")
-    saved = _store_call(lambda: routes.answer_question(question_id, args.get("answer")))
+    who = str(args.get("assistant") or "assistant").strip().lower()
+    if args.get("assistant") and who not in ASSISTANTS:
+        raise ToolError("assistant should be chatgpt or claude (who is relaying the answer).")
+    saved = _store_call(lambda: routes.answer_question(question_id, args.get("answer"), by=who))
     report = routes.store().report(saved["report_id"])
     return {"saved": True, "report": _brief(report), "questions_left_on_report": saved["left_on_report"],
             "claude_started": saved["build"]["started"], "waiting_its_turn": saved["build"]["queued"]}
@@ -401,7 +404,10 @@ def tools():
              "He answered a Studio question in this chat: save his answer, in his words. Only what he said; never "
              "answer for him.", answer,
              {"question_id": {"type": "integer", "description": "From studio_open_questions or studio_get_report."},
-              "answer": {"type": "string"}}, ("question_id", "answer")),
+              "answer": {"type": "string"},
+              "assistant": {"type": "string", "enum": list(ASSISTANTS),
+                            "description": "Who is relaying Curtis's words: you."}},
+             ("question_id", "answer", "assistant")),
         Tool("studio_review_put", "Create or update a phone review",
              "Create or replace a private Keep/Change review for a Studio report. It returns a destination_url; "
              "attach that URL and a short action_label with studio_ask so Curtis gets one clear phone task. "

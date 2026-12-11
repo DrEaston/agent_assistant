@@ -10,8 +10,7 @@ it, and the note the athlete chose to write. Nothing here reads Strava data for 
 out only when the athlete is the one signed in (`targets()` is called from the athlete's pages only).
 
 Tables (additive, created on first use):
-- tr_coach_links: athlete, coach (empty until the invite is accepted), invite token, status invited/active/ended,
-  and full_view_until: a temporary exception (see FULL_VIEW_DAYS).
+- tr_coach_links: athlete, coach (empty until the invite is accepted), invite token, and status invited/active/ended.
 - tr_prescriptions: one prescribed workout: athlete, coach, day, title, sets (JSON), coach's notes, status
   sent/accepted/declined/done, the plan session it became, the athlete's note back.
 
@@ -96,13 +95,6 @@ SPREAD = 0.015          # target range: +/- 1.5% of the target speed
 MAX_SETS = 6            # rows on the forms
 TOOL_MAX_SETS = 20      # sets Ask Dieter can score at once (10 x 300 m, each rep with its own time, is 10 sets)
 STATUSES = ("sent", "accepted", "declined", "done")
-FULL_VIEW_DAYS = 30     # Temporary, for building coach mode with a real coach: Dieter's owner (admin) can let one
-                        # coach see all of their Trainer pages read-only. It switches itself off after this many days.
-                        # This shows the owner's Strava-sourced runs to another person, which Strava's API terms
-                        # restrict; it is the owner's own call about their own data, and it is never offered to
-                        # other accounts.
-
-
 class Invalid(ValueError):
     pass
 
@@ -427,11 +419,6 @@ def _nudged(s, v):
     return s["metres"] / t if t > 0 else v
 
 
-def _live(until, today=None):
-    """The full-view end date if it hasn't passed, else ""."""
-    return until if until and until >= (today or clock.today()).isoformat() else ""
-
-
 # ------------------------------------------------------------ store
 
 
@@ -524,35 +511,12 @@ class CoachStore:
         rows = self._conn().execute("SELECT * FROM tr_coach_links WHERE athlete_id = ? AND status = 'active' "
                                     "ORDER BY accepted_at", (self._user(),)).fetchall()
         return [{"link_id": r["id"], "coach_id": r["coach_id"], "name": self._name(r["coach_id"]),
-                 "since": (r["accepted_at"] or "")[:10], "full_view_until": _live(r["full_view_until"])}
+                 "since": (r["accepted_at"] or "")[:10]}
                 for r in rows]
 
-    def is_owner(self, user_id=None):
-        row = self.db.get_user_by_id(user_id or self._user())
-        row = dict(row) if row else {}
-        return row.get("role") == "admin" and row.get("status", "active") == "active"
-
-    def set_full_view(self, link_id, on, today=None):
-        """The owner lets one of their coaches see all their Trainer pages, read-only, for FULL_VIEW_DAYS (or stops it)."""
-        me = self._user()
-        if not self.is_owner(me):
-            raise PermissionError("Full view is only for Dieter's owner, for now.")
-        until = ((today or clock.today()) + timedelta(days=FULL_VIEW_DAYS)).isoformat() if on else ""
-        cur = self._conn().execute("UPDATE tr_coach_links SET full_view_until = ? WHERE id = ? AND athlete_id = ? "
-                                   "AND status = 'active'", (until, link_id, me))
-        self._commit()
-        if not cur.rowcount:
-            raise Invalid("That coach isn't linked to you.")
-        return until
-
     def full_view(self, athlete_id, today=None):
-        """Whether the signed-in coach may see this athlete's whole Trainer right now (read-only)."""
-        me = get_current_user_id()
-        if not me or me == athlete_id:
-            return False
-        row = self._conn().execute("SELECT full_view_until FROM tr_coach_links WHERE athlete_id = ? AND coach_id = ? "
-                                   "AND status = 'active'", (athlete_id, me)).fetchone()
-        return bool(row and _live(row["full_view_until"], today) and self.is_owner(athlete_id))
+        """Full Trainer sharing was retired; coach grants expose prescriptions and replies only."""
+        return False
 
     def my_athletes(self):
         rows = self._conn().execute("SELECT * FROM tr_coach_links WHERE coach_id = ? AND status = 'active' "
@@ -564,8 +528,7 @@ class CoachStore:
                                           (r["athlete_id"], r["coach_id"])).fetchall():
                 counts[p["status"]] = counts.get(p["status"], 0) + 1
             out.append({"link_id": r["id"], "athlete_id": r["athlete_id"], "name": self._name(r["athlete_id"]),
-                        "since": (r["accepted_at"] or "")[:10], "counts": counts,
-                        "full_view_until": _live(r["full_view_until"]) if self.is_owner(r["athlete_id"]) else ""})
+                        "since": (r["accepted_at"] or "")[:10], "counts": counts})
         return out
 
     def coaches_athlete(self, athlete_id):
@@ -575,8 +538,7 @@ class CoachStore:
                                    "AND status = 'active'", (athlete_id, me)).fetchone()
         if not row:
             raise PermissionError("This athlete hasn't shared Trainer with you (or stopped sharing).")
-        return {"link_id": row["id"], "athlete_id": athlete_id, "name": self._name(athlete_id),
-                "full_view_until": _live(row["full_view_until"]) if self.is_owner(athlete_id) else ""}
+        return {"link_id": row["id"], "athlete_id": athlete_id, "name": self._name(athlete_id)}
 
     # -------------------------------------------------------- prescriptions
 
@@ -681,6 +643,11 @@ class CoachStore:
 
     def withdraw(self, prescription_id):
         """The coach takes back a workout the athlete hasn't answered yet."""
+        row = self._conn().execute("SELECT athlete_id FROM tr_prescriptions WHERE id = ? AND coach_id = ?",
+                                   (prescription_id, self._user())).fetchone()
+        if not row:
+            raise Invalid("Only a workout your athlete hasn't answered yet can be taken back.")
+        self.coaches_athlete(row["athlete_id"])
         cur = self._conn().execute("DELETE FROM tr_prescriptions WHERE id = ? AND coach_id = ? AND status = 'sent'",
                                    (prescription_id, self._user()))
         self._commit()
@@ -839,7 +806,7 @@ class CoachStore:
 
     def passcode_sign_in(self, passcode):
         """The shared coach account, ready to use, if the passcode is right; else None. On each sign-in the account
-        is linked to Dieter's owner as their coach, with full view for FULL_VIEW_DAYS from now."""
+        is linked to Dieter's owner as their coach with the same limited grant as every other coach."""
         passcode = str(passcode or "").strip()
         owner = self._owner()
         if not passcode or not PASSCODE_HASH or not owner or not _matches(passcode, PASSCODE_HASH):
@@ -851,15 +818,13 @@ class CoachStore:
             coach_id = self.db.create_user(PASSCODE_EMAIL, "Coach", _hash(secrets.token_urlsafe(32)), PASSCODE_ROLE)
         conn = self._conn()
         conn.execute("UPDATE users SET status = 'active', role = ? WHERE id = ?", (PASSCODE_ROLE, coach_id))
-        until = (clock.today() + timedelta(days=FULL_VIEW_DAYS)).isoformat()
         if conn.execute("SELECT 1 FROM tr_coach_links WHERE athlete_id = ? AND coach_id = ? AND status = 'active'",
                         (owner, coach_id)).fetchone():
-            conn.execute("UPDATE tr_coach_links SET full_view_until = ? WHERE athlete_id = ? AND coach_id = ? "
-                         "AND status = 'active'", (until, owner, coach_id))
+            pass
         else:
-            conn.execute("INSERT INTO tr_coach_links (athlete_id, coach_id, token, status, accepted_at, full_view_until) "
-                         "VALUES (?, ?, ?, 'active', CURRENT_TIMESTAMP, ?)",
-                         (owner, coach_id, secrets.token_urlsafe(18), until))
+            conn.execute("INSERT INTO tr_coach_links (athlete_id, coach_id, token, status, accepted_at) "
+                         "VALUES (?, ?, ?, 'active', CURRENT_TIMESTAMP)",
+                         (owner, coach_id, secrets.token_urlsafe(18)))
         self._commit()
         return coach_id
 

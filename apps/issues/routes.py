@@ -232,9 +232,9 @@ def post_question(question, user_id=None):
         print(f"Warning: could not post a Studio question to For you: {exc!r}")
 
 
-def answer_question(question_id, answer, user_id=None):
-    """Save his answer (store.answer) and take the question off For you."""
-    saved = store().answer(question_id, answer)
+def answer_question(question_id, answer, user_id=None, by="curtis"):
+    """Save an attributed answer and take the question off For you."""
+    saved = store().answer(question_id, answer, by=by)
     notify, user_id = _notify(), user_id or _user_id()
     if notify and user_id:
         try:

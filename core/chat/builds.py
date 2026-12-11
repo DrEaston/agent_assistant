@@ -17,6 +17,7 @@ import hmac
 import json
 import os
 import re
+import threading
 import time
 
 from database import get_current_user_id
@@ -257,6 +258,11 @@ def _find_branch(build_id, repo=None):
 
 
 class Builds:
+    # One reservation boundary for the in-process scheduler. Dieter uses one Python
+    # process and one shared SQLite connection; the conditional UPDATE below is the
+    # second guard against two simultaneous check-ins taking the same row.
+    _reservation_lock = threading.RLock()
+
     def __init__(self, db, chats, dispatch=None, pr_state=None, cancel=None, find_branch=None):
         self.why_not = []  # why the last Always on pick started nothing
         self.db = db
@@ -321,10 +327,18 @@ class Builds:
         return {"phases": phases, "completed": len(phases) - len(remaining), "total": len(phases),
                 "next_phase": remaining[0]["phase_key"] if remaining else None}
 
+    def report_plan_complete(self, report_id):
+        """True when no registered phase remains (reports without structured plans are complete here)."""
+        return self.plan_progress(report_id)["next_phase"] is None
+
     def record_phase_reply(self, build_id, plan_phases=None, phases_completed=None, next_phase=None):
         """Register and validate ordered phase progress. Return an error instead of guessing."""
         build = self._row(build_id)
         if not build or not build.get("report_id"):
+            return ""
+        # A callback belongs to one build attempt. Once that attempt is stopped it may save
+        # branch details, but it must never advance shared plan state.
+        if build.get("status") == "stopped":
             return ""
         report_id = int(build["report_id"])
         if plan_phases:
@@ -911,25 +925,42 @@ class Builds:
                 rows = self._conn().execute("SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
                                             "ORDER BY rank, id", (user_id,)).fetchall()
                 for row in rows:
-                    build = self._row(row["id"])
-                    if not self._report_may_start(build):
-                        continue
-                    if build["model"] != "codex" and self.can_run(build, "claude"):
-                        continue  # Claude can start this one itself
-                    if not self._worker_can_run(build, capabilities):
-                        continue
-                    if self.claim_blockers(user_id, self._claims_for(build), exclude=build["id"]):
-                        continue  # an overlapping build holds these files
-                    if build["project_id"]:
-                        work, _ = self.continue_work("project", build["project_id"], build["request"])
-                    else:
-                        work, _ = self.continue_work("chat", build["chat_id"], build["request"])
-                    self._set(row["id"], work_id=work["id"] if work else None, status="starting", created_at=time.time(),
-                              model="codex", claimed_by_worker=worker_id)
-                    return row["id"]
+                    if self._reserve_codex_build(row["id"], user_id, worker_id, capabilities):
+                        return row["id"]
             finally:
                 reset_current_user_id(token)
         return None
+
+    def _reserve_codex_build(self, build_id, user_id, worker_id, capabilities):
+        """Atomically recheck every gate and reserve one queued build for one worker.
+
+        Selection happens outside this boundary so workers may scan independently;
+        no decision made there is trusted when the reservation is written.
+        """
+        with self._reservation_lock:
+            build = self._row(build_id)
+            if build["status"] != "queued" or build["user_id"] != user_id:
+                return False
+            if self.codex_paused_until(user_id) or not self._report_may_start(build):
+                return False
+            if build["model"] != "codex" and self.can_run(build, "claude"):
+                return False  # the selected policy still assigns this to Claude
+            if not self._worker_can_run(build, capabilities):
+                return False
+            going = self.running(user_id)
+            if self._blocked(build, going):
+                return False
+            if build["project_id"]:
+                work, _ = self.continue_work("project", build["project_id"], build["request"])
+            else:
+                work, _ = self.continue_work("chat", build["chat_id"], build["request"])
+            now = time.time()
+            cur = self._conn().execute(
+                "UPDATE dieter_chat_builds SET work_id=?, status='starting', created_at=?, updated_at=?, "
+                "model='codex', claimed_by_worker=? WHERE id=? AND status='queued'",
+                (work["id"] if work else None, now, now, worker_id, build_id))
+            self.db._commit()
+            return cur.rowcount == 1
 
     def codex_work(self, capabilities=None):
         """checkin plus where the build runs: {"build": number or None, "repo": owner/repo, "" for Dieter's own}."""
@@ -956,7 +987,7 @@ class Builds:
             self._hand_to_codex(user_id)  # ahead of Claude's weekly pace: Codex takes the next one (Dec 9)
             return
         # One preference governs every source. Reservations move only while queued, never during active work.
-        if self.runner_preference(user_id) == "claude" or not self.codex_alive(user_id):
+        if self.background_runner(user_id) == "claude":
             self._conn().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE user_id = ? AND status = 'queued' "
                                  "AND model = 'codex'", (user_id,))
         else:
@@ -1529,6 +1560,23 @@ class Builds:
             "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
             "LEFT JOIN dieter_chats c ON c.id = b.chat_id WHERE b.user_id = ? AND b.created_at >= ? "
             "ORDER BY b.created_at", (int(user_id), since)).fetchall()
+        from core.usage_monitor import UsageMonitor
+
+        usage_monitor = UsageMonitor(self.db)
+        usage_by_build = {}
+        for usage in usage_monitor.store._conn().execute(
+                "SELECT * FROM build_token_usage WHERE user_id=? AND build_id IN "
+                "(SELECT id FROM dieter_chat_builds WHERE user_id=? AND created_at>=?) ORDER BY id",
+                (int(user_id), int(user_id), since)).fetchall():
+            usage_by_build.setdefault(usage["build_id"], []).append(dict(usage))
+
+        token_fields = ("input_tokens", "cached_input_tokens", "cache_write_tokens",
+                        "output_tokens", "reasoning_tokens")
+
+        def token_summary(sessions):
+            return {name: (sum(row[name] for row in sessions if row[name] is not None)
+                           if any(row[name] is not None for row in sessions) else None)
+                    for name in token_fields}
 
         def achieved(row):
             outcome = (row.get("outcome") or "").lower().replace("-", "_")
@@ -1552,18 +1600,32 @@ class Builds:
         for raw in rows:
             row = dict(raw)
             end = now if row["status"] in ("starting", "working") else (row["updated_at"] or row["created_at"])
+            sessions = usage_by_build.get(row["id"], [])
             builds.append({"id": row["id"], "chat_id": row["chat_id"],
                            "runner": "codex" if row["model"] == "codex" else "claude",
                            "start": row["created_at"], "end": max(end, row["created_at"] + 1),
                            "running": row["status"] in ("starting", "working"), "outcome": achieved(row),
                            "report_id": row["report_id"], "project_id": row["project_id"],
                            "pull_request": row["pull_request"], "title": row["title"] or "Chat",
-                           "url": f"/chat/{row['chat_id']}"})
+                           "url": f"/chat/{row['chat_id']}", "token_usage": token_summary(sessions),
+                           "usage_sessions": [{name: session.get(name) for name in
+                                               ("provider", "runner", "session_id", "model", "duration_seconds",
+                                                "outcome", "availability", "unavailable_reason", *token_fields)}
+                                              for session in sessions]})
         markers = [{"kind": "merge", "time": r["updated_at"], "pull_request": r["pull_request"]}
                    for r in (dict(x) for x in self._conn().execute(
                        "SELECT pull_request, updated_at FROM dieter_build_work WHERE user_id = ? AND state = 'merged' "
                        "AND updated_at >= ? AND pull_request IS NOT NULL ORDER BY updated_at", (int(user_id), since)))]
-        return {"now": now, "since": since, "builds": builds, "markers": markers}
+        reports = {}
+        for build in builds:
+            if not build["report_id"]:
+                continue
+            summary = reports.setdefault(str(build["report_id"]), {name: None for name in token_fields})
+            for name, value in build["token_usage"].items():
+                if value is not None:
+                    summary[name] = (summary[name] or 0) + value
+        return {"now": now, "since": since, "builds": builds, "markers": markers,
+                "report_token_usage": reports}
 
     def latest(self, chat_id):
         """This conversation's newest build, with its status in words (a run that never called back: didn't finish)."""

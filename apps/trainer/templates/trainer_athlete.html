@@ -14,20 +14,12 @@
     <tr><th>Effort</th><th class="num">Pace</th><th class="num">Typical rep</th></tr>
     {% for p in paces %}<tr><td>{{ p.effort }}</td><td class="num">{{ p.pace }}</td><td class="num">{{ p.rep or "–" }}</td></tr>{% endfor %}
   </table></div>
-  <p class="small muted">Worked out from {{ athlete.name }}'s own runs and race times. Shown while full view is on (until {{ athlete.full_view_until }}).</p>
   {% elif show_paces %}
   {{ ui.empty("Dieter can't set " ~ athlete.name ~ "'s paces yet: it needs a few hard runs or a race time.") }}
   {% else %}
   {{ ui.empty(athlete.name ~ "'s paces are private. " ~ athlete.name ~ " sees them on their own Trainer.") }}
   {% endif %}
   {% endcall %}
-
-  {% if athlete.full_view_until %}
-  <form method="post" action="/apps/trainer/athletes/{{ athlete.athlete_id }}/view" class="card stack">
-    <p class="small">Full view until {{ athlete.full_view_until }}: all of {{ athlete.name }}'s Trainer pages, read-only.</p>
-    <button type="submit">View {{ athlete.name }}'s Trainer</button>
-  </form>
-  {% endif %}
 
   {% call ui.section("Workouts sent") %}
   <p><a class="button primary" href="{{ coach_home }}?athlete={{ athlete.athlete_id }}#new">New workout</a></p>

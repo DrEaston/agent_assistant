@@ -33,19 +33,44 @@ class WorkerTests(unittest.TestCase):
             {"id": 3, "result": {"thread": {"id": "thread-42"}}},
             {"id": 4, "result": {"turn": {"id": "turn-42"}}},
             {"id": 5, "result": {}},
+            {"method": "thread/tokenUsage/updated", "params": {"threadId": "thread-42", "model": "gpt-codex",
+                "tokenUsage": {"total": {"inputTokens": 100, "cachedInputTokens": 80,
+                                           "outputTokens": 12, "reasoningOutputTokens": 7}}}},
             {"method": "turn/completed", "params": {"threadId": "thread-42",
                                                     "turn": {"id": "turn-42", "status": "completed"}}},
         ])
         notes = []
+        telemetry = []
         outcome = worker.interactive_turn(sent.append, lambda _: next(events),
                                           lambda: {"messages": ["Use the existing tests"]},
-                                          notes.append, worker.HOME, "Initial build", worker.time.monotonic() + 30)
+                                          notes.append, worker.HOME, "Initial build", worker.time.monotonic() + 30,
+                                          telemetry.append)
         self.assertEqual(outcome, "completed")
         self.assertEqual(notes, ["Started Codex session thread-42"])
         steer = sent[-1]
         self.assertEqual(steer["method"], "turn/steer")
         self.assertEqual(steer["params"]["expectedTurnId"], "turn-42")
         self.assertEqual(steer["params"]["input"][0]["text"], "Use the existing tests")
+        self.assertEqual((100, 80, 12, 7), tuple(telemetry[0][name] for name in
+                         ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens")))
+        self.assertEqual(("thread-42", "gpt-codex", "completed"),
+                         (telemetry[0]["session_id"], telemetry[0]["model"], telemetry[0]["outcome"]))
+
+    def test_missing_app_server_counters_are_reported_unavailable(self):
+        sent = []
+        events = iter([
+            {"id": 1, "result": {}}, {"id": 2, "result": {"account": {"type": "chatgpt"}}},
+            {"id": 3, "result": {"thread": {"id": "thread-no-counts"}}},
+            {"id": 4, "result": {"turn": {"id": "turn-1"}}},
+            {"method": "turn/completed", "params": {"threadId": "thread-no-counts",
+                                                       "turn": {"id": "turn-1", "status": "failed"}}},
+        ])
+        telemetry = []
+        outcome = worker.interactive_turn(sent.append, lambda _: next(events), lambda: {}, lambda line: None,
+                                          worker.HOME, "Build", worker.time.monotonic() + 30, telemetry.append)
+        self.assertEqual("failed", outcome)
+        self.assertEqual("unavailable", telemetry[0]["availability"])
+        self.assertNotIn("input_tokens", telemetry[0])
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
