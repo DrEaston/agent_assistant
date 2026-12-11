@@ -1,0 +1,34 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}History coverage{% endblock %}
+{% block content %}
+{% call ui.page_header("History coverage", crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer"), ("Log", "/apps/trainer/log")), tabs=tabs, current=current,
+    sub="Compare Strava with runs from your own COROS and Zepp history. Nothing here replaces or deletes a run.") %}
+  <a class="button quiet" href="/apps/trainer/zepp/import">Import Zepp history</a>
+{% endcall %}
+<main class="wrap stack">
+  {% if coros_status.connected and coros_status.history_left %}{% call ui.banner("info") %}COROS is still bringing in older history. Gaps may close as it finishes.{% endcall %}{% endif %}
+  {% if not coros_status.connected %}{% call ui.banner("warn") %}COROS is not connected, so owned coverage may be incomplete.{% endcall %}{% endif %}
+  {% if not zepp_status %}{% call ui.banner("info") %}No completed Zepp import is recorded yet.{% endcall %}
+  {% elif zepp_status.state != "complete" %}{% call ui.banner("warn") %}The latest Zepp import is {{ zepp_status.state }}; its coverage may be incomplete.{% endcall %}{% endif %}
+
+  {% call ui.section("Runs by month") %}
+  <div class="card flush">
+    <div class="list-row small muted"><span class="grow">Month</span><span class="num">Strava · owned · matched · Strava only · owned only</span></div>
+    {% for row in coverage.months %}
+    <a class="list-row" href="?month={{ row.month }}"><span class="grow">{{ row.month }}</span>
+      <span class="num small">{{ row.strava }} · {{ row.owned }} · {{ row.matched }} · {{ row.strava_only }} · {{ row.owned_only }}</span></a>
+    {% else %}<div class="list-row muted">No run history is indexed yet.</div>{% endfor %}
+  </div>
+  {% endcall %}
+
+  {% if coverage.selected_month %}{% call ui.section("Unmatched runs in " ~ coverage.selected_month) %}
+  <div class="card flush">
+    {% for row in coverage.unmatched %}
+    <div class="list-row"><span class="grow">{{ row.date }} · {{ row.source|upper }} · {{ row.match_state }}</span>
+      <span class="num small">{% if row.distance_m is not none %}{{ "%.1f"|format(row.distance_m / 1609.344) }} mi{% endif %}{% if row.elapsed_s is not none %} · {{ (row.elapsed_s / 60)|round|int }} min{% endif %}</span></div>
+    {% else %}<div class="list-row muted">Every indexed run in this month is matched.</div>{% endfor %}
+  </div>
+  {% endcall %}{% endif %}
+</main>
+{% endblock %}

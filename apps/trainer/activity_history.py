@@ -99,6 +99,81 @@ class ActivityHistory:
             "SELECT * FROM tr_source_activities WHERE user_id=? ORDER BY started_at, id", (user_id,)
         ).fetchall()
 
+    def coverage(self, user_id, month=None, owned_sources=("coros", "zepp"), comparison_source="strava"):
+        """Monthly run coverage plus optional unmatched detail, without changing source facts."""
+        self._sync_workout_facts(user_id, {comparison_source, *owned_sources})
+        self.recompute_matches(user_id, owned_sources, comparison_source)
+        conn = self._conn()
+        sources = {comparison_source, *owned_sources}
+        rows = [dict(row) for row in conn.execute(
+            "SELECT * FROM tr_source_activities WHERE user_id=? ORDER BY started_at, id", (user_id,)
+        ).fetchall() if row["source"] in sources and row["activity_type"] in RUN_TYPES]
+        by_id = {row["id"]: row for row in rows}
+        matched_ids = set()
+        comparison_month = {}
+        for match in conn.execute(
+                "SELECT left_activity_id, right_activity_id FROM tr_activity_matches "
+                "WHERE user_id=? AND matched=1", (user_id,)).fetchall():
+            if match["left_activity_id"] in by_id and match["right_activity_id"] in by_id:
+                pair = (by_id[match["left_activity_id"]], by_id[match["right_activity_id"]])
+                matched_ids.update(row["id"] for row in pair)
+                compared = next((row for row in pair if row["source"] == comparison_source), None)
+                if compared:
+                    for row in pair:
+                        comparison_month[row["id"]] = compared["started_at"][:7]
+        months = {}
+        for row in rows:
+            key = comparison_month.get(row["id"], row["started_at"][:7])
+            bucket = months.setdefault(key, {"month": key, "strava": 0, "owned": 0, "matched": 0,
+                                             "strava_only": 0, "owned_only": 0})
+            side = "strava" if row["source"] == comparison_source else "owned"
+            bucket[side] += 1
+            if row["id"] in matched_ids:
+                if side == "strava":
+                    bucket["matched"] += 1
+            else:
+                bucket[f"{side}_only"] += 1
+        result = {"months": [months[key] for key in sorted(months, reverse=True)]}
+        if month:
+            result["selected_month"] = month
+            result["unmatched"] = [
+                {"id": row["id"], "date": row["started_at"][:10], "source": row["source"],
+                 "distance_m": row["distance_m"], "elapsed_s": row["elapsed_s"],
+                 "match_state": "strava-only" if row["source"] == comparison_source else "owned-only"}
+                for row in rows if row["started_at"][:7] == month and row["id"] not in matched_ids
+            ]
+        return result
+
+    def _sync_workout_facts(self, user_id, sources):
+        """Bring legacy canonical-log rows into the source-neutral index used by coverage."""
+        conn = self._conn()
+        placeholders = ",".join("?" for _ in sources)
+        rows = conn.execute(
+            f"SELECT id, source, external_id, activity_type, started_at, distance_meters, "
+            f"elapsed_time_seconds FROM trainer_imported_workouts WHERE user_id=? AND source IN ({placeholders})",
+            (user_id, *sorted(sources)),
+        ).fetchall()
+        for row in rows:
+            if not row["started_at"]:
+                continue
+            try:
+                self.upsert_activity(
+                    user_id, row["source"], row["activity_type"], row["started_at"],
+                    external_id=row["external_id"], distance_m=row["distance_meters"],
+                    elapsed_s=row["elapsed_time_seconds"], imported_workout_id=row["id"],
+                    provenance={"canonical_log": True},
+                )
+            except (TypeError, ValueError):
+                continue
+
+    def latest_import(self, user_id, source="zepp"):
+        row = self._conn().execute(
+            "SELECT state, accepted_count, skipped_count, error_summary, updated_at "
+            "FROM tr_activity_import_jobs WHERE user_id=? AND source=? ORDER BY updated_at DESC, id DESC LIMIT 1",
+            (user_id, source),
+        ).fetchone()
+        return dict(row) if row else None
+
     def set_manual_match(self, user_id, first_activity_id, second_activity_id, matched=True):
         """Record an explicit link or unlink without changing either source fact."""
         first, second = sorted((int(first_activity_id), int(second_activity_id)))
