@@ -332,7 +332,7 @@ class WebhookPageTests(unittest.TestCase):
             conn = db.connect()
             conn.execute("UPDATE users SET role = 'admin' WHERE id = ?", (user,))
             conn.commit()
-            self.assertTrue(connector.ai_allowed(user))
+            self.assertTrue(connector.ai_allowed(user))  # Dieter-entered data is allowed; Strava data is not
             status = connector.sync_status({})
             self.assertEqual((status["strava_connected"], status["sessions_in_log"]), (False, 1))
             self.assertEqual(status["newest_session"]["title"], "Barre fusion 77")
@@ -831,6 +831,7 @@ class StrideTests(SyncTests):
         self.addCleanup(lambda: routes._state.update(db=saved))
         conn = self.db.connect()
         conn.execute("UPDATE users SET role = 'admin' WHERE id = ?", (self.user,))   # the owner: AI tools on
+        conn.execute("UPDATE trainer_imported_workouts SET source = 'coros' WHERE user_id = ?", (self.user,))
         conn.commit()
         picture = connector.speed_picture({"weeks": 8})
         self.assertEqual(len(picture["weeks"]), 8)

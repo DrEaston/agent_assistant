@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from core.connector.tools import Tool, ToolError, ToolSet, site_url
 from database import get_current_user_id
 
-from . import clock, coach, injuries, labels, plan, recovery, routes, runpage, speed, strava
+from . import clock, coach, injuries, labels, plan, recovery, routes, runpage, source_policy, speed, strava
 
 CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools). Recovery check-ins: when you've asked how he's recovering
 (your first message in the conversation) and he answers, reply like a training partner: brief, warm, and ask one
@@ -64,7 +64,8 @@ def ai_allowed(user_id):
     db = routes._state.get("db")
     row = db.get_user_by_id(user_id) if db and user_id else None
     row = dict(row) if row else {}
-    return row.get("role") == "admin" and row.get("status", "active") == "active"
+    return (row.get("role") == "admin" and row.get("status", "active") == "active"
+            and source_policy.user_allows(db, user_id, "ai"))
 
 
 def _user():

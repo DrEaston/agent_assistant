@@ -34,6 +34,8 @@ import urllib.request
 from datetime import date, datetime, timedelta
 from urllib.parse import urlencode, urlsplit
 
+from . import source_policy
+
 from . import fit
 
 MCP_URL = os.getenv("COROS_MCP_URL", "https://mcpus.coros.com/mcp")
@@ -356,6 +358,24 @@ class Coros:
             else:   # a new runner: his past comes from COROS too, newest first
                 self.put(f"since_{user_id}", (now - timedelta(days=HISTORY_DAYS)).isoformat(timespec="seconds"))
                 self.put(f"history_until_{user_id}", (now.date() - timedelta(days=RECENT_DAYS + 1)).isoformat())
+        return tokens
+
+    @staticmethod
+    def account_id(tokens):
+        direct = tokens.get("account_id") or tokens.get("user_id") or tokens.get("sub")
+        if direct:
+            return str(direct)
+        for key in ("id_token", "access_token"):
+            parts = str(tokens.get(key) or "").split(".")
+            if len(parts) != 3:
+                continue
+            try:
+                payload = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+                if payload.get("sub"):
+                    return str(payload["sub"])
+            except (ValueError, json.JSONDecodeError):
+                pass
+        return ""
 
     def _has_strava_history(self, user_id):
         from . import strava
@@ -401,10 +421,22 @@ class Coros:
 
     def disconnect(self, user_id):
         conn = self._conn()
-        conn.execute("DELETE FROM tr_coros_tokens WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM tr_coros_sync WHERE key IN (?, ?)",   # Strava brings them in again
-                     (f"since_{user_id}", f"history_until_{user_id}"))
-        self.db._commit()
+        row = self.connected(user_id)
+        try:
+            if row:
+                meta = self.server()
+                endpoint = meta.get("revocation_endpoint")
+                if endpoint:
+                    self.call(endpoint, "POST", form={"token": row["refresh_token"] or row["access_token"],
+                                                       "client_id": row["client_id"]})
+        except Exception:
+            # Local disconnect still stops imports when the provider cannot confirm revocation.
+            pass
+        finally:
+            conn.execute("DELETE FROM tr_coros_tokens WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM tr_coros_sync WHERE key IN (?, ?)",   # Strava brings them in again
+                         (f"since_{user_id}", f"history_until_{user_id}"))
+            self.db._commit()
 
     def _access(self, user_id, force=False):
         row = self.connected(user_id)
@@ -708,6 +740,8 @@ def _take_over(db, user_id, old, new_id):
 def add_to_log(db, user_id, label_id, name, run, replaces=None):
     """A COROS activity in his log (source 'coros'), with its speed analysis for runs."""
     from . import speed, strava
+
+    source_policy.require("coros", "store")
 
     kind = FIT_SPORTS.get(run["sport"], "Workout")
     if kind == "Ride" and run.get("sub_sport") == 58:   # FIT's virtual_activity: Zwift and the like
