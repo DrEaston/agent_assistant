@@ -6,8 +6,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from apps.issues import routes
 from apps.issues.store import StudioStore
-from core.chat.builds import Builds
+from core.chat.builds import Builds, build_label
 from core.chat.store import ChatStore
 from database import Database, reset_current_user_id, set_current_user_id
 
@@ -21,12 +25,19 @@ class DuetLaneReservationTests(unittest.TestCase):
         self.env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
         self.env.start()
         self.sent = []
+        self.routes_state = dict(routes._state)
         self.chats = ChatStore(self.db)
         self.builds = Builds(self.db, self.chats, dispatch=self.sent.append)
         self.studio = StudioStore(self.db)
+        routes.configure(self.db, lambda request: None)
+        app = FastAPI()
+        app.include_router(routes.router)
+        self.client = TestClient(app)
 
     def tearDown(self):
         self.env.stop()
+        routes._state.clear()
+        routes._state.update(self.routes_state)
         reset_current_user_id(self.token)
         if self.db.conn:
             self.db.conn.close()
@@ -83,6 +94,35 @@ class DuetLaneReservationTests(unittest.TestCase):
         self.assertTrue(self.builds.duet_release(build["id"], lease["lease_token"], "Missing repository access"))
         self.assertEqual(self.builds._row(build["id"])["status"], "failed")
         self.assertEqual(self.studio.builder_lane(report), "claude_duet")
+
+    def test_studio_159_builder_label_and_lease_are_visible(self):
+        report = self.report()
+        self.studio.set_builder_lane(report, "claude_duet")
+        chat = self.chats.create("Duet work")
+        build = self.builds.start(chat["id"], "work", report_id=report)
+        claimed = self.builds.duet_claim()
+
+        latest = self.builds.latest(chat["id"])
+        self.assertEqual(build_label(latest), "Claude Duet is working on it")
+        self.assertEqual(latest["builder_lane"], "claude_duet")
+        self.assertTrue(latest["lease_active"])
+        self.assertEqual(claimed["id"], build["id"])
+
+    def test_studio_159_report_control_assigns_and_releases_duet(self):
+        report = self.report()
+        state = {"missing": [], "startable": True, "blocked_by": [], "pending_approval": [],
+                 "chat_id": None, "build": None}
+        with mock.patch.object(routes, "claude_state", return_value=state):
+            assigned = self.client.post(f"/apps/issues/{report}/lane", data={"lane": "claude_duet"})
+        self.assertEqual(assigned.status_code, 200)
+        page = assigned.text
+        self.assertIn("Reserved for Claude Duet", page)
+        self.assertEqual(self.studio.builder_lane(report), "claude_duet")
+
+        with mock.patch.object(routes, "claude_state", return_value=state):
+            released = self.client.post(f"/apps/issues/{report}/lane", data={"lane": ""})
+        self.assertEqual(released.status_code, 200)
+        self.assertEqual(self.studio.builder_lane(report), "")
 
 
 if __name__ == "__main__":

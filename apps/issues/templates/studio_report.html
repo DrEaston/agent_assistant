@@ -84,15 +84,20 @@
   {% endcall %}
   {% endif %}
 
-  {% call ui.section("Claude") %}
+  {% call ui.section("Builder") %}
   <div class="card stack">
+    <div class="row">
+      <form method="post" action="/apps/issues/{{ report.id }}/lane"><input type="hidden" name="lane" value=""><button type="submit" class="{{ 'primary' if not report.builder_lane else 'quiet' }}"{% if not report.builder_lane %} aria-pressed="true"{% endif %}>Claude or Codex</button></form>
+      <form method="post" action="/apps/issues/{{ report.id }}/lane"><input type="hidden" name="lane" value="claude_duet"><button type="submit" class="{{ 'primary' if report.builder_lane == 'claude_duet' else 'quiet' }}"{% if report.builder_lane == 'claude_duet' %} aria-pressed="true"{% endif %}>Claude Duet</button></form>
+    </div>
+    {% if report.builder_lane == 'claude_duet' %}<p class="muted small">Reserved for Claude Duet. Claude and Codex will skip it.</p>{% endif %}
     {% if claude %}
       {% if claude.build and claude.build.status == "queued" %}
         <div class="row">{{ ui.tag(claude.build.label) }}<a href="/chat/{{ claude.chat_id }}">Open the conversation</a></div>
         <p class="muted small">Claude is busy on other work (3 builds at once). This one starts by itself when there's room.</p>
       {% elif claude.build and claude.build.running %}
         <div class="row">{{ ui.tag(claude.build.label) }}<a href="/chat/{{ claude.chat_id }}">Open the conversation</a></div>
-        <p class="muted small">Claude Code is on this now. It replies in the conversation, usually within a few minutes.</p>
+        <p class="muted small">{{ report.builder_lane_label or "Claude Code" }} is on this now.{% if claude.build.lease_active %} Its lease is active.{% endif %} It replies in the conversation when finished.</p>
       {% else %}
         {% if claude.build %}
         <div class="row">{{ ui.tag(claude.build.label, "ok" if claude.build.status == "replied" else None) }}<a href="/chat/{{ claude.chat_id }}">Open the conversation</a>{% if claude.build.pull_request %}<span class="muted small">pull request #{{ claude.build.pull_request }}</span>{% endif %}</div>
@@ -106,12 +111,12 @@
           <form method="post" action="/apps/issues/{{ report.id }}/start">
             <button type="submit" class="primary">{{ "Start again" if claude.build else "Start now" }}</button>
           </form>
-          <p class="muted small">Claude Code starts on this report right away instead of at the next twice-a-day run, and replies in a conversation linked here.</p>
+          <p class="muted small">{% if report.builder_lane == 'claude_duet' %}This puts the report in Claude Duet's lane for its next hourly check.{% else %}Claude Code starts on this report right away instead of at the next twice-a-day run.{% endif %} It replies in a conversation linked here.</p>
           {% endif %}
         {% endif %}
       {% endif %}
     {% endif %}
-    <p class="muted">Claude can read this from any chat with Dieter connected. Ask "look at my Studio reports" or name
+    <p class="muted">A builder can read this from any chat with Dieter connected. Ask "look at my Studio reports" or name
       this one (report {{ report.id }}). Once the fix is live it marks the report "Ready to check", and it shows on
       Today until you confirm it works.</p>
     {% if report.github_issue_url %}
