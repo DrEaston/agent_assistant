@@ -54,6 +54,7 @@ from apps.trainer import injuries as trainer_injuries
 from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
 from apps.kitchen import pages as kitchen_pages
+from apps.kitchen.cookbooks import CookbookStore
 from apps.launcher import today as today_page
 from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
 from apps.music import routes as music_routes
@@ -7015,7 +7016,17 @@ def kitchen_recipe_page(request: Request, meal_id: int):
                                      cooked=request.query_params.get("cooked") == "1",
                                      history=kitchen_recipe_changes.history(db, meal_id),
                                      pending_cards=kitchen_recipe_changes.pending_cards(db, meal_id),
-                                     restored=request.query_params.get("restored") == "1")
+                                     restored=request.query_params.get("restored") == "1",
+                                     lineage=CookbookStore(db).lineage("meal", meal_id))
+
+
+@app.post("/apps/recipes/meals/{meal_id}/variations")
+def save_recipe_meal_variation(meal_id: int):
+    """Save a visible recipe as an independent copy owned by the active cook."""
+    copy_id = CookbookStore(db).copy_meal(meal_id)
+    if copy_id is None:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return RedirectResponse(url=f"/apps/recipes/meals/{copy_id}", status_code=303)
 
 
 @app.get("/apps/recipes/meals/{meal_id}/details")
@@ -7043,6 +7054,7 @@ def recipe_meal_detail_page(request: Request, meal_id: int):
         },
         "change_log": change_log,
         "recipe_shares": [dict(row) for row in db.get_recipe_shares("meal", meal_id)],
+        "lineage": CookbookStore(db).lineage("meal", meal_id),
         "cooked_prompt": request.query_params.get("cooked") == "1",
     })
     template = jinja_env.get_template("recipe_meal_detail.html")

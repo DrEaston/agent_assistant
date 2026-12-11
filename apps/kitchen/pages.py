@@ -109,7 +109,7 @@ def steps(instructions_text):
 
 
 def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pending_cards=(),
-                restored=False):
+                restored=False, lineage=None):
     """sections: [(heading or None, [ingredient lines])]."""
     groups, pantry, has_servings = [], [], False
     for heading, lines in sections:
@@ -132,6 +132,7 @@ def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pen
         history=list(history),
         pending_cards=list(pending_cards),
         restored=restored,
+        lineage=lineage,
         page_url=f"/apps/recipes/meals/{meal['id']}",
         current="/apps/recipes/library",
     )

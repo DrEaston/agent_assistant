@@ -19,8 +19,16 @@
                     <span class="meal-status meal-status-ready">FAVORITE</span>
                 {% endif %}
             </p>
+            {% if lineage %}
+                <p class="section-subtitle">Variation from {{ lineage.parent_owner_name or "another cook" }}{% if lineage.parent_visible %} · <a href="/apps/recipes/meals/{{ lineage.parent_id }}">view source</a>{% endif %}</p>
+            {% endif %}
         </div>
         <div class="recipe-detail-actions">
+            {% if not meal.is_owner %}
+                <form method="post" action="/apps/recipes/meals/{{ meal.id }}/variations" class="inline-form">
+                    <button type="submit">Save my variation</button>
+                </form>
+            {% endif %}
                 <form method="post" action="/apps/recipes/meal-plan/meals/{{ meal.id }}/add" class="inline-form">
                     <button type="submit">Add to Meal Plan</button>
                 </form>

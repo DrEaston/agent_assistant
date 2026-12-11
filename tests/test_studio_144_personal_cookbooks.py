@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from apps.kitchen.cookbooks import CookbookStore
+from apps.kitchen import recipe_changes
 from database import Database, reset_current_user_id, set_current_user_id
 
 
@@ -85,6 +86,39 @@ class Studio144PersonalCookbooksTests(unittest.TestCase):
         with AsUser(self.pilot):
             self.assertIsNone(self.db.get_recipe_complete_meal(meal_id))
             self.assertEqual([], list(self.db.get_recipe_complete_meals()))
+
+    def test_studio_144_variation_is_independent_with_attribution_and_history(self):
+        with AsUser(self.owner):
+            source_id = self.db.create_saved_recipe_meal(
+                "Synthetic stew", "beans", "simmer", "private"
+            )
+            self.assertTrue(self.db.share_recipe("meal", source_id, self.pilot, "view"))
+        with AsUser(self.pilot):
+            copy_id = self.store.copy_meal(source_id)
+            self.assertNotEqual(source_id, copy_id)
+            lineage = self.store.lineage("meal", copy_id)
+            self.assertEqual(source_id, lineage["parent_id"])
+            self.assertEqual(source_id, lineage["original_id"])
+            self.assertEqual("Owner", lineage["parent_owner_name"])
+            self.assertTrue(lineage["parent_visible"])
+            creation = recipe_changes.history(self.db, copy_id)[0]
+            self.assertEqual("Saved as an independent variation", creation["summary"])
+            self.assertFalse(creation["restorable"])
+            self.assertTrue(self.db.update_recipe_complete_meal_edits(copy_id, title="Pilot stew"))
+            self.db.add_recipe_change_log(
+                "meal", copy_id, "make mine", "Changed variation", ["title"],
+                {"title": "Synthetic stew"}, {"title": "Pilot stew"}, "test",
+            )
+            self.assertEqual(2, len(self.db.get_recipe_change_log("meal", copy_id)))
+            self.assertEqual([], list(self.db.get_recipe_change_log("meal", source_id)))
+        with AsUser(self.owner):
+            self.assertEqual("Synthetic stew", self.db.get_recipe_complete_meal(source_id)["title"])
+            self.assertIsNone(self.db.get_recipe_complete_meal(copy_id))
+            self.assertTrue(self.db.unshare_recipe("meal", source_id, self.pilot))
+        with AsUser(self.pilot):
+            self.assertIsNone(self.db.get_recipe_complete_meal(source_id))
+            self.assertEqual(copy_id, self.db.get_recipe_complete_meal(copy_id)["id"])
+            self.assertFalse(self.store.lineage("meal", copy_id)["parent_visible"])
 
 
 if __name__ == "__main__":

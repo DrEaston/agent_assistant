@@ -107,3 +107,73 @@ class CookbookStore:
     def can_copy(self, recipe_kind, recipe_id, user_id=None):
         return self.can_view(recipe_kind, recipe_id, user_id)
 
+    def lineage(self, recipe_kind, recipe_id, user_id=None):
+        """Return safe attribution for a personal copy, linking only to a visible parent."""
+        if recipe_kind not in TABLES:
+            return None
+        self.sync()
+        row = self._conn().execute(
+            """SELECT e.parent_kind, e.parent_id, e.original_kind, e.original_id,
+                      u.display_name AS parent_owner_name
+               FROM recipe_cookbook_entries e
+               LEFT JOIN recipe_cookbook_entries p
+                 ON p.recipe_kind = e.parent_kind AND p.recipe_id = e.parent_id
+               LEFT JOIN users u ON u.id = p.owner_user_id
+               WHERE e.recipe_kind = ? AND e.recipe_id = ?""",
+            (recipe_kind, recipe_id),
+        ).fetchone()
+        if not row or row["parent_id"] is None:
+            return None
+        result = dict(row)
+        result["parent_visible"] = self.can_view(row["parent_kind"], row["parent_id"], user_id)
+        return result
+
+    def copy_meal(self, meal_id, user_id=None):
+        """Copy a visible meal into the active cook's library without changing its source."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None or not self.can_copy("meal", meal_id, user_id):
+            return None
+        conn = self._conn()
+        source = conn.execute(
+            """SELECT *, COALESCE(NULLIF(edited_title, ''), title) AS copy_title,
+                      COALESCE(NULLIF(edited_ingredients_text, ''), ingredients_text) AS copy_ingredients,
+                      COALESCE(NULLIF(edited_instructions_text, ''), instructions_text) AS copy_instructions
+               FROM recipe_complete_meals WHERE id = ?""",
+            (meal_id,),
+        ).fetchone()
+        if not source:
+            return None
+        parent = conn.execute(
+            """SELECT original_kind, original_id FROM recipe_cookbook_entries
+               WHERE recipe_kind = 'meal' AND recipe_id = ?""",
+            (meal_id,),
+        ).fetchone()
+        original_kind = parent["original_kind"] if parent and parent["original_kind"] else "meal"
+        original_id = parent["original_id"] if parent and parent["original_id"] else meal_id
+        source_group_id = conn.execute(
+            "SELECT COALESCE(MIN(source_group_id), 0) - 1 FROM recipe_complete_meals"
+        ).fetchone()[0]
+        cursor = conn.execute(
+            """INSERT INTO recipe_complete_meals
+               (source_group_id, source_kind, title, ingredients_text, instructions_text,
+                status, quality_notes_json, updated_at, user_id, visibility)
+               VALUES (?, 'saved', ?, ?, ?, 'ready', '[]', CURRENT_TIMESTAMP, ?, 'private')""",
+            (source_group_id, source["copy_title"], source["copy_ingredients"],
+             source["copy_instructions"], user_id),
+        )
+        copy_id = cursor.lastrowid
+        conn.execute(
+            """INSERT INTO recipe_cookbook_entries
+               (recipe_kind, recipe_id, owner_user_id, parent_kind, parent_id, original_kind, original_id)
+               VALUES ('meal', ?, ?, 'meal', ?, ?, ?)""",
+            (copy_id, user_id, meal_id, original_kind, original_id),
+        )
+        conn.execute(
+            """INSERT INTO recipe_change_log
+               (recipe_kind, recipe_id, summary, changed_fields_json, before_json, after_json, model, user_id)
+               VALUES ('meal', ?, 'Saved as an independent variation', '["created_from"]', '{}', ?, 'dieter', ?)""",
+            (copy_id, '{"created_from": "meal:%s"}' % meal_id, user_id),
+        )
+        self.db._commit()
+        return copy_id
+
