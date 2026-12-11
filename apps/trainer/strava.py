@@ -523,6 +523,8 @@ class Sync:
         if self.get(f"history_done_{user_id}") != "1" and self.get("history_done") == "1" and not stored \
                 and count and self.get(f"history_after_{user_id}"):
             self.put(f"history_done_{user_id}", "1")  # finished under the old shared flag
+        from . import baseline
+        baseline.refresh(self.db, user_id)
         return stored
 
     def fill_details(self, user_id, limit=DETAILS_PER_RUN):
