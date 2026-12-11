@@ -187,6 +187,19 @@ class HealthCheckTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("1 project", result.summary)
 
+    def test_studio_162_restart_loop_does_not_count_queued_reservations(self):
+        self.build_stores(); now = time.time()
+        conn = self.db.connect()
+        for offset in range(3):
+            conn.execute("INSERT INTO dieter_chat_builds "
+                         "(chat_id,user_id,request,status,created_at,updated_at,report_id) "
+                         "VALUES (1,1,'x','queued',?,?,162)", (now-offset, now-offset))
+        self.db._commit()
+        self.assertTrue(health_builds.restart_loop(self.db, now).ok)
+        conn.execute("UPDATE dieter_chat_builds SET status='failed' WHERE report_id=162")
+        self.db._commit()
+        self.assertFalse(health_builds.restart_loop(self.db, now).ok)
+
     def test_codex_worker_identity_catches_offline_and_duplicates(self):
         builds, _ = self.build_stores(); now = time.time()
         conn = self.db.connect()

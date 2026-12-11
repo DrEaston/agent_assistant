@@ -29,7 +29,7 @@ def closed_pr_cleanup(db, request=merges._request):
     return _result(True, f"{checked} merge notification(s) point to open pull requests")
 
 def restart_loop(db, now=None):
-    rows=db.connect().execute("SELECT report_id,project_id,count(*) attempts,max(COALESCE(w.pull_request,b.pull_request)) pr,max(CASE WHEN COALESCE(w.branch,'')!='' THEN 1 ELSE 0 END) has_branch FROM dieter_chat_builds b LEFT JOIN dieter_build_work w ON w.id=b.work_id WHERE b.created_at>=? AND (b.report_id IS NOT NULL OR b.project_id IS NOT NULL) GROUP BY report_id,project_id HAVING count(*)>2",((now or time.time())-3600,)).fetchall(); bad=[r for r in rows if not r['pr'] and not r['has_branch']]
+    rows=db.connect().execute("SELECT report_id,project_id,count(*) attempts,max(COALESCE(w.pull_request,b.pull_request)) pr,max(CASE WHEN COALESCE(w.branch,'')!='' THEN 1 ELSE 0 END) has_branch FROM dieter_chat_builds b LEFT JOIN dieter_build_work w ON w.id=b.work_id WHERE b.created_at>=? AND b.status!='queued' AND (b.report_id IS NOT NULL OR b.project_id IS NOT NULL) GROUP BY report_id,project_id HAVING count(*)>2",((now or time.time())-3600,)).fetchall(); bad=[r for r in rows if not r['pr'] and not r['has_branch']]
     projects=sum(1 for r in bad if r['project_id'] is not None)
     detail=f" ({projects} project(s))" if projects else ""
     return _result(not bad, f"{len(bad)} item(s){detail} started more than twice without a branch or PR" if bad else "No report or project is restarting without recorded work")
