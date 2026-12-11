@@ -1512,6 +1512,23 @@ class Builds:
             "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
             "LEFT JOIN dieter_chats c ON c.id = b.chat_id WHERE b.user_id = ? AND b.created_at >= ? "
             "ORDER BY b.created_at", (int(user_id), since)).fetchall()
+        from core.usage_monitor import UsageMonitor
+
+        usage_monitor = UsageMonitor(self.db)
+        usage_by_build = {}
+        for usage in usage_monitor.store._conn().execute(
+                "SELECT * FROM build_token_usage WHERE user_id=? AND build_id IN "
+                "(SELECT id FROM dieter_chat_builds WHERE user_id=? AND created_at>=?) ORDER BY id",
+                (int(user_id), int(user_id), since)).fetchall():
+            usage_by_build.setdefault(usage["build_id"], []).append(dict(usage))
+
+        token_fields = ("input_tokens", "cached_input_tokens", "cache_write_tokens",
+                        "output_tokens", "reasoning_tokens")
+
+        def token_summary(sessions):
+            return {name: (sum(row[name] for row in sessions if row[name] is not None)
+                           if any(row[name] is not None for row in sessions) else None)
+                    for name in token_fields}
 
         def achieved(row):
             outcome = (row.get("outcome") or "").lower().replace("-", "_")
@@ -1535,18 +1552,32 @@ class Builds:
         for raw in rows:
             row = dict(raw)
             end = now if row["status"] in ("starting", "working") else (row["updated_at"] or row["created_at"])
+            sessions = usage_by_build.get(row["id"], [])
             builds.append({"id": row["id"], "chat_id": row["chat_id"],
                            "runner": "codex" if row["model"] == "codex" else "claude",
                            "start": row["created_at"], "end": max(end, row["created_at"] + 1),
                            "running": row["status"] in ("starting", "working"), "outcome": achieved(row),
                            "report_id": row["report_id"], "project_id": row["project_id"],
                            "pull_request": row["pull_request"], "title": row["title"] or "Chat",
-                           "url": f"/chat/{row['chat_id']}"})
+                           "url": f"/chat/{row['chat_id']}", "token_usage": token_summary(sessions),
+                           "usage_sessions": [{name: session.get(name) for name in
+                                               ("provider", "runner", "session_id", "model", "duration_seconds",
+                                                "outcome", "availability", "unavailable_reason", *token_fields)}
+                                              for session in sessions]})
         markers = [{"kind": "merge", "time": r["updated_at"], "pull_request": r["pull_request"]}
                    for r in (dict(x) for x in self._conn().execute(
                        "SELECT pull_request, updated_at FROM dieter_build_work WHERE user_id = ? AND state = 'merged' "
                        "AND updated_at >= ? AND pull_request IS NOT NULL ORDER BY updated_at", (int(user_id), since)))]
-        return {"now": now, "since": since, "builds": builds, "markers": markers}
+        reports = {}
+        for build in builds:
+            if not build["report_id"]:
+                continue
+            summary = reports.setdefault(str(build["report_id"]), {name: None for name in token_fields})
+            for name, value in build["token_usage"].items():
+                if value is not None:
+                    summary[name] = (summary[name] or 0) + value
+        return {"now": now, "since": since, "builds": builds, "markers": markers,
+                "report_token_usage": reports}
 
     def latest(self, chat_id):
         """This conversation's newest build, with its status in words (a run that never called back: didn't finish)."""
