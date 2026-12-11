@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from core.connector.tools import Tool, ToolError, ToolSet, site_url
 from database import get_current_user_id
 
-from . import activity_history, clock, coach, injuries, labels, plan, recovery, routes, runpage, source_policy, speed, strava
+from . import activity_history, clock, coach, injuries, labels, plan, recovery, routes, runpage, shoes, source_policy, speed, strava
 
 CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools). Recovery check-ins: when you've asked how he's recovering
 (your first message in the conversation) and he answers, reply like a training partner: brief, warm, and ask one
@@ -73,6 +73,24 @@ def _user():
     if not user:
         raise ToolError("Sign in first.")
     if not ai_allowed(user):
+        raise ToolError(AI_OFF_FOR_SHARED)
+    return user
+
+
+def _owner_user():
+    """The active owner, for tools that contain only words the owner supplied.
+
+    Provider policy belongs on provider-derived fields, not on a person's own notes.  Keep
+    `_user` for tools that expose activity data; those remain fail-closed when any source
+    does not permit AI use.
+    """
+    user = get_current_user_id()
+    db = routes._state.get("db")
+    row = db.get_user_by_id(user) if db and user else None
+    row = dict(row) if row else {}
+    if not user:
+        raise ToolError("Sign in first.")
+    if row.get("role") != "admin" or row.get("status", "active") != "active":
         raise ToolError(AI_OFF_FOR_SHARED)
     return user
 
@@ -397,7 +415,7 @@ def save_recovery(args):
     """His answer to a recovery check-in (or how he's feeling when he brings it up): his words and a short read."""
     from core.notify import routes as notify_routes
 
-    user = _user()
+    user = _owner_user()
     try:
         checkin_id = recovery.save(routes._state["db"], notify_routes.store(), user, args.get("answer"),
                                    args.get("read") or "", args.get("where") or "")
@@ -407,14 +425,55 @@ def save_recovery(args):
 
 
 def recent_recovery(args):
-    _user()
+    _owner_user()
     return {"check_ins": recovery.recent(routes._state["db"], get_current_user_id(),
                                          limit=max(1, min(int(args.get("limit") or 10), 50)))}
 
 
+def save_run_reflection(args):
+    """Create or edit the owner's note without returning provider-derived workout fields."""
+    user = _owner_user()
+    day = str(args.get("date") or "").strip()[:10]
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        raise ToolError("date should look like 2026-11-26.") from None
+    source = str(args.get("source") or "").strip().lower()
+    if source and source not in ("coros", "strava", "dieter"):
+        raise ToolError("source should be coros, strava or dieter.")
+    params = [user, day]
+    where = ""
+    if source:
+        where = " AND lower(source) = ?"
+        params.append(source)
+    conn = routes._state["db"].connect()
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(trainer_imported_workouts)").fetchall()}
+    workout_day = ("COALESCE(NULLIF(started_at_local, ''), started_at)"
+                   if "started_at_local" in columns else "started_at")
+    rows = conn.execute(
+        "SELECT id FROM trainer_imported_workouts WHERE user_id = ? "
+        f"AND substr({workout_day}, 1, 10) = ? "
+        "AND lower(COALESCE(workout_category, activity_type, '')) LIKE '%run%'" + where +
+        " ORDER BY id", tuple(params)).fetchall()
+    if not rows:
+        raise ToolError("There is no run in his log on that date" + (f" from {source}." if source else "."))
+    if len(rows) != 1:
+        raise ToolError("There is more than one run on that date; include source to choose the right copy.")
+    note = str(args.get("note") or "").strip()
+    feel = args.get("feel")
+    if not note and feel in (None, ""):
+        raise ToolError("Give the note or how it felt (1 to 10).")
+    try:
+        shoes.ShoeStore(routes._state["db"]).save(rows[0]["id"], feel=feel, note=note)
+    except shoes.Invalid as exc:
+        raise ToolError(str(exc)) from None
+    return {"saved": True, "date": day,
+            "message": "Saved his reflection without sharing activity fields from its provider."}
+
+
 def injury_record(args):
     """Idempotently capture one symptom, intervention, or response statement."""
-    user = _user()
+    user = _owner_user()
     allowed = ("source_id", "reporter", "observed_start", "observed_end", "observed_precision",
                "body_location", "laterality", "symptom", "severity", "severity_min", "severity_max",
                "severity_unit", "trend", "training_effect", "context", "intervention_text",
@@ -588,6 +647,15 @@ def tools():
              save_recovery, {"answer": {"type": "string"},
                              "read": {"type": "string", "enum": list(recovery.READS)},
                              "where": {"type": "string"}}, required=("answer",)),
+        Tool("trainer_save_run_reflection", "Save a personal run reflection",
+             "Create or edit his own note about a run on a date. This tool saves only his words and optional "
+             "1-to-10 feel; it does not return activity fields from Strava or another provider. If both COROS and "
+             "Strava copies exist that day, pass source to choose the run he means.",
+             save_run_reflection,
+             {"date": {"type": "string", "description": "The run date, like 2026-11-26."},
+              "source": {"type": "string", "enum": ["coros", "strava", "dieter"]},
+              "note": {"type": "string", "description": "His own words."},
+              "feel": {"type": "integer", "minimum": 1, "maximum": 10}}, required=("date",)),
         Tool("trainer_injury_record", "Record an injury or symptom update",
              "Save one health/training statement exactly once, preserving the original words and provenance. Use "
              "for a symptom, trend, intervention or response the person just reported or an authorized assistant "
