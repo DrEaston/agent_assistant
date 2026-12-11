@@ -316,6 +316,22 @@ def build_read(build_id: int, x_dieter_build: str = Header("")):
     return data if data else JSONResponse({"error": "No such build."}, status_code=404)
 
 
+@router.post("/chat/api/builds/{build_id}/token-usage")
+def build_token_usage(build_id: int, payload: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """Narrow, authenticated ingestion of cumulative provider counters; never accepts logs or text."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    build = builds()._row(build_id)
+    if not build:
+        return JSONResponse({"error": "No such build."}, status_code=404)
+    from core.usage_monitor import InvalidSnapshot, UsageMonitor
+    try:
+        saved = UsageMonitor(_setup["db"]).record_build_usage(build["user_id"], build_id, payload)
+    except InvalidSnapshot as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    return {"ok": True, "usage_id": saved["id"]}
+
+
 def _apply_project_reply(build, project):
     """A project build ended: put its result on the project (apps/assistant/project_builds.py). Never raises."""
     from database import reset_current_user_id, set_current_user_id

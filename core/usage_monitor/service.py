@@ -10,6 +10,9 @@ PERIODS = {"rolling", "daily", "weekly", "monthly", "credits"}
 USAGE_KINDS = {"allowance", "purchased_credits", "api_spend"}
 AVAILABILITY = {"current", "unavailable"}
 SOURCES = {"manual_web", "manual_quick", "manual_cli", "codex_session_log", "claude_statusline"}
+BUILD_RUNNERS = {"codex_local", "claude_local", "claude_cloud"}
+BUILD_AVAILABILITY = {"current", "unavailable"}
+BUILD_SOURCES = {"codex_app_server", "claude_runner", "runner_unavailable"}
 
 
 class InvalidSnapshot(ValueError):
@@ -53,6 +56,59 @@ class UsageMonitor:
         result = self._decorate(saved, now, previous[0] if previous else None)
         self._warn(user_id, result, previous[0] if previous else None, now)
         return result
+
+    def record_build_usage(self, user_id, build_id, payload):
+        """Validate and upsert one session's cumulative token counters."""
+        if not isinstance(payload, dict):
+            raise InvalidSnapshot("build usage must be an object.")
+        allowed = {"provider", "runner", "session_id", "model", "started_at", "ended_at",
+                   "duration_seconds", "outcome", "input_tokens", "cached_input_tokens",
+                   "cache_write_tokens", "output_tokens", "reasoning_tokens", "source_kind",
+                   "availability", "unavailable_reason"}
+        extra = set(payload) - allowed
+        if extra:
+            raise InvalidSnapshot(f"unsupported build usage field: {sorted(extra)[0]}.")
+        availability = payload.get("availability", "current")
+        if availability not in BUILD_AVAILABILITY:
+            raise InvalidSnapshot("availability is not supported.")
+        runner = _text(payload.get("runner"), "runner", 30).lower()
+        if runner not in BUILD_RUNNERS:
+            raise InvalidSnapshot("runner is not supported.")
+        source_kind = _text(payload.get("source_kind"), "source_kind", 40).lower()
+        if source_kind not in BUILD_SOURCES:
+            raise InvalidSnapshot("source_kind is not supported.")
+        counts = {}
+        for name in ("input_tokens", "cached_input_tokens", "cache_write_tokens",
+                     "output_tokens", "reasoning_tokens"):
+            value = payload.get(name)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+                raise InvalidSnapshot(f"{name} must be a non-negative whole number.")
+            counts[name] = value
+        reason = " ".join(str(payload.get("unavailable_reason") or "").split())
+        if len(reason) > 200 or (availability == "unavailable" and not reason):
+            raise InvalidSnapshot("unavailable_reason is required and must be at most 200 characters.")
+
+        def optional_text(name, length):
+            value = payload.get(name)
+            if value is None or value == "":
+                return None
+            return _text(value, name, length)
+
+        reading = dict(
+            provider=_text(payload.get("provider"), "provider", 30).lower(), runner=runner,
+            session_id=optional_text("session_id", 160) or "", model=optional_text("model", 100),
+            outcome=optional_text("outcome", 40), source_kind=source_kind,
+            availability=availability, unavailable_reason=reason, **counts,
+        )
+        for name in ("started_at", "ended_at", "duration_seconds"):
+            reading[name] = _number(payload.get(name), name, low=0)
+        if reading["started_at"] is not None and reading["ended_at"] is not None \
+                and reading["ended_at"] < reading["started_at"]:
+            raise InvalidSnapshot("ended_at cannot be before started_at.")
+        return self.store.upsert_build_usage(int(user_id), int(build_id), reading, self.clock())
+
+    def build_usage(self, user_id, build_id):
+        return self.store.build_usage(int(user_id), int(build_id))
 
     def history(self, user_id, provider, product_pool=None, period_kind=None, limit=100):
         if not 1 <= int(limit) <= 500:

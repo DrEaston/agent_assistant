@@ -188,5 +188,25 @@ class WorkerSelfTestTests(unittest.TestCase):
             self.assertIn("DIETER_BUILD_TOKEN", self.w.self_test(self.runner()))
 
 
+class ClaudeTelemetryTests(unittest.TestCase):
+    def test_cloud_runner_records_explicitly_unavailable_counts(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "dieter_chat_telemetry", ROOT / ".github" / "scripts" / "dieter_chat.py")
+        helper = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(os.environ, {"BUILD_ID": "77"}):
+            spec.loader.exec_module(helper)
+        calls = []
+        with mock.patch.dict(os.environ, {"CLAUDE_OUTCOME": "success", "GITHUB_ACTIONS": "true",
+                                          "GITHUB_RUN_ID": "123"}, clear=False):
+            self.assertTrue(helper.report_claude_token_availability(
+                lambda method, body, path: calls.append((method, body, path))))
+        self.assertEqual(("POST", "/token-usage"), (calls[0][0], calls[0][2]))
+        self.assertEqual(("claude_cloud", "123", "unavailable"),
+                         tuple(calls[0][1][name] for name in ("runner", "session_id", "availability")))
+        self.assertNotIn("input_tokens", calls[0][1])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -82,6 +82,31 @@ CREATE TABLE IF NOT EXISTS usage_warnings_sent_v2 (
     sent_at REAL NOT NULL,
     UNIQUE(user_id,provider,product,product_pool,usage_kind,period_kind,window_identity,threshold)
 );
+CREATE TABLE IF NOT EXISTS build_token_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    build_id INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    runner TEXT NOT NULL,
+    session_id TEXT NOT NULL DEFAULT '',
+    model TEXT,
+    started_at REAL,
+    ended_at REAL,
+    duration_seconds REAL,
+    outcome TEXT,
+    input_tokens INTEGER,
+    cached_input_tokens INTEGER,
+    cache_write_tokens INTEGER,
+    output_tokens INTEGER,
+    reasoning_tokens INTEGER,
+    collected_at REAL NOT NULL,
+    source_kind TEXT NOT NULL,
+    availability TEXT NOT NULL,
+    unavailable_reason TEXT NOT NULL DEFAULT '',
+    UNIQUE(user_id, build_id, provider, runner, session_id)
+);
+CREATE INDEX IF NOT EXISTS build_token_usage_lookup
+    ON build_token_usage (user_id, build_id, collected_at DESC);
 """
 
 
@@ -210,6 +235,38 @@ class UsageStore:
         )
         self.db._commit()
         return cur.rowcount == 1
+
+    def upsert_build_usage(self, user_id, build_id, reading, collected_at):
+        """Keep the latest cumulative reading for a provider session."""
+        conn = self._conn()
+        fields = ["provider", "runner", "session_id", "model", "started_at", "ended_at",
+                  "duration_seconds", "outcome", "input_tokens", "cached_input_tokens",
+                  "cache_write_tokens", "output_tokens", "reasoning_tokens", "source_kind",
+                  "availability", "unavailable_reason"]
+        values = [reading[name] for name in fields]
+        conn.execute(
+            f"""INSERT INTO build_token_usage
+                (user_id,build_id,{','.join(fields)},collected_at)
+                VALUES ({','.join('?' for _ in range(len(fields) + 3))})
+                ON CONFLICT(user_id,build_id,provider,runner,session_id) DO UPDATE SET
+                {','.join(f'{name}=excluded.{name}' for name in fields[3:])},
+                collected_at=excluded.collected_at""",
+            [user_id, build_id, *values, collected_at],
+        )
+        self.db._commit()
+        row = conn.execute(
+            """SELECT * FROM build_token_usage WHERE user_id=? AND build_id=?
+               AND provider=? AND runner=? AND session_id=?""",
+            [user_id, build_id, reading["provider"], reading["runner"], reading["session_id"]],
+        ).fetchone()
+        return dict(row)
+
+    def build_usage(self, user_id, build_id):
+        rows = self._conn().execute(
+            """SELECT * FROM build_token_usage WHERE user_id=? AND build_id=?
+               ORDER BY collected_at, id""", [user_id, build_id]
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     @staticmethod
     def _out(row):
