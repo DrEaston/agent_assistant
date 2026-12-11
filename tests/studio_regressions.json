@@ -97,6 +97,7 @@
   {"report": 109, "kind": "test", "tests": ["tests.test_studio.StudioTests.test_studio_109_last_answer_goes_to_the_next_for_you_item"]},
   {"report": 110, "kind": "test", "tests": ["tests.test_codex_lane.CodexLaneTests.test_studio_110_claude_waits_when_weekly_usage_is_ahead"]},
   {"report": 111, "kind": "test", "tests": ["tests.test_build_claims.GateTests.test_studio_111_overlapping_build_pauses_and_resumes"]},
+  {"report": 112, "kind": "test", "tests": ["tests.test_refresh_claude_usage.ClaudeUsageRefreshTests.test_studio_112_fresh_reading_skips_claude", "tests.test_refresh_claude_usage.ClaudeUsageRefreshTests.test_studio_112_stale_reading_runs_smallest_claude_session_with_scoped_token"]},
   {"report": 113, "kind": "test", "tests": ["tests.test_regressions.RegressionTests.test_studio_113_words_that_mean_it_used_to_work"]},
   {"report": 114, "kind": "test", "tests": ["tests.test_studio.StartNowTests.test_studio_114_held_pull_request_closes_after_merge"]},
   {"report": 115, "kind": "test", "tests": ["tests.test_build_stop_redirect.RouteTests.test_studio_115_build_chat_has_no_ask_dieter_control"]},
