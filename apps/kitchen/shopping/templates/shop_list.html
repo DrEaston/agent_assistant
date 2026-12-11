@@ -59,7 +59,14 @@
             {{ ui.remove_button(base ~ "/linked/remove", "Send " ~ item.text ~ " back to " ~ item.linked[0], {"key": item.key}) }}
           {% endcall %}
         {% else %}
-          {{ ui.check_row(item.key, item.text, base ~ "/check", done=item.key in checked, amount=item.amount, note=note, counts=not pantry) }}
+          {% call ui.check_row(item.key, item.text, base ~ "/check", done=item.key in checked, amount=item.amount, note=note, counts=not pantry) %}
+            {% if not pantry or item.key in pantry_keys %}
+            <form method="post" action="{{ base }}/pantry">
+              <input type="hidden" name="key" value="{{ item.key }}">
+              <button type="submit" name="have" value="{{ '' if item.key in pantry_keys else '1' }}">{{ "Need it" if item.key in pantry_keys else "Have it" }}</button>
+            </form>
+            {% endif %}
+          {% endcall %}
         {% endif %}
         {% endfor %}
       </div>

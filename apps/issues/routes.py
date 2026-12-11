@@ -776,6 +776,18 @@ def studio_report(request: Request, report_id: int):
                   pictures=store().pictures(report_id), regression=store().regression(report_id))
 
 
+@router.post(BASE + "/{report_id}/lane")
+def studio_lane(request: Request, report_id: int, lane: str = Form("")):
+    """Assign external cloud work explicitly; blank returns it to normal Claude/Codex scheduling."""
+    admin(request)
+    require_report(report_id)
+    try:
+        store().set_builder_lane(report_id, lane)
+    except Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
+
+
 @router.get(BASE + "/{report_id}/pictures/{picture_id}")
 def studio_picture(request: Request, report_id: int, picture_id: int):
     admin(request)

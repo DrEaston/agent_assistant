@@ -54,6 +54,7 @@ from apps.trainer import injuries as trainer_injuries
 from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
 from apps.kitchen import pages as kitchen_pages
+from apps.kitchen.planner import store as kitchen_planner
 from apps.kitchen.cookbooks import CookbookStore
 from apps.launcher import today as today_page
 from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
@@ -121,6 +122,7 @@ recipe_ocr_service = RecipeOCRService(uploads_dir)
 # write) at the first request means the new version starts from the old one's last save, and never uploads a stale
 # copy over it. Locally and in tests (no Cloud Storage) it's prepared right away, at the end of this file.
 db = Database(str(db_path))
+meal_planner = kitchen_planner.PlannerStore(db)
 _db_ready = {"done": False}
 _db_ready_lock = threading.Lock()
 _after_db_ready = []  # startup steps that write (Studio tidy-up, the CCT merge), run once the database is loaded
@@ -364,6 +366,15 @@ def _tick_todos(user_id):
                                        kind="todo", push=True)
 
 
+def _tick_meal_plan(user_id):
+    """One Saturday-morning invitation to choose the coming week's meals."""
+    now = datetime.now(ZoneInfo("America/Phoenix"))
+    if kitchen_planner.saturday_morning(now):
+        week = kitchen_planner.next_week(now.date())
+        notify_routes.store().post(user_id, "kitchen", f"meal-plan:{week}", "Here's next week's meals",
+                                   url="/apps/recipes/plan", kind="meal-plan", push=True)
+
+
 def _tick_merges(user_id):
     from apps.issues import merges
     merges.sync(notify_routes.store(), user_id)
@@ -379,7 +390,8 @@ def _tick_chain(user_id):
         chat_routes.sweep_idle(user_id)  # always on: the next ready thing, while fewer than 3 builds run (Studio #69)
 
 
-for _app, _tick in (("chain", _tick_chain), ("trainer", trainer_routes.tick), ("assistant", _tick_todos), ("studio", _tick_merges),
+for _app, _tick in (("chain", _tick_chain), ("trainer", trainer_routes.tick), ("assistant", _tick_todos),
+                     ("kitchen", _tick_meal_plan), ("studio", _tick_merges),
                      ("now", studio_routes.tick)):
     notify_store.add_tick(_app, _tick)
 # "Ready to merge" shows only while the change is still waiting: merged or closed ones leave before he sees the list
@@ -6929,6 +6941,63 @@ def kitchen_week_page(request: Request):
         thanksgiving=_quietly("Thanksgiving", thanksgiving_summary),
         added=request.query_params.get("added") == "1",
     )
+
+
+def _proposal_meals(proposal):
+    by_id = {int(m["id"]): m for m in kitchen_library_meals(get_recipe_app_context())}
+    return [{"id": meal_id, "title": by_id[meal_id].get("display_title") or by_id[meal_id].get("title") or "Meal"}
+            for meal_id in (proposal or {}).get("meal_ids", []) if meal_id in by_id]
+
+
+def _generate_proposal(count, exclude=()):
+    week = kitchen_planner.next_week()
+    meals = kitchen_library_meals(get_recipe_app_context())
+    picked = kitchen_planner.rank_meals(meals, meal_planner.history(), meal_planner.feedback(), count, exclude)
+    return meal_planner.save(week, [meal["id"] for meal in picked])
+
+
+@app.get("/apps/recipes/plan")
+def kitchen_plan_week_page():
+    week = kitchen_planner.next_week()
+    proposal = meal_planner.get(week)
+    return kitchen_pages.render("plan_week.html", title="Plan next week", meals=_proposal_meals(proposal),
+                                week_label=datetime.fromisoformat(week).strftime("%B %-d") if os.name != "nt" else datetime.fromisoformat(week).strftime("%B %#d"),
+                                page_url="/apps/recipes/plan", current="/apps/recipes")
+
+
+@app.post("/apps/recipes/plan/generate")
+def kitchen_generate_week(count: int = Form(7)):
+    _generate_proposal(max(1, min(count, 21)))
+    return RedirectResponse(url="/apps/recipes/plan", status_code=303)
+
+
+@app.post("/apps/recipes/plan/{position}/swap")
+def kitchen_swap_week_meal(position: int):
+    week = kitchen_planner.next_week()
+    proposal = meal_planner.get(week)
+    ids = list((proposal or {}).get("meal_ids", []))
+    if position < 0 or position >= len(ids):
+        raise HTTPException(status_code=404, detail="Suggested meal not found")
+    replacement = kitchen_planner.rank_meals(kitchen_library_meals(get_recipe_app_context()), meal_planner.history(),
+                                             meal_planner.feedback(), 1, exclude=ids)
+    if replacement:
+        ids[position] = replacement[0]["id"]
+        meal_planner.save(week, ids)
+    return RedirectResponse(url="/apps/recipes/plan", status_code=303)
+
+
+@app.post("/apps/recipes/plan/use")
+def kitchen_use_week_plan():
+    week = kitchen_planner.next_week()
+    proposal = meal_planner.get(week)
+    meals = _proposal_meals(proposal)
+    if not meals:
+        raise HTTPException(status_code=400, detail="Suggest meals first")
+    item_ids = [db.add_recipe_meal_plan_item("complete_meal", meal["title"], source_id=meal["id"]) for meal in meals]
+    list_id = shopping.store().create_list(f"Week of {week}", item_ids)
+    meal_planner.mark_used(week)
+    notify_routes.store().done(get_current_user_id(), f"meal-plan:{week}")
+    return RedirectResponse(url=f"/apps/recipes/grocery-lists/{list_id}", status_code=303)
 
 
 @app.get("/apps/recipes/library")

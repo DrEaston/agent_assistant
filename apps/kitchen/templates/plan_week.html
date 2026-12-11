@@ -1,0 +1,27 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Plan next week{% endblock %}
+{% block content %}
+{{ ui.page_header("Plan next week", tabs=tabs, current=current, wide=True) }}
+<main class="wrap">
+  <p class="muted">Meals for the week of {{ week_label }}. Recent meals and recipes you disliked are left out.</p>
+  <form method="post" action="/apps/recipes/plan/generate" class="card stack">
+    <label for="meal-count"><strong>How many meals?</strong></label>
+    <input id="meal-count" name="count" type="number" min="1" max="21" value="{{ meals|length or 7 }}">
+    <button class="button" type="submit">Suggest meals</button>
+  </form>
+  {% if meals %}
+  <div class="card flush gap-above">
+    {% for meal in meals %}
+    <div class="link-row">
+      <a class="title grow" href="/apps/recipes/meals/{{ meal.id }}">{{ meal.title }}</a>
+      <form method="post" action="/apps/recipes/plan/{{ loop.index0 }}/swap"><button class="pill-button" type="submit">Swap</button></form>
+    </div>
+    {% endfor %}
+  </div>
+  <form method="post" action="/apps/recipes/plan/use" class="actions gap-above">
+    <button class="button primary" type="submit">Use this plan</button>
+  </form>
+  {% else %}<p class="empty">Choose how many meals you want Dieter to suggest.</p>{% endif %}
+</main>
+{% endblock %}

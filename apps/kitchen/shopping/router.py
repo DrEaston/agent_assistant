@@ -157,9 +157,22 @@ def list_items(grocery_list):
     linked = s.get_links(grocery_list["id"])  # items another app put here (core/portable_list.py)
     sections = shopping_list.build_shopping_list(sources, extras, linked)
     checked = s.get_checked(grocery_list["id"])
+    pantry = s.get_pantry()
+    marked_items = []
+    for section in sections:
+        if section["name"] != shopping_list.PANTRY_CHECK:
+            marked_items.extend(item for item in section["items"] if item["key"] in pantry)
+            section["items"] = [item for item in section["items"] if item["key"] not in pantry]
+    sections = [section for section in sections if section["items"]]
+    if marked_items:
+        pantry_section = next((section for section in sections if section["name"] == shopping_list.PANTRY_CHECK), None)
+        if pantry_section is None:
+            pantry_section = {"name": shopping_list.PANTRY_CHECK, "items": []}
+            sections.append(pantry_section)
+        pantry_section["items"].extend(marked_items)
     buy_keys = [item["key"] for section in sections if section["name"] != shopping_list.PANTRY_CHECK
                 for item in section["items"]]
-    return {"meals": meals, "dishes": dishes, "sections": sections, "checked": checked,
+    return {"meals": meals, "dishes": dishes, "sections": sections, "checked": checked, "pantry": pantry,
             "left": sum(1 for k in buy_keys if k not in checked), "total": len(buy_keys)}
 
 
@@ -186,6 +199,7 @@ def list_context(grocery_list):
         "addable_dishes": addable_dishes,
         "sections": sections,
         "checked": checked,
+        "pantry_keys": items["pantry"],
         "left": items["left"],
         "total": items["total"],
         "signature": signature(keys),
@@ -279,6 +293,16 @@ async def check_item(request: Request, list_id: int):
     store().set_checked(list_id, key, done)
     if request.headers.get("content-type", "").startswith("application/json"):
         return JSONResponse({"ok": True})
+    return to_list(list_id, "list")
+
+
+@router.post(BASE + "/{list_id}/pantry")
+def set_pantry_item(list_id: int, key: str = Form(...), have: str = Form("")):
+    grocery_list = require_list(list_id)
+    valid_keys = {item["key"] for section in list_items(grocery_list)["sections"] for item in section["items"]}
+    if key not in valid_keys:
+        raise HTTPException(status_code=400, detail="Item is not on this list")
+    store().set_pantry(key, bool(have))
     return to_list(list_id, "list")
 
 

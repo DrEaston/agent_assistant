@@ -58,7 +58,8 @@ def _usage_view(row):
     item["observed_label"] = label(item["observed_at"])
     source = (item.get("payload") or {}).get("source_kind", "")
     item["source_label"] = {"codex_session_log": "Automatic (Codex session log)",
-                            "claude_statusline": "Automatic (Claude Code status line)"}.get(source, "Manual reading")
+                            "claude_statusline": "Automatic (Claude Code status line)",
+                            "connector_agent": "Reported by connected agent"}.get(source, "Manual reading")
     minutes = int(item.get("age_seconds") or 0) // 60
     item["age_label"] = ("just now" if minutes < 1 else f"{minutes} min ago" if minutes < 120
                          else f"{minutes // 60} h ago" if minutes < 2880 else f"{minutes // 1440} days ago")
@@ -264,9 +265,18 @@ def assistant_usage_page(request: Request):
         saved = monitor.store.warning_settings(user_id, key)
         warnings = {period: {threshold: saved.get((period, threshold), True) for threshold in (50, 25, 10)}
                     for period in capability["freshness"] if period != "credits"}
-        providers.append({"key": key, "label": capability["label"], "readings": current,
-                          "history": history, "warnings": warnings,
+        separate = {name: product for name, product in capability["products"].items()
+                    if product.get("separate_card")}
+        providers.append({"key": key, "label": capability["label"],
+                          "readings": [row for row in current if row["product"] not in separate],
+                          "history": [row for row in history if row["product"] not in separate],
+                          "warnings": warnings,
                           "unsupported": capability["unsupported"]})
+        for product_name, product in separate.items():
+            providers.append({"key": f"{key}:{product_name}", "label": product["label"],
+                              "readings": [row for row in current if row["product"] == product_name],
+                              "history": [row for row in history if row["product"] == product_name],
+                              "warnings": {}, "unsupported": {}})
     return pages.usage_page(providers=providers, capabilities=capabilities, weekdays=clock.WEEKDAYS, quick=[
         dict(_quick_reset(monitor, user_id, key), provider=key, label=q["label"], hint=q["hint"])
         for key, q in QUICK_READINGS.items()])
@@ -328,6 +338,7 @@ def assistant_usage_snapshot(provider: str = Form("openai"), product: str = Form
                              usage_kind: str = Form(""), period_kind: str = Form(...), product_pool: str = Form(...),
                              remaining_percent: str = Form(""), reset_at: str = Form(""),
                              credit_balance: str = Form(""), credit_unit: str = Form("credits"),
+                             spend_amount: str = Form(""), currency: str = Form("USD"),
                              availability: str = Form("current"), unavailable_reason: str = Form("")):
     try:
         reset = clock.typed_timestamp(reset_at) if reset_at else None
@@ -338,6 +349,7 @@ def assistant_usage_snapshot(provider: str = Form("openai"), product: str = Form
             "period_kind": period_kind, "remaining_percent": remaining_percent or None,
             "reset_at": reset, "credit_balance": credit_balance or None,
             "credit_unit": credit_unit if period_kind == "credits" and credit_balance else None,
+            "spend_amount": spend_amount or None, "currency": currency if spend_amount else None,
             "availability": availability, "unavailable_reason": unavailable_reason,
         })
     except (InvalidSnapshot, ValueError) as exc:

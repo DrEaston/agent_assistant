@@ -17,12 +17,14 @@ import hmac
 import json
 import os
 import re
+import secrets
 import threading
 import time
 
 from database import get_current_user_id
 
 from . import claims as claims_module
+from . import lanes
 
 REPO = os.getenv("DIETER_GITHUB_REPO") or "DrEaston/agent_assistant"
 WORKFLOW = "claude-chat.yml"
@@ -108,7 +110,12 @@ CREATE TABLE IF NOT EXISTS studio_build_phases (
 def build_label(build):
     status = build["status"]
     label = STATUSES.get(status, status)
-    return label.replace("Claude", "Codex") if build.get("model") == "codex" else label
+    lane = build.get("builder_lane") or build.get("model")
+    if lane:
+        from core.chat import lanes
+        runner = lanes.label(lane)
+        return label.replace("Claude Code", runner).replace("Claude", runner)
+    return label
 
 
 def ready():
@@ -302,6 +309,12 @@ class Builds:
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
             if "claimed_by_worker" not in have:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN claimed_by_worker TEXT DEFAULT ''")
+            if "builder_lane" not in have:
+                conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN builder_lane TEXT DEFAULT ''")
+            if "lease_token" not in have:
+                conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN lease_token TEXT DEFAULT ''")
+            if "lease_until" not in have:
+                conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN lease_until REAL DEFAULT 0")
             worker_have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_codex_workers)")}
             if "capabilities_json" not in worker_have:
                 conn.execute("ALTER TABLE dieter_codex_workers ADD COLUMN capabilities_json TEXT DEFAULT '{}'")
@@ -414,7 +427,87 @@ class Builds:
         pending = [dict(row) for row in rows]
         return {"eligible": not pending, "pending_approval": pending}
 
-    def _report_may_start(self, build):
+    def report_lane(self, report_id):
+        if not report_id:
+            return ""
+        self._conn().execute(
+            "CREATE TABLE IF NOT EXISTS studio_report_lanes (report_id INTEGER PRIMARY KEY, "
+            "lane TEXT NOT NULL DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
+        row = self._conn().execute(
+            "SELECT lane FROM studio_report_lanes WHERE report_id = ?", (int(report_id),)).fetchone()
+        return row[0] if row else ""
+
+    DUET_LEASE_SECONDS = 15 * 60
+
+    def duet_claim(self):
+        """Atomically lease one queued Duet attempt for the signed-in owner."""
+        user_id, now = get_current_user_id(), time.time()
+        if not user_id:
+            return None
+        conn = self._conn()
+        candidates = conn.execute(
+            "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+            "AND (status='queued' OR (status='working' AND lease_until<=?)) ORDER BY rank, id",
+            (user_id, lanes.CLAUDE_DUET, now)).fetchall()
+        eligible = [dict(row) for row in candidates
+                    if self.report_lane(row["report_id"]) == lanes.CLAUDE_DUET
+                    and self._report_may_start(dict(row), lanes.CLAUDE_DUET)
+                    and not self.claim_blockers(user_id, self._claims_for(dict(row)), exclude=row["id"])]
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            active = conn.execute(
+                "SELECT id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+                "AND status='working' AND lease_until>? ORDER BY id LIMIT 1",
+                (user_id, lanes.CLAUDE_DUET, now)).fetchone()
+            if active:
+                build_id = active["id"]
+            else:
+                build_id = None
+                for candidate in eligible:
+                    token = secrets.token_urlsafe(24)
+                    changed = conn.execute(
+                        "UPDATE dieter_chat_builds SET status='working', model=?, claimed_by_worker=?, "
+                        "lease_token=?, lease_until=?, updated_at=? WHERE id=? AND "
+                        "(status='queued' OR (status='working' AND lease_until<=?))",
+                        (lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, token,
+                         now + self.DUET_LEASE_SECONDS, now, candidate["id"], now)).rowcount
+                    if changed:
+                        build_id = candidate["id"]
+                        break
+                if build_id is None:
+                    conn.rollback()
+                    return None
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        return self._row(build_id)
+
+    def duet_renew(self, build_id, lease_token, progress=""):
+        now = time.time()
+        changed = self._conn().execute(
+            "UPDATE dieter_chat_builds SET lease_until=?, updated_at=? WHERE id=? AND user_id=? "
+            "AND builder_lane=? AND status='working' AND lease_token=? AND lease_until>?",
+            (now + self.DUET_LEASE_SECONDS, now, int(build_id), get_current_user_id(),
+             lanes.CLAUDE_DUET, str(lease_token or ""), now)).rowcount
+        self.db._commit()
+        if changed and progress:
+            self.add_progress(build_id, progress)
+        return bool(changed)
+
+    def duet_release(self, build_id, lease_token, reason):
+        if not self.duet_renew(build_id, lease_token):
+            return False
+        if reason:
+            self.add_progress(build_id, "Released: " + " ".join(str(reason).split())[:180])
+        self.claims.release(build_id)
+        self._set(build_id, status="failed", lease_token="", lease_until=0)
+        return True
+
+    def _report_may_start(self, build, runner=""):
+        assigned = self.report_lane((build or {}).get("report_id"))
+        if assigned and assigned != runner:
+            return False
         return self.report_eligibility((build or {}).get("report_id"))["eligible"]
 
     def _send(self, build_id):
@@ -493,8 +586,10 @@ class Builds:
         paused = self.paused_until(me)
         approval = self.report_eligibility(report_id)
         approval_wait = not approval["eligible"]
+        assigned_lane = self.report_lane(report_id)
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
-        wait = not missing and (approval_wait or bool(paused) or codex_first or needs_other or weekly_paced
+        wait = not missing and (approval_wait or assigned_lane == lanes.CLAUDE_DUET or bool(paused)
+                                or codex_first or needs_other or weekly_paced
                                 or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
                            "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -515,6 +610,8 @@ class Builds:
                 pass  # Studio creates this additive table on first use.
         if codex or (needs_other and self.codex_alive(me)):
             self._set(build_id, model="codex")
+        selected = self._row(build_id)["model"]
+        self._set(build_id, builder_lane=assigned_lane or selected)
         if missing:
             self._set(build_id, status="not_set_up")
             return {**self._row(build_id), "say": "Builds from the chat aren't set up yet (" + ", ".join(missing)
@@ -941,7 +1038,7 @@ class Builds:
             build = self._row(build_id)
             if build["status"] != "queued" or build["user_id"] != user_id:
                 return False
-            if self.codex_paused_until(user_id) or not self._report_may_start(build):
+            if self.codex_paused_until(user_id) or not self._report_may_start(build, lanes.CODEX):
                 return False
             if build["model"] != "codex" and self.can_run(build, "claude"):
                 return False  # the selected policy still assigns this to Claude
@@ -1000,7 +1097,7 @@ class Builds:
             queued = self._conn().execute("SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
                                           "ORDER BY rank, id", (user_id,)).fetchall()
             for row in (dict(r) for r in queued):
-                if not self._report_may_start(row):
+                if not self._report_may_start(row, lanes.CLAUDE):
                     continue
                 if row.get("model") == "codex":
                     continue  # waiting for the Codex worker
@@ -1518,7 +1615,8 @@ class Builds:
         """Every build of his still going, newest first, with its conversation's title (the Now screen)."""
         self.chats._conn()  # the conversations table (the join below) exists even before the first chat
         rows = self._conn().execute(
-            "SELECT b.id, b.chat_id, b.status, b.model, b.pull_request, b.run_url, b.created_at, b.request, b.progress, "
+            "SELECT b.id, b.chat_id, b.status, b.model, b.builder_lane, b.pull_request, b.run_url, b.created_at, "
+            "b.request, b.progress, "
             "b.project_id, b.report_id, c.title "
             "FROM dieter_chat_builds b LEFT JOIN dieter_chats c ON c.id = b.chat_id "
             "WHERE b.user_id = ? AND b.status IN ('starting', 'working') AND b.updated_at > ? ORDER BY b.id DESC",
@@ -1630,7 +1728,8 @@ class Builds:
     def latest(self, chat_id):
         """This conversation's newest build, with its status in words (a run that never called back: didn't finish)."""
         row = self._conn().execute(
-            "SELECT id, status, model, pull_request, run_url, created_at, updated_at FROM dieter_chat_builds WHERE chat_id = ? "
+            "SELECT id, status, model, builder_lane, lease_until, pull_request, run_url, created_at, updated_at "
+            "FROM dieter_chat_builds WHERE chat_id = ? "
             "ORDER BY id DESC LIMIT 1", (int(chat_id),)).fetchone()
         if not row:
             return None
@@ -1638,6 +1737,8 @@ class Builds:
         if build["status"] in ("starting", "working") and build["updated_at"] <= time.time() - STALE_SECONDS:
             build["status"] = "failed"
         build["running"] = build["status"] in ("starting", "working")
+        build["lease_active"] = bool(build.get("builder_lane") == "claude_duet"
+                                     and float(build.get("lease_until") or 0) > time.time())
         build["label"] = build_label(build)
         return build
 
