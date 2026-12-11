@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, recovery, rides, runpage, shoes, speed, strava
+from . import analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, recovery, rides, runpage, shoes, speed, strava, zepp
 from .manifest import APP
 
 _state = {"db": None}
@@ -54,6 +54,10 @@ def configure_coros(blobs):
 
 def coros_client():
     return coros.Coros(_state["db"], _state.get("coros_blobs"))
+
+
+def zepp_importer():
+    return zepp.ZeppImporter(_state["db"])
 
 
 def _here(request, path):
@@ -1142,6 +1146,34 @@ def sync_now():
 
 
 # ---------------------------------------------------------------- his training log
+
+
+@router.get(BASE + "/zepp/import")
+def zepp_import_page():
+    return render("trainer_zepp_import.html", title="Import Zepp history", current=BASE + "/log",
+                  page_url=BASE + "/zepp/import", result=None, error="")
+
+
+@router.post(BASE + "/zepp/import")
+async def zepp_import_upload(request: Request):
+    form = await request.form()
+    files = []
+    total = 0
+    try:
+        for upload in form.getlist("files"):
+            if not hasattr(upload, "read"):
+                continue
+            data = await upload.read(zepp.MAX_UPLOAD_BYTES + 1)
+            total += len(data)
+            if total > zepp.MAX_UPLOAD_BYTES:
+                raise zepp.ZeppImportError("Choose files with a combined size no larger than 25 MB.")
+            files.append((upload.filename or "", data))
+        result = await run_in_threadpool(zepp_importer().import_files, get_current_user_id(), files)
+        return render("trainer_zepp_import.html", title="Import Zepp history", current=BASE + "/log",
+                      page_url=BASE + "/zepp/import", result=result, error="")
+    except zepp.ZeppImportError as exc:
+        return render("trainer_zepp_import.html", title="Import Zepp history", current=BASE + "/log",
+                      page_url=BASE + "/zepp/import", result=None, error=str(exc))
 
 
 @router.get(BASE + "/log")
