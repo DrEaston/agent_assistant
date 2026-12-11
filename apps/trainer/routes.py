@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, plan, recovery, rides, runpage, shoes, speed, strava
+from . import analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, recovery, rides, runpage, shoes, speed, strava
 from .manifest import APP
 
 _state = {"db": None}
@@ -390,11 +390,24 @@ def invites_off(request: Request):
 
 
 @router.get(BASE + "/welcome")
-def welcome_page():
+def welcome_page(error: str = ""):
     """A new runner's first stop: connect COROS, what happens next, what Trainer will show."""
     status = coros_client().status(get_current_user_id())
+    consent = onboarding.Onboarding(_state["db"]).get(get_current_user_id())
     return render("trainer_welcome.html", title="Welcome", current=BASE, page_url=BASE + "/welcome",
-                  coros_status=status)
+                  coros_status=status, consent=consent, consent_error=error,
+                  privacy_version=onboarding.PRIVACY_VERSION, terms_version=onboarding.TERMS_VERSION)
+
+
+@router.post(BASE + "/welcome/consent")
+def welcome_consent(provider: str = Form(""), privacy: str = Form(""), terms: str = Form("")):
+    try:
+        onboarding.Onboarding(_state["db"]).accept(
+            get_current_user_id(), provider, privacy == "yes", terms == "yes"
+        )
+    except ValueError as exc:
+        return welcome_page(str(exc))
+    return back(BASE + "/welcome")
 
 
 PRIVACY_UPDATED = "November 28, 2026"   # change with the page's content (trainer_privacy.html)
@@ -1236,6 +1249,8 @@ def _strava_state_secret():
 @router.get(BASE + "/strava/connect")
 def trainer_strava_connect(request: Request):
     """Send the athlete to Strava's sign-in."""
+    if not onboarding.Onboarding(_state["db"]).consented(get_current_user_id(), "strava"):
+        return back(BASE + "/welcome?error=Accept+the+pilot+consent+and+choose+Strava+first.")
     client = sync()
     if not client.configured():
         raise HTTPException(status_code=400, detail="Strava is not configured. Set STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET.")
@@ -1272,6 +1287,8 @@ def trainer_strava_disconnect():
 
 @router.get(BASE + "/coros/connect")
 def coros_connect(request: Request):
+    if not onboarding.Onboarding(_state["db"]).consented(get_current_user_id(), "coros"):
+        return back(BASE + "/welcome?error=Accept+the+pilot+consent+and+choose+COROS+first.")
     try:
         return RedirectResponse(coros_client().start(get_current_user_id(), _here(request, BASE + "/coros/callback")),
                                 status_code=303)
