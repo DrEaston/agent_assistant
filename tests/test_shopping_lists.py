@@ -145,6 +145,23 @@ class ShoppingRouteTests(unittest.TestCase):
         state = self.client.get(f"/apps/recipes/grocery-lists/{list_id}/state").json()
         self.assertEqual(state["left"], 2)  # butter and eggs; salt is under "Check the pantry"
 
+    def test_studio_116_have_it_is_remembered_for_future_lists_and_can_be_undone(self):
+        first_id = self.make_list((1,))
+        response = self.client.post(
+            f"/apps/recipes/grocery-lists/{first_id}/pantry",
+            data={"key": "item-butter", "have": "1"}, follow_redirects=False)
+        self.assertEqual(response.status_code, 303)
+        first_page = self.client.get(f"/apps/recipes/grocery-lists/{first_id}").text
+        self.assertIn("Need it", first_page)
+        self.assertEqual(self.client.get(f"/apps/recipes/grocery-lists/{first_id}/state").json()["left"], 2)
+
+        next_id = self.make_list((2,))
+        self.assertIn("Need it", self.client.get(f"/apps/recipes/grocery-lists/{next_id}").text)
+        self.client.post(f"/apps/recipes/grocery-lists/{next_id}/pantry",
+                         data={"key": "item-butter", "have": ""})
+        self.assertNotIn("item-butter", shopping.store().get_pantry())
+        self.assertEqual(self.client.get(f"/apps/recipes/grocery-lists/{next_id}/state").json()["left"], 2)
+
     def test_extras_and_signature(self):
         list_id = self.make_list()
         before = self.client.get(f"/apps/recipes/grocery-lists/{list_id}/state").json()["signature"]
