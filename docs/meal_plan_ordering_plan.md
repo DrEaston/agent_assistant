@@ -60,9 +60,8 @@ Each phase is one pull request with tests (temporary databases, no network; the 
 2. **Pantry staples.** A "have it" mark on a shopping list item, remembered per person (`kitchen_pantry` table, by item
    key). Items marked "have it" are left off future lists' order and shown in the "Check the pantry" section, with an
    easy undo. Spices and baking basics stay in that section as today.
-3. **Order on Instacart.** An "Order on Instacart" button on the shopping list (and after "Use this plan") that calls
-   `products_link` with the list's items and opens the returned link. The link is saved on the list so tapping again
-   doesn't make a new one unless the list changed. Dieter only creates the page: it never checks out or pays.
+3. **Instacart developer route (dropped).** Instacart stopped accepting developer applications, so the required API
+   key is unavailable. Per Curtis's decision, Dieter does not add an API-key-backed button or store a key.
 4. **Chat route and polish.** A `kitchen_week_list` connector tool returning this week's list as plain items (name,
    amount, aisle) so Claude or ChatGPT with an Instacart connector can fill a cart directly. Optional, later: lean on
    Trainer (more carbs before hard days) if he wants it; it would read Trainer through `core/`, never by importing
@@ -75,7 +74,8 @@ Each phase is one pull request with tests (temporary databases, no network; the 
 3. Dinners only, or lunches and breakfasts too (recommended: dinners only to start).
 
 Delivery or pickup isn't a Dieter setting: he picks it on Instacart each time. Phase 1 waits for decisions 1-3;
-Phase 2 doesn't depend on them. Phase 3 waits for the Instacart key.
+Phase 2 doesn't depend on them. Curtis later dropped Phase 3 because Instacart was not accepting developer
+applications; Phase 4 is the supported ordering handoff.
 
 ## What this doesn't do
 
