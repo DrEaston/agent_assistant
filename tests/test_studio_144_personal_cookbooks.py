@@ -120,6 +120,31 @@ class Studio144PersonalCookbooksTests(unittest.TestCase):
             self.assertEqual(copy_id, self.db.get_recipe_complete_meal(copy_id)["id"])
             self.assertFalse(self.store.lineage("meal", copy_id)["parent_visible"])
 
+    def test_studio_144_cooking_notes_are_private_per_cook_and_keep_history(self):
+        with AsUser(self.owner):
+            meal_id = self.db.create_saved_recipe_meal(
+                "Synthetic noodles", "noodles", "boil", "private"
+            )
+            self.assertTrue(self.db.share_recipe("meal", meal_id, self.pilot, "view"))
+            self.assertTrue(self.store.save_cooking_note("meal", meal_id, "Use less salt"))
+        with AsUser(self.pilot):
+            self.assertEqual("", self.store.cooking_note("meal", meal_id))
+            self.assertTrue(self.store.save_cooking_note("meal", meal_id, "Add lemon"))
+            self.assertTrue(self.store.save_cooking_note("meal", meal_id, "Add lemon and herbs"))
+            self.assertEqual("Add lemon and herbs", self.store.cooking_note("meal", meal_id))
+            self.assertEqual(
+                ["Add lemon and herbs", "Add lemon"],
+                [row["note"] for row in self.store.cooking_note_history("meal", meal_id)],
+            )
+        with AsUser(self.owner):
+            self.assertEqual("Use less salt", self.store.cooking_note("meal", meal_id))
+            self.assertEqual(1, len(self.store.cooking_note_history("meal", meal_id)))
+            self.assertTrue(self.db.unshare_recipe("meal", meal_id, self.pilot))
+        with AsUser(self.pilot):
+            self.assertEqual("", self.store.cooking_note("meal", meal_id))
+            self.assertEqual([], self.store.cooking_note_history("meal", meal_id))
+            self.assertFalse(self.store.save_cooking_note("meal", meal_id, "Cannot change after revocation"))
+
 
 if __name__ == "__main__":
     unittest.main()

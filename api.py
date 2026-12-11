@@ -1634,7 +1634,9 @@ def shopping_meal_sources(meal_ids):
         title = item.get("title") or "Meal"
         text = ""
         if kind == "complete_meal" and item.get("source_id"):
-            meal = dict_from_row(db.get_recipe_complete_meal(item["source_id"]))
+            cookbook = CookbookStore(db)
+            allowed = cookbook.can_view("meal", item["source_id"])
+            meal = dict_from_row(db.get_recipe_complete_meal(item["source_id"])) if allowed else None
             if meal:
                 text = prepare_recipe_complete_meals([meal])[0].get("display_ingredients_text") or ""
         elif kind == "manual_item":
@@ -1646,8 +1648,11 @@ def shopping_meal_sources(meal_ids):
         else:
             text = "\n".join(component_shopping_text(component_id) for component_id in item["component_ids"]
                              if not isinstance(component_id, dict))
+        source_url = item.get("source_url") or ""
+        if kind == "complete_meal" and item.get("source_id") and not allowed:
+            source_url = ""
         sources.append({"id": item["id"], "title": title, "text": text,
-                        "url": item.get("source_url") or "", "status": item.get("status")})
+                        "url": source_url, "status": item.get("status")})
     return sources
 
 def shopping_pending_meals():
@@ -7012,12 +7017,23 @@ def kitchen_recipe_page(request: Request, meal_id: int):
     else:
         sections = [(None, meal["display_ingredients_text"].splitlines())]
     plan_item = next((row for row in planned_meal_rows() if row["source_id"] == meal_id), None)
+    cookbook = CookbookStore(db)
     return kitchen_pages.recipe_page(meal=meal, sections=sections, plan_item=plan_item,
                                      cooked=request.query_params.get("cooked") == "1",
                                      history=kitchen_recipe_changes.history(db, meal_id),
                                      pending_cards=kitchen_recipe_changes.pending_cards(db, meal_id),
                                      restored=request.query_params.get("restored") == "1",
-                                     lineage=CookbookStore(db).lineage("meal", meal_id))
+                                     lineage=cookbook.lineage("meal", meal_id),
+                                     cooking_note=cookbook.cooking_note("meal", meal_id),
+                                     note_history=cookbook.cooking_note_history("meal", meal_id))
+
+
+@app.post("/apps/recipes/meals/{meal_id}/cooking-note")
+def save_recipe_cooking_note(meal_id: int, note: str = Form("")):
+    """Save the active cook's private note for a recipe they can currently view."""
+    if not CookbookStore(db).save_cooking_note("meal", meal_id, note):
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}#my-note", status_code=303)
 
 
 @app.post("/apps/recipes/meals/{meal_id}/variations")
@@ -7286,6 +7302,8 @@ def save_selected_recipe_meal_form(
 @app.post("/apps/recipes/meal-plan/meals/{meal_id}/add")
 def add_complete_meal_to_plan_form(meal_id: int, next: str = Form("")):
     """Add a complete meal to the pending meal plan, then go back where you were (or to This week)."""
+    if not CookbookStore(db).can_view("meal", meal_id):
+        raise HTTPException(status_code=404, detail="Complete meal not found")
     meal = dict_from_row(db.get_recipe_complete_meal(meal_id))
     if not meal:
         raise HTTPException(status_code=404, detail="Complete meal not found")

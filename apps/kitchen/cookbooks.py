@@ -107,6 +107,57 @@ class CookbookStore:
     def can_copy(self, recipe_kind, recipe_id, user_id=None):
         return self.can_view(recipe_kind, recipe_id, user_id)
 
+    def cooking_note(self, recipe_kind, recipe_id, user_id=None):
+        """Return only the active cook's note for a recipe they can currently view."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None or not self.can_view(recipe_kind, recipe_id, user_id):
+            return ""
+        row = self._conn().execute(
+            """SELECT note FROM recipe_cooking_notes
+               WHERE recipe_kind = ? AND recipe_id = ? AND user_id = ?""",
+            (recipe_kind, recipe_id, user_id),
+        ).fetchone()
+        return row["note"] if row else ""
+
+    def cooking_note_history(self, recipe_kind, recipe_id, user_id=None):
+        """Return the active cook's private note history, newest first."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None or not self.can_view(recipe_kind, recipe_id, user_id):
+            return []
+        rows = self._conn().execute(
+            """SELECT note, created_at FROM recipe_cooking_note_history
+               WHERE recipe_kind = ? AND recipe_id = ? AND user_id = ?
+               ORDER BY id DESC""",
+            (recipe_kind, recipe_id, user_id),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_cooking_note(self, recipe_kind, recipe_id, note, user_id=None):
+        """Save a private note without exposing it to the recipe owner or other recipients."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None or not self.can_view(recipe_kind, recipe_id, user_id):
+            return False
+        note = str(note or "").strip()[:4000]
+        current = self.cooking_note(recipe_kind, recipe_id, user_id)
+        if current == note:
+            return True
+        conn = self._conn()
+        conn.execute(
+            """INSERT INTO recipe_cooking_notes
+               (recipe_kind, recipe_id, user_id, note, updated_at)
+               VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+               ON CONFLICT(recipe_kind, recipe_id, user_id) DO UPDATE SET
+                 note = excluded.note, updated_at = CURRENT_TIMESTAMP""",
+            (recipe_kind, recipe_id, user_id, note),
+        )
+        conn.execute(
+            """INSERT INTO recipe_cooking_note_history
+               (recipe_kind, recipe_id, user_id, note) VALUES (?, ?, ?, ?)""",
+            (recipe_kind, recipe_id, user_id, note),
+        )
+        self.db._commit()
+        return True
+
     def lineage(self, recipe_kind, recipe_id, user_id=None):
         """Return safe attribution for a personal copy, linking only to a visible parent."""
         if recipe_kind not in TABLES:
