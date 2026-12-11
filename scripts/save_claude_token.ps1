@@ -19,6 +19,40 @@ $secret = Read-Host "Claude token (hidden)" -AsSecureString
 $blob = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
 try { $plain = ([Runtime.InteropServices.Marshal]::PtrToStringBSTR($blob)).Trim() } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($blob) }
 if (-not $plain.StartsWith("sk-ant-")) { Remove-Variable plain; throw "That doesn't look like a Claude token. Nothing was saved; run this again." }
-cmdkey /generic:DieterClaudeToken /user:dieter /pass:$plain | Out-Null
+# Save through Windows' credential API directly, so the token never appears on a command line (cmdkey would put it
+# in the process arguments, which other programs on this PC can read while it runs).
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class DieterCred {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct CREDENTIAL {
+    public int Flags; public int Type; public string TargetName; public string Comment;
+    public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+    public int CredentialBlobSize; public IntPtr CredentialBlob; public int Persist;
+    public int AttributeCount; public IntPtr Attributes; public string TargetAlias; public string UserName;
+  }
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  static extern bool CredWriteW(ref CREDENTIAL cred, int flags);
+  public static int Save(string target, string user, string secret) {
+    byte[] bytes = System.Text.Encoding.Unicode.GetBytes(secret);
+    IntPtr blob = Marshal.AllocHGlobal(bytes.Length);
+    try {
+      Marshal.Copy(bytes, 0, blob, bytes.Length);
+      CREDENTIAL c = new CREDENTIAL();
+      c.Type = 1; c.TargetName = target; c.UserName = user; c.Persist = 2;
+      c.CredentialBlob = blob; c.CredentialBlobSize = bytes.Length;
+      if (CredWriteW(ref c, 0)) return 0;
+      return Marshal.GetLastWin32Error();
+    } finally {
+      for (int i = 0; i < bytes.Length; i++) { Marshal.WriteByte(blob, i, 0); }
+      Marshal.FreeHGlobal(blob);
+      Array.Clear(bytes, 0, bytes.Length);
+    }
+  }
+}
+"@
+$code = [DieterCred]::Save("DieterClaudeToken", "dieter", $plain)
 Remove-Variable plain
+if ($code -ne 0) { throw "Windows didn't save the token (error $code). Nothing was saved; run this again." }
 Write-Host "Saved. Dieter's background Claude usage refresh can use it now. Close this window."
