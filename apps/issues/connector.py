@@ -229,6 +229,10 @@ def duet_release(args):
 def duet_complete(args):
     _admin()
     build_id = whole_number(args.get("build_id"), "build_id")
+    row = _duet_builds()._row(build_id)
+    if (row and row.get("user_id") == get_current_user_id() and row.get("builder_lane") == "claude_duet"
+            and row.get("status") in ("replied", "failed", "stopped")):
+        return {"completed": True, "status": row["status"]}
     if not _duet_builds().duet_renew(build_id, args.get("lease_token")):
         raise ToolError("That Claude Duet lease is missing, expired, or no longer active.")
     reply = args.get("result")

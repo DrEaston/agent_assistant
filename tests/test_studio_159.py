@@ -1,4 +1,4 @@
-"""Claude Duet lane reservation and attribution (Studio #159, phase 1)."""
+"""Claude Duet lane isolation and recovery (Studio #159)."""
 
 import os
 import tempfile
@@ -9,7 +9,7 @@ from unittest import mock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from apps.issues import routes
+from apps.issues import connector, routes
 from apps.issues.store import StudioStore
 from core.chat.builds import Builds, build_label
 from core.chat.store import ChatStore
@@ -84,6 +84,61 @@ class DuetLaneReservationTests(unittest.TestCase):
         self.assertTrue(self.builds.duet_renew(build["id"], first["lease_token"], "Running tests"))
         self.assertGreaterEqual(self.builds._row(build["id"])["lease_until"], before)
         self.assertFalse(self.builds.duet_renew(build["id"], "wrong"))
+
+    def test_studio_159_duet_claim_obeys_approval_and_file_claim_gates(self):
+        approval_report = self.report()
+        self.studio.set_builder_lane(approval_report, "claude_duet")
+        approval_build = self.builds.start(self.chats.create("Approval blocked")["id"], "work",
+                                           report_id=approval_report)
+        self.db.connect().execute(
+            "INSERT INTO studio_approval_requirements "
+            "(report_id, approval_class, state) VALUES (?, 'looks', 'pending')", (approval_report,))
+        self.db._commit()
+
+        holder = self.builds.start(self.chats.create("Holder")["id"], "work")
+        self.builds.update(holder["id"], status="working")
+        self.builds.declare_claims(holder["id"], ["core/chat/"])
+        claim_report = self.report()
+        self.studio.set_builder_lane(claim_report, "claude_duet")
+        claim_build = self.builds.start(self.chats.create("Claim blocked")["id"], "work",
+                                        report_id=claim_report)
+        self.builds.claims.add(claim_build["id"], ["core/chat/builds.py"])
+
+        self.assertIsNone(self.builds.duet_claim())
+        self.assertEqual(self.builds._row(approval_build["id"])["status"], "queued")
+        self.assertEqual(self.builds._row(claim_build["id"])["status"], "queued")
+
+    def test_studio_159_expired_lease_recovers_but_reassignment_removes_it(self):
+        report = self.report()
+        self.studio.set_builder_lane(report, "claude_duet")
+        build = self.builds.start(self.chats.create("Recover")["id"], "work", report_id=report)
+        first = self.builds.duet_claim()
+        self.builds._set(build["id"], lease_until=0)
+        recovered = self.builds.duet_claim()
+        self.assertEqual(recovered["id"], first["id"])
+        self.assertNotEqual(recovered["lease_token"], first["lease_token"])
+
+        self.builds._set(build["id"], status="queued", lease_token="", lease_until=0)
+        self.studio.set_builder_lane(report, "")
+        self.assertIsNone(self.builds.duet_claim())
+
+    def test_studio_159_completion_retry_is_idempotent(self):
+        report = self.report()
+        self.studio.set_builder_lane(report, "claude_duet")
+        build = self.builds.start(self.chats.create("Complete")["id"], "work", report_id=report)
+        lease = self.builds.duet_claim()
+        self.builds._set(build["id"], status="replied", lease_token="", lease_until=0)
+        with mock.patch.object(connector, "_admin"), \
+                mock.patch.object(connector, "_duet_builds", return_value=self.builds):
+            result = connector.duet_complete({"build_id": build["id"], "lease_token": lease["lease_token"],
+                                               "result": {"reply": "done"}})
+        self.assertEqual(result, {"completed": True, "status": "replied"})
+
+    def test_studio_159_duet_routine_keeps_safety_workflows_on_hold(self):
+        routine = (Path(__file__).parents[1] / "docs" / "claude_duet_routine.md").read_text(encoding="utf-8")
+        self.assertIn("Never merge a held pull request", routine)
+        for workflow in ("deploy", "undo", "automerge"):
+            self.assertIn(workflow, routine)
 
     def test_studio_159_duet_release_preserves_assignment_and_ends_attempt(self):
         report = self.report()
