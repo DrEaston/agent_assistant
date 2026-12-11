@@ -4,17 +4,11 @@
 {% block content %}
 {{ ui.page_header("AI usage", crumbs=(("Assistant", "/apps/assistant"),), sub="Each provider, product, allowance and charge stays separate.") }}
 <main class="wrap stack">
-  {% call ui.section("At a glance") %}<div class="stat-grid">
-  {% for p in providers %}<div class="card stack"><div class="row spread"><strong>{{ p.label }}</strong><span class="pill">{% if p.readings %}{{ p.readings[0].freshness }}{% else %}Not reported{% endif %}</span></div>
-  {% if p.summary.tightest_allowance %}<div class="stat-value">{{ p.summary.tightest_allowance.remaining_percent|round(1) }}% remaining</div><div class="small muted">{{ p.summary.tightest_allowance.product_pool }} · {{ p.summary.tightest_allowance.period_kind|title }}</div>{% elif p.key == "google" %}<p>Not connected</p>{% else %}<p>Not reported</p>{% endif %}</div>{% endfor %}
+  {% call ui.section("Provider allowances") %}<div class="stat-grid">
+  {% for p in providers %}<div class="card stack"><div class="row spread"><strong>{{ p.label }}</strong><span class="pill">{% if p.readings %}{{ p.readings[0].freshness }}{% else %}Unavailable{% endif %}</span></div>
+  {% for r in p.readings %}<div class="stack"><div class="row spread"><strong>{{ r.period_kind|title }}</strong><span>{{ r.product_pool }}</span></div>
+  {% if r.availability == "unavailable" %}<p>Unavailable: {{ r.unavailable_reason }}</p>{% elif r.usage_kind == "purchased_credits" %}<div class="stat-value">{{ r.credit_balance }} {{ r.credit_unit }}</div>{% elif r.usage_kind == "api_spend" %}<div class="stat-value">{{ r.currency }} {{ r.spend_amount }}</div>{% else %}<div class="stat-value">{{ r.remaining_percent|round(1) }}% remaining</div>{% if r.reset_label %}<div><strong>Resets {{ r.reset_label }}</strong>{% if r.reset_countdown %} · {{ r.reset_countdown }}{% endif %}</div>{% else %}<div>Reset unavailable</div>{% endif %}{% if r.pace_label %}<div class="small">{{ r.pace.consumed_percent|round(0)|int }}% consumed after {{ r.pace.elapsed_percent|round(0)|int }}% of window · {{ r.pace_label }}</div>{% endif %}{% endif %}<div class="small muted">{{ r.freshness|title }} · {{ r.source_label }} · {{ r.observed_label }} ({{ r.age_label }})</div></div>{% else %}<p>No verified readings yet. Usage reading unavailable.</p>{% endfor %}{% if p.unsupported %}<p class="small muted">{% for reason in p.unsupported.values() %}{{ reason }}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}</div>{% endfor %}
   </div>{% endcall %}
-
-  {% for p in providers %}{% call ui.section(p.label) %}<div class="stat-grid">
-  {% for r in p.readings %}<div class="card stack"><div class="row spread"><strong>{{ r.product_pool }}</strong><span class="pill">{{ r.freshness }}</span></div>
-  <div class="small muted">{{ r.product|replace('_', ' ')|title }} · {{ r.usage_kind|replace('_', ' ')|title }} · {{ r.period_kind|title }}</div>
-  {% if r.availability == "unavailable" %}<p>Unavailable: {{ r.unavailable_reason }}</p>{% elif r.usage_kind == "purchased_credits" %}<div class="stat-value">{{ r.credit_balance }} {{ r.credit_unit }}</div>{% elif r.usage_kind == "api_spend" %}<div class="stat-value">{{ r.currency }} {{ r.spend_amount }}</div>{% else %}<div class="stat-value">{{ r.remaining_percent|round(1) }}% remaining</div><progress max="100" value="{{ r.remaining_percent }}">{{ r.remaining_percent }}%</progress>{% if r.reset_label %}<div class="small">Resets {{ r.reset_label }}</div>{% endif %}{% endif %}
-  <div class="small muted">{{ r.source_label }} · verified {{ r.observed_label }} ({{ r.age_label }})</div></div>{% else %}{{ ui.empty("No verified readings yet.") }}{% endfor %}</div>
-  {% if p.unsupported %}<p class="small muted">{% for reason in p.unsupported.values() %}{{ reason }}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}{% endcall %}{% endfor %}
 
   {% call ui.section("Quick reading") %}<div class="stat-grid">
   {% for q in quick %}<form method="post" action="/apps/assistant/usage/quick" class="card stack">

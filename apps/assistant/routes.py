@@ -64,6 +64,20 @@ def _usage_view(row):
                          else f"{minutes // 60} h ago" if minutes < 2880 else f"{minutes // 1440} days ago")
     item["reset_label"] = (label(item["reset_at"])
                            if item.get("reset_at") else "")
+    seconds = item.get("reset_seconds")
+    if seconds is not None:
+        minutes = int(seconds) // 60
+        if minutes < 60:
+            item["reset_countdown"] = f"in {minutes} min"
+        elif minutes < 48 * 60:
+            item["reset_countdown"] = f"in {minutes // 60} h {minutes % 60} min"
+        else:
+            item["reset_countdown"] = f"in {minutes // 1440} days {minutes % 1440 // 60} h"
+    if item.get("pace"):
+        difference = item["pace"]["difference"]
+        item["pace_label"] = (f"{abs(difference):.0f} points under elapsed pace" if difference < -0.5
+                              else f"{difference:.0f} points ahead of pace" if difference > 0.5
+                              else "On elapsed pace")
     if item.get("projection"):
         item["projection_label"] = label(item["projection"]["exhaustion_at"])
     return item
@@ -252,7 +266,6 @@ def assistant_usage_page(request: Request):
                     for period in capability["freshness"] if period != "credits"}
         providers.append({"key": key, "label": capability["label"], "readings": current,
                           "history": history, "warnings": warnings,
-                          "summary": monitor.provider_summary(user_id, key),
                           "unsupported": capability["unsupported"]})
     return pages.usage_page(providers=providers, capabilities=capabilities, weekdays=clock.WEEKDAYS, quick=[
         dict(_quick_reset(monitor, user_id, key), provider=key, label=q["label"], hint=q["hint"])
