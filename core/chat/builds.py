@@ -110,7 +110,12 @@ CREATE TABLE IF NOT EXISTS studio_build_phases (
 def build_label(build):
     status = build["status"]
     label = STATUSES.get(status, status)
-    return label.replace("Claude", "Codex") if build.get("model") == "codex" else label
+    lane = build.get("builder_lane") or build.get("model")
+    if lane:
+        from core.chat import lanes
+        runner = lanes.label(lane)
+        return label.replace("Claude Code", runner).replace("Claude", runner)
+    return label
 
 
 def ready():
@@ -1718,7 +1723,8 @@ class Builds:
     def latest(self, chat_id):
         """This conversation's newest build, with its status in words (a run that never called back: didn't finish)."""
         row = self._conn().execute(
-            "SELECT id, status, model, pull_request, run_url, created_at, updated_at FROM dieter_chat_builds WHERE chat_id = ? "
+            "SELECT id, status, model, builder_lane, lease_until, pull_request, run_url, created_at, updated_at "
+            "FROM dieter_chat_builds WHERE chat_id = ? "
             "ORDER BY id DESC LIMIT 1", (int(chat_id),)).fetchone()
         if not row:
             return None
@@ -1726,6 +1732,8 @@ class Builds:
         if build["status"] in ("starting", "working") and build["updated_at"] <= time.time() - STALE_SECONDS:
             build["status"] = "failed"
         build["running"] = build["status"] in ("starting", "working")
+        build["lease_active"] = bool(build.get("builder_lane") == "claude_duet"
+                                     and float(build.get("lease_until") or 0) > time.time())
         build["label"] = build_label(build)
         return build
 
