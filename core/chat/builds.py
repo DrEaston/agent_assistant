@@ -17,6 +17,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import threading
 import time
 
@@ -305,6 +306,10 @@ class Builds:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN claimed_by_worker TEXT DEFAULT ''")
             if "builder_lane" not in have:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN builder_lane TEXT DEFAULT ''")
+            if "lease_token" not in have:
+                conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN lease_token TEXT DEFAULT ''")
+            if "lease_until" not in have:
+                conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN lease_until REAL DEFAULT 0")
             worker_have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_codex_workers)")}
             if "capabilities_json" not in worker_have:
                 conn.execute("ALTER TABLE dieter_codex_workers ADD COLUMN capabilities_json TEXT DEFAULT '{}'")
@@ -426,6 +431,68 @@ class Builds:
         row = self._conn().execute(
             "SELECT lane FROM studio_report_lanes WHERE report_id = ?", (int(report_id),)).fetchone()
         return row[0] if row else ""
+
+    DUET_LEASE_SECONDS = 15 * 60
+
+    def duet_claim(self):
+        """Atomically lease one queued Duet attempt for the signed-in owner."""
+        user_id, now = get_current_user_id(), time.time()
+        if not user_id:
+            return None
+        conn = self._conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            active = conn.execute(
+                "SELECT id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+                "AND status='working' AND lease_until>? ORDER BY id LIMIT 1",
+                (user_id, lanes.CLAUDE_DUET, now)).fetchone()
+            if active:
+                build_id = active["id"]
+            else:
+                candidate = conn.execute(
+                    "SELECT id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+                    "AND (status='queued' OR (status='working' AND lease_until<=?)) "
+                    "ORDER BY rank, id LIMIT 1", (user_id, lanes.CLAUDE_DUET, now)).fetchone()
+                if not candidate:
+                    conn.rollback()
+                    return None
+                build_id = candidate["id"]
+                token = secrets.token_urlsafe(24)
+                changed = conn.execute(
+                    "UPDATE dieter_chat_builds SET status='working', model=?, claimed_by_worker=?, "
+                    "lease_token=?, lease_until=?, updated_at=? WHERE id=? AND "
+                    "(status='queued' OR (status='working' AND lease_until<=?))",
+                    (lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, token,
+                     now + self.DUET_LEASE_SECONDS, now, build_id, now)).rowcount
+                if not changed:
+                    conn.rollback()
+                    return None
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        return self._row(build_id)
+
+    def duet_renew(self, build_id, lease_token, progress=""):
+        now = time.time()
+        changed = self._conn().execute(
+            "UPDATE dieter_chat_builds SET lease_until=?, updated_at=? WHERE id=? AND user_id=? "
+            "AND builder_lane=? AND status='working' AND lease_token=? AND lease_until>?",
+            (now + self.DUET_LEASE_SECONDS, now, int(build_id), get_current_user_id(),
+             lanes.CLAUDE_DUET, str(lease_token or ""), now)).rowcount
+        self.db._commit()
+        if changed and progress:
+            self.add_progress(build_id, progress)
+        return bool(changed)
+
+    def duet_release(self, build_id, lease_token, reason):
+        if not self.duet_renew(build_id, lease_token):
+            return False
+        if reason:
+            self.add_progress(build_id, "Released: " + " ".join(str(reason).split())[:180])
+        self.claims.release(build_id)
+        self._set(build_id, status="failed", lease_token="", lease_until=0)
+        return True
 
     def _report_may_start(self, build, runner=""):
         assigned = self.report_lane((build or {}).get("report_id"))
