@@ -64,6 +64,28 @@ class Studio144PersonalCookbooksTests(unittest.TestCase):
             "SELECT user_id FROM recipe_complete_meals WHERE id = ?", (meal_id,)
         ).fetchone()[0])
 
+    def test_studio_144_owner_controls_view_only_share_and_immediate_revocation(self):
+        stranger = self.db.create_user("stranger@example.com", "Stranger", "x")
+        with AsUser(self.owner):
+            meal_id = self.db.create_saved_recipe_meal("Private synthetic pie", "flour", "bake", "private")
+            self.assertFalse(self.db.share_recipe("meal", meal_id, self.owner, "view"))
+            self.assertFalse(self.db.share_recipe("meal", meal_id, 999999, "view"))
+            self.assertFalse(self.db.share_recipe("meal", meal_id, self.pilot, "edit"))
+            self.assertTrue(self.db.share_recipe("meal", meal_id, self.pilot, "view"))
+            self.assertEqual("Pilot", self.db.get_recipe_shares("meal", meal_id)[0]["display_name"])
+        with AsUser(self.pilot):
+            self.assertEqual(meal_id, self.db.get_recipe_complete_meal(meal_id)["id"])
+            self.assertFalse(self.db.update_recipe_complete_meal_edits(meal_id, title="not mine"))
+            self.assertFalse(self.db.unshare_recipe("meal", meal_id, self.pilot))
+        with AsUser(stranger):
+            self.assertIsNone(self.db.get_recipe_complete_meal(meal_id))
+            self.assertEqual([], list(self.db.get_recipe_complete_meals()))
+        with AsUser(self.owner):
+            self.assertTrue(self.db.unshare_recipe("meal", meal_id, self.pilot))
+        with AsUser(self.pilot):
+            self.assertIsNone(self.db.get_recipe_complete_meal(meal_id))
+            self.assertEqual([], list(self.db.get_recipe_complete_meals()))
+
 
 if __name__ == "__main__":
     unittest.main()

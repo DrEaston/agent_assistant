@@ -28,20 +28,20 @@
     {% if request.state.current_user and component.user_id == request.state.current_user.id %}
         <div class="meal-warning-panel">
             <strong>Share Component</strong>
+            <p>Give an existing Kitchen cook view access. Your recipe stays yours.</p>
             <form method="post" action="/apps/recipes/components/{{ component.id }}/share" class="inline-create">
                 <div class="form-group">
                     <label for="share-component-email">Email</label>
                     <input type="email" id="share-component-email" name="email" required>
                 </div>
-                <div class="form-group">
-                    <label for="share-component-permission">Permission</label>
-                    <select id="share-component-permission" name="permission">
-                        <option value="view">View</option>
-                        <option value="edit">Edit</option>
-                    </select>
-                </div>
                 <button type="submit">Share Component</button>
             </form>
+            {% for share in recipe_shares %}
+                <form method="post" action="/apps/recipes/components/{{ component.id }}/shares/{{ share.shared_with_user_id }}/delete" class="inline-create">
+                    <span>{{ share.display_name }} can view this recipe.</span>
+                    <button type="submit" class="secondary">Revoke</button>
+                </form>
+            {% endfor %}
         </div>
     {% endif %}
 
