@@ -780,6 +780,8 @@ def add_to_log(db, user_id, label_id, name, run, replaces=None):
     if kind == "Run" and run["records"]:
         speed._keep(db, user_id, str(label_id), local.date().isoformat(), fit.streams(run),
                     speed.easy_speed(db, user_id))
+    from . import baseline
+    baseline.refresh(db, user_id, today=local.date())
 
 
 def compare(db, user_id, label_id, run):

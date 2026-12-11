@@ -440,6 +440,8 @@ class Sync:
                 analyzer(self, user, event["object_id"], detail.get("start_date_local") or detail.get("start_date"))
             except StravaError as exc:
                 print(f"Warning: couldn't read speed for run {event['object_id']}: {exc}")
+        from . import baseline
+        baseline.refresh(self.db, user)
         return "stored"
 
     def requeue_skipped(self, limit=20):
