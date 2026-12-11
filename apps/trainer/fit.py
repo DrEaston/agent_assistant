@@ -10,6 +10,9 @@ import struct
 from datetime import datetime, timedelta, timezone
 
 FIT_EPOCH = datetime(1989, 12, 31, tzinfo=timezone.utc)
+# Time zones run from UTC-12 to UTC+14. Some files (Zwift rides passed on by COROS) carry a local time that is
+# nothing like a time zone, which once put a December ride on 30 Dec 1989; such an offset is treated as unknown.
+MAX_OFFSET_S = 14 * 3600
 SEMICIRCLE = 180 / 2 ** 31
 
 # base type number (low 5 bits) -> (struct code, size, invalid value)
@@ -90,7 +93,7 @@ def _when(value):
 
 
 def read(data):
-    """{start (UTC datetime), local_offset (s), sport, distance_m, elapsed_s, moving_s, avg_hr, max_hr, ascent_m,
+    """{start (UTC datetime), local_offset (s; None when the file has no believable one), sport, distance_m, elapsed_s, moving_s, avg_hr, max_hr, ascent_m,
     records: [{t, lat, lon, d, v, hr, watts, cadence}], laps: [{start, seconds (timer), metres}]} from a FIT file.
     Power and cadence are read for rides (Zwift rides reach COROS with them) and not used yet."""
     records, session, offset, laps = [], {}, None, []
@@ -111,11 +114,13 @@ def read(data):
             session = v
         elif number == ACTIVITY and v.get(5) is not None and v.get(253) is not None:
             offset = v[5] - v[253]
+            if abs(offset) > MAX_OFFSET_S:
+                offset = None
     if not records and not session:
         raise FitError("The FIT file has no activity in it.")
     start = session.get(2) if session.get(2) is not None else (records[0]["t"] if records else None)
     scale = lambda key, by: session[key] / by if session.get(key) is not None else None
-    return {"start": _when(start), "local_offset": offset or 0, "sport": session.get(5), "sub_sport": session.get(6),
+    return {"start": _when(start), "local_offset": offset, "sport": session.get(5), "sub_sport": session.get(6),
             "distance_m": scale(9, 100) or (records[-1]["d"] if records and records[-1]["d"] else None),
             "elapsed_s": scale(7, 1000), "moving_s": scale(8, 1000), "avg_hr": session.get(16),
             "max_hr": session.get(17), "ascent_m": session.get(22), "records": records, "laps": laps}

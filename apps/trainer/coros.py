@@ -31,7 +31,8 @@ import secrets
 import time
 import urllib.error
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from urllib.parse import urlencode, urlsplit
 
 from . import source_policy
@@ -611,9 +612,11 @@ class Coros:
             limit = max(limit, HISTORY_PER_PASS)
         room = min(limit, FIT_PER_DAY - self.used_today(user_id))
         conn = self._conn()
-        rows = conn.execute(   # unknown list dates are eligible: the FIT timestamp is authoritative
+        # unknown list dates are eligible: the FIT timestamp is authoritative. So are ones read before a bad local
+        # offset was caught (started_at in 1989): reading the saved file again puts them on the right day.
+        rows = conn.execute(
             "SELECT * FROM tr_coros_activities WHERE user_id = ? AND fit_error = '' AND "
-            "(fit_at = '' OR started_at = '' OR day = '') "
+            "(fit_at = '' OR started_at = '' OR day = '' OR started_at < '2000') "
             "ORDER BY CASE WHEN day = '' THEN 0 ELSE 1 END DESC, day DESC", (user_id,)).fetchall()
         added = 0
         for row in rows[:max(0, room)]:
@@ -729,8 +732,17 @@ class Coros:
 
 
 def _local(run):
-    start = run["start"].replace(tzinfo=None) if run["start"] else datetime.utcnow()
-    return start + timedelta(seconds=run["local_offset"] or 0)
+    """The activity's local start time: the FIT file's own offset, else Trainer's time zone (clock.py)."""
+    if not run["start"]:
+        return datetime.utcnow()
+    if run.get("local_offset") is not None:
+        return run["start"].replace(tzinfo=None) + timedelta(seconds=run["local_offset"])
+    start = run["start"] if run["start"].tzinfo else run["start"].replace(tzinfo=timezone.utc)
+    try:
+        zone = ZoneInfo(os.getenv("APP_TIMEZONE") or "UTC")
+    except Exception:
+        zone = timezone.utc
+    return start.astimezone(zone).replace(tzinfo=None)
 
 
 REPLACED = "replaced by COROS"   # strava_deleted_at on a Strava copy that COROS's copy took over from
