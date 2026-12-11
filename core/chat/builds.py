@@ -17,6 +17,7 @@ import hmac
 import json
 import os
 import re
+import threading
 import time
 
 from database import get_current_user_id
@@ -257,6 +258,11 @@ def _find_branch(build_id, repo=None):
 
 
 class Builds:
+    # One reservation boundary for the in-process scheduler. Dieter uses one Python
+    # process and one shared SQLite connection; the conditional UPDATE below is the
+    # second guard against two simultaneous check-ins taking the same row.
+    _reservation_lock = threading.RLock()
+
     def __init__(self, db, chats, dispatch=None, pr_state=None, cancel=None, find_branch=None):
         self.why_not = []  # why the last Always on pick started nothing
         self.db = db
@@ -911,25 +917,42 @@ class Builds:
                 rows = self._conn().execute("SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
                                             "ORDER BY rank, id", (user_id,)).fetchall()
                 for row in rows:
-                    build = self._row(row["id"])
-                    if not self._report_may_start(build):
-                        continue
-                    if build["model"] != "codex" and self.can_run(build, "claude"):
-                        continue  # Claude can start this one itself
-                    if not self._worker_can_run(build, capabilities):
-                        continue
-                    if self.claim_blockers(user_id, self._claims_for(build), exclude=build["id"]):
-                        continue  # an overlapping build holds these files
-                    if build["project_id"]:
-                        work, _ = self.continue_work("project", build["project_id"], build["request"])
-                    else:
-                        work, _ = self.continue_work("chat", build["chat_id"], build["request"])
-                    self._set(row["id"], work_id=work["id"] if work else None, status="starting", created_at=time.time(),
-                              model="codex", claimed_by_worker=worker_id)
-                    return row["id"]
+                    if self._reserve_codex_build(row["id"], user_id, worker_id, capabilities):
+                        return row["id"]
             finally:
                 reset_current_user_id(token)
         return None
+
+    def _reserve_codex_build(self, build_id, user_id, worker_id, capabilities):
+        """Atomically recheck every gate and reserve one queued build for one worker.
+
+        Selection happens outside this boundary so workers may scan independently;
+        no decision made there is trusted when the reservation is written.
+        """
+        with self._reservation_lock:
+            build = self._row(build_id)
+            if build["status"] != "queued" or build["user_id"] != user_id:
+                return False
+            if self.codex_paused_until(user_id) or not self._report_may_start(build):
+                return False
+            if build["model"] != "codex" and self.can_run(build, "claude"):
+                return False  # the selected policy still assigns this to Claude
+            if not self._worker_can_run(build, capabilities):
+                return False
+            going = self.running(user_id)
+            if self._blocked(build, going):
+                return False
+            if build["project_id"]:
+                work, _ = self.continue_work("project", build["project_id"], build["request"])
+            else:
+                work, _ = self.continue_work("chat", build["chat_id"], build["request"])
+            now = time.time()
+            cur = self._conn().execute(
+                "UPDATE dieter_chat_builds SET work_id=?, status='starting', created_at=?, updated_at=?, "
+                "model='codex', claimed_by_worker=? WHERE id=? AND status='queued'",
+                (work["id"] if work else None, now, now, worker_id, build_id))
+            self.db._commit()
+            return cur.rowcount == 1
 
     def codex_work(self, capabilities=None):
         """checkin plus where the build runs: {"build": number or None, "repo": owner/repo, "" for Dieter's own}."""
@@ -956,7 +979,7 @@ class Builds:
             self._hand_to_codex(user_id)  # ahead of Claude's weekly pace: Codex takes the next one (Dec 9)
             return
         # One preference governs every source. Reservations move only while queued, never during active work.
-        if self.runner_preference(user_id) == "claude" or not self.codex_alive(user_id):
+        if self.background_runner(user_id) == "claude":
             self._conn().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE user_id = ? AND status = 'queued' "
                                  "AND model = 'codex'", (user_id,))
         else:
