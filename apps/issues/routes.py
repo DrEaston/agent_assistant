@@ -569,6 +569,12 @@ def _now_for(user, admin_user, for_you):
         except Exception as exc:  # one part's trouble never hides the rest
             print(f"Warning: the Now screen couldn't load {name}: {exc!r}")
             parts[name] = []
+    try:
+        parts["reports"] = store().reports("active")
+        parts["duration_estimates"] = chat_routes.builds().duration_estimates(user)
+    except Exception as exc:
+        print(f"Warning: the Now projection couldn't load: {exc!r}")
+        parts["reports"], parts["duration_estimates"] = [], {}
     return core_now.build_now(**parts)
 
 
