@@ -14,6 +14,7 @@ shows on the report page without any Codex code.
 
 import json
 import re
+import time
 from datetime import datetime, timedelta
 
 from . import regression_coverage
@@ -366,11 +367,28 @@ class StudioStore:
         lane = str(lane or "").strip()
         if lane and lane not in lanes.LANES:
             raise Invalid("Unknown builder lane.")
-        self._conn().execute(
-            "INSERT INTO studio_report_lanes (report_id, lane, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "
-            "ON CONFLICT(report_id) DO UPDATE SET lane=excluded.lane, updated_at=CURRENT_TIMESTAMP",
-            (int(report_id), lane))
-        self._commit()
+        conn = self._conn()
+        conn.execute("SAVEPOINT assign_builder_lane")
+        try:
+            conn.execute(
+                "INSERT INTO studio_report_lanes (report_id, lane, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "
+                "ON CONFLICT(report_id) DO UPDATE SET lane=excluded.lane, updated_at=CURRENT_TIMESTAMP",
+                (int(report_id), lane))
+            # A queued attempt is part of the assignment. Move both records together so a
+            # runner can never claim an attempt from the report's previous lane.
+            builds_table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dieter_chat_builds'").fetchone()
+            if builds_table:
+                conn.execute(
+                    "UPDATE dieter_chat_builds SET builder_lane=?, updated_at=? "
+                    "WHERE report_id=? AND status='queued'",
+                    (lane, time.time(), int(report_id)))
+            conn.execute("RELEASE SAVEPOINT assign_builder_lane")
+            self._commit()
+        except Exception:
+            conn.execute("ROLLBACK TO SAVEPOINT assign_builder_lane")
+            conn.execute("RELEASE SAVEPOINT assign_builder_lane")
+            raise
 
     def builder_lane(self, report_id):
         row = self._conn().execute(
