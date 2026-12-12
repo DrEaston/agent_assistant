@@ -29,7 +29,16 @@ infer quota from percentages.
 
 ## Decision boundary
 
-An actual paired model comparison now requires real provider calls. Per the approved plan, no live Studio task,
-account change, paid API path, or additional spending begins without Curtis choosing the next step. If approved,
-the smallest useful trial is 3–5 low-risk tasks, excluding safety workflows, secrets/cloud settings, database
-changes, and ambiguous interface work. The existing single-agent path remains the default.
+Curtis approved a three-task live trial using only the subscriptions already in place, with no paid API or account
+changes. The laptop worker stopped safely before the first task: its signed-in Codex subscription did not support
+the proposed economical model, and no Claude CLI was available. One minimal read-only capability probe was made;
+there were no task model calls, paid API calls, account changes, or code changes.
+
+Curtis then chose to finish the experiment with the safe harness rather than substitute a different comparison or
+wait for another subscription model. The staged profile therefore remains disabled. The provider-neutral contract,
+isolation checks, bounded handoffs, one-repair limit, telemetry, and deterministic replay harness stay available for
+a future experiment, but this pilot makes no claim about live model quality, savings, or subscription usage.
+
+Studio #173 is complete on that basis. Any future proposal to enable staged builds needs a new capability check and
+an economical model officially supported by an existing subscription, or a separate approval for account or cost
+changes. The existing single-agent path remains the default.
