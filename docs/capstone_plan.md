@@ -103,6 +103,12 @@ runs). Easy and critical speed come only from watch runs up to that day. Rebuilt
 `trainer_sprint_load` tool with `rebuild`, or `python -m apps.trainer.sprint_load <database> <user id>`); it refreshes
 itself when a new watch run is stored. Read-only, not on any page or in weekly load. Not validated against fatigue.
 
+**Portfolio narrative** (Studio #190, capstone action #62): `docs/capstone_narrative.md` is the outline and fixed
+wording, with no numbers. `python scripts/capstone_narrative.py --user <id>` fills it from stored watch data only
+(stimulus-v1 against existing load and leg load, with sample sizes and approximate intervals; sprint-load v1 summary;
+the synthetic detection checks) and writes the narrative and its charts to the git-ignored `data/capstone_narrative/`,
+every file marked private. Strava-era work stays labelled exploratory history. Demo screenshots wait for Curtis.
+
 ## Steps
 
 1. ~~Curtis signs off this brief.~~ Done Dec 2, 2026.
