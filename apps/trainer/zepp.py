@@ -4,6 +4,7 @@ import bisect
 import csv
 import hashlib
 import io
+import re
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
@@ -16,6 +17,7 @@ MAX_ARCHIVE_FILES = 100
 MAX_COMPRESSION_RATIO = 100
 RECOGNIZED = frozenset(("SPORT", "HEARTRATE_AUTO", "ACTIVITY_STAGE", "ACTIVITY", "SLEEP",
                         "SLEEP_MINUTE", "BODY", "USER", "HEARTRATE", "HEALTH_DATA"))
+ARIZONA = timezone(timedelta(hours=-7))
 
 
 class ZeppImportError(ValueError):
@@ -24,7 +26,8 @@ class ZeppImportError(ValueError):
 
 def _table_name(filename):
     stem = PurePosixPath(str(filename or "").replace("\\", "/")).stem.upper()
-    return next((name for name in RECOGNIZED if stem == name or stem.endswith("_" + name)), None)
+    return next((name for name in sorted(RECOGNIZED, key=len, reverse=True)
+                 if re.search(rf"(?:^|_){re.escape(name)}(?:_\d+)?$", stem)), None)
 
 
 def unpack_uploads(files):
@@ -147,7 +150,12 @@ class ZeppImporter:
         samples, skipped = [], 0
         for row in _rows(data, "HEARTRATE_AUTO"):
             try:
-                when = _timestamp(f"{row.get('date')} {row.get('time')}+0000")
+                raw = f"{row.get('date')} {row.get('time')}"
+                try:
+                    when = datetime.strptime(raw, "%Y-%m-%d %H:%M")
+                except ValueError:
+                    when = datetime.strptime(raw, "%Y-%m-%d %H:%M:%S")
+                when = when.replace(tzinfo=ARIZONA).astimezone(timezone.utc)
                 rate = int(row.get("heartRate"))
                 if not 20 <= rate <= 260:
                     raise ValueError
