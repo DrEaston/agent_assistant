@@ -5832,7 +5832,7 @@ def admin_members_page(request: Request):
         "request": request,
         "members": dicts_from_rows(db.get_users_for_admin()),
         "pilot": named_invitations.Invitations(db).list(),
-        "created_link": request.query_params.get("created_link", ""),
+        "created_link": "",
     }))
 
 
@@ -5842,7 +5842,13 @@ def admin_create_invitation(request: Request, app_name: str = Form(...), name: s
     admin = require_admin(request)
     made = named_invitations.Invitations(db).create(app_name, email, name, admin["id"])
     link = f"{str(request.base_url).rstrip('/')}/join/{made['token']}"
-    return RedirectResponse(url="/admin/members?" + urlencode({"created_link": link}), status_code=303)
+    template = jinja_env.get_template("admin_members.html")
+    return HTMLResponse(template.render({
+        "request": request,
+        "members": dicts_from_rows(db.get_users_for_admin()),
+        "pilot": named_invitations.Invitations(db).list(),
+        "created_link": link,
+    }))
 
 
 @app.post("/admin/invitations/{invitation_id}/revoke")
