@@ -8,9 +8,11 @@ read-only preflight for locally installed runners.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 
@@ -165,3 +167,100 @@ def preflight_runner(
 
 def preflight_installed_runners(**kwargs: Any) -> list[RunnerCapability]:
     return [preflight_runner(runner, **kwargs) for runner in ("claude", "codex")]
+
+
+@dataclass(frozen=True)
+class StageContext:
+    """The existing reservation that every stage must retain."""
+
+    reservation_id: str
+    worktree: Path
+    runner: str
+    mode: str = "dry-run"
+
+    def __post_init__(self) -> None:
+        if not self.reservation_id.strip():
+            raise ContractError("reservation_id is required")
+        if self.runner not in {"claude", "codex"}:
+            raise ContractError("runner must be claude or codex")
+        if self.mode not in {"dry-run", "replay"}:
+            raise ContractError("staged execution is limited to dry-run or replay")
+        object.__setattr__(self, "worktree", self.worktree.resolve())
+
+
+@dataclass(frozen=True)
+class StageEvent:
+    role: str
+    tier: str
+    read_only: bool
+    outcome: str
+    escalation_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class StagedRunResult:
+    outcome: str
+    plan: Mapping[str, Any]
+    build: Mapping[str, Any]
+    review: Mapping[str, Any]
+    events: tuple[StageEvent, ...]
+
+
+StageExecutor = Callable[[str, str, bool, Mapping[str, Any]], Mapping[str, Any]]
+
+
+def run_staged_build(
+    context: StageContext,
+    profile: StageProfile,
+    request: Mapping[str, Any],
+    execute: StageExecutor,
+    *,
+    enabled: bool | None = None,
+) -> StagedRunResult:
+    """Run an opt-in staged replay without changing reservation or approval policy.
+
+    ``execute`` is supplied by the already-reserved worker. Planner and reviewer
+    calls are explicitly read-only; build and the single repair call may edit the
+    one resolved worktree in ``context``. This harness never reserves, merges, or
+    deploys anything itself.
+    """
+
+    if enabled is None:
+        enabled = os.getenv("DIETER_STAGED_BUILDS_ENABLED") == "1"
+    if not enabled:
+        raise ContractError("staged builds are disabled")
+
+    # Re-validate callers that constructed the dataclass directly.
+    profile = StageProfile.from_dict({"name": profile.name, "version": profile.version, "stages": dict(profile.stages)})
+    envelope = {
+        "request": dict(request),
+        "reservation_id": context.reservation_id,
+        "worktree": str(context.worktree),
+        "runner": context.runner,
+        "mode": context.mode,
+    }
+    events: list[StageEvent] = []
+
+    plan = validate_handoff("plan", execute("plan", profile.stages["plan"], True, envelope))
+    events.append(StageEvent("plan", profile.stages["plan"], True, "complete"))
+    build_input = {**envelope, "plan": plan}
+    build = validate_handoff("result", execute("build", profile.stages["build"], False, build_input))
+    events.append(StageEvent("build", profile.stages["build"], False, "complete"))
+    review_input = {**build_input, "build": build}
+    review = validate_handoff("review", execute("review", profile.stages["review"], True, review_input))
+    events.append(StageEvent("review", profile.stages["review"], True, review["verdict"]))
+
+    if review["verdict"] == "pass":
+        return StagedRunResult("pass", plan, build, review, tuple(events))
+
+    high_severity = any(item["severity"] == "high" for item in review["repairs"])
+    cannot_proceed = any(item["instruction"] == "cannot_proceed" for item in review["repairs"])
+    repair_tier = "strong" if high_severity or cannot_proceed else profile.stages["repair"]
+    reason = "high_severity" if high_severity else "cannot_proceed" if cannot_proceed else None
+    repair_input = {**review_input, "review": review}
+    build = validate_handoff("result", execute("repair", repair_tier, False, repair_input))
+    events.append(StageEvent("repair", repair_tier, False, "complete", reason))
+    final_input = {**build_input, "build": build, "prior_review": review}
+    review = validate_handoff("review", execute("review", profile.stages["review"], True, final_input))
+    events.append(StageEvent("review", profile.stages["review"], True, review["verdict"]))
+    return StagedRunResult(review["verdict"], plan, build, review, tuple(events))
