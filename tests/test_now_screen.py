@@ -125,6 +125,18 @@ class TimelineTests(unittest.TestCase):
         self.builds._set(build, status="replied", created_at=ended - 600, updated_at=ended)
         self.assertEqual(self.builds.duration_estimates(1)["codex"], 10)
 
+    def test_studio_181_timeline_identifies_each_builder_once(self):
+        duet = self._build("claude")
+        code = self._build("claude")
+        codex = self._build("codex")
+        self.builds._set(duet, builder_lane="claude_duet")
+
+        rows = {row["id"]: row for row in self.builds.timeline(1)["builds"]}
+
+        self.assertEqual(rows[duet]["builder"], "claude_duet")
+        self.assertEqual(rows[code]["builder"], "claude_code")
+        self.assertEqual(rows[codex]["builder"], "codex")
+
 
 class ProjectedWorkTests(unittest.TestCase):
     def test_studio_147_separates_ready_running_blocked_and_unknown_estimates(self):
@@ -336,3 +348,10 @@ class TimelineSwipeTests(unittest.TestCase):
         from pathlib import Path
         js = (Path(__file__).resolve().parents[1] / "core/ui/static/dieter-timeline.js").read_text()
         self.assertIn("pan = Math.max(0, pan + (event.clientX - lastX)", js)
+
+    def test_studio_181_every_builder_has_one_named_row(self):
+        from pathlib import Path
+        js = (Path(__file__).resolve().parents[1] / "core/ui/static/dieter-timeline.js").read_text()
+        self.assertIn('[["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["codex", "Codex"]]', js)
+        self.assertIn("return { builder, name, builds: selected, rows: 1 }", js)
+        self.assertNotIn("build.stack", js)
