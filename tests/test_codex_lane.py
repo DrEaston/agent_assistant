@@ -123,7 +123,7 @@ class CodexLaneTests(unittest.TestCase):
         manual = self.queue("a")
         self.assertEqual((self.b._row(manual)["status"], self.b._row(manual)["model"]), ("queued", "codex"))
         background = self.b.start(self.chats.create("background")["id"], "work", report_id=5, idle=True)
-        self.assertEqual((background["status"], background["model"]), ("queued", "codex"))
+        self.assertEqual((background["status"], background["model"]), ("starting", "claude"))
         self.assertEqual(self.b.codex_checkin(), manual)
 
     def test_background_falls_back_to_claude_when_codex_is_offline_or_paused(self):
@@ -139,13 +139,13 @@ class CodexLaneTests(unittest.TestCase):
         UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
             "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
             "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
-            "remaining_percent": 20, "reset_at": now + 4 * 86400,
+            "remaining_percent": 10, "reset_at": now + 4 * 86400,
         })
         build = self.b.start(self.chats.create("paced")["id"], "work")
         self.assertEqual((build["status"], build["model"]), ("queued", "claude"))
-        self.assertIn("weekly allowance pace", build["say"])
+        self.assertIn("weekly floor", build["say"])
         self.assertFalse(self.b.idle_room(1))
-        self.assertIn("weekly allowance pace", self.b.always_on(1)["paused"])
+        self.assertIn("weekly floor", self.b.always_on(1)["paused"])
 
     def test_paced_claude_hands_queued_work_to_codex(self):
         """Dec 9: three builds sat queued for Claude's weekly pace while Codex was idle."""
@@ -154,11 +154,11 @@ class CodexLaneTests(unittest.TestCase):
         UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
             "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
             "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
-            "remaining_percent": 20, "reset_at": now + 4 * 86400,
+            "remaining_percent": 10, "reset_at": now + 4 * 86400,
         })
         build = self.b.start(self.chats.create("paced")["id"], "work")
         self.assertEqual(build["status"], "queued")
-        self.assertIn("Codex first", build["say"])
+        self.assertIn("weekly floor", build["say"])
         self.b.drain(1)
         self.assertEqual(self.b.codex_checkin(), build["id"])
 

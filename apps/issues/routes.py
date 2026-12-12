@@ -669,6 +669,19 @@ def studio_background_runner(request: Request, runner: str = Form("codex")):
     return RedirectResponse(url=NOW, status_code=303)
 
 
+@router.post(NOW + "/claude-weekly-floor")
+def studio_claude_weekly_floor(request: Request, floor: int = Form(15)):
+    """Set the remaining weekly allowance where Claude stops claiming new work (Studio #187)."""
+    admin(request)
+    from core.chat import routes as chat_routes
+
+    user = _user_id()
+    chat_routes.builds().set_setting(user, "claude_weekly_floor", str(max(0, min(100, floor))))
+    chat_routes.builds().drain(user)
+    chat_routes.sweep_idle(user)
+    return RedirectResponse(url=NOW, status_code=303)
+
+
 @router.post(NOW + "/codex-handoff")
 def studio_codex_handoff(request: Request, build_id: int = Form(0)):
     """Claude's out: one tap pauses it and queues what it couldn't finish for Codex (or one build, given its ID)."""
