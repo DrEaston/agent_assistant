@@ -536,7 +536,8 @@ def tools():
              "Save one live usage reading exactly as the provider shows it. Keep each provider product separate. "
              "For Claude Duet credit use provider anthropic, product claude_duet, usage_kind credit_spend, "
              "period_kind credits, product_pool Claude Duet credit, spend_amount and currency; reset_at is when "
-             "the credit ends. For Claude plan windows use product claude_chat and usage_kind allowance.",
+             "the credit ends and weekly_reset_at is when its weekly allowance starts over. For Claude plan "
+             "windows use product claude_chat and usage_kind allowance.",
              report_usage_snapshot,
              {"provider": {"type": "string", "enum": ["anthropic", "openai", "google"]},
               "product": {"type": "string"},
@@ -544,6 +545,7 @@ def tools():
               "product_pool": {"type": "string"},
               "period_kind": {"type": "string", "enum": ["rolling", "daily", "weekly", "monthly", "credits"]},
               "remaining_percent": {"type": "number"}, "reset_at": {"type": "number"},
+              "weekly_reset_at": {"type": "number"},
               "credit_balance": {"type": "number"}, "credit_unit": {"type": "string"},
               "spend_amount": {"type": "number"}, "currency": {"type": "string"},
               "observed_at": {"type": "number"},

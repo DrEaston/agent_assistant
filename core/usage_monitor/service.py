@@ -218,6 +218,7 @@ class UsageMonitor:
         balance = _number(raw.get("credit_balance"), "credit_balance", 0)
         spend = _number(raw.get("spend_amount"), "spend_amount", 0)
         reset = _number(raw.get("reset_at"), "reset_at", 0)
+        weekly_reset = _number(raw.get("weekly_reset_at"), "weekly_reset_at", 0)
         reason = " ".join(str(raw.get("unavailable_reason") or "").split())[:300]
         if availability == "unavailable" and not reason:
             raise InvalidSnapshot("unavailable readings need a reason.")
@@ -248,7 +249,8 @@ class UsageMonitor:
         normalized = {"schema_version": 2, "provider": provider, "source_kind": source,
                       "product": product, "usage_kind": usage_kind, "product_pool": pool,
                       "period_kind": period, "remaining_percent": remaining,
-                      "reset_at": reset, "credit_balance": balance, "credit_unit": unit,
+                      "reset_at": reset, "weekly_reset_at": weekly_reset,
+                      "credit_balance": balance, "credit_unit": unit,
                       "spend_amount": spend, "currency": currency,
                       "availability": availability, "unavailable_reason": reason, "observed_at": observed}
         return dict(normalized, window_identity=identity, payload=normalized)

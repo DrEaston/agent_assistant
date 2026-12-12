@@ -65,6 +65,8 @@ def _usage_view(row):
                          else f"{minutes // 60} h ago" if minutes < 2880 else f"{minutes // 1440} days ago")
     item["reset_label"] = (label(item["reset_at"])
                            if item.get("reset_at") else "")
+    item["weekly_reset_label"] = (label(item["weekly_reset_at"])
+                                  if item.get("weekly_reset_at") else "")
     seconds = item.get("reset_seconds")
     if seconds is not None:
         minutes = int(seconds) // 60
@@ -282,6 +284,12 @@ def assistant_usage_page(request: Request):
     duet = [row for row in monitor.current(user_id, "anthropic")
             if row["freshness"] == "current" and row["product"] == "claude_duet"]
     if duet:
+        now = datetime.now(clock.zone()).timestamp()
+        for row in duet:
+            weekly_reset = row.get("weekly_reset_at") or clock.next_weekday_timestamp(1, "13:00")
+            while weekly_reset <= now:
+                weekly_reset += 7 * 86400
+            row["weekly_reset_at"] = weekly_reset
         groups.append({"label": "Claude Duet credit", "readings": [_usage_view(row) for row in duet]})
     else:
         missing.append("Claude Duet credit")
