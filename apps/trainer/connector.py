@@ -565,6 +565,18 @@ def stimulus_history(args):
     return stimulus.stored_history(db, user, today=through, races=_races())
 
 
+def stimulus_evaluation(args):
+    """Descriptive comparison with Trainer's existing load and frozen leg-load measures."""
+    user = _user()
+    through = args.get("through") or clock.today()
+    try:
+        through = through if isinstance(through, date) else date.fromisoformat(str(through))
+    except ValueError:
+        raise ToolError("through must look like 2026-12-12") from None
+    db = source_policy.filtered_db(routes._state["db"], user, "ai")
+    return stimulus.stored_evaluation(db, user, today=through, races=_races())
+
+
 def tools():
     return ToolSet("trainer", [
         Tool("trainer_history_coverage", "Owned run history coverage",
@@ -606,6 +618,13 @@ def tools():
              "aerobic, threshold, severe and neuromuscular histories for each sport, plus session-level missing "
              "coverage and measured anchors. It never combines dimensions or sports and does not fetch or save data. "
              "through: optional history end date.", stimulus_history,
+             {"through": {"type": "string", "description": "A date like 2026-12-12; default today."}},
+             read_only=True),
+        Tool("trainer_stimulus_evaluation", "Compare stimulus with existing training measures",
+             "Read-only, descriptive Studio #146 evaluation of each stimulus-v1 dimension against Trainer's "
+             "existing session load and frozen run leg load, using eligible stored watch data. Returns pair counts "
+             "and correlations without combining dimensions, changing data, or claiming validation.",
+             stimulus_evaluation,
              {"through": {"type": "string", "description": "A date like 2026-12-12; default today."}},
              read_only=True),
         Tool("trainer_workout_paces", "Paces and speed points for a planned workout",

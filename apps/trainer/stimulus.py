@@ -23,6 +23,7 @@ Rules that keep it honest:
 """
 
 from datetime import date, timedelta
+import math
 
 VERSION = "stimulus-v1"
 MAX_GAP = 10           # a gap between samples counts at most this many seconds (pauses count as nothing done)
@@ -172,7 +173,8 @@ def stored_history(db, user_id, today=None, races=None, windows=(7, 42)):
     stored_rides = db.connect().execute(
         "SELECT external_id, day, series FROM tr_ride_series WHERE user_id = ? AND day BETWEEN ? AND ? ORDER BY day",
         (user_id, anchor_first.isoformat(), today.isoformat())).fetchall()
-    ride_series = [(date.fromisoformat(r["day"]), rides.unpack(r["series"])) for r in stored_rides if r["series"]]
+    ride_series = [(date.fromisoformat(r["day"]), str(r["external_id"]), rides.unpack(r["series"]))
+                   for r in stored_rides if r["series"]]
 
     strava.Sync(db)._conn()  # ensure the imported-workout columns analysis.py reads exist on fresh databases
     hr_rows = analysis._rows(db, user_id, date(today.year - 1, today.month, 1))
@@ -188,21 +190,78 @@ def stored_history(db, user_id, today=None, races=None, windows=(7, 42)):
         result = session("run", series.get("t"), speeds=series.get("v"), hrs=series.get("hr"), anchors=anchors)
         sessions.append(dict(result, day=day.isoformat(), session_id=str(row["external_id"])))
 
-    for day, series in ride_series:
+    for day, external_id, series in ride_series:
         if day < first:
             continue
-        available = [s for d, s in ride_series if day - timedelta(weeks=speed.FIT_WEEKS) < d <= day]
+        available = [s for d, _, s in ride_series if day - timedelta(weeks=speed.FIT_WEEKS) < d <= day]
         critical = max((_ride_best(s, 1200) or 0 for s in available), default=0) or None
         peak = max((_ride_best(s, 5) or 0 for s in available), default=0) or None
         anchors = {"critical_power": critical, "peak_power": peak, "max_hr": max_hr,
                    "sources": {"critical_power": "rides.best_20_minute_power",
                                "peak_power": "rides.best_5_second_power", "max_hr": hr_evidence["source"]}}
         result = session("ride", series.get("t"), watts=series.get("w"), hrs=series.get("hr"), anchors=anchors)
-        sessions.append(dict(result, day=day.isoformat()))
+        sessions.append(dict(result, day=day.isoformat(), session_id=external_id))
 
     sessions.sort(key=lambda row: (row["day"], row["modality"]))
     return {"version": VERSION, "through": today.isoformat(), "sessions": sessions,
             "history": history(sessions, today, windows=windows)}
+
+
+def stored_evaluation(db, user_id, today=None, races=None):
+    """Pair stimulus-v1 dimensions with the existing load and frozen leg-load measures.
+
+    This is a read-only descriptive comparison for Studio #146. It keeps modalities and stimulus dimensions
+    separate, reports missing values, and makes no validation or outcome claim.
+    """
+    from . import analysis, legload, speed, strava
+
+    result = stored_history(db, user_id, today=today, races=races)
+    strava.Sync(db)._conn()
+    rows = db.connect().execute(
+        "SELECT external_id, moving_time_seconds, average_heartrate, max_heartrate, workout_category "
+        "FROM trainer_imported_workouts WHERE user_id = ?", (user_id,)).fetchall()
+    workouts = {str(r["external_id"]): dict(r) for r in rows}
+    max_hr = analysis._max_hr(list(workouts.values()))
+    run_series = {str(r["external_id"]): r for r in db.connect().execute(
+        "SELECT external_id, day, series FROM tr_run_speed WHERE user_id = ?", (user_id,)).fetchall()}
+
+    paired = []
+    for item in result["sessions"]:
+        row = workouts.get(item["session_id"])
+        existing = round(analysis.load(row, max_hr), 2) if row else None
+        leg = None
+        if item["modality"] == "run" and item["session_id"] in run_series:
+            saved = run_series[item["session_id"]]
+            easy = speed.easy_speed(db, user_id, date.fromisoformat(saved["day"]))
+            scored = legload.score_run(saved["series"], easy) if easy else None
+            leg = scored["leg_load"] if scored else None
+        paired.append({**item, "existing_load": existing, "leg_load": leg})
+
+    keys = {"aerobic": "aerobic_minutes", "threshold": "threshold_minutes",
+            "severe": "severe_minutes", "neuromuscular": "neuromuscular_seconds"}
+    comparisons = {}
+    for modality in BANDS:
+        group = [r for r in paired if r["modality"] == modality]
+        comparisons[modality] = {}
+        for measure in ("existing_load", "leg_load"):
+            if measure == "leg_load" and modality != "run":
+                continue
+            comparisons[modality][measure] = {
+                dim: _association(group, key, measure) for dim, key in keys.items()}
+    return {"version": VERSION, "through": result["through"], "descriptive_only": True,
+            "sessions": paired, "comparisons": comparisons}
+
+
+def _association(rows, stimulus_key, measure_key):
+    pairs = [(float(r[stimulus_key]), float(r[measure_key])) for r in rows
+             if r.get(stimulus_key) is not None and r.get(measure_key) is not None]
+    if len(pairs) < 3:
+        return {"sessions": len(pairs), "pearson_r": None}
+    xs, ys = zip(*pairs)
+    x_mean, y_mean = sum(xs) / len(xs), sum(ys) / len(ys)
+    numerator = sum((x - x_mean) * (y - y_mean) for x, y in pairs)
+    denominator = math.sqrt(sum((x - x_mean) ** 2 for x in xs) * sum((y - y_mean) ** 2 for y in ys))
+    return {"sessions": len(pairs), "pearson_r": round(numerator / denominator, 3) if denominator else None}
 
 
 def _ride_best(series, seconds):
