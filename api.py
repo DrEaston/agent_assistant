@@ -5714,6 +5714,10 @@ def join_form(request: Request, token: str, name: str = Form(""), email: str = F
             if not existing:
                 db.update_user_status(user_id, "disabled")
             return trainer_routes.join_page(token, None, error=str(exc), app=named["app"], named=True)
+        if accepted["app"] == "trainer":
+            # The named invitation is the audit source for Trainer consent.  Creating
+            # the account is not consent and does not connect either provider.
+            trainer_routes.onboarding.Onboarding(db).invited(user_id, accepted["id"])
         return create_login_response(user_id, "/apps/recipes" if accepted["app"] == "kitchen"
                                      else "/apps/trainer/welcome")
     invites = trainer_invites.Invites(db)
@@ -5873,7 +5877,17 @@ def admin_revoke_invitation(request: Request, invitation_id: int):
 @app.post("/admin/memberships/{membership_id}/deactivate")
 def admin_deactivate_membership(request: Request, membership_id: int):
     require_admin(request)
-    named_invitations.Invitations(db).deactivate(membership_id)
+    memberships = named_invitations.Invitations(db)
+    membership = next((item for item in memberships.list()["memberships"]
+                       if item["id"] == membership_id), None)
+    if membership and membership["app"] == "trainer" and membership["status"] == "active":
+        trainer_routes.onboarding.deactivate(
+            db,
+            membership["user_id"],
+            coros_client=trainer_routes.coros_client(),
+            strava_client=trainer_routes.sync(),
+        )
+    memberships.deactivate(membership_id)
     return RedirectResponse(url="/admin/members", status_code=303)
 
 

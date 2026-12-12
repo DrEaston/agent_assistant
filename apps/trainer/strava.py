@@ -248,7 +248,7 @@ class Sync:
             # Local disconnect must still stop imports when Strava cannot confirm revocation.
             pass
         finally:
-            self.db.clear_trainer_strava_tokens()
+            self.db.clear_trainer_strava_tokens(user_id)
 
     # ------------------------------------------------------------ Strava access stopped working
 
