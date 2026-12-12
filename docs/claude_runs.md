@@ -7,7 +7,10 @@ When Claude's plan is out, Codex (or any agent) can do a run by these same steps
 
 ## Each run
 
-0. **Clear the pile first** ("When work piles up" below): open pull requests, then answered questions.
+0. **Anything for you?** `coord_unread` (role claude, your `worker_id`); above 0, `coord_read` and handle it. Findings
+   you promote, add to a report or reject get recorded on their message too (`AGENTS.md`, "Agent coordination in
+   Studio"; project #20 replies continue as before).
+0. **Then clear the pile** ("When work piles up" below): open pull requests, then answered questions.
 1. **Look.** `assistant_board` (every project: next action, latest note, who it's waiting on, what Claude did
    lately) and `studio_list_reports` (problems and requests).
 2. **Pick one thing** you can finish without him. Studio reports come in priority order (`priority`: high, then

@@ -69,9 +69,13 @@ Curtis approves.
    change touching Curtis's decisions links a Studio question answered by him (answered_by `curtis`, and the yes
    where it's an approval); a message id or a relayed answer is refused.
 4. **Opt-in use alongside project #20**: update `docs/claude_duet_routine.md`, `AGENTS.md` and the review
-   instructions so agents post to both; nothing is removed from project #20.
+   instructions so agents post to both; nothing is removed from project #20. Done Dec 12: `AGENTS.md` ("Agent
+   coordination in Studio"), `docs/claude_runs.md` (step 0, which the nightly review and scheduled runs read) and
+   `docs/claude_duet_routine.md`. ChatGPT's audit instructions live in its own project, not this repository: the
+   same section applies to it. The team policy stays empty for now: copying project #20's description as version 1
+   names Curtis's decisions, so it needs his answer on a Studio question; that is asked with step 5.
 5. **Validation and switch**: after a period of running both, compare them; switching project #20 to history only is
-   Curtis's decision, asked on this report.
+   Curtis's decision, asked on this report, together with approving version 1 of the team policy.
 6. **Event-driven review**: after Experiment 001 ends, with Curtis's approval.
 
 This user-directed change is recorded as an intervention in Experiment 001 (project #20, Dec 11 note).

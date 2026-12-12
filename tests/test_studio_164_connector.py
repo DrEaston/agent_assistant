@@ -166,5 +166,16 @@ class Studio164ConnectorTests(unittest.TestCase):
             reset_current_user_id(token)
 
 
+class Studio164OptInDocsTests(unittest.TestCase):
+    def test_studio_164_agent_instructions_name_only_real_coordination_tools(self):
+        import re
+        names = set(coord.tools().tools)
+        root = Path(__file__).resolve().parent.parent
+        for doc in ("AGENTS.md", "docs/claude_runs.md", "docs/claude_duet_routine.md"):
+            mentioned = set(re.findall(r"\bcoord_[a-z_]+", (root / doc).read_text(encoding="utf-8")))
+            self.assertIn("coord_unread", mentioned, doc)
+            self.assertLessEqual(mentioned, names, doc)
+
+
 if __name__ == "__main__":
     unittest.main()

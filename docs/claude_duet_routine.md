@@ -23,7 +23,9 @@ schedule more frequent than hourly, or raise Dieter's build limits as part of th
 
 ## Each run
 
-1. Call `studio_duet_claim` with your `worker_id`. If it returns no work, stop.
+1. Call `coord_unread` with `role` duet and your `worker_id`; when it's above 0, `coord_read` and handle what's for
+   you (`AGENTS.md`, "Agent coordination in Studio"). Then call `studio_duet_claim` with your `worker_id`. If it
+   returns no work, stop.
 2. Follow the returned repository instructions, plan progress, prerequisites, and file-claim rules. Work only in
    `DrEaston/agent_assistant`.
 3. Call `studio_duet_progress` before editing and after each real step; this renews the lease.
@@ -31,6 +33,9 @@ schedule more frequent than hourly, or raise Dieter's build limits as part of th
    Never merge a held pull request or a change to the deploy, undo, or automerge workflows without Curtis saying so.
 5. Call `studio_duet_complete` once with the same structured result Dieter's other builders use. If work cannot begin,
    call `studio_duet_release` with the specific reason instead.
+
+A defect you find while building goes to project #20 as a NOTE ONLY and, alongside it, to `coord_post` (finding for
+claude, with a stable `dedup_key`); don't file a Studio report for it.
 
 Retries use the same active lease and completion is idempotent. Never start work from the report list without first
 claiming it through `studio_duet_claim`.

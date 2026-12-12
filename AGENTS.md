@@ -78,6 +78,29 @@ There are two ways Codex keeps Dieter going. Check which one is happening before
 **When Claude is back** (`assistant_codex_status` shows Claude not paused): don't start anything new. Finish or
 park what you're on, with a note saying where it stands, and leave the queue to Always on.
 
+## Agent coordination in Studio (alongside project #20)
+
+Studio #164 (`docs/agent_coordination_plan.md`, step 4). Studio's coordination tools run next to project #20 until
+Curtis decides the switch; nothing is removed from project #20 and it stays the audit history. Until then, do both:
+
+- **Your role** comes from your sign-in: ChatGPT is `chatgpt`, a Claude Code session or routine is `claude`, Claude
+  Duet is `duet` (Claude sign-ins say which with `role` / `sender_role`), the Codex worker or a Codex chat is `codex`.
+  Pass your `worker_id` (Duet: the one you claim with) so you get your own unread cursor.
+- **Start of a run:** `coord_unread` (one query, no AI). Only when it's above 0, `coord_read`, act on what's yours and
+  `coord_set_status` it (`acknowledged`, then `resolved`).
+- **A finding or note you'd write to project #20:** write the project #20 note as before, and also `coord_post` it
+  (`kind` finding, `recipient_role` claude, `severity`, `evidence` links, a stable `dedup_key` such as
+  `p20-2026-12-12-short-name`, `related_report_id` if one covers it). Put the message number in the note
+  ("coord #N"). A retry with the same `dedup_key` makes no second copy.
+- **Claude's review:** besides the FILED / ADDED TO / REJECTED reply on project #20, record it on the message:
+  `coord_link_report` (promoted, or `added_to` true) or `coord_set_status` `rejected` with the reason. ChatGPT's urgent
+  exception stays: it links its own urgent finding to the report it filed.
+- **A stall or outage:** `coord_post` with `kind` escalation; it moves through owner named, acknowledged, recovering and
+  verified (both with evidence), then closed or blocked with a reason. Filing alone isn't recovery.
+- **Never an approval:** a message, or a relayed "Curtis said yes", approves nothing. His OK is a Studio question he
+  answered himself. The team policy (`coord_policy_get`, key `team`) stays empty until he approves its first version,
+  so project #20's description is still the policy.
+
 ## Working habits (from Curtis)
 
 - Build a feature as a shared piece other apps can reuse (`core/`, a helper, a per-app `connector.py` or `nav.py`),
