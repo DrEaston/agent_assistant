@@ -93,6 +93,16 @@ Weights are set on the design half only, then frozen.
 
 First code: `apps/trainer/legload.py` (hard efforts of 6 s to 3 min from frozen v13; leg load = seconds x (speed / easy speed - 1)^2 per effort; high flag at 1.5 x the median of recent sessions). Also reads heart rate (hr_rise, hr_lag, compensating for HR lag) when the run has it. Not on any page yet.
 
+**v1 outputs** (Studio #189, capstone action #57): `apps/trainer/sprint_load.py` (version `sprint-load-v1`) keeps one
+row per stored watch run (COROS or FIT files; Strava API copies and Strava-derived anchors are left out) in
+`tr_sprint_load_v1`: hard efforts (frozen v13, 6 s to 3 min, with the efforts themselves), sprint count (efforts at
+1.3 x easy speed or faster, flat-equivalent), peak effort length, anaerobic load (metres ahead of critical speed,
+fitted from watch runs up to that day; empty when it can't be fitted), leg stress (leg load above), and a next-day
+recovery warning (leg stress or anaerobic load at least 1.5 x the middle of the previous 28 days, needs 3 earlier
+runs). Easy and critical speed come only from watch runs up to that day. Rebuilt by one call (the
+`trainer_sprint_load` tool with `rebuild`, or `python -m apps.trainer.sprint_load <database> <user id>`); it refreshes
+itself when a new watch run is stored. Read-only, not on any page or in weekly load. Not validated against fatigue.
+
 ## Steps
 
 1. ~~Curtis signs off this brief.~~ Done Dec 2, 2026.
