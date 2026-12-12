@@ -110,4 +110,20 @@
         <form method="post" action="/admin/memberships/{{ membership.id }}/deactivate"><button class="secondary compact">Remove app access</button></form></article>
     {% else %}<p>No active pilot access.</p>{% endfor %}
 </section>
+
+<section class="detail-section" id="launch-checklist">
+    <h2>Private launch checklist</h2>
+    <p>Check these against the live provider settings before the first real invitation. Check times stay private.</p>
+    <p><strong>COROS MCP:</strong> no application or approval is required. Each person authorizes one account; access is polling-only. Partner API support is not enabled and requires an established company, technical contact, privacy/security compliance, and an application.</p>
+    <p><strong>Strava:</strong> a subscription is required to create an app. New apps start at one athlete, the dashboard can raise capacity to 10, and more than 10 requires review. Do not invite a Strava athlete until capacity is confirmed.</p>
+    {% for group in ["general", "coros", "strava", "providers"] %}
+        <h3>{{ {"general": "General", "coros": "COROS", "strava": "Strava", "providers": "Before the first Trainer invite"}[group] }}</h3>
+        {% for item in launch_checks if item.group == group %}
+            <form method="post" action="/admin/launch-checklist/{{ item.key }}" class="inline-form">
+                <label><input type="checkbox" name="checked" {% if item.checked_at %}checked{% endif %} onchange="this.form.submit()"> {{ item.label }}</label>
+                {% if item.checked_at %}<small>Checked {{ item.checked_at[:10] }}</small>{% endif %}
+            </form>
+        {% endfor %}
+    {% endfor %}
+</section>
 {% endblock %}

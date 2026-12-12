@@ -5839,17 +5839,20 @@ def logout_form(request: Request):
     return clear_login_response()
 
 
+def _members_template_context(request, created_link=""):
+    from core.launch_checklist import LaunchChecklist
+
+    return {"request": request, "members": dicts_from_rows(db.get_users_for_admin()),
+            "pilot": named_invitations.Invitations(db).list(),
+            "launch_checks": LaunchChecklist(db).list(), "created_link": created_link}
+
+
 @app.get("/admin/members")
 def admin_members_page(request: Request):
     """Approve and manage Dieter member accounts."""
     require_admin(request)
     template = jinja_env.get_template("admin_members.html")
-    return HTMLResponse(template.render({
-        "request": request,
-        "members": dicts_from_rows(db.get_users_for_admin()),
-        "pilot": named_invitations.Invitations(db).list(),
-        "created_link": "",
-    }))
+    return HTMLResponse(template.render(_members_template_context(request)))
 
 
 @app.post("/admin/invitations")
@@ -5859,12 +5862,19 @@ def admin_create_invitation(request: Request, app_name: str = Form(...), name: s
     made = named_invitations.Invitations(db).create(app_name, email, name, admin["id"])
     link = f"{str(request.base_url).rstrip('/')}/join/{made['token']}"
     template = jinja_env.get_template("admin_members.html")
-    return HTMLResponse(template.render({
-        "request": request,
-        "members": dicts_from_rows(db.get_users_for_admin()),
-        "pilot": named_invitations.Invitations(db).list(),
-        "created_link": link,
-    }))
+    return HTMLResponse(template.render(_members_template_context(request, link)))
+
+
+@app.post("/admin/launch-checklist/{item_key}")
+def admin_update_launch_check(request: Request, item_key: str, checked: str = Form("")):
+    from core.launch_checklist import LaunchChecklist
+
+    require_admin(request)
+    try:
+        LaunchChecklist(db).set(item_key, checked == "on")
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return RedirectResponse(url="/admin/members#launch-checklist", status_code=303)
 
 
 @app.post("/admin/invitations/{invitation_id}/revoke")
