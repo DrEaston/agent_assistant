@@ -560,6 +560,24 @@ def collect_usage(runner=run, clone=None):
         return "failed"
 
 
+def collect_claude_usage(runner=run, clone=None):
+    """Refresh Claude's plan reading using the worker's unattended Claude Code sign-in."""
+    clone = clone or CLONE
+    script = clone / "scripts" / "refresh_claude_usage.py"
+    try:
+        if not script.exists():
+            return "skipped"
+        done = runner([sys.executable, str(script)], clone, timeout=240)
+        return "ok" if done.returncode == 0 else "failed"
+    except Exception:
+        return "failed"
+
+
+def collect_all_usage(clone=None):
+    """Run both providers' best-effort collectors once per machine."""
+    return collect_usage(clone=clone), collect_claude_usage(clone=clone)
+
+
 def loop_once(slot=None):
     where = "" if slot is None else f"slot {int(slot)}: "
     try:
@@ -576,7 +594,8 @@ def loop_once(slot=None):
         except Exception as exc:
             outcome = f"error {type(exc).__name__}"
         log(f"{where}build {number}: {outcome}")
-        log(f"{where}usage: {collect_usage(clone=slot_clone(slot))}")
+        codex_usage, claude_usage = collect_all_usage(clone=slot_clone(slot))
+        log(f"{where}usage: {codex_usage}; Claude {claude_usage}")
     return number
 
 
@@ -651,7 +670,7 @@ def main():
                     threads[slot].start()
             if time.time() - last_usage >= USAGE_EVERY:
                 last_usage = time.time()
-                collect_usage(clone=slot_clone(1))  # once per machine, not per slot
+                collect_all_usage(clone=slot_clone(1))  # once per machine, not per slot
             if time.time() - last_alive >= 3600:
                 log("alive")
                 last_alive = time.time()
@@ -660,7 +679,7 @@ def main():
             time.sleep(60)
         if time.time() - last_usage >= USAGE_EVERY:
             last_usage = time.time()
-            collect_usage()
+            collect_all_usage()
         if time.time() - last_alive >= 3600:
             log("alive")
             last_alive = time.time()

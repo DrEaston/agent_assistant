@@ -13,7 +13,7 @@ class ClaudeUsageRefreshTests(unittest.TestCase):
     def test_studio_112_fresh_reading_skips_claude(self):
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder) / "state.json"
-            state.write_text(json.dumps({"claude_sent_at": 10_000}), encoding="utf-8")
+            state.write_text(json.dumps({"claude_sent_at": 19_000}), encoding="utf-8")
             runner = mock.Mock()
             result = refresh_claude_usage.refresh(now=20_000, state_path=state,
                                                   token_loader=mock.Mock(), runner=runner)

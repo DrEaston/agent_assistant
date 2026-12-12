@@ -1,4 +1,4 @@
-"""Cheap scheduled Claude Code session that refreshes Dieter's usage reading (Studio #112)."""
+"""Cheap Claude Code session that refreshes Dieter's usage reading (Studio #112/#179)."""
 
 import ctypes
 import json
@@ -16,7 +16,7 @@ except ImportError:
 
 
 CLAUDE_TOKEN_TARGET = "DieterClaudeToken"
-FRESH_SECONDS = 3 * 60 * 60
+FRESH_SECONDS = 60 * 60
 
 
 class CREDENTIALW(ctypes.Structure):
