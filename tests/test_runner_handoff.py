@@ -120,8 +120,8 @@ class RunnerHandoffTests(unittest.TestCase):
         self.studio.set_builder_lane(report, lanes.CLAUDE_DUET)
         build = self.start(report)["id"]
         self.db.connect().execute(
-            "UPDATE dieter_chat_builds SET created_at=? WHERE id=?",
-            (time.time() - self.b.DUET_UNCLAIMED_SECONDS - 1, build))
+            "UPDATE dieter_chat_builds SET duet_reserved_until=? WHERE id=?",
+            (time.time() - 1, build))
         self.db._commit()
 
         claimed = self.b.codex_checkin(
@@ -138,7 +138,7 @@ class RunnerHandoffTests(unittest.TestCase):
         self.studio.set_builder_lane(report, lanes.CLAUDE_DUET)
         build = self.start(report)["id"]
 
-        with mock.patch.object(self.b, "duet_available", return_value=True):
+        with mock.patch.object(self.b, "_duet_credit_until", return_value=time.time() + 86400):
             self.assertIsNone(self.b.codex_checkin(
                 {"worker_id": "pc", "dieter_repo": True, "on_pc": True}))
         self.assertEqual((self.b._row(build)["status"], self.b._row(build)["builder_lane"]),

@@ -20,6 +20,7 @@ import re
 import secrets
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 
 from database import get_current_user_id
 
@@ -315,6 +316,8 @@ class Builds:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN lease_token TEXT DEFAULT ''")
             if "lease_until" not in have:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN lease_until REAL DEFAULT 0")
+            if "duet_reserved_until" not in have:
+                conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN duet_reserved_until REAL DEFAULT 0")
             worker_have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_codex_workers)")}
             if "capabilities_json" not in worker_have:
                 conn.execute("ALTER TABLE dieter_codex_workers ADD COLUMN capabilities_json TEXT DEFAULT '{}'")
@@ -438,12 +441,21 @@ class Builds:
         return row[0] if row else ""
 
     DUET_LEASE_SECONDS = 15 * 60
-    # Duet is polled only hourly. Do not strand work there for the rest of that
-    # interval when an already-online Codex worker could take it now.
-    DUET_UNCLAIMED_SECONDS = 10 * 60
+    DUET_WAKE_MINUTE_UTC = 33
+    DUET_WAKE_GRACE_SECONDS = 5 * 60
 
-    def duet_available(self, user_id):
-        """Whether a fresh reading says the externally polled Duet credit is usable now."""
+    @classmethod
+    def duet_reservation_deadline(cls, now=None):
+        """Five minutes after the next hourly Duet poll."""
+        now = time.time() if now is None else float(now)
+        current = datetime.fromtimestamp(now, timezone.utc)
+        wake = current.replace(minute=cls.DUET_WAKE_MINUTE_UTC, second=0, microsecond=0)
+        if current > wake:
+            wake += timedelta(hours=1)
+        return wake.timestamp() + cls.DUET_WAKE_GRACE_SECONDS
+
+    def _duet_credit_until(self, user_id):
+        """End of a fresh, currently usable Duet credit reading; zero when unknown."""
         try:
             from core.usage_monitor import UsageMonitor
 
@@ -451,16 +463,21 @@ class Builds:
             readings = [row for row in rows if row["product"] == lanes.CLAUDE_DUET
                         and row["usage_kind"] == "credit_spend"]
             if not readings:
-                return False
+                return 0
             latest = max(readings, key=lambda row: (row["observed_at"], row["id"]))
-            return (latest["availability"] == "current" and latest["freshness"] == "current"
-                    and bool(latest.get("reset_at")) and latest["reset_at"] > time.time())
+            if latest["availability"] != "current" or latest["freshness"] != "current":
+                return 0
+            return float(latest.get("reset_at") or 0)
         except Exception:
-            return False
+            return 0
+
+    def duet_available(self, user_id):
+        """Whether a fresh reading says the externally polled Duet credit is usable now."""
+        return self._duet_credit_until(user_id) > time.time()
 
     def duet_room(self, user_id):
         """Duet is an extra lane, capped at one queued or live attempt."""
-        if not self.duet_available(user_id):
+        if self._duet_credit_until(user_id) <= self.duet_reservation_deadline():
             return False
         row = self._conn().execute(
             "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
@@ -481,7 +498,7 @@ class Builds:
     def recover_duet(self, user_id, checking_worker=None):
         """Atomically return unclaimed/expired or unavailable Duet attempts to the normal scheduler."""
         now = time.time()
-        available = self.duet_available(user_id)
+        credit_until = self._duet_credit_until(user_id)
         rows = self._conn().execute(
             "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
             "AND status IN ('queued','working') ORDER BY id",
@@ -489,9 +506,11 @@ class Builds:
         recovered = []
         for raw in rows:
             build = dict(raw)
-            stale = (build["status"] == "queued" and build["created_at"] <= now - self.DUET_UNCLAIMED_SECONDS)
+            reserved_until = float(build.get("duet_reserved_until") or 0)
+            stale = build["status"] == "queued" and reserved_until <= now
             expired = (build["status"] == "working" and build["lease_until"] <= now)
-            if available and not stale and not expired:
+            credit_ended = credit_until <= max(now, reserved_until)
+            if not credit_ended and not stale and not expired:
                 continue
             checking_worker_can_run = (checking_worker is not None
                                        and self._worker_can_run(build, checking_worker))
@@ -505,10 +524,11 @@ class Builds:
             try:
                 changed = conn.execute(
                     "UPDATE dieter_chat_builds SET status='queued', model=?, builder_lane=?, "
-                    "claimed_by_worker='',lease_token='',lease_until=0,updated_at=? WHERE id=? AND user_id=? "
-                    "AND builder_lane=? AND status=? AND lease_until=?",
+                    "claimed_by_worker='',lease_token='',lease_until=0,duet_reserved_until=0,updated_at=? "
+                    "WHERE id=? AND user_id=? AND builder_lane=? AND status=? AND lease_until=? "
+                    "AND duet_reserved_until=?",
                     (fallback, fallback, now, build["id"], int(user_id), lanes.CLAUDE_DUET,
-                     build["status"], build["lease_until"])).rowcount
+                     build["status"], build["lease_until"], reserved_until)).rowcount
                 if changed:
                     conn.execute(
                         "INSERT INTO studio_report_lanes (report_id,lane,updated_at) VALUES (?,'',CURRENT_TIMESTAMP) "
@@ -695,8 +715,10 @@ class Builds:
                 pass  # Studio creates this additive table on first use.
         if codex or (needs_other and self.codex_alive(me)):
             self._set(build_id, model="codex")
-        selected = self._row(build_id)["model"]
-        self._set(build_id, builder_lane=assigned_lane or selected)
+        selected = assigned_lane or self._row(build_id)["model"]
+        self._set(build_id, model=selected, builder_lane=selected)
+        if assigned_lane == lanes.CLAUDE_DUET:
+            self._set(build_id, duet_reserved_until=self.duet_reservation_deadline(now))
         if missing:
             self._set(build_id, status="not_set_up")
             return {**self._row(build_id), "say": "Builds from the chat aren't set up yet (" + ", ".join(missing)
@@ -1423,13 +1445,21 @@ class Builds:
             return True
         if self.paused_until(user_id) or self.background_runner(user_id) == "codex":
             return self.codex_alive(user_id) and not self.codex_paused_until(user_id) and not self._codex_busy(user_id)
-        return self.claude_on_weekly_pace(user_id) and len(self.running(user_id)) < MAX_RUNNING
+        return self.claude_on_weekly_pace(user_id) and self._ordinary_running(user_id) < MAX_RUNNING
+
+    def _ordinary_running(self, user_id):
+        """Active ordinary builds; Duet has its own single reservation and lease capacity."""
+        return self._conn().execute(
+            "SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND status IN ('starting','working') "
+            "AND builder_lane != ? AND updated_at > ?",
+            (int(user_id), lanes.CLAUDE_DUET, time.time() - STALE_SECONDS)).fetchone()[0]
 
     def _codex_busy(self, user_id):
-        """Something is already queued, or a Codex build is going."""
+        """Codex work is queued or active; another lane's reservation does not consume it."""
         return bool(self._conn().execute(
-            "SELECT 1 FROM dieter_chat_builds WHERE user_id = ? AND (status = 'queued' OR (model = 'codex' AND "
-            "status IN ('starting', 'working') AND updated_at > ?))", (user_id, time.time() - STALE_SECONDS)).fetchone())
+            "SELECT 1 FROM dieter_chat_builds WHERE user_id = ? AND builder_lane = ? AND "
+            "(status = 'queued' OR (status IN ('starting', 'working') AND updated_at > ?))",
+            (user_id, lanes.CODEX, time.time() - STALE_SECONDS)).fetchone())
 
     def failed_twice(self, report_id=None, project_id=None):
         """The last two builds on this report or project both failed (a plan limit isn't a failure)."""
@@ -1599,7 +1629,7 @@ class Builds:
                     use_duet = (self.duet_room(user_id)
                                 and self.can_run({"report_id": r["id"], "user_id": user_id},
                                                  lanes.CLAUDE_DUET, user_id))
-                    ordinary_room = (len(self.running(user_id)) < MAX_RUNNING
+                    ordinary_room = (self._ordinary_running(user_id) < MAX_RUNNING
                                      and (self.background_runner(user_id) != "codex"
                                           or not self._codex_busy(user_id)))
                     if not use_duet and not ordinary_room:
