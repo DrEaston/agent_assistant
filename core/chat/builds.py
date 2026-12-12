@@ -2105,7 +2105,7 @@ class Builds:
         since = float(since or now - 7 * 86400)
         self.chats._conn()
         rows = self._conn().execute(
-            "SELECT b.id, b.chat_id, b.model, b.status, b.created_at, b.updated_at, b.pull_request, "
+            "SELECT b.id, b.chat_id, b.model, b.builder_lane, b.status, b.created_at, b.updated_at, b.pull_request, "
             "b.report_id, b.project_id, b.progress, b.question, b.nothing_built, b.outcome, b.report_state, "
             "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
             "LEFT JOIN dieter_chats c ON c.id = b.chat_id WHERE b.user_id = ? AND b.created_at >= ? "
@@ -2151,8 +2151,10 @@ class Builds:
             row = dict(raw)
             end = now if row["status"] in ("starting", "working") else (row["updated_at"] or row["created_at"])
             sessions = usage_by_build.get(row["id"], [])
-            builds.append({"id": row["id"], "chat_id": row["chat_id"],
-                           "runner": "codex" if row["model"] == "codex" else "claude",
+            builder = "claude_duet" if row.get("builder_lane") == "claude_duet" else (
+                "codex" if row["model"] == "codex" else "claude_code")
+            builds.append({"id": row["id"], "chat_id": row["chat_id"], "builder": builder,
+                           "runner": "codex" if builder == "codex" else "claude",
                            "start": row["created_at"], "end": max(end, row["created_at"] + 1),
                            "running": row["status"] in ("starting", "working"), "outcome": achieved(row),
                            "report_id": row["report_id"], "project_id": row["project_id"],

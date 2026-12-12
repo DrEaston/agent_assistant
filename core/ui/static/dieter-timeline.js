@@ -24,14 +24,9 @@
     return `${counts}${sessions ? `. ${sessions}` : ". Usage: Not available"}`;
   };
   function arrange(builds) {
-    return ["codex", "claude"].map(runner => {
-      const selected = builds.filter(build => build.runner === runner), rows = [];
-      selected.forEach(build => {
-        let row = rows.findIndex(end => end <= build.start);
-        if (row < 0) { row = rows.length; rows.push(0); }
-        rows[row] = build.end; build.stack = row;
-      });
-      return { runner, builds: selected, rows: Math.max(rows.length, 1) };
+    return [["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["codex", "Codex"]].map(([builder, name]) => {
+      const selected = builds.filter(build => (build.builder || (build.runner === "codex" ? "codex" : "claude_code")) === builder);
+      return { builder, name, builds: selected, rows: 1 };
     });
   }
   function draw() {
@@ -40,7 +35,7 @@
     const end = data.now - pan * 3600, span = hours * 3600 / zoom, start = end - span;
     const visible = data.builds.filter(build => build.end >= start && build.start <= end), lanes = arrange(visible);
     let y = TOP; const laneY = {};
-    lanes.forEach(lane => { laneY[lane.runner] = y; y += 20 + lane.rows * (ROW + GAP) + 12; });
+    lanes.forEach(lane => { laneY[lane.builder] = y; y += 20 + lane.rows * (ROW + GAP) + 12; });
     const height = y + AXIS;
     svg.setAttribute("viewBox", `0 0 ${W} ${height}`);
     const x = when => LEFT + Math.max(0, Math.min(1, (when - start) / span)) * (W - LEFT - RIGHT);
@@ -51,12 +46,12 @@
       svg.append(el("text", { x: px + 3, y: height - 8, class: "timeline-axis" }, new Date(when * 1000).toLocaleString([], options)));
     }
     lanes.forEach(lane => {
-      const ly = laneY[lane.runner];
-      svg.append(el("text", { x: LEFT, y: ly + 12, class: "timeline-lane-name" }, lane.runner === "codex" ? "Codex on laptop" : "Claude in cloud"));
+      const ly = laneY[lane.builder];
+      svg.append(el("text", { x: LEFT, y: ly + 12, class: "timeline-lane-name" }, lane.name));
       svg.append(el("rect", { x: LEFT, y: ly + 18, width: W - LEFT - RIGHT, height: lane.rows * (ROW + GAP), rx: 6, class: "timeline-lane" }));
       lane.builds.forEach(build => {
         const bx = x(Math.max(build.start, start)), width = Math.max(x(Math.min(build.end, end)) - bx, 3);
-        const by = ly + 20 + build.stack * (ROW + GAP);
+        const by = ly + 20;
         const link = el("a", { href: build.url, class: "timeline-build-link", "aria-label": `${label(build)}, ${build.outcome}` });
         link.append(el("title", {}, `${label(build)} · ${usageText(build)}`));
         link.append(el("rect", { x: bx, y: by, width, height: ROW, class: `timeline-build timeline-build-${build.outcome}` }));
