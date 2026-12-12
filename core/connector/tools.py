@@ -1,5 +1,6 @@
 """Tools Claude can call through Dieter's connector, grouped into one ToolSet per app."""
 
+import contextvars
 import os
 from dataclasses import dataclass, field
 from typing import Callable
@@ -8,6 +9,11 @@ from fastapi import Body
 from fastapi.responses import JSONResponse
 
 from core import internal
+
+
+# Which connector client this call came from ("ChatGPT", "Claude", "Codex worker"; "" for Dieter's own chat): set by
+# api.connector_run_as from the sign-in, read by tools that act as an agent role (core/coordination/connector.py).
+connector_app = contextvars.ContextVar("dieter_connector_app", default="")
 
 
 class ToolError(Exception):

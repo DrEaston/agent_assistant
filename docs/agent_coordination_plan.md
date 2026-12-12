@@ -63,7 +63,11 @@ Curtis approves.
    role and `all`, status transitions and who may make them, policy versions, unread cursors per worker. Done Dec 12
    (`tests/test_studio_164.py`); nothing calls it until step 3.
 3. **Connector tools** with authorization tests (role per client, no approvals in messages, promotion owner,
-   urgent exception).
+   urgent exception). Done Dec 12: `core/coordination/connector.py` (`tests/test_studio_164_connector.py`). The
+   sign-in decides the role: ChatGPT's client acts as chatgpt, a Claude sign-in as claude or duet (Claude Code and
+   Claude Duet share it, so it says which), the Codex worker's token as codex; anything else reads only. A policy
+   change touching Curtis's decisions links a Studio question answered by him (answered_by `curtis`, and the yes
+   where it's an approval); a message id or a relayed answer is refused.
 4. **Opt-in use alongside project #20**: update `docs/claude_duet_routine.md`, `AGENTS.md` and the review
    instructions so agents post to both; nothing is removed from project #20.
 5. **Validation and switch**: after a period of running both, compare them; switching project #20 to history only is
