@@ -35,6 +35,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -112,7 +113,8 @@ def local_repos():
 def capabilities(slot=None):
     reported = {"worker_id": worker_id(slot), "dieter_repo": True, "local_repos": sorted(local_repos()),
                 "dieter_connector": bool(os.environ.get("DIETER_DEVICE_TOKEN")),
-                "gpu": os.environ.get("DIETER_WORKER_GPU", "").strip().lower() in {"1", "true", "yes"}}
+                "gpu": os.environ.get("DIETER_WORKER_GPU", "").strip().lower() in {"1", "true", "yes"},
+                "attempts": True}  # sends this attempt's token on every call and stops when refused (Studio #180)
     if slot is not None:
         reported["slots"] = slot_count()
     return reported
@@ -120,7 +122,7 @@ def capabilities(slot=None):
 
 def checkin(slot=None):
     """(the next build number waiting for Codex or None, the repository it runs in: owner/repo, or "" for Dieter's
-    own)."""
+    own, the approved local checkout or "", this attempt's token or "")."""
     body = json.dumps(capabilities(slot)).encode()
     req = urllib.request.Request(f"{DIETER}/chat/api/codex/checkin", method="POST", data=body,
                                  headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
@@ -128,7 +130,7 @@ def checkin(slot=None):
     with urllib.request.urlopen(req, timeout=30) as r:
         got = json.loads(r.read() or b"{}")
     return (int(got["build"]) if got.get("build") else None), str(got.get("repo") or ""), \
-        str(got.get("local_repo") or "")
+        str(got.get("local_repo") or ""), str(got.get("attempt") or "")[:100]
 
 
 def prompt_text(worktree):
@@ -167,25 +169,81 @@ def run(cmd, cwd, env=None, **kw):
     return subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True, text=True, errors="replace", **kw)
 
 
-def build_api(number, token, suffix="", body=None, worker=None):
+def identity_headers(token, worker=None, attempt=""):
+    """Every call for a build says which slot and which attempt it comes from (Studio #180)."""
+    headers = {"X-Dieter-Build": token, "Content-Type": "application/json", "X-Dieter-Worker": worker or worker_id()}
+    if attempt:
+        headers["X-Dieter-Attempt"] = attempt
+    return headers
+
+
+def build_api(number, token, suffix="", body=None, worker=None, attempt=""):
     if body is not None:
         body = {**body, "worker_id": worker or worker_id()}
+        if attempt:
+            body["attempt"] = attempt
     request = urllib.request.Request(f"{DIETER}/chat/api/builds/{int(number)}{suffix}",
                                      data=None if body is None else json.dumps(body).encode(),
-                                     headers={"X-Dieter-Build": token, "Content-Type": "application/json"})
+                                     headers=identity_headers(token, worker, attempt))
     with urllib.request.urlopen(request, timeout=10) as response:
         return json.load(response)
 
 
-def heartbeat(number, token, stop, every=60, post=None, worker=None):
+def lost_answer(exc):
+    """Dieter answered 409: this attempt no longer owns the build (taken back, or another slot has it)."""
+    return isinstance(exc, urllib.error.HTTPError) and exc.code == 409
+
+
+def heartbeat(number, token, stop, every=60, post=None, worker=None, attempt="", lost=None):
     """While a build runs, tell Dieter once a minute that this worker (or slot) is alive (so it never shows as
-    offline mid-build, and Claude doesn't take its queue)."""
-    post = post or (lambda: build_api(number, token, body={"status": "working"}, worker=worker))
+    offline mid-build, and Claude doesn't take its queue). When Dieter says this attempt lost the build, or that he
+    stopped it, set `lost` and stop beating: the build then ends without changing anything (Studio #180)."""
+    post = post or (lambda: build_api(number, token, body={"status": "working"}, worker=worker, attempt=attempt))
     while not stop.wait(every):
         try:
-            post()
-        except Exception:
-            pass
+            answer = post()
+        except Exception as exc:
+            if lost_answer(exc):
+                if lost is not None:
+                    lost.set()
+                return
+            continue
+        if isinstance(answer, dict) and answer.get("status") == "stopped":
+            if lost is not None:
+                lost.set()
+            return
+
+
+def kill_when(lost, child, done):
+    """Stop the agent as soon as its attempt loses the build: it must not push or open a pull request after that."""
+    while not done.is_set():
+        if lost is not None and lost.wait(1):
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+            return
+        if lost is None:
+            done.wait(1)
+
+
+def run_watched(cmd, cwd, env=None, input=None, timeout=None, lost=None):
+    """`run` for the agent itself, stopped early when `lost` is set (Studio #180)."""
+    with subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, errors="replace") as child:
+        done = threading.Event()
+        threading.Thread(target=kill_when, args=(lost, child, done), daemon=True).start()
+        try:
+            out, err = child.communicate(input=input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            raise
+        finally:
+            done.set()
+        return subprocess.CompletedProcess(cmd, child.returncode, out, err)
 
 
 def _codex_usage_payload(thread, params, outcome, started_at, ended_at=None):
@@ -296,7 +354,7 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
     raise TimeoutError("Codex turn timed out")
 
 
-def run_interactive(number, token, worktree, env, prompt, timeout, worker=None):
+def run_interactive(number, token, worktree, env, prompt, timeout, worker=None, attempt="", lost=None):
     child_env = {k: v for k, v in env.items() if k != "OPENAI_API_KEY"}
     with subprocess.Popen([codex_exe(), "app-server", "-c", "sandbox_workspace_write.network_access=true"],
                           cwd=worktree, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -318,18 +376,22 @@ def run_interactive(number, token, worktree, env, prompt, timeout, worker=None):
             child.stdin.flush()
 
         threading.Thread(target=read, daemon=True).start()
+        done = threading.Event()
+        threading.Thread(target=kill_when, args=(lost, child, done), daemon=True).start()
         try:
             def telemetry(payload):
                 try:
-                    build_api(number, token, "/token-usage", payload, worker=worker)
+                    build_api(number, token, "/token-usage", payload, worker=worker, attempt=attempt)
                 except Exception:
                     pass
 
-            return interactive_turn(send, events.get, lambda: build_api(number, token, "/messages"),
+            return interactive_turn(send, events.get,
+                                    lambda: build_api(number, token, "/messages", worker=worker, attempt=attempt),
                                     lambda line: build_api(number, token, body={"status": "working", "progress": line},
-                                                           worker=worker),
+                                                           worker=worker, attempt=attempt),
                                     worktree, prompt, time.monotonic() + timeout, telemetry)
         finally:
+            done.set()
             if child.poll() is None:
                 child.terminate()
                 try:
@@ -361,9 +423,10 @@ def dieter_file(path, runner=run, clone=None):
     return runner(["git", "show", f"origin/main:{path}"], clone or CLONE).stdout or ""
 
 
-def build(number, runner=run, token=None, repo="", local_repo="", slot=None):
+def build(number, runner=run, token=None, repo="", local_repo="", slot=None, attempt=""):
     """One build, start to finish, in one slot (None: the PC's only lane). Returns a one-word outcome for the log
-    (never the repository's name)."""
+    (never the repository's name). `attempt` is the token Dieter gave this attempt: every call carries it, and once
+    Dieter says the attempt lost the build, the agent is stopped and nothing more is sent (Studio #180)."""
     token = token or os.environ["DIETER_BUILD_TOKEN"]
     repo = repo or ""
     if repo and not REPO_NAME.match(repo):
@@ -390,13 +453,17 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None):
         clone, base = ensure_clone(runner, repo, slot) if repo else (dieter_clone, "origin/main")
     worktree = HOME / f"codex-build-{number}"
     env = {**os.environ, "BUILD_ID": str(number), "DIETER_BUILD_TOKEN": token, "DIETER_URL": DIETER,
-           "GITHUB_REPOSITORY": repo or REPO}
+           "GITHUB_REPOSITORY": repo or REPO, "DIETER_WORKER_ID": me}
+    env.pop("DIETER_ATTEMPT", None)
+    if attempt:
+        env["DIETER_ATTEMPT"] = attempt  # dieter_chat.py sends it with every call the agent makes
     script = SCRIPT
     HOME.mkdir(parents=True, exist_ok=True)
     marker = build_marker(slot)
     marker.write_text(str(number), encoding="ascii")
-    stop_beat = threading.Event()
-    threading.Thread(target=heartbeat, args=(number, token, stop_beat), kwargs={"worker": me}, daemon=True).start()
+    stop_beat, lost = threading.Event(), threading.Event()
+    threading.Thread(target=heartbeat, args=(number, token, stop_beat),
+                     kwargs={"worker": me, "attempt": attempt, "lost": lost}, daemon=True).start()
     try:
         if runner(["git", "worktree", "add", "--detach", str(worktree), base], clone).returncode != 0:
             return "no-worktree"
@@ -424,23 +491,34 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None):
             prompt = prompt_text(worktree) if not (repo or local_repo) else \
                 dieter_file(OTHER_PROMPT, runner, dieter_clone).split("\n---\n", 1)[-1].strip()
             if os.environ.get("DIETER_CODEX_INTERACTIVE") == "1":
-                outcome = run_interactive(number, token, worktree, env, prompt, minutes * 60, worker=me)
+                outcome = run_interactive(number, token, worktree, env, prompt, minutes * 60, worker=me,
+                                          attempt=attempt, lost=lost)
+                if lost.is_set():
+                    return "lease-lost"
                 if outcome == "stopped":
                     return outcome
                 tail = ""
             else:
-                out = runner(codex_command(worktree), worktree, env, input=prompt, timeout=minutes * 60)
+                if runner is run:  # the real agent: stopped the moment this attempt loses the build
+                    out = run_watched(codex_command(worktree), worktree, env, input=prompt, timeout=minutes * 60,
+                                      lost=lost)
+                else:
+                    out = runner(codex_command(worktree), worktree, env, input=prompt, timeout=minutes * 60)
                 tail = ((out.stdout or "") + (out.stderr or ""))[-3000:]
         except subprocess.TimeoutExpired:
             tail = ""
         except (OSError, RuntimeError):
-            report_failure(number, "", token)
+            if lost.is_set():
+                return "lease-lost"
+            report_failure(number, "", token, worker=me, attempt=attempt)
             return "failed"
+        if lost.is_set():
+            return "lease-lost"  # another attempt or slot owns it now: no reply, no failure report
         reply_file = Path(worktree) / ".dieter-reply.json"
         if reply_file.exists():
             reply = runner([sys.executable, script, "reply"], worktree, env)
             return "replied" if reply.returncode == 0 else "reply-failed"
-        report_failure(number, tail, token)
+        report_failure(number, tail, token, worker=me, attempt=attempt)
         return "failed"
     finally:
         marker.unlink(missing_ok=True)
@@ -451,7 +529,7 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None):
             Path(script).unlink(missing_ok=True)
 
 
-def report_failure(number, tail, token, post=None):
+def report_failure(number, tail, token, post=None, worker=None, attempt=""):
     """No reply file: tell Dieter. Codex's wording for a reached limit pauses only the Codex lane."""
     words = ("usage limit", "rate limit", "limit reached", "hit your limit", "plan limit")
     hit = any(w in tail.lower() for w in words)
@@ -459,10 +537,12 @@ def report_failure(number, tail, token, post=None):
             "reply": "Codex didn't finish this one"
                      + (" (the ChatGPT plan's limit was reached: Codex builds pause until it resets)" if hit
                         else " (it ran out of time or hit an error)")
-                     + ". Nothing was merged. Send it again, or say what to change."}
+                     + ". Nothing was merged. Send it again, or say what to change.",
+            "worker_id": worker or worker_id()}
+    if attempt:
+        body["attempt"] = attempt
     req = urllib.request.Request(f"{DIETER}/chat/api/builds/{int(number)}", method="POST",
-                                 data=json.dumps(body).encode(),
-                                 headers={"X-Dieter-Build": token, "Content-Type": "application/json"})
+                                 data=json.dumps(body).encode(), headers=identity_headers(token, worker, attempt))
     (post or urllib.request.urlopen)(req, timeout=30)
 
 
@@ -483,14 +563,16 @@ def collect_usage(runner=run, clone=None):
 def loop_once(slot=None):
     where = "" if slot is None else f"slot {int(slot)}: "
     try:
-        number, repo, local_repo = checkin(slot)
+        got = checkin(slot)
+        number, repo, local_repo = got[:3]
+        attempt = got[3] if len(got) > 3 else ""
     except Exception as exc:
         log(f"{where}check-in failed: {type(exc).__name__}")
         return None
     if number:
         log(f"{where}build {number}: started")
         try:
-            outcome = build(number, repo=repo, local_repo=local_repo, slot=slot)
+            outcome = build(number, repo=repo, local_repo=local_repo, slot=slot, attempt=attempt)
         except Exception as exc:
             outcome = f"error {type(exc).__name__}"
         log(f"{where}build {number}: {outcome}")

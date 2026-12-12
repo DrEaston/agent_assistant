@@ -4,7 +4,7 @@
 # Needs: Python, git, gh (signed in) and Codex (the desktop app or the CLI, signed in with ChatGPT) on this PC.
 # Run it with:  powershell -ExecutionPolicy Bypass -File scripts\install_codex_worker.ps1
 # Two builds side by side on this PC (Studio #175): add -Slots 2. Dieter still decides when the second slot works.
-param([switch]$Interactive, [string]$DeviceToken = "", [int]$Slots = 1)
+param([switch]$Interactive, [string]$DeviceToken = "", [int]$Slots = 1, [switch]$Force)
 $ErrorActionPreference = "Stop"
 $home_dir = Join-Path $env:LOCALAPPDATA "Dieter"
 New-Item -ItemType Directory -Force $home_dir | Out-Null
@@ -93,8 +93,13 @@ $runningWorkers = @(Get-CimInstance Win32_Process | Where-Object {
 })
 if ($runningWorkers.Count) {
   $activeBuild = Test-Path (Join-Path $home_dir "codex-worker-build-active*")
+  if ($activeBuild -and -not $Force) {
+    # Studio #180: never cut a running build off. Wait for it to finish, or rerun with -Force.
+    Write-Host "A Codex build is running. Run this again when it finishes, or add -Force to stop it now (Dieter takes it back and retries it)."
+    exit 1
+  }
   if ($activeBuild) {
-    Write-Warning "A Codex build is running. Reinstalling now will cut it off; Dieter will retry it."
+    Write-Warning "A Codex build is running. -Force stops it now; Dieter takes it back and retries it."
   } else {
     Write-Host "Stopping $($runningWorkers.Count) old Codex worker process(es)."
   }

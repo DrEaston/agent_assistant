@@ -308,19 +308,36 @@ def codex_checkin(capabilities: dict = Body(default={}), x_dieter_build: str = H
     return builds().codex_work(capabilities)
 
 
+def _lost(build_id, body=None, worker="", attempt=""):
+    """409 when the calling Codex attempt no longer owns this build (Studio #180): it was taken back after its worker
+    went quiet, or another slot has it. The worker stops on this answer without changing anything."""
+    body = body if isinstance(body, dict) else {}
+    reason = builds().fence(build_id, worker or body.get("worker_id") or "", attempt or body.get("attempt") or "")
+    return JSONResponse({"error": reason, "lost": True}, status_code=409) if reason else None
+
+
 @router.get("/chat/api/builds/{build_id}")
-def build_read(build_id: int, x_dieter_build: str = Header("")):
+def build_read(build_id: int, x_dieter_build: str = Header(""), x_dieter_worker: str = Header(""),
+               x_dieter_attempt: str = Header("")):
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
+    lost = _lost(build_id, worker=x_dieter_worker, attempt=x_dieter_attempt)
+    if lost:
+        return lost
     data = builds().for_run(build_id)
     return data if data else JSONResponse({"error": "No such build."}, status_code=404)
 
 
 @router.post("/chat/api/builds/{build_id}/token-usage")
-def build_token_usage(build_id: int, payload: dict = Body(default={}), x_dieter_build: str = Header("")):
+def build_token_usage(build_id: int, payload: dict = Body(default={}), x_dieter_build: str = Header(""),
+                      x_dieter_worker: str = Header(""), x_dieter_attempt: str = Header("")):
     """Narrow, authenticated ingestion of cumulative provider counters; never accepts logs or text."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
+    lost = _lost(build_id, payload, x_dieter_worker, x_dieter_attempt)
+    if lost:
+        return lost
+    payload = {k: v for k, v in payload.items() if k not in ("worker_id", "attempt")} if isinstance(payload, dict) else payload
     build = builds()._row(build_id)
     if not build:
         return JSONResponse({"error": "No such build."}, status_code=404)
@@ -634,10 +651,14 @@ def sweep_idle(user_id):
 
 
 @router.post("/chat/api/builds/{build_id}/claims")
-def build_claims(build_id: int, body: dict = Body(...), x_dieter_build: str = Header("")):
+def build_claims(build_id: int, body: dict = Body(...), x_dieter_build: str = Header(""),
+                 x_dieter_worker: str = Header(""), x_dieter_attempt: str = Header("")):
     """The agent's claim: the files or folders it expects to change (docs/build_collision_plan.md). Can widen, never shrink."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
+    lost = _lost(build_id, body, x_dieter_worker, x_dieter_attempt)
+    if lost:
+        return lost
     result = builds().declare_claims(build_id, body.get("claims"))
     if result is None:
         return JSONResponse({"error": "No such build."}, status_code=404)
@@ -645,26 +666,38 @@ def build_claims(build_id: int, body: dict = Body(...), x_dieter_build: str = He
 
 
 @router.get("/chat/api/builds/{build_id}/answer")
-def build_answer(build_id: int, x_dieter_build: str = Header("")):
+def build_answer(build_id: int, x_dieter_build: str = Header(""), x_dieter_worker: str = Header(""),
+                 x_dieter_attempt: str = Header("")):
     """The run waiting for his answer to its question asks here."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
+    lost = _lost(build_id, worker=x_dieter_worker, attempt=x_dieter_attempt)
+    if lost:
+        return lost
     return {"answer": builds().answer_for(build_id)}
 
 
 @router.get("/chat/api/builds/{build_id}/messages")
-def build_messages(build_id: int, x_dieter_build: str = Header("")):
+def build_messages(build_id: int, x_dieter_build: str = Header(""), x_dieter_worker: str = Header(""),
+                   x_dieter_attempt: str = Header("")):
     """The run asks what he has said since it last looked (marks them delivered)."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
+    lost = _lost(build_id, worker=x_dieter_worker, attempt=x_dieter_attempt)
+    if lost:
+        return lost
     row = builds()._row(build_id) or {}
     return {"messages": builds().take_messages(build_id), "stopped": row.get("status") == "stopped"}
 
 
 @router.post("/chat/api/builds/{build_id}")
-def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = Header("")):
+def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = Header(""),
+                 x_dieter_worker: str = Header(""), x_dieter_attempt: str = Header("")):
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
+    lost = _lost(build_id, body, x_dieter_worker, x_dieter_attempt)
+    if lost:  # checked before a question, plan phases or a reply are recorded (Studio #180)
+        return lost
     if isinstance(body.get("ask"), dict):
         ok = builds().ask(build_id, body["ask"].get("question"), body["ask"].get("options"))
         return {"ok": ok}
@@ -686,7 +719,8 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            progress=str(body.get("progress") or ""), plan_limit=bool(body.get("plan_limit")),
                            limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"),
                            completed=any(key in body for key in ("reply", "report_status", "project")),
-                           worker_id=body.get("worker_id"))
+                           worker_id=body.get("worker_id") or x_dieter_worker,
+                           attempt=body.get("attempt") or x_dieter_attempt)
     if done and number:
         # The runner reports its pull request before it waits for CI. Create held build-system merge items in
         # this request; Cloud Run may not receive another request until the hourly backstop sweep.

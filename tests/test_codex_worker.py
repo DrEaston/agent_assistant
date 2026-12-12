@@ -155,10 +155,10 @@ class WorkerTests(unittest.TestCase):
                                           "DIETER_DEVICE_TOKEN": "device"}), \
                 mock.patch.object(worker.socket, "gethostname", return_value="curtis_laptop"), \
                 mock.patch.object(worker.urllib.request, "urlopen", open_request):
-            self.assertEqual(worker.checkin(), (9, "", "dieter-research"))
+            self.assertEqual(worker.checkin(), (9, "", "dieter-research", ""))
         self.assertEqual(sent[0], {"worker_id": "curtis_laptop", "dieter_repo": True,
                                    "local_repos": ["dieter-research"],
-                                   "dieter_connector": True, "gpu": False})
+                                   "dieter_connector": True, "gpu": False, "attempts": True})
         self.assertNotIn("private", json.dumps(sent))
 
     def test_studio_149_build_callbacks_identify_the_worker(self):
@@ -274,7 +274,7 @@ class WorkerTests(unittest.TestCase):
 
     def test_no_reply_file_reports_a_failure_and_a_limit(self):
         sent = []
-        with mock.patch.object(worker, "report_failure", lambda n, tail, token: sent.append((n, tail))):
+        with mock.patch.object(worker, "report_failure", lambda n, tail, token, **kw: sent.append((n, tail))):
             out = worker.build(8, self.runner(reply=False, codex_out="You've hit your usage limit"), "t")
         self.assertEqual(out, "failed")
         self.assertIn("usage limit", sent[0][1])
@@ -339,7 +339,7 @@ class CodexSlotWorkerTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def beat(self, number, token, stop, every=60, post=None, worker=None):
+    def beat(self, number, token, stop, every=60, post=None, worker=None, **kw):
         self.beats.append((number, worker))
 
     def runner(self, seen_markers=None):

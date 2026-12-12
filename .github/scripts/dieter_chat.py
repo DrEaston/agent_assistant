@@ -11,6 +11,7 @@ reply: send .dieter-reply.json back as Dieter's reply in the conversation. With 
 tests (the `tests` check) so the reply can say whether they passed; a passing one goes in his For you list.
 """
 
+import io
 import json
 import os
 import re
@@ -26,13 +27,35 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "DrEaston/agent_assistant")
 CHAT_FILE, REPLY_FILE = ".dieter-chat.json", ".dieter-reply.json"
 
 
+def identity():
+    """Which Codex slot and attempt this run is (set by the PC worker; empty in GitHub runs). Dieter refuses calls
+    from an attempt that no longer owns the build (Studio #180)."""
+    headers = {}
+    if os.environ.get("DIETER_WORKER_ID"):
+        headers["X-Dieter-Worker"] = os.environ["DIETER_WORKER_ID"]
+    if os.environ.get("DIETER_ATTEMPT"):
+        headers["X-Dieter-Attempt"] = os.environ["DIETER_ATTEMPT"]
+    return headers
+
+
 def dieter(method, data=None, path=""):
     req = urllib.request.Request(f"{DIETER}/chat/api/builds/{BUILD}{path}", method=method,
                                  data=json.dumps(data).encode() if data is not None else None,
                                  headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
-                                          "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read() or b"{}")
+                                          "Content-Type": "application/json", **identity()})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        body = exc.read() or b"{}"
+        try:
+            lost = exc.code == 409 and json.loads(body).get("lost") is True
+        except (ValueError, AttributeError):
+            lost = False
+        if lost:
+            print("This build now belongs to another worker (or was taken back); stopping without changing anything.")
+            sys.exit(3)
+        raise urllib.error.HTTPError(exc.url, exc.code, exc.msg, exc.hdrs, io.BytesIO(body)) from None
 
 
 def github(path):

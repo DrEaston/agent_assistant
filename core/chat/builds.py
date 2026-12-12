@@ -50,6 +50,7 @@ CODEX_ALIVE = 300  # a Codex worker that checked in this recently counts as runn
 LOCAL_REPO_ALLOWLIST = {"dieter-research", "calcium-explorer", "residency-study"}
 CODEX_SLOTS_MAX = 2  # Codex builds one PC may run at once (Studio #175, docs/pc_codex_slots_plan.md)
 SLOT_ID = re.compile(r"^(.+)/slot-(\d{1,2})$")
+LEASE_LOST = "lease_lost"  # a Codex build taken back after its worker went quiet (Studio #180): nothing it sends counts
 # Claude's limit doesn't always say so in words (Dec 6: ten builds failed in under a minute each, all read as ordinary
 # failures, so nothing went to Codex). This many Claude builds in a row failing this fast counts as the limit.
 QUICK_FAIL_SECONDS, LIMIT_STREAK, LIMIT_STREAK_WINDOW = 180, 3, 3600
@@ -1138,12 +1139,19 @@ class Builds:
     def codex_checkin(self, capabilities=None):
         """The worker on his PC says it's alive and asks for work. Returns the number of the build to do, or None.
         `codex_work()` also says which repository it runs in."""
+        # One check-in at a time (Studio #180): Dieter shares one SQLite connection across request threads, and two
+        # slots checking in together raced on it before the reservation. Check-ins are short; the lock is reentrant.
+        with self._reservation_lock:
+            return self._codex_checkin(capabilities)
+
+    def _codex_checkin(self, capabilities=None):
         from database import reset_current_user_id, set_current_user_id
 
         reported = capabilities if isinstance(capabilities, dict) else {}
         worker_id = str(reported.get("worker_id") or "legacy")[:100]
         machine, slot = slot_identity(worker_id)
         slots = self._reported_slots(reported)
+        attempts = reported.get("attempts") is True  # a worker that sends its attempt token on every call (Studio #180)
         capabilities = self._clean_capabilities(capabilities)
         self._conn().execute(
             "INSERT INTO dieter_codex_workers (worker_id, seen_at, capabilities_json, machine_id, slot, slots) "
@@ -1166,6 +1174,7 @@ class Builds:
                 # A Duet reservation is opportunistic. Once it has gone ten minutes
                 # without a claim, this check-in may atomically release and claim it.
                 self.recover_duet(user_id, capabilities)
+                self.revoke_stale_codex(user_id)  # a quiet worker's build is taken back before its slot counts as free
                 self.drain(user_id)
                 if self.codex_paused_until(user_id):
                     continue
@@ -1174,17 +1183,18 @@ class Builds:
                 if self._machine_full(user_id, machine, slot):
                     continue  # this PC already runs all the builds it may (Studio #175)
                 for row in rows:
-                    if self._reserve_codex_build(row["id"], user_id, worker_id, capabilities):
+                    if self._reserve_codex_build(row["id"], user_id, worker_id, capabilities, attempts):
                         return row["id"]
             finally:
                 reset_current_user_id(token)
         return None
 
-    def _reserve_codex_build(self, build_id, user_id, worker_id, capabilities):
+    def _reserve_codex_build(self, build_id, user_id, worker_id, capabilities, attempts=False):
         """Atomically recheck every gate and reserve one queued build for one worker.
 
         Selection happens outside this boundary so workers may scan independently;
-        no decision made there is trusted when the reservation is written.
+        no decision made there is trusted when the reservation is written. A worker that sends attempt tokens gets a
+        new one for this attempt: every later call must carry it (Studio #180).
         """
         with self._reservation_lock:
             build = self._row(build_id)
@@ -1207,10 +1217,11 @@ class Builds:
             else:
                 work, _ = self.continue_work("chat", build["chat_id"], build["request"])
             now = time.time()
+            attempt = secrets.token_urlsafe(24) if attempts else ""
             cur = self._conn().execute(
                 "UPDATE dieter_chat_builds SET work_id=?, status='starting', created_at=?, updated_at=?, "
-                "model='codex', claimed_by_worker=? WHERE id=? AND status='queued'",
-                (work["id"] if work else None, now, now, worker_id, build_id))
+                "model='codex', claimed_by_worker=?, lease_token=? WHERE id=? AND status='queued'",
+                (work["id"] if work else None, now, now, worker_id, attempt, build_id))
             self.db._commit()
             return cur.rowcount == 1
 
@@ -1219,13 +1230,98 @@ class Builds:
         reported = capabilities if isinstance(capabilities, dict) else {}
         worker_id = str(reported.get("worker_id") or "legacy")[:100]
         capabilities = self._clean_capabilities(reported)
-        number = self.codex_checkin({**capabilities, "worker_id": worker_id})
-        build = self._row(number) if number else None
-        current = self._requirements_for(build) if build else None
+        with self._reservation_lock:
+            # The slot count and attempt support survive the clean-up (Studio #180: the HTTP route used to drop them).
+            number = self.codex_checkin({**capabilities, "worker_id": worker_id, "slots": reported.get("slots"),
+                                         "attempts": reported.get("attempts") is True})
+            build = self._row(number) if number else None
+            current = self._requirements_for(build) if build else None
         result = {"build": number, "repo": (build.get("repo") or "") if build else ""}
         if current and current[1]:
             result["local_repo"] = current[1]
+        if build and build.get("lease_token"):
+            result["attempt"] = build["lease_token"]  # this attempt's token: send it on every call for this build
         return result
+
+    # --- Fencing: a Codex worker that lost its build can't keep going (Studio #180) ---
+
+    def fence(self, build_id, worker_id="", attempt=""):
+        """None while this caller still owns the build, else why it doesn't. Only Codex builds a worker reserved are
+        fenced; cloud runs and Duet's lease are unchanged. A worker without attempt tokens (an older install) passes
+        on its worker id alone until its build is taken back."""
+        build = self._row(build_id)
+        if not build or build.get("model") != "codex" or not build.get("claimed_by_worker"):
+            return None
+        worker_id, attempt = str(worker_id or "")[:100], str(attempt or "")[:100]
+        if worker_id and worker_id != build["claimed_by_worker"]:
+            return "Another Codex slot has this build."
+        token = str(build.get("lease_token") or "")
+        if token and not hmac.compare_digest(attempt.encode(), token.encode()):
+            return "This attempt no longer owns the build."
+        if build["status"] == "stopped" and build.get("outcome") == LEASE_LOST:
+            return "This build was taken back after its worker went quiet; stop without changing anything."
+        return None
+
+    def revoke_stale_codex(self, user_id, now=None):
+        """Take back Codex builds whose worker has sent nothing for STALE_SECONDS, atomically, before anything treats
+        their slot as free. A late heartbeat, progress line or reply from that attempt is then refused (fence)."""
+        now = now or time.time()
+        cutoff = now - STALE_SECONDS
+        taken = []
+        with self._reservation_lock:
+            conn = self._conn()
+            rows = conn.execute(
+                "SELECT id, chat_id FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' "
+                "AND status IN ('starting', 'working') AND claimed_by_worker != '' AND updated_at <= ? ORDER BY id",
+                (int(user_id), cutoff)).fetchall()
+            for row in rows:
+                changed = conn.execute(
+                    "UPDATE dieter_chat_builds SET status='stopped', outcome=?, updated_at=? WHERE id=? "
+                    "AND model='codex' AND status IN ('starting', 'working') AND updated_at <= ?",
+                    (LEASE_LOST, now, row["id"], cutoff)).rowcount
+                if changed:
+                    taken.append(dict(row))
+            if taken:
+                self.db._commit()
+        from database import reset_current_user_id, set_current_user_id
+
+        for row in taken:
+            token = set_current_user_id(int(user_id))
+            try:
+                build = self._row(row["id"])
+                try:  # keep what it pushed, so the next message carries on from there (as stop() does)
+                    branch = self.find_branch(row["id"], build.get("repo") or None) or ""
+                except Exception:
+                    branch = ""
+                if branch:
+                    self._save_work(build, branch, None,
+                                    "Taken back after Codex's worker went quiet; look at the branch's commits to see what's done.")
+            except Exception:
+                pass
+            try:
+                self.chats.add(row["chat_id"], "assistant",
+                               "Codex's worker sent nothing for 10 minutes, so I took this build back. Anything it "
+                               "sends now is ignored, and the work can start again.", actions=[{"type": "build"}])
+            except Exception:
+                pass
+            finally:
+                reset_current_user_id(token)
+        return [row["id"] for row in taken]
+
+    def _touch_owned(self, build, worker_id="", attempt=""):
+        """A live call from the owning attempt keeps its build fresh, checked and written under the reservation lock,
+        so the build can't be taken back between the check and the write. False when the caller lost it."""
+        with self._reservation_lock:
+            if self.fence(build["id"], worker_id, attempt):
+                return False
+            now = time.time()
+            self._conn().execute(
+                "UPDATE dieter_chat_builds SET updated_at=? WHERE id=? AND status IN ('starting', 'working')",
+                (now, build["id"]))
+            self._conn().execute("UPDATE dieter_codex_workers SET seen_at=? WHERE worker_id=?",
+                                 (now, build["claimed_by_worker"]))
+            self.db._commit()
+            return True
 
     def drain(self, user_id):
         """Start queued project builds, oldest first, while fewer than MAX_RUNNING are going and none is already
@@ -1553,10 +1649,14 @@ class Builds:
     def machine_capacity(self, user_id, machine):
         """How many builds this PC may run now, and why not more: {capacity, limit_reason}."""
         slots = self._live_machines().get(machine, [])
-        reported = max([s[2] for s in slots] + [s[1] for s in slots] + [1]) if slots else 1
-        reported = min(reported, CODEX_SLOTS_MAX)
+        # What the worker says it runs, never guessed from a slot's number (Studio #180), and never more slots than
+        # have checked in lately: capacity nobody is there to use would make the picker queue work for no one.
+        reported = min(max([s[2] for s in slots] + [1]), CODEX_SLOTS_MAX)
+        live = len({s[1] for s in slots})
         setting = self.codex_slots_setting(user_id)
         capacity, reason = reported, ("the worker runs one slot" if reported == 1 else "")
+        if 0 < live < capacity:
+            capacity, reason = live, "only one slot has checked in lately"
         if setting < capacity:
             capacity, reason = setting, f"the slots setting is {setting}"
         if capacity > 1 and self.codex_paused_until(user_id):
@@ -1565,19 +1665,24 @@ class Builds:
             capacity, reason = 1, "the Codex allowance reading is unknown, stale or tight"
         return {"capacity": capacity, "limit_reason": reason, "reported_slots": reported, "setting": setting}
 
-    def _machine_active(self, user_id, machine):
-        """{worker_id: build id} for this PC's slots with a fresh build."""
+    def _machine_builds(self, user_id, machine):
+        """[(worker_id, build id)] for every fresh build of this PC's slots, one entry per build."""
         rows = self._conn().execute(
             "SELECT id, claimed_by_worker FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' "
-            "AND status IN ('starting', 'working') AND updated_at > ? AND claimed_by_worker != ''",
+            "AND status IN ('starting', 'working') AND updated_at > ? AND claimed_by_worker != '' ORDER BY id",
             (user_id, time.time() - STALE_SECONDS)).fetchall()
-        return {r["claimed_by_worker"]: r["id"] for r in rows
-                if slot_identity(r["claimed_by_worker"] or "")[0] == machine}
+        return [(r["claimed_by_worker"], r["id"]) for r in rows
+                if slot_identity(r["claimed_by_worker"] or "")[0] == machine]
+
+    def _machine_active(self, user_id, machine):
+        """{worker_id: build id} for this PC's slots with a fresh build."""
+        return dict(self._machine_builds(user_id, machine))
 
     def _machine_full(self, user_id, machine, slot=1):
-        """This PC already runs its limit, or this slot is beyond it."""
+        """This PC already runs its limit, or this slot is beyond it. Counts builds, not slot names, so one slot
+        holding two builds can't hide one (Studio #180)."""
         capacity = self.machine_capacity(user_id, machine)["capacity"]
-        return slot > capacity or len(self._machine_active(user_id, machine)) >= capacity
+        return slot > capacity or len(self._machine_builds(user_id, machine)) >= capacity
 
     def codex_slots(self, user_id):
         """Each live PC's slots: what each one holds, or why it is idle (Studio #175)."""
@@ -1941,11 +2046,17 @@ class Builds:
         return [r["id"] for r in rows.fetchall()]
 
     def stop_unresponsive(self, user_id):
-        """Safety net: close builds whose runner has sent no heartbeat for ten minutes."""
+        """Safety net: close builds whose runner has sent no heartbeat for ten minutes. Codex builds are taken back
+        (revoke_stale_codex), so their worker can't carry on later."""
+        stopped = self.revoke_stale_codex(user_id)
+        if stopped:
+            try:
+                self.drain(user_id)  # their slots are free again
+            except Exception:
+                pass
         rows = self._conn().execute(
             "SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status IN ('starting', 'working') "
             "AND updated_at <= ? ORDER BY id", (int(user_id), time.time() - STALE_SECONDS)).fetchall()
-        stopped = []
         for row in rows:
             build, _ = self.stop(row["id"])
             if build:
@@ -2344,7 +2455,7 @@ class Builds:
 
     def update(self, build_id, status="", reply="", pull_request=None, run_url="", title="", what="",
                post_ready=None, branch="", notes="", progress="", plan_limit=False, limit_reset=None,
-               merged_pull_request=None, completed=False, worker_id=""):
+               merged_pull_request=None, completed=False, worker_id="", attempt=""):
         """The workflow calling back: progress, or its reply (added to the conversation as Dieter's). A pull request
         whose tests passed goes in his For you list (post_ready(user_id, number, title, what))."""
         build = self._row(build_id)
@@ -2352,15 +2463,15 @@ class Builds:
             return None
         worker_id = str(worker_id or "")[:100]
         owner = str(build.get("claimed_by_worker") or "")
-        if worker_id and owner and worker_id != owner:
-            return None
+        if self.fence(build_id, worker_id, attempt):
+            return None  # another slot's build, or an attempt that lost it (Studio #180): nothing it says counts
         if build["status"] == "stopped":  # he stopped it: a late call from the run saves its branch, nothing more
             if reply and status != "failed":
                 self._save_work(build, branch, pull_request, notes)
             return self._row(build_id)
         if build.get("model") == "codex" and build["status"] in ("starting", "working") and owner:
-            self._conn().execute("UPDATE dieter_codex_workers SET seen_at=? WHERE worker_id=?", (time.time(), owner))
-            self.db._commit()
+            if not self._touch_owned(build, worker_id, attempt):
+                return None
         if progress and build["status"] in ("starting", "working"):
             self.add_progress(build_id, progress)
         fields = {}
