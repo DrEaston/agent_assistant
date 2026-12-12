@@ -111,8 +111,8 @@ class Studio163AutomaticDuetTests(unittest.TestCase):
         report = self.report("Fallback")
         self.assertEqual(self.pick([report]), 1)
         build = self.builds._latest_for("report_id", report["id"])
-        self.builds._conn().execute("UPDATE dieter_chat_builds SET created_at=? WHERE id=?",
-                                    (time.time() - self.builds.DUET_UNCLAIMED_SECONDS - 1, build["id"]))
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET duet_reserved_until=? WHERE id=?",
+                                    (time.time() - 1, build["id"]))
         self.db._commit()
 
         self.assertEqual(self.builds.recover_duet(1), [build["id"]])
