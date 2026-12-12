@@ -438,7 +438,9 @@ class Builds:
         return row[0] if row else ""
 
     DUET_LEASE_SECONDS = 15 * 60
-    DUET_UNCLAIMED_SECONDS = 2 * 60 * 60
+    # Duet is polled only hourly. Do not strand work there for the rest of that
+    # interval when an already-online Codex worker could take it now.
+    DUET_UNCLAIMED_SECONDS = 10 * 60
 
     def duet_available(self, user_id):
         """Whether a fresh reading says the externally polled Duet credit is usable now."""
@@ -476,7 +478,7 @@ class Builds:
             (int(report_id), str(lane or "")))
         self.db._commit()
 
-    def recover_duet(self, user_id):
+    def recover_duet(self, user_id, checking_worker=None):
         """Atomically return unclaimed/expired or unavailable Duet attempts to the normal scheduler."""
         now = time.time()
         available = self.duet_available(user_id)
@@ -491,7 +493,13 @@ class Builds:
             expired = (build["status"] == "working" and build["lease_until"] <= now)
             if available and not stale and not expired:
                 continue
-            fallback = self.background_runner(user_id)
+            checking_worker_can_run = (checking_worker is not None
+                                       and self._worker_can_run(build, checking_worker))
+            recent_worker_can_run = any(
+                self._worker_can_run(build, capabilities) for _, capabilities in self._recent_workers())
+            fallback = (lanes.CODEX if not self.codex_paused_until(user_id)
+                        and (checking_worker_can_run or recent_worker_can_run)
+                        else self.background_runner(user_id))
             conn = self._conn()
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -1098,6 +1106,9 @@ class Builds:
         for user_id in users:
             token = set_current_user_id(user_id)
             try:
+                # A Duet reservation is opportunistic. Once it has gone ten minutes
+                # without a claim, this check-in may atomically release and claim it.
+                self.recover_duet(user_id, capabilities)
                 self.drain(user_id)
                 if self.codex_paused_until(user_id):
                     continue
