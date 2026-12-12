@@ -1,8 +1,16 @@
 # Claude Duet Studio routine
 
-Claude Duet is an external Studio builder. It checks no more than hourly and only takes reports Curtis explicitly
-assigns to **Claude Duet**. The connector lease prevents two Duet tasks from building the same report, while the lane
+Claude Duet is an external Studio builder. It checks no more than hourly and takes the reports Studio assigns to
+**Claude Duet**: ones Curtis assigns, and ones the scheduler reserves for it automatically while Duet's credit reading
+is current (Studio #163). The connector lease prevents two Duet tasks from building the same report, while the lane
 assignment makes Claude and Codex skip it.
+
+Every Duet tool call needs one stable `worker_id` that the worker reuses for its claim, progress, completion and
+release (Studio #161). A different `worker_id` is a different worker and cannot touch the first one's lease.
+
+When the credit reading is missing, stale, unavailable or errors, Duet gets no new work, but a build it holds a live
+lease on stays with it; that build goes back to the other builders only once its lease expires (Studio #172). Keep
+renewing the lease with `studio_duet_progress` while you work.
 
 ## One-time setup
 
@@ -15,7 +23,7 @@ schedule more frequent than hourly, or raise Dieter's build limits as part of th
 
 ## Each run
 
-1. Call `studio_duet_claim`. If it returns no work, stop.
+1. Call `studio_duet_claim` with your `worker_id`. If it returns no work, stop.
 2. Follow the returned repository instructions, plan progress, prerequisites, and file-claim rules. Work only in
    `DrEaston/agent_assistant`.
 3. Call `studio_duet_progress` before editing and after each real step; this renews the lease.
