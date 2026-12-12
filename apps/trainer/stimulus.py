@@ -50,14 +50,11 @@ def _intervals(times, values):
     return out
 
 
-def _has(values):
-    return bool(values) and any(v for v in values if v is not None)
-
-
 def _empty(modality, basis, reason, anchors):
     return {"version": VERSION, "modality": modality, "basis": basis, "estimated": True,
             "aerobic_minutes": None, "threshold_minutes": None, "severe_minutes": None,
-            "neuromuscular_seconds": None, "missing": list(DIMENSIONS), "reason": reason, "anchors": anchors}
+            "neuromuscular_seconds": None, "coverage_seconds": 0,
+            "missing": list(DIMENSIONS), "reason": reason, "anchors": anchors}
 
 
 def session(modality, times, speeds=None, watts=None, hrs=None, anchors=None):
@@ -70,13 +67,15 @@ def session(modality, times, speeds=None, watts=None, hrs=None, anchors=None):
         raise ValueError(f"unknown modality {modality!r}")
     band = BANDS[modality]
     primary = speeds if modality == "run" else watts
+    primary_intervals = _intervals(times, primary)
+    hr_intervals = _intervals(times, hrs)
     threshold = anchors.get("critical_speed" if modality == "run" else "critical_power")
     top = anchors.get("top_speed" if modality == "run" else "peak_power")
-    if _has(primary) and threshold:
+    if primary_intervals and threshold:
         basis = "speed" if modality == "run" else "power"
         seconds = dict.fromkeys(DIMENSIONS, 0.0)
         top_line = band["top_share"] * top if top else None
-        for v, gap in _intervals(times, primary):
+        for v, gap in primary_intervals:
             x = v / threshold
             if top_line and v >= top_line:
                 seconds["neuromuscular"] += gap
@@ -92,11 +91,12 @@ def session(modality, times, speeds=None, watts=None, hrs=None, anchors=None):
                 "threshold_minutes": round(seconds["threshold"] / 60, 1),
                 "severe_minutes": round(seconds["severe"] / 60, 1),
                 "neuromuscular_seconds": round(seconds["neuromuscular"]) if top_line else None,
+                "coverage_seconds": round(sum(gap for _, gap in primary_intervals), 1),
                 "missing": missing, "reason": "" if top_line else "no top-end anchor", "anchors": anchors}
     max_hr = anchors.get("max_hr")
-    if _has(hrs) and max_hr:
+    if hr_intervals and max_hr:
         seconds = dict.fromkeys(("aerobic", "threshold", "severe"), 0.0)
-        for h, gap in _intervals(times, hrs):
+        for h, gap in hr_intervals:
             x = h / max_hr
             if x >= HR_BANDS["severe"]:
                 seconds["severe"] += gap
@@ -104,15 +104,16 @@ def session(modality, times, speeds=None, watts=None, hrs=None, anchors=None):
                 seconds["threshold"] += gap
             elif x >= HR_BANDS["floor"]:
                 seconds["aerobic"] += gap
-        why = "no speed or power" if not _has(primary) else "no threshold anchor"
+        why = "no usable speed or power intervals" if not primary_intervals else "no threshold anchor"
         return {"version": VERSION, "modality": modality, "basis": "heart_rate", "estimated": True,
                 "aerobic_minutes": round(seconds["aerobic"] / 60, 1),
                 "threshold_minutes": round(seconds["threshold"] / 60, 1),
                 "severe_minutes": round(seconds["severe"] / 60, 1),
                 "neuromuscular_seconds": None, "missing": ["neuromuscular"],
+                "coverage_seconds": round(sum(gap for _, gap in hr_intervals), 1),
                 "reason": f"{why}: heart rate can't see short efforts", "anchors": anchors}
-    if not _has(primary) and not _has(hrs):
-        return _empty(modality, None, "no second-by-second data", anchors)
+    if not primary_intervals and not hr_intervals:
+        return _empty(modality, None, "no usable second-by-second intervals", anchors)
     return _empty(modality, None, "no anchor to measure against", anchors)
 
 
@@ -138,6 +139,8 @@ def history(sessions, today, windows=(7, 42)):
                 measured = [s[key] for s in rows if s.get(key) is not None]
                 entry[key] = round(sum(measured), 1) if measured else None
                 entry[f"{dim}_unmeasured_sessions"] = len(rows) - len(measured)
+                entry[f"{dim}_covered_seconds"] = round(sum(
+                    s.get("coverage_seconds", 0) for s in rows if s.get(key) is not None), 1)
             per[modality] = entry
         out["windows"][days] = per
     return out

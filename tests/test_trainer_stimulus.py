@@ -80,10 +80,30 @@ class StimulusSessionTests(unittest.TestCase):
         s = stimulus.session("run", [], anchors=RUN)
         self.assertEqual(s["missing"], list(stimulus.DIMENSIONS))
         self.assertIsNone(s["aerobic_minutes"])
-        self.assertEqual(s["reason"], "no second-by-second data")
+        self.assertEqual(s["reason"], "no usable second-by-second intervals")
         s = stimulus.session("run", [0, 1, 2], speeds=[3.0, 3.0, 3.0], anchors={})
         self.assertIsNone(s["threshold_minutes"])
         self.assertEqual(s["reason"], "no anchor to measure against")
+
+    def test_studio_174_no_usable_primary_intervals_are_missing(self):
+        s = stimulus.session("run", [0, 1], speeds=[None, 3.5],
+                             anchors={"critical_speed": CS, "top_speed": TOP})
+        self.assertEqual(s["missing"], list(stimulus.DIMENSIONS))
+        self.assertEqual(s["coverage_seconds"], 0)
+        self.assertIsNone(s["aerobic_minutes"])
+
+    def test_studio_174_complete_heart_rate_falls_back_from_unusable_primary(self):
+        s = stimulus.session("run", [0, 1], speeds=[None, 3.5], hrs=[140, 140], anchors=RUN)
+        self.assertEqual(s["basis"], "heart_rate")
+        self.assertEqual(s["coverage_seconds"], 1)
+        self.assertEqual(s["missing"], ["neuromuscular"])
+
+    def test_studio_174_zero_power_is_measured_and_pause_differs_from_unknown(self):
+        s = stimulus.session("ride", [0, 1, 2, 3], watts=[0, None, 0, 0], anchors=RIDE)
+        self.assertEqual(s["basis"], "power")
+        self.assertEqual(s["coverage_seconds"], 2)  # explicit zero is covered; None is unknown
+        self.assertEqual(s["aerobic_minutes"], 0)
+        self.assertEqual(s["missing"], [])
 
     def test_gaps_and_dropouts_count_as_nothing_done(self):
         t = [0, 1, 2, 600, 601]
@@ -123,6 +143,8 @@ class StimulusHistoryTests(unittest.TestCase):
         self.assertEqual(six["run"]["neuromuscular_seconds"], 40)
         self.assertIsNone(week["ride"]["neuromuscular_seconds"])          # unknown, not zero
         self.assertEqual(week["ride"]["neuromuscular_unmeasured_sessions"], 1)
+        self.assertEqual(week["ride"]["neuromuscular_covered_seconds"], 0)
+        self.assertEqual(week["ride"]["aerobic_covered_seconds"], 3600)
         self.assertAlmostEqual(week["ride"]["aerobic_minutes"], 60, delta=0.1)
         self.assertNotIn("all", week)                                    # runs and rides never summed
         self.assertTrue(out["estimated"])
