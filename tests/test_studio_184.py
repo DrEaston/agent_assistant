@@ -111,6 +111,24 @@ class Studio184CheckinTests(_Setup):
         [checkin] = self.checkins()
         self.assertEqual((checkin["ids"], checkin["answer"]), (["cool", "main"], "Felt strong."))
 
+    def test_studio_184_a_stray_question_about_an_answered_session_goes_away(self):
+        main = self.workout("coros", "main", "07:00", 1800)
+        self.runs = [self.recent("main", main, ["tempo"], 160, "tempo")]
+        self.check("09:00")
+        recovery.save(self.db, self.notify, self.user, "Felt strong.")
+        cool = self.workout("coros", "cool", "07:35", 900)
+        conn = recovery.ensure(self.db)  # asked before sessions existed (Dec 12, check-in 13)
+        conn.execute("INSERT INTO tr_recovery_checkins (user_id, asked_at, run_ids, question) VALUES (?, ?, ?, ?)",
+                     (self.user, at("09:30"), '["cool"]', "How did today's run feel?"))
+        self.db._commit()
+        self.notify.post(self.user, "trainer", "recovery:2", "How did today's run feel?", kind="recovery")
+        self.runs.insert(0, self.recent("cool", cool, ["tempo"], 160, "tempo"))
+        self.assertIsNone(self.check("10:00"))
+        first, stray = self.checkins()
+        self.assertEqual(first["ids"], ["cool", "main"])
+        self.assertIsNotNone(stray["closed_at"])
+        self.assertEqual(self.notify.posted(self.user), [])
+
     def test_studio_184_runs_hours_apart_are_separate_sessions(self):
         self.assertEqual(len(sessions.group([
             {"start": datetime(2026, 12, 12, 6), "end": datetime(2026, 12, 12, 6, 40)},
