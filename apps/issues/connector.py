@@ -245,7 +245,9 @@ def duet_complete(args):
     if not isinstance(reply, dict):
         raise ToolError("result is the structured Dieter build reply object.")
     from core.chat import routes as chat_routes
-    response = chat_routes.build_update(build_id, reply, os.environ.get("DIETER_BUILD_TOKEN", ""))
+    # Pass the headers as plain strings: called directly, their defaults are FastAPI Header objects, which the
+    # Codex fence would read as a worker id and refuse Duet's reply (Studio #180).
+    response = chat_routes.build_update(build_id, reply, os.environ.get("DIETER_BUILD_TOKEN", ""), "", "")
     if getattr(response, "status_code", 200) >= 400:
         raise ToolError("Dieter rejected the structured build reply.")
     row = _duet_builds()._row(build_id)

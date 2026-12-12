@@ -312,6 +312,8 @@ def _lost(build_id, body=None, worker="", attempt=""):
     """409 when the calling Codex attempt no longer owns this build (Studio #180): it was taken back after its worker
     went quiet, or another slot has it. The worker stops on this answer without changing anything."""
     body = body if isinstance(body, dict) else {}
+    worker = worker if isinstance(worker, str) else ""  # a direct call passes FastAPI's Header defaults
+    attempt = attempt if isinstance(attempt, str) else ""
     reason = builds().fence(build_id, worker or body.get("worker_id") or "", attempt or body.get("attempt") or "")
     return JSONResponse({"error": reason, "lost": True}, status_code=409) if reason else None
 
