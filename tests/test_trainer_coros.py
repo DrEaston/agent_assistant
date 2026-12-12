@@ -249,7 +249,8 @@ class CorosTests(unittest.TestCase):
         self.assertEqual(self.c.status(self.user)["added"], 2)
 
     def test_studio_120_strava_is_stored_when_coros_has_nothing_yet(self):
-        """Studio #120: a Strava create with no COROS row in the log is stored, never skipped."""
+        """Studio #120: a Strava create with no COROS row in the log is stored, never skipped. Since Studio #184 a
+        watch recording is stored held for COROS, and goes into the log if COROS's copy never comes."""
         self.connect()
         sync = strava.Sync(self.db)
         sync._conn()
@@ -260,10 +261,15 @@ class CorosTests(unittest.TestCase):
         sync._user_for_athlete = lambda athlete: self.user
         result = sync.handle({"object_type": "activity", "aspect_type": "create", "object_id": "21280212724",
                               "owner_id": "1", "updates_json": "{}"})
-        self.assertEqual(result, "stored")
+        self.assertEqual(result, "held for COROS")
         row = self.db.connect().execute("SELECT * FROM trainer_imported_workouts WHERE external_id = "
                                         "'21280212724'").fetchone()
-        self.assertEqual(row["source"], "strava")
+        self.assertEqual((row["source"], row["strava_deleted_at"]), ("strava", strava.HELD))
+        sync.speed_analyzer = lambda *args: None
+        self.assertEqual(sync.release_held(self.user, now=datetime.utcnow() + timedelta(hours=strava.HOLD_HOURS, minutes=1)), 1)
+        row = self.db.connect().execute("SELECT * FROM trainer_imported_workouts WHERE external_id = "
+                                        "'21280212724'").fetchone()
+        self.assertEqual(row["strava_deleted_at"], "")
 
     def test_events_skipped_by_the_old_rule_are_put_back(self):
         sync = strava.Sync(self.db)

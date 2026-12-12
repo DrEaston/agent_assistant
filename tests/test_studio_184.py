@@ -5,11 +5,11 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from apps.trainer import connector, recovery, routes, sessions, strava
+from apps.trainer import connector, coros, recovery, routes, sessions, strava
 from core.notify.store import NotifyStore
 from database import Database, reset_current_user_id, set_current_user_id
 
@@ -170,6 +170,106 @@ class Studio184ReflectionTests(_Setup):
             connector.save_run_reflection({"date": DAY.isoformat(), "note": "Easy."})
         connector.save_run_reflection({"date": DAY.isoformat(), "time": "17:05", "note": "Easy."})
         self.assertEqual(self.notes(), {"pm": "Easy."})
+
+
+class Studio184HoldTests(unittest.TestCase):
+    """Phase 2: a watch run's Strava copy waits for COROS's copy, and is used only if COROS never sends one."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "studio-184-hold.db"))
+        self.db.init()
+        self.user = self.db.create_user("owner@example.test", "Owner", "x", role="admin")
+        self.analyzed = []
+        self.sync = strava.Sync(self.db, speed_analyzer=lambda s, user, ext, day: self.analyzed.append(ext))
+        self.sync._conn()
+        self.sync._token = lambda user: "t"
+        self.sync._user_for_athlete = lambda athlete: self.user
+        patcher = mock.patch.dict(os.environ, {"APP_TIMEZONE": "UTC"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def connect_coros(self):
+        client = coros.Coros(self.db)
+        client._conn().execute("INSERT INTO tr_coros_tokens (user_id, access_token, refresh_token) "
+                               "VALUES (?, 'a', 'r')", (self.user,))
+        self.db._commit()
+        return client
+
+    def strava_event(self, activity_id, start="2026-12-12T06:26:06", device="COROS PACE 3", kind="Run",
+                     name="Morning Run", aspect="create"):
+        detail = {"id": int(activity_id), "name": name, "sport_type": kind, "type": kind,
+                  "start_date_local": start + "Z", "start_date": start + "Z", "distance": 5084,
+                  "moving_time": 1100, "elapsed_time": 1100, "device_name": device}
+        self.sync.call = lambda url, **kw: detail
+        return self.sync.handle({"object_type": "activity", "aspect_type": aspect, "object_id": str(activity_id),
+                                 "owner_id": "1", "updates_json": "{}"})
+
+    def row(self, external_id):
+        return self.db.connect().execute("SELECT * FROM trainer_imported_workouts WHERE external_id = ?",
+                                         (external_id,)).fetchone()
+
+    def in_log(self):
+        return {r["title"] for r in strava.log(self.db, self.user)}
+
+    def test_studio_184_a_watch_runs_strava_copy_is_held_out_of_the_log(self):
+        self.connect_coros()
+        self.assertEqual(self.strava_event("21321500666", name="Turkey 5K"), "held for COROS")
+        self.assertEqual(self.row("21321500666")["strava_deleted_at"], strava.HELD)
+        self.assertEqual(self.analyzed, [])                     # no speed points
+        self.assertEqual(self.in_log(), set())                  # not in the log
+        self.assertEqual(sessions.live_runs(self.db, self.user, DAY.isoformat()), [])  # so no check-in either
+
+    def test_studio_184_coros_copy_takes_over_a_held_strava_copy(self):
+        self.connect_coros()
+        self.strava_event("21321500666", start="2026-12-12T07:15:01", name="Turkey 5K")
+        start = datetime(2026, 12, 12, 7, 15, 1, tzinfo=timezone.utc)
+        run = {"sport": 1, "sub_sport": 0, "start": start, "local_offset": None, "moving_s": 1100,
+               "elapsed_s": 1100, "distance_m": 5084, "ascent_m": 10, "avg_hr": 170, "max_hr": 185, "records": []}
+        held = coros.strava_copy(self.db, self.user, coros._local(run) + timedelta(seconds=60), "Run")
+        self.assertIsNotNone(held)                              # COROS finds the held copy
+        coros.add_to_log(self.db, self.user, "482402901044527104", "", run, replaces=held)
+        self.assertEqual(self.row("21321500666")["strava_deleted_at"], coros.REPLACED)
+        coros_row = self.row("482402901044527104")
+        self.assertEqual((coros_row["title"], coros_row["strava_external_id"]), ("Turkey 5K", "21321500666"))
+        self.assertEqual(self.in_log(), {"Turkey 5K"})          # once, from COROS
+        self.assertEqual(self.sync.release_held(self.user, now=datetime.utcnow() + timedelta(days=1)), 0)
+
+    def test_studio_184_a_held_copy_goes_into_the_log_if_coros_never_sends_one(self):
+        self.connect_coros()
+        self.strava_event("21313098128")
+        self.assertEqual(self.sync.release_held(self.user), 0)  # still waiting
+        later = datetime.utcnow() + timedelta(hours=strava.HOLD_HOURS, minutes=1)
+        self.assertEqual(self.sync.release_held(self.user, now=later), 1)
+        self.assertEqual(self.row("21313098128")["strava_deleted_at"], "")
+        self.assertEqual(self.analyzed, ["21313098128"])        # speed points read when it goes in
+        self.assertEqual(self.in_log(), {"Morning Run"})
+
+    def test_studio_184_an_edit_on_strava_keeps_the_hold_and_its_wait(self):
+        self.connect_coros()
+        self.strava_event("21313098128")
+        until = self.row("21313098128")["strava_held_until"]
+        self.assertEqual(self.strava_event("21313098128", name="Easy 4", aspect="update"), "held for COROS")
+        row = self.row("21313098128")
+        self.assertEqual((row["strava_deleted_at"], row["strava_held_until"], row["title"]),
+                         (strava.HELD, until, "Easy 4"))
+
+    def test_studio_184_coros_listing_alone_marks_a_watch_run(self):
+        client = self.connect_coros()
+        client._conn().execute("INSERT INTO tr_coros_activities (user_id, label_id, sport_type, day, started_at) "
+                               "VALUES (?, 'L1', 100, '2026-12-12', '2026-12-12T06:27:00')", (self.user,))
+        self.db._commit()
+        self.assertEqual(self.strava_event("21321500695", device=""), "held for COROS")
+
+    def test_studio_184_zwift_and_no_coros_are_not_held(self):
+        self.assertEqual(self.strava_event("1", device="COROS PACE 3"), "stored")   # COROS not connected
+        self.connect_coros()
+        self.assertEqual(self.strava_event("2", start="2026-12-12T17:00:00", device="Zwift", kind="VirtualRide",
+                                           name="Zwift - Watopia"), "stored")
+        self.assertEqual(self.in_log(), {"Morning Run", "Zwift - Watopia"})
 
 
 if __name__ == "__main__":
