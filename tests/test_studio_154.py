@@ -62,7 +62,7 @@ class UnifiedReservationTests(unittest.TestCase):
     def test_studio_154_simultaneous_checkins_reserve_a_job_at_most_once(self):
         self.assertIsNone(self.builds.codex_checkin({"worker_id": "seed", "dieter_repo": True}))
         build = self.start()
-        barrier = threading.Barrier(2)
+        barrier = threading.Barrier(2, timeout=5)
         original = self.builds._reserve_codex_build
 
         def reserve(*args):
@@ -79,7 +79,7 @@ class UnifiedReservationTests(unittest.TestCase):
                 reset_current_user_id(token)
 
         with mock.patch.object(self.builds, "_reserve_codex_build", side_effect=reserve):
-            threads = [threading.Thread(target=check, args=(worker,)) for worker in ("alpha", "beta")]
+            threads = [threading.Thread(target=check, args=(worker,), daemon=True) for worker in ("alpha", "beta")]
             for thread in threads:
                 thread.start()
             for thread in threads:
