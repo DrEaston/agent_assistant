@@ -629,7 +629,15 @@ def studio_now(request: Request):
         health_data = None
     return render("studio_now.html", request, title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
                   always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
-                  health=health_data)
+                  health=health_data, codex_slots=_codex_slots(builds, user))
+
+
+def _codex_slots(builds, user):
+    try:
+        return builds.codex_slots_summary(user)
+    except Exception as exc:  # never hides the rest of Now
+        print(f"Warning: the Now screen couldn't load Codex slots: {exc!r}")
+        return None
 
 
 @router.post(NOW + "/health/{check_key}")
@@ -666,6 +674,19 @@ def studio_background_runner(request: Request, runner: str = Form("codex")):
     chat_routes.builds().set_setting(user, "runner_preference", "claude" if runner == "claude" else "codex")
     chat_routes.builds().drain(user)
     chat_routes.sweep_idle(user)
+    return RedirectResponse(url=NOW, status_code=303)
+
+
+@router.post(NOW + "/codex-slots")
+def studio_codex_slots(request: Request, slots: int = Form(1)):
+    """How many Codex builds one PC may run at once (Studio #191). Lowering it never stops a running build."""
+    admin(request)
+    from core.chat import routes as chat_routes
+
+    try:
+        chat_routes.builds().set_codex_slots(_user_id(), slots)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return RedirectResponse(url=NOW, status_code=303)
 
 
