@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-from core.staged_builds import StageContext, StageProfile, run_staged_build
+from core.staged_builds import StageContext, StageExecution, StageProfile, run_staged_build
 
 
 @dataclass(frozen=True)
@@ -70,12 +70,17 @@ def run_paired_pilot(seed: int = 173) -> dict[str, Any]:
                    if fixture.needs_repair else [{"verdict": "pass", "repairs": []}])
 
         def execute(role: str, tier: str, read_only: bool,
-                    value: Mapping[str, Any]) -> Mapping[str, Any]:
+                    value: Mapping[str, Any]) -> StageExecution:
             if role == "plan":
-                return _plan(fixture.task_id)
-            if role in {"build", "repair"}:
-                return _result()
-            return reviews.pop(0)
+                handoff = _plan(fixture.task_id)
+            elif role in {"build", "repair"}:
+                handoff = _result()
+            else:
+                handoff = reviews.pop(0)
+            return StageExecution(
+                handoff, value["reservation_id"], Path(value["worktree"]), read_only,
+                tests_passed=True if role in {"build", "repair"} else None,
+            )
 
         result = run_staged_build(
             StageContext(f"pilot-{fixture.task_id}", Path("synthetic-worktree"), "codex", mode="replay"),

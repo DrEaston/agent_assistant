@@ -105,6 +105,10 @@ def validate_handoff(kind: str, value: Mapping[str, Any]) -> dict[str, Any]:
     if kind == "review":
         if value["verdict"] not in {"pass", "repair"}:
             raise ContractError("review verdict must be pass or repair")
+        if value["verdict"] == "pass" and value["repairs"]:
+            raise ContractError("a passing review cannot request repairs")
+        if value["verdict"] == "repair" and not value["repairs"]:
+            raise ContractError("a repair review needs an actionable repair")
         for repair in value["repairs"]:
             if not isinstance(repair, dict) or set(repair) != {"severity", "evidence", "instruction"}:
                 raise ContractError("each repair needs severity, evidence, and instruction")
@@ -112,6 +116,8 @@ def validate_handoff(kind: str, value: Mapping[str, Any]) -> dict[str, Any]:
                 raise ContractError("repair severity must be low, medium, or high")
             if any(not isinstance(repair[key], str) for key in ("evidence", "instruction")):
                 raise ContractError("repair evidence and instruction must be text")
+            if not repair["evidence"].strip() or not repair["instruction"].strip():
+                raise ContractError("repair evidence and instruction must be actionable")
     return json.loads(encoded)
 
 
@@ -198,6 +204,17 @@ class StageEvent:
 
 
 @dataclass(frozen=True)
+class StageExecution:
+    """Executor-enforced stage result tied to the active lease and worktree."""
+
+    handoff: Mapping[str, Any]
+    reservation_id: str
+    worktree: Path
+    read_only: bool
+    tests_passed: bool | None = None
+
+
+@dataclass(frozen=True)
 class StagedRunResult:
     outcome: str
     plan: Mapping[str, Any]
@@ -206,7 +223,31 @@ class StagedRunResult:
     events: tuple[StageEvent, ...]
 
 
-StageExecutor = Callable[[str, str, bool, Mapping[str, Any]], Mapping[str, Any]]
+StageExecutor = Callable[[str, str, bool, Mapping[str, Any]], StageExecution]
+
+
+def _execute_stage(
+    context: StageContext,
+    execute: StageExecutor,
+    role: str,
+    tier: str,
+    read_only: bool,
+    value: Mapping[str, Any],
+) -> Mapping[str, Any]:
+    """Require the executor to prove stage isolation instead of trusting intent."""
+
+    execution = execute(role, tier, read_only, value)
+    if not isinstance(execution, StageExecution):
+        raise ContractError("stage executor must return enforcement metadata")
+    if execution.reservation_id != context.reservation_id:
+        raise ContractError("stage executor lost the active reservation")
+    if execution.worktree.resolve() != context.worktree:
+        raise ContractError("stage executor crossed worktrees")
+    if execution.read_only is not read_only:
+        raise ContractError("stage executor did not enforce the requested access mode")
+    if role in {"build", "repair"} and execution.tests_passed is not True:
+        raise ContractError("builder tests did not pass")
+    return execution.handoff
 
 
 def run_staged_build(
@@ -241,13 +282,19 @@ def run_staged_build(
     }
     events: list[StageEvent] = []
 
-    plan = validate_handoff("plan", execute("plan", profile.stages["plan"], True, envelope))
+    plan = validate_handoff(
+        "plan", _execute_stage(context, execute, "plan", profile.stages["plan"], True, envelope),
+    )
     events.append(StageEvent("plan", profile.stages["plan"], True, "complete"))
     build_input = {**envelope, "plan": plan}
-    build = validate_handoff("result", execute("build", profile.stages["build"], False, build_input))
+    build = validate_handoff(
+        "result", _execute_stage(context, execute, "build", profile.stages["build"], False, build_input),
+    )
     events.append(StageEvent("build", profile.stages["build"], False, "complete"))
     review_input = {**build_input, "build": build}
-    review = validate_handoff("review", execute("review", profile.stages["review"], True, review_input))
+    review = validate_handoff(
+        "review", _execute_stage(context, execute, "review", profile.stages["review"], True, review_input),
+    )
     events.append(StageEvent("review", profile.stages["review"], True, review["verdict"]))
 
     if review["verdict"] == "pass":
@@ -258,9 +305,13 @@ def run_staged_build(
     repair_tier = "strong" if high_severity or cannot_proceed else profile.stages["repair"]
     reason = "high_severity" if high_severity else "cannot_proceed" if cannot_proceed else None
     repair_input = {**review_input, "review": review}
-    build = validate_handoff("result", execute("repair", repair_tier, False, repair_input))
+    build = validate_handoff(
+        "result", _execute_stage(context, execute, "repair", repair_tier, False, repair_input),
+    )
     events.append(StageEvent("repair", repair_tier, False, "complete", reason))
     final_input = {**build_input, "build": build, "prior_review": review}
-    review = validate_handoff("review", execute("review", profile.stages["review"], True, final_input))
+    review = validate_handoff(
+        "review", _execute_stage(context, execute, "review", profile.stages["review"], True, final_input),
+    )
     events.append(StageEvent("review", profile.stages["review"], True, review["verdict"]))
     return StagedRunResult(review["verdict"], plan, build, review, tuple(events))

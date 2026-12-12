@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 
 from core.staged_builds import (
-    ContractError, StageContext, StageProfile, preflight_runner, run_staged_build, validate_handoff,
+    ContractError, StageContext, StageExecution, StageProfile, preflight_runner, run_staged_build,
+    validate_handoff,
 )
 from core.staged_build_telemetry import InvalidTelemetry, StagedTelemetryStore
 from core.staged_build_pilot import FIXTURES, paired_order, run_paired_pilot
@@ -27,12 +28,15 @@ class Studio173StageContractTests(unittest.TestCase):
         def execute(role, tier, read_only, value):
             calls.append((role, tier, read_only, value))
             if role == "plan":
-                return {"goal": "fixture", "acceptance_checks": ["pass"], "expected_files": ["a.py"],
-                        "constraints": [], "decisions": [], "unknowns": [], "test_commands": ["test"]}
-            if role in {"build", "repair"}:
-                return {"files_changed": ["a.py"], "tests": ["pass"], "deviations": [],
-                        "unresolved_risks": [], "commit": "abc"}
-            return reviews.pop(0)
+                handoff = {"goal": "fixture", "acceptance_checks": ["pass"], "expected_files": ["a.py"],
+                           "constraints": [], "decisions": [], "unknowns": [], "test_commands": ["test"]}
+            elif role in {"build", "repair"}:
+                handoff = {"files_changed": ["a.py"], "tests": ["pass"], "deviations": [],
+                           "unresolved_risks": [], "commit": "abc"}
+            else:
+                handoff = reviews.pop(0)
+            return StageExecution(handoff, value["reservation_id"], Path(value["worktree"]), read_only,
+                                  tests_passed=True if role in {"build", "repair"} else None)
 
         return calls, execute
 
@@ -95,6 +99,37 @@ class Studio173StageContractTests(unittest.TestCase):
         self.assertEqual(validate_handoff("review", review), review)
         with self.assertRaises(ContractError):
             validate_handoff("review", {"verdict": "repair", "repairs": [{"severity": "urgent"}]})
+        for contradictory in (
+            {"verdict": "pass", "repairs": review["repairs"]},
+            {"verdict": "repair", "repairs": []},
+            {"verdict": "repair", "repairs": [{"severity": "low", "evidence": " ", "instruction": "fix"}]},
+        ):
+            with self.assertRaises(ContractError):
+                validate_handoff("review", contradictory)
+
+    def test_studio_173_executor_fails_closed_on_isolation_or_test_failure(self):
+        context = StageContext("lease", Path("worktree"), "codex")
+
+        def unsafe_execute(role, tier, read_only, value):
+            handoff = {"goal": "fixture", "acceptance_checks": [], "expected_files": [], "constraints": [],
+                       "decisions": [], "unknowns": [], "test_commands": []}
+            return StageExecution(handoff, "other-lease", context.worktree, read_only)
+
+        with self.assertRaisesRegex(ContractError, "active reservation"):
+            run_staged_build(context, self._profile(), {}, unsafe_execute, enabled=True)
+
+        calls, execute = self._handoffs([{"verdict": "pass", "repairs": []}])
+
+        def failed_tests(role, tier, read_only, value):
+            result = execute(role, tier, read_only, value)
+            if role == "build":
+                return StageExecution(result.handoff, result.reservation_id, result.worktree,
+                                      result.read_only, tests_passed=False)
+            return result
+
+        with self.assertRaisesRegex(ContractError, "tests did not pass"):
+            run_staged_build(context, self._profile(), {}, failed_tests, enabled=True)
+        self.assertEqual([call[0] for call in calls], ["plan", "build"])
 
     def test_studio_173_preflight_is_read_only_and_unknown_stays_unknown(self):
         calls = []
