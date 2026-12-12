@@ -10,6 +10,7 @@ from unittest import mock
 
 from apps.issues.store import StudioStore
 from core.chat import builds as chat_builds
+from core.chat import lanes
 from core.chat.store import ChatStore
 from database import Database, reset_current_user_id, set_current_user_id
 
@@ -113,6 +114,35 @@ class RunnerHandoffTests(unittest.TestCase):
         workers = self.b._conn().execute(
             "SELECT worker_id FROM dieter_codex_workers ORDER BY worker_id").fetchall()
         self.assertEqual([row["worker_id"] for row in workers], ["gpu-workstation"])
+
+    def test_studio_119_stale_duet_lane_falls_back_to_eligible_codex_worker(self):
+        report = self.report()
+        self.studio.set_builder_lane(report, lanes.CLAUDE_DUET)
+        build = self.start(report)["id"]
+        self.db.connect().execute(
+            "UPDATE dieter_chat_builds SET created_at=? WHERE id=?",
+            (time.time() - self.b.DUET_UNCLAIMED_SECONDS - 1, build))
+        self.db._commit()
+
+        claimed = self.b.codex_checkin(
+            {"worker_id": "pc", "dieter_repo": True, "on_pc": True})
+
+        self.assertEqual(claimed, build)
+        row = self.b._row(build)
+        self.assertEqual((row["status"], row["model"], row["builder_lane"], row["claimed_by_worker"]),
+                         ("starting", lanes.CODEX, lanes.CODEX, "pc"))
+        self.assertEqual(self.studio.builder_lane(report), "")
+
+    def test_studio_119_fresh_duet_lane_is_not_taken_by_codex(self):
+        report = self.report()
+        self.studio.set_builder_lane(report, lanes.CLAUDE_DUET)
+        build = self.start(report)["id"]
+
+        with mock.patch.object(self.b, "duet_available", return_value=True):
+            self.assertIsNone(self.b.codex_checkin(
+                {"worker_id": "pc", "dieter_repo": True, "on_pc": True}))
+        self.assertEqual((self.b._row(build)["status"], self.b._row(build)["builder_lane"]),
+                         ("queued", lanes.CLAUDE_DUET))
 
     def test_studio_149_capabilities_stay_with_each_worker_regardless_of_checkin_order(self):
         self.assertIsNone(self.b.codex_checkin(

@@ -65,7 +65,8 @@ class DuetLaneReservationTests(unittest.TestCase):
         stored = self.builds._row(build["id"])
         self.assertEqual((stored["status"], stored["builder_lane"]), ("queued", "claude_duet"))
         self.assertEqual(self.sent, [])
-        self.assertIsNone(self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True}))
+        with mock.patch.object(self.builds, "duet_available", return_value=True):
+            self.assertIsNone(self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True}))
         self.builds.drain(1)
         self.assertEqual(self.builds._row(build["id"])["status"], "queued")
         self.assertEqual(self.sent, [])
