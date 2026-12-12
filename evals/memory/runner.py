@@ -110,19 +110,29 @@ def run(provider, setups=SETUPS, cases=CASES):
 
 
 def summarize(results):
-    """Per setup: accuracy, irrelevant recall, leaks (must be 0), average latency, tokens."""
+    """Per setup: repeatable overall and per-case-set scores plus cost/latency diagnostics."""
     out = {}
     for setup in SETUPS:
         rows = [r for r in results if r["setup"] == setup]
         if not rows:
             continue
         n = len(rows)
+        by_set = {}
+        for set_name in sorted({r["set"] for r in rows}):
+            set_rows = [r for r in rows if r["set"] == set_name]
+            by_set[set_name] = {
+                "questions": len(set_rows),
+                "correct": sum(bool(r["correct"]) for r in set_rows),
+                "accuracy": sum(bool(r["correct"]) for r in set_rows) / len(set_rows),
+                "irrelevant_recall": sum(r["irrelevant"] for r in set_rows),
+            }
         out[setup] = {
             "questions": n, "accuracy": sum(r["correct"] for r in rows) / n,
             "irrelevant_recall": sum(r["irrelevant"] for r in rows),
             "leaks": sum(1 for r in rows if r["leaked"]),
             "avg_ms": sum(r["ms"] for r in rows) / n,
-            "tokens": sum((r["input_tokens"] or 0) + (r["output_tokens"] or 0) for r in rows)}
+            "tokens": sum((r["input_tokens"] or 0) + (r["output_tokens"] or 0) for r in rows),
+            "by_set": by_set}
     return out
 
 
