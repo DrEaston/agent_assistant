@@ -86,4 +86,28 @@
         </div>
     {% endif %}
 </section>
+
+<section class="detail-section">
+    <h2>Pilot invitations</h2>
+    <p>Create a private link to copy yourself. Dieter does not send it.</p>
+    {% if created_link %}<p><label>New invitation link<input value="{{ created_link }}" readonly></label></p>{% endif %}
+    <form method="post" action="/admin/invitations">
+        <label>App<select name="app_name"><option value="kitchen">Kitchen</option><option value="trainer">Trainer</option></select></label>
+        <label>Name<input name="name" required maxlength="80"></label>
+        <label>Email<input name="email" type="email" required></label>
+        <button type="submit">Create link</button>
+    </form>
+    {% for invitation in pilot.invitations %}
+        <article class="app-feedback-card">
+            <h3>{{ invitation.display_name }} — {{ invitation.app|title }}</h3>
+            <p>{{ invitation.normalized_email }} · {{ invitation.status|title }} · expires {{ invitation.expires_at[:10] }}</p>
+            {% if invitation.status == "pending" %}<form method="post" action="/admin/invitations/{{ invitation.id }}/revoke"><button class="secondary compact">Revoke</button></form>{% endif %}
+        </article>
+    {% endfor %}
+    <h3>Active pilot access</h3>
+    {% for membership in pilot.memberships if membership.status == "active" %}
+        <article class="app-feedback-card"><p>{{ membership.display_name }} · {{ membership.app|title }}</p>
+        <form method="post" action="/admin/memberships/{{ membership.id }}/deactivate"><button class="secondary compact">Remove app access</button></form></article>
+    {% else %}<p>No active pilot access.</p>{% endfor %}
+</section>
 {% endblock %}

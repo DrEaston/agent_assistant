@@ -1,17 +1,18 @@
 {% extends "layout.html" %}
 {#- askdieter.ai/join/<token>: a friend's invite to Dieter Trainer (apps/trainer/invites.py; api.py makes the
     account). Public, dark like the landing page. -#}
-{% block title %}Join Dieter Trainer{% endblock %}
+{% block title %}Join Dieter {{ invite_app|title }}{% endblock %}
 {% block dock %}{% endblock %}
 {% block report %}{% endblock %}
 {% block content %}
 <main class="landing">
   <section class="landing-hero">
-    <p class="landing-kicker">askdieter.ai/trainer</p>
-    <h1>Join Dieter Trainer</h1>
+    <p class="landing-kicker">askdieter.ai/{{ invite_app }}</p>
+    <h1>Join Dieter {{ invite_app|title }}</h1>
     {% if invite %}
-    <p class="landing-lead">You've been invited. Make your account,
-      then choose COROS or Strava and consent before Dieter reads your runs.</p>
+    <p class="landing-lead">{% if named_invite %}{{ invite.inviter_name or "A Dieter administrator" }} invited
+      {{ invite.display_name }} to {{ invite_app|title }}.{% else %}You've been invited.{% endif %} Make your account{% if invite_app == "trainer" %},
+      then choose COROS or Strava and consent before Dieter reads your runs{% endif %}.</p>
     {% endif %}
   </section>
 
@@ -24,7 +25,7 @@
       <label class="stack">Password<input name="password" type="password" minlength="8" autocomplete="new-password" required>
         <span class="small muted">At least 8 characters.</span></label>
       <button type="submit" class="button landing-cta">Make my account</button>
-      <p class="landing-note">Your runs are shown only to you. <a href="/privacy">Privacy</a></p>
+      <p class="landing-note">Your {{ "runs" if invite_app == "trainer" else "cookbook" }} are shown only to you. <a href="/privacy">Privacy</a></p>
     </form>
     {% else %}
     <p><a class="button landing-cta" href="/trainer">About Dieter Trainer</a></p>

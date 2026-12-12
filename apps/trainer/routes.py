@@ -358,10 +358,10 @@ def run_page(external_id: str):
 # ---------------------------------------------------------------- inviting runners (apps/trainer/invites.py)
 
 
-def join_page(token, invite, error="", name="", email=""):
+def join_page(token, invite, error="", name="", email="", app="trainer", named=False):
     """A friend's invite link (api.py /join/<token> makes the account)."""
-    return render("trainer_join.html", title="Join Dieter Trainer", page_url="/join", token=token, invite=invite,
-                  error=error, runner_name=name, email=email)
+    return render("trainer_join.html", title=f"Join Dieter {app.title()}", page_url="/join", token=token, invite=invite,
+                  error=error, runner_name=name, email=email, invite_app=app, named_invite=named)
 
 
 @router.get(BASE + "/invites")
