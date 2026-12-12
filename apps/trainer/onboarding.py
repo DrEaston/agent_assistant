@@ -144,3 +144,33 @@ class Onboarding:
             )
             self.db._commit()
 
+
+def deactivate(db, user_id, coros_client=None, strava_client=None):
+    """Stop all Trainer access paths while retaining the athlete's activity history."""
+    from . import coach
+
+    record = Onboarding(db).get(user_id)
+    provider = (record or {}).get("selected_provider") or ""
+    if coros_client is not None:
+        coros_client.disconnect(user_id)
+    else:
+        conn = db.connect()
+        conn.execute("DELETE FROM tr_coros_tokens WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM tr_coros_sync WHERE key LIKE ? OR key = ?",
+                     (f"history_%_{user_id}", f"since_{user_id}"))
+        db._commit()
+    if strava_client is not None:
+        strava_client.disconnect(user_id)
+    else:
+        db.clear_trainer_strava_tokens(user_id)
+    conn = coach.CoachStore(db)._conn()
+    conn.execute(
+        "UPDATE tr_coach_links SET status='ended', ended_at=CURRENT_TIMESTAMP "
+        "WHERE status IN ('invited','active') AND (athlete_id=? OR coach_id=?)",
+        (user_id, user_id),
+    )
+    conn.execute("DELETE FROM tr_athlete_oauth_states WHERE user_id = ?", (user_id,))
+    db._commit()
+    if record:
+        Onboarding(db).revoked(user_id, provider)
+
