@@ -168,7 +168,7 @@ class HealthCheckTests(unittest.TestCase):
         conn = self.db.connect()
         for report in (118, 119):
             for offset in range(3):
-                conn.execute("INSERT INTO dieter_chat_builds (chat_id,user_id,request,status,created_at,updated_at,report_id) VALUES (1,1,'x','failed',?,?,?)", (now-offset, now-offset, report))
+                conn.execute("INSERT INTO dieter_chat_builds (chat_id,user_id,request,status,created_at,updated_at,report_id,idle) VALUES (1,1,'x','failed',?,?,?,1)", (now-offset, now-offset, report))
         conn.execute("UPDATE dieter_chat_builds SET pull_request=99 WHERE report_id=119")
         self.db._commit()
         result = health_builds.restart_loop(self.db, now)
@@ -180,8 +180,8 @@ class HealthCheckTests(unittest.TestCase):
         conn = self.db.connect()
         for offset in range(3):
             conn.execute("INSERT INTO dieter_chat_builds "
-                         "(chat_id,user_id,request,status,created_at,updated_at,project_id) "
-                         "VALUES (1,1,'x','replied',?,?,18)", (now-offset, now-offset))
+                         "(chat_id,user_id,request,status,created_at,updated_at,project_id,idle) "
+                         "VALUES (1,1,'x','replied',?,?,18,1)", (now-offset, now-offset))
         self.db._commit()
         result = health_builds.restart_loop(self.db, now)
         self.assertFalse(result.ok)
@@ -192,13 +192,23 @@ class HealthCheckTests(unittest.TestCase):
         conn = self.db.connect()
         for offset in range(3):
             conn.execute("INSERT INTO dieter_chat_builds "
-                         "(chat_id,user_id,request,status,created_at,updated_at,report_id) "
-                         "VALUES (1,1,'x','queued',?,?,162)", (now-offset, now-offset))
+                         "(chat_id,user_id,request,status,created_at,updated_at,report_id,idle) "
+                         "VALUES (1,1,'x','queued',?,?,162,1)", (now-offset, now-offset))
         self.db._commit()
         self.assertTrue(health_builds.restart_loop(self.db, now).ok)
         conn.execute("UPDATE dieter_chat_builds SET status='failed' WHERE report_id=162")
         self.db._commit()
         self.assertFalse(health_builds.restart_loop(self.db, now).ok)
+
+    def test_studio_177_restart_loop_ignores_repeated_manual_starts(self):
+        self.build_stores(); now = time.time()
+        conn = self.db.connect()
+        for offset in range(3):
+            conn.execute("INSERT INTO dieter_chat_builds "
+                         "(chat_id,user_id,request,status,created_at,updated_at,report_id,idle) "
+                         "VALUES (1,1,'Start now','replied',?,?,177,0)", (now-offset, now-offset))
+        self.db._commit()
+        self.assertTrue(health_builds.restart_loop(self.db, now).ok)
 
     def test_codex_worker_identity_catches_offline_and_duplicates(self):
         builds, _ = self.build_stores(); now = time.time()
