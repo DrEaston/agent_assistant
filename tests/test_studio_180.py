@@ -349,6 +349,28 @@ class FenceRouteTests(_Setup):
         self.assertEqual(self.builds._row(build["id"])["status"], "stopped")
 
 
+    def test_studio_180_duet_lane_completion_is_not_fenced(self):
+        """The fence is for Codex attempts only: Duet's own completion (a direct call, no worker headers) still lands."""
+        from apps.issues import connector
+        report = self.report()
+        self.studio.set_builder_lane(report, "claude_duet")
+        build = self.builds.start(self.chats.create("Duet work")["id"], "work", report_id=report)
+        now = time.time()
+        UsageMonitor(self.db).record_snapshot(1, {
+            "provider": "anthropic", "source_kind": "connector_agent", "product": "claude_duet",
+            "usage_kind": "credit_spend", "product_pool": "Claude Duet credit", "period_kind": "credits",
+            "spend_amount": 2, "currency": "USD", "availability": "current", "observed_at": now,
+            "reset_at": now + 86400})
+        lease = self.builds.duet_claim("duet-a")
+        self.assertIsNotNone(lease)
+        self.builds._set(build["id"], status="working")
+        with mock.patch.object(connector, "_admin"), \
+                mock.patch.object(connector, "_duet_builds", return_value=self.builds):
+            result = connector.duet_complete({"build_id": build["id"], "lease_token": lease["lease_token"],
+                                               "worker_id": "duet-a", "result": {"reply": "done", "title": "t"}})
+        self.assertEqual(result, {"completed": True, "status": "replied"})
+        self.assertIsNone(chat_routes._lost(build["id"], {}, mock.sentinel.header, mock.sentinel.header))
+
 class Done:
     def __init__(self, code=0, out=""):
         self.returncode, self.stdout, self.stderr = code, out, ""
