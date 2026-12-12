@@ -126,6 +126,12 @@ claimed when quota data is unavailable.
 4. **`pilot` — Paired evaluation.** Run the baseline and staged replays, document actual model availability and
    quota observability, then ask Curtis before any live tasks or spending.
 
+Phase 4 concluded on December 12, 2026. The offline paired harness passed, but the approved live trial was
+ineligible before its first task because the signed-in Codex subscription did not offer the economical model and
+the worker had no Claude CLI. Curtis chose to finish with the safe harness. Staged builds remain disabled and the
+pilot makes no live quality, savings, or quota claim; see
+[`staged_model_builds_pilot.md`](staged_model_builds_pilot.md).
+
 Each behavior phase must add or update `test_studio_173_...` and `tests/studio_regressions.json`. Tests cover runner
 and model independence, unavailable models, malformed/oversized handoffs, builder-only writes, lease continuity,
 bounded escalation, kill-switch behavior, telemetry idempotence, unknown usage, and control/staged assignment.
