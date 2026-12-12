@@ -1640,6 +1640,23 @@ class Builds:
             value = 1
         return max(1, min(CODEX_SLOTS_MAX, value))
 
+    def set_codex_slots(self, user_id, value):
+        """Set his ceiling on Codex builds per PC (Studio #191): 1 or 2. Lowering it only stops new claims; a build
+        already running in the second slot finishes, since only reservation checks the limit."""
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"Codex slots per PC is 1 to {CODEX_SLOTS_MAX}.")
+        if not 1 <= value <= CODEX_SLOTS_MAX:
+            raise ValueError(f"Codex slots per PC is 1 to {CODEX_SLOTS_MAX}.")
+        self.set_setting(user_id, "codex_slots_per_machine", str(value))
+        return value
+
+    def codex_slots_summary(self, user_id):
+        """What Now shows beside the switch: the setting and each live PC's capacity and idle reasons."""
+        return {"setting": self.codex_slots_setting(user_id), "max": CODEX_SLOTS_MAX,
+                "machines": self.codex_slots(user_id)}
+
     def codex_allowance_room(self, user_id):
         """A second slot may work only on a current Codex weekly reading with room: at least as much left as there is
         week left (the rule Claude uses). Unknown, stale or tight readings say no; this reads stored readings only."""
