@@ -46,7 +46,7 @@ from cloud_persistence import CloudStoragePersistence
 from approval_flow import is_confirmed, preview_response
 from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normalize_recipe_image
 from apps.kitchen import thanksgiving_archive
-from core import internal as core_internal, proxy as core_proxy, ui as core_ui
+from core import internal as core_internal, proxy as core_proxy, ui as core_ui, invitations as named_invitations
 from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, connector as trainer_connector, routes as trainer_routes
 from apps.trainer import invites as trainer_invites
@@ -5661,7 +5661,10 @@ def login_form(
 
 @app.get("/join/{token}")
 def join_page(request: Request, token: str):
-    """The join link: make a runner account (Dieter Trainer only) while public sign-ups stay closed."""
+    """A named pilot invitation, or the compatible reusable Trainer link."""
+    named = named_invitations.Invitations(db).inspect(token)
+    if named:
+        return trainer_routes.join_page(token, named, app=named["app"], named=True)
     invite = trainer_invites.Invites(db).find(token)
     return trainer_routes.join_page(token, invite, error="" if invite else
                                     "This join link no longer works. Ask for a new one.")
@@ -5669,6 +5672,30 @@ def join_page(request: Request, token: str):
 
 @app.post("/join/{token}")
 def join_form(request: Request, token: str, name: str = Form(""), email: str = Form(""), password: str = Form("")):
+    named_store = named_invitations.Invitations(db)
+    named = named_store.inspect(token)
+    if named:
+        email, name = email.strip().lower(), name.strip()
+        existing = db.get_user_by_email(email)
+        signed_in = request.state.current_user
+        problem = ("Enter your name." if not name else "Enter your email address." if "@" not in email
+                   else "Use the email address named on this invitation." if email != named["normalized_email"]
+                   else "Use a password of at least 8 characters." if not existing and len(password) < 8
+                   else "Log in to the account that already uses this email, then open the link again."
+                   if existing and (not signed_in or signed_in["id"] != existing["id"]) else "")
+        if problem:
+            return trainer_routes.join_page(token, named, error=problem, name=name, email=email,
+                                            app=named["app"], named=True)
+        user_id = existing["id"] if existing else db.create_user(
+            email, name[:80], hash_password(password), "user", "active", "athlete")
+        try:
+            accepted = named_store.accept(token, email, user_id)
+        except named_invitations.InvalidInvite as exc:
+            if not existing:
+                db.update_user_status(user_id, "disabled")
+            return trainer_routes.join_page(token, None, error=str(exc), app=named["app"], named=True)
+        return create_login_response(user_id, "/apps/kitchen" if accepted["app"] == "kitchen"
+                                     else "/apps/trainer/welcome")
     invites = trainer_invites.Invites(db)
     invite = invites.find(token)
     if not invite:
@@ -5796,7 +5823,38 @@ def admin_members_page(request: Request):
     return HTMLResponse(template.render({
         "request": request,
         "members": dicts_from_rows(db.get_users_for_admin()),
+        "pilot": named_invitations.Invitations(db).list(),
+        "created_link": "",
     }))
+
+
+@app.post("/admin/invitations")
+def admin_create_invitation(request: Request, app_name: str = Form(...), name: str = Form(...),
+                            email: str = Form(...)):
+    admin = require_admin(request)
+    made = named_invitations.Invitations(db).create(app_name, email, name, admin["id"])
+    link = f"{str(request.base_url).rstrip('/')}/join/{made['token']}"
+    template = jinja_env.get_template("admin_members.html")
+    return HTMLResponse(template.render({
+        "request": request,
+        "members": dicts_from_rows(db.get_users_for_admin()),
+        "pilot": named_invitations.Invitations(db).list(),
+        "created_link": link,
+    }))
+
+
+@app.post("/admin/invitations/{invitation_id}/revoke")
+def admin_revoke_invitation(request: Request, invitation_id: int):
+    require_admin(request)
+    named_invitations.Invitations(db).revoke(invitation_id)
+    return RedirectResponse(url="/admin/members", status_code=303)
+
+
+@app.post("/admin/memberships/{membership_id}/deactivate")
+def admin_deactivate_membership(request: Request, membership_id: int):
+    require_admin(request)
+    named_invitations.Invitations(db).deactivate(membership_id)
+    return RedirectResponse(url="/admin/members", status_code=303)
 
 
 @app.post("/admin/members/{user_id}/status")
