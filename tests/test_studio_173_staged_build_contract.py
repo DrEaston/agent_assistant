@@ -9,6 +9,7 @@ from core.staged_builds import (
     ContractError, StageContext, StageProfile, preflight_runner, run_staged_build, validate_handoff,
 )
 from core.staged_build_telemetry import InvalidTelemetry, StagedTelemetryStore
+from core.staged_build_pilot import FIXTURES, paired_order, run_paired_pilot
 from core.usage_monitor.store import UsageStore
 from database import Database
 
@@ -172,6 +173,24 @@ class Studio173StageContractTests(unittest.TestCase):
                             started_at=1, ended_at=2, outcome="complete")
             db.conn.close()
             db.conn = None
+
+    def test_studio_173_pilot_pairs_every_fixture_without_provider_calls(self):
+        result = run_paired_pilot()
+        self.assertEqual(len(result["runs"]), len(FIXTURES) * 2)
+        self.assertEqual(
+            {(run["task_id"], run["assignment"]) for run in result["runs"]},
+            {(fixture.task_id, arm) for fixture in FIXTURES for arm in ("control", "staged")},
+        )
+        self.assertEqual(result["aggregates"]["control"]["passes"], len(FIXTURES))
+        self.assertEqual(result["aggregates"]["staged"]["passes"], len(FIXTURES))
+        self.assertEqual(sum(run["provider_calls"] for run in result["runs"]), 0)
+
+    def test_studio_173_pilot_order_and_single_repair_are_bounded(self):
+        self.assertEqual(paired_order(), paired_order())
+        self.assertNotEqual(paired_order(), paired_order(174))
+        staged = [run for run in run_paired_pilot()["runs"] if run["assignment"] == "staged"]
+        self.assertLessEqual(max(run["repair_attempts"] for run in staged), 1)
+        self.assertEqual(sum(run["repair_attempts"] for run in staged), 2)
 
 
 if __name__ == "__main__":
