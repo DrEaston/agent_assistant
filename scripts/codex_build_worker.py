@@ -13,7 +13,12 @@ read from Dieter's clone. It uses the PC's own git and gh sign-in; the log never
 Settings (environment): DIETER_BUILD_TOKEN (required), DIETER_URL, DIETER_REPO (owner/name),
 DIETER_LOCAL_REPOS (JSON map of approved slug to checkout), DIETER_DEVICE_TOKEN (optional connector credential),
 DIETER_WORKER_HOME (default %LOCALAPPDATA%/Dieter), DIETER_WORKER_GPU (1 on a GPU worker),
-DIETER_CODEX_MINUTES (time limit per build, default 60).
+DIETER_CODEX_MINUTES (time limit per build, default 60), DIETER_CODEX_SLOTS (1 or 2, default 1).
+
+Slots (Studio #175, docs/pc_codex_slots_plan.md): with DIETER_CODEX_SLOTS=2 one worker process runs two slot loops side
+by side. Each slot checks in as `<pc>/slot-<n>` with its own clone (codex-clone-slot-<n>), active-build marker and
+worker id on every call for its build, so two builds never share a clone, a worktree or a lease. Dieter decides how
+many slots may work (its slots setting and the Codex allowance); with one slot the worker behaves exactly as before.
 
 `--self-test` checks, without taking any build, that this PC can do one: Codex, git and gh run, gh is signed in, and
 Dieter's repository is reachable. It prints and logs "self-test: ok" or the first thing that failed. While running,
@@ -45,6 +50,7 @@ OTHER_PROMPT = "docs/build_prompt_repo.md"  # the prompt for a build in one of h
 REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 LOCAL_REPO_ALLOWLIST = {"dieter-research", "calcium-explorer", "residency-study"}
 USAGE_EVERY = 15 * 60  # seconds between idle usage readings
+MAX_SLOTS = 2  # the server's ceiling too (core/chat/builds.py CODEX_SLOTS_MAX)
 LOCAL_REPO_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
@@ -66,8 +72,28 @@ def single_instance_socket():
         return None
 
 
-def build_marker():
-    return HOME / "codex-worker-build-active"
+def slot_count():
+    """DIETER_CODEX_SLOTS, 1 or 2; anything else means 1."""
+    try:
+        count = int(os.environ.get("DIETER_CODEX_SLOTS") or 1)
+    except ValueError:
+        count = 1
+    return max(1, min(MAX_SLOTS, count))
+
+
+def worker_id(slot=None):
+    """The PC's name, or `<pc>/slot-<n>` for one slot of a PC that runs slots."""
+    host = socket.gethostname().lower()
+    return host if slot is None else f"{host}/slot-{int(slot)}"
+
+
+def slot_clone(slot=None):
+    """Dieter's clone for this slot: each slot has its own, so two fetches never fight over one clone's lock."""
+    return CLONE if slot is None else HOME / f"codex-clone-slot-{int(slot)}"
+
+
+def build_marker(slot=None):
+    return HOME / ("codex-worker-build-active" if slot is None else f"codex-worker-build-active-slot-{int(slot)}")
 
 
 def local_repos():
@@ -83,16 +109,19 @@ def local_repos():
             and isinstance(path, str) and path}
 
 
-def capabilities():
-    return {"worker_id": socket.gethostname().lower(), "dieter_repo": True, "local_repos": sorted(local_repos()),
-            "dieter_connector": bool(os.environ.get("DIETER_DEVICE_TOKEN")),
-            "gpu": os.environ.get("DIETER_WORKER_GPU", "").strip().lower() in {"1", "true", "yes"}}
+def capabilities(slot=None):
+    reported = {"worker_id": worker_id(slot), "dieter_repo": True, "local_repos": sorted(local_repos()),
+                "dieter_connector": bool(os.environ.get("DIETER_DEVICE_TOKEN")),
+                "gpu": os.environ.get("DIETER_WORKER_GPU", "").strip().lower() in {"1", "true", "yes"}}
+    if slot is not None:
+        reported["slots"] = slot_count()
+    return reported
 
 
-def checkin():
+def checkin(slot=None):
     """(the next build number waiting for Codex or None, the repository it runs in: owner/repo, or "" for Dieter's
     own)."""
-    body = json.dumps(capabilities()).encode()
+    body = json.dumps(capabilities(slot)).encode()
     req = urllib.request.Request(f"{DIETER}/chat/api/codex/checkin", method="POST", data=body,
                                  headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
                                           "Content-Type": "application/json"})
@@ -138,9 +167,9 @@ def run(cmd, cwd, env=None, **kw):
     return subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True, text=True, errors="replace", **kw)
 
 
-def build_api(number, token, suffix="", body=None):
+def build_api(number, token, suffix="", body=None, worker=None):
     if body is not None:
-        body = {**body, "worker_id": capabilities()["worker_id"]}
+        body = {**body, "worker_id": worker or worker_id()}
     request = urllib.request.Request(f"{DIETER}/chat/api/builds/{int(number)}{suffix}",
                                      data=None if body is None else json.dumps(body).encode(),
                                      headers={"X-Dieter-Build": token, "Content-Type": "application/json"})
@@ -148,10 +177,10 @@ def build_api(number, token, suffix="", body=None):
         return json.load(response)
 
 
-def heartbeat(number, token, stop, every=60, post=None):
-    """While a build runs, tell Dieter once a minute that this worker is alive (so it never shows as offline
-    mid-build, and Claude doesn't take its queue)."""
-    post = post or (lambda: build_api(number, token, body={"status": "working"}))
+def heartbeat(number, token, stop, every=60, post=None, worker=None):
+    """While a build runs, tell Dieter once a minute that this worker (or slot) is alive (so it never shows as
+    offline mid-build, and Claude doesn't take its queue)."""
+    post = post or (lambda: build_api(number, token, body={"status": "working"}, worker=worker))
     while not stop.wait(every):
         try:
             post()
@@ -267,7 +296,7 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
     raise TimeoutError("Codex turn timed out")
 
 
-def run_interactive(number, token, worktree, env, prompt, timeout):
+def run_interactive(number, token, worktree, env, prompt, timeout, worker=None):
     child_env = {k: v for k, v in env.items() if k != "OPENAI_API_KEY"}
     with subprocess.Popen([codex_exe(), "app-server", "-c", "sandbox_workspace_write.network_access=true"],
                           cwd=worktree, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -292,12 +321,13 @@ def run_interactive(number, token, worktree, env, prompt, timeout):
         try:
             def telemetry(payload):
                 try:
-                    build_api(number, token, "/token-usage", payload)
+                    build_api(number, token, "/token-usage", payload, worker=worker)
                 except Exception:
                     pass
 
             return interactive_turn(send, events.get, lambda: build_api(number, token, "/messages"),
-                                    lambda line: build_api(number, token, body={"status": "working", "progress": line}),
+                                    lambda line: build_api(number, token, body={"status": "working", "progress": line},
+                                                           worker=worker),
                                     worktree, prompt, time.monotonic() + timeout, telemetry)
         finally:
             if child.poll() is None:
@@ -308,10 +338,11 @@ def run_interactive(number, token, worktree, env, prompt, timeout):
                     child.kill()
 
 
-def ensure_clone(runner=run, repo=""):
-    """The worker's own clone (Dieter's, or one per other repository) and the branch builds start from. Returns
-    (clone folder, its default branch)."""
-    clone = CLONE if not repo else HOME / "codex-repos" / repo.replace("/", "__")
+def ensure_clone(runner=run, repo="", slot=None):
+    """The worker's own clone (Dieter's, or one per other repository; per slot when the PC runs slots) and the branch
+    builds start from. Returns (clone folder, its default branch)."""
+    repos = HOME / ("codex-repos" if slot is None else f"codex-repos-slot-{int(slot)}")
+    clone = slot_clone(slot) if not repo else repos / repo.replace("/", "__")
     if not (clone / ".git").exists():
         clone.parent.mkdir(parents=True, exist_ok=True)
         runner(["git", "clone", f"https://github.com/{repo or REPO}.git", str(clone)], clone.parent)
@@ -325,13 +356,14 @@ def ensure_clone(runner=run, repo=""):
     return clone, branch if branch.startswith("origin/") else "origin/main"
 
 
-def dieter_file(path, runner=run):
+def dieter_file(path, runner=run, clone=None):
     """A file from Dieter's own clone at origin/main: another repository has no copy of Dieter's script or prompt."""
-    return runner(["git", "show", f"origin/main:{path}"], CLONE).stdout or ""
+    return runner(["git", "show", f"origin/main:{path}"], clone or CLONE).stdout or ""
 
 
-def build(number, runner=run, token=None, repo="", local_repo=""):
-    """One build, start to finish. Returns a one-word outcome for the log (never the repository's name)."""
+def build(number, runner=run, token=None, repo="", local_repo="", slot=None):
+    """One build, start to finish, in one slot (None: the PC's only lane). Returns a one-word outcome for the log
+    (never the repository's name)."""
     token = token or os.environ["DIETER_BUILD_TOKEN"]
     repo = repo or ""
     if repo and not REPO_NAME.match(repo):
@@ -341,7 +373,8 @@ def build(number, runner=run, token=None, repo="", local_repo=""):
         return "bad-local-repo"
     if repo and local_repo:
         return "bad-repo"
-    ensure_clone(runner)  # Dieter's clone: its script and prompts come from here
+    dieter_clone, _ = ensure_clone(runner, slot=slot)  # Dieter's clone: its script and prompts come from here
+    me = worker_id(slot)
     if local_repo:
         clone = configured[local_repo].resolve()
         if not (clone / ".git").exists():
@@ -354,16 +387,16 @@ def build(number, runner=run, token=None, repo="", local_repo=""):
         if not base.startswith("origin/"):
             return "no-default-branch"
     else:
-        clone, base = ensure_clone(runner, repo) if repo else (CLONE, "origin/main")
+        clone, base = ensure_clone(runner, repo, slot) if repo else (dieter_clone, "origin/main")
     worktree = HOME / f"codex-build-{number}"
     env = {**os.environ, "BUILD_ID": str(number), "DIETER_BUILD_TOKEN": token, "DIETER_URL": DIETER,
            "GITHUB_REPOSITORY": repo or REPO}
     script = SCRIPT
     HOME.mkdir(parents=True, exist_ok=True)
-    marker = build_marker()
+    marker = build_marker(slot)
     marker.write_text(str(number), encoding="ascii")
     stop_beat = threading.Event()
-    threading.Thread(target=heartbeat, args=(number, token, stop_beat), daemon=True).start()
+    threading.Thread(target=heartbeat, args=(number, token, stop_beat), kwargs={"worker": me}, daemon=True).start()
     try:
         if runner(["git", "worktree", "add", "--detach", str(worktree), base], clone).returncode != 0:
             return "no-worktree"
@@ -371,12 +404,12 @@ def build(number, runner=run, token=None, repo="", local_repo=""):
             if runner(["git", "switch", "-C", f"codex/{number}-work"], worktree).returncode != 0:
                 return "no-feature-branch"
             script = str(HOME / f"dieter_chat-{number}.py")
-            Path(script).write_text(dieter_file(SCRIPT, runner), encoding="utf-8")
+            Path(script).write_text(dieter_file(SCRIPT, runner, dieter_clone), encoding="utf-8")
             env["DIETER_LOCAL_REPO"] = local_repo
             env["DIETER_TESTS_WAIT_MINUTES"] = "2"
         elif repo:
             script = str(HOME / f"dieter_chat-{number}.py")
-            Path(script).write_text(dieter_file(SCRIPT, runner), encoding="utf-8")
+            Path(script).write_text(dieter_file(SCRIPT, runner, dieter_clone), encoding="utf-8")
             env["DIETER_TESTS_WAIT_MINUTES"] = "2"  # another repository may have no `tests` check
         # The reply helper looks up the pull request after an agent merges it. Give it the same GitHub access for
         # Dieter's own repository as for outside repositories, otherwise a merged Codex build loses its PR number.
@@ -388,9 +421,10 @@ def build(number, runner=run, token=None, repo="", local_repo=""):
         env["RUN_URL"] = ""
         minutes = float(os.environ.get("DIETER_CODEX_MINUTES") or 60)
         try:
-            prompt = prompt_text(worktree) if not (repo or local_repo) else dieter_file(OTHER_PROMPT, runner).split("\n---\n", 1)[-1].strip()
+            prompt = prompt_text(worktree) if not (repo or local_repo) else \
+                dieter_file(OTHER_PROMPT, runner, dieter_clone).split("\n---\n", 1)[-1].strip()
             if os.environ.get("DIETER_CODEX_INTERACTIVE") == "1":
-                outcome = run_interactive(number, token, worktree, env, prompt, minutes * 60)
+                outcome = run_interactive(number, token, worktree, env, prompt, minutes * 60, worker=me)
                 if outcome == "stopped":
                     return outcome
                 tail = ""
@@ -432,34 +466,60 @@ def report_failure(number, tail, token, post=None):
     (post or urllib.request.urlopen)(req, timeout=30)
 
 
-def collect_usage(runner=run):
+def collect_usage(runner=run, clone=None):
     """Send Codex's newest local rate-limit reading to Dieter (scripts/collect_ai_usage.py in the worker's clone).
     Best effort: it never raises and never reads anything but Codex's own session files; the log says only ok/skipped."""
-    script = CLONE / "scripts" / "collect_ai_usage.py"
+    clone = clone or CLONE
+    script = clone / "scripts" / "collect_ai_usage.py"
     try:
         if not script.exists():
             return "skipped"
-        done = runner([sys.executable, str(script), "--codex"], CLONE, timeout=120)
+        done = runner([sys.executable, str(script), "--codex"], clone, timeout=120)
         return "ok" if done.returncode == 0 else "failed"
     except Exception:
         return "failed"
 
 
-def loop_once():
+def loop_once(slot=None):
+    where = "" if slot is None else f"slot {int(slot)}: "
     try:
-        number, repo, local_repo = checkin()
+        number, repo, local_repo = checkin(slot)
     except Exception as exc:
-        log(f"check-in failed: {type(exc).__name__}")
+        log(f"{where}check-in failed: {type(exc).__name__}")
         return None
     if number:
-        log(f"build {number}: started")
+        log(f"{where}build {number}: started")
         try:
-            outcome = build(number, repo=repo, local_repo=local_repo)
+            outcome = build(number, repo=repo, local_repo=local_repo, slot=slot)
         except Exception as exc:
             outcome = f"error {type(exc).__name__}"
-        log(f"build {number}: {outcome}")
-        log(f"usage: {collect_usage()}")
+        log(f"{where}build {number}: {outcome}")
+        log(f"{where}usage: {collect_usage(clone=slot_clone(slot))}")
     return number
+
+
+def slot_loop(slot, stop, once=None, pause=60):
+    """One slot's loop: check in, build, repeat. A crash in this slot is logged and the loop carries on; it never
+    stops the other slot."""
+    once = once or loop_once
+    while not stop.is_set():
+        try:
+            got = once(slot)
+        except Exception as exc:
+            log(f"slot {int(slot)}: error {type(exc).__name__}")
+            got = None
+        if not got:
+            stop.wait(pause)
+
+
+def start_slots(count, stop, target=None):
+    """One daemon thread per slot. Returns {slot: thread}."""
+    threads = {}
+    for slot in range(1, count + 1):
+        threads[slot] = threading.Thread(target=target or slot_loop, args=(slot, stop), daemon=True,
+                                         name=f"codex-slot-{slot}")
+        threads[slot].start()
+    return threads
 
 
 def self_test(runner=run):
@@ -492,9 +552,27 @@ def main():
     if instance_guard is None:
         log("worker already running; stopped duplicate")
         return
-    log("worker started")
+    slots = slot_count()
+    log("worker started" + (f" with {slots} slots" if slots > 1 else ""))
     last_alive = time.time()
     last_usage = 0.0
+    if slots > 1:
+        stop = threading.Event()
+        threads = start_slots(slots, stop)
+        while True:
+            time.sleep(60)
+            for slot, thread in list(threads.items()):
+                if not thread.is_alive():  # slot_loop catches its own errors; this is the last guard
+                    log(f"slot {slot}: restarted")
+                    threads[slot] = threading.Thread(target=slot_loop, args=(slot, stop), daemon=True,
+                                                     name=f"codex-slot-{slot}")
+                    threads[slot].start()
+            if time.time() - last_usage >= USAGE_EVERY:
+                last_usage = time.time()
+                collect_usage(clone=slot_clone(1))  # once per machine, not per slot
+            if time.time() - last_alive >= 3600:
+                log("alive")
+                last_alive = time.time()
     while True:
         if not loop_once():
             time.sleep(60)
