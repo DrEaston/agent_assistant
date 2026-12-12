@@ -766,6 +766,7 @@ body:has(.landing), body:has(.share-page) { background: #0b0d10; padding-bottom:
 .timeline-key-asked, .timeline-build-asked { --timeline-color: #7c3aed; }
 .timeline-key-empty, .timeline-build-empty { --timeline-color: #d97706; }
 .timeline-key-failed, .timeline-build-failed { --timeline-color: #dc2626; }
+.timeline-key-released, .timeline-build-released { --timeline-color: #64748b; }
 .timeline-build-running { --timeline-color: var(--accent); }
 .timeline-frame { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--panel); touch-action: none; }
 .timeline-chart { display: block; width: 100%; min-height: 190px; user-select: none; }
@@ -791,6 +792,7 @@ body:has(.landing), body:has(.share-page) { background: #0b0d10; padding-bottom:
   .timeline-key-asked, .timeline-build-asked { --timeline-color: #a78bfa; }
   .timeline-key-empty, .timeline-build-empty { --timeline-color: #f59e0b; }
   .timeline-key-failed, .timeline-build-failed { --timeline-color: #f87171; }
+  .timeline-key-released, .timeline-build-released { --timeline-color: #94a3b8; }
 }
 
 /* ---------- Chat page (core/chat): saved conversations with Dieter ---------- */

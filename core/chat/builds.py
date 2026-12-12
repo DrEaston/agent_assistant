@@ -2128,10 +2128,19 @@ class Builds:
                            if any(row[name] is not None for row in sessions) else None)
                     for name in token_fields}
 
+        def released(row):
+            # A builder that claimed the build and gave it back unchanged (duet_release) leaves a "Released:" line.
+            try:
+                lines = json.loads(row.get("progress") or "[]")
+            except ValueError:
+                return False
+            return any(str((line or {}).get("line") or "").startswith("Released:")
+                       for line in lines if isinstance(line, dict))
+
         def achieved(row):
             outcome = (row.get("outcome") or "").lower().replace("-", "_")
             if row["status"] == "failed":
-                return "failed"
+                return "released" if released(row) else "failed"
             if outcome in {"shipped", "merged", "finished"}:
                 return "shipped"
             if outcome in {"checked", "checked_closed", "closed", "verified"}:

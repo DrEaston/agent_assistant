@@ -137,6 +137,20 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(rows[code]["builder"], "claude_code")
         self.assertEqual(rows[codex]["builder"], "codex")
 
+    def test_studio_182_released_builds_are_not_shown_as_failed(self):
+        released, failed = self._build("claude"), self._build("codex")
+        self.builds._set(released, builder_lane="claude_duet")
+        self.builds._set(failed, status="failed")
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET claimed_by_worker='w', lease_token='t', "
+                                    "lease_until=?, status='working' WHERE id=?", (time.time() + 600, released))
+        self.db._commit()
+
+        self.assertTrue(self.builds.duet_release(released, "t", "w", "needs his laptop"))
+        rows = {row["id"]: row for row in self.builds.timeline(1)["builds"]}
+
+        self.assertEqual(rows[released]["outcome"], "released")
+        self.assertEqual(rows[failed]["outcome"], "failed")
+
 
 class ProjectedWorkTests(unittest.TestCase):
     def test_studio_147_separates_ready_running_blocked_and_unknown_estimates(self):
@@ -355,3 +369,11 @@ class TimelineSwipeTests(unittest.TestCase):
         self.assertIn('[["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["codex", "Codex"]]', js)
         self.assertIn("return { builder, name, builds: selected, rows: 1 }", js)
         self.assertNotIn("build.stack", js)
+
+    def test_studio_182_released_has_its_own_colour_and_key(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        css = (root / "core/ui/static/dieter.css").read_text()
+        page = (root / "apps/issues/templates/studio_now.html").read_text()
+        self.assertEqual(css.count(".timeline-key-released, .timeline-build-released"), 2)  # light and dark
+        self.assertIn('<span class="timeline-key-released">Released</span>', page)
