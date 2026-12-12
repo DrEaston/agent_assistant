@@ -60,7 +60,8 @@ Curtis approves.
 
 1. **Plan** (this pull request).
 2. **Storage and rules**: `core/coordination/store.py` with tests for durable ids, retry idempotence, routing by
-   role and `all`, status transitions and who may make them, policy versions, unread cursors per worker.
+   role and `all`, status transitions and who may make them, policy versions, unread cursors per worker. Done Dec 12
+   (`tests/test_studio_164.py`); nothing calls it until step 3.
 3. **Connector tools** with authorization tests (role per client, no approvals in messages, promotion owner,
    urgent exception).
 4. **Opt-in use alongside project #20**: update `docs/claude_duet_routine.md`, `AGENTS.md` and the review
