@@ -63,6 +63,8 @@ Treat a slot, not a machine, as the lane, and keep a bounded number of slots per
    setting at 1 keeps today's one-build behaviour; a stale slot loses its lease and the other slot is unaffected;
    conflicting area/files/project and unapproved work are skipped while later eligible work starts; a tight or
    unknown allowance reading leaves the second slot idle with that reason; a Duet reservation doesn't use a slot.
+   Built in Dieter build 463 (`tests/test_studio_175.py`). Concurrent check-ins are tested inside the reservation
+   boundary, where every gate is rechecked under one lock.
 3. **Worker slots.** `DIETER_CODEX_SLOTS`, slot threads, per-slot clone, marker and `worker_id`, and the installer
    passing the setting through. Tests with a fake runner: two slots never share a clone or worktree, each heartbeat
    carries its own slot id, and one slot's crash doesn't stop the other.
