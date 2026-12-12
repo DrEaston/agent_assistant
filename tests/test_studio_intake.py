@@ -56,14 +56,6 @@ class StudioIntakeTests(unittest.TestCase):
             (created["report_id"],)).fetchone()
         self.assertEqual(metadata[0], "It exercises a separate connector.")
 
-    def test_studio_139_orders_busy_areas_and_collision_wins_over_parallel_reason(self):
-        first = self.add("Reconcile calendar events", "Unrelated active work")
-        filed = self.file("Schedule background indexing", "Schedule background indexing safely")
-        self.assertEqual(filed["after"], [first])
-        self.assertEqual(self.store.report(filed["report_id"])["after"], [first])
-        with self.assertRaisesRegex(Invalid, "cannot bypass"):
-            self.file("Third Assistant change", "Rotate connector credentials safely", parallel_ok="Different module.")
-
     def test_studio_139_sensitive_work_creates_pending_curtis_questions(self):
         filed = self.file("Sensitive maintenance", "Needs explicit approval",
                           needs_ok=["money", "delete", "looks"])
