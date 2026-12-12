@@ -562,12 +562,17 @@ class Sync:
 METERS_PER_MILE = 1609.344
 
 
-def log(db, user_id, kind="", year=None, include_deleted=False, limit=500):
+def log(db, user_id, kind="", year=None, include_deleted=False, limit=500, allowed_use=None):
     """His activities newest first, from Strava and entered in Dieter."""
     Sync(db)._conn()  # makes sure the log's extra columns exist
     sql = ("SELECT * FROM trainer_imported_workouts WHERE user_id = ?" +
            ("" if include_deleted else " AND COALESCE(strava_deleted_at, '') = ''"))
     params = [user_id]
+    if allowed_use:
+        from . import source_policy
+        clause, sources = source_policy.sql_filter(allowed_use)
+        sql += f" AND {clause}"
+        params.extend(sources)
     if kind:
         sql += " AND workout_category LIKE ?"
         params.append(f"{kind}%")
@@ -603,7 +608,7 @@ def _bucket(category):
     return "other"
 
 
-def summary(db, user_id, weeks=12, today=None):
+def summary(db, user_id, weeks=12, today=None, allowed_use=None):
     """Totals instead of a list: the last `weeks` weeks and the last 12 months, by kind of session."""
     from datetime import timedelta
 
@@ -611,7 +616,7 @@ def summary(db, user_id, weeks=12, today=None):
     monday = today - timedelta(days=today.weekday())
     first = monday - timedelta(weeks=weeks - 1)
     year_ago = date(today.year - 1, today.month, 1)
-    entries = log(db, user_id, limit=100000)
+    entries = log(db, user_id, limit=100000, allowed_use=allowed_use)
 
     def empty():
         return {"run_miles": 0.0, "runs": 0, "strength": 0, "pilates": 0, "bike_miles": 0.0, "other": 0, "minutes": 0.0}

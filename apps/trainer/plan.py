@@ -478,6 +478,7 @@ class PlanStore:
             kind = (r["activity_type"] or "").lower()
             out.setdefault(str(r["started_at"])[:10], []).append({
                 "title": r["title"] or r["activity_type"] or "Activity", "kind": kind,
+                "source": r["source"] or "",
                 "is_run": "run" in kind,
                 "miles": round((r["distance_meters"] or 0) / METERS_PER_MILE, 1),
                 "minutes": round((r["moving_time_seconds"] or 0) / 60),

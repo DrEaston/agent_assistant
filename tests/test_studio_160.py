@@ -39,7 +39,7 @@ class Studio160ReflectionTests(unittest.TestCase):
     def test_studio_160_mixed_source_day_saves_only_the_chosen_personal_reflection(self):
         self.add_run("strava", "2026-12-10", "strava-copy")
         self.add_run("coros", "2026-12-10", "coros-owned")
-        self.assertFalse(connector.ai_allowed(self.user))  # provider-derived tools stay fail-closed
+        self.assertTrue(connector.ai_allowed(self.user))  # #171 gates rows rather than the whole account
         result = connector.save_run_reflection(
             {"date": "2026-12-10", "source": "coros", "feel": 6, "note": "Felt smooth."})
         self.assertEqual(result, {
@@ -57,7 +57,7 @@ class Studio160ReflectionTests(unittest.TestCase):
 
     def test_studio_160_strava_only_accepts_words_without_returning_activity_fields(self):
         self.add_run("strava", "2026-12-08", "strava-only")
-        self.assertFalse(connector.ai_allowed(self.user))
+        self.assertTrue(connector.ai_allowed(self.user))
         result = connector.save_run_reflection({"date": "2026-12-08", "feel": 4, "note": "Heavy legs."})
         self.assertEqual(set(result), {"saved", "date", "message"})
         self.assertEqual((self.reflection("strava")["rpe"], self.reflection("strava")["notes"]),
