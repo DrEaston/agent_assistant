@@ -103,18 +103,19 @@ class AssistantTests(unittest.TestCase):
         self.assertIn('action="/scheduler/create"', page)
 
     def test_usage_page_records_verified_readings_and_keeps_users_separate(self):
+        self.db.connect().execute("DELETE FROM usage_snapshots WHERE user_id = ?", [self.user_id])
+        self.db._commit()
         page = self.client.get("/apps/assistant/usage")
         self.assertEqual(200, page.status_code)
-        self.assertIn("No verified readings yet", page.text)
+        self.assertIn("No current readings.", page.text)
         response = self.client.post("/apps/assistant/usage/snapshot", data={
             "period_kind": "rolling", "product_pool": "Shared agent pool",
             "remaining_percent": "42.5", "reset_at": "", "availability": "current",
         }, follow_redirects=False)
         self.assertEqual(303, response.status_code)
         page = self.client.get("/apps/assistant/usage").text
-        self.assertIn("42.5% remaining", page)
-        self.assertIn("Shared agent pool", page)
-        self.assertIn("Manual reading", page)
+        self.assertIn("42.5% left", page)
+        self.assertIn("Codex · 5-hour", page)
 
         other = self.db.create_user(f"usage-{uuid.uuid4().hex[:8]}@example.com", "Other", "x", "member")
         token = set_current_user_id(other)
@@ -142,11 +143,7 @@ class AssistantTests(unittest.TestCase):
         from core.chat.builds import Builds
 
         page = self.client.get("/apps/assistant/usage").text
-        self.assertIn("Quick reading", page)
-        self.assertIn('action="/apps/assistant/usage/quick"', page)
-        self.assertIn("Add a reading with all fields", page)
-        self.assertIn("% used this week", page)
-        self.assertNotIn("% left this week", page)
+        self.assertNotIn('action="/apps/assistant/usage/quick"', page)
         reset = datetime.now(clock.zone()) + timedelta(days=6)
         response = self.client.post("/apps/assistant/usage/quick", data={
             "provider": "anthropic", "used_percent": "90", "reset_day": str(reset.weekday()),
@@ -208,22 +205,16 @@ class AssistantTests(unittest.TestCase):
         }, follow_redirects=False)
         self.assertEqual(303, response.status_code)
         page = self.client.get("/apps/assistant/usage").text
-        self.assertIn("Provider allowances", page)
-        self.assertIn("Claude Code", page)
-        self.assertIn("55.0% remaining", page)
-        self.assertIn("OpenAI", page)
-        self.assertIn("Claude Code <code>/status</code>", page)
-        self.assertIn("keeps Claude chat and Claude Code separate", page)
-        self.assertIn("Gemini", page)
-        self.assertIn("Not connected", page)
+        self.assertIn("Claude plan", page)
+        self.assertIn("55.0% left", page)
+        self.assertNotIn("Claude Code <code>/status</code>", page)
+        self.assertNotIn("Gemini", page)
         self.assertNotIn(">0% remaining<", page)
 
     def test_studio_155_usage_page_has_one_card_per_provider_and_explicit_missing_state(self):
-        # Studio #155: the provider summary is the only set of allowance cards, with honest missing states.
+        # Studio #155: missing readings are explicit without inventing a zero.
         page = self.client.get("/apps/assistant/usage").text
-        self.assertIn("Provider allowances", page)
-        self.assertEqual(1, page.count("<strong>OpenAI</strong>"))
-        self.assertIn("Usage reading unavailable.", page)
+        self.assertIn("No current reading:", page)
 
     def test_studio_155_usage_view_formats_reset_countdown_and_pacing(self):
         row = {"observed_at": 2_000_000_000, "age_seconds": 60, "reset_at": 2_000_302_400,
@@ -243,10 +234,41 @@ class AssistantTests(unittest.TestCase):
         })
         self.assertTrue(saved["saved"])
         page = self.client.get("/apps/assistant/usage").text
-        self.assertIn("<strong>Claude Duet</strong>", page)
+        self.assertIn("<strong>Claude Duet credit · Credits</strong>", page)
         self.assertIn("USD 2.0 used", page)
         self.assertIn("Credit ends", page)
-        self.assertIn("Reported by connected agent", page)
+        self.assertNotIn("Reported by connected agent", page)
+
+    def test_studio_178_usage_page_shows_only_current_shared_allowances(self):
+        self.db.connect().execute("DELETE FROM usage_snapshots WHERE user_id = ?", [self.user_id])
+        self.db._commit()
+        monitor = routes.usage_monitor()
+        now = datetime.now().timestamp()
+        common = {"provider": "anthropic", "source_kind": "connector_agent",
+                  "usage_kind": "allowance", "period_kind": "weekly",
+                  "reset_at": now + 3 * 86400}
+        monitor.record_snapshot(self.user_id, dict(common, product="claude_chat",
+                                                   product_pool="Claude chat", remaining_percent=42,
+                                                   observed_at=now - 120))
+        monitor.record_snapshot(self.user_id, dict(common, product="claude_code",
+                                                   product_pool="Claude Code", remaining_percent=39,
+                                                   observed_at=now - 60))
+        monitor.record_snapshot(self.user_id, {
+            "provider": "openai", "source_kind": "connector_agent", "product": "shared_agent_pool",
+            "usage_kind": "allowance", "product_pool": "old Codex window", "period_kind": "weekly",
+            "remaining_percent": 93, "observed_at": now - 3 * 86400,
+        })
+
+        page = self.client.get("/apps/assistant/usage").text
+        self.assertIn("Claude plan · Weekly", page)
+        self.assertIn("39.0% left", page)
+        self.assertNotIn("42.0% left", page)
+        self.assertNotIn("93.0% left", page)
+        self.assertNotIn("Quick reading", page)
+        self.assertNotIn("Recent readings", page)
+        self.assertNotIn("Report from this PC", page)
+        usage_content = page.split('<main class="wrap stack">', 1)[1].split("</main>", 1)[0]
+        self.assertNotIn("<form", usage_content)
 
     def test_usage_device_endpoint_authenticates_validates_and_rate_limits(self):
         device_user = self.db.create_user(f"device-{uuid.uuid4().hex[:8]}@example.com", "Device User", "x", "member")
