@@ -305,7 +305,8 @@ class Builds:
                                  ("model", "TEXT DEFAULT 'claude'"),
                                  ("report_done_after_merge", "INTEGER DEFAULT 0"),
                                  ("report_done_note", "TEXT DEFAULT ''"),
-                                 ("outcome", "TEXT DEFAULT ''"), ("report_state", "TEXT DEFAULT ''")):
+                                 ("outcome", "TEXT DEFAULT ''"), ("report_state", "TEXT DEFAULT ''"),
+                                 ("blocked_on", "TEXT DEFAULT ''")):  # blocked_on: reports it said it waits for (#176)
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
             if "claimed_by_worker" not in have:
@@ -1525,12 +1526,17 @@ class Builds:
         last = self._latest_for("report_id", report_id)
         if self._recent_empty("report_id", report_id) >= EMPTY_PER_HOUR:
             return False
+        if self._running_for_report(report_id):
+            return False  # an older build of it is still going, even if a newer one has replied (Studio #176)
         if last is None or last["status"] == "failed":
             return True
         if last["status"] == "stopped":
             return not last.get("pull_request") or self._pr_for_build(last) in ("merged", "closed")
         if last["status"] != "replied":
             return False
+        if last.get("outcome") == "blocked_on_report":
+            waiting = [n for n in _ids(last.get("blocked_on")) if not self._report_done(n)]
+            return not waiting or last["updated_at"] <= time.time() - BLOCKED_RETRY_SECONDS
         if last.get("outcome") in EMPTY_OUTCOMES:
             user = last.get("user_id")
             if last.get("report_state") == self.report_state(report_id, user):
@@ -1541,6 +1547,58 @@ class Builds:
         if last.get("pull_request"):
             return self._pr_for_build(last) in ("merged", "closed")
         return True
+
+    def _running_for_report(self, report_id):
+        return self._conn().execute(
+            "SELECT count(*) AS n FROM dieter_chat_builds WHERE report_id = ? AND status IN ('queued', 'starting', "
+            "'working') AND updated_at > ?", (int(report_id), time.time() - STALE_SECONDS)).fetchone()["n"]
+
+    def _report_exists(self, report_id):
+        try:
+            return bool(self._conn().execute("SELECT 1 FROM app_feedback_reports WHERE id = ?",
+                                              (int(report_id),)).fetchone())
+        except Exception:
+            return False
+
+    def _report_done(self, report_id):
+        try:
+            row = self._conn().execute("SELECT status FROM app_feedback_reports WHERE id = ?",
+                                       (int(report_id),)).fetchone()
+        except Exception:
+            return False
+        return bool(row) and row["status"] in ("done", "watching")
+
+    def _record_blockers(self, build, blockers):
+        """Record the reports a build said it's blocked on as this report's prerequisites ("after"), so the picker
+        leaves it alone until they're done (Studio #176). Only reports that exist and aren't done yet."""
+        report_id = int(build["report_id"])
+        conn = self._conn()
+        try:
+            known = [n for n in blockers if conn.execute("SELECT 1 FROM app_feedback_reports WHERE id = ?",
+                                                         (n,)).fetchone() and not self._report_done(n)]
+            if not known:
+                return []
+            row = conn.execute("SELECT priority, after_json FROM studio_report_order WHERE report_id = ?",
+                               (report_id,)).fetchone()
+        except Exception:
+            return []  # no Studio tables here: the outcome alone still holds the report back
+        current = sorted(set(_ids(json.loads(row["after_json"] or "[]") if row else [])))
+        added = [n for n in known if n not in current]
+        if not added:
+            return []
+        after = sorted(set(current) | set(added))
+        conn.execute("INSERT INTO studio_report_order (report_id, priority, after_json, updated_at) "
+                     "VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE SET "
+                     "after_json = excluded.after_json, updated_at = excluded.updated_at",
+                     (report_id, row["priority"] if row else "normal", json.dumps(after)))
+        self.db._commit()
+        try:
+            self.db.append_app_feedback_report_action(
+                report_id, "order", "After " + ", ".join(f"#{n}" for n in after)
+                + f" (build {build['id']} said it's blocked on " + ", ".join(f"#{n}" for n in added) + ").")
+        except Exception:
+            pass
+        return added
 
     def project_eligible(self, project_id):
         last = self._latest_for("project_id", project_id)
@@ -2195,6 +2253,12 @@ class Builds:
             fields["nothing_built"] = 1  # the picker leaves this report alone until he starts it himself
         if reply and status != "failed" and not pull_request and not build["pull_request"]:
             outcome = empty_outcome(reply)
+            blockers = [n for n in blocked_on_reports(reply, build.get("report_id")) if self._report_exists(n)] \
+                if build.get("report_id") else []
+            if blockers:  # "blocked on #174": wait for that report, not a fresh run a minute later (Studio #176)
+                outcome = "blocked_on_report"
+                fields["blocked_on"] = ",".join(str(n) for n in blockers)
+                self._record_blockers(build, blockers)
             if outcome:  # why it couldn't go on: not tried again until something relevant changes
                 fields["outcome"] = outcome
                 fields["nothing_built"] = 1
@@ -2253,7 +2317,43 @@ class Builds:
 
 
 EMPTY_OUTCOMES = ("nothing_to_build", "waiting_for_observation", "needs_live_data", "needs_pc_repo", "needs_curtis",
-                  "wrong_repo", "merged_duplicate")
+                  "wrong_repo", "merged_duplicate", "blocked_on_report")
+BLOCKED_RETRY_SECONDS = 3600  # a build blocked on another report: retried after an hour at most, or once it's done
+
+BLOCKING = re.compile(r"\bblock(?:ed|s|ing)?\b|\bwait(?:s|ing)?\s+(?:on|for|until)\b|\bdepends?\s+on\b|"
+                      r"\bprerequisite\b|\bonce\b.{0,40}\b(?:is|are)\s+(?:live|done|merged|deployed)\b", re.I)
+REPORT_REF = re.compile(r"(?:\bstudio\s+(?:report\s+)?#?|\breport\s+#?|(?<![\w-])(?<!PR )(?<!pr )(?<!request )#)(\d{1,5})\b", re.I)
+
+
+def _ids(value):
+    if isinstance(value, (list, tuple)):
+        items = value
+    else:
+        items = str(value or "").replace(" ", "").split(",")
+    out = []
+    for item in items:
+        try:
+            out.append(int(item))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def blocked_on_reports(reply, own_report_id=None):
+    """The Studio reports a reply says it's blocked on ("Phase 3 is still blocked on Studio #174"), in order, without
+    its own report. Empty when it doesn't say it's blocked, or says the next phase is ready (Studio #176)."""
+    text = str(reply or "")
+    if next_phase_ready(text):
+        return []
+    found = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        if not BLOCKING.search(sentence):
+            continue
+        for match in REPORT_REF.finditer(sentence):
+            number = int(match.group(1))
+            if number != int(own_report_id or 0) and number not in found:
+                found.append(number)
+    return found
 EMPTY_PER_HOUR = 2  # empty runs on one item per hour, whatever changed
 
 NEEDS_LIVE_DATA = re.compile(r"no access to (the )?(dieter|live|connector|studio)|connector (is )?(not|isn't) available|"
