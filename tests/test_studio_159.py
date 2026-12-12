@@ -14,7 +14,17 @@ from apps.issues import connector, routes
 from apps.issues.store import StudioStore
 from core.chat.builds import Builds, build_label
 from core.chat.store import ChatStore
+from core.usage_monitor import UsageMonitor
 from database import Database, reset_current_user_id, set_current_user_id
+
+
+def record_current_duet_credit(db):
+    now = time.time()
+    UsageMonitor(db).record_snapshot(1, {
+        "provider": "anthropic", "source_kind": "connector_agent", "product": "claude_duet",
+        "usage_kind": "credit_spend", "product_pool": "Claude Duet credit", "period_kind": "credits",
+        "spend_amount": 2, "currency": "USD", "availability": "current", "observed_at": now,
+        "reset_at": now + 86400})
 
 
 class DuetLaneReservationTests(unittest.TestCase):
@@ -30,6 +40,8 @@ class DuetLaneReservationTests(unittest.TestCase):
         self.chats = ChatStore(self.db)
         self.builds = Builds(self.db, self.chats, dispatch=self.sent.append)
         self.studio = StudioStore(self.db)
+        # Duet only takes new work while its credit reading is current (Studio #172).
+        record_current_duet_credit(self.db)
         routes.configure(self.db, lambda request: None)
         app = FastAPI()
         app.include_router(routes.router)

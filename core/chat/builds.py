@@ -496,7 +496,8 @@ class Builds:
         self.db._commit()
 
     def recover_duet(self, user_id, checking_worker=None):
-        """Atomically return unclaimed/expired or unavailable Duet attempts to the normal scheduler."""
+        """Atomically return Duet attempts to the normal scheduler: a queued reservation once it lapses or the
+        credit reading is unknown or ends first; a working attempt only once its lease has expired."""
         now = time.time()
         credit_until = self._duet_credit_until(user_id)
         rows = self._conn().execute(
@@ -510,7 +511,12 @@ class Builds:
             stale = build["status"] == "queued" and reserved_until <= now
             expired = (build["status"] == "working" and build["lease_until"] <= now)
             credit_ended = credit_until <= max(now, reserved_until)
-            if not credit_ended and not stale and not expired:
+            if build["status"] == "working":
+                # A live lease stays with Duet whatever the credit reading says (Studio #172): an unknown reading
+                # only stops new Duet work. The attempt comes back once its lease has expired.
+                if not expired:
+                    continue
+            elif not credit_ended and not stale:
                 continue
             checking_worker_can_run = (checking_worker is not None
                                        and self._worker_can_run(build, checking_worker))
@@ -549,6 +555,13 @@ class Builds:
         if not user_id or not worker_id:
             return None
         conn = self._conn()
+        if not self.duet_available(user_id):
+            # Unknown or ended credit: no new Duet work, but a worker keeps the live lease it already holds.
+            active = conn.execute(
+                "SELECT id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND status='working' "
+                "AND claimed_by_worker=? AND lease_until>? ORDER BY id LIMIT 1",
+                (user_id, lanes.CLAUDE_DUET, worker_id, now)).fetchone()
+            return self._row(active["id"]) if active else None
         candidates = conn.execute(
             "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
             "AND (status='queued' OR (status='working' AND lease_until<=?)) ORDER BY rank, id",
