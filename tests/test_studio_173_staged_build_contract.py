@@ -1,5 +1,6 @@
 import json
 import subprocess
+import tempfile
 import unittest
 
 from pathlib import Path
@@ -7,6 +8,9 @@ from pathlib import Path
 from core.staged_builds import (
     ContractError, StageContext, StageProfile, preflight_runner, run_staged_build, validate_handoff,
 )
+from core.staged_build_telemetry import InvalidTelemetry, StagedTelemetryStore
+from core.usage_monitor.store import UsageStore
+from database import Database
 
 
 class Studio173StageContractTests(unittest.TestCase):
@@ -118,6 +122,56 @@ class Studio173StageContractTests(unittest.TestCase):
         self.assertTrue(failed.installed)
         self.assertFalse(failed.model_flag)
         self.assertEqual(failed.error, "TimeoutExpired")
+
+    def test_studio_173_telemetry_is_idempotent_and_joins_supported_usage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(str(Path(tmp) / "test.db"))
+            store = StagedTelemetryStore(db)
+            args = dict(task_id="fixture-1", task_stratum="localized-bug", assignment="staged",
+                        runner="codex", profile_name="subscription-pilot", profile_version=1,
+                        cli_version="codex-1.2", started_at=10)
+            store.assign(1, 173, **args)
+            store.assign(1, 173, **args)
+            store.stage(1, 173, 0, role="plan", tier="strong", actual_model="model-a",
+                        started_at=10, ended_at=12, outcome="complete")
+            store.stage(1, 173, 0, role="plan", tier="strong", actual_model="model-a",
+                        started_at=10, ended_at=13, outcome="complete")
+            UsageStore(db).upsert_build_usage(1, 173, {
+                "provider": "openai", "runner": "codex_local", "session_id": "session-1",
+                "model": "model-a", "started_at": 10, "ended_at": 13, "duration_seconds": 3,
+                "outcome": "pass", "input_tokens": 20, "cached_input_tokens": None,
+                "cache_write_tokens": None, "output_tokens": 5, "reasoning_tokens": None,
+                "source_kind": "app_server", "availability": "current", "unavailable_reason": "",
+            }, 14)
+            store.outcome(1, 173, ended_at=15, first_pass_success=True, repair_attempts=0,
+                          extra_test_runs=0, files_changed_after_review=0, lines_changed_after_review=0,
+                          regression_count=0, ci_outcome="pass", merge_outcome="not_run",
+                          deploy_outcome="not_run")
+            exported = store.export(1)
+            self.assertEqual(len(exported["tasks"]), 1)
+            self.assertEqual(exported["tasks"][0]["stage_seconds"], 3)
+            self.assertEqual(exported["tasks"][0]["usage"]["input_tokens"], 20)
+            db.conn.close()
+            db.conn = None
+
+    def test_studio_173_telemetry_keeps_unknown_usage_and_rejects_private_shapes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Database(str(Path(tmp) / "test.db"))
+            store = StagedTelemetryStore(db)
+            store.assign(1, 1, task_id="fixture", task_stratum="docs", assignment="control",
+                         runner="claude", profile_name="single-agent", profile_version=1, started_at=1)
+            exported = store.export(1)["tasks"][0]
+            self.assertIsNone(exported["usage"]["input_tokens"])
+            self.assertNotIn("prompt", exported)
+            with self.assertRaises((TypeError, InvalidTelemetry)):
+                store.assign(1, 2, task_id="fixture", task_stratum="docs", assignment="control",
+                             runner="claude", profile_name="single-agent", profile_version=1,
+                             started_at=1, prompt="private")
+            with self.assertRaises(InvalidTelemetry):
+                store.stage(1, 1, 0, role="plan", tier="strong", actual_model="private\ntext",
+                            started_at=1, ended_at=2, outcome="complete")
+            db.conn.close()
+            db.conn = None
 
 
 if __name__ == "__main__":
