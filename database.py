@@ -3781,9 +3781,9 @@ class Database:
         self._commit()
         self.close()
 
-    def clear_trainer_strava_tokens(self):
-        """Remove Strava OAuth tokens from the active Trainer profile."""
-        user_id = self._active_user_id()
+    def clear_trainer_strava_tokens(self, user_id=None):
+        """Remove Strava OAuth tokens from one Trainer profile."""
+        user_id = user_id or self._active_user_id()
         if not user_id:
             return
         self.connect()
