@@ -270,6 +270,32 @@ class AssistantTests(unittest.TestCase):
         usage_content = page.split('<main class="wrap stack">', 1)[1].split("</main>", 1)[0]
         self.assertNotIn("<form", usage_content)
 
+    def test_studio_183_duet_shows_weekly_reset_separate_from_credit_end(self):
+        """Studio #183: the weekly renewal rolls forward without replacing the credit end."""
+        monitor = routes.usage_monitor()
+        now = datetime.now(clock.zone()).timestamp()
+        weekly_reset = now - 60
+        credit_end = now + 20 * 86400
+        saved = monitor.record_snapshot(self.user_id, {
+            "provider": "anthropic", "source_kind": "connector_agent", "product": "claude_duet",
+            "usage_kind": "credit_spend", "product_pool": "Claude Duet credit",
+            "period_kind": "credits", "spend_amount": 12, "currency": "USD",
+            "reset_at": credit_end, "weekly_reset_at": weekly_reset,
+        })
+        self.assertEqual(weekly_reset, saved["weekly_reset_at"])
+        self.assertEqual(credit_end, saved["reset_at"])
+
+        page = self.client.get("/apps/assistant/usage").text
+        next_weekly = routes._usage_view({"observed_at": now, "age_seconds": 0,
+                                          "weekly_reset_at": weekly_reset + 7 * 86400})
+        credit = routes._usage_view({"observed_at": now, "age_seconds": 0,
+                                     "reset_at": credit_end})
+        self.assertIn(f"Weekly reset {next_weekly['weekly_reset_label']}", page)
+        self.assertIn(f"Credit ends {credit['reset_label']}", page)
+        tool = next(item for item in connector.tools().list()
+                    if item["name"] == "assistant_report_usage_snapshot")
+        self.assertIn("weekly_reset_at", tool["inputSchema"]["properties"])
+
     def test_usage_device_endpoint_authenticates_validates_and_rate_limits(self):
         device_user = self.db.create_user(f"device-{uuid.uuid4().hex[:8]}@example.com", "Device User", "x", "member")
         user_context = set_current_user_id(device_user)

@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS usage_snapshots (
     period_kind TEXT NOT NULL,
     remaining_percent REAL,
     reset_at REAL,
+    weekly_reset_at REAL,
     credit_balance REAL,
     credit_unit TEXT,
     availability TEXT NOT NULL,
@@ -124,6 +125,7 @@ class UsageStore:
                 "usage_kind": "TEXT NOT NULL DEFAULT 'allowance'",
                 "spend_amount": "REAL",
                 "currency": "TEXT",
+                "weekly_reset_at": "REAL",
             }
             for name, declaration in additions.items():
                 if name not in columns:
@@ -161,12 +163,12 @@ class UsageStore:
         cur = conn.execute(
             """INSERT INTO usage_snapshots
                (user_id,source_id,observed_at,received_at,provider,product_pool,period_kind,
-                remaining_percent,reset_at,credit_balance,credit_unit,availability,
+                remaining_percent,reset_at,weekly_reset_at,credit_balance,credit_unit,availability,
                 unavailable_reason,window_identity,payload,product,usage_kind,spend_amount,currency)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             [user_id, source_id, reading["observed_at"], received_at, reading["provider"],
              reading["product_pool"], reading["period_kind"], reading["remaining_percent"],
-             reading["reset_at"], reading["credit_balance"], reading["credit_unit"],
+             reading["reset_at"], reading["weekly_reset_at"], reading["credit_balance"], reading["credit_unit"],
              reading["availability"], reading["unavailable_reason"], reading["window_identity"],
              json.dumps(reading["payload"], sort_keys=True, separators=(",", ":")),
              reading["product"], reading["usage_kind"], reading["spend_amount"], reading["currency"]],
