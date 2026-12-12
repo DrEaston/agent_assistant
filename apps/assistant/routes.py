@@ -256,30 +256,36 @@ def assistant_reading_page(request: Request, show: str = ""):
 def assistant_usage_page(request: Request):
     monitor = usage_monitor()
     user_id = get_current_user_id()
-    capabilities = monitor.capabilities()
-    providers = []
-    for key in ("anthropic", "openai", "google"):
-        capability = capabilities[key]
-        current = [_usage_view(row) for row in monitor.current(user_id, key)]
-        history = [_usage_view(row) for row in monitor.history(user_id, key, limit=20)]
-        saved = monitor.store.warning_settings(user_id, key)
-        warnings = {period: {threshold: saved.get((period, threshold), True) for threshold in (50, 25, 10)}
-                    for period in capability["freshness"] if period != "credits"}
-        separate = {name: product for name, product in capability["products"].items()
-                    if product.get("separate_card")}
-        providers.append({"key": key, "label": capability["label"],
-                          "readings": [row for row in current if row["product"] not in separate],
-                          "history": [row for row in history if row["product"] not in separate],
-                          "warnings": warnings,
-                          "unsupported": capability["unsupported"]})
-        for product_name, product in separate.items():
-            providers.append({"key": f"{key}:{product_name}", "label": product["label"],
-                              "readings": [row for row in current if row["product"] == product_name],
-                              "history": [row for row in history if row["product"] == product_name],
-                              "warnings": {}, "unsupported": {}})
-    return pages.usage_page(providers=providers, capabilities=capabilities, weekdays=clock.WEEKDAYS, quick=[
-        dict(_quick_reset(monitor, user_id, key), provider=key, label=q["label"], hint=q["hint"])
-        for key, q in QUICK_READINGS.items()])
+    groups = []
+    missing = []
+    for provider, label in (("anthropic", "Claude plan"), ("openai", "Codex")):
+        readings = [row for row in monitor.current(user_id, provider)
+                    if row["freshness"] == "current" and row["product"] != "claude_duet"]
+        if provider == "anthropic":
+            # Claude chat and Claude Code consume the same plan. A source may report both, so keep only the
+            # newest reading for each shared plan window instead of showing two apparent allowances.
+            shared = {}
+            other = []
+            for row in readings:
+                if row["product"] in {"claude_chat", "claude_code"} and row["usage_kind"] == "allowance":
+                    key = (row["usage_kind"], row["period_kind"])
+                    if key not in shared or row["observed_at"] > shared[key]["observed_at"]:
+                        shared[key] = row
+                else:
+                    other.append(row)
+            readings = list(shared.values()) + other
+        if readings:
+            groups.append({"label": label, "readings": [_usage_view(row) for row in readings]})
+        else:
+            missing.append(label)
+
+    duet = [row for row in monitor.current(user_id, "anthropic")
+            if row["freshness"] == "current" and row["product"] == "claude_duet"]
+    if duet:
+        groups.append({"label": "Claude Duet credit", "readings": [_usage_view(row) for row in duet]})
+    else:
+        missing.append("Claude Duet credit")
+    return pages.usage_page(providers=groups, capabilities={}, missing=missing)
 
 
 # The one number he usually knows (Studio #112): "% used this week", as the providers show it (Dec 9: he typed what
