@@ -59,13 +59,11 @@ AI_OFF_FOR_SHARED = ("Trainer's AI tools are only on for Dieter's owner for now.
 
 
 def ai_allowed(user_id):
-    """Guardrail (docs/trainer_sharing_plan.md): Strava-sourced runs only reach an AI (Claude, ChatGPT, Dieter's chat)
-    for the owner's own account. Friends and coaches see Trainer's formulas on its pages, never through these tools."""
+    """AI tools are owner-only; provider boundaries are enforced on each row they read."""
     db = routes._state.get("db")
     row = db.get_user_by_id(user_id) if db and user_id else None
     row = dict(row) if row else {}
-    return (row.get("role") == "admin" and row.get("status", "active") == "active"
-            and source_policy.user_allows(db, user_id, "ai"))
+    return row.get("role") == "admin" and row.get("status", "active") == "active"
 
 
 def _user():
@@ -103,18 +101,18 @@ def sync_status(args):
     conn = routes._state["db"].connect()
     recent = conn.execute("SELECT received_at, aspect_type, status, error FROM tr_strava_events ORDER BY id DESC "
                           "LIMIT 5").fetchall()
-    newest = strava.log(routes._state["db"], user, limit=1)
+    newest = strava.log(routes._state["db"], user, limit=1, allowed_use="ai")
     return {"strava_connected": bool(profile.get("strava_refresh_token")),
             "live_sync": status["live"], "events_waiting": status["pending"],
             "recent_events": [dict(r) for r in recent],
             "history_import": {"activities_imported": status["history_count"], "finished": status["history_done"]},
-            "sessions_in_log": strava.summary(routes._state["db"], user)["total"],
+            "sessions_in_log": strava.summary(routes._state["db"], user, allowed_use="ai")["total"],
             "newest_session": newest[0] if newest else None,
             "url": site_url("/apps/trainer/log")}
 
 
 def log_totals(args):
-    totals = strava.summary(routes._state["db"], _user(), weeks=int(args.get("weeks") or 12))
+    totals = strava.summary(routes._state["db"], _user(), weeks=int(args.get("weeks") or 12), allowed_use="ai")
     totals.pop("recent", None)
     return totals
 
@@ -127,7 +125,10 @@ def this_week(args):
                                                        "miles": s["miles"], "time": s["slot"], "status": s["status"],
                                                        "strides": s["strides"], "strides_done": bool(s["strides_done"])}
                                                       for s in d["sessions"]],
-                      "strava": d["strava"], "fueled": bool(d["habits"]["fueled"])}
+                      "strava": [{k: v for k, v in activity.items() if k != "source"}
+                                 for activity in d["strava"]
+                                 if source_policy.allows(activity.get("source"), "ai")],
+                      "fueled": bool(d["habits"]["fueled"])}
                      for d in view["days"]],
             "url": site_url(f"/apps/trainer?week={view['start']}")}
 
@@ -158,6 +159,11 @@ def _races():
 
 
 def _run(user, external_id, races):
+    row = routes._state["db"].connect().execute(
+        "SELECT source FROM trainer_imported_workouts WHERE user_id = ? AND external_id = ?",
+        (user, str(external_id))).fetchone()
+    if not row or not source_policy.allows(row["source"], "ai"):
+        return None
     try:   # a run older than a year was never read: read it now
         speed.read_now(routes.sync(), user, external_id)
     except Exception as exc:
@@ -192,7 +198,7 @@ def _hill(e):
 def run(args):
     """One run by run_id, or every run on a date, with that week's speed points and safe limit."""
     user = _user()
-    db, races = routes._state["db"], _races()
+    db, races = source_policy.filtered_db(routes._state["db"], user, "ai"), _races()
     run_id, day = str(args.get("run_id") or "").strip(), str(args.get("date") or "").strip()
     if run_id:
         if not run_id.isdigit():
@@ -206,11 +212,12 @@ def run(args):
             on = date.fromisoformat(day) if day else clock.today()
         except ValueError:
             raise ToolError("date should look like 2026-11-26.") from None
+        clause, sources = source_policy.sql_filter("ai")
         ids = [r[0] for r in db.connect().execute(
-            "SELECT external_id FROM trainer_imported_workouts WHERE user_id = ? AND source IN ('strava', 'coros') AND "
+            f"SELECT external_id FROM trainer_imported_workouts WHERE user_id = ? AND {clause} AND "
             "workout_category LIKE 'run%' AND COALESCE(strava_deleted_at, '') = '' AND "
             "substr(COALESCE(NULLIF(started_at_local, ''), started_at), 1, 10) = ? ORDER BY started_at",
-            (user, on.isoformat())).fetchall()]
+            (user, *sources, on.isoformat())).fetchall()]
         runs = [x for x in (_run(user, i, races) for i in ids) if x]
         if not runs:
             return {"date": on.isoformat(), "runs": [], "note": "No runs in his log that day."}
@@ -226,7 +233,7 @@ def run(args):
 def speed_picture(args):
     """Threshold pace now and week by week, speed points against the safe limit, recent runs, hardest efforts."""
     user = _user()
-    db, races = routes._state["db"], _races()
+    db, races = source_policy.filtered_db(routes._state["db"], user, "ai"), _races()
     weeks = max(4, min(int(args.get("weeks") or 16), 52))
     monday = clock.today() - timedelta(days=clock.today().weekday())
     starts = [monday - timedelta(weeks=n) for n in range(weeks - 1, -1, -1)]
@@ -281,7 +288,7 @@ def workout_paces(args):
     limits), each rep's pace per mile (or km), its speed points and near-sprint metres, and where it puts that week
     against the safe limit. A set may carry the seconds per rep he plans to run: those are scored too."""
     user = _user()
-    db, races = routes._state["db"], _races()
+    db, races = source_policy.filtered_db(routes._state["db"], user, "ai"), _races()
     unit = _unit(args)
     raw = _with_paces([s for s in (args.get("sets") or []) if isinstance(s, dict)], unit)
     try:
@@ -554,7 +561,8 @@ def stimulus_history(args):
         through = through if isinstance(through, date) else date.fromisoformat(str(through))
     except ValueError:
         raise ToolError("through must look like 2026-12-12") from None
-    return stimulus.stored_history(routes._state["db"], user, today=through, races=_races())
+    db = source_policy.filtered_db(routes._state["db"], user, "ai")
+    return stimulus.stored_history(db, user, today=through, races=_races())
 
 
 def tools():
