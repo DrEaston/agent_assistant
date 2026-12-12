@@ -309,7 +309,8 @@ def request_change(args):
         return result
     report_id = result["report_id"]
     if priority or after is not None:
-        _store_call(lambda: routes.store().set_order(report_id, priority=priority, after=after))
+        order = _store_call(lambda: routes.store().set_order(report_id, priority=priority, after=after))
+        result["after"] = order["after"]
     result.update(status="open", url=site_url(f"{routes.BASE}/{report_id}"))
     return result
 
@@ -464,7 +465,10 @@ def tools():
               "after": AFTER,
               "add_to": {"type": "integer", "description": "A duplicate candidate to add this request to."},
               "new_anyway": {"type": "string", "description": "Why this is different from likely matches."},
-              "parallel_ok": {"type": "string", "description": "Why it can safely run beside work in its area."},
+              "parallel_ok": {"type": "string", "description": "Optional, recorded only: why it can run beside "
+                                                               "work in its area. New requests never wait for "
+                                                               "their area automatically; use after for a real "
+                                                               "prerequisite."},
               "needs_ok": {"type": "array", "items": {"type": "string", "enum": ["money", "delete", "looks"]},
                            "description": "Sensitive effects Curtis must approve before a build starts."}},
              ("title", "what", "done_when", "assistant")),

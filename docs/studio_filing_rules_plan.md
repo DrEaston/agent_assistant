@@ -48,15 +48,20 @@ The response must make the next valid calls unambiguous; a model should not have
 error string. Keep matching conservative enough that a possible false positive asks for the explicit override
 rather than silently merging two reports.
 
-### Automatic order
+### Order (changed by Studio #167)
 
-Classify the new report's build area with the same area/file ownership rules the dispatcher uses. If active reports
-in that area are already open, starting, or working, set the new report's `after` dependencies to them in their
-existing queue order. Return the chosen order.
+The first version set every new report's `after` to all active reports in its area. On Dec 11 that made each new
+Assistant request wait for every unfinished Assistant report, including work blocked on a GPU or on Curtis, so
+nothing could reach an idle worker. Being in the same area is not a dependency: the dispatcher already refuses to run
+two builds in one area (its area check and file claims), and that is where collision safety stays.
 
-`parallel_ok=<one-line reason>` permits no dependency only when the dispatcher also determines there is no claimed
-file or shared-area collision. Store the reason. It is an explanation, not permission to bypass collision safety.
-This keeps filing order and runtime file claims as complementary checks.
+Now a new report goes after another only when the filer names a concrete prerequisite with `after`. The response
+lists the active reports in the same area as `same_area`, for information. `parallel_ok` is still accepted and stored
+as an explanation; it bypasses nothing.
+
+Matching (also #167) compares what each request asks for: it drops the request template (the "Sent by" line and
+section headings), leaves out a templated request's Details section (where assistants repeat the same constraints on
+every request), and ignores common English words. Titles are still compared in full.
 
 ### Approval class
 

@@ -1,4 +1,11 @@
-"""Policy boundary for work filed by assistants through Studio (Studio #139)."""
+"""Policy boundary for work filed by assistants through Studio (Studio #139).
+
+Studio #167: duplicate matching compares what each request is about, not the request template ("Sent by ... for
+Curtis", the section headings) or a constraints paragraph an assistant repeats on every request, and common English
+words never count as shared terms. New reports no longer go after every active report in their area: an order needs
+a concrete prerequisite, given with `after`. Two builds in one area still never run at once (the scheduler's area
+check and file claims), so that safety stays where it is enforced.
+"""
 
 import re
 from difflib import SequenceMatcher
@@ -7,34 +14,77 @@ from .store import Invalid
 
 APPROVAL_CLASSES = ("money", "delete", "looks")
 
+# Words that say nothing about what a request is for: common English, and the words every request is written with.
+STOP_WORDS = frozenset("""
+a about above after again all also am an and any are as at be because been before being below between both but by
+can could did do does doing done down during each either else even every few for from further get gets had has
+have having he her here hers him his how i if in into is it its itself just let like may me might more most must
+my no nor not now of off on once only or other our out over own per same she should so some such than that the
+their them then there these they this those through to too under until up upon us use used using very via was we
+were what when where whether which while who whom why will with within without would yet you your
+curtis dieter deeter want wants know works sent request requests please
+""".split())
+
+# Lines that are the request template itself, not its content.
+TEMPLATE_LINE = re.compile(r"^\s*(?:sent by .{1,40} for curtis\.?|##.*)\s*$", re.IGNORECASE)
+DETAILS_HEADING = re.compile(r"^\s*##\s*details\b", re.IGNORECASE)
+
 
 def _words(value):
     return set(re.findall(r"[a-z0-9]+", str(value or "").lower()))
+
+
+def _terms(value):
+    """The words that can say what a request is about: no common English, no template words, no 1-2 letter bits."""
+    return {w for w in _words(value) if len(w) > 2 and w not in STOP_WORDS}
+
+
+def _core(text):
+    """What a request asks for: its text without the template lines. For a templated request (one with a Details
+    section), the Details section is left out too: it is where assistants put the same constraints on every request,
+    and two requests that only share constraints are not the same work."""
+    lines, kept, templated = str(text or "").splitlines(), [], False
+    in_details = False
+    for line in lines:
+        if DETAILS_HEADING.match(line):
+            in_details, templated = True, True
+            continue
+        if line.strip().startswith("##"):
+            in_details = False
+            templated = True
+            continue
+        if TEMPLATE_LINE.match(line):
+            templated = True
+            continue
+        if not in_details:
+            kept.append(line)
+    return "\n".join(kept) if templated else str(text or "")
 
 
 def _match_reason(title, detail, report):
     proposed_title = re.sub(r"^\[[^]]+\]\s*", "", str(title or "")).lower()
     existing_title = re.sub(r"^\[[^]]+\]\s*", "", str(report.get("title") or "")).lower()
     title_score = SequenceMatcher(None, proposed_title, existing_title).ratio()
-    proposed_title_words = _words(proposed_title)
-    existing_title_words = _words(existing_title)
-    shared_title_words = proposed_title_words & existing_title_words
-    title_overlap = len(shared_title_words) / max(1, min(len(proposed_title_words), len(existing_title_words)))
+    proposed_title_terms = _terms(proposed_title)
+    existing_title_terms = _terms(existing_title)
+    shared_title_terms = proposed_title_terms & existing_title_terms
+    title_overlap = len(shared_title_terms) / max(1, min(len(proposed_title_terms), len(existing_title_terms)))
     proposed_title_parts = re.findall(r"[a-z0-9]+", proposed_title)
     existing_title_parts = re.findall(r"[a-z0-9]+", existing_title)
     title_phrase = SequenceMatcher(None, proposed_title_parts, existing_title_parts).find_longest_match().size
     title_phrase_overlap = title_phrase / max(1, min(len(proposed_title_parts), len(existing_title_parts)))
-    proposed = _words(f"{title} {detail}")
-    existing = _words(f"{report.get('title', '')} {report.get('raw_feedback', '')}")
-    overlap = len(proposed & existing) / max(1, min(len(proposed), len(existing)))
+    proposed = _terms(f"{proposed_title} {_core(detail)}")
+    existing = _terms(f"{existing_title} {_core(report.get('raw_feedback', ''))}")
+    shared = proposed & existing
+    overlap = len(shared) / max(1, min(len(proposed), len(existing)))
     if title_score >= .72:
         return "The titles describe the same change."
-    if len(shared_title_words) >= 5 and title_overlap >= .72:
+    if len(shared_title_terms) >= 3 and title_overlap >= .72:
         return "The titles describe the same change."
     if title_phrase >= 5 and title_phrase_overlap >= .65:
         return "The titles describe the same change."
-    if len(proposed & existing) >= 4 and overlap >= .68:
-        return "The requests use the same distinctive terms."
+    if len(shared) >= 5 and overlap >= .6:
+        return "The requests use the same distinctive terms: " + ", ".join(sorted(shared)[:8]) + "."
     return ""
 
 
@@ -76,18 +126,17 @@ def file_request(store, *, title, detail, area, source, create, add_to=None, new
                 "next_calls": {"add_to": sorted(match_ids), "new_anyway": "Give a one-line reason."},
                 "message": "This likely overlaps active work, so Dieter did not create another report."}
 
-    same_area = [r for r in store.reports("active") if str(r.get("area") or "").casefold() == str(area).casefold()]
-    after = [r["id"] for r in reversed(same_area)]
-    if str(parallel_ok or "").strip():
-        if same_area:
-            raise Invalid("parallel_ok cannot bypass a shared-area collision; keep the automatic order.")
-        after = []
+    # Studio #167: active work in the same area is reported, not made a prerequisite. Being in the same area is not
+    # a dependency: the scheduler already keeps two builds off one area at once, and an automatic order made every
+    # new report wait for every unfinished one (including work blocked on a GPU or on Curtis). The filer passes
+    # `after` (through the connector) when one report really needs another finished first.
+    same_area = [r["id"] for r in store.reports("active")
+                 if str(r.get("area") or "").casefold() == str(area).casefold()]
 
     report_id = create()
     store.save_intake_metadata(report_id, source, str(new_anyway or "").strip(), str(parallel_ok or "").strip())
-    if after:
-        store.set_order(report_id, after=after)
     approvals = store.require_approvals(report_id, needs_ok, asked_by=source) if needs_ok else []
-    return {"created": True, "report_id": report_id, "matches": matches, "after": after,
+    return {"created": True, "report_id": report_id, "matches": matches, "after": [],
+            "same_area": sorted(same_area),
             "pending_approval": [a["approval_class"] for a in approvals],
             "message": "Sent to Dieter Studio."}
