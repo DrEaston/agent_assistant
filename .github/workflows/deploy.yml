@@ -46,6 +46,10 @@ jobs:
         run: |
           gcloud run deploy "$SERVICE" --source . --region "$REGION" --project "$PROJECT_ID" --quiet \
             --update-labels "commit=${GITHUB_SHA::12}"
+      - name: Put Dieter's clock on every 15 minutes
+        run: |
+          gcloud scheduler jobs update http dieter-notify-tick --project "$PROJECT_ID" --location "$REGION" \
+            --schedule "*/15 * * * *" --time-zone "America/Phoenix"
       - name: Check it started
         run: |
           url=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format "value(status.url)")
