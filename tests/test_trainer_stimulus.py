@@ -196,6 +196,19 @@ class StoredStimulusTests(unittest.TestCase):
         with self.assertRaises(Exception):
             connector.stimulus_history({"through": "not-a-date"})
 
+    def test_studio_146_evaluation_keeps_dimensions_separate(self):
+        rows = [
+            {"aerobic_minutes": 10, "existing_load": 20},
+            {"aerobic_minutes": 20, "existing_load": 30},
+            {"aerobic_minutes": 30, "existing_load": 40},
+        ]
+        self.assertEqual(stimulus._association(rows, "aerobic_minutes", "existing_load"),
+                         {"sessions": 3, "pearson_r": 1.0})
+        short = stimulus._association(rows[:2], "aerobic_minutes", "existing_load")
+        self.assertEqual(short, {"sessions": 2, "pearson_r": None})
+        tool = connector.tools().tools["trainer_stimulus_evaluation"]
+        self.assertTrue(tool.read_only)
+
 
 if __name__ == "__main__":
     unittest.main()
