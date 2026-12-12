@@ -17,13 +17,14 @@ import time
 from datetime import date, timedelta
 from urllib.parse import quote
 
-from . import clock, injuries, speed
+from . import clock, injuries, sessions, speed
 
 BIG_POINTS = 150
 BIG_WITHIN_DAYS = 2
 ACTIVE_INJURY_DAYS = 14
 READS = ("fresh", "a bit tired", "sore", "hurting")
 LONG_KINDS = {"tempo", "hard run", "3K", "5K", "10K", "half", "marathon"}
+SETTLE_MINUTES = 60  # wait this long after a session's last run before asking (Studio #184)
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS tr_recovery_checkins (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -130,28 +131,90 @@ def ask_url(question):
     return "/apps/trainer?dieter_asks=" + quote(question)
 
 
+def _checkins(conn, user_id):
+    rows = conn.execute("SELECT * FROM tr_recovery_checkins WHERE user_id = ? ORDER BY id", (user_id,)).fetchall()
+    return [dict(r, ids={str(i) for i in json.loads(r["run_ids"] or "[]")}) for r in rows]
+
+
+def _question(session_runs, main, day, today, race):
+    word = _day_word(day, today)
+    if race:
+        return f"How did {word} race feel? A one-line or voice note is enough."
+    what = main["summary"] or "run"
+    if len(session_runs) > 1:
+        return (f"How did {word} session feel ({len(session_runs)} runs, the main one {what})? "
+                "A one-line or voice note is enough.")
+    return f"How did {word} {what} feel? A one-line or voice note is enough."
+
+
 def check(db, notify, user_id, today=None, now=None, races=None):
-    """Post a check-in if one is due. Returns the new check-in's question, or None."""
+    """Post a check-in if one is due. Returns the new check-in's question, or None.
+
+    Studio #184: one check-in per run and per session. Linked COROS and Strava copies are one run, and runs less
+    than an hour apart on one day (a warm-up, a race, a cool-down) are one session, asked about once, after the
+    last of them has been done for SETTLE_MINUTES. A piece that arrives later joins the session's check-in: his
+    answer covers it, and an unanswered question is reworded in place, without a second push."""
     if not user_id:
         return None
     conn = ensure(db)
     today, now = today or clock.today(), now or time.time()
-    asked = _asked_runs(conn, user_id)
     reflected = _reflected_workouts(conn, user_id)
     recent = speed.recent(db, user_id, limit=8, races=races)
     active = has_active_injury(db, user_id, today)
     eligible = recent if active else big_runs(db, user_id, today=today, races=races)
-    fresh = [r for r in eligible if str(r["id"]) not in asked and
-             (not r.get("workout_id") or str(r["workout_id"]) not in reflected) and
-             date.fromisoformat(str(r["day"])) >= today - timedelta(days=BIG_WITHIN_DAYS)]
-    if fresh:
-        run = fresh[0]
-        what = run["summary"] or "run"
-        question = (f"How did {_day_word(run['day'], today)} {what} feel? "
-                    "A one-line or voice note is enough.")
-        trigger = "active_injury" if active and not is_big(
-            run.get("efforts") or [], run.get("points")) else "big_effort"
-        return _ask(db, conn, notify, user_id, trigger, [run["id"]], question, now)
+    alias = sessions.aliases(db, user_id)
+    checkins = _checkins(conn, user_id)
+    by_id = {str(r["id"]): r for r in recent}
+    seen = set()
+    for run in eligible:
+        if date.fromisoformat(str(run["day"])) < today - timedelta(days=BIG_WITHIN_DAYS):
+            continue
+        session = sessions.session_of(db, user_id, run["day"], run["id"])
+        if session:
+            names = set().union(*(sessions.ids(r) for r in session))
+            workouts = {str(r["id"]) for r in session}
+        else:
+            names = {str(run["id"])} | alias.get(str(run["id"]), set())
+            workouts = {str(run["workout_id"])} if run.get("workout_id") else set()
+        if names & seen:
+            continue
+        seen |= names
+        if workouts & reflected:
+            continue
+        touching = [c for c in checkins if c["ids"] & names]
+        answered = [c for c in touching if c["answered_at"]]
+        waiting = [c for c in touching if not c["answered_at"] and not c["closed_at"]]
+        asked = set().union(*(c["ids"] for c in touching)) if touching else set()
+        members = [by_id[i] for i in names if i in by_id] or [run]
+        main = max(members, key=lambda r: (is_big(r.get("efforts") or [], r.get("points")), r.get("points") or 0))
+        race = sessions.is_race(session or [], [e.get("kind") for r in members for e in r.get("efforts") or []])
+        if answered:  # his answer covers the whole session, pieces that came later included
+            latest = answered[-1]
+            if names - latest["ids"]:
+                conn.execute("UPDATE tr_recovery_checkins SET run_ids = ? WHERE id = ?",
+                             (json.dumps(sorted(latest["ids"] | names)), latest["id"]))
+                db._commit()
+            continue
+        if waiting:  # still waiting for him: the same question grows to cover the new piece
+            open_one = waiting[-1]
+            if names - open_one["ids"]:
+                question = _question(session or [run], main, run["day"], today, race)
+                conn.execute("UPDATE tr_recovery_checkins SET run_ids = ?, question = ? WHERE id = ?",
+                             (json.dumps(sorted(open_one["ids"] | names)), question, open_one["id"]))
+                db._commit()
+                if notify is not None:
+                    notify.post(user_id, "trainer", f"recovery:{open_one['id']}", question, url=ask_url(question),
+                                kind="recovery", body="Tap to answer Dieter")
+            continue
+        if names <= asked:  # asked before and set aside for a newer question
+            continue
+        ends = [r["end"] for r in session or [] if r["end"]]
+        if ends and clock.local_at(now) - max(ends) < timedelta(minutes=SETTLE_MINUTES):
+            continue  # another piece of this session may still come
+        question = _question(session or [run], main, run["day"], today, race)
+        trigger = "active_injury" if active and not any(
+            is_big(r.get("efforts") or [], r.get("points")) for r in members) else "big_effort"
+        return _ask(db, conn, notify, user_id, trigger, sorted(names), question, now)
     return None
 
 

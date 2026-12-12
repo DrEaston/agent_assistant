@@ -13,3 +13,12 @@ def today():
         return datetime.now(ZoneInfo(os.getenv("APP_TIMEZONE") or "UTC")).date()
     except Exception:
         return datetime.utcnow().date()
+
+
+def local_at(timestamp):
+    """A Unix time as a naive datetime in his time zone (how started_at_local is stored)."""
+    try:
+        zone = ZoneInfo(os.getenv("APP_TIMEZONE") or "UTC")
+    except Exception:
+        zone = ZoneInfo("UTC")
+    return datetime.fromtimestamp(timestamp, zone).replace(tzinfo=None)
