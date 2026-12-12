@@ -401,6 +401,10 @@ from core.connector import lookup as data_lookup  # noqa: E402  (read-only look-
 data_lookup.configure(db)
 DATA_TOOLS = data_lookup.tools()
 STUDIO_TOOLS = studio_connector.tools()
+from core.coordination import connector as coordination_connector  # noqa: E402  (agent coordination, Studio #164)
+from core.connector.tools import connector_app  # noqa: E402
+coordination_connector.configure(db)
+COORDINATION_TOOLS = coordination_connector.tools()
 MEDIA_TOOLS = media_connector.tools()
 CONNECTOR_TOOLSETS = [
     KITCHEN_TOOLS,
@@ -409,6 +413,7 @@ CONNECTOR_TOOLSETS = [
                                        logbook_connector.PAGES, media_connector.PAGES, trainer_nav.PAGES,
                                        memory_connector.PAGES])]),
     STUDIO_TOOLS,  # Studio reports, for the admin
+    COORDINATION_TOOLS,  # agent coordination: team policy, findings, unread (Studio #164)
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,
     MEDIA_TOOLS,
@@ -423,9 +428,11 @@ def connector_run_as(user, fn):
     """Run a tool as the person Claude's token belongs to (fn runs in a worker thread)."""
     user_token = set_current_user_id(user["id"])
     signed = core_internal.current_user.set(core_proxy.signer_user(user))
+    client = connector_app.set(user.get("connector_app") or "")
     try:
         return fn()
     finally:
+        connector_app.reset(client)
         core_internal.current_user.reset(signed)
         reset_current_user_id(user_token)
 
