@@ -50,6 +50,7 @@ APPS = {"trainer": "Trainer", "studio": "Studio", "logbook": "Logbook", "media":
 
 _sources = []
 _ticks = []
+_clock_ticks = []
 _refreshers = []
 REFRESH_SECONDS = 600
 _refreshed = {}  # (app, user_id) -> when it last ran
@@ -99,6 +100,15 @@ def add_tick(app, fn):
 
 def ticks():
     return list(_ticks)
+
+
+def add_clock_tick(app, fn):
+    """fn(): work that runs once per clock request, rather than once per person with push enabled."""
+    _clock_ticks.append((app, fn))
+
+
+def clock_ticks():
+    return list(_clock_ticks)
 
 
 _startables = []
