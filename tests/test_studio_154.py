@@ -62,11 +62,14 @@ class UnifiedReservationTests(unittest.TestCase):
     def test_studio_154_simultaneous_checkins_reserve_a_job_at_most_once(self):
         self.assertIsNone(self.builds.codex_checkin({"worker_id": "seed", "dieter_repo": True}))
         build = self.start()
-        barrier = threading.Barrier(2, timeout=5)
+        barrier = threading.Barrier(2, timeout=1)
         original = self.builds._reserve_codex_build
 
         def reserve(*args):
-            barrier.wait()
+            try:  # unlocked, both threads meet here and race; with Studio #180's lock the second waits its turn
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                pass
             return original(*args)
 
         results = []
