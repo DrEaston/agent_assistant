@@ -187,6 +187,17 @@ def start_now(args):
     return dict(result, report=_brief(routes.store().report(report["id"])))
 
 
+def set_codex_slots(args):
+    """When he asks: how many Codex builds his PC runs at once (Studio #191)."""
+    _admin()
+    builds = _duet_builds()
+    try:
+        builds.set_codex_slots(get_current_user_id(), whole_number(args.get("slots"), "slots"))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    return builds.codex_slots_summary(get_current_user_id())
+
+
 def _duet_builds():
     from core.chat import routes as chat_routes
     return chat_routes.builds()
@@ -518,6 +529,11 @@ def tools():
              "report while one it goes after isn't done. Change it when he asks, or set it when you send a request.",
              set_priority,
              dict(REPORT_ID, priority={"type": "string", "enum": list(PRIORITIES)}, after=AFTER), ("report_id",)),
+        Tool("studio_set_codex_slots", "Set how many Codex builds his PC runs at once",
+             "Only when he asks: Codex slots per PC, 1 or 2 (Studio Now's switch). A second slot also needs the PC "
+             "worker installed with -Slots 2 and a current Codex allowance reading with room. Lowering it only stops "
+             "new claims; a running build finishes. Returns the setting and each PC's capacity and idle reasons.",
+             set_codex_slots, {"slots": {"type": "integer", "enum": [1, 2]}}, ("slots",)),
         Tool("studio_start_now", "Start Claude Code on a report now",
              "Only when he asks to start something now: hands the report to Claude Code right away (Studio's Start "
              "now button) instead of waiting for the twice-a-day run. Claude replies in a conversation in Dieter's "
