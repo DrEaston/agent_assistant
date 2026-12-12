@@ -1,0 +1,134 @@
+"""Studio #146: stimulus-v1, on synthetic sessions only (no real data)."""
+
+import unittest
+from datetime import date
+
+from apps.trainer import analysis, stimulus
+
+CS, TOP = 4.5, 8.0                     # m/s: a synthetic runner's critical speed and best 5 seconds
+RUN = {"critical_speed": CS, "top_speed": TOP, "max_hr": 190}
+RIDE = {"critical_power": 250, "peak_power": 900, "max_hr": 185}
+
+
+def series(blocks):
+    """[(seconds, value)] -> (times, values), one sample a second."""
+    times, values, t = [], [], 0
+    for seconds, value in blocks:
+        for _ in range(seconds):
+            times.append(t)
+            values.append(value)
+            t += 1
+    times.append(t)
+    values.append(values[-1] if values else None)
+    return times, values
+
+
+class StimulusSessionTests(unittest.TestCase):
+    def test_easy_run_is_aerobic_only(self):
+        t, v = series([(3600, 0.75 * CS)])
+        s = stimulus.session("run", t, speeds=v, anchors=RUN)
+        self.assertEqual(s["basis"], "speed")
+        self.assertAlmostEqual(s["aerobic_minutes"], 60, delta=0.1)
+        self.assertEqual((s["threshold_minutes"], s["severe_minutes"], s["neuromuscular_seconds"]), (0, 0, 0))
+
+    def test_threshold_session_counts_its_reps(self):
+        t, v = series([(900, 0.75 * CS)] + [(600, 0.97 * CS), (120, 0.7 * CS)] * 3 + [(600, 0.75 * CS)])
+        s = stimulus.session("run", t, speeds=v, anchors=RUN)
+        self.assertAlmostEqual(s["threshold_minutes"], 30, delta=0.1)
+        self.assertAlmostEqual(s["aerobic_minutes"], 31, delta=0.1)
+        self.assertEqual(s["neuromuscular_seconds"], 0)
+
+    def test_sprints_are_neuromuscular_not_threshold(self):
+        t, v = series([(600, 0.75 * CS)] + [(10, 0.95 * TOP), (120, 0.3 * CS)] * 8)
+        s = stimulus.session("run", t, speeds=v, anchors=RUN)
+        self.assertEqual(s["neuromuscular_seconds"], 80)
+        self.assertEqual(s["threshold_minutes"], 0)
+
+    def test_mixed_session_keeps_each_dimension_apart(self):
+        t, v = series([(1200, 0.75 * CS), (480, 0.95 * CS), (240, 1.15 * CS), (20, 0.95 * TOP), (300, 0.7 * CS)])
+        s = stimulus.session("run", t, speeds=v, anchors=RUN)
+        self.assertAlmostEqual(s["aerobic_minutes"], 25, delta=0.1)
+        self.assertAlmostEqual(s["threshold_minutes"], 8, delta=0.1)
+        self.assertAlmostEqual(s["severe_minutes"], 4, delta=0.1)
+        self.assertEqual(s["neuromuscular_seconds"], 20)
+        self.assertNotIn("load", s)   # no summed score
+        self.assertNotIn("total", s)
+
+    def test_ride_uses_power_and_its_own_calibration(self):
+        t, v = series([(1800, 160), (600, 235), (15, 700)])
+        s = stimulus.session("ride", t, watts=v, anchors=RIDE)
+        self.assertEqual(s["basis"], "power")
+        self.assertAlmostEqual(s["aerobic_minutes"], 30, delta=0.1)   # 0.64 x CP: aerobic for a ride
+        self.assertAlmostEqual(s["threshold_minutes"], 10, delta=0.1)
+        self.assertEqual(s["neuromuscular_seconds"], 15)   # 700 W is above 0.70 x peak power
+        run_floor = stimulus.BANDS["run"]["floor"]
+        self.assertLess(stimulus.BANDS["ride"]["floor"], run_floor)
+
+    def test_heart_rate_only_leaves_neuromuscular_unknown(self):
+        t, h = series([(1800, 140), (600, 165)])
+        s = stimulus.session("ride", t, hrs=h, anchors=RIDE)
+        self.assertEqual(s["basis"], "heart_rate")
+        self.assertIsNone(s["neuromuscular_seconds"])
+        self.assertIn("neuromuscular", s["missing"])
+        self.assertAlmostEqual(s["aerobic_minutes"], 30, delta=0.1)
+        self.assertAlmostEqual(s["threshold_minutes"], 10, delta=0.1)
+
+    def test_no_data_is_none_not_zero(self):
+        s = stimulus.session("run", [], anchors=RUN)
+        self.assertEqual(s["missing"], list(stimulus.DIMENSIONS))
+        self.assertIsNone(s["aerobic_minutes"])
+        self.assertEqual(s["reason"], "no second-by-second data")
+        s = stimulus.session("run", [0, 1, 2], speeds=[3.0, 3.0, 3.0], anchors={})
+        self.assertIsNone(s["threshold_minutes"])
+        self.assertEqual(s["reason"], "no anchor to measure against")
+
+    def test_gaps_and_dropouts_count_as_nothing_done(self):
+        t = [0, 1, 2, 600, 601]
+        v = [3.5, 3.5, 3.5, 3.5, 3.5]
+        s = stimulus.session("run", t, speeds=v, anchors=RUN)
+        self.assertAlmostEqual(s["aerobic_minutes"] * 60, 12, delta=6)   # 1 + 1 + capped 10 seconds
+        t2, v2 = series([(60, 3.5)])
+        v2[10:20] = [None] * 10
+        s2 = stimulus.session("run", t2, speeds=v2, anchors=RUN)
+        self.assertAlmostEqual(s2["aerobic_minutes"] * 60, 50, delta=3)   # minutes keep one decimal
+
+    def test_anchors_are_echoed_as_measured_inputs(self):
+        anchors = dict(RUN, sources={"critical_speed": "speed.fit_critical_speed"})
+        t, v = series([(60, 0.75 * CS)])
+        s = stimulus.session("run", t, speeds=v, anchors=anchors)
+        self.assertEqual(s["anchors"]["sources"]["critical_speed"], "speed.fit_critical_speed")
+        self.assertTrue(s["estimated"])
+        self.assertEqual(s["version"], "stimulus-v1")
+
+    def test_existing_load_is_unchanged(self):
+        row = {"moving_time_seconds": 3600, "average_heartrate": 150, "workout_category": "run"}
+        self.assertAlmostEqual(analysis.load(row, 190), 60 * (150 / 190) * 0.64 * 2.718281828 ** (1.92 * 150 / 190),
+                               places=6)
+
+
+class StimulusHistoryTests(unittest.TestCase):
+    def test_rolling_windows_keep_modalities_and_missing_apart(self):
+        t, v = series([(1800, 0.75 * CS), (20, 0.95 * TOP)])
+        run = stimulus.session("run", t, speeds=v, anchors=RUN)
+        th, h = series([(3600, 140)])
+        ride = stimulus.session("ride", th, hrs=h, anchors=RIDE)
+        sessions = [dict(run, day="2026-12-10"), dict(run, day="2026-11-20"), dict(ride, day="2026-12-09")]
+        out = stimulus.history(sessions, date(2026, 12, 12))
+        week, six = out["windows"][7], out["windows"][42]
+        self.assertEqual(week["run"]["sessions"], 1)
+        self.assertEqual(six["run"]["sessions"], 2)
+        self.assertEqual(six["run"]["neuromuscular_seconds"], 40)
+        self.assertIsNone(week["ride"]["neuromuscular_seconds"])          # unknown, not zero
+        self.assertEqual(week["ride"]["neuromuscular_unmeasured_sessions"], 1)
+        self.assertAlmostEqual(week["ride"]["aerobic_minutes"], 60, delta=0.1)
+        self.assertNotIn("all", week)                                    # runs and rides never summed
+        self.assertTrue(out["estimated"])
+
+    def test_empty_history(self):
+        out = stimulus.history([], "2026-12-12")
+        self.assertEqual(out["windows"][7]["run"]["sessions"], 0)
+        self.assertIsNone(out["windows"][42]["ride"]["aerobic_minutes"])
+
+
+if __name__ == "__main__":
+    unittest.main()
