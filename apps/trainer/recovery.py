@@ -193,7 +193,11 @@ def check(db, notify, user_id, today=None, now=None, races=None):
             if names - latest["ids"]:
                 conn.execute("UPDATE tr_recovery_checkins SET run_ids = ? WHERE id = ?",
                              (json.dumps(sorted(latest["ids"] | names)), latest["id"]))
-                db._commit()
+            for stray in waiting:  # a question about a piece of a session he already answered goes away
+                conn.execute("UPDATE tr_recovery_checkins SET closed_at = ? WHERE id = ?", (now, stray["id"]))
+                if notify is not None:
+                    notify.done(user_id, f"recovery:{stray['id']}")
+            db._commit()
             continue
         if waiting:  # still waiting for him: the same question grows to cover the new piece
             open_one = waiting[-1]
