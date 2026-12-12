@@ -712,19 +712,21 @@ class Builds:
         work, _ = self.continue_work("chat", chat_id, request, fresh)
         missing = ready()
         me = get_current_user_id()
+        claude_limited = not self.claude_on_weekly_pace(me)
+        claude_busy = any(b["model"] == "claude" for b in self.running(me))
         codex_first = (self.runner_preference(me) == "codex" and self.codex_alive(me)
                        and not self.codex_paused_until(me))
-        weekly_paced = not self.claude_on_weekly_pace(me)
-        # Claude held back (plan limit, or ahead of its weekly pace): Codex takes the work when it can (Dec 9).
-        codex = (((self.paused_until(me) or weekly_paced) and self.keep_working(me) and self.codex_alive(me)
-                  and not self.codex_paused_until(me)) or codex_first)
+        # Automatic Studio work supplies an independent Claude lane even when Codex is the saved preference.
+        claude_lane = idle and not claude_limited and not claude_busy
+        codex = (self.codex_alive(me) and not self.codex_paused_until(me)
+                 and (bool(self.paused_until(me)) or claude_limited or (codex_first and not claude_lane)))
         paused = self.paused_until(me)
         approval = self.report_eligibility(report_id)
         approval_wait = not approval["eligible"]
         assigned_lane = self.report_lane(report_id)
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
         wait = not missing and (approval_wait or assigned_lane == lanes.CLAUDE_DUET or bool(paused)
-                                or codex_first or needs_other or weekly_paced
+                                or codex or needs_other or claude_limited
                                 or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
                            "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -763,14 +765,14 @@ class Builds:
                 return {**self._row(build_id), "say": "This one needs something Claude in the cloud doesn't have "
                         "(his laptop or live data), so it waits for the laptop worker."}
             if codex:
-                reason = ("Work goes to Codex first" if codex_first else
-                          "Claude is paused for its plan limit, so Codex takes this one" if paused else
-                          "Claude is ahead of its weekly allowance pace, so Codex takes this one")
+                reason = ("Claude is paused for its plan limit, so Codex takes this one" if paused else
+                          "Claude is at its weekly floor, so Codex takes this one" if claude_limited else
+                          "Claude and Codex are working in parallel; this one goes to Codex")
                 return {**self._row(build_id), "say": reason + " within a minute or two."}
             if paused:
                 return {**self._row(build_id), "say": "Claude is paused. This build is queued until a runner is available."}
-            if weekly_paced:
-                return {**self._row(build_id), "say": "Claude is ahead of its weekly allowance pace, so this waits until more of the week has passed or a new usage reading arrives."}
+            if claude_limited:
+                return {**self._row(build_id), "say": "Claude is at its weekly floor, so this waits for another runner or a new usage reading."}
             return {**self._row(build_id), "say": "Claude is busy on other work (at most 3 builds at once, and never "
                     "two on the same area). This one waits its turn and starts by itself."}
         try:
@@ -1347,7 +1349,7 @@ class Builds:
         if not self.claude_on_weekly_pace(user_id):
             self._hand_to_codex(user_id)  # ahead of Claude's weekly pace: Codex takes the next one (Dec 9)
             return
-        # One preference governs every source. Reservations move only while queued, never during active work.
+        # Preserve explicit queued lane assignments; only old preference-based rows are normalized.
         if self.background_runner(user_id) == "claude":
             self._conn().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE user_id = ? AND status = 'queued' "
                                  "AND model = 'codex'", (user_id,))
@@ -1423,34 +1425,39 @@ class Builds:
         return str((reading.get("payload") or {}).get("source_kind") or "").startswith("manual")
 
     def claude_on_weekly_pace(self, user_id):
-        """Keep Claude's reported weekly allowance available for the rest of its window.
+        """Whether the independent Claude lane may take a job.
 
-        Missing, stale, or reset-less readings preserve the old behavior. With a current reading, Claude may run
-        only when the percentage left is at least the percentage of the seven-day window still left.
+        Current readings enforce the configurable weekly floor and the rolling five-hour limit. Missing or stale
+        readings allow one Claude job at a time so a broken meter cannot starve the lane.
         """
         try:
             from core.usage_monitor import UsageMonitor
 
             now = time.time()
             rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "anthropic")
+            fresh_after = now - 3 * 3600
             weekly = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
                       and r["period_kind"] == "weekly" and r["freshness"] == "current"
-                      and r.get("remaining_percent") is not None and r.get("reset_at")]
+                      and r.get("remaining_percent") is not None and r["observed_at"] >= fresh_after]
+            rolling = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
+                       and r["period_kind"] == "rolling" and r["freshness"] == "current"
+                       and r.get("remaining_percent") is not None and r["observed_at"] >= fresh_after]
             if not weekly:
-                # A typed reading goes stale in hours (Dec 9): treat it as unknown, and let one Claude build run at a time.
-                typed = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
-                         and r["period_kind"] == "weekly" and self._typed(r)]
-                if typed and now - max(r["observed_at"] for r in typed) > MANUAL_READING_HOURS * 3600:
-                    return not self.running(user_id)
-                return True
+                known = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
+                         and r["period_kind"] == "weekly"]
+                return (not any(b["model"] == "claude" for b in self.running(user_id))) if known else True
             reading = max(weekly, key=lambda r: r["observed_at"])
-            if (self._typed(reading)
-                    and now - reading["observed_at"] > MANUAL_READING_HOURS * 3600):
-                return not self.running(user_id)
-            time_left_percent = max(0, min(100, (reading["reset_at"] - now) * 100 / (7 * 86400)))
-            return reading["remaining_percent"] >= time_left_percent
+            if rolling and max(rolling, key=lambda r: r["observed_at"])["remaining_percent"] <= 0:
+                return False
+            return reading["remaining_percent"] >= self.claude_weekly_floor(user_id)
         except Exception:
-            return True
+            return not any(b["model"] == "claude" for b in self.running(user_id))
+
+    def claude_weekly_floor(self, user_id):
+        try:
+            return max(0, min(100, int(self.setting(user_id, "claude_weekly_floor", "15") or 15)))
+        except ValueError:
+            return 15
 
     def paused_until(self, user_id):
         """When the pause for the plan's limit ends (0 when not paused)."""
@@ -1556,8 +1563,9 @@ class Builds:
             elif self.keep_working(user_id) and self.setting(user_id, "codex_seen", "0") != "0":
                 text += " (the Codex worker on your PC isn't running, so builds wait)"
         elif not self.claude_on_weekly_pace(user_id):
-            text = "Claude is ahead of its weekly allowance pace; queued Claude work waits for the allowance clock."
+            text = f"Claude is at its {self.claude_weekly_floor(user_id)}% weekly floor; Codex and Duet keep working."
         return {"on": self.keep_working(user_id), "paused": text,
+                "claude_weekly_floor": self.claude_weekly_floor(user_id),
                 "runner_preference": self.runner_preference(user_id),
                 "background_preference": self.runner_preference(user_id),
                 "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed",
@@ -1593,6 +1601,9 @@ class Builds:
         if self.duet_room(user_id):
             return True
         if self.paused_until(user_id) or self.background_runner(user_id) == "codex":
+            if (not self.paused_until(user_id) and self.claude_on_weekly_pace(user_id)
+                    and not any(b["model"] == "claude" for b in self.running(user_id))):
+                return self._ordinary_running(user_id) < MAX_RUNNING
             return self.codex_alive(user_id) and not self.codex_paused_until(user_id) and not self._codex_busy(user_id)
         return self.claude_on_weekly_pace(user_id) and self._ordinary_running(user_id) < MAX_RUNNING
 

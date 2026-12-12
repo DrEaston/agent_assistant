@@ -50,8 +50,8 @@ class MultilaneSchedulerTests(unittest.TestCase):
         background = self.builds.start(self.chats.create("Background")['id'], "work", idle=True)
         self.assertEqual(self.builds.runner_preference(1), "codex")
         self.assertEqual([(manual["status"], manual["model"]), (background["status"], background["model"])],
-                         [("queued", "codex"), ("queued", "codex")])
-        self.assertEqual(self.sent, [])
+                         [("queued", "codex"), ("starting", "claude")])
+        self.assertEqual(self.sent, [background["id"]])
 
     def test_studio_151_independent_claude_and_codex_jobs_run_together(self):
         self.builds.set_setting(1, "runner_preference", "claude")

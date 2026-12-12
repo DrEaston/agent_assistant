@@ -71,13 +71,16 @@ class Studio169DuetReservationTests(unittest.TestCase):
     def test_studio_169_duet_reservation_does_not_make_codex_busy(self):
         self.credit()
         self.assertIsNone(self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True, "on_pc": True}))
-        reports = [self.report("Duet", "Assistant"), self.report("Codex", "Trainer")]
+        reports = [self.report("Duet", "Assistant"), self.report("Claude", "Trainer"),
+                   self.report("Codex", "Kitchen")]
 
-        self.assertEqual(self.pick(reports), 2)
-        duet, codex = [self.builds._latest_for("report_id", item["id"]) for item in reports]
+        self.assertEqual(self.pick(reports), 3)
+        duet, claude, codex = [self.builds._latest_for("report_id", item["id"]) for item in reports]
         self.assertEqual((duet["status"], duet["model"], duet["builder_lane"]),
                          ("queued", lanes.CLAUDE_DUET, lanes.CLAUDE_DUET))
         self.assertGreater(duet["duet_reserved_until"], time.time())
+        self.assertEqual((claude["status"], claude["model"], claude["builder_lane"]),
+                         ("starting", lanes.CLAUDE, lanes.CLAUDE))
         self.assertEqual((codex["status"], codex["model"], codex["builder_lane"]),
                          ("queued", lanes.CODEX, lanes.CODEX))
 
