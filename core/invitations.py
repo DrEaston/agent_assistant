@@ -128,6 +128,20 @@ class Invitations:
         ).fetchall()]
         return {"invitations": invitations, "memberships": memberships}
 
+    def apps_for_user(self, user_id, active_only=True):
+        """Return app ids for an invited pilot account, optionally including inactive access."""
+        sql = "SELECT app FROM app_memberships WHERE user_id = ?"
+        params = [user_id]
+        if active_only:
+            sql += " AND status = 'active'"
+        return {row["app"] for row in self._conn().execute(sql, params).fetchall()}
+
+    def is_pilot_user(self, user_id):
+        return bool(self.apps_for_user(user_id, active_only=False))
+
+    def is_active(self, app, user_id):
+        return self._clean_app(app) in self.apps_for_user(user_id)
+
     def _failed_too_often(self, conn, invitation_id, now):
         cutoff = _stamp(now - timedelta(minutes=FAILED_WINDOW_MINUTES))
         count = conn.execute(
@@ -174,6 +188,9 @@ class Invitations:
                 "deactivated_at=''",
                 (row["app"], email, user_id, _stamp(current), _stamp(current)),
             )
+            if row["app"] == "kitchen":
+                # Legacy household accounts were auto-shared the whole cookbook. A pilot starts empty.
+                conn.execute("DELETE FROM recipe_shares WHERE shared_with_user_id = ?", (user_id,))
             conn.commit()
             if self.db.after_commit:
                 self.db.after_commit()
@@ -199,6 +216,12 @@ class Invitations:
             return None
         conn.execute("UPDATE app_memberships SET status='inactive', deactivated_at=? WHERE id=?",
                      (_stamp(_now(now)), membership_id))
+        if row["app"] == "kitchen":
+            # App access and explicit shares end together; owned recipes remain private and retained.
+            conn.execute(
+                "DELETE FROM recipe_shares WHERE owner_user_id = ? OR shared_with_user_id = ?",
+                (row["user_id"], row["user_id"]),
+            )
         conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (row["user_id"],))
         self.db._commit()
         return dict(row)

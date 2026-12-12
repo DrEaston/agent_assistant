@@ -8,7 +8,7 @@
   <a class="dock-brand" href="/">Dieter</a>
   <a class="dock-count" id="dock-count" href="/notifications" hidden aria-label="Waiting for you"></a>
   <nav class="dock-apps" aria-label="Apps">
-    {% for id, label, url in nav_apps %}
+    {% for id, label, url in nav_apps() %}
     <a href="{{ url }}" data-app="{{ id }}"{% if id == here %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>

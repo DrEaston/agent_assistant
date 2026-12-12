@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+from contextvars import ContextVar
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -33,7 +34,7 @@ def templates(*app_template_dirs):
     env.globals["css_url"] = _css_url()
     env.globals["asset_url"] = asset_url
     env.globals["preview_label"] = os.getenv("PREVIEW_LABEL", "")
-    env.globals["nav_apps"] = NAV_APPS
+    env.globals["nav_apps"] = nav_apps
     return env
 
 
@@ -46,3 +47,19 @@ NAV_APPS = (
     ("trainer", "Trainer", "/apps/trainer"),
     ("issues", "Studio", "/apps/issues"),
 )
+
+_VISIBLE_APPS = ContextVar("dieter_visible_apps", default=None)
+
+
+def set_visible_apps(app_ids=None):
+    """Limit the shared dock for an app-scoped pilot account during one request."""
+    return _VISIBLE_APPS.set(set(app_ids) if app_ids is not None else None)
+
+
+def reset_visible_apps(token):
+    _VISIBLE_APPS.reset(token)
+
+
+def nav_apps():
+    visible = _VISIBLE_APPS.get()
+    return NAV_APPS if visible is None else tuple(item for item in NAV_APPS if item[0] in visible)

@@ -1257,7 +1257,7 @@ class Database:
         return changed
 
     def share_recipe_library_with_all_users(self):
-        """Share every owned recipe record with every other user as view-only."""
+        """Share the legacy household library, excluding app-scoped Kitchen pilot accounts."""
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
@@ -1280,6 +1280,15 @@ class Database:
             WHERE recipe_components.user_id IS NOT NULL
             """
         )
+        if cursor.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_memberships'"
+        ).fetchone():
+            cursor.execute(
+                """DELETE FROM recipe_shares
+                   WHERE shared_with_user_id IN (
+                     SELECT user_id FROM app_memberships WHERE app = 'kitchen'
+                   )"""
+            )
         self._commit()
         self.close()
 
