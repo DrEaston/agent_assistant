@@ -1,9 +1,12 @@
 """Studio #146: stimulus-v1, on synthetic sessions only (no real data)."""
 
 import unittest
+import tempfile
 from datetime import date
+from pathlib import Path
 
-from apps.trainer import analysis, stimulus
+from apps.trainer import analysis, connector, rides, speed, stimulus
+from database import Database
 
 CS, TOP = 4.5, 8.0                     # m/s: a synthetic runner's critical speed and best 5 seconds
 RUN = {"critical_speed": CS, "top_speed": TOP, "max_hr": 190}
@@ -128,6 +131,48 @@ class StimulusHistoryTests(unittest.TestCase):
         out = stimulus.history([], "2026-12-12")
         self.assertEqual(out["windows"][7]["run"]["sessions"], 0)
         self.assertIsNone(out["windows"][42]["ride"]["aerobic_minutes"])
+
+
+class StoredStimulusTests(unittest.TestCase):
+    def setUp(self):
+        self.db = Database(str(Path(tempfile.mkdtemp()) / "stimulus.db"))
+        self.db.init()
+        self.user = self.db.create_user("stimulus@example.com", "Runner", "x", "admin")
+
+    @staticmethod
+    def streams(values, key):
+        return {"time": {"data": list(range(len(values)))}, key: {"data": values},
+                "distance": {"data": [i * 4 for i in range(len(values))]},
+                "heartrate": {"data": [150] * len(values)}, "latlng": {"data": []}}
+
+    def test_studio_146_reads_stored_runs_and_rides_without_combining_them(self):
+        run_values = [3.4] * 600 + [7.0] * 10
+        run_text = speed.pack(self.streams(run_values, "velocity_smooth"))
+        conn = speed.ensure(self.db)
+        conn.execute("INSERT INTO tr_run_speed (user_id, external_id, day, version, series, best5_mps, usual_mps) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                     (self.user, "run-1", "2026-12-10", speed.VERSION, run_text, 7.0, 3.4))
+
+        watts = [250] * 1201 + [900] * 6
+        ride_streams = self.streams(watts, "watts")
+        ride_streams["velocity_smooth"] = {"data": [8.0] * len(watts)}
+        ride_streams["cadence"] = {"data": [85] * len(watts)}
+        rides.keep(self.db, self.user, "ride-1", "2026-12-09", ride_streams)
+
+        result = stimulus.stored_history(self.db, self.user, today="2026-12-12", races={"5000": 1200})
+        self.assertEqual([s["modality"] for s in result["sessions"]], ["ride", "run"])
+        self.assertEqual(result["sessions"][0]["basis"], "power")
+        self.assertEqual(result["sessions"][1]["basis"], "speed")
+        week = result["history"]["windows"][7]
+        self.assertEqual((week["run"]["sessions"], week["ride"]["sessions"]), (1, 1))
+        self.assertNotIn("all", week)
+        self.assertNotIn("total", result)
+
+    def test_connector_tool_is_read_only_and_validates_date(self):
+        tool = connector.tools().tools["trainer_stimulus"]
+        self.assertTrue(tool.read_only)
+        with self.assertRaises(Exception):
+            connector.stimulus_history({"through": "not-a-date"})
 
 
 if __name__ == "__main__":
