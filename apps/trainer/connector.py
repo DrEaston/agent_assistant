@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from core.connector.tools import Tool, ToolError, ToolSet, site_url
 from database import get_current_user_id
 
-from . import activity_history, clock, coach, injuries, labels, plan, recovery, routes, runpage, shoes, source_policy, speed, strava
+from . import activity_history, clock, coach, injuries, labels, plan, recovery, routes, runpage, shoes, source_policy, speed, stimulus, strava
 
 CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools). Recovery check-ins: when you've asked how he's recovering
 (your first message in the conversation) and he answers, reply like a training partner: brief, warm, and ask one
@@ -546,6 +546,17 @@ def history_coverage(args):
     return result
 
 
+def stimulus_history(args):
+    """Versioned, unsummed stimulus dimensions from streams already stored by Trainer."""
+    user = _user()
+    through = args.get("through") or clock.today()
+    try:
+        through = through if isinstance(through, date) else date.fromisoformat(str(through))
+    except ValueError:
+        raise ToolError("through must look like 2026-12-12") from None
+    return stimulus.stored_history(routes._state["db"], user, today=through, races=_races())
+
+
 def tools():
     return ToolSet("trainer", [
         Tool("trainer_history_coverage", "Owned run history coverage",
@@ -582,6 +593,13 @@ def tools():
              "lined up on My coach would use), recent runs with their speed points, and his hardest efforts of 10+ "
              "minutes in the last year (for progression). weeks: how many weeks back (default 16).",
              speed_picture, {"weeks": {"type": "integer", "minimum": 4, "maximum": 52}}, read_only=True),
+        Tool("trainer_stimulus", "Aerobic, threshold and top-end stimulus history",
+             "Read stimulus-v1 from run and ride streams Trainer already stores. Returns separate 7- and 42-day "
+             "aerobic, threshold, severe and neuromuscular histories for each sport, plus session-level missing "
+             "coverage and measured anchors. It never combines dimensions or sports and does not fetch or save data. "
+             "through: optional history end date.", stimulus_history,
+             {"through": {"type": "string", "description": "A date like 2026-12-12; default today."}},
+             read_only=True),
         Tool("trainer_workout_paces", "Paces and speed points for a planned workout",
              "For a workout he hasn't run yet: his target time per rep from his own speed model (eased to fit that "
              "week's safe limits, as on My coach), the workout's speed points and near-sprint metres, and where it "

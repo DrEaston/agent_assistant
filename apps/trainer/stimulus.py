@@ -141,3 +141,82 @@ def history(sessions, today, windows=(7, 42)):
             per[modality] = entry
         out["windows"][days] = per
     return out
+
+
+def stored_history(db, user_id, today=None, races=None, windows=(7, 42)):
+    """Run stimulus-v1 over already-stored run and ride streams, without fetching or saving anything.
+
+    Anchors are recomputed from the measurements available on each session date. Run anchors use speed.py's
+    26-week critical-speed model. Ride anchors use the best 20-minute and 5-second power seen in stored rides in
+    the same 26-week window. Heart-rate fallback uses analysis.py's labelled working maximum. The returned session
+    rows make missing coverage inspectable; ``history`` remains separated by modality and dimension.
+    """
+    from . import analysis, rides, speed, strava
+
+    today = today or date.today()
+    today = today if isinstance(today, date) else date.fromisoformat(str(today))
+    longest = max(windows)
+    first = today - timedelta(days=longest - 1)
+    anchor_first = first - timedelta(weeks=speed.FIT_WEEKS)
+
+    run_rows = speed._rows(db, user_id, anchor_first, today)
+    speed.ensure(db)
+    stored_runs = db.connect().execute(
+        "SELECT external_id, day, series FROM tr_run_speed WHERE user_id = ? AND day BETWEEN ? AND ? ORDER BY day",
+        (user_id, first.isoformat(), today.isoformat())).fetchall()
+
+    rides.ensure(db)
+    stored_rides = db.connect().execute(
+        "SELECT external_id, day, series FROM tr_ride_series WHERE user_id = ? AND day BETWEEN ? AND ? ORDER BY day",
+        (user_id, anchor_first.isoformat(), today.isoformat())).fetchall()
+    ride_series = [(date.fromisoformat(r["day"]), rides.unpack(r["series"])) for r in stored_rides if r["series"]]
+
+    strava.Sync(db)._conn()  # ensure the imported-workout columns analysis.py reads exist on fresh databases
+    hr_rows = analysis._rows(db, user_id, date(today.year - 1, today.month, 1))
+    max_hr, hr_evidence = analysis._max_hr_evidence(hr_rows)
+    sessions = []
+    for row in stored_runs:
+        day = date.fromisoformat(row["day"])
+        series = speed.unpack(row["series"])
+        model = speed.model_at(run_rows, day, races=races)
+        anchors = {"critical_speed": model["cs"], "top_speed": model["vmax"], "max_hr": max_hr,
+                   "sources": {"critical_speed": "speed.model_at", "top_speed": "speed.model_at",
+                               "max_hr": hr_evidence["source"]}}
+        result = session("run", series.get("t"), speeds=series.get("v"), hrs=series.get("hr"), anchors=anchors)
+        sessions.append(dict(result, day=day.isoformat(), session_id=str(row["external_id"])))
+
+    for day, series in ride_series:
+        if day < first:
+            continue
+        available = [s for d, s in ride_series if day - timedelta(weeks=speed.FIT_WEEKS) < d <= day]
+        critical = max((_ride_best(s, 1200) or 0 for s in available), default=0) or None
+        peak = max((_ride_best(s, 5) or 0 for s in available), default=0) or None
+        anchors = {"critical_power": critical, "peak_power": peak, "max_hr": max_hr,
+                   "sources": {"critical_power": "rides.best_20_minute_power",
+                               "peak_power": "rides.best_5_second_power", "max_hr": hr_evidence["source"]}}
+        result = session("ride", series.get("t"), watts=series.get("w"), hrs=series.get("hr"), anchors=anchors)
+        sessions.append(dict(result, day=day.isoformat()))
+
+    sessions.sort(key=lambda row: (row["day"], row["modality"]))
+    return {"version": VERSION, "through": today.isoformat(), "sessions": sessions,
+            "history": history(sessions, today, windows=windows)}
+
+
+def _ride_best(series, seconds):
+    """Best time-weighted average over a complete power window; None when the stream is too short."""
+    from bisect import bisect_left
+
+    points = [(float(t), float(w)) for t, w in zip(series.get("t") or [], series.get("w") or []) if w is not None]
+    if not points or points[-1][0] - points[0][0] < seconds:
+        return None
+    times = [p[0] for p in points]
+    sums = [0.0]
+    for _, watts in points:
+        sums.append(sums[-1] + watts)
+    best = 0.0
+    for i, start in enumerate(times):
+        if points[-1][0] < start + seconds:
+            break
+        end = bisect_left(times, start + seconds, lo=i + 1)
+        best = max(best, (sums[end] - sums[i]) / (end - i))
+    return round(best) if best else None
