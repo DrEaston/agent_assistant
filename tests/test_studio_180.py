@@ -231,6 +231,80 @@ class FenceTests(_Setup):
         self.assertEqual(len(taken), len(set(taken)))  # no build handed to two slots
 
 
+class ClaimPauseFenceTests(_Setup):
+    """A build paused because an earlier build claimed its files can't be written back to working (coord #9)."""
+
+    def two_running(self, attempts=True):
+        self.two_slots()
+        for slot in ("pc/slot-1", "pc/slot-2"):
+            self.assertIsNone(self.work(slot, attempts=attempts, slots=2)["build"])
+        older, newer = self.start(), self.start()
+        first = self.work("pc/slot-1", attempts=attempts, slots=2)
+        second = self.work("pc/slot-2", attempts=attempts, slots=2)
+        self.assertEqual((first["build"], second["build"]), (older["id"], newer["id"]))
+        self.assertIsNotNone(self.builds.update(newer["id"], status="working", worker_id="pc/slot-2",
+                                                attempt=second.get("attempt", "")))
+        self.assertTrue(self.builds.declare_claims(newer["id"], ["core/shared.py"])["ok"])
+        return older, newer, second.get("attempt", "")
+
+    def test_studio_180_a_build_paused_for_a_claim_refuses_its_old_attempt(self):
+        older, newer, attempt = self.two_running()
+        self.builds.declare_claims(older["id"], ["core/shared.py"])  # the older build widens into the newer one's file
+        self.assertEqual(self.builds._row(newer["id"])["status"], "queued")
+        self.assertIn("paused", self.builds.fence(newer["id"], "pc/slot-2", attempt))
+        for call in ({"status": "working"}, {"status": "working", "progress": "still going"},
+                     {"status": "done", "reply": "Finished", "pull_request": 7}, {"status": "failed", "reply": "x"}):
+            self.assertIsNone(self.builds.update(newer["id"], worker_id="pc/slot-2", attempt=attempt, **call))
+        row = self.builds._row(newer["id"])
+        self.assertEqual(row["status"], "queued")
+        self.assertFalse(row.get("reply"))
+        self.assertFalse(row.get("pull_request"))
+
+    def test_studio_180_an_older_install_is_fenced_after_a_claim_pause_too(self):
+        older, newer, _ = self.two_running(attempts=False)
+        self.builds.declare_claims(older["id"], ["core/shared.py"])
+        self.assertIsNone(self.builds.update(newer["id"], status="working", worker_id="pc/slot-2"))
+        self.assertEqual(self.builds._row(newer["id"])["status"], "queued")
+
+    def test_studio_180_a_pause_racing_a_heartbeat_never_revives_the_build(self):
+        older, newer, attempt = self.two_running()
+        real = self.builds._touch_owned
+
+        def touch_then_pause(build, worker_id="", attempt=""):
+            ok = real(build, worker_id, attempt)  # the heartbeat passes its check ...
+            self.builds.declare_claims(older["id"], ["core/shared.py"])  # ... then the pause lands before its write
+            return ok
+
+        with mock.patch.object(self.builds, "_touch_owned", side_effect=touch_then_pause):
+            self.assertIsNone(self.builds.update(newer["id"], status="working", progress="on it",
+                                                 worker_id="pc/slot-2", attempt=attempt))
+        self.assertEqual(self.builds._row(newer["id"])["status"], "queued")
+
+    def test_studio_180_a_paused_build_moved_to_another_lane_refuses_the_codex_worker(self):
+        older, newer, attempt = self.two_running()
+        self.builds.declare_claims(older["id"], ["core/shared.py"])
+        self.db.connect().execute("UPDATE dieter_chat_builds SET model = 'claude' WHERE id = ?", (newer["id"],))
+        self.db._commit()
+        self.assertIn("another lane", self.builds.fence(newer["id"], "pc/slot-2", attempt))
+        self.assertIsNone(self.builds.update(newer["id"], status="working", worker_id="pc/slot-2", attempt=attempt))
+        self.assertEqual(self.builds._row(newer["id"])["status"], "queued")
+        self.assertIsNone(self.builds.fence(newer["id"]))  # a cloud run (no worker) is unaffected
+
+    def test_studio_180_the_next_attempt_owns_the_resumed_build_and_the_old_one_stays_out(self):
+        older, newer, attempt = self.two_running()
+        self.builds.declare_claims(older["id"], ["core/shared.py"])
+        self.assertIsNotNone(self.builds.update(older["id"], status="done", reply="Finished", worker_id="pc/slot-1",
+                                                attempt=self.builds._row(older["id"])["lease_token"]))
+        self.builds.claims.release(older["id"])
+        again = self.work("pc/slot-2", slots=2)
+        self.assertEqual(again["build"], newer["id"])
+        self.assertNotEqual(again["attempt"], attempt)
+        self.assertIsNotNone(self.builds.fence(newer["id"], "pc/slot-2", attempt))
+        self.assertIsNone(self.builds.fence(newer["id"], "pc/slot-2", again["attempt"]))
+        self.assertIsNotNone(self.builds.update(newer["id"], status="working", worker_id="pc/slot-2",
+                                                attempt=again["attempt"]))
+
+
 class FenceRouteTests(_Setup):
     """The worker's HTTP calls answer 409 with "lost" once the attempt lost the build; the worker then stops."""
 

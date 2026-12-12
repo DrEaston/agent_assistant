@@ -943,6 +943,13 @@ class Builds:
         build = self._row(build_id)
         if not build or build["status"] not in ("starting", "working"):
             return
+        with self._reservation_lock:  # queued first, atomically, so the paused attempt is fenced from here on (#180)
+            changed = self._conn().execute(
+                "UPDATE dieter_chat_builds SET status='queued', run_url='', updated_at=? WHERE id=? "
+                "AND status IN ('starting', 'working')", (time.time(), int(build_id))).rowcount
+            self.db._commit()
+        if not changed:
+            return  # it ended in the meantime
         if build["run_url"]:
             try:
                 self.cancel(build["run_url"], build.get("repo") or None)
@@ -954,7 +961,6 @@ class Builds:
             branch = ""
         if branch:
             self._save_work(build, branch, None, f"Paused: build {holder} holds {claim}. Carry on from this branch.")
-        self._set(build_id, status="queued", run_url="")
         self.claims.event(build_id, "wait", f"build {holder}: {claim}"[:280])
 
     def waiting_for(self, build_id):
@@ -1248,11 +1254,16 @@ class Builds:
     def fence(self, build_id, worker_id="", attempt=""):
         """None while this caller still owns the build, else why it doesn't. Only Codex builds a worker reserved are
         fenced; cloud runs and Duet's lease are unchanged. A worker without attempt tokens (an older install) passes
-        on its worker id alone until its build is taken back."""
+        on its worker id alone until its build is taken back. A build paused for another build's files (queued again)
+        or moved to another lane is refused too, so the old attempt can't write it back to working."""
         build = self._row(build_id)
-        if not build or build.get("model") != "codex" or not build.get("claimed_by_worker"):
+        if not build:
             return None
         worker_id, attempt = str(worker_id or "")[:100], str(attempt or "")[:100]
+        if worker_id and build.get("model") != "codex" and build["status"] in ("queued", "starting", "working"):
+            return "This build went to another lane; stop without changing anything."  # re-queued to Claude, say
+        if build.get("model") != "codex" or not build.get("claimed_by_worker"):
+            return None
         if worker_id and worker_id != build["claimed_by_worker"]:
             return "Another Codex slot has this build."
         token = str(build.get("lease_token") or "")
@@ -1260,6 +1271,8 @@ class Builds:
             return "This attempt no longer owns the build."
         if build["status"] == "stopped" and build.get("outcome") == LEASE_LOST:
             return "This build was taken back after its worker went quiet; stop without changing anything."
+        if build["status"] == "queued":  # paused for an earlier build's files, or waiting for its next attempt
+            return "This build was paused and will start again later; stop without changing anything."
         return None
 
     def revoke_stale_codex(self, user_id, now=None):
@@ -2532,7 +2545,12 @@ class Builds:
                 # continues it, instead of losing it and hoping the picker happens to choose the same item again.
                 fields["status"] = "queued"
                 handoff_to_codex = True
-        if fields:
+        if fields and build.get("model") == "codex" and owner:
+            with self._reservation_lock:  # rechecked with the write, so a pause or take-back in between wins (#180)
+                if self.fence(build_id, worker_id, attempt):
+                    return None
+                self._set(build_id, **fields)
+        elif fields:
             self._set(build_id, **fields)
         if reply and status != "failed":
             self._save_work(build, branch, pull_request, notes)
