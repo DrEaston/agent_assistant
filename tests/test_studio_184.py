@@ -326,5 +326,15 @@ class Studio184CorosClockTests(_Setup):
         self.assertEqual(downloaded, ["NEW"])
 
 
+class Studio184ScheduleTests(unittest.TestCase):
+    """Phase 4: deployments keep the shared clock frequent enough for prompt COROS intake."""
+
+    def test_studio_184_deploy_sets_notify_tick_to_every_15_minutes_in_phoenix(self):
+        workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "deploy.yml").read_text()
+        self.assertIn("gcloud scheduler jobs update http dieter-notify-tick", workflow)
+        self.assertIn('--schedule "*/15 * * * *"', workflow)
+        self.assertIn('--time-zone "America/Phoenix"', workflow)
+
+
 if __name__ == "__main__":
     unittest.main()
