@@ -25,7 +25,7 @@ import secrets
 import time
 import urllib.error
 import urllib.request
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from urllib.parse import urlencode
 
 from core import errors
@@ -36,6 +36,8 @@ API = "https://www.strava.com/api/v3"
 TOKEN_URL = "https://www.strava.com/oauth/token"
 AUTHORIZE_URL = "https://www.strava.com/oauth/authorize"
 DETAILS_PER_RUN = 20  # activity details fetched per pass, to stay well inside Strava's 15-minute limit
+HELD = "held for COROS"   # strava_deleted_at on a watch run's Strava copy waiting for COROS's copy (Studio #184)
+HOLD_HOURS = 3            # how long it waits; COROS and Strava got Dec 12's race within minutes of each other
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS tr_strava_sync (key TEXT PRIMARY KEY, value TEXT DEFAULT '')""",
@@ -47,7 +49,8 @@ SCHEMA = (
 )
 WORKOUT_COLUMNS = (("started_at_local", "TEXT DEFAULT ''"), ("strava_deleted_at", "TEXT DEFAULT ''"),
                    ("needs_detail", "INTEGER DEFAULT 0"), ("notes", "TEXT DEFAULT ''"),
-                   ("strava_external_id", "TEXT DEFAULT ''"), ("strava_raw_json", "TEXT DEFAULT '{}'"))
+                   ("strava_external_id", "TEXT DEFAULT ''"), ("strava_raw_json", "TEXT DEFAULT '{}'"),
+                   ("strava_held_until", "TEXT DEFAULT ''"))
 
 
 class StravaError(Exception):
@@ -360,7 +363,10 @@ class Sync:
         self.clear_broken(user_id)
         return fresh.get("access_token", "")
 
-    def _store(self, user_id, activity, detail=None, needs_detail=False):
+    def _store(self, user_id, activity, detail=None, needs_detail=False, hold=False):
+        """Put an activity in his log, or link it to COROS's copy of it. With `hold` (Studio #184) it is kept but
+        held: out of the log, with no speed points and no check-in, until COROS's copy replaces it or the wait ends
+        (release_held)."""
         source_policy.require("strava", "store")
         payload = strava_activity_import_payload(activity, detail)
         merged = {**(activity or {}), **(detail or {})}
@@ -370,14 +376,83 @@ class Sync:
             self._update_coros_labels(linked, payload, merged)
             self.db._commit()
             return
+        before = self._conn().execute(
+            "SELECT strava_deleted_at, strava_held_until FROM trainer_imported_workouts WHERE source = 'strava' AND "
+            "external_id = ? AND user_id = ?", (payload["external_id"], user_id)).fetchone()
         self.db.add_trainer_imported_workout(**payload, user_id=user_id)
+        if before is not None and before["strava_deleted_at"] == "replaced by COROS":   # COROS's copy won
+            gone, until = before["strava_deleted_at"], ""
+        elif hold:   # the wait starts when Strava first sends it; an edit on Strava doesn't restart it
+            gone = HELD
+            until = (before["strava_held_until"] if before is not None and before["strava_deleted_at"] == HELD
+                     and before["strava_held_until"] else
+                     (datetime.utcnow() + timedelta(hours=HOLD_HOURS)).isoformat(timespec="seconds"))
+        else:
+            gone, until = "", ""
         self._conn().execute(
-            "UPDATE trainer_imported_workouts SET started_at_local = ?, needs_detail = ?, strava_deleted_at = "
-            "CASE WHEN strava_deleted_at = 'replaced by COROS' THEN strava_deleted_at ELSE '' END "  # COROS's copy won
-            "WHERE source = 'strava' AND external_id = ? AND user_id = ?",
+            "UPDATE trainer_imported_workouts SET started_at_local = ?, needs_detail = ?, strava_deleted_at = ?, "
+            "strava_held_until = ? WHERE source = 'strava' AND external_id = ? AND user_id = ?",
             (str(merged.get("start_date_local") or merged.get("start_date") or "")[:19], 1 if needs_detail else 0,
-             payload["external_id"], user_id))
+             gone, until, payload["external_id"], user_id))
         self.db._commit()
+
+    def _hold(self, user_id, activity):
+        """Studio #184: a new activity his COROS watch recorded waits for COROS's own copy. True when COROS is
+        connected, the activity came from a COROS watch (its device, or COROS has listed an activity starting within
+        five minutes of it), and it isn't already in his log (a copy already released stays released)."""
+        from . import coros
+
+        client = coros.Coros(self.db)
+        if not client.connected(user_id):
+            return False
+        before = self._conn().execute(
+            "SELECT strava_deleted_at, strava_held_until FROM trainer_imported_workouts WHERE source = 'strava' AND "
+            "external_id = ? AND user_id = ?", (str(activity.get("id") or ""), user_id)).fetchone()
+        if before is not None:
+            return before["strava_deleted_at"] == HELD and \
+                (before["strava_held_until"] or "") > datetime.utcnow().isoformat(timespec="seconds")
+        if from_coros(activity):
+            return True
+        start = str(activity.get("start_date_local") or "")[:19]
+        return bool(start) and bool(client._conn().execute(
+            "SELECT 1 FROM tr_coros_activities WHERE user_id = ? AND started_at != '' AND "
+            "abs(strftime('%s', started_at) - strftime('%s', ?)) <= 300 LIMIT 1", (user_id, start)).fetchone())
+
+    def held(self, user_id):
+        """His Strava copies still waiting for COROS (newest first)."""
+        return [dict(r) for r in self._conn().execute(
+            "SELECT * FROM trainer_imported_workouts WHERE user_id = ? AND source = 'strava' AND strava_deleted_at = ? "
+            "ORDER BY started_at_local DESC", (user_id, HELD)).fetchall()]
+
+    def release_held(self, user_id, now=None):
+        """Studio #184 / #107: held Strava copies whose wait is over (or all of them, once COROS isn't connected) go
+        into his log as before, speed points included. Copies COROS replaced were already taken out. Returns how many
+        were released."""
+        from . import coros
+
+        now = (now or datetime.utcnow()).isoformat(timespec="seconds")
+        connected = coros.Coros(self.db).connected(user_id)
+        rows = [r for r in self.held(user_id) if not connected or (r["strava_held_until"] or "") <= now]
+        for row in rows:
+            self._conn().execute("UPDATE trainer_imported_workouts SET strava_deleted_at = '', strava_held_until = '' "
+                                 "WHERE id = ?", (row["id"],))
+        if not rows:
+            return 0
+        self.db._commit()
+        for row in rows:
+            if not (row["workout_category"] or "").startswith("run"):
+                continue
+            try:
+                analyzer = self.speed_analyzer
+                if analyzer is None:
+                    from . import speed
+                    analyzer = speed.analyze
+                analyzer(self, user_id, row["external_id"], row["started_at_local"] or row["started_at"])
+            except StravaError as exc:   # speed.fill reads it later
+                print(f"Warning: couldn't read speed for run {row['external_id']}: {exc}")
+        from . import baseline
+        baseline.refresh(self.db, user_id)
+        return len(rows)
 
     def _matching_coros(self, user_id, start_local, activity_type):
         """Closest COROS copy of the same sport within five minutes."""
@@ -428,8 +503,12 @@ class Sync:
             return "marked deleted"
         detail = self.call(f"{API}/activities/{event['object_id']}?include_all_efforts=false", token=self._token(user))
         # Never skipped (Studio #120): _store links it to COROS's copy when that's already in the log, and
-        # otherwise keeps Strava's; COROS's copy replaces it when it arrives (coros.bring_in).
-        self._store(user, detail, detail)
+        # otherwise keeps Strava's; COROS's copy replaces it when it arrives (coros.bring_in). A watch run's copy is
+        # held until then (Studio #184): no speed points and no check-in from it unless COROS never sends its own.
+        hold = self._hold(user, detail)
+        self._store(user, detail, detail, hold=hold)
+        if hold:
+            return "held for COROS"
         if classify_strava_workout(detail.get("sport_type") or detail.get("type"), detail.get("name")).startswith("run"):
             if self.speed_analyzer is None:
                 from . import speed  # strides: read the run's speed stream now, while it's new

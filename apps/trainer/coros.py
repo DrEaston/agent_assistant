@@ -16,8 +16,8 @@ OAuth client of it:
 From the moment he connects, COROS is where new activities come from: each pass lists the last two weeks, and
 every activity that started after he connected is fetched as a FIT file, read (fit.py) and put in his log
 (source 'coros') with its speed analysis, the same as a Strava run. Strava then stops adding what his COROS watch
-recorded (strava.Sync.handle) but still brings in everything else, like Zwift rides; everything already in the log
-stays. FIT files are kept as files (core/media's Blobs: a local
+recorded (strava.Sync.handle holds a watch run's Strava copy until COROS's arrives, and lets it in only if COROS never
+sends one, Studio #184) but still brings in everything else, like Zwift rides; everything already in the log stays. FIT files are kept as files (core/media's Blobs: a local
 folder plus Cloud Storage), not in the database. "Test with my latest run" reads his newest COROS run without
 adding it and compares it with the same run from Strava.
 """
@@ -762,15 +762,15 @@ def sport_family(kind):
 
 
 def strava_copy(db, user_id, local, activity_type=""):
-    """The same activity in his log from Strava (starting within 5 minutes of `local`), or None."""
+    """The same activity from Strava (starting within 5 minutes of `local`), in his log or held for COROS, or None."""
     from . import strava
 
     strava.Sync(db)._conn()  # the log's started_at_local column
     rows = db.connect().execute(
         "SELECT * FROM trainer_imported_workouts WHERE user_id = ? AND source = 'strava' AND "
-        "COALESCE(strava_deleted_at, '') = '' AND abs(strftime('%s', started_at_local) - strftime('%s', ?)) <= 300 "
-        "ORDER BY abs(strftime('%s', started_at_local) - strftime('%s', ?))",
-        (user_id, local.isoformat(timespec="seconds"), local.isoformat(timespec="seconds"))).fetchall()
+        "COALESCE(strava_deleted_at, '') IN ('', ?) AND "
+        "abs(strftime('%s', started_at_local) - strftime('%s', ?)) <= 300 ORDER BY abs(strftime('%s', started_at_local) - strftime('%s', ?))",
+        (user_id, strava.HELD, local.isoformat(timespec="seconds"), local.isoformat(timespec="seconds"))).fetchall()
     wanted = sport_family(activity_type)
     return next((row for row in rows if wanted and sport_family(row["activity_type"]) == wanted), None)
 
@@ -786,7 +786,8 @@ def _take_over(db, user_id, old, new_id):
         except Exception:  # a table that doesn't exist yet has nothing to move
             pass
     conn.execute("DELETE FROM tr_run_speed WHERE user_id = ? AND external_id = ?", (user_id, old["external_id"]))
-    conn.execute("UPDATE trainer_imported_workouts SET strava_deleted_at = ? WHERE id = ?", (REPLACED, old["id"]))
+    conn.execute("UPDATE trainer_imported_workouts SET strava_deleted_at = ?, strava_held_until = '' WHERE id = ?",
+                 (REPLACED, old["id"]))
 
 
 def add_to_log(db, user_id, label_id, name, run, replaces=None):

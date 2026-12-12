@@ -118,6 +118,10 @@ def tick(user_id):
         coros_client().sync(user_id, force=True)
     except Exception as exc:
         print(f"Warning: Trainer tick couldn't read COROS: {exc!r}")
+    try:   # Studio #184: a watch run's Strava copy COROS never sent goes into the log once its wait is over
+        sync().release_held(user_id)
+    except Exception as exc:
+        print(f"Warning: Trainer tick couldn't release held Strava runs: {exc!r}")
     check_in()
 
 
@@ -171,6 +175,7 @@ def _catch_up(user_id, limit):
         try:   # COROS has no push: new activities are fetched when Trainer or Today opens
             if user_id:
                 coros_client().sync(user_id)
+                sync().release_held(user_id)   # Studio #184: after COROS has had its look
         except Exception as exc:
             print(f"Warning: COROS catch-up failed: {exc!r}")
     finally:

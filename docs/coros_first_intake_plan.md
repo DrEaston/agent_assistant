@@ -29,9 +29,13 @@ after the watch syncs, without him opening a page.
    at separate times that day it asks for the start time.
 2. **Hold Strava copies of watch runs.** A Strava activity recorded on a COROS watch (its device name, or a start and
    distance matching a COROS run) is kept but marked held: no speed points, no check-in, not in the log. When the COROS
-   copy arrives it takes over as today (`coros.bring_in`). If none has arrived after the waiting period (about 3 hours;
-   tuned from the lag seen in `tr_coros_activities`), the held copy is released and processed as before (Studio #107).
-   Activities COROS never records (Zwift and the like) are not held.
+   copy arrives it takes over as today (`coros.bring_in`). If none has arrived after the waiting period (3 hours,
+   `strava.HOLD_HOURS`: on Dec 12 COROS listed the race runs at 15:54 UTC and Strava sent them at 15:54-15:56 UTC, so
+   the two arrive together once the watch syncs and 3 hours leaves room for hourly passes), the held copy is released
+   and processed as before (Studio #107) by the Trainer tick or a page view's catch-up (`Sync.release_held`).
+   Activities COROS never records (Zwift and the like) are not held, and nothing is held while COROS isn't connected.
+   Held copies are kept with `strava_deleted_at = 'held for COROS'` and `strava_held_until`, so every part of Trainer
+   that already leaves out deleted and replaced copies leaves them out too.
 3. **COROS on a schedule.** `/cron/notify-tick` runs a COROS pass for every connected user inside the time budget,
    oldest-checked first, and new activities go to the front of the FIT budget ahead of #153's history backfill. The
    page-view pass stays as a fallback. The same tick releases held Strava copies whose wait is over. Everything else
