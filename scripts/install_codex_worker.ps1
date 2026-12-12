@@ -3,7 +3,8 @@
 # Cloud (dieter-build-token) when gcloud is signed in, or asks you to paste it.
 # Needs: Python, git, gh (signed in) and Codex (the desktop app or the CLI, signed in with ChatGPT) on this PC.
 # Run it with:  powershell -ExecutionPolicy Bypass -File scripts\install_codex_worker.ps1
-param([switch]$Interactive, [string]$DeviceToken = "")
+# Two builds side by side on this PC (Studio #175): add -Slots 2. Dieter still decides when the second slot works.
+param([switch]$Interactive, [string]$DeviceToken = "", [int]$Slots = 1)
 $ErrorActionPreference = "Stop"
 $home_dir = Join-Path $env:LOCALAPPDATA "Dieter"
 New-Item -ItemType Directory -Force $home_dir | Out-Null
@@ -64,11 +65,13 @@ $repoJson = $approvedRepos | ConvertTo-Json -Compress
 
 $launcher = Join-Path $home_dir "run_codex_worker.ps1"
 $interactiveMode = if ($Interactive) { "1" } else { "0" }
+$slotCount = [Math]::Max(1, [Math]::Min(2, $Slots))
 @"
 `$env:DIETER_BUILD_TOKEN = (& "$home_dir\read_token.ps1")
 `$env:DIETER_LOCAL_REPOS = '$repoJson'
 try { `$env:DIETER_DEVICE_TOKEN = (& "$home_dir\read_device_token.ps1") } catch { Remove-Item Env:DIETER_DEVICE_TOKEN -ErrorAction SilentlyContinue }
 `$env:DIETER_CODEX_INTERACTIVE = "$interactiveMode"
+`$env:DIETER_CODEX_SLOTS = "$slotCount"
 & "$python" "$worker"
 "@ | Set-Content $launcher -Encoding UTF8
 
@@ -89,7 +92,7 @@ $runningWorkers = @(Get-CimInstance Win32_Process | Where-Object {
   $_.CommandLine -and $_.CommandLine.Contains("codex_build_worker.py") -and $_.ProcessId -ne $PID
 })
 if ($runningWorkers.Count) {
-  $activeBuild = Test-Path (Join-Path $home_dir "codex-worker-build-active")
+  $activeBuild = Test-Path (Join-Path $home_dir "codex-worker-build-active*")
   if ($activeBuild) {
     Write-Warning "A Codex build is running. Reinstalling now will cut it off; Dieter will retry it."
   } else {
@@ -106,7 +109,7 @@ $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Days 0) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName "Dieter Codex worker" -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName "Dieter Codex worker"
-Write-Host "Installed. It starts when you sign in. Log: $home_dir\codex-worker.log"
+Write-Host "Installed with $slotCount slot(s). It starts when you sign in. Log: $home_dir\codex-worker.log"
 if ($mcpError) {
   Write-Host "Dieter MCP still needs setup. Rerun: `"$codex`" mcp add dieter --url https://askdieter.ai/mcp --bearer-token-env-var DIETER_DEVICE_TOKEN"
 }

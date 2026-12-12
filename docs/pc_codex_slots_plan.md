@@ -68,6 +68,8 @@ Treat a slot, not a machine, as the lane, and keep a bounded number of slots per
 3. **Worker slots.** `DIETER_CODEX_SLOTS`, slot threads, per-slot clone, marker and `worker_id`, and the installer
    passing the setting through. Tests with a fake runner: two slots never share a clone or worktree, each heartbeat
    carries its own slot id, and one slot's crash doesn't stop the other.
+   Built in Dieter build 465 (`tests/test_codex_worker.py`, `CodexSlotWorkerTests`): the installer takes `-Slots 2`,
+   and a one-slot worker checks in exactly as before.
 4. **Install and show it working (on his PC).** Re-run `install_codex_worker.ps1` with two slots (the worker is a
    copied file, so a merge alone doesn't update it), raise the slots setting to 2, and watch two independent
    eligible builds run together, with the slot list showing both. This needs a session on his PC; the cloud lanes

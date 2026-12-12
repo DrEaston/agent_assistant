@@ -1,6 +1,7 @@
 """The Codex build worker's command lines and clean-up, with Codex and Dieter faked (Studio #72, step 3)."""
 
 import importlib.util
+import io
 import json
 import os
 import tempfile
@@ -316,3 +317,111 @@ class WorkerTests(unittest.TestCase):
                 raise OSError("x")
             self.assertEqual(worker.collect_usage(boom), "failed")
         self.assertEqual(calls[0][-1], "--codex")
+
+
+class CodexSlotWorkerTests(unittest.TestCase):
+    """Two slots in one worker process (Studio #175, docs/pc_codex_slots_plan.md, step 3)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        root = Path(self.tmp.name)
+        for name, value in (("HOME", root), ("CLONE", root / "codex-clone"), ("LOG", root / "w.log")):
+            p = mock.patch.object(worker, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        for p in (mock.patch.dict(os.environ, {"DIETER_CODEX": "codex", "DIETER_CODEX_SLOTS": "2"}),
+                  mock.patch.object(worker.socket, "gethostname", return_value="Kitchen-PC"),
+                  mock.patch.object(worker, "heartbeat", self.beat)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.calls, self.beats = [], []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def beat(self, number, token, stop, every=60, post=None, worker=None):
+        self.beats.append((number, worker))
+
+    def runner(self, seen_markers=None):
+        def run(cmd, cwd, env=None, **kw):
+            self.calls.append((cmd, Path(cwd)))
+            if seen_markers is not None:
+                seen_markers.append({n: worker.build_marker(n).exists() for n in (1, 2)})
+            if cmd[:3] == ["git", "worktree", "add"]:
+                wt = Path(cmd[-2])
+                (wt / "docs").mkdir(parents=True)
+                (wt / "docs" / "build_prompt.md").write_text("intro\n\n---\n\nDo the build.\n")
+            if cmd[0] == "codex":
+                (Path(cmd[cmd.index("-C") + 1]) / ".dieter-reply.json").write_text("{}")
+            return Done()
+        return run
+
+    def test_studio_175_slot_count_is_one_or_two(self):
+        for value, expected in (("", 1), ("1", 1), ("2", 2), ("5", 2), ("0", 1), ("two", 1)):
+            with mock.patch.dict(os.environ, {"DIETER_CODEX_SLOTS": value}):
+                self.assertEqual(worker.slot_count(), expected, value)
+
+    def test_studio_175_each_slot_checks_in_with_its_own_id_and_the_slot_count(self):
+        self.assertEqual(worker.capabilities(1)["worker_id"], "kitchen-pc/slot-1")
+        self.assertEqual(worker.capabilities(2)["worker_id"], "kitchen-pc/slot-2")
+        self.assertEqual(worker.capabilities(2)["slots"], 2)
+        self.assertEqual(worker.capabilities()["worker_id"], "kitchen-pc")  # one-slot workers report as before
+        self.assertNotIn("slots", worker.capabilities())
+
+    def test_studio_175_two_slots_never_share_a_clone_worktree_or_marker(self):
+        markers = []
+        with mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "t"}):
+            self.assertEqual(worker.build(31, self.runner(markers), "t", slot=1), "replied")
+            during_first = [m for m in markers if any(m.values())]
+            markers.clear()
+            self.assertEqual(worker.build(32, self.runner(markers), "t", slot=2), "replied")
+        adds = [(cmd[-2], cwd) for cmd, cwd in self.calls if cmd[:3] == ["git", "worktree", "add"]]
+        self.assertEqual(len(adds), 2)
+        (wt1, clone1), (wt2, clone2) = adds
+        self.assertNotEqual(wt1, wt2)
+        self.assertEqual(clone1.name, "codex-clone-slot-1")
+        self.assertEqual(clone2.name, "codex-clone-slot-2")
+        self.assertTrue(during_first and all(m == {1: True, 2: False} for m in during_first))
+        self.assertTrue(any(m == {1: False, 2: True} for m in markers))
+        self.assertFalse(worker.build_marker(1).exists() or worker.build_marker(2).exists())
+
+    def test_studio_175_each_heartbeat_and_api_call_carries_its_own_slot_id(self):
+        with mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "t"}):
+            worker.build(41, self.runner(), "t", slot=2)
+        self.assertEqual(self.beats, [(41, "kitchen-pc/slot-2")])
+        sent = []
+
+        def open_request(request, timeout):
+            sent.append(json.loads(request.data))
+            return io.BytesIO(b"{}")
+
+        with mock.patch.object(worker.urllib.request, "urlopen", open_request):
+            worker.build_api(41, "t", body={"status": "working"}, worker=worker.worker_id(2))
+            worker.build_api(41, "t", body={"status": "working"})
+        self.assertEqual([s["worker_id"] for s in sent], ["kitchen-pc/slot-2", "kitchen-pc"])
+
+    def test_studio_175_one_slots_crash_does_not_stop_the_other(self):
+        stop = worker.threading.Event()
+        seen = {1: 0, 2: 0}
+
+        def once(slot):
+            seen[slot] += 1
+            if sum(seen.values()) >= 6:
+                stop.set()
+            if slot == 1:
+                raise RuntimeError("slot 1 broke")
+            return None
+
+        threads = worker.start_slots(2, stop, target=lambda slot, ev: worker.slot_loop(slot, ev, once, pause=0.01))
+        for thread in threads.values():
+            thread.join(5)
+        self.assertFalse(any(t.is_alive() for t in threads.values()))
+        self.assertGreaterEqual(seen[1], 2)  # slot 1 kept going after its crash
+        self.assertGreaterEqual(seen[2], 1)
+        self.assertIn("slot 1: error RuntimeError", worker.LOG.read_text())
+
+    def test_studio_175_the_installer_passes_the_slot_count_and_sees_every_slots_marker(self):
+        text = (Path(__file__).parent.parent / "scripts" / "install_codex_worker.ps1").read_text()
+        self.assertIn("[int]$Slots = 1", text)
+        self.assertIn("DIETER_CODEX_SLOTS", text)
+        self.assertIn('"codex-worker-build-active*"', text)
