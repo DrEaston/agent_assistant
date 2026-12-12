@@ -14,6 +14,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import threading
+import time
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -111,18 +112,33 @@ def tick(user_id):
         speed.fill(s, user_id, limit=5)
     except Exception as exc:
         print(f"Warning: Trainer tick couldn't read new runs: {exc!r}")
-    try:   # Studio #120: events an older build skipped go back in; COROS is looked at every hour, not on page views
+    try:   # Studio #120: events an older build skipped go back in
         s = sync()
         if s.requeue_skipped():
             s.process(10)
-        coros_client().sync(user_id, force=True)
     except Exception as exc:
-        print(f"Warning: Trainer tick couldn't read COROS: {exc!r}")
-    try:   # Studio #184: a watch run's Strava copy COROS never sent goes into the log once its wait is over
-        sync().release_held(user_id)
-    except Exception as exc:
-        print(f"Warning: Trainer tick couldn't release held Strava runs: {exc!r}")
+        print(f"Warning: Trainer tick couldn't requeue runs: {exc!r}")
     check_in()
+
+
+def coros_clock_tick(budget_seconds=60, monotonic=time.monotonic):
+    """Check every connected COROS account, oldest first, without starting work beyond the request budget."""
+    client = coros_client()
+    deadline = monotonic() + budget_seconds
+    checked = 0
+    for user_id in client.connected_users():
+        if monotonic() >= deadline:
+            break
+        token = set_current_user_id(user_id)
+        try:
+            client.sync(user_id, force=True)
+            sync().release_held(user_id)
+            checked += 1
+        except Exception as exc:
+            print(f"Warning: Trainer clock couldn't check COROS for user {user_id}: {exc!r}")
+        finally:
+            reset_current_user_id(token)
+    return checked
 
 
 def today():

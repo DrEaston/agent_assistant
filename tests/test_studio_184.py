@@ -272,5 +272,59 @@ class Studio184HoldTests(unittest.TestCase):
         self.assertEqual(self.in_log(), {"Morning Run", "Zwift - Watopia"})
 
 
+class Studio184CorosClockTests(_Setup):
+    """Phase 3: the clock reaches connected people fairly and reserves the FIT budget for new activities."""
+
+    def connect(self, user_id, checked_at=None):
+        client = coros.Coros(self.db)
+        client._conn().execute("INSERT INTO tr_coros_tokens (user_id, access_token, refresh_token) "
+                               "VALUES (?, 'a', 'r')", (user_id,))
+        self.db._commit()
+        if checked_at is not None:
+            client.put(f"pass_at_{user_id}", checked_at)
+        return client
+
+    def test_studio_184_coros_clock_checks_oldest_connected_people_until_its_budget(self):
+        newer = self.db.create_user("newer@example.test", "Newer", "x")
+        client = self.connect(self.user, checked_at=20)
+        self.connect(newer, checked_at=10)
+        seen = []
+        fake = mock.Mock()
+        fake.connected_users.return_value = client.connected_users()
+        fake.sync.side_effect = lambda user_id, force=False: seen.append((user_id, force))
+        moments = iter((0, 0, 61))
+        saved = dict(routes._state)
+        routes._state.update({"db": self.db})
+        try:
+            with mock.patch.object(routes, "coros_client", return_value=fake), \
+                    mock.patch.object(routes, "sync") as strava_sync:
+                checked = routes.coros_clock_tick(budget_seconds=60, monotonic=lambda: next(moments))
+        finally:
+            routes._state.clear()
+            routes._state.update(saved)
+        self.assertEqual((checked, seen), (1, [(newer, True)]))
+        strava_sync.return_value.release_held.assert_called_once_with(newer)
+
+    def test_studio_184_new_coros_activity_uses_fit_budget_before_history(self):
+        client = self.connect(self.user)
+        client.put(f"since_{self.user}", "2026-12-01T00:00:00")
+        conn = client._conn()
+        conn.execute("INSERT INTO tr_coros_activities (user_id,label_id,sport_type,day) "
+                     "VALUES (?, 'OLD', 100, '2026-11-01')", (self.user,))
+        conn.execute("INSERT INTO tr_coros_activities (user_id,label_id,sport_type,day) "
+                     "VALUES (?, 'NEW', 100, '2026-12-12')", (self.user,))
+        self.db._commit()
+        downloaded = []
+        run = {"sport": 1, "sub_sport": 0, "start": datetime(2026, 12, 12, tzinfo=timezone.utc),
+               "local_offset": 0, "moving_s": 60, "elapsed_s": 60, "distance_m": 100,
+               "ascent_m": 0, "avg_hr": 100, "max_hr": 110, "records": []}
+        with mock.patch.object(client, "_ensure_history"), mock.patch.object(client, "list_window"), \
+                mock.patch.object(client, "history_left", return_value=False), \
+                mock.patch.object(client, "_download", side_effect=lambda user, row: (downloaded.append(row["label_id"]), run)[1]), \
+                mock.patch.object(coros, "add_to_log"):
+            client.bring_in(self.user, limit=1, today=DAY)
+        self.assertEqual(downloaded, ["NEW"])
+
+
 if __name__ == "__main__":
     unittest.main()

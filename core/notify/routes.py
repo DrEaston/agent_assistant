@@ -17,7 +17,7 @@ from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
 from . import push as push_module
-from .store import NotifyStore, ticks
+from .store import NotifyStore, clock_ticks, ticks
 
 APP = {"id": "notifications", "title": "For you", "nav_label": "For you", "accent": "today"}
 CRON_HEADER = "X-Dieter-Cron"
@@ -113,6 +113,11 @@ def notify_tick(request: Request):
 
 def run_tick():
     """Every person with push on: the apps' ticks, then the pushes that are due."""
+    for app, fn in clock_ticks():
+        try:
+            fn()
+        except Exception as exc:  # one app's trouble never stops notifications
+            print(f"Warning: {app} clock tick failed: {exc!r}")
     ran = 0
     for user_id in push().users():
         token = set_current_user_id(user_id)

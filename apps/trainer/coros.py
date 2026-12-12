@@ -617,7 +617,8 @@ class Coros:
         rows = conn.execute(
             "SELECT * FROM tr_coros_activities WHERE user_id = ? AND fit_error = '' AND "
             "(fit_at = '' OR started_at = '' OR day = '' OR started_at < '2000') "
-            "ORDER BY CASE WHEN day = '' THEN 0 ELSE 1 END DESC, day DESC", (user_id,)).fetchall()
+            "ORDER BY CASE WHEN day = '' THEN 0 WHEN day >= ? THEN 1 ELSE 2 END, day DESC",
+            (user_id, cutoff[:10])).fetchall()
         added = 0
         for row in rows[:max(0, room)]:
             try:
@@ -714,6 +715,14 @@ class Coros:
     def due(self, user_id):
         """Connected and not looked at for PASS_EVERY: the next page should start a look (sync)."""
         return self.connected(user_id) and time.time() - float(self.get(f"pass_at_{user_id}") or 0) >= PASS_EVERY
+
+    def connected_users(self):
+        """Connected people, least recently checked first so an interrupted clock pass resumes fairly."""
+        rows = self._conn().execute(
+            "SELECT t.user_id, COALESCE(CAST(s.value AS REAL), 0) AS checked_at FROM tr_coros_tokens t "
+            "LEFT JOIN tr_coros_sync s ON s.key = 'pass_at_' || t.user_id "
+            "WHERE t.access_token != '' OR t.refresh_token != '' ORDER BY checked_at, t.user_id").fetchall()
+        return [row["user_id"] for row in rows]
 
     def sync(self, user_id, force=False):
         """One pass (at most every PASS_EVERY unless forced): bring in new activities. Errors are kept, not raised."""
