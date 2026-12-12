@@ -9,6 +9,27 @@ from .cookbooks import CookbookStore
 from .shopping import router as shopping
 
 
+class KitchenToolSet(ToolSet):
+    """Keep app-scoped pilot accounts out after Kitchen access is removed."""
+
+    def _allowed(self, user):
+        from core.invitations import Invitations
+
+        user_id = (user or {}).get("id")
+        if not user_id:
+            return True
+        memberships = Invitations(shopping._state["db"])
+        return not memberships.is_pilot_user(user_id) or memberships.is_active("kitchen", user_id)
+
+    def list(self, user=None):
+        return super().list(user) if self._allowed(user) else []
+
+    def call(self, name, arguments, user=None):
+        if not self._allowed(user):
+            raise ToolError("This account no longer has Kitchen access.")
+        return super().call(name, arguments, user)
+
+
 def _list(list_id):
     grocery_list = shopping.store().get_list(whole_number(list_id, "list_id"))
     if not grocery_list:
@@ -249,7 +270,7 @@ LIST_ID = {"list_id": {"type": "integer", "description": "From kitchen_list_shop
 
 
 def tools():
-    return ToolSet("kitchen", [
+    return KitchenToolSet("kitchen", [
         Tool("kitchen_list_shopping_lists", "Shopping lists",
              "The person's Kitchen shopping lists, "
              "newest first, with how many items are left.", list_lists,

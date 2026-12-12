@@ -737,6 +737,11 @@ def passcode_coach_allowed(request):
 # Runners (friends invited to Dieter Trainer, apps/trainer/invites.py) open Trainer and nothing else of the household's
 # Dieter: no Kitchen, Assistant, Music, Studio, Today or household Ask Dieter.
 RUNNER_PATHS = ("/apps/trainer", "/trainer", "/privacy", "/logout", "/login", "/join/", "/static/", "/favicon.ico")
+PILOT_COMMON_PATHS = ("/logout", "/login", "/join/", "/static/", "/favicon.ico")
+PILOT_APP_PATHS = {
+    "kitchen": ("/apps/recipes", "/api/recipes"),
+    "trainer": ("/apps/trainer", "/trainer"),
+}
 
 
 def is_runner(user):
@@ -821,6 +826,7 @@ async def load_authenticated_user(request: Request, call_next):
     request.state.coach_signed_in = bool(coach_user and is_passcode_coach(coach_user))
     request.state.current_user = dict(user) if user else None
     user_token = set_current_user_id(user["id"] if user else None)
+    nav_token = None
     try:
         shared_recipe = re.fullmatch(r"/thanksgiving/menu/\d+", path) and request.method in ("GET", "HEAD")
         # Trainer's calendar feed: calendar apps can't sign in; the long secret in the link is the key.
@@ -838,9 +844,23 @@ async def load_authenticated_user(request: Request, call_next):
             if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
                 return JSONResponse({"detail": "Runner accounts open Dieter Trainer only."}, status_code=403)
             return RedirectResponse(url="/apps/trainer", status_code=303)
+        memberships = named_invitations.Invitations(db) if user else None
+        pilot_apps = memberships.apps_for_user(user["id"]) if memberships and memberships.is_pilot_user(user["id"]) else None
+        if pilot_apps is not None:
+            nav_token = core_ui.set_visible_apps(pilot_apps)
+            allowed = path.startswith(PILOT_COMMON_PATHS) or any(
+                path.startswith(prefix) for app_name in pilot_apps for prefix in PILOT_APP_PATHS[app_name]
+            )
+            if not allowed and not shared_recipe:
+                landing = "/apps/recipes" if "kitchen" in pilot_apps else "/apps/trainer"
+                if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
+                    return JSONResponse({"detail": "This account does not have access to that app."}, status_code=403)
+                return RedirectResponse(url=landing, status_code=303)
         response = await call_next(request)
         return response
     finally:
+        if nav_token is not None:
+            core_ui.reset_visible_apps(nav_token)
         reset_current_user_id(user_token)
 
 
@@ -5694,7 +5714,7 @@ def join_form(request: Request, token: str, name: str = Form(""), email: str = F
             if not existing:
                 db.update_user_status(user_id, "disabled")
             return trainer_routes.join_page(token, None, error=str(exc), app=named["app"], named=True)
-        return create_login_response(user_id, "/apps/kitchen" if accepted["app"] == "kitchen"
+        return create_login_response(user_id, "/apps/recipes" if accepted["app"] == "kitchen"
                                      else "/apps/trainer/welcome")
     invites = trainer_invites.Invites(db)
     invite = invites.find(token)
@@ -6981,8 +7001,13 @@ def recipe_app_page_context(request: Request, recipe_app, extra_context=None):
     return context
 
 
-def kitchen_library_meals(recipe_app):
-    meals = filter_public_complete_meals(recipe_app["complete_meals"])
+def kitchen_library_meals(recipe_app, user_id=None):
+    user_id = get_current_user_id() if user_id is None else user_id
+    cookbook = CookbookStore(db)
+    meals = [
+        meal for meal in filter_public_complete_meals(recipe_app["complete_meals"])
+        if user_id is None or cookbook.can_view("meal", meal["id"], user_id)
+    ]
     return sorted(meals, key=lambda m: (m.get("updated_at") or m.get("created_at") or ""), reverse=True)
 
 
@@ -6990,7 +7015,7 @@ def kitchen_library_meals(recipe_app):
 def kitchen_week_page(request: Request):
     """Kitchen: this week's plan, the shopping list, recent recipes."""
     recipe_app = get_recipe_app_context()
-    meals = kitchen_library_meals(recipe_app)
+    meals = kitchen_library_meals(recipe_app, request.state.current_user["id"])
     shopping_lists = _quietly("shopping lists", lambda: shopping.active_summaries(1), [])
     return kitchen_pages.week_page(
         planned=planned_meal_rows(),
@@ -7001,42 +7026,44 @@ def kitchen_week_page(request: Request):
     )
 
 
-def _proposal_meals(proposal):
-    by_id = {int(m["id"]): m for m in kitchen_library_meals(get_recipe_app_context())}
+def _proposal_meals(proposal, user_id=None):
+    by_id = {int(m["id"]): m for m in kitchen_library_meals(get_recipe_app_context(), user_id)}
     return [{"id": meal_id, "title": by_id[meal_id].get("display_title") or by_id[meal_id].get("title") or "Meal"}
             for meal_id in (proposal or {}).get("meal_ids", []) if meal_id in by_id]
 
 
-def _generate_proposal(count, exclude=()):
+def _generate_proposal(count, exclude=(), user_id=None):
     week = kitchen_planner.next_week()
-    meals = kitchen_library_meals(get_recipe_app_context())
+    meals = kitchen_library_meals(get_recipe_app_context(), user_id)
     picked = kitchen_planner.rank_meals(meals, meal_planner.history(), meal_planner.feedback(), count, exclude)
     return meal_planner.save(week, [meal["id"] for meal in picked])
 
 
 @app.get("/apps/recipes/plan")
-def kitchen_plan_week_page():
+def kitchen_plan_week_page(request: Request):
     week = kitchen_planner.next_week()
     proposal = meal_planner.get(week)
-    return kitchen_pages.render("plan_week.html", title="Plan next week", meals=_proposal_meals(proposal),
+    return kitchen_pages.render("plan_week.html", title="Plan next week",
+                                meals=_proposal_meals(proposal, request.state.current_user["id"]),
                                 week_label=datetime.fromisoformat(week).strftime("%B %-d") if os.name != "nt" else datetime.fromisoformat(week).strftime("%B %#d"),
                                 page_url="/apps/recipes/plan", current="/apps/recipes")
 
 
 @app.post("/apps/recipes/plan/generate")
-def kitchen_generate_week(count: int = Form(7)):
-    _generate_proposal(max(1, min(count, 21)))
+def kitchen_generate_week(request: Request, count: int = Form(7)):
+    _generate_proposal(max(1, min(count, 21)), user_id=request.state.current_user["id"])
     return RedirectResponse(url="/apps/recipes/plan", status_code=303)
 
 
 @app.post("/apps/recipes/plan/{position}/swap")
-def kitchen_swap_week_meal(position: int):
+def kitchen_swap_week_meal(request: Request, position: int):
     week = kitchen_planner.next_week()
     proposal = meal_planner.get(week)
     ids = list((proposal or {}).get("meal_ids", []))
     if position < 0 or position >= len(ids):
         raise HTTPException(status_code=404, detail="Suggested meal not found")
-    replacement = kitchen_planner.rank_meals(kitchen_library_meals(get_recipe_app_context()), meal_planner.history(),
+    replacement = kitchen_planner.rank_meals(
+        kitchen_library_meals(get_recipe_app_context(), request.state.current_user["id"]), meal_planner.history(),
                                              meal_planner.feedback(), 1, exclude=ids)
     if replacement:
         ids[position] = replacement[0]["id"]
@@ -7063,7 +7090,9 @@ def kitchen_library_page(request: Request):
     """Kitchen: every recipe, searchable."""
     recipe_app = get_recipe_app_context()
     planned_ids = [row["source_id"] for row in planned_meal_rows() if row["source_id"]]
-    return kitchen_pages.library_page(meals=kitchen_library_meals(recipe_app), planned_ids=planned_ids)
+    return kitchen_pages.library_page(
+        meals=kitchen_library_meals(recipe_app, request.state.current_user["id"]), planned_ids=planned_ids
+    )
 
 
 @app.get("/apps/recipes/classic")
@@ -7136,7 +7165,7 @@ def recipe_manage_page(request: Request):
 def kitchen_recipe_page(request: Request, meal_id: int):
     """A recipe: ingredients (2 or 4 servings), steps, and cook mode."""
     meal = dict_from_row(db.get_recipe_complete_meal(meal_id))
-    if not meal:
+    if not meal or not CookbookStore(db).can_view("meal", meal_id, request.state.current_user["id"]):
         raise HTTPException(status_code=404, detail="Recipe not found")
     meal = prepare_recipe_complete_meals([meal])[0]
     if meal.get("show_bake_mode"):
