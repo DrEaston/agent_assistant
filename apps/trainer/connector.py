@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 from core.connector.tools import Tool, ToolError, ToolSet, site_url
 from database import get_current_user_id
 
-from . import activity_history, clock, coach, injuries, labels, plan, recovery, routes, runpage, sessions, shoes, source_policy, speed, stimulus, strava
+from . import activity_history, clock, coach, injuries, labels, plan, recovery, routes, runpage, sessions, shoes, source_policy, speed, sprint_load, stimulus, strava
 
 CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools). Recovery check-ins: when you've asked how he's recovering
 (your first message in the conversation) and he answers, reply like a training partner: brief, warm, and ask one
@@ -576,6 +576,24 @@ def stimulus_evaluation(args):
     return stimulus.stored_evaluation(db, user, today=through, races=_races())
 
 
+def sprint_load_outputs(args):
+    """Sprint / Intensity Load Score v1 rows for his stored watch runs (Studio #189), refreshed when stale."""
+    user = _user()
+    db = routes._state["db"]
+    for key in ("since", "until"):
+        if args.get(key):
+            try:
+                date.fromisoformat(str(args[key]))
+            except ValueError:
+                raise ToolError(f"{key} must look like 2026-12-12") from None
+    rebuilt = None
+    if args.get("rebuild") or sprint_load.stale(db, user):
+        rebuilt = sprint_load.rebuild(db, user)
+    found = sprint_load.rows(db, user, since=args.get("since"), until=args.get("until"), run_id=args.get("run_id"))
+    return {"version": sprint_load.VERSION, "estimated": True, "not_validated": True, "rebuilt": rebuilt,
+            "fields": list(sprint_load.FIELDS), "runs": found}
+
+
 def tools():
     return ToolSet("trainer", [
         Tool("trainer_history_coverage", "Owned run history coverage",
@@ -618,6 +636,19 @@ def tools():
              "coverage and measured anchors. It never combines dimensions or sports and does not fetch or save data. "
              "through: optional history end date.", stimulus_history,
              {"through": {"type": "string", "description": "A date like 2026-12-12; default today."}},
+             read_only=True),
+        Tool("trainer_sprint_load", "Sprint / intensity load v1 for his watch runs",
+             "Capstone Sprint / Intensity Load Score v1 outputs, one row per stored watch run (COROS or FIT; Strava "
+             "copies are left out): the hard efforts the frozen v13 detector found, sprint count, peak effort length "
+             "in seconds, anaerobic load (metres ahead of critical speed; null when critical speed can't be fitted "
+             "yet), leg stress, and a next-day recovery warning with its reason. Estimates with frozen hand-set rules, "
+             "not validated; not shown on any page. Rows refresh by themselves when a new watch run is stored; "
+             "rebuild: true works every row out again. run_id, since, until: optional filters.",
+             sprint_load_outputs,
+             {"run_id": {"type": "string", "description": "One run's number."},
+              "since": {"type": "string", "description": "A date like 2026-11-01."},
+              "until": {"type": "string", "description": "A date like 2026-12-12."},
+              "rebuild": {"type": "boolean", "description": "Work every row out again first."}},
              read_only=True),
         Tool("trainer_stimulus_evaluation", "Compare stimulus with existing training measures",
              "Read-only, descriptive Studio #146 evaluation of each stimulus-v1 dimension against Trainer's "
