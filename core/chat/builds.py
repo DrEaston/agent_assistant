@@ -48,6 +48,8 @@ PAUSE_DEFAULT, PAUSE_MAX = 3600, 8 * 86400  # when the plan limit's reset time i
 PICKER_ZONE = "America/Phoenix"
 CODEX_ALIVE = 300  # a Codex worker that checked in this recently counts as running (docs/codex_fallback_plan.md)
 LOCAL_REPO_ALLOWLIST = {"dieter-research", "calcium-explorer", "residency-study"}
+CODEX_SLOTS_MAX = 2  # Codex builds one PC may run at once (Studio #175, docs/pc_codex_slots_plan.md)
+SLOT_ID = re.compile(r"^(.+)/slot-(\d{1,2})$")
 # Claude's limit doesn't always say so in words (Dec 6: ten builds failed in under a minute each, all read as ordinary
 # failures, so nothing went to Codex). This many Claude builds in a row failing this fast counts as the limit.
 QUICK_FAIL_SECONDS, LIMIT_STREAK, LIMIT_STREAK_WINDOW = 180, 3, 3600
@@ -95,7 +97,8 @@ CREATE TABLE IF NOT EXISTS dieter_chat_settings (
     PRIMARY KEY (user_id, key)
 );
 CREATE TABLE IF NOT EXISTS dieter_codex_workers (
-    worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL, capabilities_json TEXT DEFAULT '{}'
+    worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL, capabilities_json TEXT DEFAULT '{}',
+    machine_id TEXT DEFAULT '', slot INTEGER DEFAULT 1, slots INTEGER DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS studio_plan_phases (
     report_id INTEGER NOT NULL, phase_key TEXT NOT NULL, title TEXT DEFAULT '', position INTEGER NOT NULL,
@@ -106,6 +109,14 @@ CREATE TABLE IF NOT EXISTS studio_build_phases (
     started_at REAL, completed_at REAL, PRIMARY KEY (report_id, phase_key)
 );
 """
+
+
+def slot_identity(worker_id):
+    """(machine, slot) for a worker id: "<host>/slot-<n>" is slot n of that PC; anything else is slot 1 of itself."""
+    match = SLOT_ID.match(str(worker_id or ""))
+    if match and int(match.group(2)) >= 1:
+        return match.group(1), int(match.group(2))
+    return str(worker_id or ""), 1
 
 
 def build_label(build):
@@ -322,6 +333,10 @@ class Builds:
             worker_have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_codex_workers)")}
             if "capabilities_json" not in worker_have:
                 conn.execute("ALTER TABLE dieter_codex_workers ADD COLUMN capabilities_json TEXT DEFAULT '{}'")
+            for column, kind in (("machine_id", "TEXT DEFAULT ''"), ("slot", "INTEGER DEFAULT 1"),
+                                 ("slots", "INTEGER DEFAULT 1")):
+                if column not in worker_have:  # Studio #175: one PC may run more than one slot
+                    conn.execute(f"ALTER TABLE dieter_codex_workers ADD COLUMN {column} {kind}")
             self.db._commit()
             self._ready = True
         return conn
@@ -977,7 +992,8 @@ class Builds:
         return {"last_checkin": seen or None, "checked_in_recently": self.codex_alive(user_id),
                 "claude_paused_until": self.paused_until(user_id) or None,
                 "codex_paused_until": self.codex_paused_until(user_id) or None,
-                "always_on": self.keep_working(user_id), "recent_builds": [dict(row) for row in rows]}
+                "always_on": self.keep_working(user_id), "recent_builds": [dict(row) for row in rows],
+                "machines": self.codex_slots(user_id)}
 
     def codex_paused_until(self, user_id):
         try:
@@ -1124,18 +1140,23 @@ class Builds:
         `codex_work()` also says which repository it runs in."""
         from database import reset_current_user_id, set_current_user_id
 
-        worker_id = str((capabilities or {}).get("worker_id") or "legacy")[:100]
+        reported = capabilities if isinstance(capabilities, dict) else {}
+        worker_id = str(reported.get("worker_id") or "legacy")[:100]
+        machine, slot = slot_identity(worker_id)
+        slots = self._reported_slots(reported)
         capabilities = self._clean_capabilities(capabilities)
         self._conn().execute(
-            "INSERT INTO dieter_codex_workers (worker_id, seen_at, capabilities_json) VALUES (?, ?, ?) "
-            "ON CONFLICT(worker_id) DO UPDATE SET seen_at=excluded.seen_at, capabilities_json=excluded.capabilities_json",
-            (worker_id, time.time(), json.dumps(capabilities, sort_keys=True)))
+            "INSERT INTO dieter_codex_workers (worker_id, seen_at, capabilities_json, machine_id, slot, slots) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(worker_id) DO UPDATE SET seen_at=excluded.seen_at, "
+            "capabilities_json=excluded.capabilities_json, machine_id=excluded.machine_id, slot=excluded.slot, "
+            "slots=excluded.slots",
+            (worker_id, time.time(), json.dumps(capabilities, sort_keys=True), machine, slot, slots))
         self.db._commit()
         if self._conn().execute(
             "SELECT 1 FROM dieter_chat_builds WHERE claimed_by_worker = ? AND model = 'codex' "
             "AND status IN ('starting', 'working') AND updated_at > ?", (worker_id, time.time() - STALE_SECONDS)
         ).fetchone():
-            return None  # one lane per machine; another live worker may still claim another build
+            return None  # one build per slot (a worker without slots is one slot: one lane per machine)
         users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
         users.add(get_current_user_id())
         users.discard(None)  # the worker sends no session, only the build token
@@ -1150,6 +1171,8 @@ class Builds:
                     continue
                 rows = self._conn().execute("SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
                                             "ORDER BY rank, id", (user_id,)).fetchall()
+                if self._machine_full(user_id, machine, slot):
+                    continue  # this PC already runs all the builds it may (Studio #175)
                 for row in rows:
                     if self._reserve_codex_build(row["id"], user_id, worker_id, capabilities):
                         return row["id"]
@@ -1169,6 +1192,9 @@ class Builds:
                 return False
             if self.codex_paused_until(user_id) or not self._report_may_start(build, lanes.CODEX):
                 return False
+            machine, slot = slot_identity(worker_id)
+            if self._machine_full(user_id, machine, slot):
+                return False  # rechecked under the lock: two slots of one PC can't pass its limit together
             if build["model"] != "codex" and self.can_run(build, "claude"):
                 return False  # the selected policy still assigns this to Claude
             if not self._worker_can_run(build, capabilities):
@@ -1469,11 +1495,116 @@ class Builds:
             (int(user_id), lanes.CLAUDE_DUET, time.time() - STALE_SECONDS)).fetchone()[0]
 
     def _codex_busy(self, user_id):
-        """Codex work is queued or active; another lane's reservation does not consume it."""
-        return bool(self._conn().execute(
-            "SELECT 1 FROM dieter_chat_builds WHERE user_id = ? AND builder_lane = ? AND "
+        """Queued and active Codex work already fills every free live slot (Studio #175). Another lane's reservation
+        doesn't consume one. With no live slot recorded, any queued or active Codex build counts as busy."""
+        taken = self._conn().execute(
+            "SELECT count(*) FROM dieter_chat_builds WHERE user_id = ? AND builder_lane = ? AND "
             "(status = 'queued' OR (status IN ('starting', 'working') AND updated_at > ?))",
-            (user_id, lanes.CODEX, time.time() - STALE_SECONDS)).fetchone())
+            (user_id, lanes.CODEX, time.time() - STALE_SECONDS)).fetchone()[0]
+        capacity = sum(self.machine_capacity(user_id, m)["capacity"] for m in self._live_machines())
+        return taken >= max(1, capacity)
+
+    # --- Slots: how many Codex builds one PC may run at once (Studio #175, docs/pc_codex_slots_plan.md) ---
+
+    @staticmethod
+    def _reported_slots(reported):
+        try:
+            return max(1, min(CODEX_SLOTS_MAX, int(reported.get("slots") or 1)))
+        except (TypeError, ValueError):
+            return 1
+
+    def _live_machines(self):
+        """{machine: [(worker_id, slot, slots reported)]} for slots that checked in lately."""
+        machines = {}
+        for row in self._conn().execute(
+                "SELECT worker_id, machine_id, slot, slots FROM dieter_codex_workers WHERE seen_at > ? "
+                "ORDER BY worker_id", (time.time() - CODEX_ALIVE,)).fetchall():
+            machine = row["machine_id"] or slot_identity(row["worker_id"])[0]
+            machines.setdefault(machine, []).append((row["worker_id"], int(row["slot"] or 1), int(row["slots"] or 1)))
+        return machines
+
+    def codex_slots_setting(self, user_id):
+        """His ceiling on slots per PC (Studio #175). Unset means 1, today's one build per PC; he raises it to 2."""
+        try:
+            value = int(self.setting(user_id, "codex_slots_per_machine", "1") or 1)
+        except ValueError:
+            value = 1
+        return max(1, min(CODEX_SLOTS_MAX, value))
+
+    def codex_allowance_room(self, user_id):
+        """A second slot may work only on a current Codex weekly reading with room: at least as much left as there is
+        week left (the rule Claude uses). Unknown, stale or tight readings say no; this reads stored readings only."""
+        try:
+            from core.usage_monitor import UsageMonitor
+
+            now = time.time()
+            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "openai")
+            weekly = [r for r in rows if r["product"] == "shared_agent_pool" and r["usage_kind"] == "allowance"
+                      and r["period_kind"] == "weekly" and r["freshness"] == "current"
+                      and r.get("remaining_percent") is not None and r.get("reset_at")]
+            if not weekly:
+                return False
+            reading = max(weekly, key=lambda r: r["observed_at"])
+            time_left_percent = max(0, min(100, (reading["reset_at"] - now) * 100 / (7 * 86400)))
+            return reading["remaining_percent"] >= time_left_percent
+        except Exception:
+            return False
+
+    def machine_capacity(self, user_id, machine):
+        """How many builds this PC may run now, and why not more: {capacity, limit_reason}."""
+        slots = self._live_machines().get(machine, [])
+        reported = max([s[2] for s in slots] + [s[1] for s in slots] + [1]) if slots else 1
+        reported = min(reported, CODEX_SLOTS_MAX)
+        setting = self.codex_slots_setting(user_id)
+        capacity, reason = reported, ("the worker runs one slot" if reported == 1 else "")
+        if setting < capacity:
+            capacity, reason = setting, f"the slots setting is {setting}"
+        if capacity > 1 and self.codex_paused_until(user_id):
+            capacity, reason = 1, "Codex is paused for its limit"
+        if capacity > 1 and not self.codex_allowance_room(user_id):
+            capacity, reason = 1, "the Codex allowance reading is unknown, stale or tight"
+        return {"capacity": capacity, "limit_reason": reason, "reported_slots": reported, "setting": setting}
+
+    def _machine_active(self, user_id, machine):
+        """{worker_id: build id} for this PC's slots with a fresh build."""
+        rows = self._conn().execute(
+            "SELECT id, claimed_by_worker FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' "
+            "AND status IN ('starting', 'working') AND updated_at > ? AND claimed_by_worker != ''",
+            (user_id, time.time() - STALE_SECONDS)).fetchall()
+        return {r["claimed_by_worker"]: r["id"] for r in rows
+                if slot_identity(r["claimed_by_worker"] or "")[0] == machine}
+
+    def _machine_full(self, user_id, machine, slot=1):
+        """This PC already runs its limit, or this slot is beyond it."""
+        capacity = self.machine_capacity(user_id, machine)["capacity"]
+        return slot > capacity or len(self._machine_active(user_id, machine)) >= capacity
+
+    def codex_slots(self, user_id):
+        """Each live PC's slots: what each one holds, or why it is idle (Studio #175)."""
+        queued = self._conn().execute(
+            "SELECT count(*) FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' AND status = 'queued'",
+            (user_id,)).fetchone()[0]
+        out = []
+        for machine, slots in sorted(self._live_machines().items()):
+            cap = self.machine_capacity(user_id, machine)
+            active = self._machine_active(user_id, machine)
+            entries = []
+            for worker_id, slot, _ in slots:
+                build_id = active.get(worker_id)
+                if build_id:
+                    reason = ""
+                elif slot > cap["capacity"]:
+                    reason = cap["limit_reason"]
+                elif len(active) >= cap["capacity"]:
+                    reason = "this PC is already at its limit"
+                elif queued:
+                    reason = "queued work is blocked by another build, its requirements or approvals"
+                else:
+                    reason = "no eligible work is queued"
+                entries.append({"worker_id": worker_id, "slot": slot, "build_id": build_id, "idle_reason": reason})
+            out.append({"machine": machine, "capacity": cap["capacity"], "reported_slots": cap["reported_slots"],
+                        "setting": cap["setting"], "limit_reason": cap["limit_reason"], "slots": entries})
+        return out
 
     def failed_twice(self, report_id=None, project_id=None):
         """The last two builds on this report or project both failed (a plan limit isn't a failure)."""
