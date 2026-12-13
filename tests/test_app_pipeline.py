@@ -78,3 +78,23 @@ class AppPipelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BuildSystemAreaTests(unittest.TestCase):
+    def test_build_system_is_its_own_area(self):
+        build = pipeline_for_area("Build system")
+        self.assertIsNotNone(build)
+        self.assertIn("core/chat/", build.owned_paths)
+        self.assertIn("Build system", studio_area_options())
+        self.assertEqual("dieter", project_id_for_area("Build system"))
+
+    def test_build_system_claims_do_not_overlap_assistant(self):
+        from core.chat.claims import area_claims
+        build, assistant = set(area_claims("Build system")), set(area_claims("Assistant / Planner"))
+        self.assertTrue(build)
+        self.assertFalse(build & assistant)
+
+    def test_feedback_words_route_to_build_system(self):
+        import api
+        self.assertEqual("Build system", api.normalize_app_feedback_area("worker lanes and usage"))
+        self.assertEqual("Build system", api.app_area_from_feedback_text("the claude usage reading is stale"))

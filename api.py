@@ -3682,6 +3682,10 @@ Rules:
 """
 
 
+BUILD_SYSTEM_WORDS = ("build system", "build queue", "lanes", "worker", "usage reading", "claude usage", "deploy",
+                      "duet", "automerge")
+
+
 def app_area_from_url(page_url):
     """Infer the app area for a feedback report."""
     if page_url.startswith("/apps/recipes"):
@@ -3713,6 +3717,8 @@ def app_area_from_feedback_text(text):
         return "Scheduler"
     if any(token in normalized for token in ["planner app", "assistant app", "dieter assistant"]):
         return "Assistant / Planner"
+    if any(token in normalized for token in BUILD_SYSTEM_WORDS):
+        return "Build system"
     if any(token in normalized for token in ["studio", "issues app", "dieter issues", "issue inbox", "codex worker"]):
         return "Studio"
     if any(token in normalized for token in ["login", "guest account", "guest login", "auth"]):
@@ -3755,6 +3761,8 @@ def normalize_app_feedback_area(area, page_url=""):
         return "Music"
     if "auth" in lower or "login" in lower or "guest" in lower:
         return "Auth"
+    if any(token in lower for token in BUILD_SYSTEM_WORDS):
+        return "Build system"
     if "issue" in lower or "codex worker" in lower:
         return "Studio"
     if "assistant" in lower or "planner" in lower:

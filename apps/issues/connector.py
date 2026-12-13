@@ -287,6 +287,16 @@ def _text(args, name, limit, required=True):
     return value
 
 
+BUILD_SYSTEM_WORDS = ("studio", "build system", "builds", "lane", "worker", "usage", "deploy", "duet", "codex",
+                      "automerge", "regression file")
+
+
+def _guess_area(title, args):
+    """Requests about Studio, builds, workers or usage default to the Build system area; others stay Not sure."""
+    text = " ".join([title, str(args.get("what") or "")[:400]]).lower()
+    return "Build system" if any(word in text for word in BUILD_SYSTEM_WORDS) else "Not sure"
+
+
 def request_change(args):
     """An assistant passes on something Curtis wants built: a Studio report Claude Code picks up like his own."""
     _admin()
@@ -299,7 +309,9 @@ def request_change(args):
     details = _text(args, "details", 20000, required=False)
     if details:
         parts += ["", "## Details (data, examples, constraints)", details]
-    area = " ".join(_text(args, "area", 60, required=False).split()) or "Not sure"
+    area = " ".join(_text(args, "area", 60, required=False).split())
+    if not area or area.lower() == "not sure":
+        area = _guess_area(title, args)
     db = routes._state["db"]
     priority, after = args.get("priority") or None, args.get("after")
     if priority is not None and priority not in PRIORITIES:
@@ -471,7 +483,7 @@ def tools():
               "done_when": {"type": "string", "description": "How he'll check it works."},
               "details": {"type": "string", "description": "Optional: data, examples, inputs/outputs you need."},
               "area": {"type": "string", "description": "Optional: Kitchen, Assistant, Trainer, Music, Logbook, "
-                                                        "Animation, Connector, or Not sure."},
+                                                        "Animation, Connector, Build system (Studio, builds, lanes, workers, usage, deploys), or Not sure."},
               "assistant": {"type": "string", "enum": list(ASSISTANTS), "description": "Who is sending: you."},
               "priority": {"type": "string", "enum": list(PRIORITIES), "description": "Optional, if he said: high, "
                                                                                        "normal (default) or low."},
