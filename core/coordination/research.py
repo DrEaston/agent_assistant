@@ -7,7 +7,7 @@ worker reviews the finding: it re-checks claims at their source, runs a counter-
 constraints, and gives a disposition. Only an accepted finding becomes a project note; "revise" sends the task back
 once and parks it the second time; "reject" records it and stops.
 
-Storage and rules only, no AI and no connector tools yet (phase 3). Nothing here starts a build, edits a repository,
+Storage and rules only, no AI; research_connector.py gives workers the tools (phase 3). Nothing here starts a build, edits a repository,
 buys anything or contacts anyone. Tables are the #206 ones, added to; everything is scoped to the signed-in user.
 """
 
@@ -15,7 +15,7 @@ import hashlib
 import json
 import re
 
-from .info_requests import PROVENANCE, InfoRequests
+from .info_requests import MAX_RESPONSE_SECONDS, PROVENANCE, InfoRequests
 from .store import Invalid, Refused, _clean, _evidence, _role
 
 DISPOSITIONS = ("accept", "revise", "reject")
@@ -24,6 +24,11 @@ HOLDS = ("yes", "partly", "no")
 MIN_RECHECKS = 3  # or every claim, when there are fewer
 MAX_REVISIONS = 2  # the second "revise" parks the task for him
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+DAY = 24 * 3600
+# Budgets (docs/research_lanes_plan.md, "Budgets"). Workers can't raise them: they're set here, in code.
+TASK_CAP = {"tool_calls": 60, "minutes": 45}  # one finding; over it, the task is parked for him
+PROJECT_DAILY_CAP = {"tool_calls": 150, "minutes": 120}  # findings and reviews on one project, last 24 hours
+LANE_DAILY_CAP = {"tool_calls": 400, "minutes": 360}  # the whole research lane, last 24 hours
 
 
 def task_key(project_id, action):
@@ -82,9 +87,12 @@ def _claims(claims):
 class ResearchRecords:
     """Research tasks, findings and independent reviews on top of the #206 request store."""
 
-    def __init__(self, requests: InfoRequests):
+    def __init__(self, requests: InfoRequests, task_cap=None, project_cap=None, lane_cap=None):
         self.requests = requests
         self.db = requests.db
+        self.task_cap = dict(task_cap or TASK_CAP)
+        self.project_cap = dict(project_cap or PROJECT_DAILY_CAP)
+        self.lane_cap = dict(lane_cap or LANE_DAILY_CAP)
 
     def _conn(self):
         return self.requests._conn()
@@ -98,10 +106,13 @@ class ResearchRecords:
     # Tasks ----------------------------------------------------------------------------------------------------------
 
     def create_task(self, sender_role, project_id, action, question="", target_role="duet", context="",
-                    sources=None, sender_id="", response_seconds=None):
+                    sources=None, sender_id="", response_seconds=None, needs_him=False):
         """Returns (task, created). A task already filed for the same project action is returned, whoever filed it
         and whatever became of it, so an action is never researched twice."""
         sender_role = _role(sender_role)
+        if needs_him:
+            raise Invalid("This needs Curtis (his car, accounts, a call, a purchase or a measurement), so it's a "
+                          "question for him, not a research task.")
         key = task_key(project_id, action)
         existing = self._conn().execute(
             "SELECT id FROM info_requests WHERE user_id=? AND task_key=? AND task_kind='research' ORDER BY id LIMIT 1",
@@ -111,7 +122,8 @@ class ResearchRecords:
         question = _clean(question, 4000) or _clean(action, 4000)
         request, created = self.requests.create(
             sender_role, project_id, question, target_role=target_role, context=context, sources=sources,
-            response_seconds=response_seconds, dedup_key="research-" + key, sender_id=sender_id)
+            response_seconds=response_seconds or MAX_RESPONSE_SECONDS,  # a week: caps may hold it back a day
+            dedup_key="research-" + key, sender_id=sender_id)
         if created:
             self._conn().execute("UPDATE info_requests SET task_kind='research', task_key=? WHERE id=?",
                                  (key, request["id"]))
@@ -119,6 +131,59 @@ class ResearchRecords:
                                  note=_clean(action, 300))
             self.db._commit()
         return self.requests.get(request["id"]), created
+
+    def claim_task(self, request_id, role, worker_id, lease_seconds=None):
+        """Claim a research task for a lease, unless the lane's or the project's daily cap is reached."""
+        request = self._task(request_id)
+        worker_id = _clean(worker_id, 100)
+        if not worker_id:
+            raise Invalid("Claim with your worker_id, so a different worker can review your finding.")
+        if request["status"] == "claimed":
+            return self.requests.claim(request["id"], role, worker_id, lease_seconds)
+        self._check_caps(request["project_id"])
+        return self.requests.claim(request["id"], role, worker_id, lease_seconds)
+
+    def release_task(self, request_id, role, worker_id, reason):
+        """Give a claimed task back. It counts as a failure: the second one parks the task with its reason."""
+        self._task(request_id)
+        return self.requests.close(request_id, role, reason, worker_id=worker_id, release=True)
+
+    # Budgets --------------------------------------------------------------------------------------------------------
+
+    def spent(self, project_id=None, since=None):
+        """Tool calls, minutes and credit recorded on findings and reviews since `since` (default: last 24 hours)."""
+        since = self.requests.clock() - DAY if since is None else since
+        where, values = "r.user_id=? AND r.task_kind='research'", [self.requests._user()]
+        if project_id is not None:
+            where += " AND r.project_id=?"
+            values.append(int(project_id))
+        conn = self._conn()
+        rows = list(conn.execute(
+            f"SELECT s.cost FROM info_responses s JOIN info_requests r ON r.id=s.request_id WHERE {where} "
+            "AND s.created_at>=?", values + [since]))
+        rows += list(conn.execute(
+            f"SELECT v.cost FROM info_reviews v JOIN info_requests r ON r.id=v.request_id WHERE {where} "
+            "AND v.created_at>=?", values + [since]))
+        total = {"tool_calls": 0, "minutes": 0.0, "credit_usd": 0.0}
+        for row in rows:
+            cost = json.loads(row["cost"] or "{}")
+            for name in total:
+                total[name] += cost.get(name) or 0
+        total["minutes"] = round(total["minutes"], 2)
+        total["credit_usd"] = round(total["credit_usd"], 2)
+        return total
+
+    @staticmethod
+    def _over(spent, cap):
+        return [name for name, limit in cap.items() if spent.get(name, 0) >= limit]
+
+    def _check_caps(self, project_id):
+        over = self._over(self.spent(), self.lane_cap)
+        if over:
+            raise Refused(f"The research lane's daily cap is reached ({', '.join(over)}); it stops until tomorrow.")
+        over = self._over(self.spent(project_id), self.project_cap)
+        if over:
+            raise Refused(f"Project {project_id}'s daily research cap is reached ({', '.join(over)}).")
 
     # Findings -------------------------------------------------------------------------------------------------------
 
@@ -146,8 +211,16 @@ class ResearchRecords:
             "statements,note_recorded,cost,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (request["id"], role, worker_id, "answer", summary, uncertainty, json.dumps(sources), json.dumps(claims),
              0, json.dumps(dict(cost, open_questions=questions)), self.requests.clock()))
-        self.requests._move(request, "in_review", "finding", role, worker_id, f"finding #{cur.lastrowid}",
-                            claimant_role="", claimant_id="", lease_until=None)
+        over = [name for name, limit in self.task_cap.items() if cost.get(name, 0) > limit]
+        if over:
+            # Recorded so the cost counts, but not reviewed: a task that ran past its cap waits for him.
+            self.requests._move(request, "parked", "over_cap", role, worker_id,
+                                f"finding #{cur.lastrowid} ran over the task cap ({', '.join(over)})",
+                                claimant_role="", claimant_id="", lease_until=None, closed_at=self.requests.clock(),
+                                close_reason=f"over the task cap ({', '.join(over)})")
+        else:
+            self.requests._move(request, "in_review", "finding", role, worker_id, f"finding #{cur.lastrowid}",
+                                claimant_role="", claimant_id="", lease_until=None)
         self.db._commit()
         return self.read(request["id"])
 
@@ -177,6 +250,9 @@ class ResearchRecords:
         finding = self._latest_finding(request["id"])
         if (finding["responder_role"], finding["responder_id"]) == (role, worker_id):
             raise Refused("A worker can't review its own finding; another worker reviews it.")
+        over = self._over(self.spent(), self.lane_cap)
+        if over:
+            raise Refused(f"The research lane's daily cap is reached ({', '.join(over)}); review tomorrow.")
         disposition = str(disposition or "").strip().lower()
         if disposition not in DISPOSITIONS:
             raise Invalid(f"Disposition must be one of: {', '.join(DISPOSITIONS)}.")
@@ -272,6 +348,32 @@ class ResearchRecords:
         held = sum(1 for r in rechecks if r["holds"] == "yes")
         lines.append(f"Review: {reason[:300]} ({held} of {len(rechecks)} rechecked claims held at source).")
         return "\n".join(lines)
+
+    def queue(self, project_id=None, status="", limit=50):
+        """Research tasks (newest first), counts by status, spend against the caps, and blockers (parked tasks)."""
+        where, values = "user_id=? AND task_kind='research'", [self.requests._user()]
+        if project_id is not None:
+            where += " AND project_id=?"
+            values.append(int(project_id))
+        conn = self._conn()
+        for row in list(conn.execute(f"SELECT id FROM info_requests WHERE {where} AND status='claimed'", values)):
+            self.requests.get(row["id"])  # applies lapsed leases before counting
+        counts = {row["status"]: row["n"] for row in conn.execute(
+            f"SELECT status, COUNT(*) AS n FROM info_requests WHERE {where} GROUP BY status", values)}
+        rows_where, rows_values = where, list(values)
+        if status:
+            rows_where += " AND status=?"
+            rows_values.append(str(status))
+        tasks = [self.requests._shape(row) for row in conn.execute(
+            f"SELECT * FROM info_requests WHERE {rows_where} ORDER BY id DESC LIMIT ?",
+            rows_values + [max(1, min(int(limit or 50), 200))])]
+        blockers = [{"id": row["id"], "project_id": row["project_id"], "reason": row["close_reason"]}
+                    for row in conn.execute(f"SELECT id, project_id, close_reason FROM info_requests WHERE {where} "
+                                            "AND status='parked' ORDER BY id DESC LIMIT 20", values)]
+        budget = {"lane": {"spent": self.spent(), "cap": self.lane_cap}, "task_cap": self.task_cap}
+        if project_id is not None:
+            budget["project"] = {"spent": self.spent(project_id), "cap": self.project_cap}
+        return {"counts": counts, "tasks": tasks, "blockers": blockers, "budget": budget}
 
     # Reading --------------------------------------------------------------------------------------------------------
 

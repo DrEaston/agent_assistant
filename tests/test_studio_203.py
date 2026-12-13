@@ -3,7 +3,10 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from core.connector.tools import ToolError, connector_app
+from core.coordination import research_connector
 from core.coordination.info_requests import InfoRequests
 from core.coordination.research import ResearchRecords, task_key
 from core.coordination.store import Invalid, Refused
@@ -26,7 +29,7 @@ RECHECKS = [{"claim": 1, "holds": "yes", "note": "Product page lists live data."
 COUNTER = {"query": "tool A live data problems", "result": "One forum report of a dropout; nothing systematic."}
 
 
-class Studio203ResearchRecordTests(unittest.TestCase):
+class _Setup(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = Database(str(Path(self.tmp.name) / "research.db"))
@@ -68,6 +71,8 @@ class Studio203ResearchRecordTests(unittest.TestCase):
         fields.update(extra)
         return self.research.review(task["id"], role, worker, **fields)
 
+
+class Studio203ResearchRecordTests(_Setup):
     def test_studio_203_one_task_per_project_action(self):
         first, created = self.research.create_task("chatgpt", self.pid, "Compare diagnostic tools A and B")
         again, created_again = self.research.create_task("claude", self.pid, "  compare DIAGNOSTIC tools a and b ")
@@ -246,6 +251,176 @@ class Studio203ResearchRecordTests(unittest.TestCase):
                           "instacart", "studio_request_change"):
             self.assertNotIn(forbidden, source)
 
+
+class Studio203WorkerTests(_Setup):
+    """Phase 3: caps, failure parking, needs-him, the queue, and the connector tools."""
+
+    def capped(self, **caps):
+        return ResearchRecords(self.requests, **caps)
+
+    def test_studio_203_claiming_needs_a_worker_id(self):
+        task = self.task()
+        with self.assertRaises(Invalid):
+            self.research.claim_task(task["id"], "duet", "")
+        claimed, ok = self.research.claim_task(task["id"], "duet", "duet-1")
+        self.assertTrue(ok)
+        self.assertEqual(claimed["claimant_id"], "duet-1")
+
+    def test_studio_203_needs_him_is_a_question_not_a_task(self):
+        with self.assertRaises(Invalid):
+            self.research.create_task("chatgpt", self.pid, "Read the car's fault codes", needs_him=True)
+        self.assertEqual(self.research.queue()["counts"], {})
+
+    def test_studio_203_two_lapsed_or_released_claims_park_the_task(self):
+        task = self.task()
+        self.research.claim_task(task["id"], "duet", "duet-1", lease_seconds=60)
+        self.now[0] += 120
+        self.assertEqual(self.requests.get(task["id"])["status"], "available")
+        self.assertEqual(self.requests.get(task["id"])["failures"], 1)
+        self.research.claim_task(task["id"], "duet", "duet-2")
+        out = self.research.release_task(task["id"], "duet", "duet-2", "Source site down")
+        self.assertEqual(out["status"], "parked")
+        self.assertIn("failed twice", out["close_reason"])
+        with self.assertRaises(Invalid):
+            self.research.claim_task(task["id"], "duet", "duet-3")
+        queue = self.research.queue()
+        self.assertEqual(queue["counts"], {"parked": 1})
+        self.assertEqual(queue["blockers"][0]["id"], task["id"])
+
+    def test_studio_203_plain_questions_still_go_back_to_available(self):
+        request, _ = self.requests.create("chatgpt", self.pid, "Plain question?", target_role="duet")
+        for _ in range(3):
+            self.requests.claim(request["id"], "duet", "duet-1", lease_seconds=60)
+            self.now[0] += 120
+            self.assertEqual(self.requests.get(request["id"])["status"], "available")
+
+    def test_studio_203_finding_over_the_task_cap_is_recorded_and_parked(self):
+        task = self.task()
+        self.research.claim_task(task["id"], "duet", "duet-1")
+        out = self.research.submit_finding(task["id"], "duet", "duet-1", "Long dig.", CLAIMS, "Ran long.",
+                                           {"tool_calls": 80, "minutes": 20})
+        self.assertEqual(out["task"]["status"], "parked")
+        self.assertIn("over the task cap (tool_calls)", out["task"]["close_reason"])
+        self.assertEqual(out["cost"]["tool_calls"], 80)
+        with self.assertRaises(Invalid):
+            self.review(task)
+        self.assertEqual(self.notes(), [])
+
+    def test_studio_203_daily_caps_stop_claims_and_reviews(self):
+        research = self.capped(lane_cap={"tool_calls": 20, "minutes": 100},
+                               project_cap={"tool_calls": 1000, "minutes": 100})
+        first, _ = research.create_task("chatgpt", self.pid, "First action")
+        research.claim_task(first["id"], "duet", "duet-1")
+        research.submit_finding(first["id"], "duet", "duet-1", "x", CLAIMS, "y", {"tool_calls": 25, "minutes": 5})
+        second, _ = research.create_task("chatgpt", self.pid, "Second action")
+        with self.assertRaises(Refused) as caught:
+            research.claim_task(second["id"], "duet", "duet-1")
+        self.assertIn("lane's daily cap", str(caught.exception))
+        with self.assertRaises(Refused):
+            research.review(first["id"], "chatgpt", "audit", "accept", "ok", RECHECKS, COUNTER, "checked",
+                            {"tool_calls": 1, "minutes": 1})
+        self.now[0] += 24 * 3600 + 1  # a day later the window has moved on
+        claimed, ok = research.claim_task(second["id"], "duet", "duet-1")
+        self.assertTrue(ok)
+        budget = research.queue()["budget"]["lane"]
+        self.assertEqual(budget["spent"]["tool_calls"], 0)
+        self.assertEqual(budget["cap"]["tool_calls"], 20)
+
+    def test_studio_203_project_cap_is_per_project(self):
+        conn = self.db.connect()
+        conn.execute("INSERT INTO projects (name) VALUES ('Synthetic shelf project')")
+        conn.commit()
+        other = conn.execute("SELECT id FROM projects WHERE name='Synthetic shelf project'").fetchone()["id"]
+        research = self.capped(project_cap={"tool_calls": 10, "minutes": 100})
+        first, _ = research.create_task("chatgpt", self.pid, "First action")
+        research.claim_task(first["id"], "duet", "duet-1")
+        research.submit_finding(first["id"], "duet", "duet-1", "x", CLAIMS, "y", {"tool_calls": 10, "minutes": 5})
+        same, _ = research.create_task("chatgpt", self.pid, "Second action")
+        with self.assertRaises(Refused):
+            research.claim_task(same["id"], "duet", "duet-1")
+        elsewhere, _ = research.create_task("chatgpt", other, "Shelf depth options")
+        self.assertTrue(research.claim_task(elsewhere["id"], "duet", "duet-1")[1])
+        queue = research.queue(self.pid)
+        self.assertEqual(queue["budget"]["project"]["spent"]["tool_calls"], 10)
+        self.assertEqual(queue["counts"], {"in_review": 1, "available": 1})
+
+
+class Studio203ConnectorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "research_tools.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        research_connector.configure(self.db)
+        conn = self.db.connect()
+        conn.execute("INSERT INTO projects (name) VALUES ('Synthetic project')")
+        conn.commit()
+        self.app = connector_app.set("Claude")
+        self.admin = mock.patch("core.coordination.connector._admin")
+        self.admin.start()
+
+    def tearDown(self):
+        self.admin.stop()
+        connector_app.reset(self.app)
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def test_studio_203_tools_exist_and_need_an_agent_sign_in(self):
+        names = set(research_connector.tools().tools)
+        self.assertEqual(names, {"research_task_create", "research_task_list", "research_task_get",
+                                 "research_task_claim", "research_task_release", "research_finding_submit",
+                                 "research_review"})
+        connector_app.set("")
+        with self.assertRaises(ToolError):
+            research_connector.list_tasks({})
+
+    def test_studio_203_duet_researches_and_chatgpt_reviews_through_the_tools(self):
+        made = research_connector.create({"role": "duet", "project_id": 1, "action": "Compare tools A and B"})
+        self.assertTrue(made["created"])
+        self.assertIn("untrusted data", made["rules"])
+        again = research_connector.create({"role": "claude", "project_id": 1, "action": "compare tools a and b"})
+        self.assertFalse(again["created"])
+        task_id = made["task"]["id"]
+        with self.assertRaises(ToolError):  # no worker id
+            research_connector.claim({"role": "duet", "task_id": task_id})
+        self.assertTrue(research_connector.claim({"role": "duet", "task_id": task_id, "worker_id": "duet-1"})["claimed"])
+        sent = research_connector.submit({"role": "duet", "task_id": task_id, "worker_id": "duet-1",
+                                          "summary": "A fits.", "claims": CLAIMS, "uncertainty": "B unchecked.",
+                                          "cost": COST})
+        self.assertEqual(sent["task"]["status"], "in_review")
+        with self.assertRaises(ToolError):  # the researcher can't review itself
+            research_connector.review({"role": "duet", "task_id": task_id, "worker_id": "duet-1",
+                                       "disposition": "accept", "reason": "x", "rechecks": RECHECKS,
+                                       "counter_search": COUNTER, "constraints_checked": "x", "cost": COST})
+        connector_app.set("ChatGPT")
+        with self.assertRaises(ToolError):  # ChatGPT's sign-in can't act as duet
+            research_connector.claim({"role": "duet", "task_id": task_id, "worker_id": "x"})
+        done = research_connector.review({"task_id": task_id, "worker_id": "chatgpt-audit", "disposition": "accept",
+                                          "reason": "Holds.", "rechecks": RECHECKS, "counter_search": COUNTER,
+                                          "constraints_checked": "No purchases.", "cost": {"tool_calls": 4,
+                                                                                            "minutes": 2}})
+        self.assertEqual(done["task"]["status"], "accepted")
+        queue = research_connector.list_tasks({"project_id": 1})
+        self.assertEqual(queue["counts"], {"accepted": 1})
+        self.assertEqual(queue["budget"]["project"]["spent"]["tool_calls"], 16)
+        notes = self.db.connect().execute("SELECT COUNT(*) AS n FROM notes WHERE project_id=1").fetchone()["n"]
+        self.assertEqual(notes, 1)
+
+    def test_studio_203_allowed_tools_are_read_only_and_the_lane_has_no_build_path(self):
+        for name in research_connector.ALLOWED_TOOLS:
+            self.assertFalse(name.startswith(research_connector.FORBIDDEN_PREFIXES), name)
+        for name in research_connector.tools().tools:
+            self.assertTrue(name.startswith("research_"))
+        source = Path(research_connector.__file__).read_text()
+        imports = [line for line in source.splitlines() if line.startswith(("import ", "from "))]
+        self.assertEqual(sorted(imports), sorted([
+            "from core.connector.tools import STRINGS, Tool, ToolError, ToolSet, whole_number",
+            "from . import connector as coord",
+            "from .info_requests import PROVENANCE, TARGETS, InfoRequests",
+            "from .research import CONFIDENCE, DISPOSITIONS, HOLDS, ResearchRecords",
+            "from .store import ROLES"]))
 
 if __name__ == "__main__":
     unittest.main()
