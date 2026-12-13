@@ -72,6 +72,26 @@ class Studio215Tests(unittest.TestCase):
         for n in range(1, 10):
             self.assertIn(f"\n{n}. **#", text)
 
+    def test_studio_215_github_state_beats_notes(self):
+        build_id = self.build("claude")
+        self.builds._set(build_id, pull_request=111)  # a note guessed wrong
+        pulls = [{"number": 222, "branch": f"chat-{build_id}-x", "state": "merged", "merge_sha": "abc123"}]
+        self.assertEqual(1, self.builds.sync_github_pulls(1, pulls))
+        row = self.builds.timeline(1)["builds"][0]
+        self.assertEqual((222, "merged", "abc123"), (row["pull_request"], row["pull_request_state"], row["merge_commit"]))
+
+    def test_studio_215_branch_finds_pull_request_without_notes(self):
+        named, bare, other = self.build("claude"), self.build("codex", "codex"), self.build("claude")
+        self.builds._set(named["id"] if isinstance(named, dict) else named, pull_request=50)
+        pulls = [{"number": 50, "branch": "someone-else", "state": "closed", "merge_sha": ""},
+                 {"number": 60, "branch": f"chat-{bare}-y", "state": "open", "merge_sha": ""}]
+        self.assertEqual(2, self.builds.sync_github_pulls(1, pulls))
+        states = {b["id"]: (b["pull_request"], b["pull_request_state"]) for b in self.builds.timeline(1)["builds"]}
+        self.assertEqual((50, "closed"), states[named])
+        self.assertEqual((60, "open"), states[bare])
+        self.assertEqual((None, "not checked"), states[other])
+
+
 
 if __name__ == "__main__":
     unittest.main()

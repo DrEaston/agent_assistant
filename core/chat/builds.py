@@ -349,6 +349,8 @@ class Builds:
                                  ("nothing_built", "INTEGER DEFAULT 0"), ("project_state", "TEXT DEFAULT ''"),
                                  ("model", "TEXT DEFAULT 'claude'"),
                                  ("runner_model", "TEXT DEFAULT ''"),  # the model the runner said it used (#215)
+                                 ("github_pr", "INTEGER"), ("github_pr_state", "TEXT DEFAULT ''"),  # from GitHub (#215)
+                                 ("github_merge_sha", "TEXT DEFAULT ''"), ("github_checked_at", "REAL DEFAULT 0"),
                                  ("report_done_after_merge", "INTEGER DEFAULT 0"),
                                  ("report_done_note", "TEXT DEFAULT ''"),
                                  ("outcome", "TEXT DEFAULT ''"), ("report_state", "TEXT DEFAULT ''"),
@@ -2518,6 +2520,7 @@ class Builds:
         self.chats._conn()
         rows = self._conn().execute(
             "SELECT b.id, b.chat_id, b.model, b.builder_lane, b.status, b.created_at, b.updated_at, b.pull_request, "
+            "b.github_pr, b.github_pr_state, b.github_merge_sha, "
             "b.report_id, b.project_id, b.progress, b.question, b.nothing_built, b.outcome, b.report_state, "
             "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
             "LEFT JOIN dieter_chats c ON c.id = b.chat_id WHERE b.user_id = ? AND b.created_at >= ? "
@@ -2584,7 +2587,9 @@ class Builds:
                            "start": row["created_at"], "end": max(end, row["created_at"] + 1),
                            "running": row["status"] in ("starting", "working"), "outcome": achieved(row),
                            "report_id": row["report_id"], "project_id": row["project_id"],
-                           "pull_request": row["pull_request"], "title": row["title"] or "Chat",
+                           "pull_request": row["github_pr"] or row["pull_request"],
+                           "pull_request_state": row["github_pr_state"] or "not checked",
+                           "merge_commit": row["github_merge_sha"] or "", "title": row["title"] or "Chat",
                            "url": f"/chat/{row['chat_id']}", "token_usage": token_summary(sessions),
                            "usage_sessions": [{name: session.get(name) for name in
                                                ("provider", "runner", "session_id", "model", "duration_seconds",
@@ -2781,6 +2786,41 @@ class Builds:
             "SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status IN ('starting', 'working') "
             "AND pull_request IS NULL", (int(user_id),)).fetchall()
         return sum(1 for row in rows if self._note_pull_request(dict(row), heads.get(int(row["id"]))))
+
+    def sync_github_pulls(self, user_id, pulls, since=None):
+        """GitHub is the source of truth for a build's pull request (Studio #215): its number, whether it is open,
+        merged or closed, and the merge commit. A build's own branch (chat-<id>-...) finds it even when no note
+        names it; a number already stored is looked up by number. Text in notes stays a hint. Returns rows changed."""
+        by_branch, by_number = {}, {}
+        for pull in pulls or []:
+            if not pull.get("number"):
+                continue
+            by_number[int(pull["number"])] = pull
+            found = re.match(r"chat-(\d+)-", str(pull.get("branch") or ""))
+            if found:
+                by_branch.setdefault(int(found.group(1)), pull)
+        if not by_number:
+            return 0
+        conn = self._conn()
+        now = time.time()
+        rows = conn.execute("SELECT id, pull_request, work_id FROM dieter_chat_builds WHERE user_id = ? AND "
+                            "created_at >= ?", (int(user_id), since or now - 7 * 86400)).fetchall()
+        changed = 0
+        for row in rows:
+            pull = by_branch.get(int(row["id"])) or by_number.get(int(row["pull_request"] or 0))
+            if not pull:
+                continue
+            number = int(pull["number"])
+            conn.execute("UPDATE dieter_chat_builds SET github_pr = ?, github_pr_state = ?, github_merge_sha = ?, "
+                         "github_checked_at = ?, pull_request = ? WHERE id = ?",
+                         (number, pull.get("state") or "", pull.get("merge_sha") or "", now, number, row["id"]))
+            if row["work_id"]:
+                conn.execute("UPDATE dieter_build_work SET pull_request = ? WHERE id = ? AND "
+                             "COALESCE(pull_request, 0) != ?", (number, row["work_id"], number))
+            changed += 1
+        if changed:
+            self.db._commit()
+        return changed
 
     def backfill_pull_requests(self, user_id):
         """Builds and work that opened a pull request but never stored its number (Studio #197): take it from the
@@ -3167,6 +3207,33 @@ def parse_reply(text):
 
 
 _PR_CACHE = {"at": 0.0, "items": []}
+
+
+def all_pull_requests(now=None, ttl=120):
+    """Recent pull requests in any state, from GitHub (cached): [{number, state, branch, merge_sha}], where state is
+    open, merged or closed. [] when GitHub can't say (Studio #215)."""
+    now = now or time.time()
+    if now - _ALL_PR_CACHE["at"] < ttl:
+        return list(_ALL_PR_CACHE["items"])
+    items = []
+    if (os.getenv("DIETER_GITHUB_TOKEN") or "").strip():
+        import httpx
+
+        try:
+            r = httpx.get(f"https://api.github.com/repos/{REPO}/pulls", timeout=10, headers=_github_headers(),
+                          params={"state": "all", "sort": "updated", "direction": "desc", "per_page": 100})
+            if r.status_code == 200:
+                items = [{"number": p["number"], "branch": str((p.get("head") or {}).get("ref") or ""),
+                          "state": "merged" if p.get("merged_at") else ("open" if p.get("state") == "open" else "closed"),
+                          "merge_sha": str(p.get("merge_commit_sha") or "") if p.get("merged_at") else ""}
+                         for p in r.json()]
+        except Exception as exc:
+            print(f"Warning: couldn't list pull requests: {exc!r}")
+    _ALL_PR_CACHE.update(at=now, items=items)
+    return list(items)
+
+
+_ALL_PR_CACHE = {"at": 0.0, "items": []}
 
 
 def open_pull_requests(now=None, ttl=60):

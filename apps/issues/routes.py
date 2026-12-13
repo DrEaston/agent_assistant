@@ -799,6 +799,7 @@ def studio_now_timeline(request: Request):
             store.backfill_pull_requests(user)
             _PR_BACKFILLED.add(user)
         store.match_open_pulls(user, chat_builds.open_pull_requests())
+        store.sync_github_pulls(user, chat_builds.all_pull_requests())  # GitHub's number and state win (#215)
     except Exception as exc:  # the timeline still shows without them
         print(f"Warning: the timeline couldn't fill pull requests: {exc!r}")
     return store.timeline(user)
