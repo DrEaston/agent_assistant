@@ -75,6 +75,11 @@
 {% if now.done %}<div class="card flush">{% for d in now.done %}<a class="link-row" href="{{ d.chat_url }}"><span class="label-stack"><span class="title">{{ d.title }}</span><span class="small muted">Finished by {{ d.runner }}{% if d.pull_request %} · pull request #{{ d.pull_request }}{% endif %}</span></span><span class="chev" aria-hidden="true">›</span></a>{% endfor %}</div>{% else %}{{ ui.empty("Nothing has finished today yet.") }}{% endif %}
 {% endcall %}
 
+{% if audit %}{% call ui.section("Live audit") %}
+<div class="card flush" aria-label="Live audit">{% for f in audit.findings %}<div class="list-row"><div class="grow small">{{ f.text }}</div>{{ ui.tag("Check" if f.tone == "warn" else "Note", f.tone) }}</div>{% else %}<div class="list-row"><div class="grow small muted">All clear: {{ audit.checks|join(", ")|lower }}.</div></div>{% endfor %}</div>
+<div class="small muted">Dieter checks this hourly; last run {{ audit.ran_label }}.</div>
+{% endcall %}{% endif %}
+
 {% if usage_records %}{% call ui.section("Allowances and runners") %}{{ ui.usage_records(usage_records) }}<a class="small" href="/apps/assistant/usage">Usage readings</a>{% endcall %}{% endif %}
 
 {% if health %}{% call ui.section("Health") %}

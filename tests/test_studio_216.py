@@ -185,5 +185,105 @@ class Studio216PageTests(Base):
             self.assertIn(text, html)
 
 
+class Studio216AuditTests(Base):
+    """The live audit checklist Curtis added on Dec 13 ("Yes, add both")."""
+
+    def setUp(self):
+        super().setUp()
+        import os
+        from unittest import mock
+
+        from core.chat import builds as chat_builds
+        from core.chat.store import ChatStore
+        from database import reset_current_user_id, set_current_user_id
+
+        self.db.init()
+        token = set_current_user_id(1)
+        self.addCleanup(reset_current_user_id, token)
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.builds = chat_builds.Builds(self.db, ChatStore(self.db), dispatch=lambda *a: None,
+                                         pr_state=lambda w: "merged")
+        self.builds._conn()
+
+    def add_build(self, ago, status="replied", report_id=216, lane="codex", pull_request=None, model="codex"):
+        conn = self.builds._conn()
+        conn.execute("INSERT INTO dieter_chat_builds (chat_id,user_id,status,pull_request,created_at,updated_at,"
+                     "report_id,builder_lane,model) VALUES (1,1,?,?,?,?,?,?,?)",
+                     (status, pull_request, NOW - ago, NOW - ago, report_id, lane, model))
+        self.db._commit()
+
+    def test_studio_216_audit_repeat_builds_on_any_lane(self):
+        from apps.issues import audit
+
+        for minutes in (10, 40, 70, 100):
+            self.add_build(minutes * 60, lane="claude_duet" if minutes > 50 else "codex")
+        found = audit.repeat_builds(self.db, 1, NOW)
+        self.assertEqual(1, len(found))
+        self.assertIn("Report #216 started 4 times", found[0]["text"])
+        self.assertIn("claude_duet, codex", found[0]["text"])
+
+    def test_studio_216_audit_builds_that_each_made_a_pull_request_are_not_a_loop(self):
+        from apps.issues import audit
+
+        for n, minutes in enumerate((10, 40, 70, 100)):
+            self.add_build(minutes * 60, pull_request=600 + n)
+        self.assertEqual([], audit.repeat_builds(self.db, 1, NOW))
+
+    def test_studio_216_audit_idle_runner_while_work_waits(self):
+        from apps.issues import audit
+
+        self.add_build(45 * 60, status="queued", report_id=217)
+        self.db.connect().execute("CREATE TABLE IF NOT EXISTS dieter_codex_workers (worker_id TEXT, seen_at REAL)")
+        self.db.connect().execute("INSERT INTO dieter_codex_workers (worker_id, seen_at) VALUES ('pc-1', ?)",
+                                  (NOW - 60,))
+        self.db._commit()
+        found = audit.idle_runners(self.db, 1, NOW)
+        self.assertEqual(["1 build queued over 30 min while Codex is idle."], [f["text"] for f in found])
+        self.add_build(5 * 60, status="working", report_id=218)
+        self.assertEqual([], audit.idle_runners(self.db, 1, NOW))
+
+    def test_studio_216_audit_old_escalation_shows(self):
+        from apps.issues import audit
+        from core.coordination.store import CoordinationStore
+
+        store = CoordinationStore(self.db)
+        store._conn()
+        self.db.connect().execute(
+            "INSERT INTO coord_messages (user_id,sender_role,recipient_role,kind,severity,title,dedup_key,status,"
+            "owner_role,created_at,updated_at) VALUES (1,'codex','claude','escalation','high','Lane stalled','x',"
+            "'acknowledged','duet',?,?)", (NOW - 6 * 3600, NOW - 5 * 3600))
+        self.db._commit()
+        found = audit.old_escalations(self.db, 1, NOW)
+        self.assertEqual(1, len(found))
+        self.assertIn("unchanged for 5 hours: Lane stalled", found[0]["text"])
+
+    def test_studio_216_audit_spend_pace_flags_running_out_before_reset(self):
+        from apps.issues import audit
+
+        monitor = UsageMonitor(self.db, clock=lambda: self.now)
+        base = {"provider": "anthropic", "source_kind": "claude_oauth_usage", "product": "claude_code",
+                "product_pool": "Claude plan", "period_kind": "weekly", "reset_at": NOW + 2 * 86400}
+        monitor.record_snapshot(1, dict(base, remaining_percent=60, observed_at=NOW - 3600))
+        monitor.record_snapshot(1, dict(base, remaining_percent=40, observed_at=NOW - 60))
+        found = audit.spend_pace(self.db, 1, NOW, monitor=monitor, records=self.records)
+        self.assertEqual(1, len(found))
+        self.assertTrue(found[0]["text"].startswith("Claude plan weekly: on pace to run out"))
+
+    def test_studio_216_audit_run_is_stored_and_quiet_meters_show(self):
+        from apps.issues import audit
+
+        monitor = UsageMonitor(self.db, clock=lambda: self.now)
+        monitor.record_snapshot(1, self.claude_reading(NOW - 60))
+        self.now = NOW + SILENT_AFTER
+        self.records.check_silent_meters(1, FakeNotifier())
+        result = audit.run(self.db, 1, now=self.now)
+        latest = audit.latest(self.db, 1)
+        self.assertEqual(result["findings"], latest["findings"])
+        self.assertIn("quiet_meter", [f["check"] for f in latest["findings"]])
+        self.assertEqual(5, len(latest["checks"]))
+
+
 if __name__ == "__main__":
     unittest.main()
