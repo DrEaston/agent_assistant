@@ -220,8 +220,8 @@ class PageTests(unittest.TestCase):
         for text in ("Build timeline", "Last 2 h", "Last 6 h", "Today", "7 days", "Shipped", "Checked/closed",
                      "Asked Curtis", "Empty", "Failed", "/static/ui/dieter-timeline.js"):
             self.assertIn(text, html)
-        for text in ("Projected work", "Order, not promised start times", "Blocked", "Runner availability"):
-            self.assertIn(text, html)
+        self.assertIn("Coming up", html)
+        self.assertNotIn("Projected work", html)
         self.assertNotIn("Queue all", html)  # only one thing is ready
         self.assertNotIn("Start now", html)
 
