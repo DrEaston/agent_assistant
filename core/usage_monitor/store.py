@@ -140,6 +140,25 @@ class UsageStore:
             self._ready = True
         return conn
 
+    def note_failed_attempt(self, user_id, provider, source_kind, reason, attempted_at):
+        """Remember a refresh that failed without touching the last good reading or its success time."""
+        conn = self._conn()
+        source = conn.execute("SELECT id FROM usage_sources WHERE user_id=? AND provider=? AND source_kind=?",
+                              [user_id, provider, source_kind]).fetchone()
+        if source:
+            conn.execute("UPDATE usage_sources SET last_attempt=?, unavailable_reason=? WHERE id=?",
+                         [attempted_at, reason, source["id"]])
+        else:
+            conn.execute("INSERT INTO usage_sources (user_id,provider,source_kind,last_success,last_attempt,"
+                         "unavailable_reason) VALUES (?,?,?,NULL,?,?)",
+                         [user_id, provider, source_kind, attempted_at, reason])
+        self.db._commit()
+
+    def sources(self, user_id, provider):
+        return [dict(r) for r in self._conn().execute(
+            "SELECT source_kind,last_success,last_attempt,unavailable_reason FROM usage_sources "
+            "WHERE user_id=? AND provider=?", [user_id, provider]).fetchall()]
+
     def add(self, user_id, reading, received_at):
         conn = self._conn()
         source = conn.execute(

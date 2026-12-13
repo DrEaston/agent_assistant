@@ -10,6 +10,14 @@
     "tests.test_studio_213.Studio213RepeatGuardTests.test_studio_213_quiet_window_ends",
     "tests.test_studio_213.Studio213RepeatGuardTests.test_studio_213_new_activity_or_plan_phase_releases_it",
     "tests.test_studio_213.Studio213RepeatGuardTests.test_studio_213_failed_build_is_not_a_success_cooldown",
-    "tests.test_studio_213.Studio213RepeatGuardTests.test_studio_213_start_now_is_not_blocked"
+    "tests.test_studio_213.Studio213RepeatGuardTests.test_studio_213_start_now_is_not_blocked",
+    "tests.test_studio_213.Studio213UsageFreshnessTests.test_studio_213_fresh_exhausted_rolling_blocks_without_a_weekly_reading",
+    "tests.test_studio_213.Studio213UsageFreshnessTests.test_studio_213_fresh_weekly_alone_and_no_reading_keep_the_fallback",
+    "tests.test_studio_213.Studio213UsageFreshnessTests.test_studio_213_drain_rechecks_before_each_claude_start",
+    "tests.test_studio_213.Studio213UsageFreshnessTests.test_studio_213_failed_refresh_keeps_reading_and_reports_reason",
+    "tests.test_studio_213.Studio213UsageFreshnessTests.test_studio_213_status_is_fresh_under_two_hours_and_names_missing_meter",
+    "tests.test_studio_213.Studio213UsageFreshnessTests.test_studio_213_assistant_notice_text",
+    "tests.test_studio_213.Studio213UsageFreshnessTests.test_studio_213_idle_worker_refreshes_claude_usage_on_a_cadence",
+    "tests.test_studio_213.Studio213UsageFreshnessTests.test_studio_213_failed_refresh_is_reported_without_provider_text"
   ]
 }

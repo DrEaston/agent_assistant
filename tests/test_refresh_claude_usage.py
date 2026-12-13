@@ -48,7 +48,9 @@ class ClaudeUsageRefreshTests(unittest.TestCase):
 
     def test_missing_unattended_credential_does_not_start_claude(self):
         runner = mock.Mock()
-        result = refresh_claude_usage.refresh(now=20_000, state_path="missing",
-                                              token_loader=lambda: "", runner=runner)
+        with tempfile.TemporaryDirectory() as folder:
+            result = refresh_claude_usage.refresh(now=20_000, state_path=Path(folder) / "state.json",
+                                                  token_loader=lambda: "", runner=runner,
+                                                  failure_sender=mock.Mock())
         self.assertEqual(1, result)
         runner.assert_not_called()
