@@ -641,6 +641,13 @@ def tick(user_id):
         health.run_due_checks(store())
     except Exception as exc:
         print(f"Warning: health checks could not run: {type(exc).__name__}")
+    try:  # the live audit checklist (Studio #216), so it runs even when no agent has usage left
+        from core.chat import routes as chat_routes
+
+        from . import audit
+        audit.run(_state["db"], user_id, builds=chat_routes.builds())
+    except Exception as exc:
+        print(f"Warning: the live audit could not run: {type(exc).__name__}")
     if not push_module.available() or not core_now.due_slot(time.time(), push_module.ZONE):
         return
     user = _state["db"].get_user_by_id(user_id)
@@ -672,7 +679,27 @@ def studio_now(request: Request):
         health_data = None
     return render("studio_now.html", request, title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
                   always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
-                  health=health_data, codex_slots=_codex_slots(builds, user))
+                  health=health_data, codex_slots=_codex_slots(builds, user),
+                  usage_records=_usage_records(builds, user), audit=_audit(user))
+
+
+def _audit(user):
+    try:
+        from . import audit
+        return audit.latest(_state["db"], user)
+    except Exception as exc:  # never hides the rest of Now
+        print(f"Warning: the Now screen couldn't load the live audit: {exc!r}")
+        return None
+
+
+def _usage_records(builds, user):
+    """Allowances and runners (Studio #216), with the settings today's scheduler still reads."""
+    try:
+        from core.usage_monitor import UsageMonitor, UsageRecords
+        return UsageRecords(_state["db"]).view(user, builds=builds, monitor=UsageMonitor(_state["db"]))
+    except Exception as exc:  # never hides the rest of Now
+        print(f"Warning: the Now screen couldn't load allowances: {exc!r}")
+        return None
 
 
 def _codex_slots(builds, user):
