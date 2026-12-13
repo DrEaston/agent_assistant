@@ -31,6 +31,10 @@ class AlwaysOnTests(unittest.TestCase):
             "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
             "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
             "remaining_percent": 100, "reset_at": now + 7 * 86400})
+        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
+            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
+            "usage_kind": "allowance", "period_kind": "rolling", "product_pool": "Claude Code",
+            "remaining_percent": 100, "reset_at": now + 5 * 3600})
         self.log, self.areas = [], {}
 
     def tearDown(self):

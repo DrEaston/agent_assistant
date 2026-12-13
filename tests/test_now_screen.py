@@ -189,9 +189,12 @@ class PageTests(unittest.TestCase):
                             always_on={"on": True, "paused": "Paused: Claude plan limit, resumes ~14:30",
                                        "runner_preference": "codex", "background_preference": "codex",
                                        "claude_weekly_floor": 15,
+                                       "claude_capacity": {"current": True, "minimum_reserve": 15,
+                                                           "effective_reserve": 15, "build_available": 35,
+                                                           "rolling_remaining": 80, "typical_build": 20},
                                        "credits_reminder": True}).body.decode()
-        for text in ("Running now", "Next up", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Claude stops taking new work at",
-                     "/apps/issues/now/claude-weekly-floor", "Paused: Claude plan limit, resumes ~14:30",
+        for text in ("Running now", "Next up", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Minimum kept for you",
+                     "/apps/issues/now/claude-reserve", "15% kept for you", "35% available for builds", "Paused: Claude plan limit, resumes ~14:30",
                      "Usage credits are on: overnight builds may spend them.", "Skipped until you look", "Studio #4: Broken", "Ship it?", "Merge", "Studio #9", "Start next",
                      "/apps/issues/start-next", "/apps/issues/now/answer", "Codex on your PC", "Needs Dieter access"):
             self.assertIn(text, html)
@@ -216,9 +219,10 @@ class PageTests(unittest.TestCase):
                             stuck=[],
                             always_on={"on": False, "paused": "", "runner_preference": "claude", "background_preference": "claude",
                                        "claude_weekly_floor": 15,
+                                       "claude_capacity": {"current": False, "minimum_reserve": 15},
                                        "credits_reminder": True}).body.decode()
         self.assertIn("Turn on", html)
-        self.assertIn("Claude stops taking new work at", html)
+        self.assertIn("Minimum kept for you", html)
         self.assertNotIn("Usage credits are on", html)
         self.assertEqual((html.count("Start next"), html.count("Queue all")), (1, 1))
 
