@@ -108,6 +108,19 @@ DIETER_PIPELINES = {
         check_command="python -m unittest tests.test_studio",
         deploy_after=True,
     ),
+    "Build system": AppPipeline(
+        area="Build system",
+        label="Build system",
+        owned_paths=(
+            "core/chat/",
+            ".github/",
+            "apps/pipeline.py",
+            "docs/claude_runs.md",
+            "docs/build_prompt.md",
+        ),
+        check_command="python -m unittest tests.test_studio",
+        deploy_after=True,
+    ),
     "Issues": AppPipeline(
         area="Issues",
         label="Studio",
