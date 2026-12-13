@@ -6,6 +6,14 @@
 {% call ui.page_header(r.title, crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
     sub=(r.day.strftime("%A, %b ") ~ r.day.day ~ (" · " ~ r.time if r.time else ""))) %}{% endcall %}
 <main class="wrap">
+  {% if run_session and run_session.runs|length > 1 %}
+  {% call ui.section("This run session") %}
+  <div class="card stack">
+    <p><strong>{{ run_session.miles }} mi · {{ run_session.minutes }} min total</strong></p>
+    <div class="row">{% for piece in run_session.runs %}<a class="button quiet" href="/apps/trainer/run/{{ piece.external_id }}">{{ piece.title }}</a>{% endfor %}</div>
+  </div>
+  {% endcall %}
+  {% endif %}
   <div class="card stack">
     <div class="stat-grid">
       <div class="stat"><span class="small muted">Distance</span><strong>{{ r.miles }} mi</strong><span class="small">{{ r.moving }}{% if r.pace %} · {{ r.pace }}/mi{% endif %}</span></div>

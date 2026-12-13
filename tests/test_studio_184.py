@@ -336,5 +336,24 @@ class Studio184ScheduleTests(unittest.TestCase):
         self.assertIn('--time-zone "America/Phoenix"', workflow)
 
 
+class Studio184LogSessionTests(_Setup):
+    """Phase 5: a race outing is one log entry, while every piece remains openable."""
+
+    def test_studio_184_log_groups_race_pieces_with_totals_and_links(self):
+        self.workout("coros", "warm", "06:26", 2700, title="Warm-up")
+        self.workout("coros", "race", "07:15", 1100, title="Turkey 5K race")
+        self.workout("coros", "cool", "07:37", 1980, title="Cool-down")
+        [session] = sessions.recent(self.db, self.user)
+        self.assertEqual((session["title"], session["miles"], session["minutes"]),
+                         ("Run session", 9.32, 96))
+        self.assertEqual([run["external_id"] for run in session["runs"]], ["warm", "race", "cool"])
+
+    def test_studio_184_run_page_session_keeps_each_piece(self):
+        self.workout("coros", "warm", "06:26", 2700, title="Warm-up")
+        self.workout("coros", "race", "07:15", 1100, title="Turkey 5K race")
+        selected = sessions.view(sessions.session_of(self.db, self.user, DAY, "race"))
+        self.assertEqual([run["title"] for run in selected["runs"]], ["Warm-up", "Turkey 5K race"])
+
+
 if __name__ == "__main__":
     unittest.main()

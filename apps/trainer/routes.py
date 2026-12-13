@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import activity_history, analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, recovery, rides, runpage, shoes, speed, strava, zepp
+from . import activity_history, analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, recovery, rides, runpage, sessions, shoes, speed, strava, zepp
 from .manifest import APP
 
 _state = {"db": None}
@@ -348,12 +348,13 @@ def run_page(external_id: str):
     if not r:
         raise HTTPException(status_code=404, detail="That run isn't in your log.")
     sh = shoe_store()
+    run_session = sessions.view(sessions.session_of(_state["db"], get_current_user_id(), r["day"], external_id))
     workout_id = sh.workout_id(external_id)
     checkin_run = sh._run(_state["db"].connect().execute("SELECT * FROM trainer_imported_workouts WHERE id = ?",
                                                          (workout_id,)).fetchone()) if workout_id else None
     return render("trainer_run.html", title=r["title"], r=r, current=BASE, page_url=f"{BASE}/run/{external_id}",
                   checkin_run=checkin_run, saved=sh.for_run(workout_id) if workout_id else None,
-                  shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS)
+                  shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS, run_session=run_session)
 
 
 # ---------------------------------------------------------------- inviting runners (apps/trainer/invites.py)
@@ -1221,7 +1222,8 @@ def log_page(request: Request, kind: str = "", year: str = "", live: int = 0, hi
     return render("trainer_log.html", title="Training log", current=BASE + "/log", page_url=BASE + "/log",
                   totals=totals, status=sync().status(get_current_user_id()), connected=connected,
                   is_admin=_is_admin(request), live=live, history=history, problem=problem,
-                  today=clock.today().isoformat(), coros_status=coros_client().status(user))
+                  today=clock.today().isoformat(), coros_status=coros_client().status(user),
+                  run_sessions=sessions.recent(_state["db"], user))
 
 
 # ---------------------------------------------------------------- connecting Strava (apps/trainer/strava.py)

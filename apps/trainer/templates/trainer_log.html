@@ -46,6 +46,23 @@
     {% endif %}
   </div>
   {% endcall %}
+
+  {% if run_sessions %}
+  {% call ui.section("Recent run sessions") %}
+  <div class="card flush">
+    {% for session in run_sessions %}
+    <div class="list-row">
+      <div class="grow stack-tight">
+        <strong>{{ session.title }}</strong>
+        <span class="small muted">{{ session.day.strftime("%a, %b ") }}{{ session.day.day }} at {{ session.time }} · {{ session.miles }} mi · {{ session.minutes }} min</span>
+        {% if session.runs|length > 1 %}<span class="small">{% for run in session.runs %}<a href="/apps/trainer/run/{{ run.external_id }}">{{ run.title }}</a>{{ " · " if not loop.last }}{% endfor %}</span>{% endif %}
+      </div>
+      {% if session.runs|length == 1 %}<a class="button quiet" href="/apps/trainer/run/{{ session.runs[0].external_id }}">Open</a>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
   {% endif %}
 
   {% call ui.section("COROS") %}
