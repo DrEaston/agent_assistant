@@ -107,7 +107,7 @@ class Studio199NotifyMeTests(unittest.TestCase):
 
     def test_studio_199_the_tool_is_on_the_connector(self):
         names = [t["name"] for t in connector.tools().list()]
-        self.assertEqual(["notify_me"], names)
+        self.assertEqual(["notify_me", "notify_answers"], names)
         import api
 
         self.assertIn("notify_me", [t["name"] for ts in api.CONNECTOR_TOOLSETS for t in ts.list()])

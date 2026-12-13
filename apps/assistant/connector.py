@@ -64,7 +64,7 @@ def codex_handoff(args):
 
     try:
         if args.get("build_id") in (None, "", 0):
-            return chat_routes.builds().handoff_all(get_current_user_id())
+            return chat_routes.builds().handoff_all(get_current_user_id(), args.get("reset_at"))
         return chat_routes.builds().handoff_after_limit(get_current_user_id(), whole_number(args.get("build_id"), "build_id"))
     except ValueError as exc:
         raise ToolError(str(exc)) from None
@@ -527,8 +527,9 @@ def tools():
         Tool("assistant_codex_handoff", "Hand Claude's work to Codex",
              "Use only when Curtis says Claude is out of usage. Pauses Claude, stops its fast failures counting as "
              "'stuck', and queues the latest failed Claude build of each report, project or chat from the last day "
-             "for the Codex worker on his PC. build_id: just that one build.", codex_handoff,
-             {"build_id": {"type": "integer"}}),
+             "for the Codex worker on his PC. build_id: just that one build. reset_at: optional Unix time when "
+             "Claude usage resets.", codex_handoff,
+             {"build_id": {"type": "integer"}, "reset_at": {"type": "number"}}),
         Tool("assistant_codex_status", "Codex worker and builds",
              "Read when the PC worker last checked in, its paused state, and recent Codex builds with their "
              "status and pull request. A check-in does not mean it claimed a build.", codex_status, {}, read_only=True),
