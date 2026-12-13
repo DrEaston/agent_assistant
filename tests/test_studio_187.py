@@ -33,6 +33,13 @@ class Studio187ParallelClaudeTests(unittest.TestCase):
         self.assertEqual((claude["status"], claude["model"]), ("starting", "claude"))
         self.assertEqual((codex["status"], codex["model"]), ("queued", "codex"))
         self.assertEqual(self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True}), codex["id"])
+    def test_studio_187_start_now_uses_open_claude_lane_despite_codex_preference(self):
+        self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True})
+        self.builds.set_setting(1, "runner_preference", "codex")
+        started = self.builds.start(self.chats.create("Report")['id'], "work", report_id=187, studio_start=True)
+        self.assertEqual((started["status"], started["model"], started["builder_lane"]),
+                         ("starting", "claude", "claude"))
+        self.assertEqual(self.sent, [started["id"]])
     def test_studio_187_floor_is_configurable_and_rolling_limit_stops_new_claude_work(self):
         self.builds.set_setting(1, "claude_weekly_floor", "25"); self.reading(24)
         self.assertFalse(self.builds.claude_on_weekly_pace(1))
