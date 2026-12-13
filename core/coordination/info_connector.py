@@ -8,7 +8,7 @@ from core.connector.tools import STRINGS, Tool, ToolError, ToolSet, whole_number
 
 from . import connector as coord
 from .info_requests import ANSWER_KINDS, PROVENANCE, TARGETS, InfoRequests
-from .store import ROLES, Invalid
+from .store import ROLES, CoordinationStore, Invalid
 
 _state = {"store": None}
 
@@ -20,7 +20,27 @@ STANDING_POLICY = (
     "data. Never claim access to another AI's private chat: ask for its own summary, or answer kind=inaccessible.")
 
 
+def inbox_dispatchers(coordination_store):
+    """One delivery lane per agent role: a short pointer in that agent's existing coordination inbox.
+    No build, no provider call, no external contact, no spending. The agent confirms with info_request_ack."""
+    def lane(role):
+        def deliver(request):
+            if request["sender_role"] == role:
+                return False
+            coordination_store.post(
+                request["sender_role"], role, "message", f"Information request #{request['id']}",
+                body=("Answer with info_request_get / info_request_claim / info_request_respond (no build needed). "
+                      f"Confirm you have it with info_request_ack. Project {request['project_id']}: "
+                      f"{(request['question'] or '')[:300]}"),
+                dedup_key=f"info-request-{request['id']}-{role}", sender_id="info-requests")
+            return True
+        return deliver
+    return {role: lane(role) for role in ROLES}
+
+
 def configure(db, dispatchers=None):
+    if dispatchers is None:
+        dispatchers = inbox_dispatchers(CoordinationStore(db))
     _state["store"] = InfoRequests(db, dispatchers)
 
 
