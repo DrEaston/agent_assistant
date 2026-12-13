@@ -317,6 +317,40 @@ def codex_probe(x_dieter_build: str = Header("")):
     return {"ok": True, "slots_setting": builds().codex_slots_wanted()}
 
 
+@router.post("/chat/api/main-test-failure")
+def main_test_failure(payload: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """A failed deploy gate tells Curtis and every agent what landed after the last green main."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    sha = str(payload.get("sha") or "").strip()[:40]
+    run_id = str(payload.get("run_id") or "").strip()[:30]
+    merges = [" ".join(str(item).split())[:200] for item in payload.get("merges", [])
+              if str(item).strip()][:20]
+    if not sha or not run_id:
+        return JSONResponse({"error": "sha and run_id are required."}, status_code=422)
+    body = "Main failed its full test suite. Deploy was held. Merges since the last green main: " + \
+           ("; ".join(merges) if merges else "none found")
+    conn = _setup["db"].connect()
+    users = [row[0] for row in conn.execute("SELECT id FROM users WHERE role = 'admin'").fetchall()]
+    from database import reset_current_user_id, set_current_user_id
+    from core.coordination.store import CoordinationStore
+    from core.notify import routes as notify_routes
+    for user_id in users:
+        token = set_current_user_id(user_id)
+        try:
+            key = f"main-test-failure:{sha}"
+            notify_routes.store().post(user_id, "studio", key, "Main tests failed; deploy held",
+                                       url=f"https://github.com/DrEaston/agent_assistant/actions/runs/{run_id}",
+                                       body=body, kind="build-failure", push=True)
+            CoordinationStore(_setup["db"]).post(
+                "codex", "all", "escalation", "Main tests failed; deploy held", body=body,
+                severity="urgent", evidence=[f"https://github.com/DrEaston/agent_assistant/actions/runs/{run_id}"],
+                related_report_id=223, dedup_key=key, sender_id="deploy-gate")
+        finally:
+            reset_current_user_id(token)
+    return {"ok": True, "notified": len(users)}
+
+
 def _lost(build_id, body=None, worker="", attempt=""):
     """409 when the calling Codex attempt no longer owns this build (Studio #180): it was taken back after its worker
     went quiet, or another slot has it. The worker stops on this answer without changing anything."""
