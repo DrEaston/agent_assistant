@@ -1,0 +1,13 @@
+{
+  "report": 196,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_196.Studio196SpillTests.test_studio_196_codex_with_a_free_slot_keeps_its_queue",
+    "tests.test_studio_196.Studio196SpillTests.test_studio_196_duet_takes_its_own_work_first_and_moves_one_at_a_time",
+    "tests.test_studio_196.Studio196SpillTests.test_studio_196_moved_build_returns_to_the_queue_when_its_lease_runs_out",
+    "tests.test_studio_196.Studio196SpillTests.test_studio_196_no_codex_worker_checked_in_counts_as_busy",
+    "tests.test_studio_196.Studio196SpillTests.test_studio_196_no_credit_moves_nothing",
+    "tests.test_studio_196.Studio196SpillTests.test_studio_196_pc_only_held_pinned_and_same_area_builds_stay_with_codex",
+    "tests.test_studio_196.Studio196SpillTests.test_studio_196_queued_codex_build_goes_to_duet_when_codex_is_full"
+  ]
+}

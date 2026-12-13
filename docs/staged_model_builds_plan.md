@@ -132,7 +132,7 @@ the worker had no Claude CLI. Curtis chose to finish with the safe harness. Stag
 pilot makes no live quality, savings, or quota claim; see
 [`staged_model_builds_pilot.md`](staged_model_builds_pilot.md).
 
-Each behavior phase must add or update `test_studio_173_...` and `tests/studio_regressions.json`. Tests cover runner
+Each behavior phase must add or update `test_studio_173_...` and its `tests/studio_reports/173.json` file. Tests cover runner
 and model independence, unavailable models, malformed/oversized handoffs, builder-only writes, lease continuity,
 bounded escalation, kill-switch behavior, telemetry idempotence, unknown usage, and control/staged assignment.
 

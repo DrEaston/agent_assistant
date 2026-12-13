@@ -1,0 +1,10 @@
+{
+  "report": 154,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_154.UnifiedReservationTests.test_studio_154_exhausted_codex_falls_back_to_eligible_claude",
+    "tests.test_studio_154.UnifiedReservationTests.test_studio_154_exhausted_claude_falls_back_to_eligible_codex",
+    "tests.test_studio_154.UnifiedReservationTests.test_studio_154_simultaneous_checkins_reserve_a_job_at_most_once",
+    "tests.test_studio_154.UnifiedReservationTests.test_studio_154_reservation_rechecks_claim_approval_and_capability_gates"
+  ]
+}

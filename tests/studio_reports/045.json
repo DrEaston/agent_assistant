@@ -1,0 +1,6 @@
+{
+  "report": 45,
+  "kind": "not_testable",
+  "reason": "The promise is that a phone-size pace color key is visually readable at a glance, which CI cannot judge meaningfully from markup alone.",
+  "replacement_check": "Open the Trainer heat map at Android phone width and confirm the pace title, labelled ticks, and faster/slower ends remain legible without clipping."
+}

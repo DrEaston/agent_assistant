@@ -1,0 +1,7 @@
+{
+  "report": 51,
+  "kind": "test",
+  "tests": [
+    "tests.test_capstone.FrozenDetectorTests.test_studio_051_frozen_detector_is_unchanged"
+  ]
+}

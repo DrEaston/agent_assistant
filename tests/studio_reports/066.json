@@ -1,0 +1,7 @@
+{
+  "report": 66,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio.StudioTests.test_studio_066_answer_my_questions_walks_one_at_a_time"
+  ]
+}

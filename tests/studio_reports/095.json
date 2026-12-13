@@ -1,0 +1,7 @@
+{
+  "report": 95,
+  "kind": "test",
+  "tests": [
+    "tests.test_assistant.AssistantTests.test_studio_095_todo_link_opens_work_and_drives_notifications"
+  ]
+}

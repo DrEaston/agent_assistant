@@ -1,0 +1,7 @@
+{
+  "report": 104,
+  "kind": "test",
+  "tests": [
+    "tests.test_usage_monitor.UsageMonitorTests.test_studio_104_posts_skipped_thresholds_once_per_window"
+  ]
+}

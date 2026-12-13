@@ -1,0 +1,5 @@
+{
+  "report": 14,
+  "kind": "not_behavior",
+  "reason": "The requested gray hamburger styling belonged to the retired Issues shell, which has been replaced by the shared app shell."
+}

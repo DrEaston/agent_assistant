@@ -1,0 +1,7 @@
+{
+  "report": 90,
+  "kind": "test",
+  "tests": [
+    "tests.test_now_screen.NowTests.test_studio_090_next_up_is_limited_and_done_today_is_plain"
+  ]
+}

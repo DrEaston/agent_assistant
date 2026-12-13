@@ -1,0 +1,7 @@
+{
+  "report": 108,
+  "kind": "test",
+  "tests": [
+    "tests.test_runner_handoff.RunnerHandoffTests.test_studio_108_connector_work_waits_for_a_capable_runner"
+  ]
+}

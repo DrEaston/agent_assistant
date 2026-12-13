@@ -1,0 +1,8 @@
+{
+  "report": 182,
+  "kind": "test",
+  "tests": [
+    "tests.test_now_screen.TimelineTests.test_studio_182_released_builds_are_not_shown_as_failed",
+    "tests.test_now_screen.TimelineSwipeTests.test_studio_182_released_has_its_own_colour_and_key"
+  ]
+}

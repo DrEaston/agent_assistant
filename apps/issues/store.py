@@ -427,7 +427,7 @@ class StudioStore:
         if status == "done" and not regression_coverage.has_disposition(report_id):
             raise Invalid(
                 f"Studio #{report_id} cannot be marked done until the deployed "
-                "tests/studio_regressions.json has its report-numbered test or disposition.")
+                f"tests/studio_reports/{int(report_id):03d}.json has its report-numbered test or disposition.")
         active = None if internal_transition else self._active_build(report_id)
         if active:
             result = self.add_note(report_id, note or f"Requested {STATUS_LABELS[status]}.", "status")

@@ -1,0 +1,13 @@
+{
+  "report": 159,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_159.DuetLaneReservationTests.test_studio_159_claude_and_codex_skip_duet_reserved_report",
+    "tests.test_studio_159.DuetLaneReservationTests.test_studio_159_duet_claim_is_single_winner_and_renewable",
+    "tests.test_studio_159.DuetLaneReservationTests.test_studio_159_duet_claim_obeys_approval_and_file_claim_gates",
+    "tests.test_studio_159.DuetLaneReservationTests.test_studio_159_expired_lease_recovers_but_reassignment_removes_it",
+    "tests.test_studio_159.DuetLaneReservationTests.test_studio_159_completion_retry_is_idempotent",
+    "tests.test_studio_159.DuetLaneReservationTests.test_studio_159_builder_label_and_lease_are_visible",
+    "tests.test_studio_159.DuetLaneReservationTests.test_studio_159_duet_routine_keeps_safety_workflows_on_hold"
+  ]
+}
