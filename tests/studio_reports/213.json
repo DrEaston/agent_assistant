@@ -1,7 +1,10 @@
 {
   "report": 213,
-  "title": "Pause Claude builds until usage resets, and stop repeat builds",
+  "kind": "test",
   "tests": [
-    "tests/test_studio_213.py"
+    "tests.test_studio_213.Studio213ResetPauseTests.test_studio_213_explicit_multiday_reset_and_unknown_fallback",
+    "tests.test_studio_213.Studio213ResetPauseTests.test_studio_213_pause_routes_work_to_codex_but_keeps_duet_assignment",
+    "tests.test_studio_213.Studio213ResetPauseTests.test_studio_213_handoff_reuses_newest_unfinished_work_without_duplicates",
+    "tests.test_studio_213.Studio213ResetPauseTests.test_studio_213_multiday_pause_label_includes_date"
   ]
 }
