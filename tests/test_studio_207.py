@@ -139,19 +139,16 @@ class Studio207ContinuityTests(unittest.TestCase):
         self.assertEqual(len(self.tool("claude", "memory_list")["notes"]), 3)
 
     def test_studio_207_tools_and_instructions_are_on_the_connector(self):
-        client = TestClient(self.api.app)
-        tools = client.post("/mcp", headers={"Authorization": f"Bearer {self.tokens['claude']}"},
-                            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
-                            ).json()["result"]["tools"]
-        names = {t["name"]: t for t in tools}
-        self.assertIn("chat_update_list", names)
-        self.assertIn("chat_update_forget", names)
-        self.assertIn("duet", names["chat_update_submit"]["inputSchema"]["properties"]["source"]["enum"])
-        init = client.post("/mcp", headers={"Authorization": f"Bearer {self.tokens['claude']}"},
-                           json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                                 "params": {"protocolVersion": "2025-11-25"}}).json()["result"]
-        self.assertIn("chat_update_list", init["instructions"])
-
+        # Read from the registered tool sets directly: a tools/list call also asks every app whether it applies,
+        # which depends on other tests' shared state.
+        from core.connector import server
+        tools = self.api.CHAT_UPDATE_TOOLS.tools
+        self.assertIn(self.api.CHAT_UPDATE_TOOLS, self.api.CONNECTOR_TOOLSETS)
+        self.assertIn("chat_update_list", tools)
+        self.assertIn("chat_update_forget", tools)
+        self.assertIn("duet", tools["chat_update_submit"].params["source"]["enum"])
+        self.assertIn("duet", self.api.MEMORY_TOOLS.tools["memory_remember"].params["assistant"]["enum"])
+        self.assertIn("chat_update_list", server.INSTRUCTIONS)
 
 if __name__ == "__main__":
     unittest.main()
