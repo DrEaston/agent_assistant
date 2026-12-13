@@ -782,7 +782,7 @@ def tools():
         Tool("trainer_set_race_result", "Set a race's official time or certified course",
              "When he gives his official race time (\"I had 18:17\") or says whether the race course was certified: "
              "save it on that race. run_id, or date for that day's race. official_time like 18:17 (empty clears "
-             "it). certified: true, false, or null for unknown. Returns the race's measured, converted and "
+             "it). certified: yes, no, or unknown. Returns the race's measured, converted and "
              "official times as the run page shows them.",
              set_race_result,
              {"run_id": {"type": "string", "description": "The race run's number."},
