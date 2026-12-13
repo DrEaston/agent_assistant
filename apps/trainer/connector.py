@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 from core.connector.tools import Tool, ToolError, ToolSet, site_url
 from database import get_current_user_id
 
-from . import activity_history, clock, coach, injuries, labels, plan, recovery, routes, runpage, sessions, shoes, source_policy, speed, sprint_load, stimulus, strava
+from . import activity_history, clock, coach, injuries, labels, plan, race_result, recovery, routes, runpage, sessions, shoes, source_policy, speed, sprint_load, stimulus, strava
 
 CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools). Recovery check-ins: when you've asked how he's recovering
 (your first message in the conversation) and he answers, reply like a training partner: brief, warm, and ask one
@@ -594,6 +594,63 @@ def sprint_load_outputs(args):
             "fields": list(sprint_load.FIELDS), "runs": found}
 
 
+def set_race_result(args):
+    """Studio #185: save a race's official time and/or whether its course is certified; returns the race's three
+    times (measured, converted, official)."""
+    user = _user()  # the answer carries watch distance and time, so the activity-data policy applies
+    real = routes._state["db"]
+    db = source_policy.filtered_db(real, user, "ai")
+    run_id = str(args.get("run_id") or "").strip()
+    day = str(args.get("date") or "").strip()[:10]
+    if run_id:
+        if not run_id.isalnum():
+            raise ToolError("run_id should be the run's number, like 482402901044527104.")
+        row = db.connect().execute(
+            "SELECT COALESCE(NULLIF(started_at_local, ''), started_at) AS start FROM trainer_imported_workouts "
+            "WHERE user_id = ? AND external_id = ?", (user, run_id)).fetchone()
+        if not row:
+            raise ToolError("That run isn't in his log.")
+        day = str(row["start"] or "")[:10]
+        session = sessions.session_of(db, user, day, run_id)
+    else:
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            raise ToolError("Give run_id, or date like 2026-12-12.") from None
+        found = [s for s in sessions.group(sessions.live_runs(db, user, day))
+                 if race_result.for_session(db, user, s)]
+        if not found:
+            # Not recognised as a race yet: the fastest run that day near a race distance is the race.
+            near = [r for r in sessions.live_runs(db, user, day) if race_result.snap(r["distance_m"]) and r["elapsed_s"]]
+            if not near:
+                raise ToolError("No run that day is near a race distance (mile, 3K, 5K, 8K, 10K, 15K, half, "
+                                "marathon); pass run_id.")
+            run_id = max(near, key=lambda r: r["distance_m"] / r["elapsed_s"])["external_id"]
+            session = sessions.session_of(db, user, day, run_id)
+        else:
+            session = found[0]
+            run_id = race_result.for_session(db, user, session)["id"]
+    changes = {}
+    if "official_time" in args:
+        text = str(args.get("official_time") or "").strip()
+        seconds = race_result.parse_time(text) if text else None
+        if text and not seconds:
+            raise ToolError("official_time should look like 18:17 or 1:23:45; empty clears it.")
+        changes["official_seconds"] = seconds
+    if args.get("certified") not in (None, ""):
+        value = str(args["certified"]).strip().lower()
+        if value not in ("yes", "no", "unknown"):
+            raise ToolError("certified should be yes, no or unknown.")
+        changes["certified"] = {"yes": True, "no": False, "unknown": None}[value]
+    if not changes:
+        raise ToolError("Give official_time and/or certified.")
+    race_result.save(real, user, run_id, **changes)
+    db = source_policy.filtered_db(real, user, "ai")
+    summary = race_result.for_session(db, user, sessions.session_of(db, user, day, run_id))
+    return {"run_id": run_id, "date": day, "race": summary, "line": race_result.text(summary),
+            "page": site_url(f"/apps/trainer/run/{run_id}")}
+
+
 def tools():
     return ToolSet("trainer", [
         Tool("trainer_history_coverage", "Owned run history coverage",
@@ -722,6 +779,16 @@ def tools():
              save_recovery, {"answer": {"type": "string"},
                              "read": {"type": "string", "enum": list(recovery.READS)},
                              "where": {"type": "string"}}, required=("answer",)),
+        Tool("trainer_set_race_result", "Set a race's official time or certified course",
+             "When he gives his official race time (\"I had 18:17\") or says whether the race course was certified: "
+             "save it on that race. run_id, or date for that day's race. official_time like 18:17 (empty clears "
+             "it). certified: yes, no, or unknown. Returns the race's measured, converted and "
+             "official times as the run page shows them.",
+             set_race_result,
+             {"run_id": {"type": "string", "description": "The race run's number."},
+              "date": {"type": "string", "description": "The race date, like 2026-12-12."},
+              "official_time": {"type": "string", "description": "Like 18:17 or 1:23:45."},
+              "certified": {"type": "string", "enum": ["yes", "no", "unknown"]}}),
         Tool("trainer_save_run_reflection", "Save a personal run reflection",
              "Create or edit his own note about a run on a date. This tool saves only his words and optional "
              "1-to-10 feel; it does not return activity fields from Strava or another provider. Runs less than an "
