@@ -1,0 +1,64 @@
+import tempfile
+import time
+import unittest
+
+import database
+from core.coordination.store import CoordinationStore, Refused, WAKE_SECONDS
+
+
+class Studio220CoordinationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = database.Database(self.tmp.name + "/test.db")
+        self.db.connect()
+        self.token = database.set_current_user_id(1)
+        self.store = CoordinationStore(self.db)
+
+    def tearDown(self):
+        database.reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def test_studio_220_one_cursor_per_agent_not_per_build(self):
+        self.store.post("claude", "codex", "message", "Answer me", dedup_key="identity")
+        self.assertEqual(1, self.store.unread_count("codex", "codex-build-1"))
+        self.store.read_unread("codex", "codex-build-1")
+        self.assertEqual(0, self.store.unread_count("codex", "codex-build-999"))
+        rows = self.db.connect().execute("SELECT role,worker_id FROM coord_read_cursors").fetchall()
+        self.assertEqual([("codex", "codex")], [(r["role"], r["worker_id"]) for r in rows])
+
+    def test_studio_220_read_without_ack_is_redelivered(self):
+        message, _ = self.store.post("claude", "duet", "message", "Hourly answer", dedup_key="retry")
+        self.store.read_unread("duet", "slot-1")
+        self.db.connect().execute("UPDATE coord_messages SET last_delivered_at=? WHERE id=?",
+                                  (time.time() - WAKE_SECONDS["duet"] - 1, message["id"]))
+        self.assertEqual([message["id"]], [m["id"] for m in self.store.read_unread("duet", "slot-2")])
+        self.store.set_status(message["id"], "acknowledged", "duet")
+        self.assertEqual([], self.store.read_unread("duet", "slot-3"))
+
+    def test_studio_220_escalation_starts_with_owner_and_backup(self):
+        message, _ = self.store.post("chatgpt", "duet", "escalation", "Runner stuck", dedup_key="owned")
+        self.assertEqual(("owner_named", "duet", "codex"),
+                         (message["status"], message["owner_role"], message["backup_role"]))
+        taken = self.store.set_status(message["id"], "acknowledged", "codex")
+        self.assertEqual(("acknowledged", "codex"), (taken["status"], taken["owner_role"]))
+
+    def test_studio_220_non_owner_cannot_acknowledge_escalation(self):
+        message, _ = self.store.post("chatgpt", "duet", "escalation", "Runner stuck", dedup_key="refuse")
+        with self.assertRaises(Refused):
+            self.store.set_status(message["id"], "acknowledged", "chatgpt")
+
+    def test_studio_220_second_unanswered_delivery_goes_to_curtis(self):
+        message, _ = self.store.post("claude", "codex", "message", "Please answer", dedup_key="push")
+        self.store.read_unread("codex")
+        conn = self.db.connect()
+        old = time.time() - WAKE_SECONDS["codex"] - 1
+        conn.execute("UPDATE coord_messages SET last_delivered_at=?,delivery_count=2 WHERE id=?", (old, message["id"]))
+        due = self.store.overdue()
+        self.assertEqual("notify_curtis", due[0]["action"])
+        self.assertIsNotNone(self.store.message(message["id"])["curtis_notified_at"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -223,3 +223,14 @@ class PRReviews:
             item["waiting_minutes"] = int((self.clock() - (item["created_at"] or self.clock())) / 60)
             out.append(item)
         return out
+
+    def routed_queue(self, available_roles, limit=20):
+        """Claimable judgment jobs, routed away from the builder; ChatGPT remains first choice when available."""
+        available = [role for role in ("chatgpt", "codex", "claude", "duet")
+                     if role in set(available_roles or ())]
+        out = []
+        for item in self.queue(limit):
+            eligible = [role for role in available if role in item["may_review"]]
+            out.append(dict(item, eligible_reviewers=eligible,
+                            recommended_reviewer=eligible[0] if eligible else None))
+        return out
