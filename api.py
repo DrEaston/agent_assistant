@@ -409,6 +409,9 @@ COORDINATION_TOOLS = coordination_connector.tools()
 MEDIA_TOOLS = media_connector.tools()
 from core.notify import connector as notify_connector  # noqa: E402  (notify_me: any assistant pings him, Studio #199)
 NOTIFY_TOOLS = notify_connector.tools()
+from core import invitations_connector  # noqa: E402  (Members invites from a chat, Studio #198)
+invitations_connector.configure(db)
+MEMBERS_TOOLS = invitations_connector.tools()
 CONNECTOR_TOOLSETS = [
     KITCHEN_TOOLS,
     # Every app's pages (apps/<app>/nav.py): links Claude can hand over. Dieter's own chat opens them instead.
@@ -425,6 +428,7 @@ CONNECTOR_TOOLSETS = [
     MEMORY_TOOLS,
     CHAT_UPDATE_TOOLS,
     NOTIFY_TOOLS,
+    MEMBERS_TOOLS,  # Members invites, for the admin (Studio #198)
 ]
 
 
