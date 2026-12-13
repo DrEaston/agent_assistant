@@ -232,6 +232,7 @@ def reply():
     merged = None if number else merged_pull_request(out.get("branch"))
     dieter("POST", {"status": "replied", "reply": text, "pull_request": number, "run_url": run_url,
                     "merged_pull_request": merged,
+                    "runner_model": out.get("runner_model") or os.environ.get("CLAUDE_MODEL", ""),
                     "title": out.get("title") or "", "what": out.get("what") or "", "tests_passed": passed,
                     "branch": out.get("branch") or "", "notes": out.get("notes") or "",
                     "project": out.get("project") if isinstance(out.get("project"), dict) else None,
