@@ -10,7 +10,7 @@ PERIODS = {"rolling", "daily", "weekly", "monthly", "credits"}
 USAGE_KINDS = {"allowance", "purchased_credits", "credit_spend", "api_spend"}
 AVAILABILITY = {"current", "unavailable"}
 SOURCES = {"manual_web", "manual_quick", "manual_cli", "connector_agent", "codex_session_log",
-           "claude_statusline"}
+           "claude_statusline", "claude_oauth_usage"}
 WINDOW_SECONDS = {"rolling": 5 * 3600, "daily": 24 * 3600, "weekly": 7 * 24 * 3600}
 BUILD_RUNNERS = {"codex_local", "claude_local", "claude_cloud"}
 BUILD_AVAILABILITY = {"current", "unavailable"}

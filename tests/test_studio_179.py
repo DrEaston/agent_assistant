@@ -15,6 +15,14 @@ SPEC.loader.exec_module(worker)
 
 
 class ClaudePlanRefreshTests(unittest.TestCase):
+    @staticmethod
+    def response():
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps({
+            "five_hour": {"utilization": 10}, "seven_day": {"utilization": 20},
+        }).encode()
+        return response
+
     def test_studio_179_worker_runs_the_claude_refresh_from_its_clone(self):
         calls = []
         with tempfile.TemporaryDirectory() as folder:
@@ -35,16 +43,13 @@ class ClaudePlanRefreshTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder) / "state.json"
             state.write_text(json.dumps({"claude_sent_at": 10_000}), encoding="utf-8")
-            runner = mock.Mock(return_value=mock.Mock(returncode=0))
-            result = refresh_claude_usage.refresh(
-                now=10_000 + 60 * 60 + 1,
-                state_path=state,
-                token_loader=lambda: "saved-token",
-                runner=runner,
-            )
+            opener = mock.Mock(return_value=self.response())
+            with mock.patch.object(refresh_claude_usage.reporter, "load_token", return_value="device-token"):
+                result = refresh_claude_usage.refresh(
+                    now=10_000 + 60 * 60 + 1, state_path=state,
+                    token_loader=lambda: "saved-token", opener=opener, sender=mock.Mock())
         self.assertEqual(0, result)
-        runner.assert_called_once()
-        self.assertEqual("saved-token", runner.call_args.kwargs["env"]["CLAUDE_CODE_OAUTH_TOKEN"])
+        self.assertEqual("Bearer saved-token", opener.call_args.args[0].headers["Authorization"])
 
 
 if __name__ == "__main__":

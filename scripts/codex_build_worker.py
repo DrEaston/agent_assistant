@@ -51,6 +51,7 @@ OTHER_PROMPT = "docs/build_prompt_repo.md"  # the prompt for a build in one of h
 REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
 LOCAL_REPO_ALLOWLIST = {"dieter-research", "calcium-explorer", "residency-study"}
 USAGE_EVERY = 15 * 60  # seconds between idle usage readings
+SELF_UPDATE_EVERY = 60 * 60
 MAX_SLOTS = 2  # the server's ceiling too (core/chat/builds.py CODEX_SLOTS_MAX)
 LOCAL_REPO_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
@@ -578,6 +579,37 @@ def collect_all_usage(clone=None):
     return collect_usage(clone=clone), collect_claude_usage(clone=clone)
 
 
+def active_build_exists():
+    return any(HOME.glob("codex-worker-build-active*"))
+
+
+def self_update(runner=run, clone=None, installed=None):
+    """Install origin/main's worker between builds. The caller restarts after an update."""
+    if active_build_exists():
+        return "busy"
+    clone = clone or CLONE
+    installed = Path(installed or __file__).resolve()
+    try:
+        if not (clone / ".git").exists():
+            return "skipped"
+        if runner(["git", "fetch", "origin", "main"], clone, timeout=120).returncode:
+            return "failed"
+        result = runner(["git", "show", "origin/main:scripts/codex_build_worker.py"], clone, timeout=60)
+        fresh = result.stdout or ""
+        if result.returncode or not fresh.strip() or fresh == installed.read_text(encoding="utf-8"):
+            return "current" if not result.returncode else "failed"
+        replacement = installed.with_suffix(installed.suffix + ".new")
+        replacement.write_text(fresh, encoding="utf-8")
+        os.replace(replacement, installed)
+        return "updated"
+    except Exception:
+        return "failed"
+
+
+def restart_after_update():
+    os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
+
+
 def loop_once(slot=None):
     where = "" if slot is None else f"slot {int(slot)}: "
     try:
@@ -657,6 +689,7 @@ def main():
     log("worker started" + (f" with {slots} slots" if slots > 1 else ""))
     last_alive = time.time()
     last_usage = 0.0
+    last_update = 0.0
     if slots > 1:
         stop = threading.Event()
         threads = start_slots(slots, stop)
@@ -671,10 +704,20 @@ def main():
             if time.time() - last_usage >= USAGE_EVERY:
                 last_usage = time.time()
                 collect_all_usage(clone=slot_clone(1))  # once per machine, not per slot
+            if time.time() - last_update >= SELF_UPDATE_EVERY and not active_build_exists():
+                last_update = time.time()
+                if self_update(clone=slot_clone(1)) == "updated":
+                    log("worker updated from main; restarting")
+                    restart_after_update()
             if time.time() - last_alive >= 3600:
                 log("alive")
                 last_alive = time.time()
     while True:
+        if time.time() - last_update >= SELF_UPDATE_EVERY and not active_build_exists():
+            last_update = time.time()
+            if self_update() == "updated":
+                log("worker updated from main; restarting")
+                restart_after_update()
         if not loop_once():
             time.sleep(60)
         if time.time() - last_usage >= USAGE_EVERY:

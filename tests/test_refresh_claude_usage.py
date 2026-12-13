@@ -1,6 +1,4 @@
 import json
-import os
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +8,14 @@ from scripts import refresh_claude_usage
 
 
 class ClaudeUsageRefreshTests(unittest.TestCase):
+    @staticmethod
+    def response():
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps({
+            "five_hour": {"utilization": 10}, "seven_day": {"utilization": 20},
+        }).encode()
+        return response
+
     def test_studio_112_fresh_reading_skips_claude(self):
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder) / "state.json"
@@ -20,20 +26,18 @@ class ClaudeUsageRefreshTests(unittest.TestCase):
         self.assertEqual(0, result)
         runner.assert_not_called()
 
-    def test_studio_112_stale_reading_runs_smallest_claude_session_with_scoped_token(self):
+    def test_studio_112_stale_reading_uses_scoped_token_without_starting_claude(self):
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder) / "state.json"
             state.write_text(json.dumps({"claude": 1}), encoding="utf-8")
-            runner = mock.Mock(return_value=mock.Mock(returncode=0))
-            with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "old"}):
+            opener = mock.Mock(return_value=self.response())
+            with mock.patch.object(refresh_claude_usage.reporter, "load_token", return_value="device"):
                 result = refresh_claude_usage.refresh(now=20_000, state_path=state,
-                                                      token_loader=lambda: "secret", runner=runner)
-                self.assertEqual("old", os.environ["CLAUDE_CODE_OAUTH_TOKEN"])
+                                                      token_loader=lambda: "secret", opener=opener,
+                                                      sender=mock.Mock())
         self.assertEqual(0, result)
-        command = runner.call_args.args[0]
-        self.assertIn("haiku", command)
-        self.assertEqual("secret", runner.call_args.kwargs["env"]["CLAUDE_CODE_OAUTH_TOKEN"])
-        self.assertIs(subprocess.DEVNULL, runner.call_args.kwargs["stdout"])
+        request = opener.call_args.args[0]
+        self.assertEqual("Bearer secret", request.headers["Authorization"])
 
     def test_missing_unattended_credential_does_not_start_claude(self):
         runner = mock.Mock()

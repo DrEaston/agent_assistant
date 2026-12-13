@@ -156,6 +156,27 @@ def claude_snapshots(status, observed):
     return out
 
 
+def claude_oauth_snapshots(usage, observed):
+    """Normalized snapshots from Claude's authenticated usage response."""
+    out = []
+    for key, period in (("five_hour", "rolling"), ("seven_day", "weekly")):
+        entry = usage.get(key) if isinstance(usage, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        used = _num(entry.get("utilization"))
+        if used is None:
+            continue
+        snap = {"provider": "anthropic", "source_kind": "claude_oauth_usage", "product": "claude_code",
+                "usage_kind": "allowance", "period_kind": period, "product_pool": "Claude Code",
+                "availability": "current", "observed_at": observed,
+                "remaining_percent": round(max(0.0, min(100.0, 100.0 - used)), 2)}
+        reset = _epoch(entry.get("resets_at"))
+        if reset is not None:
+            snap["reset_at"] = reset
+        out.append(snap)
+    return out
+
+
 def _post(snapshots, args, state, key):
     token = reporter.load_token()
     if not token or not snapshots:

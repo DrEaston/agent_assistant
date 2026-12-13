@@ -106,6 +106,8 @@ if ($runningWorkers.Count) {
   $runningWorkers | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 Stop-ScheduledTask -TaskName "Dieter Codex worker" -ErrorAction SilentlyContinue
+# Usage refresh now belongs to the stable worker; remove the old task that pointed into a disposable checkout.
+Unregister-ScheduledTask -TaskName "Dieter Claude usage refresh" -Confirm:$false -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $PSScriptRoot "codex_build_worker.py") $worker -Force
 
 $action = New-ScheduledTaskAction -Execute "powershell.exe" `
