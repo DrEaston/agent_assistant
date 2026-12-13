@@ -1,0 +1,9 @@
+{
+  "report": 211,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_211_project_restarts.Studio211ProjectRestartTests.test_studio_211_third_project_run_in_an_hour_without_work_waits",
+    "tests.test_studio_211_project_restarts.Studio211ProjectRestartTests.test_studio_211_runs_with_a_pull_request_or_older_than_an_hour_do_not_count",
+    "tests.test_studio_211_project_restarts.Studio211ProjectRestartTests.test_studio_211_already_done_replies_are_nothing_to_build"
+  ]
+}

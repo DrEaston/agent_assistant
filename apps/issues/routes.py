@@ -58,6 +58,15 @@ def store():
 def render(name, request, **context):
     context.setdefault("app", APP)
     context.setdefault("page_url", str(request.url.path))
+    if name == "studio_now.html":
+        always = context.get("always_on") or {}
+        always.setdefault("claude_capacity", {"current": False,
+                                               "minimum_reserve": always.get("claude_weekly_floor", 10)})
+        slots = context.get("codex_slots")
+        if slots:
+            slots.setdefault("allowance", {"current": False})
+            slots.setdefault("mode", "strict_pace")
+            slots.setdefault("reserve", 15)
     return HTMLResponse(_templates.get_template(name).render(**context))
 
 
@@ -572,6 +581,7 @@ def _now_for(user, admin_user, for_you):
     try:
         parts["reports"] = store().reports("active")
         parts["duration_estimates"] = chat_routes.builds().duration_estimates(user)
+        parts["duration_samples"] = chat_routes.builds().duration_samples(user)
     except Exception as exc:
         print(f"Warning: the Now projection couldn't load: {exc!r}")
         parts["reports"], parts["duration_estimates"] = [], {}
@@ -679,14 +689,39 @@ def studio_background_runner(request: Request, runner: str = Form("codex")):
 
 @router.post(NOW + "/claude-weekly-floor")
 def studio_claude_weekly_floor(request: Request, floor: int = Form(15)):
-    """Set the remaining weekly allowance where Claude stops claiming new work (Studio #187)."""
+    """Compatibility route: the old floor now saves the minimum personal reserve."""
     admin(request)
     from core.chat import routes as chat_routes
 
     user = _user_id()
-    chat_routes.builds().set_setting(user, "claude_weekly_floor", str(max(0, min(100, floor))))
+    chat_routes.builds().set_claude_minimum_reserve(user, floor)
     chat_routes.builds().drain(user)
     chat_routes.sweep_idle(user)
+    return RedirectResponse(url=NOW, status_code=303)
+
+
+@router.post(NOW + "/claude-reserve")
+def studio_claude_reserve(request: Request, reserve: int = Form(10)):
+    admin(request)
+    from core.chat import routes as chat_routes
+    user = _user_id()
+    chat_routes.builds().set_claude_minimum_reserve(user, reserve)
+    chat_routes.builds().drain(user)
+    chat_routes.sweep_idle(user)
+    return RedirectResponse(url=NOW, status_code=303)
+
+
+@router.post(NOW + "/codex-slot-policy")
+def studio_codex_slot_policy(request: Request, mode: str = Form("strict_pace"), reserve: int = Form(15)):
+    admin(request)
+    from core.chat import routes as chat_routes
+    builds = chat_routes.builds()
+    try:
+        builds.set_codex_allowance_policy(_user_id(), mode, reserve)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    builds.drain(_user_id())
+    return RedirectResponse(url=NOW, status_code=303)
 
 
 @router.post(NOW + "/codex-slots")
@@ -742,6 +777,13 @@ def studio_credits_reminder(request: Request):
 def studio_now_api(request: Request):
     admin(request)
     return now_list(request)
+
+
+@router.get(NOW + "/backlog")
+def studio_now_backlog(request: Request):
+    """The shared backlog and its rolling forecast (Studio #209)."""
+    admin(request)
+    return now_list(request)["backlog"]
 
 
 @router.get(NOW + "/timeline")

@@ -1,0 +1,7 @@
+{
+  "report": 7,
+  "kind": "test",
+  "tests": [
+    "tests.test_trainer_coach.CoachStoreTests.test_studio_007_coach_can_access_and_assign_an_opted_in_athlete"
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "report": 33,
+  "kind": "not_behavior",
+  "reason": "The automated evaluator targeted the retired Codex pipeline and was closed when chat builds and pull requests replaced it."
+}

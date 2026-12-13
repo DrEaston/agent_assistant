@@ -1,0 +1,7 @@
+{
+  "report": 87,
+  "kind": "test",
+  "tests": [
+    "tests.test_chat_page.ChatPageTests.test_studio_087_chat_is_not_a_studio_tab"
+  ]
+}

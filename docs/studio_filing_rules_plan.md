@@ -154,7 +154,7 @@ resume without rereading history to guess what is complete.
 ## Regression record and live check
 
 The implementation pull request adds `test_studio_139_...` tests for each promised behavior and one Studio #139 row
-in `tests/studio_regressions.json` listing those tests. The final live check uses the connector without leaving test
+in the report's `tests/studio_reports/NNN.json` file listing those tests. The final live check uses the connector without leaving test
 reports behind: submit text that deliberately matches report #139, confirm the response names #139 and creates
 nothing, confirm its order/approval fields are present, and check recent errors. Destructive and money approval are
 verified by automated tests only; the live check must not delete data or spend money.

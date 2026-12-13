@@ -1,0 +1,11 @@
+{
+  "report": 192,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_192.Studio192UsageRefreshTests.test_studio_192_claude_readings_are_stale_after_two_hours",
+    "tests.test_studio_192.Studio192UsageRefreshTests.test_studio_192_oauth_usage_becomes_five_hour_and_weekly_snapshots",
+    "tests.test_studio_192.Studio192UsageRefreshTests.test_studio_192_refresh_posts_both_windows_without_starting_claude",
+    "tests.test_studio_192.Studio192WorkerUpdateTests.test_studio_192_worker_replaces_itself_from_main_only_between_builds",
+    "tests.test_studio_192.Studio192WorkerUpdateTests.test_studio_192_installer_removes_the_obsolete_refresh_task"
+  ]
+}

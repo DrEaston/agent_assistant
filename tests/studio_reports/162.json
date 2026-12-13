@@ -1,0 +1,7 @@
+{
+  "report": 162,
+  "kind": "test",
+  "tests": [
+    "tests.test_health_checks.HealthCheckTests.test_studio_162_restart_loop_does_not_count_queued_reservations"
+  ]
+}

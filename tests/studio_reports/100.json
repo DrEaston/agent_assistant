@@ -1,0 +1,7 @@
+{
+  "report": 100,
+  "kind": "test",
+  "tests": [
+    "tests.test_assistant.AssistantTests.test_studio_100_todo_tool_uses_arizona_date_after_utc_midnight"
+  ]
+}

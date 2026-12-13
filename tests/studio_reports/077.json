@@ -1,0 +1,7 @@
+{
+  "report": 77,
+  "kind": "test",
+  "tests": [
+    "tests.test_limit_breaker.LimitBreakerTests.test_studio_077_three_fast_failures_hand_work_to_codex"
+  ]
+}

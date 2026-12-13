@@ -1,0 +1,8 @@
+{
+  "report": 147,
+  "kind": "test",
+  "tests": [
+    "tests.test_now_screen.ProjectedWorkTests.test_studio_147_separates_ready_running_blocked_and_unknown_estimates",
+    "tests.test_now_screen.TimelineTests.test_studio_147_duration_estimate_uses_completed_history"
+  ]
+}

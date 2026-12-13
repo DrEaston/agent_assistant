@@ -1,0 +1,8 @@
+{
+  "report": 186,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_186_zepp_import.Studio186ZeppImportTests.test_studio_186_real_export_names_are_recognized_without_table_confusion",
+    "tests.test_studio_186_zepp_import.Studio186ZeppImportTests.test_studio_186_minute_heart_rate_uses_arizona_time_and_repairs_existing_run"
+  ]
+}

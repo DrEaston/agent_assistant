@@ -11,9 +11,14 @@ class ClaudeUsageRefreshTests(unittest.TestCase):
     @staticmethod
     def response():
         response = mock.MagicMock()
-        response.__enter__.return_value.read.return_value = json.dumps({
-            "five_hour": {"utilization": 10}, "seven_day": {"utilization": 20},
-        }).encode()
+        entered = response.__enter__.return_value
+        entered.read.return_value = b'{"content": []}'
+        entered.headers = {
+            "anthropic-ratelimit-unified-5h-utilization": "0.10",
+            "anthropic-ratelimit-unified-5h-reset": "21000",
+            "anthropic-ratelimit-unified-7d-utilization": "0.20",
+            "anthropic-ratelimit-unified-7d-reset": "22000",
+        }
         return response
 
     def test_studio_112_fresh_reading_skips_claude(self):
@@ -38,6 +43,8 @@ class ClaudeUsageRefreshTests(unittest.TestCase):
         self.assertEqual(0, result)
         request = opener.call_args.args[0]
         self.assertEqual("Bearer secret", request.headers["Authorization"])
+        self.assertEqual("POST", request.get_method())
+        self.assertEqual("claude-code/2.1", request.headers["User-agent"])
 
     def test_missing_unattended_credential_does_not_start_claude(self):
         runner = mock.Mock()
