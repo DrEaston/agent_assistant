@@ -355,5 +355,28 @@ class Studio184LogSessionTests(_Setup):
         self.assertEqual([run["title"] for run in selected["runs"]], ["Warm-up", "Turkey 5K race"])
 
 
+class Studio184CorosDayTests(_Setup):
+    """Phase 6: the FIT file's local start remains authoritative after later summary refreshes."""
+
+    def test_studio_184_coros_listing_does_not_replace_the_fits_local_day(self):
+        client = coros.Coros(self.db)
+        client._conn().execute(
+            "INSERT INTO tr_coros_activities "
+            "(user_id,label_id,sport_type,day,started_at,fit_key,fit_at) "
+            "VALUES (?, 'RUN', 100, '2026-12-11', '2026-12-11T07:00:00', 'coros/run.fit', '2026-12-11T15:00:00')",
+            (self.user,),
+        )
+        self.db._commit()
+        answer = {"content": [{"type": "text", "text": json.dumps({
+            "records": [{"labelId": "RUN", "sportType": 100, "date": 20261128}]
+        })}]}
+        with mock.patch.object(client, "tool", return_value=answer):
+            client.list_window(self.user, date(2026, 11, 28), date(2026, 12, 12))
+        saved = client._conn().execute(
+            "SELECT day, started_at FROM tr_coros_activities WHERE user_id = ? AND label_id = 'RUN'", (self.user,)
+        ).fetchone()
+        self.assertEqual((saved["day"], saved["started_at"]), ("2026-12-11", "2026-12-11T07:00:00"))
+
+
 if __name__ == "__main__":
     unittest.main()

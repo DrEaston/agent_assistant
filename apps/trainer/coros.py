@@ -539,8 +539,10 @@ class Coros:
                 "seconds, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, label_id) DO UPDATE SET "
                 "raw_json = excluded.raw_json, name = excluded.name, "
                 "sport_type = COALESCE(excluded.sport_type, tr_coros_activities.sport_type), "
-                "day = CASE WHEN excluded.day != '' THEN excluded.day ELSE tr_coros_activities.day END, "
-                "started_at = CASE WHEN excluded.started_at != '' THEN excluded.started_at "
+                "day = CASE WHEN tr_coros_activities.fit_at != '' THEN tr_coros_activities.day "
+                "WHEN excluded.day != '' THEN excluded.day ELSE tr_coros_activities.day END, "
+                "started_at = CASE WHEN tr_coros_activities.fit_at != '' THEN tr_coros_activities.started_at "
+                "WHEN excluded.started_at != '' THEN excluded.started_at "
                 "ELSE tr_coros_activities.started_at END, "
                 "distance_m = COALESCE(excluded.distance_m, tr_coros_activities.distance_m), "
                 "seconds = COALESCE(excluded.seconds, tr_coros_activities.seconds)",
