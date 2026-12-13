@@ -57,7 +57,8 @@
         const link = el("a", { href: build.url, class: "timeline-build-link", "aria-label": `${label(build)}, ${build.outcome}` });
         link.append(el("title", {}, `${label(build)} · ${usageText(build)}`));
         link.append(el("rect", { x: bx, y: by, width, height: ROW, class: `timeline-build timeline-build-${build.outcome}` }));
-        if (width > 42) link.append(el("text", { x: bx + 5, y: by + 19, class: "timeline-bar-label" }, label(build)));
+        const labelX = width > 42 ? bx + 5 : bx + width + 4;
+        link.append(el("text", { x: labelX, y: by + 19, class: "timeline-label timeline-bar-label" }, label(build)));
         svg.append(link);
       });
     });
@@ -79,7 +80,7 @@
       const node = el("g", { class: "timeline-marker-group", role: "button", tabindex: "0",
         "aria-label": group.markers.map(item => `pull request ${item.pull_request}`).join(", ") });
       node.append(el("line", { x1: gx, y1: first.y, x2: gx, y2: first.y + first.height, class: "timeline-marker" }));
-      if (group.markers.length > 1) node.append(el("text", { x: gx + 3, y: first.y + 10, class: "timeline-marker-label" }, `${group.markers.length} PRs`));
+      if (group.markers.length > 1) node.append(el("text", { x: gx + 3, y: first.y + 12, class: "timeline-label timeline-marker-label" }, `${group.markers.length} PRs`));
       node.append(el("title", {}, group.markers.map(item => `PR #${item.pull_request}`).join(", ")));
       const toggle = event => { event.preventDefault(); expandedMarkers = expandedMarkers === key ? "" : key; draw(); };
       node.addEventListener("click", toggle);
@@ -88,7 +89,7 @@
       if (group.markers.length === 1 || expandedMarkers === key) group.markers.forEach((marker, index) => {
         const link = el("a", { href: `https://github.com/DrEaston/agent_assistant/pull/${marker.pull_request}`,
           target: "_blank", rel: "noopener", class: "timeline-marker-link" });
-        link.append(el("text", { x: gx + 4, y: first.y + 20 + index * 11, class: "timeline-marker-label" }, `#${marker.pull_request}`));
+        link.append(el("text", { x: gx + 4, y: first.y + 20 + index * 13, class: "timeline-label timeline-marker-label" }, `#${marker.pull_request}`));
         svg.append(link);
       });
     });
