@@ -44,6 +44,21 @@ class Studio206InfoRequestTests(unittest.TestCase):
     def lane(self, role, accept=True):
         self.store.dispatchers[role] = lambda request: (self.sent.append((role, request["id"])) or accept)
 
+    def test_studio_206_inbox_lane_delivers_to_agent_inbox_and_ack_confirms(self):
+        from core.coordination.store import CoordinationStore
+        coord = CoordinationStore(self.db)
+        self.store.dispatchers.update(info_connector.inbox_dispatchers(coord))
+        request, _ = self.ask(target_role="any", dedup_key="lane1")
+        self.assertEqual(request["status"], "delivering")
+        inbox = coord.read_unread("claude")
+        self.assertEqual(len(inbox), 1)
+        self.assertIn(f"#{request['id']}", inbox[0]["title"])
+        acked = self.store.acknowledge(request["id"], "claude")
+        self.assertEqual(acked["status"], "available")
+        # an agent is never asked about its own request
+        own, _ = self.ask(sender_role="claude", target_role="claude", dedup_key="lane2")
+        self.assertEqual(own["status"], "available")
+
     def test_studio_206_create_is_idempotent_and_needs_a_real_project(self):
         first, created = self.ask()
         again, created_again = self.ask()
