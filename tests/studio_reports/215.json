@@ -1,0 +1,9 @@
+{
+  "report": 215,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_215.Studio215Tests.test_studio_215_codex_claim_of_a_claude_offer_fixes_the_lane",
+    "tests.test_studio_215.Studio215Tests.test_studio_215_each_runner_is_recorded_as_itself",
+    "tests.test_studio_215.Studio215Tests.test_studio_215_log_pick_names_the_build_lane_not_the_preference"
+  ]
+}

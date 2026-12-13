@@ -348,6 +348,7 @@ class Builds:
                                  ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0"),
                                  ("nothing_built", "INTEGER DEFAULT 0"), ("project_state", "TEXT DEFAULT ''"),
                                  ("model", "TEXT DEFAULT 'claude'"),
+                                 ("runner_model", "TEXT DEFAULT ''"),  # the model the runner said it used (#215)
                                  ("report_done_after_merge", "INTEGER DEFAULT 0"),
                                  ("report_done_note", "TEXT DEFAULT ''"),
                                  ("outcome", "TEXT DEFAULT ''"), ("report_state", "TEXT DEFAULT ''"),
@@ -598,7 +599,7 @@ class Builds:
                 recovered.append(build["id"])
         return recovered
 
-    def duet_claim(self, worker_id):
+    def duet_claim(self, worker_id, model=""):
         """Atomically lease one queued Duet attempt for the signed-in owner."""
         user_id, now = get_current_user_id(), time.time()
         worker_id = str(worker_id or "").strip()[:100]
@@ -636,10 +637,10 @@ class Builds:
                 for candidate in eligible:
                     token = secrets.token_urlsafe(24)
                     changed = conn.execute(
-                        "UPDATE dieter_chat_builds SET status='working', model=?, claimed_by_worker=?, "
+                        "UPDATE dieter_chat_builds SET status='working', model=?, builder_lane=?, claimed_by_worker=?, "
                         "lease_token=?, lease_until=?, updated_at=? WHERE id=? AND "
                         "builder_lane=? AND (status='queued' OR (status='working' AND lease_until<=?))",
-                        (lanes.CLAUDE_DUET, worker_id, token,
+                        (lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, worker_id, token,
                          now + self.DUET_LEASE_SECONDS, now, candidate["id"], lanes.CLAUDE_DUET, now)).rowcount
                     if changed:
                         build_id = candidate["id"]
@@ -670,6 +671,7 @@ class Builds:
         except Exception:
             conn.rollback()
             raise
+        self.record_runner(build_id, lanes.CLAUDE_DUET, model)
         if moved:
             self.add_progress(build_id, "Moved from Codex's queue to Claude Duet: Codex had no free slot for it.")
         return self._row(build_id)
@@ -1331,10 +1333,32 @@ class Builds:
             attempt = secrets.token_urlsafe(24) if attempts else ""
             cur = self._conn().execute(
                 "UPDATE dieter_chat_builds SET work_id=?, status='starting', created_at=?, updated_at=?, "
-                "model='codex', claimed_by_worker=?, lease_token=? WHERE id=? AND status='queued'",
+                "model='codex', builder_lane='codex', claimed_by_worker=?, lease_token=? WHERE id=? AND status='queued'",
                 (work["id"] if work else None, now, now, worker_id, attempt, build_id))
             self.db._commit()
+            if cur.rowcount == 1:
+                self.record_runner(build_id, lanes.CODEX, capabilities.get("model"))
             return cur.rowcount == 1
+
+    def record_runner(self, build_id, lane, model=""):
+        """The runner that actually took this build (Studio #215): the lane is fixed here, not when work was offered.
+        Records the model the runner reported, or "not reported", and fixes the decision log's executor to match."""
+        lane = str(lane or "")
+        model = " ".join(str(model or "").split())[:60]
+        build = self._row(build_id)
+        if not build or lane not in lanes.LANES:
+            return
+        fields = {"builder_lane": lane}
+        if lane == lanes.CLAUDE and build.get("model") != "codex":
+            fields["model"] = "claude"
+        if model or not build.get("runner_model"):
+            fields["runner_model"] = model or "not reported"
+        self._set(build_id, **fields)
+        try:
+            from core.executive import store as executive
+            executive.set_executor(self.db, build_id, lane)
+        except Exception:
+            pass
 
     def codex_work(self, capabilities=None):
         """checkin plus where the build runs: {"build": number or None, "repo": owner/repo, "" for Dieter's own}."""
@@ -1344,6 +1368,7 @@ class Builds:
         with self._reservation_lock:
             # The slot count and attempt support survive the clean-up (Studio #180: the HTTP route used to drop them).
             number = self.codex_checkin({**capabilities, "worker_id": worker_id, "slots": reported.get("slots"),
+                                         "model": reported.get("model"),
                                          "attempts": reported.get("attempts") is True})
             build = self._row(number) if number else None
             current = self._requirements_for(build) if build else None
@@ -2271,8 +2296,14 @@ class Builds:
                           + [{"kind": "project", "id": p["id"]} for p in projects])
             state = {"reports_ready": len(reports), "projects_ready": len(projects),
                      "running": len(self.running(get_current_user_id())), "skipped": len(self.why_not)}
+            column = "report_id" if kind == "report" else "project_id"
+            row = self._conn().execute(
+                f"SELECT id, model, builder_lane FROM dieter_chat_builds WHERE {column}=? ORDER BY id DESC LIMIT 1",
+                (int(subject_id),)).fetchone()
+            # The runner the build was offered to (the claim records the one that really ran it: record_runner).
+            offered = ((row["builder_lane"] or row["model"]) if row else "") or self.background_runner(get_current_user_id())
             executive.log_decision(self.db, kind, subject_id, f"{kind} {subject_id}", candidates, why, state,
-                                   executor=self.background_runner(get_current_user_id()))
+                                   executor=offered, build_id=row["id"] if row else None)
         except Exception:
             pass
 
@@ -2541,10 +2572,15 @@ class Builds:
             row = dict(raw)
             end = now if row["status"] in ("starting", "working") else (row["updated_at"] or row["created_at"])
             sessions = usage_by_build.get(row["id"], [])
-            builder = "claude_duet" if row.get("builder_lane") == "claude_duet" else (
-                "codex" if row["model"] == "codex" else "claude_code")
+            claimed = bool(row.get("claimed_by_worker")) or row["status"] in ("working", "replied", "failed")
+            if claimed and row["model"] == "codex":
+                builder = "codex"  # what actually ran it, not where it was offered (Studio #215)
+            else:
+                builder = "claude_duet" if row.get("builder_lane") == "claude_duet" else (
+                    "codex" if row["model"] == "codex" else "claude_code")
             builds.append({"id": row["id"], "chat_id": row["chat_id"], "builder": builder,
                            "runner": "codex" if builder == "codex" else "claude",
+                           "runner_model": row.get("runner_model") or "not reported",
                            "start": row["created_at"], "end": max(end, row["created_at"] + 1),
                            "running": row["status"] in ("starting", "working"), "outcome": achieved(row),
                            "report_id": row["report_id"], "project_id": row["project_id"],

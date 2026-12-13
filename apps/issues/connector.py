@@ -222,13 +222,14 @@ def _duet_packet(build):
 def duet_claim(args):
     _admin()
     worker_id = str(args.get("worker_id") or "").strip()
-    build = _duet_builds().duet_claim(worker_id)
+    model = str(args.get("model") or "")
+    build = _duet_builds().duet_claim(worker_id, model)
     if not build:
         for report in routes.ready_reports():
             if report.get("builder_lane") == "claude_duet":
                 routes.start_report(report["id"])
                 break
-        build = _duet_builds().duet_claim(worker_id)
+        build = _duet_builds().duet_claim(worker_id, model)
     return ({"claimed": True, **_duet_packet(build)} if build else
             {"claimed": False, "message": "No eligible Claude Duet work is ready."})
 
@@ -409,7 +410,7 @@ def tools():
         Tool("studio_duet_claim", "Claim Claude Duet work",
              "Claude Duet only: atomically lease the next eligible assigned Studio report and return its normal "
              "build packet. Retrying returns that worker's active lease.", duet_claim,
-             {"worker_id": {"type": "string"}}, ("worker_id",)),
+             {"worker_id": {"type": "string"}, "model": {"type": "string"}}, ("worker_id",)),
         Tool("studio_duet_progress", "Renew Claude Duet work",
              "Claude Duet only: renew an active lease and optionally append one short progress line.", duet_progress,
              {"build_id": {"type": "integer"}, "lease_token": {"type": "string"},
