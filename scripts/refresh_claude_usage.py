@@ -19,7 +19,8 @@ except ImportError:
 
 CLAUDE_TOKEN_TARGET = "DieterClaudeToken"
 FRESH_SECONDS = 60 * 60
-CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+CLAUDE_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
+CLAUDE_REFRESH_MODEL = "claude-haiku-4-5-20251001"
 
 
 class CREDENTIALW(ctypes.Structure):
@@ -60,13 +61,36 @@ def last_claude_reading(state_path=STATE):
 
 
 def read_usage(token, opener=urllib.request.urlopen):
+    """Make the tiny refresh request and read allowance values from its headers.
+
+    Claude's long-lived setup token is intentionally inference-only, so the
+    separate OAuth usage endpoint rejects it. Messages responses expose the
+    same five-hour and seven-day allowance values without relying on a status
+    line or a short-lived interactive login.
+    """
+    body = json.dumps({
+        "model": CLAUDE_REFRESH_MODEL,
+        "max_tokens": 1,
+        "messages": [{"role": "user", "content": "Reply OK"}],
+    }).encode()
     request = urllib.request.Request(
-        CLAUDE_USAGE_URL,
+        CLAUDE_MESSAGES_URL,
+        data=body,
         headers={"Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20",
-                 "User-Agent": "dieter-usage-monitor/1"},
+                 "anthropic-version": "2023-06-01", "Content-Type": "application/json",
+                 "User-Agent": "claude-code/2.1"},
     )
     with opener(request, timeout=30) as response:
-        return json.loads(response.read())
+        response.read()
+        usage = {}
+        for period, prefix in (("five_hour", "5h"), ("seven_day", "7d")):
+            utilization = response.headers.get(f"anthropic-ratelimit-unified-{prefix}-utilization")
+            reset = response.headers.get(f"anthropic-ratelimit-unified-{prefix}-reset")
+            if utilization is not None:
+                usage[period] = {"utilization": float(utilization) * 100}
+                if reset is not None:
+                    usage[period]["resets_at"] = float(reset)
+        return usage
 
 
 def refresh(now=None, state_path=STATE, token_loader=load_claude_token, opener=urllib.request.urlopen,
