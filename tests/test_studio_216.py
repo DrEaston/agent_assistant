@@ -332,6 +332,17 @@ class Studio216AuditTests(Base):
         self.worker("pc2", dieter_connector=True)
         self.assertEqual(1, len(self.idle()))
 
+    def test_studio_216_audit_checks_needs_on_the_pc_with_the_free_slot(self):
+        """ChatGPT's review of PR #531: PC A has the connector but is busy, PC B has room but no connector."""
+        self.worker("pc-a", dieter_connector=True)
+        self.worker("pc-b")
+        self.codex_running("pc-a", chat_id=3)
+        self.add_build(45 * 60, status="queued", report_id=219, chat_id=4)
+        self.set_requirements(219, ["dieter_connector"])
+        self.assertEqual([], self.idle())  # only the busy PC could run it
+        self.add_build(45 * 60, status="queued", report_id=220, chat_id=5)
+        self.assertEqual(["1 build Codex could take queued over 30 min while Codex has 1 free slot."], self.idle())
+
     def test_studio_216_audit_duet_idle_only_after_its_hourly_wake(self):
         self.add_build(40 * 60, status="queued", report_id=217, chat_id=2, lane="claude_duet", model="claude")
         with mock.patch.object(self.builds, "duet_available", return_value=True):

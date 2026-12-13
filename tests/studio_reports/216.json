@@ -23,6 +23,7 @@
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_counts_a_free_second_codex_slot",
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_a_paused_codex_is_not_idle",
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_only_work_codex_may_take_counts",
-    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_duet_idle_only_after_its_hourly_wake"
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_duet_idle_only_after_its_hourly_wake",
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_checks_needs_on_the_pc_with_the_free_slot"
   ]
 }

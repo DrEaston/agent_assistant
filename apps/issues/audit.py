@@ -134,26 +134,31 @@ def old_escalations(db, user_id, now):
     return found
 
 
-def _codex_free_slots(builds, user_id):
-    """Codex slots that could take a build now: each live PC's capacity (its slots, his setting, the allowance) less
-    the builds it runs. A paused Codex claims nothing, so it has none (ChatGPT's review of PR #526)."""
+def _codex_free_machines(builds, user_id):
+    """[(free slots, [capabilities of that PC's workers])] for each live PC with room now: its capacity (its slots,
+    his setting, the allowance) less the builds it runs. A paused Codex claims nothing, so it has none. A build only
+    counts as waiting for Codex if a PC with a free slot could run it (ChatGPT's reviews of PRs #526 and #531)."""
     if builds.codex_paused_until(user_id):
-        return 0
-    return sum(max(builds.machine_capacity(user_id, machine)["capacity"]
-                   - len(builds._machine_builds(user_id, machine)), 0)
-               for machine in builds._live_machines())
+        return []
+    capabilities = dict(builds._recent_workers())
+    free = []
+    for machine, slots in builds._live_machines().items():
+        room = builds.machine_capacity(user_id, machine)["capacity"] - len(builds._machine_builds(user_id, machine))
+        if room > 0:
+            free.append((room, [capabilities[worker] for worker, _, _ in slots if worker in capabilities]))
+    return free
 
 
-def _codex_could_take(builds, build, user_id, workers):
+def _codex_could_take(builds, build, user_id, machine_capabilities):
     """The checks a Codex check-in makes before it takes a queued build: the report's lane and approvals, Claude's
-    own work (unless Claude is paused and would hand it over), and a live PC with what the build needs."""
+    own work (unless Claude is paused and would hand it over), and what the build needs on a PC with a free slot."""
     from core.chat import lanes
 
     if not builds._report_may_start(build, lanes.CODEX):
         return False
     if build.get("model") != "codex" and builds.can_run(build, "claude") and not builds.paused_until(user_id):
         return False
-    return any(builds._worker_can_run(build, capabilities) for _, capabilities in workers)
+    return any(builds._worker_can_run(build, capabilities) for capabilities in machine_capabilities)
 
 
 def _duet_could_take(builds, build):
@@ -179,11 +184,14 @@ def idle_runners(db, user_id, now, builds=None):
     going = builds.running(user_id)
     rows = [b for b in rows if not builds._blocked(b, going)]
     found = []
-    free = _codex_free_slots(builds, user_id)
-    if free and rows:
-        workers = builds._recent_workers()
-        waiting = [b for b in rows if _codex_could_take(builds, b, user_id, workers)]
+    machines = _codex_free_machines(builds, user_id) if rows else []
+    if machines:
+        able = [caps for _, caps_list in machines for caps in caps_list]
+        waiting = [b for b in rows if _codex_could_take(builds, b, user_id, able)]
         if waiting:
+            # free slots on the PCs that could run at least one of the waiting builds
+            free = sum(room for room, caps_list in machines
+                       if any(_codex_could_take(builds, b, user_id, caps_list) for b in waiting))
             found.append(_finding("idle_runners", f"{_builds(len(waiting))} Codex could take queued over 30 min "
                                   f"while Codex has {free} free slot{'s' if free != 1 else ''}."))
     try:
