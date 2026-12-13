@@ -61,6 +61,12 @@ def notifications_page(request: Request):
     return HTMLResponse(_templates.get_template("notifications.html").render(**context))
 
 
+@router.get("/apps/assistant/for-you")
+def assistant_for_you_page():
+    """Keep the Assistant-shaped For you link usable in notifications and saved shortcuts."""
+    return RedirectResponse("/notifications", status_code=307)
+
+
 @router.post("/notifications/{item_id}/dismiss")
 def notifications_dismiss(item_id: int, request: Request):
     store().dismiss(get_current_user_id(), item_id)
