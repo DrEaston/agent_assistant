@@ -406,6 +406,9 @@ from core.coordination import connector as coordination_connector  # noqa: E402 
 from core.connector.tools import connector_app  # noqa: E402
 coordination_connector.configure(db)
 COORDINATION_TOOLS = coordination_connector.tools()
+from core.coordination import info_connector  # noqa: E402  (shared information requests, Studio #206)
+info_connector.configure(db)
+INFO_REQUEST_TOOLS = info_connector.tools()
 MEDIA_TOOLS = media_connector.tools()
 CONNECTOR_TOOLSETS = [
     KITCHEN_TOOLS,
@@ -415,6 +418,7 @@ CONNECTOR_TOOLSETS = [
                                        memory_connector.PAGES])]),
     STUDIO_TOOLS,  # Studio reports, for the admin
     COORDINATION_TOOLS,  # agent coordination: team policy, findings, unread (Studio #164)
+    INFO_REQUEST_TOOLS,  # shared information requests between agents, not builds (Studio #206)
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,
     MEDIA_TOOLS,
