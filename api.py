@@ -412,6 +412,9 @@ INFO_REQUEST_TOOLS = info_connector.tools()
 from core.coordination import research_connector  # noqa: E402  (research and review lanes, Studio #203)
 research_connector.configure(db, info_connector._state["store"])
 RESEARCH_TOOLS = research_connector.tools()
+from core.coordination import pr_review_connector  # noqa: E402  (independent pull request reviews, Studio #224)
+pr_review_connector.configure(db)
+PR_REVIEW_TOOLS = pr_review_connector.tools()
 MEDIA_TOOLS = media_connector.tools()
 from core.notify import connector as notify_connector  # noqa: E402  (notify_me: any assistant pings him, Studio #199)
 NOTIFY_TOOLS = notify_connector.tools()
@@ -428,6 +431,7 @@ CONNECTOR_TOOLSETS = [
     COORDINATION_TOOLS,  # agent coordination: team policy, findings, unread (Studio #164)
     INFO_REQUEST_TOOLS,  # shared information requests between agents, not builds (Studio #206)
     RESEARCH_TOOLS,  # research tasks, findings and independent reviews, not builds (Studio #203)
+    PR_REVIEW_TOOLS,  # independent reviews of high-risk pull requests (Studio #224)
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,
     MEDIA_TOOLS,
