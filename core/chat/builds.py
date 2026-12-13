@@ -2081,7 +2081,8 @@ class Builds:
     def remember_report_state(self, build_id):
         """Remember state after this build's own note, so only a later change wakes an empty run."""
         build = self._row(build_id)
-        if build and build.get("report_id") and build.get("outcome") in EMPTY_OUTCOMES:
+        if build and build.get("report_id") and (build.get("outcome") in EMPTY_OUTCOMES
+                                                 or build.get("status") == "replied"):
             self._set(build_id, report_state=self.report_state(build["report_id"], build["user_id"]))
 
     def _recent_empty(self, column, value):
@@ -2117,6 +2118,8 @@ class Builds:
             return not last.get("pull_request") or self._pr_for_build(last) in ("merged", "closed")
         if last["status"] != "replied":
             return False
+        if self.recent_success_skip(report_id, last):
+            return False
         if last.get("outcome") == "blocked_on_report":
             waiting = [n for n in _ids(last.get("blocked_on")) if not self._report_done(n)]
             return not waiting or last["updated_at"] <= time.time() - BLOCKED_RETRY_SECONDS
@@ -2130,6 +2133,23 @@ class Builds:
         if last.get("pull_request"):
             return self._pr_for_build(last) in ("merged", "closed")
         return True
+
+    def recent_success_skip(self, report_id, last=None):
+        """Why the picker must not rebuild this report yet, or "" (Studio #213, repeat guard).
+
+        For REPEAT_QUIET_SECONDS after a successful reply, an unchanged report isn't rebuilt. A newer note or status
+        change, an answered question, or an unfinished plan phase is new work and releases it. (Start now and chained
+        steps don't ask this.) Compares the fingerprint saved when the build replied, not prose."""
+        last = last or self._latest_for("report_id", report_id)
+        if not last or last["status"] != "replied" or not last.get("report_state"):
+            return ""
+        if last["updated_at"] <= time.time() - REPEAT_QUIET_SECONDS:
+            return ""
+        if self.plan_progress(report_id)["next_phase"]:
+            return ""
+        if last["report_state"] != self.report_state(report_id, last.get("user_id")):
+            return ""
+        return "recent successful build; no newer report activity"
 
     def _running_for_report(self, report_id):
         return self._conn().execute(
@@ -2280,7 +2300,8 @@ class Builds:
                         self.why_not.append(f"report {r['id']}: needs something no available runner has")
                         continue
                     if not self.report_eligible(r["id"]):
-                        self.why_not.append(f"report {r['id']}: not eligible (limit, failures, open pull request or nothing to build)")
+                        self.why_not.append(f"report {r['id']}: " + (self.recent_success_skip(r["id"]) or
+                                            "not eligible (limit, failures, open pull request or nothing to build)"))
                         continue
                     use_duet = (self.duet_room(user_id)
                                 and self.can_run({"report_id": r["id"], "user_id": user_id},
@@ -3027,6 +3048,7 @@ def blocked_on_reports(reply, own_report_id=None):
             if number != int(own_report_id or 0) and number not in found:
                 found.append(number)
     return found
+REPEAT_QUIET_SECONDS = 2 * 3600  # a replied report isn't rebuilt this soon unless something new happened
 EMPTY_PER_HOUR = 2  # empty runs on one item per hour, whatever changed
 
 NEEDS_LIVE_DATA = re.compile(r"no access to (the )?(dieter|live|connector|studio)|connector (is )?(not|isn't) available|"
