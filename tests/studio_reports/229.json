@@ -1,0 +1,9 @@
+{
+  "report": 229,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_229.Studio229ComingUpTests.test_studio_229_chart_uses_estimated_bars_without_duration_history",
+    "tests.test_studio_229.Studio229ComingUpTests.test_studio_229_full_lane_starts_projected_work_later",
+    "tests.test_studio_229.Studio229ComingUpTests.test_studio_229_dependency_order_marks_work_that_unblocks_another_build"
+  ]
+}
