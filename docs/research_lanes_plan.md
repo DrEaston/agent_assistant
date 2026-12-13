@@ -110,10 +110,13 @@ for (no purchase): a task that needs the vehicle, its VIN or a dealer stays with
 3. **Worker tools** (`workers`): connector tools to list, claim, respond and review, with leases, the
    reviewer-is-different rule, caps, the allowed-tool list and parking after two failures. Tests prove a worker
    can't review its own finding, can't exceed caps, and can't reach build or purchase paths.
+   *Done (Dec 13, 2026): `core/coordination/research_connector.py` (research_task_create, _list, _get, _claim,
+   _release, research_finding_submit, research_review). Caps live in `research.py`: 60 tool calls or 45 minutes
+   per finding, 150 calls or 120 minutes per project and 400 calls or 360 minutes for the lane per 24 hours.*
 4. **Separate from builds** (`separate`): Always on stops starting builds on projects marked non-code once the
    research lane exists; their research actions become research tasks instead.
 5. **Pilot** (`pilot`): run one task end to end on the named project with the Duet lane researching and another
    worker reviewing; check the note, the events and the cost; report.
 
-#206's protocol is merged, so phase 3 can start. A Now page section, a recurring schedule, a new provider, or anything
+#206's protocol is merged. A Now page section, a recurring schedule, a new provider, or anything
 that contacts a person needs its own approval.

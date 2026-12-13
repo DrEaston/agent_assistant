@@ -29,6 +29,7 @@ RESPONSE_SECONDS = 24 * 3600
 MAX_RESPONSE_SECONDS = 7 * 24 * 3600
 LEASE_SECONDS = 15 * 60
 MAX_LEASE_SECONDS = 3600
+MAX_FAILURES = 2  # a research task whose claim lapses or is released twice is parked with its reason (Studio #203)
 PREFERENCE = ("claude", "codex", "duet", "chatgpt")  # deterministic order for target "any"
 
 SCHEMA = """
@@ -107,6 +108,7 @@ ADDED_COLUMNS = (
     ("info_requests", "task_kind", "TEXT DEFAULT 'question'"),
     ("info_requests", "task_key", "TEXT DEFAULT ''"),
     ("info_requests", "revisions", "INTEGER DEFAULT 0"),
+    ("info_requests", "failures", "INTEGER DEFAULT 0"),
     ("info_responses", "cost", "TEXT DEFAULT '{}'"),
 )
 
@@ -364,8 +366,8 @@ class InfoRequests:
             self.db._commit()
             return self._fallback(self._reload(request), "unacknowledged")
         if status == "claimed" and request["lease_until"] and now > request["lease_until"]:
-            self._move(request, "available", "lease_expired", request["claimant_role"], request["claimant_id"],
-                       "claim lease lapsed", claimant_role="", claimant_id="", lease_until=None)
+            self._unclaim(request, "lease_expired", request["claimant_role"], request["claimant_id"],
+                          "claim lease lapsed")
             self.db._commit()
             request = self._reload(request)
             status = request["status"]
@@ -375,6 +377,22 @@ class InfoRequests:
             self.db._commit()
             return self._reload(request)
         return request
+
+    def _unclaim(self, request, event, by_role, by_id, note):
+        """A claim ends without an answer. A question goes back to available; a research task counts it as a
+        failure and is parked, with its reason, the second time (no retry loop)."""
+        if request.get("task_kind") != "research":
+            self._move(request, "available", event, by_role, by_id, note,
+                       claimant_role="", claimant_id="", lease_until=None)
+            return
+        failures = int(request.get("failures") or 0) + 1
+        if failures >= MAX_FAILURES:
+            self._move(request, "parked", event, by_role, by_id, f"failed twice, parked: {note}",
+                       claimant_role="", claimant_id="", lease_until=None, failures=failures,
+                       closed_at=self.clock(), close_reason=f"failed twice ({_clean(note, 200)})")
+        else:
+            self._move(request, "available", event, by_role, by_id, note,
+                       claimant_role="", claimant_id="", lease_until=None, failures=failures)
 
     def _reload(self, request):
         return self._shape(self._conn().execute("SELECT * FROM info_requests WHERE id=?",
@@ -499,8 +517,7 @@ class InfoRequests:
         if release:
             if request["status"] != "claimed" or not claimant:
                 raise Refused("Only the agent holding the claim releases it.")
-            self._move(request, "available", "released", role, worker_id, reason,
-                       claimant_role="", claimant_id="", lease_until=None)
+            self._unclaim(request, "released", role, worker_id, reason)
         elif unavailable:
             if not (claimant or request["target_role"] == role):
                 raise Refused("Only the agent it was sent to marks it unavailable.")
