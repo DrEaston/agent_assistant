@@ -24,13 +24,18 @@ FINISHED = ("answered", "closed", "timed_out", "unavailable", "accepted", "rejec
 TASK_KINDS = ("question", "research")
 PROVENANCE = ("user_statement", "agent_inference", "verified_source")
 ANSWER_KINDS = ("answer", "missing", "inaccessible")
-DELIVERY_SECONDS = 120  # server defaults: callers choose within these bounds, never an unbounded wait
+DELIVERY_SECONDS = 120  # minimum; Studio #220 expands this to the recipient's wake interval
 RESPONSE_SECONDS = 24 * 3600
 MAX_RESPONSE_SECONDS = 7 * 24 * 3600
 LEASE_SECONDS = 15 * 60
 MAX_LEASE_SECONDS = 3600
 MAX_FAILURES = 2  # a research task whose claim lapses or is released twice is parked with its reason (Studio #203)
 PREFERENCE = ("claude", "codex", "duet", "chatgpt")  # deterministic order for target "any"
+AGENT_WAKE_SECONDS = {"claude": 5 * 60, "codex": 2 * 60, "duet": 65 * 60, "chatgpt": 65 * 60}
+
+
+def _answer_window(role):
+    return max(DELIVERY_SECONDS, AGENT_WAKE_SECONDS.get(role, DELIVERY_SECONDS))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS info_requests (
@@ -254,7 +259,7 @@ class InfoRequests:
         if existing:
             return self.get(existing["id"]), False
         try:
-            window = float(response_seconds) if response_seconds else RESPONSE_SECONDS
+            window = float(response_seconds) if response_seconds else _answer_window(target_role)
         except (TypeError, ValueError):
             raise Invalid("response_seconds should be a number.") from None
         window = max(60.0, min(window, MAX_RESPONSE_SECONDS))
@@ -290,7 +295,7 @@ class InfoRequests:
                        "it stays discoverable.")
             self.db._commit()
             return self.get(request["id"])
-        deadline = self.clock() + DELIVERY_SECONDS
+        deadline = self.clock() + _answer_window(role)
         self._move(request, "delivering", "delivery_attempt", note=f"to {role}", delivery_deadline=deadline)
         self.db._commit()
         request = self.get(request["id"])
@@ -345,7 +350,7 @@ class InfoRequests:
             return self._no_fallback(current, "fallback refused")
         if current["status"] != "delivering":
             self._move(current, "delivering", "delivery_attempt", note=f"to {role}",
-                       delivery_deadline=self.clock() + DELIVERY_SECONDS)
+                       delivery_deadline=self.clock() + _answer_window(role))
         self.db._commit()
         return self.get(request["id"])
 

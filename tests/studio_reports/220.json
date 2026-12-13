@@ -1,0 +1,10 @@
+{
+  "report": 220,
+  "tests": [
+    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_one_cursor_per_agent_not_per_build",
+    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_read_without_ack_is_redelivered",
+    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_escalation_starts_with_owner_and_backup",
+    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_non_owner_cannot_acknowledge_escalation",
+    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_second_unanswered_delivery_goes_to_curtis"
+  ]
+}
