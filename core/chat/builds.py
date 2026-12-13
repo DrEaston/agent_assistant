@@ -587,6 +587,9 @@ class Builds:
                     if self.report_lane(row["report_id"]) == lanes.CLAUDE_DUET
                     and self._report_may_start(dict(row), lanes.CLAUDE_DUET)
                     and not self.claim_blockers(user_id, self._claims_for(dict(row)), exclude=row["id"])]
+        # Studio #196: with nothing assigned to Duet, a ready build waiting behind a busy Codex comes to Duet.
+        spill = [] if eligible else self._duet_spill_candidates(user_id, worker_id, now)
+        moved = False
         conn.execute("BEGIN IMMEDIATE")
         try:
             active = conn.execute(
@@ -608,6 +611,25 @@ class Builds:
                     if changed:
                         build_id = candidate["id"]
                         break
+                for candidate in spill if build_id is None else ():
+                    # Only a build Codex hasn't reserved moves: a reservation sets status 'starting' (and a worker),
+                    # so this guard and Codex's own (status='queued') can't both win.
+                    token = secrets.token_urlsafe(24)
+                    changed = conn.execute(
+                        "UPDATE dieter_chat_builds SET status='working', model=?, builder_lane=?, "
+                        "claimed_by_worker=?, lease_token=?, lease_until=?, duet_reserved_until=0, updated_at=? "
+                        "WHERE id=? AND user_id=? AND builder_lane=? AND status='queued' "
+                        "AND COALESCE(claimed_by_worker,'')=''",
+                        (lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, worker_id, token, now + self.DUET_LEASE_SECONDS,
+                         now, candidate["id"], user_id, lanes.CODEX)).rowcount
+                    if changed:
+                        conn.execute(
+                            "INSERT INTO studio_report_lanes (report_id,lane,updated_at) "
+                            "VALUES (?,?,CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE SET "
+                            "lane=excluded.lane,updated_at=CURRENT_TIMESTAMP",
+                            (int(candidate["report_id"]), lanes.CLAUDE_DUET))
+                        build_id, moved = candidate["id"], True
+                        break
                 if build_id is None:
                     conn.rollback()
                     return None
@@ -615,7 +637,52 @@ class Builds:
         except Exception:
             conn.rollback()
             raise
+        if moved:
+            self.add_progress(build_id, "Moved from Codex's queue to Claude Duet: Codex had no free slot for it.")
         return self._row(build_id)
+
+    def _codex_cannot_start(self, user_id):
+        """Codex can't start another build now: it's paused, no worker is checked in, or its running builds already
+        fill every live slot (Studio #196)."""
+        if self.codex_paused_until(user_id):
+            return True
+        machines = self._live_machines()
+        if not machines:
+            return True
+        active = self._conn().execute(
+            "SELECT count(*) FROM dieter_chat_builds WHERE user_id = ? AND builder_lane = ? AND "
+            "status IN ('starting', 'working') AND updated_at > ?",
+            (user_id, lanes.CODEX, time.time() - STALE_SECONDS)).fetchone()[0]
+        capacity = sum(self.machine_capacity(user_id, m)["capacity"] for m in machines)
+        return active >= max(1, capacity)
+
+    def _duet_spill_candidates(self, user_id, worker_id, now):
+        """Studio #196: Studio builds queued for Codex that Duet may take instead, best first. Only when Codex can't
+        start them now, Duet has no other attempt going, and each build passes the same gates a Duet build does:
+        Duet can do it (not PC-only), its approvals are in, no lane is pinned on its report, and nothing going
+        shares its conversation, repo, area or files."""
+        conn = self._conn()
+        other = conn.execute(
+            "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND (status IN ('queued','starting') "
+            "OR (status='working' AND lease_until>? AND claimed_by_worker!=?)) LIMIT 1",
+            (user_id, lanes.CLAUDE_DUET, now, worker_id)).fetchone()
+        if other or not self._codex_cannot_start(user_id):
+            return []
+        rows = conn.execute(
+            "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND status='queued' "
+            "AND report_id IS NOT NULL AND COALESCE(claimed_by_worker,'')='' ORDER BY rank, id",
+            (user_id, lanes.CODEX)).fetchall()
+        going = self.running(user_id)
+        out = []
+        for raw in rows:
+            build = dict(raw)
+            if (self.report_lane(build["report_id"])
+                    or not self.can_run(build, lanes.CLAUDE_DUET, user_id)
+                    or not self._report_may_start(build, lanes.CLAUDE_DUET)
+                    or self._blocked(build, going)):
+                continue
+            out.append(build)
+        return out
 
     def duet_renew(self, build_id, lease_token, worker_id, progress=""):
         now = time.time()
@@ -1246,7 +1313,8 @@ class Builds:
                                          "attempts": reported.get("attempts") is True})
             build = self._row(number) if number else None
             current = self._requirements_for(build) if build else None
-        result = {"build": number, "repo": (build.get("repo") or "") if build else ""}
+        result = {"build": number, "repo": (build.get("repo") or "") if build else "",
+                  "slots_setting": self.codex_slots_wanted()}  # the worker follows it between builds (Studio #200)
         if current and current[1]:
             result["local_repo"] = current[1]
         if build and build.get("lease_token"):
@@ -1652,6 +1720,16 @@ class Builds:
         except ValueError:
             value = 1
         return max(1, min(CODEX_SLOTS_MAX, value))
+
+    def codex_slots_wanted(self):
+        """How many slots the PC worker should run (Studio #200): his slots setting. The worker has no session, so this
+        is the highest setting among the people Dieter builds for; Dieter still decides when a second slot works."""
+        users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
+        users |= {r["user_id"] for r in self._conn().execute(
+            "SELECT user_id FROM dieter_chat_settings WHERE key = 'codex_slots_per_machine'")}
+        users.add(get_current_user_id())
+        users.discard(None)
+        return max([self.codex_slots_setting(u) for u in users] or [1])
 
     def set_codex_slots(self, user_id, value):
         """Set his ceiling on Codex builds per PC (Studio #191): 1 or 2. Lowering it only stops new claims; a build
