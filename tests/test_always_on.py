@@ -174,6 +174,8 @@ class AlwaysOnTests(unittest.TestCase):
                 self.pick(projects=[{"id": 1, "name": "P"}])
                 for b in list(self.builds.running(1)):
                     self.builds.update(b["id"], reply="Done.")
+                    # earlier today, not this hour: Studio #211's hourly stop isn't what this tests
+                    self.builds._set(b["id"], created_at=time.time() - 3700)
         self.assertEqual(self.log.count(("project", 1)), chat_builds.IDLE_PER_PROJECT_DAY)
 
     def test_credits_reminder_can_be_dismissed(self):

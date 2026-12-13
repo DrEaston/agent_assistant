@@ -2053,6 +2053,17 @@ class Builds:
         return self._conn().execute(f"SELECT count(*) AS n FROM dieter_chat_builds WHERE {column} = ? AND outcome != '' "
                                     "AND updated_at > ?", (int(value), time.time() - 3600)).fetchone()["n"]
 
+    def _recent_without_work(self, project_id):
+        """Picker runs on this project that finished in the last hour with no branch or pull request (Studio #211).
+
+        The same rule as the restart-loop health check: a project run that only answers or adds a note is fine, but a
+        third one inside an hour is a loop, whatever its reply says."""
+        return self._conn().execute(
+            "SELECT count(*) AS n FROM dieter_chat_builds b LEFT JOIN dieter_build_work w ON w.id = b.work_id "
+            "WHERE b.project_id = ? AND b.idle = 1 AND b.status IN ('replied', 'failed', 'stopped') "
+            "AND b.created_at > ? AND COALESCE(b.pull_request, w.pull_request) IS NULL "
+            "AND COALESCE(w.branch, '') = ''", (int(project_id), time.time() - 3600)).fetchone()["n"]
+
     def report_eligible(self, report_id):
         """The picker may start this report: not 6 builds on it today, the last two not both failures, nothing of
         it running, and its last build didn't leave a pull request still waiting to be decided (or one GitHub can't
@@ -2145,6 +2156,8 @@ class Builds:
             return False  # its pull request is still open (or GitHub can't say): wait for it, don't build on it again
         if self._recent_empty("project_id", project_id) >= EMPTY_PER_HOUR:
             return False
+        if self._recent_without_work(project_id) >= EMPTY_PER_HOUR:
+            return False  # two finished runs this hour left no branch or pull request: wait (Studio #211)
         if (last and last["status"] == "replied" and last.get("nothing_built")
                 and last["updated_at"] > time.time() - 86400
                 and last.get("project_state") == self.project_state(project_id)):
@@ -3010,7 +3023,8 @@ def empty_outcome(reply):
 NOTHING_TO_BUILD = re.compile(
     r"nothing (new |left |more )?to (build|change|do|merge)|no (new )?(code )?(change|work)s? (is |are )?(needed|left|to)|"
     r"(?:i |we )?(?:made|make) no (new )?(code )?(change|work)s?|(?:changed|built|touched) nothing|"
-    r"(only|just) (a |the )?(live )?(check|verification)\b.{0,40}\b(left|remains)|needs? (only )?a live check", re.I)
+    r"(only|just) (a |the )?(live )?(check|verification)\b.{0,40}\b(left|remains)|needs? (only )?a live check|"
+    r"\balready (been )?(completed|done|finished)\b.{0,80}\b(did not|didn't|without) repeat", re.I)
 
 
 def hash_text(text):
