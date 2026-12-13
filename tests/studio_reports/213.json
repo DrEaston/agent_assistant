@@ -18,6 +18,10 @@
     "tests.test_studio_213.Studio213UsageFreshnessTests.test_studio_213_status_is_fresh_under_two_hours_and_names_missing_meter",
     "tests.test_studio_213.Studio213UsageFreshnessTests.test_studio_213_assistant_notice_text",
     "tests.test_studio_213.Studio213UsageFreshnessTests.test_studio_213_idle_worker_refreshes_claude_usage_on_a_cadence",
-    "tests.test_studio_213.Studio213UsageFreshnessTests.test_studio_213_failed_refresh_is_reported_without_provider_text"
+    "tests.test_studio_213.Studio213UsageFreshnessTests.test_studio_213_failed_refresh_is_reported_without_provider_text",
+    "tests.test_studio_213.Studio213WorkerScriptsTests.test_studio_213_worker_runs_mains_refresh_not_the_stale_clone_copy",
+    "tests.test_studio_213.Studio213WorkerScriptsTests.test_studio_213_codex_reading_also_uses_mains_copy",
+    "tests.test_studio_213.Studio213WorkerScriptsTests.test_studio_213_falls_back_to_the_clone_when_main_cant_be_read",
+    "tests.test_studio_213.Studio213WorkerScriptsTests.test_studio_213_each_slot_has_its_own_script_folder"
   ]
 }

@@ -35,9 +35,10 @@ class ClaudePlanRefreshTests(unittest.TestCase):
                 clone,
             )
         self.assertEqual("ok", result)
-        self.assertEqual([worker.sys.executable, str(script)], calls[0][0])
-        self.assertEqual(clone, calls[0][1])
-        self.assertEqual(240, calls[0][2]["timeout"])
+        # The worker first tries main's copy (Studio #213); with none to read, it runs the clone's own.
+        self.assertEqual([worker.sys.executable, str(script)], calls[-1][0])
+        self.assertEqual(clone, calls[-1][1])
+        self.assertEqual(240, calls[-1][2]["timeout"])
 
     def test_studio_179_readings_older_than_an_hour_are_refreshed(self):
         with tempfile.TemporaryDirectory() as folder:
