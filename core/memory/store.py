@@ -38,8 +38,16 @@ from . import decisions
 
 KINDS = {"about": "About you", "ongoing": "Ongoing", "moment": "Things we did"}
 LEVELS = {"standard": "Standard", "private": "Private", "restricted": "Restricted"}
-SOURCES = {"you": "you", "chat": "Ask Dieter", "chatgpt": "ChatGPT", "claude": "Claude", "import": "ChatGPT (imported)",
-           "learned": "Dieter (learned from a chat)"}
+SOURCES = {"you": "you", "chat": "Ask Dieter", "chatgpt": "ChatGPT", "claude": "Claude", "duet": "Claude Duet",
+           "import": "ChatGPT (imported)", "learned": "Dieter (learned from a chat)"}
+
+
+def import_label(import_source):
+    """Which assistant an imported note came from, from the export's own source line (Studio #207). Exports
+    with no source line are ChatGPT's, as before."""
+    words = str(import_source or "").lower()
+    who = "Claude Duet" if "duet" in words else "Claude" if "claude" in words else "ChatGPT"
+    return f"{who} (imported)"
 MAX_TEXT = 300
 MAX_NOTES = 500  # per person; the oldest standard moments make room past this
 CONTEXT_CHARS = 6000  # about 1,500 tokens
@@ -211,6 +219,8 @@ class MemoryStore:
         note["kind_label"] = KINDS.get(note["kind"], note["kind"])
         note["level_label"] = LEVELS[note["level"]] if note["level"] in LEVELS else note["level"]
         note["source_label"] = SOURCES.get(note["source"], note["source"] or "Dieter")
+        if note["source"] == "import":
+            note["source_label"] = import_label(note.get("import_source"))
         when = time.localtime(note["updated_at"] or note["created_at"] or 0)
         note["day"] = f"{time.strftime('%b', when)} {when.tm_mday}, {when.tm_year}"
         note["as_of"] = _as_of(note.get("observed_on"))
