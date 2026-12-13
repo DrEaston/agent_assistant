@@ -6,6 +6,7 @@ forms are still in api.py; move them here when you touch them.
 
 import os
 import re
+import time
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Form, HTTPException, Request
@@ -71,10 +72,23 @@ def usage_records_view(user_id, monitor=None):
 
 
 def usage_tick(user_id):
-    """Hourly: a usage meter quiet for 3 hours posts one push to For you; one that reported again clears it."""
+    """Hourly usage and agent-delivery checks that surface on For you and Now."""
+    from core.coordination.store import CoordinationStore
     from core.notify import routes as notify_routes
 
-    usage_records().check_silent_meters(user_id, notify_routes.store())
+    notifier = notify_routes.store()
+    usage_records().check_silent_meters(user_id, notifier)
+    for message in CoordinationStore(_db()).overdue():
+        if message["action"] != "notify_curtis":
+            continue
+        waited = int((time.time() - message["last_delivered_at"]) / 60)
+        notifier.post(
+            user_id, "studio", f"coord-unanswered:{message['id']}",
+            f"Agent message #{message['id']} has no answer",
+            url="/apps/issues/now",
+            body=(f"{message['owner_role']} and backup {message['backup_role']} did not acknowledge "
+                  f"{message['title']} after {waited} minutes and a redelivery."),
+            kind="coordination", push=True)
 
 
 def _usage_view(row):
