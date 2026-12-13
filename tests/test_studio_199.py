@@ -8,6 +8,7 @@ from unittest import mock
 from core.connector.tools import ToolError
 from core.notify import connector, push as push_module
 from core.notify import routes as notify_routes
+from core.notify import store as store_module
 from database import Database, reset_current_user_id, set_current_user_id
 
 NOON = 1797188400.0  # 2026-12-13 12:00 in Phoenix: outside quiet hours
@@ -30,9 +31,14 @@ class Studio199NotifyMeTests(unittest.TestCase):
         patcher = mock.patch.object(push_module, "available", return_value=True)
         patcher.start()
         self.addCleanup(patcher.stop)
-        clock = mock.patch("time.time", return_value=NOON)
-        self.clock = clock.start()
-        self.addCleanup(clock.stop)
+        # Only notify's own clock moves, so nothing else in the run sees a frozen time.
+        fake_time = mock.Mock()
+        self.clock = fake_time.time
+        self.clock.return_value = NOON
+        for module in (connector, store_module):
+            patcher = mock.patch.object(module, "time", fake_time)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def note(self, when, *args, **kwargs):
         """notify_me for person 1 with the clock reading `when`."""
@@ -48,7 +54,7 @@ class Studio199NotifyMeTests(unittest.TestCase):
     def test_studio_199_a_note_lands_in_for_you_and_pushes_with_its_link(self):
         out = self.note(NOON, "The installer is waiting for you to press Enter", "/studio/now", sender="claude")
         self.assertTrue(out["pushed"])
-        item = self.store.for_you(1)[0]
+        item = self.store.posted(1)[0]
         self.assertEqual("Claude: The installer is waiting for you to press Enter", item["title"])
         self.assertEqual("/studio/now", item["url"])
         self.assertIn("From Claude", item["body"])
@@ -67,7 +73,7 @@ class Studio199NotifyMeTests(unittest.TestCase):
         self.assertFalse(second["pushed"])
         self.assertTrue(other["pushed"])
         self.assertTrue(later["pushed"])
-        titles = [i["title"] for i in self.store.for_you(1)]
+        titles = [i["title"] for i in self.store.posted(1)]
         self.assertEqual(4, len(titles))  # extras still land in For you
         self.assertIn("ChatGPT: Second note", titles)
 
@@ -95,7 +101,7 @@ class Studio199NotifyMeTests(unittest.TestCase):
                 connector.notify_me(args)
         out = connector.notify_me({"message": "y" * 500, "link": "https://example.com/page", "sender": "claude"})
         self.assertTrue(out["posted"])
-        item = self.store.for_you(1)[0]
+        item = self.store.posted(1)[0]
         self.assertLessEqual(len(item["title"]), len("Claude: ") + connector.MAX_MESSAGE)
         self.assertEqual("https://example.com/page", item["url"])
 
