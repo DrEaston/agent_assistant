@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 from apps.assistant.manifest import APP as ASSISTANT_APP
+from apps.academy.manifest import APP as ACADEMY_APP
 from apps.issues.manifest import APP as ISSUES_APP
 from apps.kitchen.manifest import APP as KITCHEN_APP
 from apps.launcher.manifest import APP as LAUNCHER_APP
@@ -54,6 +55,7 @@ APP_MANIFESTS = [
     KITCHEN_APP,
     ISSUES_APP,
     ASSISTANT_APP,
+    ACADEMY_APP,
     TRAINER_APP,
     MUSIC_APP,
     CCT_ROADMAP_APP,
@@ -62,6 +64,7 @@ APP_MANIFESTS = [
 
 GLOBAL_NAV_APPS = [
     ASSISTANT_APP,
+    ACADEMY_APP,
     KITCHEN_APP,
     TRAINER_APP,
     MUSIC_APP,

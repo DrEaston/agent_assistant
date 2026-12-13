@@ -60,6 +60,13 @@ class UsageMonitor:
         saved = self.store.add(user_id, reading, now)
         result = self._decorate(saved, now, previous[0] if previous else None)
         self._warn(user_id, result, previous[0] if previous else None, now)
+        if reading["availability"] == "current":
+            try:  # a meter that went quiet and has now reported clears its alert (Studio #216)
+                from .records import UsageRecords
+                UsageRecords(self.store.db, clock=self.clock).reading_arrived(
+                    user_id, reading["provider"], reading["source_kind"], self.notifier)
+            except Exception as exc:
+                print(f"Warning: the silent-meter alert could not be cleared: {type(exc).__name__}")
         return result
 
     def record_refresh_failure(self, user_id, provider, source_kind, reason):

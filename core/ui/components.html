@@ -165,3 +165,13 @@
   </svg>
 </figure>
 {%- endmacro %}
+
+{#- Allowances (what can run out) and runners (who builds), from core/usage_monitor/records.py (Studio #216).
+    records: UsageRecords.view(). Used by Assistant's Usage page and Studio's Now. -#}
+{% macro usage_records(records) -%}
+{% if records %}
+{% for a in records.silent %}{% call banner("warn") %}{{ a.label }} meter has gone quiet: no reading for {{ a.quiet_for }} (last {{ a.since_label }}).{% endcall %}{% endfor %}
+<div class="card flush" aria-label="Allowances">{% for a in records.allowances %}<div class="list-row"><div class="grow stack"><strong>{{ a.label }}</strong><div class="small muted">{{ "Dollars" if a.unit == "dollars" else "Percent left" }}{% for r in a.resets %} · {{ "5-hour" if r.period == "rolling" else r.period|title }} resets {{ r.label }}{% endfor %}{% if a.ends_label %} · {% if a.ends_kind == "tier_change" %}tier change {% if a.ends_approximate %}about {% endif %}{% else %}ends {% endif %}{{ a.ends_label }}{% endif %}</div><div class="small muted">Kept for you: {{ a.reserve.value|default(0) }}{{ "%" if a.reserve.unit == "percent" else " dollars" }} · used in order {{ a.spend_order }} · {{ a.stale_budget }} build{{ "s" if a.stale_budget != 1 }} while its reading is stale{% if a.typical_cost is not none %} · typical build {{ a.typical_cost|round(1) }}{{ "%" if a.unit == "percent" else " dollars" }}{% endif %}</div></div></div>{% endfor %}</div>
+<div class="card flush" aria-label="Runners">{% for p in records.providers %}<div class="list-row"><div class="grow stack"><strong>{{ p.label }}</strong><div class="small muted">{{ "Is sent work" if p.gets_work == "dispatched" else "Claims work" }} · {{ p.wake_label }} · {{ p.slots }} slot{{ "s" if p.slots != 1 }} · draws on {{ p.draws_on|join(", ") }}</div><div class="small muted">Can use: {{ p.capabilities|join(", ") }}{% if p.active_from_label %} · from {{ p.active_from_label }}{% endif %}{% if p.active_until_label %} · until {{ p.active_until_label }}{% endif %}</div></div>{{ tag(p.switch|title ~ (": " ~ p.switch_reason if p.switch_reason else ""), "ok" if p.switch == "on" else "warn") }}</div>{% endfor %}</div>
+{% endif %}
+{%- endmacro %}

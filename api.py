@@ -59,6 +59,7 @@ from apps.kitchen.cookbooks import CookbookStore
 from apps.launcher import today as today_page
 from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
 from apps.music import routes as music_routes
+from apps.academy import routes as academy_routes
 from apps.issues import routes as studio_routes
 from apps.registry import app_shell_for_path, global_nav_apps, launcher_cards
 from apps.pipeline import (
@@ -189,11 +190,14 @@ trainer_routes.configure(db)
 app.include_router(trainer_routes.router)  # Trainer's This week, Sunday check-in, usual week, calendar feed
 assistant_routes.configure(db)
 app.include_router(assistant_routes.router)  # the Assistant's pages and forms (apps/assistant/routes.py)
+academy_routes.configure(db, jinja_env)
+app.include_router(academy_routes.router)
 
 # Claude's connector (core/connector): /mcp for the tools, /oauth/* and /.well-known/* for signing in. Each app
 # adds its ToolSet here; an app running as its own service is reached through RemoteToolSet.
 from apps.issues import connector as studio_connector  # noqa: E402
 from apps.assistant import connector as assistant_connector, nav as assistant_nav  # noqa: E402
+from apps.academy import connector as academy_connector  # noqa: E402
 from apps.kitchen import connector as kitchen_connector  # noqa: E402
 from core.connector import oauth as connector_oauth, server as connector_server  # noqa: E402
 from core.connector.pages import open_page_tool  # noqa: E402
@@ -392,7 +396,7 @@ def _tick_chain(user_id):
 
 for _app, _tick in (("chain", _tick_chain), ("trainer", trainer_routes.tick), ("assistant", _tick_todos),
                      ("kitchen", _tick_meal_plan), ("studio", _tick_merges),
-                     ("now", studio_routes.tick)):
+                     ("now", studio_routes.tick), ("usage", assistant_routes.usage_tick)):
     notify_store.add_tick(_app, _tick)
 notify_store.add_clock_tick("coros", trainer_routes.coros_clock_tick)
 # "Ready to merge" shows only while the change is still waiting: merged or closed ones leave before he sees the list
@@ -412,6 +416,8 @@ INFO_REQUEST_TOOLS = info_connector.tools()
 from core.coordination import research_connector  # noqa: E402  (research and review lanes, Studio #203)
 research_connector.configure(db, info_connector._state["store"])
 RESEARCH_TOOLS = research_connector.tools()
+academy_connector.configure(db, research_connector.records())
+ACADEMY_TOOLS = academy_connector.tools()
 from core.coordination import pr_review_connector  # noqa: E402  (independent pull request reviews, Studio #224)
 pr_review_connector.configure(db)
 PR_REVIEW_TOOLS = pr_review_connector.tools()
@@ -431,6 +437,7 @@ CONNECTOR_TOOLSETS = [
     COORDINATION_TOOLS,  # agent coordination: team policy, findings, unread (Studio #164)
     INFO_REQUEST_TOOLS,  # shared information requests between agents, not builds (Studio #206)
     RESEARCH_TOOLS,  # research tasks, findings and independent reviews, not builds (Studio #203)
+    ACADEMY_TOOLS,  # reviewed project research becomes optional learning campaigns (Studio #204)
     PR_REVIEW_TOOLS,  # independent reviews of high-risk pull requests (Studio #224)
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,

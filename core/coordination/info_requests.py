@@ -24,13 +24,18 @@ FINISHED = ("answered", "closed", "timed_out", "unavailable", "accepted", "rejec
 TASK_KINDS = ("question", "research")
 PROVENANCE = ("user_statement", "agent_inference", "verified_source")
 ANSWER_KINDS = ("answer", "missing", "inaccessible")
-DELIVERY_SECONDS = 120  # server defaults: callers choose within these bounds, never an unbounded wait
+DELIVERY_SECONDS = 120  # minimum; Studio #220 expands this to the recipient's wake interval
 RESPONSE_SECONDS = 24 * 3600
 MAX_RESPONSE_SECONDS = 7 * 24 * 3600
 LEASE_SECONDS = 15 * 60
 MAX_LEASE_SECONDS = 3600
 MAX_FAILURES = 2  # a research task whose claim lapses or is released twice is parked with its reason (Studio #203)
 PREFERENCE = ("claude", "codex", "duet", "chatgpt")  # deterministic order for target "any"
+AGENT_WAKE_SECONDS = {"claude": 2 * 60, "codex": 2 * 60, "duet": 65 * 60, "chatgpt": 65 * 60}
+
+
+def _answer_window(role):
+    return max(DELIVERY_SECONDS, AGENT_WAKE_SECONDS.get(role, DELIVERY_SECONDS))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS info_requests (
@@ -290,7 +295,7 @@ class InfoRequests:
                        "it stays discoverable.")
             self.db._commit()
             return self.get(request["id"])
-        deadline = self.clock() + DELIVERY_SECONDS
+        deadline = self.clock() + _answer_window(role)
         self._move(request, "delivering", "delivery_attempt", note=f"to {role}", delivery_deadline=deadline)
         self.db._commit()
         request = self.get(request["id"])
@@ -345,7 +350,7 @@ class InfoRequests:
             return self._no_fallback(current, "fallback refused")
         if current["status"] != "delivering":
             self._move(current, "delivering", "delivery_attempt", note=f"to {role}",
-                       delivery_deadline=self.clock() + DELIVERY_SECONDS)
+                       delivery_deadline=self.clock() + _answer_window(role))
         self.db._commit()
         return self.get(request["id"])
 
@@ -417,8 +422,11 @@ class InfoRequests:
         except (TypeError, ValueError):
             raise Invalid("lease_seconds should be a number.") from None
         lease = max(60.0, min(lease, MAX_LEASE_SECONDS))
+        lease_until = self.clock() + lease
         self._move(request, "claimed", "claimed", role, worker_id, f"lease {int(lease)}s",
-                   claimant_role=role, claimant_id=_clean(worker_id, 100), lease_until=self.clock() + lease)
+                   claimant_role=role, claimant_id=_clean(worker_id, 100), lease_until=lease_until,
+                   response_deadline=max(request.get("response_deadline") or 0,
+                                         lease_until + _answer_window(role)))
         self.db._commit()
         return self.get(request["id"]), True
 
