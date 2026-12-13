@@ -407,6 +407,8 @@ from core.connector.tools import connector_app  # noqa: E402
 coordination_connector.configure(db)
 COORDINATION_TOOLS = coordination_connector.tools()
 MEDIA_TOOLS = media_connector.tools()
+from core.notify import connector as notify_connector  # noqa: E402  (notify_me: any assistant pings him, Studio #199)
+NOTIFY_TOOLS = notify_connector.tools()
 CONNECTOR_TOOLSETS = [
     KITCHEN_TOOLS,
     # Every app's pages (apps/<app>/nav.py): links Claude can hand over. Dieter's own chat opens them instead.
@@ -422,6 +424,7 @@ CONNECTOR_TOOLSETS = [
     DATA_TOOLS,
     MEMORY_TOOLS,
     CHAT_UPDATE_TOOLS,
+    NOTIFY_TOOLS,
 ]
 
 
