@@ -18,8 +18,10 @@ from database import get_current_user_id
 from .store import ROLES, Invalid, Refused, _clean, _evidence, _role
 
 TARGETS = ROLES + ("any",)
-STATUSES = ("open", "delivering", "available", "claimed", "answered", "closed", "timed_out", "unavailable")
-FINISHED = ("answered", "closed", "timed_out", "unavailable")
+STATUSES = ("open", "delivering", "available", "claimed", "answered", "closed", "timed_out", "unavailable",
+            "in_review", "accepted", "rejected", "parked")  # the last four: research tasks (Studio #203)
+FINISHED = ("answered", "closed", "timed_out", "unavailable", "accepted", "rejected", "parked")
+TASK_KINDS = ("question", "research")
 PROVENANCE = ("user_statement", "agent_inference", "verified_source")
 ANSWER_KINDS = ("answer", "missing", "inaccessible")
 DELIVERY_SECONDS = 120  # server defaults: callers choose within these bounds, never an unbounded wait
@@ -83,7 +85,30 @@ CREATE TABLE IF NOT EXISTS info_request_events (
     created_at REAL
 );
 CREATE INDEX IF NOT EXISTS info_request_events_request ON info_request_events (request_id, id);
+CREATE TABLE IF NOT EXISTS info_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id INTEGER NOT NULL,
+    response_id INTEGER NOT NULL,
+    reviewer_role TEXT NOT NULL,
+    reviewer_id TEXT NOT NULL,
+    disposition TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    rechecks TEXT DEFAULT '[]',
+    counter_search TEXT DEFAULT '{}',
+    constraints_checked TEXT DEFAULT '',
+    cost TEXT DEFAULT '{}',
+    created_at REAL
+);
+CREATE INDEX IF NOT EXISTS info_reviews_request ON info_reviews (request_id, id);
 """
+
+# Added after #206 shipped (Studio #203): older live tables get these columns on first use, never anything removed.
+ADDED_COLUMNS = (
+    ("info_requests", "task_kind", "TEXT DEFAULT 'question'"),
+    ("info_requests", "task_key", "TEXT DEFAULT ''"),
+    ("info_requests", "revisions", "INTEGER DEFAULT 0"),
+    ("info_responses", "cost", "TEXT DEFAULT '{}'"),
+)
 
 
 class InfoRequests:
@@ -97,6 +122,11 @@ class InfoRequests:
         conn = self.db.connect()
         if self._ready_conn is not conn:
             conn.executescript(SCHEMA)
+            for table, column, declaration in ADDED_COLUMNS:
+                have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                if column not in have:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+            conn.execute("CREATE INDEX IF NOT EXISTS info_requests_task ON info_requests (user_id, task_key)")
             conn.commit()
             self._ready_conn = conn
         return conn
@@ -360,6 +390,8 @@ class InfoRequests:
             raise Refused("This request wasn't sent to your role.")
         if request["status"] in FINISHED:
             raise Invalid(f"This request is already {request['status']}.")
+        if request["status"] == "in_review":
+            raise Invalid("This research task has a finding waiting for review.")
         if request["status"] == "claimed":
             return request, request["claimant_role"] == role and request["claimant_id"] == _clean(worker_id, 100)
         try:
@@ -379,6 +411,8 @@ class InfoRequests:
         request = self.get_or_fail(request_id)
         role = _role(role)
         kind = _role(kind or "answer", ANSWER_KINDS)
+        if request.get("task_kind") == "research":
+            raise Invalid("This is a research task: send a finding, which is reviewed before it reaches the project.")
         if request["status"] in ("closed", "timed_out", "unavailable"):
             raise Invalid(f"This request is already {request['status']}.")
         if request["status"] == "claimed" and (request["claimant_role"], request["claimant_id"]) != (
@@ -459,7 +493,7 @@ class InfoRequests:
         reason = _clean(reason, 500)
         if not reason:
             raise Invalid("Say why it's closed.")
-        if request["status"] in ("closed", "timed_out", "unavailable"):
+        if request["status"] in FINISHED and request["status"] != "answered":
             return request
         claimant = request["claimant_role"] == role and request["claimant_id"] == _clean(worker_id, 100)
         if release:
