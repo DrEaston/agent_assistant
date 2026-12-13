@@ -273,3 +273,60 @@ class Studio213UsageFreshnessTests(unittest.TestCase):
             self.assertEqual(1, len(sent))
             self.assertTrue(sent[0]["refresh_failed"])
             self.assertNotIn("secret", json.dumps(sent[0]))
+
+
+class Studio213CodexFirstTests(unittest.TestCase):
+    """Fix 1 Curtis approved on Dec 13 ("Do both"): no automatic Claude builds. Idle picks, chained next steps and
+    Start now went to a free Claude lane while both Codex slots sat idle (build 598 on #228, 12:47 PM)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "d.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.chats = ChatStore(self.db)
+        self.sent = []
+        self.b = chat_builds.Builds(self.db, self.chats, dispatch=self.sent.append, pr_state=lambda _work: "merged")
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def codex_up(self):
+        self.b.codex_checkin({"worker_id": "pc", "dieter_repo": True})
+
+    def test_studio_213_automatic_builds_go_to_codex_when_claude_is_free(self):
+        self.codex_up()
+        for n, kind in enumerate(({"idle": True}, {"chained": True}, {"studio_start": True})):
+            build = self.b.start(self.chats.create(f"auto {n}")["id"], "work", report_id=40 + n, **kind)
+            row = self.b._row(build["id"])
+            self.assertEqual((row["status"], row["model"], row["builder_lane"]), ("queued", "codex", "codex"), kind)
+        self.assertEqual(self.sent, [])  # nothing went to Claude
+
+    def test_studio_213_codex_preference_alone_sends_a_chat_request_to_codex(self):
+        self.codex_up()
+        build = self.b.start(self.chats.create("chat")["id"], "work")
+        self.assertEqual((build["status"], build["model"]), ("queued", "codex"))
+
+    def test_studio_213_saved_claude_preference_keeps_a_chat_request_on_claude(self):
+        self.codex_up()
+        self.b.set_setting(1, "runner_preference", "claude")
+        build = self.b.start(self.chats.create("chat")["id"], "work")
+        self.assertEqual((build["status"], build["model"]), ("starting", "claude"))
+
+    def test_studio_213_automatic_build_falls_back_to_claude_only_without_codex(self):
+        build = self.b.start(self.chats.create("no codex")["id"], "work", report_id=50, studio_start=True)
+        self.assertEqual((build["status"], build["model"]), ("starting", "claude"))
+
+    def test_studio_213_idle_picker_only_fills_a_free_codex_slot(self):
+        self.assertTrue(self.b.idle_room(1))  # no Codex worker alive: Claude stays the fallback
+        self.codex_up()
+        self.assertTrue(self.b.idle_room(1))
+        for n in range(2):  # fill every live slot
+            self.b.start(self.chats.create(f"fill {n}")["id"], "work", report_id=60 + n, idle=True)
+        self.assertFalse(self.b.idle_room(1))  # Claude is still free, but idle picks don't use it
