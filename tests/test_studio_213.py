@@ -63,6 +63,65 @@ class Studio213ResetPauseTests(unittest.TestCase):
         self.assertRegex(label, r"Claude paused until ~\w{3} \w{3} \d{1,2}, \d{2}:\d{2}")
 
 
+
+class Studio213WorkerScriptsTests(unittest.TestCase):
+    """Reopened Dec 13: the slot clone's working tree is never updated, so the worker ran weeks-old usage scripts
+    that never sent the refresh's failure reports. It now runs main's copies."""
+
+    def setUp(self):
+        from scripts import codex_build_worker as w
+        self.w = w
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        home = Path(self.tmp.name)
+        patch = mock.patch.object(w, "HOME", home)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.clone = home / "codex-clone-slot-1"
+        (self.clone / "scripts").mkdir(parents=True)
+        for name in w.USAGE_SCRIPTS:
+            (self.clone / "scripts" / name).write_text("# stale copy\n", encoding="utf-8")
+
+    def runner(self, main_ok=True):
+        calls = []
+
+        def run(command, cwd, **kwargs):
+            calls.append((command, cwd))
+            if command[:2] == ["git", "show"]:
+                name = command[2].rsplit("/", 1)[-1]
+                return mock.Mock(returncode=0 if main_ok else 128, stdout=f"# main's {name}\n" if main_ok else "")
+            return mock.Mock(returncode=0, stdout="")
+        return run, calls
+
+    def test_studio_213_worker_runs_mains_refresh_not_the_stale_clone_copy(self):
+        run, calls = self.runner()
+        self.assertEqual("ok", self.w.collect_claude_usage(run, self.clone))
+        script = Path(calls[-1][0][1])
+        self.assertNotEqual(self.clone / "scripts", script.parent)
+        self.assertEqual("# main's refresh_claude_usage.py\n", script.read_text(encoding="utf-8"))
+        # its imports sit beside it, from main too
+        self.assertEqual("# main's collect_ai_usage.py\n", (script.parent / "collect_ai_usage.py").read_text())
+        self.assertEqual("# main's report_ai_usage.py\n", (script.parent / "report_ai_usage.py").read_text())
+        self.assertIn(["git", "fetch", "origin", "main"], [c[0] for c in calls])
+
+    def test_studio_213_codex_reading_also_uses_mains_copy(self):
+        run, calls = self.runner()
+        self.assertEqual("ok", self.w.collect_usage(run, self.clone))
+        self.assertEqual("# main's collect_ai_usage.py\n", Path(calls[-1][0][1]).read_text(encoding="utf-8"))
+        self.assertEqual("--codex", calls[-1][0][-1])
+
+    def test_studio_213_falls_back_to_the_clone_when_main_cant_be_read(self):
+        run, calls = self.runner(main_ok=False)
+        self.assertEqual("ok", self.w.collect_claude_usage(run, self.clone))
+        self.assertEqual(self.clone / "scripts" / "refresh_claude_usage.py", Path(calls[-1][0][1]))
+
+    def test_studio_213_each_slot_has_its_own_script_folder(self):
+        run, _ = self.runner()
+        other = Path(self.tmp.name) / "codex-clone-slot-2"
+        (other / "scripts").mkdir(parents=True)
+        self.assertNotEqual(self.w.usage_scripts(run, self.clone), self.w.usage_scripts(run, other))
+
+
 if __name__ == "__main__":
     unittest.main()
 

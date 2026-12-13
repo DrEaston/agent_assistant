@@ -580,12 +580,43 @@ def report_failure(number, tail, token, post=None, worker=None, attempt=""):
     (post or urllib.request.urlopen)(req, timeout=30)
 
 
+USAGE_SCRIPTS = ("collect_ai_usage.py", "report_ai_usage.py", "refresh_claude_usage.py")
+
+
+def usage_scripts(runner=run, clone=None):
+    """The folder to run the usage scripts from: main's newest copies (Studio #213). The clone's own working tree is
+    never updated after it's made (builds use worktrees from origin/main), so its scripts/ folder can be weeks old and
+    miss fixes such as the refresh's failure reports. Best effort: when main can't be read, the clone's copies run."""
+    clone = clone or CLONE
+    fallback = clone / "scripts"
+    try:
+        runner(["git", "fetch", "origin", "main"], clone, timeout=60)
+        fresh = {}
+        for name in USAGE_SCRIPTS:
+            got = runner(["git", "show", f"origin/main:scripts/{name}"], clone, timeout=60)
+            text = getattr(got, "stdout", "") or ""
+            if getattr(got, "returncode", 1) or not isinstance(text, str) or not text.strip():
+                return fallback
+            fresh[name] = text
+        folder = HOME / "usage-scripts" / clone.name
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, text in fresh.items():
+            target = folder / name
+            if not target.exists() or target.read_text(encoding="utf-8") != text:
+                partial = target.with_suffix(".new")
+                partial.write_text(text, encoding="utf-8")
+                os.replace(partial, target)
+        return folder
+    except Exception:
+        return fallback
+
+
 def collect_usage(runner=run, clone=None):
-    """Send Codex's newest local rate-limit reading to Dieter (scripts/collect_ai_usage.py in the worker's clone).
+    """Send Codex's newest local rate-limit reading to Dieter (scripts/collect_ai_usage.py, main's copy).
     Best effort: it never raises and never reads anything but Codex's own session files; the log says only ok/skipped."""
     clone = clone or CLONE
-    script = clone / "scripts" / "collect_ai_usage.py"
     try:
+        script = usage_scripts(runner, clone) / "collect_ai_usage.py"
         if not script.exists():
             return "skipped"
         done = runner([sys.executable, str(script), "--codex"], clone, timeout=120)
@@ -595,10 +626,10 @@ def collect_usage(runner=run, clone=None):
 
 
 def collect_claude_usage(runner=run, clone=None):
-    """Refresh Claude's plan reading using the worker's unattended Claude Code sign-in."""
+    """Refresh Claude's plan reading using the worker's unattended Claude Code sign-in (main's copy of the script)."""
     clone = clone or CLONE
-    script = clone / "scripts" / "refresh_claude_usage.py"
     try:
+        script = usage_scripts(runner, clone) / "refresh_claude_usage.py"
         if not script.exists():
             return "skipped"
         done = runner([sys.executable, str(script)], clone, timeout=240)
