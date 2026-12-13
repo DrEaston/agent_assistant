@@ -2473,10 +2473,14 @@ class Builds:
                                                ("provider", "runner", "session_id", "model", "duration_seconds",
                                                 "outcome", "availability", "unavailable_reason", *token_fields)}
                                               for session in sessions]})
-        markers = [{"kind": "merge", "time": r["updated_at"], "pull_request": r["pull_request"]}
+        markers = [{"kind": "merge", "time": r["updated_at"], "pull_request": r["pull_request"],
+                    "build_id": r["build_id"]}
                    for r in (dict(x) for x in self._conn().execute(
-                       "SELECT pull_request, updated_at FROM dieter_build_work WHERE user_id = ? AND state = 'merged' "
-                       "AND updated_at >= ? AND pull_request IS NOT NULL ORDER BY updated_at", (int(user_id), since)))]
+                       "SELECT w.pull_request, w.updated_at, "
+                       "(SELECT MAX(b.id) FROM dieter_chat_builds b WHERE b.work_id = w.id) AS build_id "
+                       "FROM dieter_build_work w WHERE w.user_id = ? AND w.state = 'merged' "
+                       "AND w.updated_at >= ? AND w.pull_request IS NOT NULL ORDER BY w.updated_at",
+                       (int(user_id), since)))]
         reports = {}
         for build in builds:
             if not build["report_id"]:
