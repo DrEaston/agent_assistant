@@ -38,6 +38,12 @@
   <div class="card flush">{% for f in backlog.forecast.order %}<div class="list-row"><div class="grow stack"><a href="{{ f.url }}"><strong>{{ f.position }}. #{{ f.id }} {{ f.title }}</strong></a><div class="small muted">{{ f.priority }} · {{ f.estimate }}{% if f.start_minutes is not none %} · starts in about {{ f.start_minutes }} min{% endif %} · could run on {{ f.lanes|join(", ") }}</div></div></div>{% else %}<div class="list-row"><div class="small muted">Nothing is ready or waiting on another build.</div></div>{% endfor %}</div>
   {% set held = backlog["items"]|rejectattr("kind", "in", ["ready", "waiting"])|rejectattr("kind", "equalto", "running")|list %}
   {% if held %}<details class="gap-above"><summary>Not in the order: {{ held|length }}</summary><div class="card flush">{% for i in held %}<div class="list-row"><div class="grow stack"><a href="{{ i.url }}"><strong>#{{ i.id }} {{ i.title }}</strong></a><div class="small muted">{{ i.kind|capitalize }} · {{ i.reason }}</div></div></div>{% endfor %}</div></details>{% endif %}
+  {% set ch = backlog.forecast.chart %}
+  {% if ch %}<svg class="timeline-chart forecast-chart" viewBox="0 0 {{ ch.width }} {{ ch.height }}" role="img" aria-label="Forecast timeline, a scenario, about {{ ch.total_minutes }} minutes">
+    <line class="forecast-now" x1="{{ ch.label_w }}" x2="{{ ch.label_w }}" y1="0" y2="{{ ch.height }}"/>
+    {% for lane in ch.lanes %}<text class="timeline-lane-name" x="0" y="{{ lane.y + 17 }}">{{ lane.name }}</text>
+    {% for b in lane.bars %}<a href="{{ b.url }}"><rect class="forecast-bar" x="{{ b.x }}" y="{{ b.y }}" width="{{ b.w }}" height="18" rx="4"><title>{{ b.title }}</title></rect></a>{% endfor %}{% endfor %}
+  </svg>{% endif %}
   <p class="small muted">{{ backlog.forecast.label }} A time appears only when it comes from at least {{ backlog.forecast.estimates_from }} recent builds.</p>
   {% else %}{{ ui.empty("The backlog is empty.") }}{% endif %}
 </div>

@@ -770,6 +770,9 @@ body:has(.landing), body:has(.share-page) { background: #0b0d10; padding-bottom:
 .timeline-build-running { --timeline-color: var(--accent); }
 .timeline-frame { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--panel); touch-action: none; }
 .timeline-chart { display: block; width: 100%; min-height: 190px; user-select: none; }
+.forecast-chart { min-height: 0; }
+.forecast-now { stroke: var(--accent); stroke-width: 2; }
+.forecast-bar { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 3; }
 .timeline-lane { fill: var(--panel-sunk); }
 .timeline-lane-name, .timeline-axis, .timeline-bar-label { fill: var(--ink); font-family: inherit; }
 .timeline-lane-name { font-size: 12px; font-weight: 700; }

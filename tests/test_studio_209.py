@@ -77,3 +77,15 @@ class Studio209ForecastTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForecastChartTests(unittest.TestCase):
+    def test_chart_only_for_known_times(self):
+        from core import backlog as b
+        reports = [{"id": 1, "title": "A", "area": "x"}, {"id": 2, "title": "B", "area": "y"}]
+        none = b.build(reports, [], {}, {"claude": 1})
+        self.assertIsNone(none["forecast"]["chart"])
+        got = b.build(reports, [], {"claude": [10, 10, 10]}, {"claude": 1})
+        ch = got["forecast"]["chart"]
+        self.assertEqual([l["name"] for l in ch["lanes"]], ["Claude"])
+        self.assertEqual(len(ch["lanes"][0]["bars"]), 2)

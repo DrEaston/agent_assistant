@@ -105,6 +105,26 @@ def forecast(backlog, samples=None, free_lanes=None):
             "estimates_from": MIN_SAMPLES}
 
 
+def chart(fc, width=600, label_w=60, row_h=26):
+    """Dashed forecast bars per lane, from the Now line to the right; only bars whose time is known (else None)."""
+    bars = [o for o in fc["order"] if o.get("lane") and o.get("start_minutes") is not None and o.get("minutes")]
+    if not bars:
+        return None
+    total = max(o["start_minutes"] + o["minutes"] for o in bars) or 1
+    scale = (width - label_w - 8) / total
+    lanes = []
+    for i, name in enumerate(n for n in LANE_NAMES.values() if any(o["lane"] == n for o in bars)):
+        y = i * row_h
+        lanes.append({"name": name, "y": y, "bars": [
+            {"id": o["id"], "url": o["url"], "x": round(label_w + o["start_minutes"] * scale, 1),
+             "w": max(round(o["minutes"] * scale, 1), 6), "y": y + 4,
+             "title": f"#{o['id']} {o['title']}: {o['estimate']}"} for o in bars if o["lane"] == name]})
+    return {"lanes": lanes, "width": width, "height": len(lanes) * row_h, "label_w": label_w, "row_h": row_h,
+            "total_minutes": total}
+
+
 def build(reports, running_report_ids, samples, free_lanes):
     backlog = classify(reports, running_report_ids)
-    return {**backlog, "forecast": forecast(backlog, samples, free_lanes)}
+    fc = forecast(backlog, samples, free_lanes)
+    fc["chart"] = chart(fc)
+    return {**backlog, "forecast": fc}
