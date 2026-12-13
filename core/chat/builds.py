@@ -769,7 +769,8 @@ class Builds:
         work, last = self.work_for(origin, origin_id, request, fresh)
         return work, last
 
-    def start(self, chat_id, request, fresh=False, report_id=None, area="", rank=1, chained=False, idle=False):
+    def start(self, chat_id, request, fresh=False, report_id=None, area="", rank=1, chained=False, idle=False,
+              studio_start=False):
         """His request goes to Claude Code (as him: get_current_user_id). Returns the build, with what to tell him.
         A follow-up in a conversation with open work continues that branch and pull request. A Studio report's build
         (report_id) waits its turn instead when 3 builds are going or another build is on the same area."""
@@ -783,8 +784,9 @@ class Builds:
         claude_busy = any(b["model"] == "claude" for b in self.running(me))
         codex_first = (self.runner_preference(me) == "codex" and self.codex_alive(me)
                        and not self.codex_paused_until(me))
-        # Automatic Studio work supplies an independent Claude lane even when Codex is the saved preference.
-        claude_lane = idle and not claude_limited and not claude_busy
+        # Automatic Studio work and Start now supply an independent Claude lane even when Codex is the saved
+        # preference. Other callers retain the saved routing preference.
+        claude_lane = (idle or studio_start) and not claude_limited and not claude_busy
         codex = (self.codex_alive(me) and not self.codex_paused_until(me)
                  and (bool(self.paused_until(me)) or claude_limited or (codex_first and not claude_lane)))
         paused = self.paused_until(me)

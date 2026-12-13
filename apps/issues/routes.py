@@ -478,7 +478,7 @@ def start_report(report_id, chained=False, idle=False):
                          "and mark the report done (docs/claude_runs.md, step 4).")
     build = chat_routes.builds().start(chat_id, request_text, report_id=report_id, area=report.get("area") or "",
                                        rank=RANK.get(report.get("priority"), 1), chained=chained,
-                                       idle=idle)
+                                       idle=idle, studio_start=True)
     chats.add(chat_id, "assistant", build["say"], actions=[{"type": "build_started"}])
     _state["db"].append_app_feedback_report_action(
         report_id, STARTED, "Started Claude Code from Studio." if build["status"] == "starting" else build["say"],
