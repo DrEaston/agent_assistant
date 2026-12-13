@@ -1,0 +1,22 @@
+{
+  "report": 224,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_224.Studio224RiskTests.test_studio_224_docs_and_tests_only_are_low",
+    "tests.test_studio_224.Studio224RiskTests.test_studio_224_ordinary_app_code_is_normal",
+    "tests.test_studio_224.Studio224RiskTests.test_studio_224_build_data_and_money_changes_are_high",
+    "tests.test_studio_224.Studio224RiskTests.test_studio_224_unreadable_diff_counts_as_high",
+    "tests.test_studio_224.Studio224RiskTests.test_studio_224_parses_a_unified_diff",
+    "tests.test_studio_224.Studio224ReviewTests.test_studio_224_low_and_normal_merge_on_green",
+    "tests.test_studio_224.Studio224ReviewTests.test_studio_224_high_waits_for_review_from_another_provider",
+    "tests.test_studio_224.Studio224ReviewTests.test_studio_224_review_counts_only_for_its_commit",
+    "tests.test_studio_224.Studio224ReviewTests.test_studio_224_failing_review_holds_and_writes_why",
+    "tests.test_studio_224.Studio224ReviewTests.test_studio_224_review_needs_verdict_checks_and_notes",
+    "tests.test_studio_224.Studio224ReviewTests.test_studio_224_risk_is_recorded_once_per_commit",
+    "tests.test_studio_224.Studio224ReviewTests.test_studio_224_queue_lists_unreviewed_high_risk_for_eligible_roles",
+    "tests.test_studio_224.Studio224ReviewTests.test_studio_224_tools_act_as_the_signed_in_role",
+    "tests.test_studio_224.Studio224MergeCheckTests.test_studio_224_merge_check_requires_build_token",
+    "tests.test_studio_224.Studio224MergeCheckTests.test_studio_224_merge_check_answers_by_risk",
+    "tests.test_studio_224.Studio224MergeCheckTests.test_studio_224_overdue_review_alerts_once"
+  ]
+}

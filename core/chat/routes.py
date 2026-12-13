@@ -351,6 +351,51 @@ def main_test_failure(payload: dict = Body(default={}), x_dieter_build: str = He
     return {"ok": True, "notified": len(users)}
 
 
+@router.post("/chat/api/pr-merge-check")
+def pr_merge_check(payload: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """May this pull request's head commit merge? (Studio #224, docs/merge_risk_plan.md). The automerge workflow sends
+    the risk from .github/scripts/merge_risk.py; low and normal merge on green, high needs a passing independent
+    review of that exact commit. A high one waiting 4 hours for review goes to Curtis once."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    from core.coordination.pr_reviews import PRReviews
+    from core.coordination.store import Invalid
+    reasons = payload.get("reasons") if isinstance(payload.get("reasons"), list) else []
+    try:
+        result = PRReviews(_setup["db"]).check(payload.get("pr"), payload.get("head_sha"), payload.get("risk"),
+                                               reasons)
+    except Invalid as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    if result["overdue"]:
+        _review_overdue(result)
+    return result
+
+
+def _review_overdue(result):
+    """One push to Curtis and one escalation per head commit when no independent review came in 4 hours."""
+    pr, sha = result["pr"], result["head_sha"]
+    url = f"https://github.com/DrEaston/agent_assistant/pull/{pr}"
+    body = (f"Pull request #{pr} is high risk ({'; '.join(result['reasons'])[:300]}) and has waited 4 hours for an "
+            "independent review. It won't merge by itself.")
+    conn = _setup["db"].connect()
+    users = [row[0] for row in conn.execute("SELECT id FROM users WHERE role = 'admin'").fetchall()]
+    from database import reset_current_user_id, set_current_user_id
+    from core.coordination.store import CoordinationStore
+    from core.notify import routes as notify_routes
+    for user_id in users:
+        token = set_current_user_id(user_id)
+        try:
+            key = f"pr-review-overdue:{pr}:{sha}"
+            notify_routes.store().post(user_id, "studio", key, f"Pull request #{pr} waits for review", url=url,
+                                       body=body, kind="build-failure", push=True)
+            CoordinationStore(_setup["db"]).post(
+                "claude", "all", "escalation", f"Pull request #{pr} waits for independent review", body=body,
+                severity="high", evidence=[url], related_report_id=result.get("report_id"), dedup_key=key,
+                sender_id="merge-check")
+        finally:
+            reset_current_user_id(token)
+
+
 def _lost(build_id, body=None, worker="", attempt=""):
     """409 when the calling Codex attempt no longer owns this build (Studio #180): it was taken back after its worker
     went quiet, or another slot has it. The worker stops on this answer without changing anything."""

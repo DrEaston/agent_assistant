@@ -1,0 +1,214 @@
+"""Risk records and independent reviews for pull requests (Studio #224 phase 2, docs/merge_risk_plan.md).
+
+Each pull request's risk is recorded once per head commit. A high-risk pull request may merge only once an agent from
+a different provider than the one that built it has reviewed that exact commit and passed it. A failing review holds
+the merge, writes why on the Studio report and tells the builder. Nothing here merges anything: the automerge
+workflow asks /chat/api/pr-merge-check (phase 3). Tables are made on first use and only ever added to.
+"""
+
+import json
+import re
+import sqlite3
+import time
+
+from .store import ROLES, CoordinationStore, Invalid, Refused
+
+LEVELS = ("low", "normal", "high")
+VERDICTS = ("pass", "fail")
+# Providers are companies: a review only counts when it comes from a different company than the builder.
+PROVIDERS = {"claude": "anthropic", "claude_duet": "anthropic", "duet": "anthropic",
+             "codex": "openai", "chatgpt": "openai", "gemini": "google"}
+LANE_ROLE = {"claude": "claude", "claude_duet": "duet", "codex": "codex"}
+OVERDUE = 4 * 3600  # a high-risk pull request waiting this long for review goes to Curtis
+SHA = re.compile(r"^[0-9a-f]{7,40}$")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS dieter_pr_risk (
+    pr INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    risk TEXT NOT NULL,
+    reasons TEXT DEFAULT '[]',
+    report_id INTEGER,
+    builder_lane TEXT DEFAULT '',
+    created_at REAL,
+    PRIMARY KEY (pr, head_sha)
+);
+CREATE TABLE IF NOT EXISTS dieter_pr_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pr INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    reviewer_role TEXT NOT NULL,
+    reviewer_id TEXT DEFAULT '',
+    reviewer_provider TEXT DEFAULT '',
+    builder_provider TEXT DEFAULT '',
+    verdict TEXT NOT NULL,
+    checked TEXT DEFAULT '[]',
+    notes TEXT DEFAULT '',
+    report_id INTEGER,
+    created_at REAL
+);
+CREATE INDEX IF NOT EXISTS dieter_pr_reviews_pr ON dieter_pr_reviews (pr, head_sha, id);
+"""
+
+
+def _pr(value):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise Invalid("pr must be a pull request number.") from None
+    if number <= 0:
+        raise Invalid("pr must be a pull request number.")
+    return number
+
+
+def _sha(value):
+    sha = str(value or "").strip().lower()
+    if not SHA.match(sha):
+        raise Invalid("head_sha must be the pull request's head commit (7 to 40 hex characters).")
+    return sha
+
+
+def _text(value, limit):
+    return " ".join(str(value or "").split())[:limit]
+
+
+class PRReviews:
+    def __init__(self, db, clock=None):
+        self.db = db
+        self.clock = clock or (lambda: time.time())
+        self._ready_conn = None
+
+    def _conn(self):
+        conn = self.db.connect()
+        if self._ready_conn is not conn:
+            conn.executescript(SCHEMA)  # IF NOT EXISTS: safe after the live database is restored at startup
+            conn.commit()
+            self._ready_conn = conn
+        return conn
+
+    def builder(self, pr):
+        """(builder_lane, report_id) of the latest build that opened this pull request, or ('', None)."""
+        try:
+            row = self._conn().execute(
+                "SELECT builder_lane, report_id FROM dieter_chat_builds WHERE pull_request=? ORDER BY id DESC "
+                "LIMIT 1", (_pr(pr),)).fetchone()
+        except sqlite3.OperationalError:  # build tables not made yet (a fresh database)
+            return "", None
+        if not row:
+            return "", None
+        return str(row["builder_lane"] or ""), row["report_id"]
+
+    def risk(self, pr, sha):
+        row = self._conn().execute("SELECT * FROM dieter_pr_risk WHERE pr=? AND head_sha=?",
+                                   (_pr(pr), _sha(sha))).fetchone()
+        return self._risk_shape(row) if row else None
+
+    @staticmethod
+    def _risk_shape(row):
+        out = dict(row)
+        out["reasons"] = json.loads(out.get("reasons") or "[]")
+        return out
+
+    def record_risk(self, pr, sha, risk, reasons=None):
+        """Record the risk for this head commit once. Returns (record, created)."""
+        pr, sha = _pr(pr), _sha(sha)
+        risk = str(risk or "").strip().lower()
+        if risk not in LEVELS:
+            raise Invalid(f"risk must be one of: {', '.join(LEVELS)}.")
+        existing = self.risk(pr, sha)
+        if existing:
+            return existing, False
+        reasons = [_text(item, 300) for item in (reasons or [])[:20] if str(item or "").strip()]
+        lane, report_id = self.builder(pr)
+        self._conn().execute(
+            "INSERT OR IGNORE INTO dieter_pr_risk (pr, head_sha, risk, reasons, report_id, builder_lane, created_at) "
+            "VALUES (?,?,?,?,?,?,?)", (pr, sha, risk, json.dumps(reasons), report_id, lane, self.clock()))
+        self.db._commit()
+        return self.risk(pr, sha), True
+
+    def reviews(self, pr, sha=None):
+        sql, args = "SELECT * FROM dieter_pr_reviews WHERE pr=?", [_pr(pr)]
+        if sha:
+            sql, args = sql + " AND head_sha=?", args + [_sha(sha)]
+        rows = self._conn().execute(sql + " ORDER BY id", args).fetchall()
+        return [dict(row, checked=json.loads(row["checked"] or "[]")) for row in rows]
+
+    def submit(self, pr, sha, reviewer_role, verdict, checked, notes, reviewer_id=""):
+        """An independent review of one head commit. A reviewer from the builder's provider is refused. A failing
+        review writes why on the report and tells the builder's role."""
+        pr, sha = _pr(pr), _sha(sha)
+        reviewer_role = str(reviewer_role or "").strip().lower()
+        if reviewer_role not in ROLES:
+            raise Invalid(f"reviewer_role must be one of: {', '.join(ROLES)}.")
+        verdict = str(verdict or "").strip().lower()
+        if verdict not in VERDICTS:
+            raise Invalid("verdict must be pass or fail.")
+        checked = [_text(item, 300) for item in (checked or [])[:20] if str(item or "").strip()]
+        if not checked:
+            raise Invalid("Say what you checked (at least one item).")
+        notes = str(notes or "").strip()[:4000]
+        if not notes:
+            raise Invalid("A review needs notes: what you found, or why it passes.")
+        lane, report_id = self.builder(pr)
+        record = self.risk(pr, sha)
+        if record:
+            lane = lane or record.get("builder_lane") or ""
+            report_id = report_id or record.get("report_id")
+        builder_provider = PROVIDERS.get(lane, "")
+        reviewer_provider = PROVIDERS[reviewer_role]
+        if builder_provider and builder_provider == reviewer_provider:
+            raise Refused(f"Pull request #{pr} was built by {lane} ({builder_provider}); a review must come from a "
+                          f"different provider than {reviewer_provider}.")
+        cur = self._conn().execute(
+            "INSERT INTO dieter_pr_reviews (pr, head_sha, reviewer_role, reviewer_id, reviewer_provider, "
+            "builder_provider, verdict, checked, notes, report_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (pr, sha, reviewer_role, _text(reviewer_id, 100), reviewer_provider, builder_provider, verdict,
+             json.dumps(checked), notes, report_id, self.clock()))
+        self.db._commit()
+        review_id = cur.lastrowid
+        if verdict == "fail":
+            summary = f"Held: review by {reviewer_role} of pull request #{pr} ({sha[:7]}) found: {_text(notes, 400)}"
+            if report_id:
+                self.db.append_app_feedback_report_action(report_id, "review held merge", summary)
+            CoordinationStore(self.db).post(
+                reviewer_role, LANE_ROLE.get(lane, "all"), "message", f"Review held pull request #{pr}",
+                body=summary, severity="high", related_report_id=report_id,
+                evidence=[f"https://github.com/DrEaston/agent_assistant/pull/{pr}"],
+                dedup_key=f"pr-review:{pr}:{sha}:{review_id}", sender_id=_text(reviewer_id, 100))
+        return next(item for item in self.reviews(pr, sha) if item["id"] == review_id)
+
+    def check(self, pr, sha, risk, reasons=None):
+        """May this head commit merge? low and normal: yes. high: only with a passing independent review of this
+        exact commit, and no failing review of it."""
+        record, _ = self.record_risk(pr, sha, risk, reasons)
+        out = {"pr": record["pr"], "head_sha": record["head_sha"], "risk": record["risk"],
+               "reasons": record["reasons"], "builder_lane": record["builder_lane"], "report_id": record["report_id"],
+               "overdue": False}
+        if record["risk"] != "high":
+            return dict(out, ok=True, reason=f"{record['risk']} risk: merges on green")
+        reviews = self.reviews(record["pr"], record["head_sha"])
+        failed = [item for item in reviews if item["verdict"] == "fail"]
+        if failed:
+            return dict(out, ok=False, reason=f"held: review by {failed[-1]['reviewer_role']} failed",
+                        review=failed[-1])
+        passed = [item for item in reviews if item["verdict"] == "pass"]
+        if passed:
+            return dict(out, ok=True, reason=f"high risk: passed review by {passed[-1]['reviewer_role']}",
+                        review=passed[-1])
+        waited = self.clock() - (record["created_at"] or self.clock())
+        return dict(out, ok=False, reason="high risk: waiting for an independent review", overdue=waited >= OVERDUE)
+
+    def queue(self, limit=20):
+        """High-risk head commits with no review yet, oldest first, with who may review them."""
+        rows = self._conn().execute(
+            "SELECT r.* FROM dieter_pr_risk r WHERE r.risk='high' AND NOT EXISTS (SELECT 1 FROM dieter_pr_reviews v "
+            "WHERE v.pr=r.pr AND v.head_sha=r.head_sha) AND r.created_at = (SELECT MAX(created_at) FROM "
+            "dieter_pr_risk x WHERE x.pr=r.pr) ORDER BY r.created_at LIMIT ?", (max(1, min(int(limit), 100)),))
+        out = []
+        for row in rows:
+            item = self._risk_shape(row)
+            provider = PROVIDERS.get(item["builder_lane"], "")
+            item["may_review"] = [role for role in ROLES if not provider or PROVIDERS[role] != provider]
+            item["waiting_minutes"] = int((self.clock() - (item["created_at"] or self.clock())) / 60)
+            out.append(item)
+        return out

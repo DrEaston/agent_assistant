@@ -1,0 +1,238 @@
+"""Merge rules that match the risk of the change (Studio #224 phase 2): the risk script, independent review records,
+the review tools and the merge check. Made-up data only."""
+
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from core.chat import routes
+from core.connector.tools import ToolError, connector_app
+from core.coordination import connector as coord
+from core.coordination import pr_review_connector
+from core.coordination.pr_reviews import OVERDUE, PRReviews
+from core.coordination.store import Invalid, Refused
+from core.notify import routes as notify_routes
+from database import Database, reset_current_user_id, set_current_user_id
+
+ROOT = Path(__file__).resolve().parents[1]
+SHA = "a" * 40
+SHA2 = "b" * 40
+
+
+def _risk_module():
+    spec = importlib.util.spec_from_file_location("merge_risk", ROOT / ".github" / "scripts" / "merge_risk.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Studio224RiskTests(unittest.TestCase):
+    def setUp(self):
+        self.risk = _risk_module()
+
+    def test_studio_224_docs_and_tests_only_are_low(self):
+        level, _ = self.risk.classify(["docs/plan.md", "tests/test_x.py", "README.md"])
+        self.assertEqual(level, "low")
+        level, _ = self.risk.classify(["tests/test_usage.py"], {"tests/test_usage.py": ["CREATE TABLE t (a)"]})
+        self.assertEqual(level, "low")
+
+    def test_studio_224_ordinary_app_code_is_normal(self):
+        self.assertEqual(self.risk.classify(["apps/kitchen/routes.py", "docs/a.md"])[0], "normal")
+
+    def test_studio_224_build_data_and_money_changes_are_high(self):
+        for path in ("core/chat/builds.py", "database.py", "apps/kitchen/store.py", "apps/pipeline.py",
+                     ".github/scripts/merge_gate.py", ".github/workflows/ci.yml", "core/usage/gate.py",
+                     "apps/kitchen/instacart.py", "core/billing.py"):
+            level, reasons = self.risk.classify([path])
+            self.assertEqual(level, "high", path)
+            self.assertTrue(reasons[0].startswith(path))
+        level, reasons = self.risk.classify(["apps/kitchen/routes.py"],
+                                            {"apps/kitchen/routes.py": ["conn.execute('ALTER TABLE x ADD y')"]})
+        self.assertEqual(level, "high")
+        self.assertIn("database schema change", reasons[0])
+        self.assertEqual(self.risk.classify(["apps/kitchen/border.py"])[0], "normal")
+
+    def test_studio_224_unreadable_diff_counts_as_high(self):
+        self.assertEqual(self.risk.classify([])[0], "high")
+
+    def test_studio_224_parses_a_unified_diff(self):
+        diff = ("diff --git a/core/x.py b/core/x.py\n--- a/core/x.py\n+++ b/core/x.py\n@@ -1 +1,2 @@\n a\n"
+                "+CREATE TABLE IF NOT EXISTS t (id INTEGER)\n"
+                "diff --git a/docs/y.md b/docs/y.md\n--- a/docs/y.md\n+++ b/docs/y.md\n+hello\n")
+        paths, added = self.risk.parse_diff(diff)
+        self.assertEqual(paths, ["core/x.py", "docs/y.md"])
+        self.assertEqual(self.risk.classify(paths, added)[0], "high")
+
+
+class _Setup(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "reviews.db"))
+        self.db.init()
+        conn = self.db.connect()
+        conn.execute("INSERT INTO users (email, display_name, password_hash, role) "
+                     "VALUES ('admin@example.test', 'Admin', 'test', 'admin')")
+        conn.execute("INSERT INTO app_feedback_reports (title, raw_feedback, user_id) VALUES ('Synthetic', 'Test', 1)")
+        self.report = conn.execute("SELECT max(id) FROM app_feedback_reports").fetchone()[0]
+        conn.execute("CREATE TABLE IF NOT EXISTS dieter_chat_builds (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                     "pull_request INTEGER, builder_lane TEXT DEFAULT '', report_id INTEGER)")
+        conn.execute("INSERT INTO dieter_chat_builds (pull_request, builder_lane, report_id) VALUES (700, 'codex', ?)",
+                     (self.report,))
+        conn.execute("INSERT INTO dieter_chat_builds (pull_request, builder_lane, report_id) "
+                     "VALUES (701, 'claude_duet', ?)", (self.report,))
+        self.db._commit()
+        self.token = set_current_user_id(1)
+        self.now = [10000.0]
+        self.reviews = PRReviews(self.db, clock=lambda: self.now[0])
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def history(self):
+        row = self.db.connect().execute("SELECT audit_action_history_json FROM app_feedback_reports WHERE id=?",
+                                        (self.report,)).fetchone()
+        return json.loads(row[0] or "[]")
+
+
+class Studio224ReviewTests(_Setup):
+    def test_studio_224_low_and_normal_merge_on_green(self):
+        self.assertTrue(self.reviews.check(700, SHA, "low", ["docs"])["ok"])
+        self.assertTrue(self.reviews.check(702, SHA, "normal")["ok"])
+
+    def test_studio_224_high_waits_for_review_from_another_provider(self):
+        result = self.reviews.check(700, SHA, "high", ["core/chat/builds.py"])
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["builder_lane"], "codex")
+        self.assertEqual(result["report_id"], self.report)
+        with self.assertRaises(Refused):
+            self.reviews.submit(700, SHA, "chatgpt", "pass", ["read the diff"], "Looks fine.")
+        self.reviews.submit(700, SHA, "duet", "pass", ["read the diff", "ran the tests"], "Logic matches the plan.")
+        self.assertTrue(self.reviews.check(700, SHA, "high")["ok"])
+
+    def test_studio_224_review_counts_only_for_its_commit(self):
+        self.reviews.check(700, SHA, "high")
+        self.reviews.submit(700, SHA, "claude", "pass", ["diff"], "Fine.")
+        self.assertFalse(self.reviews.check(700, SHA2, "high")["ok"])
+
+    def test_studio_224_failing_review_holds_and_writes_why(self):
+        self.reviews.check(701, SHA, "high")
+        with self.assertRaises(Refused):
+            self.reviews.submit(701, SHA, "claude", "pass", ["diff"], "Same provider.")
+        self.reviews.submit(701, SHA, "codex", "fail", ["diff"], "The usage gate skips the reset check.",
+                            reviewer_id="codex-1")
+        result = self.reviews.check(701, SHA, "high")
+        self.assertFalse(result["ok"])
+        self.assertIn("failed", result["reason"])
+        self.assertTrue(any("Held: review by codex" in item["summary"] for item in self.history()))
+        held = self.db.connect().execute(
+            "SELECT recipient_role, title FROM coord_messages WHERE title LIKE 'Review held%'").fetchall()
+        self.assertEqual([(row[0], row[1]) for row in held], [("duet", "Review held pull request #701")])
+
+    def test_studio_224_review_needs_verdict_checks_and_notes(self):
+        with self.assertRaises(Invalid):
+            self.reviews.submit(700, SHA, "claude", "maybe", ["diff"], "x")
+        with self.assertRaises(Invalid):
+            self.reviews.submit(700, SHA, "claude", "pass", [], "x")
+        with self.assertRaises(Invalid):
+            self.reviews.submit(700, SHA, "claude", "pass", ["diff"], "")
+        with self.assertRaises(Invalid):
+            self.reviews.submit(700, "not-a-sha", "claude", "pass", ["diff"], "x")
+
+    def test_studio_224_risk_is_recorded_once_per_commit(self):
+        self.reviews.check(700, SHA, "high", ["first"])
+        self.assertEqual(self.reviews.check(700, SHA, "low", ["second"])["risk"], "high")
+
+    def test_studio_224_queue_lists_unreviewed_high_risk_for_eligible_roles(self):
+        self.reviews.check(700, SHA, "high")
+        self.reviews.check(702, SHA, "normal")
+        queue = self.reviews.queue()
+        self.assertEqual([item["pr"] for item in queue], [700])
+        self.assertNotIn("codex", queue[0]["may_review"])
+        self.assertNotIn("chatgpt", queue[0]["may_review"])
+        self.reviews.submit(700, SHA, "duet", "pass", ["diff"], "Fine.")
+        self.assertEqual(self.reviews.queue(), [])
+
+    def test_studio_224_tools_act_as_the_signed_in_role(self):
+        pr_review_connector._state["reviews"] = self.reviews
+        old_coord = dict(coord._state)
+        coord._state["db"] = self.db
+        app = connector_app.set("Claude")
+        try:
+            self.reviews.check(700, SHA, "high")
+            queued = pr_review_connector.queue({"role": "duet"})
+            self.assertEqual([item["pr"] for item in queued["waiting"]], [700])
+            out = pr_review_connector.submit({"role": "duet", "pr": 700, "head_sha": SHA, "verdict": "pass",
+                                              "checked": ["diff"], "notes": "Fine.", "worker_id": "duet-1"})
+            self.assertEqual(out["review"]["reviewer_role"], "duet")
+            with self.assertRaises(ToolError):
+                pr_review_connector.submit({"role": "codex", "pr": 700, "head_sha": SHA, "verdict": "pass",
+                                            "checked": ["diff"], "notes": "Fine."})
+        finally:
+            connector_app.reset(app)
+            coord._state.clear()
+            coord._state.update(old_coord)
+            pr_review_connector._state["reviews"] = None
+
+
+class Studio224MergeCheckTests(_Setup):
+    def setUp(self):
+        super().setUp()
+        self.old_setup = dict(routes._setup)
+        self.old_notify = dict(notify_routes._state)
+        routes.configure(self.db, lambda request: None)
+        notify_routes.configure(self.db)
+        notify_routes.store().after_post = lambda: None
+        app = FastAPI()
+        app.include_router(routes.router)
+        self.client = TestClient(app)
+        self.env = mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "secret"})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        routes._setup.clear()
+        routes._setup.update(self.old_setup)
+        notify_routes._state.clear()
+        notify_routes._state.update(self.old_notify)
+        super().tearDown()
+
+    def post(self, body, token="secret"):
+        return self.client.post("/chat/api/pr-merge-check", json=body, headers={"X-Dieter-Build": token})
+
+    def test_studio_224_merge_check_requires_build_token(self):
+        self.assertEqual(self.post({"pr": 700, "head_sha": SHA, "risk": "low"}, token="wrong").status_code, 401)
+
+    def test_studio_224_merge_check_answers_by_risk(self):
+        self.assertTrue(self.post({"pr": 700, "head_sha": SHA, "risk": "low"}).json()["ok"])
+        answer = self.post({"pr": 700, "head_sha": SHA2, "risk": "high", "reasons": ["core/chat/x.py"]}).json()
+        self.assertFalse(answer["ok"])
+        self.assertEqual(self.post({"pr": 700, "head_sha": "zz", "risk": "high"}).status_code, 422)
+
+    def test_studio_224_overdue_review_alerts_once(self):
+        routes_reviews = mock.patch("core.coordination.pr_reviews.time.time", side_effect=lambda: self.now[0])
+        routes_reviews.start()
+        try:
+            self.post({"pr": 700, "head_sha": SHA, "risk": "high"})
+            self.now[0] += OVERDUE + 1
+            for _ in range(2):
+                self.assertTrue(self.post({"pr": 700, "head_sha": SHA, "risk": "high"}).json()["overdue"])
+        finally:
+            routes_reviews.stop()
+        conn = self.db.connect()
+        alerts = conn.execute("SELECT count(*) FROM coord_messages WHERE dedup_key=?",
+                              (f"pr-review-overdue:700:{SHA}",)).fetchone()[0]
+        self.assertEqual(alerts, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
