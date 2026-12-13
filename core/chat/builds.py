@@ -1504,24 +1504,45 @@ class Builds:
         self.db._commit()
         return cur.rowcount
 
-    def handoff_all(self, user_id):
+    def handoff_all(self, user_id, reset_at=None):
         """"Claude's out" (one tap on Now, or the connector): pause Claude, clear its fast failures from "stuck", and
         queue the latest failed Claude build of each report, project or chat from the last day for Codex. Returns
         {"queued": [build ids], "forgiven": n, "claude_paused_until": t}."""
         if user_id is None:
             raise ValueError("Sign in to Dieter first.")
         forgiven = self.forgive_quick_failures(user_id)
-        until = self.paused_until(user_id) or self.pause_for_limit(user_id)
+        until = self.pause_for_limit(user_id, reset_at) if reset_at is not None else (
+            self.paused_until(user_id) or self.pause_for_limit(user_id))
         rows = self._conn().execute(
-            "SELECT id FROM dieter_chat_builds WHERE user_id = ? AND model = 'claude' AND status = 'failed' "
-            "AND created_at > ? ORDER BY id DESC", (user_id, time.time() - FORGIVE_WINDOW)).fetchall()
+            "SELECT b.* FROM dieter_chat_builds b WHERE b.user_id = ? AND b.model = 'claude' "
+            "AND b.builder_lane != ? AND b.status IN ('failed','replied','stopped','queued') AND b.created_at > ? "
+            "AND NOT EXISTS (SELECT 1 FROM dieter_chat_builds newer WHERE newer.user_id=b.user_id AND newer.id>b.id "
+            "AND ((b.report_id IS NOT NULL AND newer.report_id=b.report_id) "
+            "OR (b.project_id IS NOT NULL AND newer.project_id=b.project_id) "
+            "OR (b.report_id IS NULL AND b.project_id IS NULL AND newer.chat_id=b.chat_id))) "
+            "ORDER BY b.id DESC", (user_id, lanes.CLAUDE_DUET, time.time() - FORGIVE_WINDOW)).fetchall()
         queued = []
-        for r in rows:
-            try:
-                self.handoff_after_limit(user_id, r["id"])
-                queued.append(r["id"])
-            except ValueError:
-                continue  # a newer build on the same thing exists: that one is the one to continue
+        for raw in rows:
+            row = dict(raw)
+            if row["status"] == "replied" and row.get("report_id") and not self.report_eligible(row["report_id"]):
+                continue
+            active = self._conn().execute(
+                "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND id!=? AND status IN ('queued','starting','working') "
+                "AND ((? IS NOT NULL AND report_id=?) OR (? IS NOT NULL AND project_id=?) "
+                "OR (? IS NULL AND ? IS NULL AND chat_id=?)) LIMIT 1",
+                (user_id, row["id"], row.get("report_id"), row.get("report_id"),
+                 row.get("project_id"), row.get("project_id"), row.get("report_id"),
+                 row.get("project_id"), row["chat_id"])).fetchone()
+            if active:
+                continue
+            changed = self._conn().execute(
+                "UPDATE dieter_chat_builds SET status='queued', model='codex', builder_lane='codex', "
+                "plan_limit=1, run_url='', updated_at=? WHERE id=? AND status IN ('failed','replied','stopped','queued')",
+                (time.time(), row["id"])).rowcount
+            if changed:
+                queued.append(row["id"])
+        self.db._commit()
+        self.drain(user_id)
         return {"queued": queued, "forgiven": forgiven, "claude_paused_until": until}
 
     def handoff_after_limit(self, user_id, build_id):
@@ -1555,7 +1576,10 @@ class Builds:
             from zoneinfo import ZoneInfo
 
             def at(t):
-                return datetime.fromtimestamp(t, ZoneInfo(PICKER_ZONE)).strftime("%H:%M")
+                local = datetime.fromtimestamp(t, ZoneInfo(PICKER_ZONE))
+                now = datetime.fromtimestamp(time.time(), ZoneInfo(PICKER_ZONE))
+                return (local.strftime("%H:%M") if local.date() == now.date() else
+                        f"{local.strftime('%a %b')} {local.day}, {local.strftime('%H:%M')}")
 
             text = "Paused: Claude plan limit, resumes ~" + at(until)
             if self.keep_working(user_id) and self.codex_alive(user_id):

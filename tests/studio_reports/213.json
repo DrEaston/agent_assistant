@@ -1,0 +1,7 @@
+{
+  "report": 213,
+  "title": "Pause Claude builds until usage resets, and stop repeat builds",
+  "tests": [
+    "tests/test_studio_213.py"
+  ]
+}
