@@ -566,6 +566,21 @@ class StudioStore:
             self.db.append_app_feedback_report_action(report_id, "order", " ".join(bits))
         return new
 
+    def set_area(self, report_id, area, allowed=()):
+        """Move a report to another app area (Studio #195): which builds it waits for follows its area."""
+        area = " ".join(str(area or "").split())
+        if allowed and area not in allowed:
+            raise Invalid("area is one of: " + ", ".join(allowed) + ".")
+        row = self._conn().execute("SELECT area FROM app_feedback_reports WHERE id = ?", (report_id,)).fetchone()
+        if not row:
+            raise Invalid(f"There's no report {report_id}.")
+        if (row["area"] or "") == area:
+            return area
+        self._conn().execute("UPDATE app_feedback_reports SET area = ? WHERE id = ?", (area, report_id))
+        self._commit()
+        self.db.append_app_feedback_report_action(report_id, "area", f"Area: {area} (was {row['area'] or 'none'}).")
+        return area
+
     def merge_duplicate(self, source_id, target_id, carried, build_id=None, before_commit=None):
         """Atomically fold source into target without weakening dependency ordering."""
         source_id, target_id = int(source_id), int(target_id)

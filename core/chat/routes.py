@@ -308,6 +308,15 @@ def codex_checkin(capabilities: dict = Body(default={}), x_dieter_build: str = H
     return builds().codex_work(capabilities)
 
 
+@router.post("/chat/api/codex/probe")
+def codex_probe(x_dieter_build: str = Header("")):
+    """A freshly installed PC worker checks it can reach Dieter before it replaces the old one (Studio #200). Unlike a
+    check-in it records nothing and never hands out a build."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    return {"ok": True, "slots_setting": builds().codex_slots_wanted()}
+
+
 def _lost(build_id, body=None, worker="", attempt=""):
     """409 when the calling Codex attempt no longer owns this build (Studio #180): it was taken back after its worker
     went quiet, or another slot has it. The worker stops on this answer without changing anything."""

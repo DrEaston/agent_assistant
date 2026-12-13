@@ -3682,8 +3682,8 @@ Rules:
 """
 
 
-BUILD_SYSTEM_WORDS = ("build system", "build queue", "lanes", "worker", "usage reading", "claude usage", "deploy",
-                      "duet", "automerge")
+BUILD_SYSTEM_WORDS = re.compile(r"\b(build system|build queue|lanes|codex workers?|pc workers?|usage readings?|"
+                                r"claude usage|deploys?|duet|automerge)\b")  # Studio #195: whole words only
 
 
 def app_area_from_url(page_url):
@@ -3717,7 +3717,7 @@ def app_area_from_feedback_text(text):
         return "Scheduler"
     if any(token in normalized for token in ["planner app", "assistant app", "dieter assistant"]):
         return "Assistant / Planner"
-    if any(token in normalized for token in BUILD_SYSTEM_WORDS):
+    if BUILD_SYSTEM_WORDS.search(normalized):
         return "Build system"
     if any(token in normalized for token in ["studio", "issues app", "dieter issues", "issue inbox", "codex worker"]):
         return "Studio"
@@ -3761,7 +3761,7 @@ def normalize_app_feedback_area(area, page_url=""):
         return "Music"
     if "auth" in lower or "login" in lower or "guest" in lower:
         return "Auth"
-    if any(token in lower for token in BUILD_SYSTEM_WORDS):
+    if BUILD_SYSTEM_WORDS.search(lower):
         return "Build system"
     if "issue" in lower or "codex worker" in lower:
         return "Studio"

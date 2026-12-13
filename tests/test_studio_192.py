@@ -87,7 +87,8 @@ class Studio192WorkerUpdateTests(unittest.TestCase):
                 self.assertEqual("new\n", installed.read_text(encoding="utf-8"))
                 (root / "codex-worker-build-active-slot-1").write_text("505")
                 self.assertEqual("busy", worker.self_update(run, clone, installed))
-        self.assertEqual(2, len(calls))
+        self.assertEqual(3, len(calls))  # fetch, show, and the new file's probe of Dieter (Studio #200)
+        self.assertEqual("--probe", calls[2][-1])
 
     def test_studio_192_installer_removes_the_obsolete_refresh_task(self):
         text = (ROOT / "scripts" / "install_codex_worker.ps1").read_text(encoding="utf-8")

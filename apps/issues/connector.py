@@ -3,6 +3,7 @@ problem" inside Dieter, mark them done once they're fixed, and pass on a build r
 Admins only, like the Studio pages."""
 
 import os
+import re
 
 from core import conversations
 from core.reviews import Invalid as ReviewInvalid
@@ -177,6 +178,16 @@ def set_priority(args):
     return _brief(routes.store().report(report["id"]))
 
 
+def set_area(args):
+    """Move a report to another area (Studio #195), e.g. build-system work to Build system."""
+    _admin()
+    from apps.pipeline import studio_area_options
+
+    report = _report(args.get("report_id"))
+    _store_call(lambda: routes.store().set_area(report["id"], args.get("area"), allowed=studio_area_options()))
+    return _brief(routes.store().report(report["id"]))
+
+
 def start_now(args):
     """Only when he asks: hand a report to Claude Code now (Studio's Start now button)."""
     _admin()
@@ -287,14 +298,15 @@ def _text(args, name, limit, required=True):
     return value
 
 
-BUILD_SYSTEM_WORDS = ("studio", "build system", "builds", "lane", "worker", "usage", "deploy", "duet", "codex",
-                      "automerge", "regression file")
+BUILD_SYSTEM_WORDS = re.compile(
+    r"\b(studio|build system|builds?|lanes?|workers?|usage|deploys?|duet|codex|automerge|regression files?)\b")
 
 
 def _guess_area(title, args):
-    """Requests about Studio, builds, workers or usage default to the Build system area; others stay Not sure."""
+    """Requests about Studio, builds, workers or usage default to the Build system area (Studio #195); others stay
+    Not sure. Whole words only, so "plane" isn't a lane and "rebuilds" isn't a build."""
     text = " ".join([title, str(args.get("what") or "")[:400]]).lower()
-    return "Build system" if any(word in text for word in BUILD_SYSTEM_WORDS) else "Not sure"
+    return "Build system" if BUILD_SYSTEM_WORDS.search(text) else "Not sure"
 
 
 def request_change(args):
@@ -546,6 +558,12 @@ def tools():
              "worker installed with -Slots 2 and a current Codex allowance reading with room. Lowering it only stops "
              "new claims; a running build finishes. Returns the setting and each PC's capacity and idle reasons.",
              set_codex_slots, {"slots": {"type": "integer", "enum": [1, 2]}}, ("slots",)),
+        Tool("studio_set_area", "Move a Studio report to another area",
+             "Change a report's app area, e.g. Studio, builds, lanes, workers, usage or deploy work to Build system. "
+             "Only one build per area runs at a time, so the area decides what it waits for.",
+             set_area, dict(REPORT_ID, area={"type": "string", "description": "One of Studio's area names, e.g. "
+                                                                              "Build system, Assistant, Kitchen."}),
+             ("report_id", "area")),
         Tool("studio_start_now", "Start Claude Code on a report now",
              "Only when he asks to start something now: hands the report to Claude Code right away (Studio's Start "
              "now button) instead of waiting for the twice-a-day run. Claude replies in a conversation in Dieter's "
