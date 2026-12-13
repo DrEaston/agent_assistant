@@ -79,6 +79,15 @@ class Studio225Tests(unittest.TestCase):
         self.assertEqual(third["id"], again["id"])
         self.assertEqual(1, len(self.store.posted(1, now=1900000000.0)))
 
+    def test_studio_225_push_body_link_opens_the_for_you_page(self):
+        self.assertIn("/apps/assistant/for-you", [route.path for route in notify_routes.router.routes])
+        response = notify_routes.assistant_for_you_page()
+        self.assertEqual(307, response.status_code)
+        self.assertEqual("/notifications", response.headers["location"])
+        click = notify_routes.SERVICE_WORKER.split('"notificationclick"', 1)[1]
+        self.assertIn("new URL((event.notification.data", click)
+        self.assertIn("self.location.origin", click)
+
 
 if __name__ == "__main__":
     unittest.main()
