@@ -59,6 +59,7 @@ from apps.kitchen.cookbooks import CookbookStore
 from apps.launcher import today as today_page
 from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
 from apps.music import routes as music_routes
+from apps.academy import routes as academy_routes
 from apps.issues import routes as studio_routes
 from apps.registry import app_shell_for_path, global_nav_apps, launcher_cards
 from apps.pipeline import (
@@ -189,6 +190,8 @@ trainer_routes.configure(db)
 app.include_router(trainer_routes.router)  # Trainer's This week, Sunday check-in, usual week, calendar feed
 assistant_routes.configure(db)
 app.include_router(assistant_routes.router)  # the Assistant's pages and forms (apps/assistant/routes.py)
+academy_routes.configure(db, jinja_env)
+app.include_router(academy_routes.router)
 
 # Claude's connector (core/connector): /mcp for the tools, /oauth/* and /.well-known/* for signing in. Each app
 # adds its ToolSet here; an app running as its own service is reached through RemoteToolSet.
