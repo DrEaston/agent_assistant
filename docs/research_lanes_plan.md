@@ -105,7 +105,8 @@ for (no purchase): a task that needs the vehicle, its VIN or a dealer stays with
 1. **Plan** (`plan`): this document.
 2. **Research and review records** (`records`): extend #206's request and response store with task kind, review
    disposition, per-claim re-check results and cost; dedup key per project action. Depends on #206 phase 2.
-   Synthetic tests only.
+   Synthetic tests only. *Done (Dec 13, 2026): `core/coordination/research.py` on the #206 tables, tested in
+   `tests/test_studio_203.py`. Revise twice parks a task; only an accepted finding becomes a project note.*
 3. **Worker tools** (`workers`): connector tools to list, claim, respond and review, with leases, the
    reviewer-is-different rule, caps, the allowed-tool list and parking after two failures. Tests prove a worker
    can't review its own finding, can't exceed caps, and can't reach build or purchase paths.
@@ -114,5 +115,5 @@ for (no purchase): a task that needs the vehicle, its VIN or a dealer stays with
 5. **Pilot** (`pilot`): run one task end to end on the named project with the Duet lane researching and another
    worker reviewing; check the note, the events and the cost; report.
 
-Phases 2 and 3 wait on #206's protocol. A Now page section, a recurring schedule, a new provider, or anything
+#206's protocol is merged, so phase 3 can start. A Now page section, a recurring schedule, a new provider, or anything
 that contacts a person needs its own approval.

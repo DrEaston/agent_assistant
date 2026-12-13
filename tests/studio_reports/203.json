@@ -1,0 +1,18 @@
+{
+  "report": 203,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_203.Studio203ResearchRecordTests.test_studio_203_one_task_per_project_action",
+    "tests.test_studio_203.Studio203ResearchRecordTests.test_studio_203_a_finding_needs_sourced_dated_labelled_claims_and_a_claim",
+    "tests.test_studio_203.Studio203ResearchRecordTests.test_studio_203_a_research_task_never_takes_the_plain_answer_path",
+    "tests.test_studio_203.Studio203ResearchRecordTests.test_studio_203_a_worker_cannot_review_its_own_finding",
+    "tests.test_studio_203.Studio203ResearchRecordTests.test_studio_203_review_rechecks_claims_and_runs_a_counter_search",
+    "tests.test_studio_203.Studio203ResearchRecordTests.test_studio_203_only_an_accepted_finding_becomes_one_project_note",
+    "tests.test_studio_203.Studio203ResearchRecordTests.test_studio_203_revise_goes_back_once_then_parks",
+    "tests.test_studio_203.Studio203ResearchRecordTests.test_studio_203_reject_records_only",
+    "tests.test_studio_203.Studio203ResearchRecordTests.test_studio_203_failed_note_refuses_the_acceptance",
+    "tests.test_studio_203.Studio203ResearchRecordTests.test_studio_203_cost_is_recorded_and_totalled",
+    "tests.test_studio_203.Studio203ResearchRecordTests.test_studio_203_old_tables_gain_the_new_columns",
+    "tests.test_studio_203.Studio203ResearchRecordTests.test_studio_203_no_build_repo_purchase_or_contact_path"
+  ]
+}
