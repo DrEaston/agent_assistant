@@ -710,6 +710,20 @@ def restart_after_update():
     os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
 
 
+CLAUDE_USAGE_CHECK = {"at": 0.0}
+CLAUDE_USAGE_EVERY = 10 * 60
+
+
+def refresh_claude_usage_if_due(now=None, collector=None):
+    """Idle check-ins retry the Claude Code usage reading too, so it doesn't wait for a build to finish (Studio #213).
+    The refresh script skips itself while the reading is under an hour old; this keeps the checks ten minutes apart."""
+    now = time.time() if now is None else now
+    if now - CLAUDE_USAGE_CHECK["at"] < CLAUDE_USAGE_EVERY:
+        return None
+    CLAUDE_USAGE_CHECK["at"] = now
+    return (collector or collect_claude_usage)()
+
+
 def loop_once(slot=None):
     where = "" if slot is None else f"slot {int(slot)}: "
     try:
@@ -728,6 +742,10 @@ def loop_once(slot=None):
         log(f"{where}build {number}: {outcome}")
         codex_usage, claude_usage = collect_all_usage(clone=slot_clone(slot))
         log(f"{where}usage: {codex_usage}; Claude {claude_usage}")
+    else:
+        got_usage = refresh_claude_usage_if_due(collector=lambda: collect_claude_usage(clone=slot_clone(slot)))
+        if got_usage:
+            log(f"{where}idle Claude usage refresh: {got_usage}")
     return number
 
 

@@ -1466,6 +1466,7 @@ class Builds:
             # report builds by priority (high first), then oldest; project builds by age
             queued = self._conn().execute("SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
                                           "ORDER BY rank, id", (user_id,)).fetchall()
+            started = 0
             for row in (dict(r) for r in queued):
                 if not self._report_may_start(row, lanes.CLAUDE):
                     continue
@@ -1473,6 +1474,10 @@ class Builds:
                     continue  # waiting for the Codex worker
                 if not self.can_run(row, "claude"):
                     continue  # needs the laptop worker; its check-in takes it, Claude never starts it
+                if started and not self.claude_on_weekly_pace(user_id):
+                    # Each start uses up room: look again before every further Claude job (Studio #213).
+                    self._hand_to_codex(user_id)
+                    break
                 going = self.running(user_id)
                 if len(going) >= MAX_RUNNING:
                     break
@@ -1483,6 +1488,7 @@ class Builds:
                 else:
                     work, _ = self.continue_work("chat", row["chat_id"], row["request"])
                 self._set(row["id"], work_id=work["id"] if work else None, status="starting", created_at=time.time())
+                started += 1
                 try:
                     self._send(row["id"])
                 except Exception:
@@ -1625,12 +1631,15 @@ class Builds:
                     (int(user_id), now - STALE_SECONDS)).fetchone())
                 allowed = True if not known else not running
                 reason = "usage meter has not reported yet" if not known else "stale or missing usage reading"
+                # Each fresh limit is checked on its own before the unknown-reading fallback: a fresh exhausted
+                # five-hour window blocks Claude even when the weekly reading is missing or stale (Studio #213).
                 if weekly:
                     remaining = float(weekly["remaining_percent"])
                     reserve = self._reserve_taper(minimum, projected, remaining, now, weekly["reset_at"])
-                    allowed = remaining > reserve and allowed
                     if remaining <= reserve:
-                        reason = "personal reserve"
+                        allowed, reason = False, "personal reserve"
+                if rolling and float(rolling["remaining_percent"]) < typical:
+                    allowed, reason = False, "five-hour room cannot fit a typical build"
                 return {"current": False, "allowed": allowed, "reason": reason,
                         "minimum_reserve": minimum, "effective_reserve": None, "build_available": None,
                         "weekly_remaining": None, "rolling_remaining": None, "typical_build": typical,

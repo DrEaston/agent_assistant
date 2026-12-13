@@ -105,3 +105,112 @@ class Studio213RepeatGuardTests(unittest.TestCase):
         self._replied()
         again = self.b.start(self.chats.create("again")["id"], "work", report_id=41)
         self.assertTrue(again["id"])
+
+
+class Studio213UsageFreshnessTests(unittest.TestCase):
+    def setUp(self):
+        from core.usage_monitor import UsageMonitor
+        self.UsageMonitor = UsageMonitor
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "d.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.b = chat_builds.Builds(self.db, ChatStore(self.db), dispatch=lambda _build: None)
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def reading(self, period, remaining, at, source="claude_oauth_usage"):
+        self.UsageMonitor(self.db, clock=lambda: at).record_snapshot(1, {
+            "provider": "anthropic", "source_kind": source, "product": "claude_code", "usage_kind": "allowance",
+            "period_kind": period, "product_pool": "Claude Code", "remaining_percent": remaining,
+            "reset_at": at + (4 * 3600 if period == "rolling" else 3 * 86400)})
+
+    def test_studio_213_fresh_exhausted_rolling_blocks_without_a_weekly_reading(self):
+        now = time.time()
+        self.reading("rolling", 0, now)
+        capacity = self.b.claude_capacity(1, now)
+        self.assertFalse(capacity["allowed"])
+        self.assertIn("five-hour", capacity["reason"])
+
+    def test_studio_213_fresh_weekly_alone_and_no_reading_keep_the_fallback(self):
+        now = time.time()
+        self.assertTrue(self.b.claude_capacity(1, now)["allowed"])
+        self.reading("weekly", 90, now)
+        self.assertTrue(self.b.claude_capacity(1, now)["allowed"])
+
+    def test_studio_213_drain_rechecks_before_each_claude_start(self):
+        for i in range(3):
+            self.b._conn().execute(
+                "INSERT INTO dieter_chat_builds (user_id, chat_id, request, status, model, created_at, updated_at) "
+                "VALUES (1, ?, 'x', 'queued', 'claude', ?, ?)", (i + 1, time.time(), time.time()))
+        self.db._commit()
+        calls = []
+        verdicts = iter([True, True, False])
+        self.b.claude_on_weekly_pace = lambda _u: calls.append(1) or next(verdicts)
+        self.b._send = lambda _id: None
+        self.b._hand_to_codex = lambda _u: calls.append("handed")
+        self.b.drain(1)
+        started = self.b._conn().execute("SELECT count(*) n FROM dieter_chat_builds WHERE status='starting'").fetchone()["n"]
+        self.assertEqual(2, started)
+        self.assertIn("handed", calls)
+
+    def test_studio_213_failed_refresh_keeps_reading_and_reports_reason(self):
+        now = time.time()
+        self.reading("weekly", 50, now - 3 * 3600)
+        monitor = self.UsageMonitor(self.db, clock=lambda: now)
+        monitor.record_refresh_failure(1, "anthropic", "claude_oauth_usage", "The PC's Claude sign-in is not available.")
+        status = monitor.claude_code_status(1)
+        self.assertFalse(status["fresh"])
+        self.assertEqual("The PC's Claude sign-in is not available.", status["reason"])
+        self.assertAlmostEqual(now - 3 * 3600, status["last_reading_at"], delta=1)
+        self.assertEqual(now, status["last_attempt_at"])
+
+    def test_studio_213_status_is_fresh_under_two_hours_and_names_missing_meter(self):
+        now = time.time()
+        monitor = self.UsageMonitor(self.db, clock=lambda: now)
+        self.assertIn("No Claude Code reading", monitor.claude_code_status(1)["reason"])
+        self.reading("weekly", 50, now - 600)
+        self.assertTrue(monitor.claude_code_status(1)["fresh"])
+
+    def test_studio_213_assistant_notice_text(self):
+        from apps.assistant import routes
+        now = time.time()
+        monitor = self.UsageMonitor(self.db, clock=lambda: now)
+        self.assertIn("not current", routes._claude_code_notice(monitor, 1)["text"])
+        self.reading("weekly", 50, now - 600)
+        self.assertIn("current (read 10 min ago)", routes._claude_code_notice(monitor, 1)["text"])
+
+    def test_studio_213_idle_worker_refreshes_claude_usage_on_a_cadence(self):
+        from scripts import codex_build_worker as w
+        w.CLAUDE_USAGE_CHECK["at"] = 0.0
+        collector = mock.Mock(return_value="ok")
+        self.assertEqual("ok", w.refresh_claude_usage_if_due(now=1000, collector=collector))
+        self.assertIsNone(w.refresh_claude_usage_if_due(now=1100, collector=collector))
+        self.assertEqual("ok", w.refresh_claude_usage_if_due(now=1000 + w.CLAUDE_USAGE_EVERY, collector=collector))
+        self.assertEqual(2, collector.call_count)
+
+    def test_studio_213_failed_refresh_is_reported_without_provider_text(self):
+        import json
+        from scripts import refresh_claude_usage as r
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            sent = []
+            with mock.patch.object(r.reporter, "load_token", return_value="device"):
+                result = r.refresh(now=100_000, state_path=state, token_loader=lambda: "tok",
+                                   opener=mock.Mock(side_effect=OSError("secret provider text")),
+                                   failure_sender=lambda url, tok, body: sent.append(body))
+                again = r.refresh(now=100_060, state_path=state, token_loader=lambda: "tok",
+                                  opener=mock.Mock(side_effect=OSError("x")),
+                                  failure_sender=lambda url, tok, body: sent.append(body))
+            self.assertEqual(1, result)
+            self.assertEqual(0, again)  # retry backoff
+            self.assertEqual(1, len(sent))
+            self.assertTrue(sent[0]["refresh_failed"])
+            self.assertNotIn("secret", json.dumps(sent[0]))

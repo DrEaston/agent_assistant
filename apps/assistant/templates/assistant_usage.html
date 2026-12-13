@@ -4,6 +4,7 @@
 {% block content %}
 {{ ui.page_header("AI usage", crumbs=(("Assistant", "/apps/assistant"),), sub="Current readings only.") }}
 <main class="wrap stack">
+  {% if claude_code %}<p class="small muted">{{ claude_code.text }}</p>{% endif %}
   {% call ui.section() %}<div class="card flush">
   {% for group in providers %}{% for r in group.readings %}<div class="list-row"><div class="grow"><strong>{{ group.label }} · {{ "5-hour" if r.period_kind == "rolling" else r.period_kind|title }}</strong><div class="small muted">{% if r.weekly_reset_label %}Weekly reset {{ r.weekly_reset_label }} · {% endif %}{% if r.reset_label %}{% if r.usage_kind == "credit_spend" %}Credit ends{% else %}Resets{% endif %} {{ r.reset_label }}{% if r.reset_countdown %} · {{ r.reset_countdown }}{% endif %} · {% endif %}Read {{ r.age_label }}</div></div><span>{% if r.usage_kind == "purchased_credits" %}{{ r.credit_balance }} {{ r.credit_unit }}{% elif r.usage_kind in ("credit_spend", "api_spend") %}{{ r.currency }} {{ r.spend_amount }} used{% else %}{{ r.remaining_percent|round(1) }}% left{% endif %}</span></div>{% endfor %}{% else %}<div class="list-row">No current readings.</div>{% endfor %}
   </div>{% endcall %}
