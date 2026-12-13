@@ -55,6 +55,7 @@
       <div class="grow stack-tight">
         <strong>{{ session.title }}</strong>
         <span class="small muted">{{ session.day.strftime("%a, %b ") }}{{ session.day.day }} at {{ session.time }} · {{ session.miles }} mi · {{ session.minutes }} min</span>
+        {% if session.race %}<span class="small">{{ session.race }}</span>{% endif %}
         {% if session.runs|length > 1 %}<span class="small">{% for run in session.runs %}<a href="/apps/trainer/run/{{ run.external_id }}">{{ run.title }}</a>{{ " · " if not loop.last }}{% endfor %}</span>{% endif %}
       </div>
       {% if session.runs|length == 1 %}<a class="button quiet" href="/apps/trainer/run/{{ session.runs[0].external_id }}">Open</a>{% endif %}

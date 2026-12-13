@@ -11,6 +11,22 @@
   <div class="card stack">
     <p><strong>{{ run_session.miles }} mi · {{ run_session.minutes }} min total</strong></p>
     <div class="row">{% for piece in run_session.runs %}<a class="button quiet" href="/apps/trainer/run/{{ piece.external_id }}">{{ piece.title }}</a>{% endfor %}</div>
+    {% if race and not race_here %}<p class="small"><a href="/apps/trainer/run/{{ race.id }}">The race</a>:
+      {% if race.official %}{{ race.race }} official {{ race.official }} · {% endif %}{% if race.converted %}{{ race.race }} equivalent {{ race.converted }} (converted) · {% endif %}watch {{ race.watch_km }} km in {{ race.watch_time }}</p>{% endif %}
+  </div>
+  {% endcall %}
+  {% endif %}
+  {% if race and race_here %}
+  {% call ui.section("Race result") %}
+  <div class="card stack">
+    {% if race.official %}<p><strong>{{ race.race }} official: {{ race.official }}</strong>{% if race.official_from == "note" %} <span class="small muted">from your note</span>{% endif %}</p>{% endif %}
+    {% if race.converted %}<p>{{ race.race }} equivalent <strong>{{ race.converted }}</strong> <span class="small muted">converted from the watch distance, best estimate</span></p>{% endif %}
+    <p class="small">Watch: {{ race.watch_km }} km in {{ race.watch_time }}{% if race.certified and race.extra_m > 0 %} · watch read {{ race.extra_m }} m long (GPS and running wide){% endif %}</p>
+    <form method="post" action="/apps/trainer/run/{{ r.id }}/race" class="stack">
+      {{ ui.field("Official time", "official", value=(race.official or ""), placeholder="18:17", maxlength=8) }}
+      <label class="row"><input type="checkbox" name="certified" value="1"{% if race.certified %} checked{% endif %}> Certified course</label>
+      <button type="submit">Save</button>
+    </form>
   </div>
   {% endcall %}
   {% endif %}
