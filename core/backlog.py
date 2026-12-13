@@ -1,0 +1,110 @@
+"""Studio Now: the shared backlog and the rolling forecast (Studio #209, docs/backlog_forecast_plan.md).
+
+Pure functions over the same report and build records the scheduler uses, so this cannot disagree with what
+dispatches. Lanes are a shared pool: nothing here is a reservation or a fixed assignment, and a time is shown only
+when it stands on at least MIN_SAMPLES observed builds. The forecast is recomputed on every load.
+"""
+
+from statistics import median
+
+PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
+MIN_SAMPLES = 3
+LANE_NAMES = {"claude": "Claude", "codex": "Codex"}
+KINDS = ("ready", "waiting", "blocked", "watching")
+
+
+def lanes_for(report):
+    """Which lanes could take this report (any eligible lane may; none is reserved)."""
+    if report.get("execution_requirements"):
+        return ["codex"]
+    pinned = (report.get("builder_lane") or "").lower()
+    if pinned in LANE_NAMES:
+        return [pinned]
+    return ["claude", "codex"]
+
+
+def classify(reports, running_report_ids=()):
+    """Sort active reports into running / ready / waiting / blocked / watching, once each, with a reason."""
+    running_report_ids = {int(n) for n in running_report_ids if n}
+    active_ids = {int(r["id"]) for r in reports}
+    rows = []
+    for report in reports:
+        rid = int(report["id"])
+        deps = [int(n) for n in report.get("blocked_by") or []]
+        if rid in running_report_ids:
+            kind, reason = "running", "running now"
+        elif report.get("status") == "watching":
+            kind, reason = "watching", "watching until it has run for a while"
+        elif report.get("status") in ("waiting", "ready_for_review") or report.get("open_questions"):
+            kind, reason = "blocked", "waiting on you"
+        elif deps:
+            kind = "waiting"
+            reason = "waiting on " + ", ".join(f"#{n}" for n in deps)
+            if not any(n in active_ids for n in deps):
+                reason += " (not in the queue)"
+        else:
+            kind, reason = "ready", "ready"
+        rows.append({"id": rid, "title": report.get("title") or f"Report #{rid}", "kind": kind, "reason": reason,
+                     "priority": report.get("priority") or "normal", "depends_on": deps,
+                     "area": report.get("area") or "", "lanes": [LANE_NAMES[x] for x in lanes_for(report)],
+                     "lane_keys": lanes_for(report), "url": f"/apps/issues/{rid}"})
+    rows.sort(key=lambda r: (PRIORITY_RANK.get(r["priority"], 1), r["id"]))
+    counts = {k: sum(1 for r in rows if r["kind"] == k) for k in ("running",) + KINDS}
+    return {"items": rows, "counts": counts}
+
+
+def estimates(samples):
+    """Median minutes per runner, only from at least MIN_SAMPLES observed builds; otherwise None (unknown)."""
+    out = {}
+    for runner in LANE_NAMES:
+        values = [float(v) for v in (samples or {}).get(runner, [])]
+        out[runner] = round(median(values)) if len(values) >= MIN_SAMPLES else None
+    return out
+
+
+def forecast(backlog, samples=None, free_lanes=None):
+    """A ranked expected dispatch order, with start and length in minutes only where known.
+
+    Walks ready and waiting work in priority order; a build starts after the work it depends on, no two builds in
+    one area run together (area lock), and each takes the earliest free eligible lane. free_lanes is how many lanes
+    of each runner are free now ({"claude": 2, "codex": 1}); with no capacity known there are no times at all.
+    """
+    est = estimates(samples)
+    items = [i for i in backlog["items"] if i["kind"] in ("ready", "waiting")]
+    ids = {i["id"] for i in items}
+    done, order, pending = {}, [], list(items)
+    capacity_known = free_lanes is not None
+    slots = {k: [0.0] * max(int((free_lanes or {}).get(k, 0)), 0) for k in LANE_NAMES} if capacity_known else {}
+    area_free = {}
+    while pending:
+        # the next item whose dependencies (inside the queue) are already placed, best priority first
+        pick = next((i for i in pending if all(d in done for d in i["depends_on"] if d in ids)), None)
+        if pick is None:  # a dependency loop: show the rest in order, with no times
+            pick = pending[0]
+        pending.remove(pick)
+        known = capacity_known and all(est[k] for k in pick["lane_keys"] if slots.get(k)) and \
+            any(slots.get(k) for k in pick["lane_keys"])
+        after = max([done[d][1] for d in pick["depends_on"] if d in done] + [0.0]) if known else None
+        start = end = lane = None
+        if known:
+            choices = [(max(min(slots[k]), after, area_free.get(pick["area"], 0.0) if pick["area"] else 0.0), k)
+                       for k in pick["lane_keys"] if slots.get(k)]
+            start, lane = min(choices)
+            end = start + est[lane]
+            slots[lane][slots[lane].index(min(slots[lane]))] = end
+            if pick["area"]:
+                area_free[pick["area"]] = end
+        done[pick["id"]] = (start, end)
+        order.append({"position": len(order) + 1, "id": pick["id"], "title": pick["title"], "url": pick["url"],
+                      "priority": pick["priority"], "lanes": pick["lanes"],
+                      "start_minutes": None if start is None else round(start),
+                      "minutes": est[lane] if lane else None,
+                      "lane": LANE_NAMES.get(lane), "estimate": "duration unknown" if not lane else
+                      f"about {est[lane]} min (estimate)"})
+    return {"order": order, "label": "Forecast: a scenario that changes as work finishes, not a reservation.",
+            "estimates_from": MIN_SAMPLES}
+
+
+def build(reports, running_report_ids, samples, free_lanes):
+    backlog = classify(reports, running_report_ids)
+    return {**backlog, "forecast": forecast(backlog, samples, free_lanes)}
