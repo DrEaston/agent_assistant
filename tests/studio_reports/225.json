@@ -1,0 +1,10 @@
+{
+  "report": 225,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_225.Studio225Tests.test_studio_225_a_tap_clears_the_note_and_the_asker_reads_it_once",
+    "tests.test_studio_225.Studio225Tests.test_studio_225_a_plain_note_has_no_buttons_and_options_are_checked",
+    "tests.test_studio_225.Studio225Tests.test_studio_225_same_words_with_different_link_or_options_are_different_notes",
+    "tests.test_studio_225.Studio225Tests.test_studio_225_repeats_after_clearing_never_duplicate_or_vanish"
+  ]
+}
