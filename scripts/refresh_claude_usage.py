@@ -3,20 +3,23 @@
 import ctypes
 import json
 import os
-import subprocess
 import sys
 import time
+import urllib.request
 from ctypes import wintypes
 from pathlib import Path
 
 try:
-    from scripts.collect_ai_usage import STATE
+    from scripts.collect_ai_usage import STATE, claude_oauth_snapshots
+    from scripts import report_ai_usage as reporter
 except ImportError:
-    from collect_ai_usage import STATE
+    from collect_ai_usage import STATE, claude_oauth_snapshots
+    import report_ai_usage as reporter
 
 
 CLAUDE_TOKEN_TARGET = "DieterClaudeToken"
 FRESH_SECONDS = 60 * 60
+CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 
 
 class CREDENTIALW(ctypes.Structure):
@@ -56,7 +59,18 @@ def last_claude_reading(state_path=STATE):
         return 0.0
 
 
-def refresh(now=None, state_path=STATE, token_loader=load_claude_token, runner=subprocess.run):
+def read_usage(token, opener=urllib.request.urlopen):
+    request = urllib.request.Request(
+        CLAUDE_USAGE_URL,
+        headers={"Authorization": f"Bearer {token}", "anthropic-beta": "oauth-2025-04-20",
+                 "User-Agent": "dieter-usage-monitor/1"},
+    )
+    with opener(request, timeout=30) as response:
+        return json.loads(response.read())
+
+
+def refresh(now=None, state_path=STATE, token_loader=load_claude_token, opener=urllib.request.urlopen,
+            sender=reporter.send, url=reporter.DEFAULT_URL, runner=None):
     now = time.time() if now is None else now
     if now - last_claude_reading(state_path) < FRESH_SECONDS:
         print("Claude usage reading is still fresh; skipped.")
@@ -65,17 +79,33 @@ def refresh(now=None, state_path=STATE, token_loader=load_claude_token, runner=s
     if not token:
         print("Claude unattended credential is not available.", file=sys.stderr)
         return 1
-    env = os.environ.copy()
-    env["CLAUDE_CODE_OAUTH_TOKEN"] = token
-    result = runner(["claude", "--print", "--model", "haiku", "--max-turns", "1",
-                     "Reply only with OK."], env=env, stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180, check=False)
-    token = None
-    if result.returncode:
-        print("Claude usage refresh did not finish.", file=sys.stderr)
-        return result.returncode
-    print("Claude usage refresh finished.")
-    return 0
+    try:
+        usage = read_usage(token, opener)
+        token = None
+        snapshots = claude_oauth_snapshots(usage, now)
+        device_token = reporter.load_token()
+        if not device_token:
+            print("Dieter device token is not available.", file=sys.stderr)
+            return 1
+        if len(snapshots) != 2:
+            print("Claude usage response did not contain both allowance windows.", file=sys.stderr)
+            return 1
+        for snapshot in snapshots:
+            sender(url, device_token, snapshot)
+        state = {}
+        try:
+            state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            pass
+        state["claude"] = now
+        state["claude_sent_at"] = now
+        Path(state_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(state_path).write_text(json.dumps(state), encoding="utf-8")
+        print("Claude usage refresh finished.")
+        return 0
+    except Exception as exc:
+        print(f"Claude usage refresh did not finish ({type(exc).__name__}).", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

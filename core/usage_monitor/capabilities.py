@@ -25,7 +25,7 @@ CAPABILITIES = {
     },
     "anthropic": {
         "label": "Claude",
-        "freshness": {"rolling": 6 * 3600, "daily": 24 * 3600, "weekly": 24 * 3600,
+        "freshness": {"rolling": 2 * 3600, "daily": 2 * 3600, "weekly": 2 * 3600,
                       "monthly": 24 * 3600, "credits": 24 * 3600},
         "products": {
             "claude_chat": {"label": "Claude chat", "usage_kinds": {"allowance"},
