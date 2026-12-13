@@ -197,6 +197,7 @@ app.include_router(academy_routes.router)
 # adds its ToolSet here; an app running as its own service is reached through RemoteToolSet.
 from apps.issues import connector as studio_connector  # noqa: E402
 from apps.assistant import connector as assistant_connector, nav as assistant_nav  # noqa: E402
+from apps.academy import connector as academy_connector  # noqa: E402
 from apps.kitchen import connector as kitchen_connector  # noqa: E402
 from core.connector import oauth as connector_oauth, server as connector_server  # noqa: E402
 from core.connector.pages import open_page_tool  # noqa: E402
@@ -415,6 +416,8 @@ INFO_REQUEST_TOOLS = info_connector.tools()
 from core.coordination import research_connector  # noqa: E402  (research and review lanes, Studio #203)
 research_connector.configure(db, info_connector._state["store"])
 RESEARCH_TOOLS = research_connector.tools()
+academy_connector.configure(db, research_connector.records())
+ACADEMY_TOOLS = academy_connector.tools()
 from core.coordination import pr_review_connector  # noqa: E402  (independent pull request reviews, Studio #224)
 pr_review_connector.configure(db)
 PR_REVIEW_TOOLS = pr_review_connector.tools()
@@ -434,6 +437,7 @@ CONNECTOR_TOOLSETS = [
     COORDINATION_TOOLS,  # agent coordination: team policy, findings, unread (Studio #164)
     INFO_REQUEST_TOOLS,  # shared information requests between agents, not builds (Studio #206)
     RESEARCH_TOOLS,  # research tasks, findings and independent reviews, not builds (Studio #203)
+    ACADEMY_TOOLS,  # reviewed project research becomes optional learning campaigns (Studio #204)
     PR_REVIEW_TOOLS,  # independent reviews of high-risk pull requests (Studio #224)
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,

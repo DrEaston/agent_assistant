@@ -1,15 +1,21 @@
 import tempfile, unittest
 from database import Database
+from database import reset_current_user_id, set_current_user_id
+from apps.academy import connector
 from apps.academy.store import AcademyStore
 
 
 class Studio204AcademyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False); self.tmp.close()
-        self.db = Database(self.tmp.name); self.store = AcademyStore(self.db)
+        self.db = Database(self.tmp.name); self.db.init(); self.store = AcademyStore(self.db)
         self.campaign = self.store.create_campaign(1, "porsche", "Porsche systems")
         self.first = self.store.add_skill(self.campaign["id"], "feedback", "Feedback", "Explain feedback")
         self.second = self.store.add_skill(self.campaign["id"], "roof", "Roof diagnosis", "Diagnose safely", ["feedback"])
+
+    def tearDown(self):
+        if hasattr(self, "user_token"):
+            reset_current_user_id(self.user_token)
 
     def test_studio_204_reviewed_finding_deduplicates_and_requires_other_reviewer(self):
         finding = {"id": 8, "version": 1, "review_status": "accepted", "lesson": "Lesson", "challenge": "Case", "simulation": "Trace"}
@@ -40,3 +46,47 @@ class Studio204AcademyTests(unittest.TestCase):
         quest = self.store.propose_quest(self.first["id"], finding, "researcher"); self.store.review_quest(quest["id"], "safety-reviewer")
         active = self.store.campaign(1, self.campaign["id"])["skills"][0]["quest"]
         self.assertIn("synthetic", active["simulation"]); self.assertNotIn("purchase", active["simulation"].lower()); self.assertNotIn("flash", active["simulation"].lower())
+
+    def test_studio_204_connector_requires_accepted_same_project_research(self):
+        self.db.create_user("academy@example.test", "Academy", "test-hash", role="admin")
+        user = self.db.get_user_by_email("academy@example.test")
+        self.user_token = set_current_user_id(user["id"])
+        project_id = self.db.add_project("Porsche")
+
+        class Research:
+            status = "in_review"
+
+            def read(inner, task_id):
+                return {"task": {"id": task_id, "project_id": project_id, "status": inner.status},
+                        "findings": [{"id": 7, "claims": [{"source": "https://example.test/reviewed"}]}]}
+
+        research = Research()
+        connector.configure(self.db, research)
+        campaign = connector.create_campaign({"project_id": project_id, "title": "Porsche pilot"})["campaign"]
+        args = {"campaign_id": campaign["id"], "research_task_id": 7, "skill_key": "feedback",
+                "title": "Feedback", "goal": "Explain feedback", "lesson": "Read a synthetic trace.",
+                "challenge": "Explain the response.", "simulation": "Use the supplied synthetic trace.",
+                "worker_id": "researcher"}
+        with self.assertRaisesRegex(Exception, "has not passed independent review"):
+            connector.propose_quest(args)
+        research.status = "accepted"
+        proposed = connector.propose_quest(args)
+        self.assertIn("https://example.test/reviewed", proposed["quest"]["sources"])
+        with self.assertRaisesRegex(Exception, "different reviewer"):
+            connector.review_quest({"campaign_id": campaign["id"], "quest_id": proposed["quest"]["id"],
+                                    "worker_id": "researcher"})
+        connector.review_quest({"campaign_id": campaign["id"], "quest_id": proposed["quest"]["id"],
+                                "worker_id": "safety-reviewer"})
+
+    def test_studio_204_connector_records_agent_work_without_mastery(self):
+        self.db.create_user("academy-agent@example.test", "Academy", "test-hash", role="admin")
+        user = self.db.get_user_by_email("academy-agent@example.test")
+        self.user_token = set_current_user_id(user["id"])
+        project_id = self.db.add_project("Porsche")
+        connector.configure(self.db, None)
+        campaign = connector.create_campaign({"project_id": project_id, "title": "Porsche pilot"})["campaign"]
+        skill = self.store.add_skill(campaign["id"], "feedback", "Feedback", "Explain feedback")
+        connector.record_agent_work({"campaign_id": campaign["id"], "skill_id": skill["id"],
+                                     "worker_id": "codex", "summary": "Checked a synthetic trace."})
+        after = self.store.campaign(user["id"], campaign["id"])["skills"][0]
+        self.assertEqual((0, 0), (after["mastery"], after["xp"]))
