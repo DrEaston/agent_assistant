@@ -1,0 +1,16 @@
+{
+  "report": 216,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_216.Studio216RecordTests.test_studio_216_seeds_allowances_and_providers_once",
+    "tests.test_studio_216.Studio216RecordTests.test_studio_216_duet_ends_jan_9_with_tuesday_reset_and_codex_tier_change",
+    "tests.test_studio_216.Studio216RecordTests.test_studio_216_view_shows_todays_settings",
+    "tests.test_studio_216.Studio216RecordTests.test_studio_216_a_reading_reset_time_wins_over_the_seeded_weekday",
+    "tests.test_studio_216.Studio216RecordTests.test_studio_216_freshness_limits_come_from_the_records",
+    "tests.test_studio_216.Studio216SilentMeterTests.test_studio_216_quiet_meter_posts_one_push_and_a_reading_clears_it",
+    "tests.test_studio_216.Studio216SilentMeterTests.test_studio_216_hourly_check_clears_a_meter_that_reported_again",
+    "tests.test_studio_216.Studio216SilentMeterTests.test_studio_216_failed_attempts_do_not_count_as_a_reading",
+    "tests.test_studio_216.Studio216SilentMeterTests.test_studio_216_meter_that_never_reported_is_not_watched",
+    "tests.test_studio_216.Studio216PageTests.test_studio_216_records_macro_renders_allowances_runners_and_quiet_meters"
+  ]
+}

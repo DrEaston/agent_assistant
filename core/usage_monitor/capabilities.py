@@ -1,9 +1,14 @@
-"""Declared provider capabilities for normalized usage readings."""
+"""Declared provider capabilities for normalized usage readings.
+
+Freshness limits live in the allowance records (records.py, Studio #216); each provider reads its own here.
+"""
+
+from .records import freshness_for
 
 CAPABILITIES = {
     "openai": {
         "label": "OpenAI",
-        "freshness": {"rolling": 6 * 3600, "weekly": 24 * 3600, "credits": 24 * 3600},
+        "freshness": freshness_for("openai"),
         "products": {
             "shared_agent_pool": {
                 "label": "Shared agent pool / Codex",
@@ -25,8 +30,7 @@ CAPABILITIES = {
     },
     "anthropic": {
         "label": "Claude",
-        "freshness": {"rolling": 2 * 3600, "daily": 2 * 3600, "weekly": 2 * 3600,
-                      "monthly": 24 * 3600, "credits": 24 * 3600},
+        "freshness": freshness_for("anthropic"),
         "products": {
             "claude_chat": {"label": "Claude chat", "usage_kinds": {"allowance"},
                             "periods": {"rolling", "daily", "weekly", "monthly"}},

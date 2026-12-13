@@ -50,6 +50,33 @@ def usage_monitor():
     return UsageMonitor(_db(), notifier=notify_routes.store())
 
 
+def usage_records():
+    from core.usage_monitor import UsageRecords
+
+    return UsageRecords(_db())
+
+
+def usage_records_view(user_id, monitor=None):
+    """Allowance and runner records with today's live settings (Studio #216). Never stops the page loading."""
+    try:
+        from core.chat import routes as chat_routes
+        builds = chat_routes.builds()
+    except Exception:
+        builds = None
+    try:
+        return usage_records().view(user_id, builds=builds, monitor=monitor)
+    except Exception as exc:
+        print(f"Warning: the allowance records couldn't load: {type(exc).__name__}")
+        return None
+
+
+def usage_tick(user_id):
+    """Hourly: a usage meter quiet for 3 hours posts one push to For you; one that reported again clears it."""
+    from core.notify import routes as notify_routes
+
+    usage_records().check_silent_meters(user_id, notify_routes.store())
+
+
 def _usage_view(row):
     item = dict(row)
     def label(value):
@@ -304,7 +331,8 @@ def assistant_usage_page(request: Request):
     else:
         missing.append("Claude Duet credit")
     return pages.usage_page(providers=groups, capabilities={}, missing=missing,
-                            claude_code=_claude_code_notice(monitor, user_id))
+                            claude_code=_claude_code_notice(monitor, user_id),
+                            records=usage_records_view(user_id, monitor))
 
 
 # The one number he usually knows (Studio #112): "% used this week", as the providers show it (Dec 9: he typed what

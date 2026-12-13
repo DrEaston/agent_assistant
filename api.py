@@ -392,7 +392,7 @@ def _tick_chain(user_id):
 
 for _app, _tick in (("chain", _tick_chain), ("trainer", trainer_routes.tick), ("assistant", _tick_todos),
                      ("kitchen", _tick_meal_plan), ("studio", _tick_merges),
-                     ("now", studio_routes.tick)):
+                     ("now", studio_routes.tick), ("usage", assistant_routes.usage_tick)):
     notify_store.add_tick(_app, _tick)
 notify_store.add_clock_tick("coros", trainer_routes.coros_clock_tick)
 # "Ready to merge" shows only while the change is still waiting: merged or closed ones leave before he sees the list

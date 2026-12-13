@@ -672,7 +672,18 @@ def studio_now(request: Request):
         health_data = None
     return render("studio_now.html", request, title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
                   always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
-                  health=health_data, codex_slots=_codex_slots(builds, user))
+                  health=health_data, codex_slots=_codex_slots(builds, user),
+                  usage_records=_usage_records(builds, user))
+
+
+def _usage_records(builds, user):
+    """Allowances and runners (Studio #216), with the settings today's scheduler still reads."""
+    try:
+        from core.usage_monitor import UsageMonitor, UsageRecords
+        return UsageRecords(_state["db"]).view(user, builds=builds, monitor=UsageMonitor(_state["db"]))
+    except Exception as exc:  # never hides the rest of Now
+        print(f"Warning: the Now screen couldn't load allowances: {exc!r}")
+        return None
 
 
 def _codex_slots(builds, user):
