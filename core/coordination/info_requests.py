@@ -31,7 +31,7 @@ LEASE_SECONDS = 15 * 60
 MAX_LEASE_SECONDS = 3600
 MAX_FAILURES = 2  # a research task whose claim lapses or is released twice is parked with its reason (Studio #203)
 PREFERENCE = ("claude", "codex", "duet", "chatgpt")  # deterministic order for target "any"
-AGENT_WAKE_SECONDS = {"claude": 5 * 60, "codex": 2 * 60, "duet": 65 * 60, "chatgpt": 65 * 60}
+AGENT_WAKE_SECONDS = {"claude": 2 * 60, "codex": 2 * 60, "duet": 65 * 60, "chatgpt": 65 * 60}
 
 
 def _answer_window(role):
@@ -259,7 +259,7 @@ class InfoRequests:
         if existing:
             return self.get(existing["id"]), False
         try:
-            window = float(response_seconds) if response_seconds else _answer_window(target_role)
+            window = float(response_seconds) if response_seconds else RESPONSE_SECONDS
         except (TypeError, ValueError):
             raise Invalid("response_seconds should be a number.") from None
         window = max(60.0, min(window, MAX_RESPONSE_SECONDS))
@@ -422,8 +422,11 @@ class InfoRequests:
         except (TypeError, ValueError):
             raise Invalid("lease_seconds should be a number.") from None
         lease = max(60.0, min(lease, MAX_LEASE_SECONDS))
+        lease_until = self.clock() + lease
         self._move(request, "claimed", "claimed", role, worker_id, f"lease {int(lease)}s",
-                   claimant_role=role, claimant_id=_clean(worker_id, 100), lease_until=self.clock() + lease)
+                   claimant_role=role, claimant_id=_clean(worker_id, 100), lease_until=lease_until,
+                   response_deadline=max(request.get("response_deadline") or 0,
+                                         lease_until + _answer_window(role)))
         self.db._commit()
         return self.get(request["id"]), True
 

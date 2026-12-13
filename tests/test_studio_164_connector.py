@@ -72,7 +72,7 @@ class Studio164ConnectorTests(unittest.TestCase):
         self.as_client("")  # Dieter's own chat, or an unknown client: reads only
         with self.assertRaisesRegex(ToolError, "can't act as an agent role"):
             self.finding(dedup_key="nobody")
-        self.assertIsNone(self.call("coord_policy_get")["policy"])
+        self.assertEqual(1, self.call("coord_policy_get")["policy"]["version"])
 
     def test_studio_164_retry_is_idempotent_and_every_message_says_it_is_not_an_approval(self):
         self.as_client("ChatGPT")
@@ -126,7 +126,7 @@ class Studio164ConnectorTests(unittest.TestCase):
         with self.assertRaisesRegex(ToolError, "already linked"):
             self.call("coord_link_report", message_id=high["id"], report_id=202, role="claude")
 
-    def test_studio_164_unread_and_read_keep_a_cursor_per_worker(self):
+    def test_studio_164_unread_and_read_keep_one_cursor_per_role(self):
         self.as_client("ChatGPT")
         self.finding(recipient_role="duet", dedup_key="d1")
         self.finding(recipient_role="all", dedup_key="d2")
@@ -137,7 +137,7 @@ class Studio164ConnectorTests(unittest.TestCase):
         self.assertEqual([m["dedup_key"] for m in read["messages"]], ["d1", "d2"])
         self.assertEqual(read["left"], 0)
         self.assertEqual(self.call("coord_unread", role="duet", worker_id="claude-duet-task-1")["unread"], 0)
-        self.assertEqual(self.call("coord_unread", role="duet", worker_id="claude-duet-hourly-1")["unread"], 2)
+        self.assertEqual(self.call("coord_unread", role="duet", worker_id="claude-duet-hourly-1")["unread"], 0)
         with self.assertRaisesRegex(ToolError, "not codex"):
             self.call("coord_read", role="codex", worker_id="peek")  # a Claude sign-in can't read Codex's inbox
 

@@ -1,5 +1,6 @@
 {
   "report": 220,
+  "kind": "test",
   "tests": [
     "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_one_cursor_per_agent_not_per_build",
     "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_read_without_ack_is_redelivered",
