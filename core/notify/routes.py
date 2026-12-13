@@ -10,7 +10,7 @@ import hmac
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from core import ui
@@ -64,6 +64,13 @@ def notifications_page(request: Request):
 @router.post("/notifications/{item_id}/dismiss")
 def notifications_dismiss(item_id: int, request: Request):
     store().dismiss(get_current_user_id(), item_id)
+    back = request.headers.get("referer") or "/notifications"
+    return RedirectResponse(back if back.startswith(str(request.base_url)) else "/notifications", status_code=303)
+
+
+@router.post("/notifications/{item_id}/answer")
+def notifications_answer(item_id: int, request: Request, choice: str = Form("")):
+    store().answer(get_current_user_id(), item_id, choice)
     back = request.headers.get("referer") or "/notifications"
     return RedirectResponse(back if back.startswith(str(request.base_url)) else "/notifications", status_code=303)
 
