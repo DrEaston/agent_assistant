@@ -190,6 +190,42 @@ class Studio224ReviewTests(_Setup):
             pr_review_connector._state["reviews"] = None
 
 
+class Studio224ReviewLinkTests(_Setup):
+    """ChatGPT's review of PR #526 was filed on #217: a released #217 build's reason said "PR #526"."""
+
+    def test_studio_224_released_build_does_not_take_a_reviews_report(self):
+        conn = self.db.connect()
+        conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN status TEXT DEFAULT 'replied'")
+        conn.execute("INSERT INTO dieter_chat_builds (pull_request, builder_lane, report_id, status) "
+                     "VALUES (700, 'claude_duet', 9999, 'failed')")
+        self.db._commit()
+        self.assertEqual(("codex", self.report), self.reviews.builder(700))
+        conn.execute("INSERT INTO dieter_chat_builds (pull_request, builder_lane, report_id, status) "
+                     "VALUES (703, 'claude_duet', 9999, 'failed')")
+        self.db._commit()
+        self.assertEqual(("claude_duet", 9999), self.reviews.builder(703))  # only a released build names it
+
+    def test_studio_224_release_reason_does_not_claim_a_pull_request(self):
+        from core.chat import builds as chat_builds
+        from core.chat.store import ChatStore
+
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.db.connect().execute("DROP TABLE dieter_chat_builds")
+        self.db._commit()
+        builds = chat_builds.Builds(self.db, ChatStore(self.db), dispatch=lambda *a: None, pr_state=lambda w: "open")
+        conn = builds._conn()
+        conn.execute("INSERT INTO dieter_chat_builds (chat_id,user_id,status,created_at,updated_at,report_id) "
+                     "VALUES (1,1,'working',1,1,217)")
+        self.db._commit()
+        build_id = conn.execute("SELECT max(id) FROM dieter_chat_builds").fetchone()[0]
+        builds.add_progress(build_id, "Released: waits behind #216 (PR #526, under review)")
+        self.assertIsNone(builds._row(build_id)["pull_request"])
+        builds.add_progress(build_id, "Opened pull request #530")
+        self.assertEqual(530, builds._row(build_id)["pull_request"])
+
+
 class Studio224MergeCheckTests(_Setup):
     def setUp(self):
         super().setUp()

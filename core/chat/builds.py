@@ -2755,7 +2755,8 @@ class Builds:
         except ValueError:
             lines = []
         now = time.time()
-        self._note_pull_request(build, pr_in_text(line))  # even when the line itself is too soon to keep
+        if not line.startswith("Released:"):  # a release reason names other work, never this build's own pull request
+            self._note_pull_request(build, pr_in_text(line))  # even when the line itself is too soon to keep
         if lines and now - lines[-1]["at"] < PROGRESS_GAP:
             return False
         lines.append({"at": now, "line": line})

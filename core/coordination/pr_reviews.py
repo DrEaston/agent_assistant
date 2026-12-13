@@ -87,13 +87,18 @@ class PRReviews:
         return conn
 
     def builder(self, pr):
-        """(builder_lane, report_id) of the latest build that opened this pull request, or ('', None)."""
-        try:
-            row = self._conn().execute(
-                "SELECT builder_lane, report_id FROM dieter_chat_builds WHERE pull_request=? ORDER BY id DESC "
-                "LIMIT 1", (_pr(pr),)).fetchone()
-        except sqlite3.OperationalError:  # build tables not made yet (a fresh database)
-            return "", None
+        """(builder_lane, report_id) of the latest build that opened this pull request, or ('', None). A build that
+        failed or was released only names the pull request when no other build does: PR #526's review landed on
+        #217 because a released #217 build's reason mentioned it."""
+        row = None
+        for order in ("status='failed', id DESC", "id DESC"):  # the second for a build table without a status
+            try:
+                row = self._conn().execute(
+                    f"SELECT builder_lane, report_id FROM dieter_chat_builds WHERE pull_request=? ORDER BY {order} "
+                    "LIMIT 1", (_pr(pr),)).fetchone()
+                break
+            except sqlite3.OperationalError:  # build tables not made yet (a fresh database)
+                continue
         if not row:
             return "", None
         return str(row["builder_lane"] or ""), row["report_id"]

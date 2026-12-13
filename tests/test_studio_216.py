@@ -1,11 +1,16 @@
 """Studio #216: allowance and provider records, and the silent-meter alert."""
 
+import json
+import os
 import tempfile
+import time
 import unittest
+from unittest import mock
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from database import Database
+from core.chat.builds import slot_identity as chat_slot_identity
 from core.usage_monitor import UsageMonitor, UsageRecords
 from core.usage_monitor.capabilities import CAPABILITIES
 from core.usage_monitor.records import SILENT_AFTER, freshness_for
@@ -139,19 +144,46 @@ class Studio216SilentMeterTests(Base):
         self.assertEqual([], self.records.open_alerts(1))
 
     def test_studio_216_hourly_check_clears_a_meter_that_reported_again(self):
-        notifier = FakeNotifier()
-        monitor = UsageMonitor(self.db, clock=lambda: self.now)  # no notifier: the hourly check must clear it
+        from core.notify.store import NotifyStore
+
+        notices = NotifyStore(self.db)
+        monitor = UsageMonitor(self.db, clock=lambda: self.now)
         monitor.record_snapshot(1, self.claude_reading(NOW - 60))
         self.now = NOW + SILENT_AFTER + 60
-        self.records.check_silent_meters(1, notifier)
-        # the reading's own clear runs without a notifier, so the hourly check still finds an alert to close
-        self.db.connect().execute("UPDATE usage_meter_alerts SET cleared_at=NULL")
-        self.db._commit()
+        self.records.check_silent_meters(1, notices)
+        # A reading that arrives some other way than the monitor (a collector writing its source) is cleared hourly.
         self.db.connect().execute("UPDATE usage_sources SET last_success=?", [self.now - 10])
         self.db._commit()
-        result = self.records.check_silent_meters(1, notifier)
+        result = self.records.check_silent_meters(1, notices)
         self.assertEqual(1, len(result["cleared"]))
-        self.assertEqual(result["cleared"], notifier.done_keys)
+        self.assertEqual([], self.open_notices(result["cleared"][0]))
+
+    def test_studio_216_a_reading_without_a_notifier_clears_the_quiet_notification(self):
+        """ChatGPT's review of PR #526: the connector records readings with no notifier, so the alert row cleared
+        and the "meter has gone quiet" item stayed on his list."""
+        from core.notify.store import NotifyStore
+
+        monitor = UsageMonitor(self.db, clock=lambda: self.now)  # how apps/assistant/connector.py records one
+        monitor.record_snapshot(1, self.claude_reading(NOW - 60))
+        self.now = NOW + SILENT_AFTER + 60
+        key = self.records.check_silent_meters(1, NotifyStore(self.db))["posted"][0]
+        self.assertEqual(1, len(self.open_notices(key)))
+
+        monitor.record_snapshot(1, self.claude_reading(self.now - 30))
+        self.assertEqual([], self.records.open_alerts(1))
+        self.assertEqual([], self.open_notices(key))
+        self.assertEqual({"posted": [], "cleared": []}, self.records.check_silent_meters(1, NotifyStore(self.db)))
+
+    def test_studio_216_hourly_check_without_a_notifier_still_posts_the_item(self):
+        monitor = UsageMonitor(self.db, clock=lambda: self.now)
+        monitor.record_snapshot(1, self.claude_reading(NOW - 60))
+        self.now = NOW + SILENT_AFTER + 60
+        key = self.records.check_silent_meters(1)["posted"][0]
+        self.assertEqual(1, len(self.open_notices(key)))
+
+    def open_notices(self, key):
+        return self.db.connect().execute("SELECT id FROM dieter_notifications WHERE user_id=1 AND key=? "
+                                         "AND done_at IS NULL AND dismissed_at IS NULL", (key,)).fetchall()
 
     def test_studio_216_failed_attempts_do_not_count_as_a_reading(self):
         notifier = FakeNotifier()
@@ -207,11 +239,12 @@ class Studio216AuditTests(Base):
                                          pr_state=lambda w: "merged")
         self.builds._conn()
 
-    def add_build(self, ago, status="replied", report_id=216, lane="codex", pull_request=None, model="codex"):
+    def add_build(self, ago, status="replied", report_id=216, lane="codex", pull_request=None, model="codex",
+                  chat_id=1):
         conn = self.builds._conn()
         conn.execute("INSERT INTO dieter_chat_builds (chat_id,user_id,status,pull_request,created_at,updated_at,"
-                     "report_id,builder_lane,model) VALUES (1,1,?,?,?,?,?,?,?)",
-                     (status, pull_request, NOW - ago, NOW - ago, report_id, lane, model))
+                     "report_id,builder_lane,model) VALUES (?,1,?,?,?,?,?,?,?)",
+                     (chat_id, status, pull_request, NOW - ago, NOW - ago, report_id, lane, model))
         self.db._commit()
 
     def test_studio_216_audit_repeat_builds_on_any_lane(self):
@@ -231,18 +264,91 @@ class Studio216AuditTests(Base):
             self.add_build(minutes * 60, pull_request=600 + n)
         self.assertEqual([], audit.repeat_builds(self.db, 1, NOW))
 
-    def test_studio_216_audit_idle_runner_while_work_waits(self):
+    def worker(self, worker_id, slots=1, **capabilities):
+        machine, slot = chat_slot_identity(worker_id)
+        caps = dict({"dieter_repo": True, "dieter_connector": False, "gpu": False, "local_repos": [],
+                     "on_pc": True}, **capabilities)
+        self.db.connect().execute(
+            "INSERT OR REPLACE INTO dieter_codex_workers (worker_id, seen_at, capabilities_json, machine_id, slot, "
+            "slots) VALUES (?,?,?,?,?,?)", (worker_id, time.time(), json.dumps(caps), machine, slot, slots))
+        self.db._commit()
+
+    def codex_running(self, worker_id, chat_id):
+        self.db.connect().execute(
+            "INSERT INTO dieter_chat_builds (chat_id,user_id,status,created_at,updated_at,report_id,builder_lane,"
+            "model,claimed_by_worker) VALUES (?,1,'working',?,?,NULL,'codex','codex',?)",
+            (chat_id, time.time(), time.time(), worker_id))
+        self.db._commit()
+
+    def two_slots(self):
+        self.builds.set_setting(1, "codex_slots_per_machine", "2")
+        now = time.time()
+        UsageMonitor(self.db).record_snapshot(1, {
+            "provider": "openai", "source_kind": "codex_session_log", "product": "shared_agent_pool",
+            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Codex shared pool",
+            "availability": "current", "observed_at": now, "remaining_percent": 90.0, "reset_at": now + 3 * 86400})
+        self.worker("pc/slot-1", slots=2)
+        self.worker("pc/slot-2", slots=2)
+
+    def idle(self):
         from apps.issues import audit
 
-        self.add_build(45 * 60, status="queued", report_id=217)
-        self.db.connect().execute("CREATE TABLE IF NOT EXISTS dieter_codex_workers (worker_id TEXT, seen_at REAL)")
-        self.db.connect().execute("INSERT INTO dieter_codex_workers (worker_id, seen_at) VALUES ('pc-1', ?)",
-                                  (NOW - 60,))
+        return [f["text"] for f in audit.idle_runners(self.db, 1, NOW, builds=self.builds)]
+
+    def test_studio_216_audit_idle_runner_while_work_waits(self):
+        self.add_build(45 * 60, status="queued", report_id=217, chat_id=2)
+        self.worker("pc")
+        self.assertEqual(["1 build Codex could take queued over 30 min while Codex has 1 free slot."], self.idle())
+        self.codex_running("pc", chat_id=3)
+        self.assertEqual([], self.idle())
+
+    def test_studio_216_audit_counts_a_free_second_codex_slot(self):
+        self.two_slots()
+        self.add_build(45 * 60, status="queued", report_id=217, chat_id=2)
+        self.codex_running("pc/slot-1", chat_id=3)  # one build running used to count as "not idle"
+        self.assertEqual(["1 build Codex could take queued over 30 min while Codex has 1 free slot."], self.idle())
+        self.codex_running("pc/slot-2", chat_id=4)
+        self.assertEqual([], self.idle())
+
+    def test_studio_216_audit_a_paused_codex_is_not_idle(self):
+        self.two_slots()
+        self.add_build(45 * 60, status="queued", report_id=217, chat_id=2)
+        self.builds.pause_codex(1, time.time() + 3600)
+        self.assertEqual([], self.idle())
+
+    def test_studio_216_audit_only_work_codex_may_take_counts(self):
+        self.worker("pc")
+        self.add_build(45 * 60, status="queued", report_id=217, chat_id=2, model="claude")
+        self.assertEqual([], self.idle())  # Claude's own work, and Claude isn't paused
+        self.builds.pause_for_limit(1, time.time() + 3600)
+        self.assertEqual(1, len(self.idle()))  # paused Claude hands it over: now it counts
+        self.builds.set_setting(1, "paused_until", "0")
+        self.add_build(45 * 60, status="queued", report_id=218, chat_id=3)
+        self.builds._set_report_lane(218, "claude_duet")
+        self.assertEqual([], self.idle())  # that report belongs to another lane
+        self.add_build(45 * 60, status="queued", report_id=219, chat_id=4)
+        self.set_requirements(219, ["dieter_connector"])
+        self.assertEqual([], self.idle())  # needs the connector, and no live PC has it
+        self.worker("pc2", dieter_connector=True)
+        self.assertEqual(1, len(self.idle()))
+
+    def test_studio_216_audit_duet_idle_only_after_its_hourly_wake(self):
+        self.add_build(40 * 60, status="queued", report_id=217, chat_id=2, lane="claude_duet", model="claude")
+        with mock.patch.object(self.builds, "duet_available", return_value=True):
+            self.assertEqual([], self.idle())  # Duet claims when it wakes: 40 minutes is not idle yet
+            self.db.connect().execute("UPDATE dieter_chat_builds SET created_at=?", (NOW - 70 * 60,))
+            self.db._commit()
+            self.assertEqual(["1 build for Claude Duet queued over 65 min while Claude Duet is idle."], self.idle())
+        with mock.patch.object(self.builds, "duet_available", return_value=False):
+            self.assertEqual([], self.idle())
+
+    def set_requirements(self, report_id, requirements):
+        conn = self.db.connect()
+        conn.execute("CREATE TABLE IF NOT EXISTS studio_execution_requirements (report_id INTEGER PRIMARY KEY, "
+                     "requirements_json TEXT)")
+        conn.execute("INSERT OR REPLACE INTO studio_execution_requirements VALUES (?,?)",
+                     (report_id, json.dumps(requirements)))
         self.db._commit()
-        found = audit.idle_runners(self.db, 1, NOW)
-        self.assertEqual(["1 build queued over 30 min while Codex is idle."], [f["text"] for f in found])
-        self.add_build(5 * 60, status="working", report_id=218)
-        self.assertEqual([], audit.idle_runners(self.db, 1, NOW))
 
     def test_studio_216_audit_old_escalation_shows(self):
         from apps.issues import audit

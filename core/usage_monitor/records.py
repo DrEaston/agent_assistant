@@ -247,14 +247,14 @@ class UsageRecords:
             alert = self._open_alert(user_id, provider, source_kind)
             silent = now - float(row["last_success"]) >= SILENT_AFTER
             if silent and not alert:
+                notifier = self._notifier(notifier)
                 key = f"usage-silent:{provider}:{source_kind}:{int(row['last_success'])}"
                 body = (f"The {label} meter last sent a reading {_ago(now - float(row['last_success']))} ago"
                         f" ({_label(row['last_success'])}).")
                 if row["unavailable_reason"]:
                     body += f" Last try: {row['unavailable_reason'][:160]}"
-                if notifier is not None:
-                    notifier.post(user_id, "assistant", key, f"{label} meter has gone quiet",
-                                  url="/apps/assistant/usage", body=body, kind="usage_silent", push=True)
+                notifier.post(user_id, "assistant", key, f"{label} meter has gone quiet",
+                              url="/apps/assistant/usage", body=body, kind="usage_silent", push=True)
                 conn.execute("INSERT INTO usage_meter_alerts (user_id,provider,source_kind,silent_since,alerted_at,"
                              "notify_key) VALUES (?,?,?,?,?,?)",
                              [user_id, provider, source_kind, float(row["last_success"]), now, key])
@@ -286,10 +286,18 @@ class UsageRecords:
                                    [user_id, provider, source_kind]).fetchone()
         return dict(row) if row else None
 
+    def _notifier(self, notifier):
+        """The notification list to post to and clear. A caller with none (the connector's usage reading, a script)
+        still reaches Dieter's own list, so the alert row and its "meter has gone quiet" item never part ways
+        (ChatGPT's review of PR #526: the row cleared and the notification stayed)."""
+        if notifier is not None:
+            return notifier
+        from core.notify.store import NotifyStore
+        return NotifyStore(self.db)
+
     def _clear(self, user_id, alert, notifier, now):
         self._conn().execute("UPDATE usage_meter_alerts SET cleared_at=? WHERE id=?", [now, alert["id"]])
-        if notifier is not None:
-            notifier.done(user_id, alert["notify_key"])
+        self._notifier(notifier).done(user_id, alert["notify_key"])
         return alert["notify_key"]
 
 

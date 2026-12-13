@@ -17,6 +17,12 @@
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_idle_runner_while_work_waits",
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_old_escalation_shows",
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_spend_pace_flags_running_out_before_reset",
-    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_run_is_stored_and_quiet_meters_show"
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_run_is_stored_and_quiet_meters_show",
+    "tests.test_studio_216.Studio216SilentMeterTests.test_studio_216_a_reading_without_a_notifier_clears_the_quiet_notification",
+    "tests.test_studio_216.Studio216SilentMeterTests.test_studio_216_hourly_check_without_a_notifier_still_posts_the_item",
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_counts_a_free_second_codex_slot",
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_a_paused_codex_is_not_idle",
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_only_work_codex_may_take_counts",
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_duet_idle_only_after_its_hourly_wake"
   ]
 }
