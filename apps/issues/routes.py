@@ -748,9 +748,21 @@ def studio_now_api(request: Request):
 def studio_now_timeline(request: Request):
     """Seven days of build history; the phone chooses and zooms the visible range."""
     admin(request)
+    from core.chat import builds as chat_builds
     from core.chat import routes as chat_routes
 
-    return chat_routes.builds().timeline(_user_id())
+    user, store = _user_id(), chat_routes.builds()
+    try:  # every lane's running build shows its pull request while checks run, and older ones get theirs back (#197)
+        if user not in _PR_BACKFILLED:
+            store.backfill_pull_requests(user)
+            _PR_BACKFILLED.add(user)
+        store.match_open_pulls(user, chat_builds.open_pull_requests())
+    except Exception as exc:  # the timeline still shows without them
+        print(f"Warning: the timeline couldn't fill pull requests: {exc!r}")
+    return store.timeline(user)
+
+
+_PR_BACKFILLED = set()  # users whose builds were backfilled since this process started (Studio #197)
 
 
 @router.post(NOW + "/answer")

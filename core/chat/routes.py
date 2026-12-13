@@ -712,10 +712,7 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
     if isinstance(body.get("ask"), dict):
         ok = builds().ask(build_id, body["ask"].get("question"), body["ask"].get("options"))
         return {"ok": ok}
-    try:
-        number = int(body.get("pull_request") or 0) or None
-    except (TypeError, ValueError):
-        number = None
+    number = chat_builds.pr_number(body.get("pull_request"))  # a number, "#482" or a link (Studio #197)
     row = builds()._row(build_id) or {}
     if any(key in body for key in ("plan_phases", "phases_completed", "next_phase")):
         phase_error = builds().record_phase_reply(

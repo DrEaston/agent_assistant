@@ -39,6 +39,37 @@ BRANCH_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
 FRESH = re.compile(r"\b(start fresh|start over|new pull request|new pr|from scratch)\b", re.I)
 NAMED_PR = re.compile(r"(?:\bon|#|pull request|\bpr)\s*#?(\d{1,6})\b", re.I)
 PROGRESS_GAP, PROGRESS_KEEP = 5, 30
+# A build's own pull request named in its progress or notes ("Opened pull request #475", "PR #478 is open",
+# "Draft pull request #472 is open", "PR 474 merged"). Lines that name another build's pull request as something
+# to wait for are left out (Studio #197).
+OWN_PR = re.compile(r"\b(?:pull request|PR)\s*#?\s*(\d{1,6})\b", re.I)
+OTHER_PR = re.compile(r"\b(?:wait(?:s|ing)? (?:for|on)|depends? on|blocked (?:by|on)|after|behind|another|other)\b"
+                      r"[^.;]{0,40}\b(?:pull request|PR)\s*#?\s*\d", re.I)
+PR_URL = re.compile(r"/pull/(\d{1,6})\b")
+
+
+def pr_number(value):
+    """A pull request number from what a runner sends: 482, "482", "#482" or a GitHub pull request link. None
+    otherwise (Studio #197: Duet sent links, which int() dropped)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    text = str(value).strip()
+    found = PR_URL.search(text) or re.fullmatch(r"#?\s*(\d{1,6})", text)
+    number = int(found.group(1)) if found else 0
+    return number or None
+
+
+def pr_in_text(text, last=False):
+    """The build's own pull request named in a progress line or notes, or None (Studio #197)."""
+    text = str(text or "")
+    if OTHER_PR.search(text):
+        return None
+    found = [int(m.group(1)) for m in OWN_PR.finditer(text) if int(m.group(1)) > 0]
+    if not found:
+        return None
+    return found[-1] if last else found[0]
 REDIRECT_SECONDS = 180  # a message the running build hasn't picked up this long: stop it and start again with it
 STALE_SECONDS = 10 * 60  # a run that has not sent a heartbeat or progress update
 IDLE_PER_DAY = 100  # builds the picker starts by itself in a day, across everything (Studio #69; 100 from Dec 6, his call)
@@ -207,7 +238,7 @@ FOLLOW_UP_NOTE = (
     "you work. Post one with `python .github/scripts/dieter_chat.py progress \"<line>\"` (one plain sentence under "
     "100 characters, no code, nothing personal): first the plan, before you change any file (what you understood, "
     "where the change goes, what you're leaving out); then when you choose between two ways or leave something out, "
-    "when tests fail and what you try, and when you open or update the pull request. "
+    "when tests fail and what you try, and when you open or update the pull request (name it: \"Opened pull request #N\"). "
     "Asking him mid-build: if you need his decision to go on (not for passwords, keys or spending money), run "
     "`python .github/scripts/dieter_chat.py ask \"<one short question>\" \"<choice>\" \"<choice>\"` (choices "
     "optional). It waits up to 10 minutes and prints his answer: carry on with it. If it prints \"no answer\", "
@@ -2445,11 +2476,70 @@ class Builds:
         except ValueError:
             lines = []
         now = time.time()
+        self._note_pull_request(build, pr_in_text(line))  # even when the line itself is too soon to keep
         if lines and now - lines[-1]["at"] < PROGRESS_GAP:
             return False
         lines.append({"at": now, "line": line})
         self._set(build_id, progress=json.dumps(lines[-PROGRESS_KEEP:]))
         return True
+
+    def _note_pull_request(self, build, number):
+        """A running build opened its pull request: show it on the build from now on, not only once the run
+        finishes (Studio #197). Never replaces a number the runner sent itself."""
+        if not number or not build or build.get("pull_request") or build.get("status") not in ("starting", "working"):
+            return False
+        conn = self._conn()
+        conn.execute("UPDATE dieter_chat_builds SET pull_request = ? WHERE id = ? AND pull_request IS NULL",
+                     (int(number), int(build["id"])))
+        if build.get("work_id"):
+            conn.execute("UPDATE dieter_build_work SET pull_request = ? WHERE id = ? AND pull_request IS NULL",
+                         (int(number), int(build["work_id"])))
+        self.db._commit()
+        build["pull_request"] = int(number)
+        return True
+
+    def match_open_pulls(self, user_id, pulls):
+        """Running builds that haven't named their pull request yet get the open one on their own branch
+        (chat-<build id>-...), so every lane shows it while its checks run (Studio #197)."""
+        heads = {}
+        for pull in pulls or []:
+            found = re.match(r"chat-(\d+)-", str(pull.get("branch") or ""))
+            if found and pull.get("number"):
+                heads.setdefault(int(found.group(1)), int(pull["number"]))
+        if not heads:
+            return 0
+        rows = self._conn().execute(
+            "SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status IN ('starting', 'working') "
+            "AND pull_request IS NULL", (int(user_id),)).fetchall()
+        return sum(1 for row in rows if self._note_pull_request(dict(row), heads.get(int(row["id"]))))
+
+    def backfill_pull_requests(self, user_id):
+        """Builds and work that opened a pull request but never stored its number (Studio #197): take it from the
+        build's progress lines, and a work row's from its builds or its notes. Leaves updated_at alone, so the
+        Now timeline's bars and merge markers keep their times. Returns how many rows it filled."""
+        conn = self._conn()
+        filled = 0
+        for row in conn.execute("SELECT id, progress FROM dieter_chat_builds WHERE user_id = ? AND "
+                                "pull_request IS NULL AND COALESCE(progress, '') != ''", (int(user_id),)).fetchall():
+            number = None
+            for line in reversed(self.progress_lines(dict(row))):
+                number = pr_in_text(line["line"], last=True)
+                if number:
+                    break
+            if number:
+                filled += conn.execute("UPDATE dieter_chat_builds SET pull_request = ? WHERE id = ? AND "
+                                       "pull_request IS NULL", (number, row["id"])).rowcount
+        for row in conn.execute("SELECT id, notes FROM dieter_build_work WHERE user_id = ? AND pull_request IS NULL",
+                                (int(user_id),)).fetchall():
+            build = conn.execute("SELECT pull_request FROM dieter_chat_builds WHERE work_id = ? AND "
+                                 "pull_request IS NOT NULL ORDER BY id DESC LIMIT 1", (row["id"],)).fetchone()
+            number = build["pull_request"] if build else pr_in_text(row["notes"])
+            if number:
+                filled += conn.execute("UPDATE dieter_build_work SET pull_request = ? WHERE id = ? AND "
+                                       "pull_request IS NULL", (int(number), row["id"])).rowcount
+        if filled:
+            self.db._commit()
+        return filled
 
     def progress_lines(self, build):
         """The lines Claude posted, as [{at, line}] (oldest first)."""
@@ -2599,23 +2689,23 @@ class Builds:
             return None  # another slot's build, or an attempt that lost it (Studio #180): nothing it says counts
         if build["status"] == "stopped":  # he stopped it: a late call from the run saves its branch, nothing more
             if reply and status != "failed":
-                self._save_work(build, branch, pull_request, notes)
+                self._save_work(build, branch, pull_request or build.get("pull_request"), notes)
             return self._row(build_id)
         if build.get("model") == "codex" and build["status"] in ("starting", "working") and owner:
             if not self._touch_owned(build, worker_id, attempt):
                 return None
         if progress and build["status"] in ("starting", "working"):
             self.add_progress(build_id, progress)
+            build = self._row(build_id) or build  # the line may have named its pull request (Studio #197)
         fields = {}
         if run_url:
             fields["run_url"] = str(run_url)[:300]
         if pull_request:
             fields["pull_request"] = int(pull_request)
         elif merged_pull_request and reply and status != "failed":
-            try:  # merged by the run itself: kept so chaining starts the next step (no "ready to merge" for it)
-                fields["pull_request"] = int(merged_pull_request)
-            except (TypeError, ValueError):
-                pass
+            # merged by the run itself: kept so chaining starts the next step (no "ready to merge" for it)
+            if pr_number(merged_pull_request):
+                fields["pull_request"] = pr_number(merged_pull_request)
         if reply or status == "replied":
             fields["status"] = "failed" if status == "failed" else "replied"
         elif completed:
@@ -2661,7 +2751,10 @@ class Builds:
         elif fields:
             self._set(build_id, **fields)
         if reply and status != "failed":
-            self._save_work(build, branch, pull_request, notes)
+            # The work row keeps the pull request the build ended with, also one the run merged itself or named
+            # in a progress line, so the Now timeline gets its merge marker (Studio #197).
+            self._save_work(build, branch, pull_request or fields.get("pull_request") or build.get("pull_request"),
+                            notes)
         if reply and not handoff_to_codex:
             from database import reset_current_user_id, set_current_user_id
 
@@ -2823,7 +2916,8 @@ def open_pull_requests(now=None, ttl=60):
                                    "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
             if r.status_code == 200:
                 items = [{"number": p["number"], "title": str(p.get("title") or "")[:140], "url": p.get("html_url") or "",
-                          "draft": bool(p.get("draft"))} for p in r.json()]
+                          "draft": bool(p.get("draft")), "branch": str((p.get("head") or {}).get("ref") or "")}
+                         for p in r.json()]
         except Exception as exc:
             print(f"Warning: couldn't list open pull requests: {exc!r}")
     _PR_CACHE.update(at=now, items=items)
