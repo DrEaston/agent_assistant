@@ -29,6 +29,20 @@
 </div>
 {% endcall %}
 
+{% set backlog = now.backlog|default({"items": [], "counts": {}, "forecast": {"order": []}}) %}
+{% call ui.section("Backlog and forecast") %}
+<div class="work-backlog" aria-label="Backlog and forecast">
+  <div class="chips" aria-label="Backlog counts">{% for key, label in (("ready", "ready"), ("waiting", "waiting on another build"), ("blocked", "waiting on you"), ("running", "running")) %}{% if backlog.counts.get(key) %}<span class="chip">{{ backlog.counts[key] }} {{ label }}</span>{% endif %}{% endfor %}</div>
+  {% if backlog["items"] %}
+  <p class="small muted">Next up (forecast, can change). Any free lane may take any build it is eligible for.</p>
+  <div class="card flush">{% for f in backlog.forecast.order %}<div class="list-row"><div class="grow stack"><a href="{{ f.url }}"><strong>{{ f.position }}. #{{ f.id }} {{ f.title }}</strong></a><div class="small muted">{{ f.priority }} · {{ f.estimate }}{% if f.start_minutes is not none %} · starts in about {{ f.start_minutes }} min{% endif %} · could run on {{ f.lanes|join(", ") }}</div></div></div>{% else %}<div class="list-row"><div class="small muted">Nothing is ready or waiting on another build.</div></div>{% endfor %}</div>
+  {% set held = backlog["items"]|rejectattr("kind", "in", ["ready", "waiting"])|rejectattr("kind", "equalto", "running")|list %}
+  {% if held %}<details class="gap-above"><summary>Not in the order: {{ held|length }}</summary><div class="card flush">{% for i in held %}<div class="list-row"><div class="grow stack"><a href="{{ i.url }}"><strong>#{{ i.id }} {{ i.title }}</strong></a><div class="small muted">{{ i.kind|capitalize }} · {{ i.reason }}</div></div></div>{% endfor %}</div></details>{% endif %}
+  <p class="small muted">{{ backlog.forecast.label }} A time appears only when it comes from at least {{ backlog.forecast.estimates_from }} recent builds.</p>
+  {% else %}{{ ui.empty("The backlog is empty.") }}{% endif %}
+</div>
+{% endcall %}
+
 {% set projection = now.projection|default({"projected": [], "blocked": [], "capacity": [], "known_runners": []}) %}
 {% call ui.section("Projected work") %}
 <div class="work-projection" aria-label="Projected work in dependency order">

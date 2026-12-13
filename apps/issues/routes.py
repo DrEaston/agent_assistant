@@ -581,6 +581,7 @@ def _now_for(user, admin_user, for_you):
     try:
         parts["reports"] = store().reports("active")
         parts["duration_estimates"] = chat_routes.builds().duration_estimates(user)
+        parts["duration_samples"] = chat_routes.builds().duration_samples(user)
     except Exception as exc:
         print(f"Warning: the Now projection couldn't load: {exc!r}")
         parts["reports"], parts["duration_estimates"] = [], {}
@@ -776,6 +777,13 @@ def studio_credits_reminder(request: Request):
 def studio_now_api(request: Request):
     admin(request)
     return now_list(request)
+
+
+@router.get(NOW + "/backlog")
+def studio_now_backlog(request: Request):
+    """The shared backlog and its rolling forecast (Studio #209)."""
+    admin(request)
+    return now_list(request)["backlog"]
 
 
 @router.get(NOW + "/timeline")
