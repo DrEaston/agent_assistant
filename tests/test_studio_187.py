@@ -25,7 +25,7 @@ class Studio187ParallelClaudeTests(unittest.TestCase):
         UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
             "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
             "usage_kind": "allowance", "period_kind": period, "product_pool": "Claude Code",
-            "remaining_percent": remaining, "reset_at": now + 86400})
+            "remaining_percent": remaining, "reset_at": now + 2 * 86400})
     def test_studio_187_claude_and_codex_receive_separate_parallel_work(self):
         self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True})
         claude = self.builds.start(self.chats.create("Claude")['id'], "work", idle=True)
@@ -41,7 +41,7 @@ class Studio187ParallelClaudeTests(unittest.TestCase):
                          ("starting", "claude", "claude"))
         self.assertEqual(self.sent, [started["id"]])
     def test_studio_187_floor_is_configurable_and_rolling_limit_stops_new_claude_work(self):
-        self.builds.set_setting(1, "claude_weekly_floor", "25"); self.reading(24)
+        self.builds.set_setting(1, "claude_weekly_floor", "25"); self.reading(24); self.reading(80, "rolling")
         self.assertFalse(self.builds.claude_on_weekly_pace(1))
         self.assertEqual(25, self.builds.always_on(1)["claude_weekly_floor"])
         self.reading(80); self.reading(0, "rolling")

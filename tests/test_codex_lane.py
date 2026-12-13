@@ -81,9 +81,9 @@ class CodexLaneTests(unittest.TestCase):
         chat = self.chats.create("p")["id"]
         number = self.b._queue_project(1, chat, "work", 13, repo="Owner/lab").lastrowid
         self.b.drain(1)
-        self.assertEqual(self.b.codex_work(), {"build": number, "repo": "Owner/lab"})
+        self.assertEqual(self.b.codex_work(), {"build": number, "repo": "Owner/lab", "slots_setting": 1})
         self.assertEqual(self.dispatched, [])
-        self.assertEqual(self.b.codex_work(), {"build": None, "repo": ""})
+        self.assertEqual(self.b.codex_work(), {"build": None, "repo": "", "slots_setting": 1})
 
     def test_the_picker_no_longer_skips_repo_projects_while_claude_is_paused(self):
         self.alive()
@@ -252,7 +252,7 @@ class CodexLaneTests(unittest.TestCase):
         self.b._set(number, model="codex")
         self.assertIsNone(self.b.codex_work({"dieter_repo": True})["build"])
         work = self.b.codex_work({"dieter_repo": True, "local_repos": ["calcium-explorer", "unknown"]})
-        self.assertEqual(work, {"build": number, "repo": "", "local_repo": "calcium-explorer"})
+        self.assertEqual(work, {"build": number, "repo": "", "local_repo": "calcium-explorer", "slots_setting": 1})
 
     def test_changed_or_organization_owned_local_repo_is_refused(self):
         project = self.db.add_project("Local", "")

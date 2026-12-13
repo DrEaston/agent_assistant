@@ -1,0 +1,7 @@
+{
+  "report": 120,
+  "kind": "test",
+  "tests": [
+    "tests.test_trainer_coros.CorosTests.test_studio_120_strava_is_stored_when_coros_has_nothing_yet"
+  ]
+}

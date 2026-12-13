@@ -1,0 +1,12 @@
+{
+  "report": 198,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_198.Studio198MemberInviteTests.test_studio_198_a_kitchen_invite_shows_on_the_members_page_like_one_made_there",
+    "tests.test_studio_198.Studio198MemberInviteTests.test_studio_198_name_is_optional_and_reinviting_cancels_the_old_link",
+    "tests.test_studio_198.Studio198MemberInviteTests.test_studio_198_lists_pending_and_accepted_and_cancels_one",
+    "tests.test_studio_198.Studio198MemberInviteTests.test_studio_198_trainer_invites_say_when_strava_cannot_take_another_athlete",
+    "tests.test_studio_198.Studio198MemberInviteTests.test_studio_198_only_the_admin_can_invite_and_bad_input_is_refused",
+    "tests.test_studio_198.Studio198MemberInviteTests.test_studio_198_the_tools_are_on_the_connector"
+  ]
+}

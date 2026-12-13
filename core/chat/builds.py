@@ -18,6 +18,7 @@ import json
 import os
 import re
 import secrets
+import statistics
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -39,6 +40,37 @@ BRANCH_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
 FRESH = re.compile(r"\b(start fresh|start over|new pull request|new pr|from scratch)\b", re.I)
 NAMED_PR = re.compile(r"(?:\bon|#|pull request|\bpr)\s*#?(\d{1,6})\b", re.I)
 PROGRESS_GAP, PROGRESS_KEEP = 5, 30
+# A build's own pull request named in its progress or notes ("Opened pull request #475", "PR #478 is open",
+# "Draft pull request #472 is open", "PR 474 merged"). Lines that name another build's pull request as something
+# to wait for are left out (Studio #197).
+OWN_PR = re.compile(r"\b(?:pull request|PR)\s*#?\s*(\d{1,6})\b", re.I)
+OTHER_PR = re.compile(r"\b(?:wait(?:s|ing)? (?:for|on)|depends? on|blocked (?:by|on)|after|behind|another|other)\b"
+                      r"[^.;]{0,40}\b(?:pull request|PR)\s*#?\s*\d", re.I)
+PR_URL = re.compile(r"/pull/(\d{1,6})\b")
+
+
+def pr_number(value):
+    """A pull request number from what a runner sends: 482, "482", "#482" or a GitHub pull request link. None
+    otherwise (Studio #197: Duet sent links, which int() dropped)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    text = str(value).strip()
+    found = PR_URL.search(text) or re.fullmatch(r"#?\s*(\d{1,6})", text)
+    number = int(found.group(1)) if found else 0
+    return number or None
+
+
+def pr_in_text(text, last=False):
+    """The build's own pull request named in a progress line or notes, or None (Studio #197)."""
+    text = str(text or "")
+    if OTHER_PR.search(text):
+        return None
+    found = [int(m.group(1)) for m in OWN_PR.finditer(text) if int(m.group(1)) > 0]
+    if not found:
+        return None
+    return found[-1] if last else found[0]
 REDIRECT_SECONDS = 180  # a message the running build hasn't picked up this long: stop it and start again with it
 STALE_SECONDS = 10 * 60  # a run that has not sent a heartbeat or progress update
 IDLE_PER_DAY = 100  # builds the picker starts by itself in a day, across everything (Studio #69; 100 from Dec 6, his call)
@@ -201,13 +233,14 @@ FOLLOW_UP_NOTE = (
     "build), and next_phase (the first unfinished key or null). Completing one phase is progress, not a reason to "
     "end: keep going on the same branch and pull request unless a real blocker or hard run cap stops you. "
     "A Studio bug fix or promised behavior cannot be reported done without adding or updating a "
-    "`test_studio_NNN_...` regression test and its `tests/studio_regressions.json` row; when automation is "
-    "impossible, that row must give a specific `not_testable` reason and replacement check. "
+    "`test_studio_NNN_...` regression test and the report's own `tests/studio_reports/NNN.json` file (zero-padded "
+    "to three digits; there is no shared list to edit); when automation is impossible, that file must give a "
+    "specific `not_testable` reason and replacement check. "
     "Progress lines: he sees them on the Now screen while "
     "you work. Post one with `python .github/scripts/dieter_chat.py progress \"<line>\"` (one plain sentence under "
     "100 characters, no code, nothing personal): first the plan, before you change any file (what you understood, "
     "where the change goes, what you're leaving out); then when you choose between two ways or leave something out, "
-    "when tests fail and what you try, and when you open or update the pull request. "
+    "when tests fail and what you try, and when you open or update the pull request (name it: \"Opened pull request #N\"). "
     "Asking him mid-build: if you need his decision to go on (not for passwords, keys or spending money), run "
     "`python .github/scripts/dieter_chat.py ask \"<one short question>\" \"<choice>\" \"<choice>\"` (choices "
     "optional). It waits up to 10 minutes and prints his answer: carry on with it. If it prints \"no answer\", "
@@ -587,6 +620,9 @@ class Builds:
                     if self.report_lane(row["report_id"]) == lanes.CLAUDE_DUET
                     and self._report_may_start(dict(row), lanes.CLAUDE_DUET)
                     and not self.claim_blockers(user_id, self._claims_for(dict(row)), exclude=row["id"])]
+        # Studio #196: with nothing assigned to Duet, a ready build waiting behind a busy Codex comes to Duet.
+        spill = [] if eligible else self._duet_spill_candidates(user_id, worker_id, now)
+        moved = False
         conn.execute("BEGIN IMMEDIATE")
         try:
             active = conn.execute(
@@ -608,6 +644,25 @@ class Builds:
                     if changed:
                         build_id = candidate["id"]
                         break
+                for candidate in spill if build_id is None else ():
+                    # Only a build Codex hasn't reserved moves: a reservation sets status 'starting' (and a worker),
+                    # so this guard and Codex's own (status='queued') can't both win.
+                    token = secrets.token_urlsafe(24)
+                    changed = conn.execute(
+                        "UPDATE dieter_chat_builds SET status='working', model=?, builder_lane=?, "
+                        "claimed_by_worker=?, lease_token=?, lease_until=?, duet_reserved_until=0, updated_at=? "
+                        "WHERE id=? AND user_id=? AND builder_lane=? AND status='queued' "
+                        "AND COALESCE(claimed_by_worker,'')=''",
+                        (lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, worker_id, token, now + self.DUET_LEASE_SECONDS,
+                         now, candidate["id"], user_id, lanes.CODEX)).rowcount
+                    if changed:
+                        conn.execute(
+                            "INSERT INTO studio_report_lanes (report_id,lane,updated_at) "
+                            "VALUES (?,?,CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE SET "
+                            "lane=excluded.lane,updated_at=CURRENT_TIMESTAMP",
+                            (int(candidate["report_id"]), lanes.CLAUDE_DUET))
+                        build_id, moved = candidate["id"], True
+                        break
                 if build_id is None:
                     conn.rollback()
                     return None
@@ -615,7 +670,52 @@ class Builds:
         except Exception:
             conn.rollback()
             raise
+        if moved:
+            self.add_progress(build_id, "Moved from Codex's queue to Claude Duet: Codex had no free slot for it.")
         return self._row(build_id)
+
+    def _codex_cannot_start(self, user_id):
+        """Codex can't start another build now: it's paused, no worker is checked in, or its running builds already
+        fill every live slot (Studio #196)."""
+        if self.codex_paused_until(user_id):
+            return True
+        machines = self._live_machines()
+        if not machines:
+            return True
+        active = self._conn().execute(
+            "SELECT count(*) FROM dieter_chat_builds WHERE user_id = ? AND builder_lane = ? AND "
+            "status IN ('starting', 'working') AND updated_at > ?",
+            (user_id, lanes.CODEX, time.time() - STALE_SECONDS)).fetchone()[0]
+        capacity = sum(self.machine_capacity(user_id, m)["capacity"] for m in machines)
+        return active >= max(1, capacity)
+
+    def _duet_spill_candidates(self, user_id, worker_id, now):
+        """Studio #196: Studio builds queued for Codex that Duet may take instead, best first. Only when Codex can't
+        start them now, Duet has no other attempt going, and each build passes the same gates a Duet build does:
+        Duet can do it (not PC-only), its approvals are in, no lane is pinned on its report, and nothing going
+        shares its conversation, repo, area or files."""
+        conn = self._conn()
+        other = conn.execute(
+            "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND (status IN ('queued','starting') "
+            "OR (status='working' AND lease_until>? AND claimed_by_worker!=?)) LIMIT 1",
+            (user_id, lanes.CLAUDE_DUET, now, worker_id)).fetchone()
+        if other or not self._codex_cannot_start(user_id):
+            return []
+        rows = conn.execute(
+            "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND status='queued' "
+            "AND report_id IS NOT NULL AND COALESCE(claimed_by_worker,'')='' ORDER BY rank, id",
+            (user_id, lanes.CODEX)).fetchall()
+        going = self.running(user_id)
+        out = []
+        for raw in rows:
+            build = dict(raw)
+            if (self.report_lane(build["report_id"])
+                    or not self.can_run(build, lanes.CLAUDE_DUET, user_id)
+                    or not self._report_may_start(build, lanes.CLAUDE_DUET)
+                    or self._blocked(build, going)):
+                continue
+            out.append(build)
+        return out
 
     def duet_renew(self, build_id, lease_token, worker_id, progress=""):
         now = time.time()
@@ -713,13 +813,14 @@ class Builds:
         work, _ = self.continue_work("chat", chat_id, request, fresh)
         missing = ready()
         me = get_current_user_id()
-        claude_limited = not self.claude_on_weekly_pace(me)
+        claude_capacity = self.claude_capacity(me)
+        claude_limited = not claude_capacity["allowed"]
         claude_busy = any(b["model"] == "claude" for b in self.running(me))
         codex_first = (self.runner_preference(me) == "codex" and self.codex_alive(me)
                        and not self.codex_paused_until(me))
         # Automatic Studio work and Start now supply an independent Claude lane even when Codex is the saved
         # preference. Other callers retain the saved routing preference.
-        claude_lane = (idle or studio_start) and not claude_limited and not claude_busy
+        claude_lane = (idle or studio_start or claude_capacity["final_day"]) and not claude_limited and not claude_busy
         codex = (self.codex_alive(me) and not self.codex_paused_until(me)
                  and (bool(self.paused_until(me)) or claude_limited or (codex_first and not claude_lane)))
         paused = self.paused_until(me)
@@ -768,7 +869,7 @@ class Builds:
                         "(his laptop or live data), so it waits for the laptop worker."}
             if codex:
                 reason = ("Claude is paused for its plan limit, so Codex takes this one" if paused else
-                          "Claude is at its weekly floor, so Codex takes this one" if claude_limited else
+                          "Claude is at its weekly floor or personal reserve, so Codex takes this one" if claude_limited else
                           "Claude and Codex are working in parallel; this one goes to Codex")
                 return {**self._row(build_id), "say": reason + " within a minute or two."}
             if paused:
@@ -1246,7 +1347,8 @@ class Builds:
                                          "attempts": reported.get("attempts") is True})
             build = self._row(number) if number else None
             current = self._requirements_for(build) if build else None
-        result = {"build": number, "repo": (build.get("repo") or "") if build else ""}
+        result = {"build": number, "repo": (build.get("repo") or "") if build else "",
+                  "slots_setting": self.codex_slots_wanted()}  # the worker follows it between builds (Studio #200)
         if current and current[1]:
             result["local_repo"] = current[1]
         if build and build.get("lease_token"):
@@ -1426,40 +1528,149 @@ class Builds:
         """Was this usage reading typed in by hand (not read by a script)?"""
         return str((reading.get("payload") or {}).get("source_kind") or "").startswith("manual")
 
+    @staticmethod
+    def _reserve_taper(minimum, projected, remaining, now, reset_at):
+        """Reserve left at *now*. Both the learned and minimum parts reach zero at reset."""
+        base = min(float(remaining), max(float(minimum), float(projected)))
+        seconds = max(0.0, float(reset_at or 0) - float(now))
+        if seconds >= 86400:
+            return base
+        return base * seconds / 86400 if reset_at else base
+
+    def claude_minimum_reserve(self, user_id):
+        """New setting, with #187's floor as the additive rollout fallback."""
+        raw = self.setting(user_id, "claude_minimum_reserve", "")
+        if raw == "":
+            raw = self.setting(user_id, "claude_weekly_floor", "10")
+        try:
+            return max(10, min(100, int(raw or 10)))
+        except ValueError:
+            return 10
+
+    def set_claude_minimum_reserve(self, user_id, value):
+        try:
+            value = max(10, min(100, int(value)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Claude minimum reserve must be 10 to 100%.") from exc
+        self.set_setting(user_id, "claude_minimum_reserve", value)
+        return value
+
+    def _allowance_history(self, user_id, provider, product, period, now):
+        from core.usage_monitor import UsageMonitor
+        return [r for r in UsageMonitor(self.db, clock=lambda: now).history(
+            user_id, provider, period_kind=period, limit=500)
+                if r["product"] == product and r["usage_kind"] == "allowance"
+                and r.get("remaining_percent") is not None]
+
+    def _claude_history_estimates(self, user_id, now):
+        """Conservative percentages from four weeks of meter movement.
+
+        Intervals overlapping a Dieter Claude build are build samples, never personal-use samples. This deliberately
+        avoids pretending token counters and provider percentages are interchangeable.
+        """
+        weekly = sorted(self._allowance_history(user_id, "anthropic", "claude_code", "weekly", now),
+                        key=lambda r: r["observed_at"])
+        rolling = sorted(self._allowance_history(user_id, "anthropic", "claude_code", "rolling", now),
+                         key=lambda r: r["observed_at"])
+        builds = [dict(r) for r in self._conn().execute(
+            "SELECT created_at, updated_at FROM dieter_chat_builds WHERE user_id=? AND model='claude' "
+            "AND status='replied' AND created_at>?", (int(user_id), now - 28 * 86400)).fetchall()]
+
+        def drops(rows, build_intervals):
+            personal, attributed = [], []
+            for before, after in zip(rows, rows[1:]):
+                if after["observed_at"] <= before["observed_at"] or before.get("reset_at") != after.get("reset_at"):
+                    continue
+                drop = float(before["remaining_percent"]) - float(after["remaining_percent"])
+                if drop <= 0:
+                    continue
+                overlap = any((b["created_at"] or 0) < after["observed_at"]
+                              and (b["updated_at"] or now) > before["observed_at"] for b in build_intervals)
+                (attributed if overlap else personal).append(drop)
+            return personal, attributed
+
+        personal, _ = drops(weekly, builds)
+        _, build_samples = drops(rolling, builds)
+        projected = statistics.median(personal[-12:]) if len(personal) >= 3 else 0.0
+        if len(build_samples) >= 4:
+            ordered = sorted(build_samples[-20:])
+            typical = ordered[min(len(ordered) - 1, int(len(ordered) * .75))]
+        else:
+            typical = 20.0
+        return projected, max(5.0, min(100.0, typical))
+
+    def claude_capacity(self, user_id, now=None):
+        """One decision and one display summary for every Claude admission path (Studio #193)."""
+        now = float(now or time.time())
+        try:
+            from core.usage_monitor import UsageMonitor
+            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "anthropic")
+            fresh_after = now - 2 * 3600
+            def latest(period):
+                candidates = [r for r in rows if r["product"] == "claude_code"
+                              and r["usage_kind"] == "allowance" and r["period_kind"] == period
+                              and r["freshness"] == "current" and r.get("remaining_percent") is not None
+                              and r["observed_at"] >= fresh_after and r.get("reset_at")]
+                return max(candidates, key=lambda r: r["observed_at"], default=None)
+            weekly, rolling = latest("weekly"), latest("rolling")
+            minimum = self.claude_minimum_reserve(user_id)
+            projected, typical = self._claude_history_estimates(user_id, now)
+            if not weekly or not rolling:
+                known = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"]
+                # Before the meter has ever reported, retain the pre-#192 behavior. Once a reading exists, stale or
+                # partial data gets the conservative one-build fallback.
+                running = bool(self._conn().execute(
+                    "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND model='claude' "
+                    "AND status IN ('starting','working') AND updated_at>? LIMIT 1",
+                    (int(user_id), now - STALE_SECONDS)).fetchone())
+                allowed = True if not known else not running
+                reason = "usage meter has not reported yet" if not known else "stale or missing usage reading"
+                if weekly:
+                    remaining = float(weekly["remaining_percent"])
+                    reserve = self._reserve_taper(minimum, projected, remaining, now, weekly["reset_at"])
+                    allowed = remaining > reserve and allowed
+                    if remaining <= reserve:
+                        reason = "personal reserve"
+                return {"current": False, "allowed": allowed, "reason": reason,
+                        "minimum_reserve": minimum, "effective_reserve": None, "build_available": None,
+                        "weekly_remaining": None, "rolling_remaining": None, "typical_build": typical,
+                        "final_day": False}
+            remaining = float(weekly["remaining_percent"])
+            reserve = self._reserve_taper(minimum, projected, remaining, now, weekly["reset_at"])
+            available = max(0.0, remaining - reserve)
+            rolling_room = float(rolling["remaining_percent"])
+            weekly_ok, rolling_ok = available > 0, rolling_room >= typical
+            reason = "available"
+            if not weekly_ok:
+                reason = "personal reserve"
+            elif not rolling_ok:
+                reason = "five-hour room cannot fit a typical build"
+            return {"current": True, "allowed": weekly_ok and rolling_ok, "reason": reason,
+                    "minimum_reserve": minimum, "effective_reserve": reserve, "build_available": available,
+                    "weekly_remaining": remaining, "rolling_remaining": rolling_room, "typical_build": typical,
+                    "weekly_reset_at": weekly["reset_at"], "rolling_reset_at": rolling["reset_at"],
+                    "projected_personal_use": projected, "final_day": weekly["reset_at"] - now <= 86400}
+        except Exception:
+            running = bool(self._conn().execute(
+                "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND model='claude' "
+                "AND status IN ('starting','working') AND updated_at>? LIMIT 1",
+                (int(user_id), now - STALE_SECONDS)).fetchone())
+            return {"current": False, "allowed": not running, "reason": "usage reading unavailable",
+                    "minimum_reserve": self.claude_minimum_reserve(user_id), "effective_reserve": None,
+                    "build_available": None, "weekly_remaining": None, "rolling_remaining": None,
+                    "typical_build": 20.0, "final_day": False}
+
     def claude_on_weekly_pace(self, user_id):
         """Whether the independent Claude lane may take a job.
 
         Current readings enforce the configurable weekly floor and the rolling five-hour limit. Missing or stale
         readings allow one Claude job at a time so a broken meter cannot starve the lane.
         """
-        try:
-            from core.usage_monitor import UsageMonitor
-
-            now = time.time()
-            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "anthropic")
-            fresh_after = now - 3 * 3600
-            weekly = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
-                      and r["period_kind"] == "weekly" and r["freshness"] == "current"
-                      and r.get("remaining_percent") is not None and r["observed_at"] >= fresh_after]
-            rolling = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
-                       and r["period_kind"] == "rolling" and r["freshness"] == "current"
-                       and r.get("remaining_percent") is not None and r["observed_at"] >= fresh_after]
-            if not weekly:
-                known = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
-                         and r["period_kind"] == "weekly"]
-                return (not any(b["model"] == "claude" for b in self.running(user_id))) if known else True
-            reading = max(weekly, key=lambda r: r["observed_at"])
-            if rolling and max(rolling, key=lambda r: r["observed_at"])["remaining_percent"] <= 0:
-                return False
-            return reading["remaining_percent"] >= self.claude_weekly_floor(user_id)
-        except Exception:
-            return not any(b["model"] == "claude" for b in self.running(user_id))
+        return self.claude_capacity(user_id)["allowed"]
 
     def claude_weekly_floor(self, user_id):
-        try:
-            return max(0, min(100, int(self.setting(user_id, "claude_weekly_floor", "15") or 15)))
-        except ValueError:
-            return 15
+        """Compatibility name for callers and old forms during rollout."""
+        return self.claude_minimum_reserve(user_id)
 
     def paused_until(self, user_id):
         """When the pause for the plan's limit ends (0 when not paused)."""
@@ -1570,6 +1781,7 @@ class Builds:
     def always_on(self, user_id):
         """What the Now screen shows about it: the switch, the pause line and the credits reminder."""
         until = self.paused_until(user_id)
+        capacity = self.claude_capacity(user_id)
         text = ""
         if until:
             from datetime import datetime
@@ -1588,10 +1800,11 @@ class Builds:
                        "Claude paused until ~" + at(until) + " - Codex is building"
             elif self.keep_working(user_id) and self.setting(user_id, "codex_seen", "0") != "0":
                 text += " (the Codex worker on your PC isn't running, so builds wait)"
-        elif not self.claude_on_weekly_pace(user_id):
-            text = f"Claude is at its {self.claude_weekly_floor(user_id)}% weekly floor; Codex and Duet keep working."
+        elif not capacity["allowed"]:
+            text = f"Claude is waiting at its weekly floor/reserve: {capacity['reason']}; Codex and Duet keep working."
         return {"on": self.keep_working(user_id), "paused": text,
                 "claude_weekly_floor": self.claude_weekly_floor(user_id),
+                "claude_capacity": capacity,
                 "runner_preference": self.runner_preference(user_id),
                 "background_preference": self.runner_preference(user_id),
                 "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed",
@@ -1613,6 +1826,17 @@ class Builds:
                 values.sort()
                 estimates[runner] = max(1, round(values[len(values) // 2]))
         return estimates
+
+    def duration_samples(self, user_id, days=14):
+        """Observed build minutes per runner over the last days: the only ground a forecast bar may stand on (Studio #209)."""
+        rows = self._conn().execute(
+            "SELECT model, updated_at - created_at AS seconds FROM dieter_chat_builds "
+            "WHERE user_id = ? AND status = 'replied' AND updated_at > ? AND updated_at - created_at BETWEEN 60 AND 14400",
+            (int(user_id), time.time() - days * 86400)).fetchall()
+        samples = {"claude": [], "codex": []}
+        for row in rows:
+            samples["codex" if row["model"] == "codex" else "claude"].append(float(row["seconds"]) / 60)
+        return samples
 
     def _count(self, where, params):
         return self._conn().execute(f"SELECT count(*) AS n FROM dieter_chat_builds WHERE {where} AND created_at > ?",
@@ -1677,6 +1901,16 @@ class Builds:
             value = 1
         return max(1, min(CODEX_SLOTS_MAX, value))
 
+    def codex_slots_wanted(self):
+        """How many slots the PC worker should run (Studio #200): his slots setting. The worker has no session, so this
+        is the highest setting among the people Dieter builds for; Dieter still decides when a second slot works."""
+        users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
+        users |= {r["user_id"] for r in self._conn().execute(
+            "SELECT user_id FROM dieter_chat_settings WHERE key = 'codex_slots_per_machine'")}
+        users.add(get_current_user_id())
+        users.discard(None)
+        return max([self.codex_slots_setting(u) for u in users] or [1])
+
     def set_codex_slots(self, user_id, value):
         """Set his ceiling on Codex builds per PC (Studio #191): 1 or 2. Lowering it only stops new claims; a build
         already running in the second slot finishes, since only reservation checks the limit."""
@@ -1692,26 +1926,61 @@ class Builds:
     def codex_slots_summary(self, user_id):
         """What Now shows beside the switch: the setting and each live PC's capacity and idle reasons."""
         return {"setting": self.codex_slots_setting(user_id), "max": CODEX_SLOTS_MAX,
-                "machines": self.codex_slots(user_id)}
+                "machines": self.codex_slots(user_id), "allowance": self.codex_allowance_summary(user_id),
+                "mode": self.codex_slot_mode(user_id), "reserve": self.codex_minimum_reserve(user_id)}
+
+    def codex_slot_mode(self, user_id):
+        value = self.setting(user_id, "codex_slot_mode", "strict_pace")
+        return value if value in {"strict_pace", "reserve", "always_on"} else "strict_pace"
+
+    def codex_minimum_reserve(self, user_id):
+        try:
+            return max(0, min(100, int(self.setting(user_id, "codex_minimum_reserve", "15") or 15)))
+        except ValueError:
+            return 15
+
+    def set_codex_allowance_policy(self, user_id, mode, reserve):
+        if mode not in {"strict_pace", "reserve", "always_on"}:
+            raise ValueError("Codex slot 2 mode is strict pace, reserve rule, or always on.")
+        try:
+            reserve = max(0, min(100, int(reserve)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Codex reserve must be 0 to 100%.") from exc
+        self.set_setting(user_id, "codex_slot_mode", mode)
+        self.set_setting(user_id, "codex_minimum_reserve", reserve)
+
+    def codex_allowance_summary(self, user_id, now=None):
+        now = float(now or time.time())
+        result = {"current": False, "allowed": False, "remaining": None, "effective_reserve": None,
+                  "reason": "the Codex allowance reading is unknown or stale"}
+        try:
+            from core.usage_monitor import UsageMonitor
+            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "openai")
+            weekly = [r for r in rows if r["product"] == "shared_agent_pool" and r["usage_kind"] == "allowance"
+                      and r["period_kind"] == "weekly" and r["freshness"] == "current"
+                      and r.get("remaining_percent") is not None and r.get("reset_at")
+                      and r["observed_at"] >= now - 2 * 3600]
+            if not weekly:
+                return result
+            reading = max(weekly, key=lambda r: r["observed_at"])
+            remaining = float(reading["remaining_percent"])
+            reserve = self._reserve_taper(self.codex_minimum_reserve(user_id), 0, remaining, now,
+                                           reading["reset_at"])
+            mode = self.codex_slot_mode(user_id)
+            pace = max(0, min(100, (reading["reset_at"] - now) * 100 / (7 * 86400)))
+            allowed = remaining >= pace if mode == "strict_pace" else (
+                remaining > reserve if mode == "reserve" else True)
+            reason = "slot 2 on" if allowed else ("strict weekly pace" if mode == "strict_pace" else "Codex reserve")
+            return {"current": True, "allowed": allowed, "remaining": remaining,
+                    "effective_reserve": reserve, "reason": reason, "mode": mode,
+                    "reset_at": reading["reset_at"]}
+        except Exception:
+            return result
 
     def codex_allowance_room(self, user_id):
         """A second slot may work only on a current Codex weekly reading with room: at least as much left as there is
         week left (the rule Claude uses). Unknown, stale or tight readings say no; this reads stored readings only."""
-        try:
-            from core.usage_monitor import UsageMonitor
-
-            now = time.time()
-            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "openai")
-            weekly = [r for r in rows if r["product"] == "shared_agent_pool" and r["usage_kind"] == "allowance"
-                      and r["period_kind"] == "weekly" and r["freshness"] == "current"
-                      and r.get("remaining_percent") is not None and r.get("reset_at")]
-            if not weekly:
-                return False
-            reading = max(weekly, key=lambda r: r["observed_at"])
-            time_left_percent = max(0, min(100, (reading["reset_at"] - now) * 100 / (7 * 86400)))
-            return reading["remaining_percent"] >= time_left_percent
-        except Exception:
-            return False
+        return self.codex_allowance_summary(user_id)["allowed"]
 
     def machine_capacity(self, user_id, machine):
         """How many builds this PC may run now, and why not more: {capacity, limit_reason}."""
@@ -1819,6 +2088,17 @@ class Builds:
         return self._conn().execute(f"SELECT count(*) AS n FROM dieter_chat_builds WHERE {column} = ? AND outcome != '' "
                                     "AND updated_at > ?", (int(value), time.time() - 3600)).fetchone()["n"]
 
+    def _recent_without_work(self, project_id):
+        """Picker runs on this project that finished in the last hour with no branch or pull request (Studio #211).
+
+        The same rule as the restart-loop health check: a project run that only answers or adds a note is fine, but a
+        third one inside an hour is a loop, whatever its reply says."""
+        return self._conn().execute(
+            "SELECT count(*) AS n FROM dieter_chat_builds b LEFT JOIN dieter_build_work w ON w.id = b.work_id "
+            "WHERE b.project_id = ? AND b.idle = 1 AND b.status IN ('replied', 'failed', 'stopped') "
+            "AND b.created_at > ? AND COALESCE(b.pull_request, w.pull_request) IS NULL "
+            "AND COALESCE(w.branch, '') = ''", (int(project_id), time.time() - 3600)).fetchone()["n"]
+
     def report_eligible(self, report_id):
         """The picker may start this report: not 6 builds on it today, the last two not both failures, nothing of
         it running, and its last build didn't leave a pull request still waiting to be decided (or one GitHub can't
@@ -1911,6 +2191,8 @@ class Builds:
             return False  # its pull request is still open (or GitHub can't say): wait for it, don't build on it again
         if self._recent_empty("project_id", project_id) >= EMPTY_PER_HOUR:
             return False
+        if self._recent_without_work(project_id) >= EMPTY_PER_HOUR:
+            return False  # two finished runs this hour left no branch or pull request: wait (Studio #211)
         if (last and last["status"] == "replied" and last.get("nothing_built")
                 and last["updated_at"] > time.time() - 86400
                 and last.get("project_state") == self.project_state(project_id)):
@@ -2240,10 +2522,14 @@ class Builds:
                                                ("provider", "runner", "session_id", "model", "duration_seconds",
                                                 "outcome", "availability", "unavailable_reason", *token_fields)}
                                               for session in sessions]})
-        markers = [{"kind": "merge", "time": r["updated_at"], "pull_request": r["pull_request"]}
+        markers = [{"kind": "merge", "time": r["updated_at"], "pull_request": r["pull_request"],
+                    "build_id": r["build_id"]}
                    for r in (dict(x) for x in self._conn().execute(
-                       "SELECT pull_request, updated_at FROM dieter_build_work WHERE user_id = ? AND state = 'merged' "
-                       "AND updated_at >= ? AND pull_request IS NOT NULL ORDER BY updated_at", (int(user_id), since)))]
+                       "SELECT w.pull_request, w.updated_at, "
+                       "(SELECT MAX(b.id) FROM dieter_chat_builds b WHERE b.work_id = w.id) AS build_id "
+                       "FROM dieter_build_work w WHERE w.user_id = ? AND w.state = 'merged' "
+                       "AND w.updated_at >= ? AND w.pull_request IS NOT NULL ORDER BY w.updated_at",
+                       (int(user_id), since)))]
         reports = {}
         for build in builds:
             if not build["report_id"]:
@@ -2391,11 +2677,70 @@ class Builds:
         except ValueError:
             lines = []
         now = time.time()
+        self._note_pull_request(build, pr_in_text(line))  # even when the line itself is too soon to keep
         if lines and now - lines[-1]["at"] < PROGRESS_GAP:
             return False
         lines.append({"at": now, "line": line})
         self._set(build_id, progress=json.dumps(lines[-PROGRESS_KEEP:]))
         return True
+
+    def _note_pull_request(self, build, number):
+        """A running build opened its pull request: show it on the build from now on, not only once the run
+        finishes (Studio #197). Never replaces a number the runner sent itself."""
+        if not number or not build or build.get("pull_request") or build.get("status") not in ("starting", "working"):
+            return False
+        conn = self._conn()
+        conn.execute("UPDATE dieter_chat_builds SET pull_request = ? WHERE id = ? AND pull_request IS NULL",
+                     (int(number), int(build["id"])))
+        if build.get("work_id"):
+            conn.execute("UPDATE dieter_build_work SET pull_request = ? WHERE id = ? AND pull_request IS NULL",
+                         (int(number), int(build["work_id"])))
+        self.db._commit()
+        build["pull_request"] = int(number)
+        return True
+
+    def match_open_pulls(self, user_id, pulls):
+        """Running builds that haven't named their pull request yet get the open one on their own branch
+        (chat-<build id>-...), so every lane shows it while its checks run (Studio #197)."""
+        heads = {}
+        for pull in pulls or []:
+            found = re.match(r"chat-(\d+)-", str(pull.get("branch") or ""))
+            if found and pull.get("number"):
+                heads.setdefault(int(found.group(1)), int(pull["number"]))
+        if not heads:
+            return 0
+        rows = self._conn().execute(
+            "SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status IN ('starting', 'working') "
+            "AND pull_request IS NULL", (int(user_id),)).fetchall()
+        return sum(1 for row in rows if self._note_pull_request(dict(row), heads.get(int(row["id"]))))
+
+    def backfill_pull_requests(self, user_id):
+        """Builds and work that opened a pull request but never stored its number (Studio #197): take it from the
+        build's progress lines, and a work row's from its builds or its notes. Leaves updated_at alone, so the
+        Now timeline's bars and merge markers keep their times. Returns how many rows it filled."""
+        conn = self._conn()
+        filled = 0
+        for row in conn.execute("SELECT id, progress FROM dieter_chat_builds WHERE user_id = ? AND "
+                                "pull_request IS NULL AND COALESCE(progress, '') != ''", (int(user_id),)).fetchall():
+            number = None
+            for line in reversed(self.progress_lines(dict(row))):
+                number = pr_in_text(line["line"], last=True)
+                if number:
+                    break
+            if number:
+                filled += conn.execute("UPDATE dieter_chat_builds SET pull_request = ? WHERE id = ? AND "
+                                       "pull_request IS NULL", (number, row["id"])).rowcount
+        for row in conn.execute("SELECT id, notes FROM dieter_build_work WHERE user_id = ? AND pull_request IS NULL",
+                                (int(user_id),)).fetchall():
+            build = conn.execute("SELECT pull_request FROM dieter_chat_builds WHERE work_id = ? AND "
+                                 "pull_request IS NOT NULL ORDER BY id DESC LIMIT 1", (row["id"],)).fetchone()
+            number = build["pull_request"] if build else pr_in_text(row["notes"])
+            if number:
+                filled += conn.execute("UPDATE dieter_build_work SET pull_request = ? WHERE id = ? AND "
+                                       "pull_request IS NULL", (int(number), row["id"])).rowcount
+        if filled:
+            self.db._commit()
+        return filled
 
     def progress_lines(self, build):
         """The lines Claude posted, as [{at, line}] (oldest first)."""
@@ -2545,23 +2890,23 @@ class Builds:
             return None  # another slot's build, or an attempt that lost it (Studio #180): nothing it says counts
         if build["status"] == "stopped":  # he stopped it: a late call from the run saves its branch, nothing more
             if reply and status != "failed":
-                self._save_work(build, branch, pull_request, notes)
+                self._save_work(build, branch, pull_request or build.get("pull_request"), notes)
             return self._row(build_id)
         if build.get("model") == "codex" and build["status"] in ("starting", "working") and owner:
             if not self._touch_owned(build, worker_id, attempt):
                 return None
         if progress and build["status"] in ("starting", "working"):
             self.add_progress(build_id, progress)
+            build = self._row(build_id) or build  # the line may have named its pull request (Studio #197)
         fields = {}
         if run_url:
             fields["run_url"] = str(run_url)[:300]
         if pull_request:
             fields["pull_request"] = int(pull_request)
         elif merged_pull_request and reply and status != "failed":
-            try:  # merged by the run itself: kept so chaining starts the next step (no "ready to merge" for it)
-                fields["pull_request"] = int(merged_pull_request)
-            except (TypeError, ValueError):
-                pass
+            # merged by the run itself: kept so chaining starts the next step (no "ready to merge" for it)
+            if pr_number(merged_pull_request):
+                fields["pull_request"] = pr_number(merged_pull_request)
         if reply or status == "replied":
             fields["status"] = "failed" if status == "failed" else "replied"
         elif completed:
@@ -2607,7 +2952,10 @@ class Builds:
         elif fields:
             self._set(build_id, **fields)
         if reply and status != "failed":
-            self._save_work(build, branch, pull_request, notes)
+            # The work row keeps the pull request the build ended with, also one the run merged itself or named
+            # in a progress line, so the Now timeline gets its merge marker (Studio #197).
+            self._save_work(build, branch, pull_request or fields.get("pull_request") or build.get("pull_request"),
+                            notes)
         if reply and not handoff_to_codex:
             from database import reset_current_user_id, set_current_user_id
 
@@ -2710,7 +3058,8 @@ def empty_outcome(reply):
 NOTHING_TO_BUILD = re.compile(
     r"nothing (new |left |more )?to (build|change|do|merge)|no (new )?(code )?(change|work)s? (is |are )?(needed|left|to)|"
     r"(?:i |we )?(?:made|make) no (new )?(code )?(change|work)s?|(?:changed|built|touched) nothing|"
-    r"(only|just) (a |the )?(live )?(check|verification)\b.{0,40}\b(left|remains)|needs? (only )?a live check", re.I)
+    r"(only|just) (a |the )?(live )?(check|verification)\b.{0,40}\b(left|remains)|needs? (only )?a live check|"
+    r"\balready (been )?(completed|done|finished)\b.{0,80}\b(did not|didn't|without) repeat", re.I)
 
 
 def hash_text(text):
@@ -2769,7 +3118,8 @@ def open_pull_requests(now=None, ttl=60):
                                    "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
             if r.status_code == 200:
                 items = [{"number": p["number"], "title": str(p.get("title") or "")[:140], "url": p.get("html_url") or "",
-                          "draft": bool(p.get("draft"))} for p in r.json()]
+                          "draft": bool(p.get("draft")), "branch": str((p.get("head") or {}).get("ref") or "")}
+                         for p in r.json()]
         except Exception as exc:
             print(f"Warning: couldn't list open pull requests: {exc!r}")
     _PR_CACHE.update(at=now, items=items)

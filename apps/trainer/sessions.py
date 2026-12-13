@@ -103,10 +103,14 @@ def view(session):
     miles = sum(run["distance_m"] for run in session) / 1609.344
     seconds = sum(run["elapsed_s"] for run in session)
     first = session[0]
+    runs = [dict(run, page_url=(f"/apps/trainer/run/{run['external_id']}"
+                                if run["source"] in ("strava", "coros")
+                                and run["external_id"].isalnum() else None))
+            for run in session]
     return {"day": first["start"].date() if first["start"] else None,
             "time": first["start"].strftime("%H:%M") if first["start"] else "",
             "title": "Run session" if len(session) > 1 else first["title"],
-            "miles": round(miles, 2), "minutes": round(seconds / 60), "runs": session}
+            "miles": round(miles, 2), "minutes": round(seconds / 60), "runs": runs}
 
 
 def recent(db, user_id, limit=12):

@@ -1,0 +1,7 @@
+{
+  "report": 117,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio.StudioTests.test_studio_117_every_completion_path_requires_a_deployed_disposition"
+  ]
+}

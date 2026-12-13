@@ -1,0 +1,7 @@
+{
+  "report": 35,
+  "kind": "test",
+  "tests": [
+    "tests.test_assistant.AssistantTests.test_studio_035_reading_and_the_bookstore"
+  ]
+}

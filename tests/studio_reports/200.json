@@ -1,0 +1,14 @@
+{
+  "report": 200,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_200.Studio200ServerTests.test_studio_200_checkin_tells_the_worker_the_slots_setting",
+    "tests.test_studio_200.Studio200ServerTests.test_studio_200_probe_answers_without_recording_or_handing_out_a_build",
+    "tests.test_studio_200.Studio200WorkerTests.test_studio_200_a_good_new_file_replaces_the_old_one_and_keeps_it_to_roll_back",
+    "tests.test_studio_200.Studio200WorkerTests.test_studio_200_a_new_file_that_cannot_reach_dieter_never_replaces_the_old_one",
+    "tests.test_studio_200.Studio200WorkerTests.test_studio_200_code_waiting_reads_main_without_a_clone",
+    "tests.test_studio_200.Studio200WorkerTests.test_studio_200_no_change_while_a_build_runs_or_when_dieter_sends_no_setting",
+    "tests.test_studio_200.Studio200WorkerTests.test_studio_200_slots_take_no_new_build_while_an_update_waits",
+    "tests.test_studio_200.Studio200WorkerTests.test_studio_200_worker_switches_to_the_studio_setting_between_builds"
+  ]
+}

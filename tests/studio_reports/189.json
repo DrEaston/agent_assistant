@@ -1,0 +1,16 @@
+{
+  "report": 189,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_189.Studio189OutputTests.test_studio_189_anaerobic_load_is_running_above_critical_speed",
+    "tests.test_studio_189.Studio189OutputTests.test_studio_189_hard_efforts_come_from_the_frozen_detector",
+    "tests.test_studio_189.Studio189OutputTests.test_studio_189_leg_stress_is_legloads_leg_load",
+    "tests.test_studio_189.Studio189OutputTests.test_studio_189_peak_effort_is_the_longest_hard_effort",
+    "tests.test_studio_189.Studio189OutputTests.test_studio_189_recovery_warning_needs_history_and_a_clear_jump",
+    "tests.test_studio_189.Studio189OutputTests.test_studio_189_sprint_count_only_counts_sprint_grade_efforts",
+    "tests.test_studio_189.Studio189StoredTests.test_studio_189_every_watch_run_gets_a_row_and_strava_copies_are_left_out",
+    "tests.test_studio_189.Studio189StoredTests.test_studio_189_rebuild_is_repeatable_and_strava_anchors_are_not_used",
+    "tests.test_studio_189.Studio189StoredTests.test_studio_189_stale_after_a_new_run_and_tool_is_read_only",
+    "tests.test_studio_189.Studio189StoredTests.test_studio_189_warning_flags_a_big_session_after_easy_weeks"
+  ]
+}

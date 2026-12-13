@@ -1,0 +1,8 @@
+{
+  "report": 112,
+  "kind": "test",
+  "tests": [
+    "tests.test_refresh_claude_usage.ClaudeUsageRefreshTests.test_studio_112_fresh_reading_skips_claude",
+    "tests.test_refresh_claude_usage.ClaudeUsageRefreshTests.test_studio_112_stale_reading_uses_scoped_token_without_starting_claude"
+  ]
+}

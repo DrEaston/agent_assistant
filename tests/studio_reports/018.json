@@ -1,0 +1,5 @@
+{
+  "report": 18,
+  "kind": "not_behavior",
+  "reason": "The old cross-app Coming Up widget was retired when Assistant work moved to Now and app-specific shells."
+}

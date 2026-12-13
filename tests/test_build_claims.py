@@ -117,6 +117,12 @@ class GateTests(unittest.TestCase):
         self.assertTrue(self.builds._must_wait(1, 999, "Trainer"))
         self.assertFalse(self.builds._must_wait(1, 999, "Kitchen / Recipes"))
 
+    def test_studio_195_build_system_runs_beside_assistant_but_not_beside_itself(self):
+        a = self.running_build()
+        self.builds.declare_claims(a, ["core/chat/builds.py"])
+        self.assertTrue(self.builds._must_wait(1, 999, "Build system"))
+        self.assertFalse(self.builds._must_wait(1, 999, "Assistant / Planner"))
+
     def test_now_shows_claims(self):
         a = self.running_build()
         self.builds.declare_claims(a, ["navigation"])

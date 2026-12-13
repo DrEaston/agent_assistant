@@ -1,0 +1,9 @@
+{
+  "report": 202,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_202.Studio202CorosDateTests.test_studio_202_a_failed_download_leaves_the_date_correctable",
+    "tests.test_studio_202.Studio202CorosDateTests.test_studio_202_a_fit_file_that_cannot_be_read_leaves_the_date_correctable",
+    "tests.test_studio_202.Studio202CorosDateTests.test_studio_202_a_read_fit_file_keeps_its_own_date"
+  ]
+}

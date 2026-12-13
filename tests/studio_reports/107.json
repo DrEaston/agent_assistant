@@ -1,0 +1,7 @@
+{
+  "report": 107,
+  "kind": "test",
+  "tests": [
+    "tests.test_trainer_coros.CorosTests.test_studio_107_new_watch_runs_come_from_coros_into_the_log"
+  ]
+}

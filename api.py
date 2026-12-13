@@ -406,7 +406,15 @@ from core.coordination import connector as coordination_connector  # noqa: E402 
 from core.connector.tools import connector_app  # noqa: E402
 coordination_connector.configure(db)
 COORDINATION_TOOLS = coordination_connector.tools()
+from core.coordination import info_connector  # noqa: E402  (shared information requests, Studio #206)
+info_connector.configure(db)
+INFO_REQUEST_TOOLS = info_connector.tools()
 MEDIA_TOOLS = media_connector.tools()
+from core.notify import connector as notify_connector  # noqa: E402  (notify_me: any assistant pings him, Studio #199)
+NOTIFY_TOOLS = notify_connector.tools()
+from core import invitations_connector  # noqa: E402  (Members invites from a chat, Studio #198)
+invitations_connector.configure(db)
+MEMBERS_TOOLS = invitations_connector.tools()
 CONNECTOR_TOOLSETS = [
     KITCHEN_TOOLS,
     # Every app's pages (apps/<app>/nav.py): links Claude can hand over. Dieter's own chat opens them instead.
@@ -415,6 +423,7 @@ CONNECTOR_TOOLSETS = [
                                        memory_connector.PAGES])]),
     STUDIO_TOOLS,  # Studio reports, for the admin
     COORDINATION_TOOLS,  # agent coordination: team policy, findings, unread (Studio #164)
+    INFO_REQUEST_TOOLS,  # shared information requests between agents, not builds (Studio #206)
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,
     MEDIA_TOOLS,
@@ -422,6 +431,8 @@ CONNECTOR_TOOLSETS = [
     DATA_TOOLS,
     MEMORY_TOOLS,
     CHAT_UPDATE_TOOLS,
+    NOTIFY_TOOLS,
+    MEMBERS_TOOLS,  # Members invites, for the admin (Studio #198)
 ]
 
 
@@ -3682,6 +3693,10 @@ Rules:
 """
 
 
+BUILD_SYSTEM_WORDS = re.compile(r"\b(build system|build queue|lanes|codex workers?|pc workers?|usage readings?|"
+                                r"claude usage|deploys?|duet|automerge)\b")  # Studio #195: whole words only
+
+
 def app_area_from_url(page_url):
     """Infer the app area for a feedback report."""
     if page_url.startswith("/apps/recipes"):
@@ -3713,6 +3728,8 @@ def app_area_from_feedback_text(text):
         return "Scheduler"
     if any(token in normalized for token in ["planner app", "assistant app", "dieter assistant"]):
         return "Assistant / Planner"
+    if BUILD_SYSTEM_WORDS.search(normalized):
+        return "Build system"
     if any(token in normalized for token in ["studio", "issues app", "dieter issues", "issue inbox", "codex worker"]):
         return "Studio"
     if any(token in normalized for token in ["login", "guest account", "guest login", "auth"]):
@@ -3755,6 +3772,8 @@ def normalize_app_feedback_area(area, page_url=""):
         return "Music"
     if "auth" in lower or "login" in lower or "guest" in lower:
         return "Auth"
+    if BUILD_SYSTEM_WORDS.search(lower):
+        return "Build system"
     if "issue" in lower or "codex worker" in lower:
         return "Studio"
     if "assistant" in lower or "planner" in lower:

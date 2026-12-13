@@ -1,0 +1,7 @@
+{
+  "report": 71,
+  "kind": "test",
+  "tests": [
+    "tests.test_project_builds.OtherRepoBuildTests.test_studio_071_dispatch_url_and_workflow"
+  ]
+}

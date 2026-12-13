@@ -1,0 +1,7 @@
+{
+  "report": 94,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio.StudioTests.test_studio_094_now_navigation_and_retired_route"
+  ]
+}

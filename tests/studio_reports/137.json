@@ -1,0 +1,7 @@
+{
+  "report": 137,
+  "kind": "test",
+  "tests": [
+    "tests.test_health_checks.HealthCheckTests.test_studio_137_service_worker_probe_does_not_make_a_self_request"
+  ]
+}
