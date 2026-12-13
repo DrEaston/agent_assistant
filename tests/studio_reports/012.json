@@ -1,0 +1,7 @@
+{
+  "report": 12,
+  "kind": "test",
+  "tests": [
+    "tests.test_app_issue_menu.AppIssueMenuTests.test_studio_012_kitchen_issue_link_uses_shared_app_menu"
+  ]
+}

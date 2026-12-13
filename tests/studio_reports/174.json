@@ -1,0 +1,10 @@
+{
+  "report": 174,
+  "kind": "test",
+  "tests": [
+    "tests.test_trainer_stimulus.StimulusSessionTests.test_studio_174_no_usable_primary_intervals_are_missing",
+    "tests.test_trainer_stimulus.StimulusSessionTests.test_studio_174_complete_heart_rate_falls_back_from_unusable_primary",
+    "tests.test_trainer_stimulus.StimulusSessionTests.test_studio_174_zero_power_is_measured_and_pause_differs_from_unknown",
+    "tests.test_trainer_stimulus.StimulusHistoryTests.test_rolling_windows_keep_modalities_and_missing_apart"
+  ]
+}

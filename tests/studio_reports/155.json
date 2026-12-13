@@ -1,0 +1,10 @@
+{
+  "report": 155,
+  "kind": "test",
+  "tests": [
+    "tests.test_usage_monitor.UsageMonitorTests.test_studio_155_expired_allowance_windows_are_stale",
+    "tests.test_usage_monitor.UsageMonitorTests.test_studio_155_current_windows_show_pacing_and_worker_samples_are_deduplicated",
+    "tests.test_assistant.AssistantTests.test_studio_155_usage_page_has_one_card_per_provider_and_explicit_missing_state",
+    "tests.test_assistant.AssistantTests.test_studio_155_usage_view_formats_reset_countdown_and_pacing"
+  ]
+}

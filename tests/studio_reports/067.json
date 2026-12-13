@@ -1,0 +1,7 @@
+{
+  "report": 67,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio.StudioTests.test_studio_067_priority_and_order"
+  ]
+}

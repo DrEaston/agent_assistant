@@ -1,0 +1,7 @@
+{
+  "report": 40,
+  "kind": "test",
+  "tests": [
+    "tests.test_media.SaveToolTests.test_studio_040_media_file_tool_has_direct_attachment_schema"
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "report": 152,
+  "kind": "not_behavior",
+  "reason": "A harmless live-check artifact created while verifying report 139's duplicate matcher; it promised no independent behavior and report 139's automated tests cover the matcher."
+}

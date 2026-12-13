@@ -1,0 +1,7 @@
+{
+  "report": 111,
+  "kind": "test",
+  "tests": [
+    "tests.test_build_claims.GateTests.test_studio_111_overlapping_build_pauses_and_resumes"
+  ]
+}

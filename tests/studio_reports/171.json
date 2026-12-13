@@ -1,0 +1,9 @@
+{
+  "report": 171,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_171.Studio171PerWorkoutPolicyTests.test_studio_171_account_with_strava_keeps_allowed_ai_rows_working",
+    "tests.test_studio_171.Studio171PerWorkoutPolicyTests.test_studio_171_strava_only_is_quietly_empty_not_account_refusal",
+    "tests.test_studio_171.Studio171PerWorkoutPolicyTests.test_studio_171_owned_files_are_allowed_and_unknown_sources_fail_closed"
+  ]
+}

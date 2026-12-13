@@ -1,0 +1,7 @@
+{
+  "report": 58,
+  "kind": "test",
+  "tests": [
+    "tests.test_trainer_answers.PaceScoringTests.test_studio_058_training_answers_lead_with_a_coach_like_recommendation"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "report": 173,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_173_staged_build_contract.Studio173StageContractTests.test_studio_173_profile_keeps_runner_and_provider_names_out",
+    "tests.test_studio_173_staged_build_contract.Studio173StageContractTests.test_studio_173_handoffs_are_exact_bounded_and_json_safe",
+    "tests.test_studio_173_staged_build_contract.Studio173StageContractTests.test_studio_173_review_repairs_have_bounded_structured_evidence",
+    "tests.test_studio_173_staged_build_contract.Studio173StageContractTests.test_studio_173_preflight_is_read_only_and_unknown_stays_unknown",
+    "tests.test_studio_173_staged_build_contract.Studio173StageContractTests.test_studio_173_missing_or_failed_runner_fails_closed",
+    "tests.test_studio_173_staged_build_contract.Studio173StageContractTests.test_studio_173_orchestration_keeps_one_reservation_worktree_and_builder_only_writes",
+    "tests.test_studio_173_staged_build_contract.Studio173StageContractTests.test_studio_173_one_repair_and_final_review_bound_the_escalation",
+    "tests.test_studio_173_staged_build_contract.Studio173StageContractTests.test_studio_173_kill_switch_and_mode_fail_closed",
+    "tests.test_studio_173_staged_build_contract.Studio173StageContractTests.test_studio_173_executor_fails_closed_on_isolation_or_test_failure",
+    "tests.test_studio_173_staged_build_contract.Studio173StageContractTests.test_studio_173_telemetry_is_idempotent_and_joins_supported_usage",
+    "tests.test_studio_173_staged_build_contract.Studio173StageContractTests.test_studio_173_telemetry_keeps_unknown_usage_and_rejects_private_shapes",
+    "tests.test_studio_173_staged_build_contract.Studio173StageContractTests.test_studio_173_pilot_pairs_every_fixture_without_provider_calls",
+    "tests.test_studio_173_staged_build_contract.Studio173StageContractTests.test_studio_173_pilot_order_and_single_repair_are_bounded"
+  ]
+}
