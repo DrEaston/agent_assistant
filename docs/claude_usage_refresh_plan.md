@@ -1,7 +1,9 @@
 # Claude usage and PC worker refresh plan (Studio #192)
 
-1. **Read usage directly.** Use the saved unattended Claude credential to read Claude's own usage endpoint, convert
-   its five-hour and seven-day windows to Dieter's existing usage snapshots, and run this from the PC worker hourly.
+1. **Read usage directly.** Use the saved unattended Claude credential for a one-token Haiku request, read Claude's
+   five-hour and seven-day allowance headers, convert them to Dieter's existing usage snapshots, and run this from
+   the PC worker hourly. The long-lived credential is inference-only, so Claude's separate OAuth usage endpoint is
+   not available to this background job.
 2. **Keep the worker current.** Between builds only, fetch `main`, replace the installed worker when its source has
    changed, and restart the process. Never update while any worker slot has an active-build marker.
 3. **Clean up the old task.** The worker owns usage refresh, so the installer removes the obsolete standalone
