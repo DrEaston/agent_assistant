@@ -120,10 +120,16 @@ class PRReviews:
             return existing, False
         reasons = [_text(item, 300) for item in (reasons or [])[:20] if str(item or "").strip()]
         lane, report_id = self.builder(pr)
+        before = self._conn().execute("SELECT risk FROM dieter_pr_risk WHERE pr=? ORDER BY created_at DESC LIMIT 1",
+                                      (pr,)).fetchone()
         self._conn().execute(
             "INSERT OR IGNORE INTO dieter_pr_risk (pr, head_sha, risk, reasons, report_id, builder_lane, created_at) "
             "VALUES (?,?,?,?,?,?,?)", (pr, sha, risk, json.dumps(reasons), report_id, lane, self.clock()))
         self.db._commit()
+        if report_id and (not before or before["risk"] != risk):  # the report shows each pull request's risk
+            why = "; ".join(reasons)[:300]
+            self.db.append_app_feedback_report_action(
+                report_id, "merge risk", f"Pull request #{pr}: {risk} risk" + (f" ({why})" if why else ""))
         return self.risk(pr, sha), True
 
     def reviews(self, pr, sha=None):
