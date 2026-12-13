@@ -669,7 +669,14 @@ def sweep_idle(user_id):
         token = set_current_user_id(user_id)
         try:
             reports = issues_routes.idle_reports()
-            projects = project_builds.idle_projects(assistant_routes.board_store())
+            board = assistant_routes.board_store()
+            projects = project_builds.idle_projects(board)
+            try:  # Studio #203 phase 4: non-code projects get research tasks, not builds
+                from core.coordination import research_connector
+
+                project_builds.file_research_tasks(board, research_connector.records())
+            except Exception as exc:
+                _log("always on (research tasks)", exc)
         finally:
             reset_current_user_id(token)
 

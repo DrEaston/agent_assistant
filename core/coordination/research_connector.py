@@ -40,6 +40,11 @@ def configure(db, requests=None):
     _state["records"] = ResearchRecords(requests or InfoRequests(db))
 
 
+def records():
+    """The configured research records, or None before configure() (Always on files tasks through it)."""
+    return _state["records"]
+
+
 def _records():
     if _state["records"] is None:
         raise ToolError("Research tasks aren't set up on this server.")
