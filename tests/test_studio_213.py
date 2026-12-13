@@ -65,3 +65,43 @@ class Studio213ResetPauseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Studio213RepeatGuardTests(unittest.TestCase):
+    setUp = Studio213ResetPauseTests.setUp
+    tearDown = Studio213ResetPauseTests.tearDown
+
+    def _replied(self, report_id=41, age=60):
+        build = self.b.start(self.chats.create("r")["id"], "work", report_id=report_id)["id"]
+        self.b._set(build, status="replied")
+        self.b.remember_report_state(build)
+        self.b._conn().execute("UPDATE dieter_chat_builds SET updated_at = ? WHERE id = ?", (time.time() - age, build))
+        return build
+
+    def test_studio_213_unchanged_report_is_skipped_after_a_success(self):
+        self._replied()
+        self.assertFalse(self.b.report_eligible(41))
+        self.assertEqual(self.b.recent_success_skip(41), "recent successful build; no newer report activity")
+
+    def test_studio_213_quiet_window_ends(self):
+        self._replied(age=chat_builds.REPEAT_QUIET_SECONDS + 60)
+        self.assertEqual(self.b.recent_success_skip(41), "")
+        self.assertTrue(self.b.report_eligible(41))
+
+    def test_studio_213_new_activity_or_plan_phase_releases_it(self):
+        self._replied()
+        with mock.patch.object(self.b, "report_state", return_value="changed"):
+            self.assertTrue(self.b.report_eligible(41))
+        with mock.patch.object(self.b, "plan_progress", return_value={"next_phase": "p2"}):
+            self.assertTrue(self.b.report_eligible(41))
+
+    def test_studio_213_failed_build_is_not_a_success_cooldown(self):
+        build = self._replied()
+        self.b._set(build, status="failed")
+        self.assertEqual(self.b.recent_success_skip(41), "")
+        self.assertTrue(self.b.report_eligible(41))
+
+    def test_studio_213_start_now_is_not_blocked(self):
+        self._replied()
+        again = self.b.start(self.chats.create("again")["id"], "work", report_id=41)
+        self.assertTrue(again["id"])

@@ -5,6 +5,11 @@
     "tests.test_studio_213.Studio213ResetPauseTests.test_studio_213_explicit_multiday_reset_and_unknown_fallback",
     "tests.test_studio_213.Studio213ResetPauseTests.test_studio_213_pause_routes_work_to_codex_but_keeps_duet_assignment",
     "tests.test_studio_213.Studio213ResetPauseTests.test_studio_213_handoff_reuses_newest_unfinished_work_without_duplicates",
-    "tests.test_studio_213.Studio213ResetPauseTests.test_studio_213_multiday_pause_label_includes_date"
+    "tests.test_studio_213.Studio213ResetPauseTests.test_studio_213_multiday_pause_label_includes_date",
+    "tests.test_studio_213.Studio213RepeatGuardTests.test_studio_213_unchanged_report_is_skipped_after_a_success",
+    "tests.test_studio_213.Studio213RepeatGuardTests.test_studio_213_quiet_window_ends",
+    "tests.test_studio_213.Studio213RepeatGuardTests.test_studio_213_new_activity_or_plan_phase_releases_it",
+    "tests.test_studio_213.Studio213RepeatGuardTests.test_studio_213_failed_build_is_not_a_success_cooldown",
+    "tests.test_studio_213.Studio213RepeatGuardTests.test_studio_213_start_now_is_not_blocked"
   ]
 }
