@@ -18,6 +18,7 @@ import json
 import os
 import re
 import secrets
+import statistics
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -811,13 +812,14 @@ class Builds:
         work, _ = self.continue_work("chat", chat_id, request, fresh)
         missing = ready()
         me = get_current_user_id()
-        claude_limited = not self.claude_on_weekly_pace(me)
+        claude_capacity = self.claude_capacity(me)
+        claude_limited = not claude_capacity["allowed"]
         claude_busy = any(b["model"] == "claude" for b in self.running(me))
         codex_first = (self.runner_preference(me) == "codex" and self.codex_alive(me)
                        and not self.codex_paused_until(me))
         # Automatic Studio work and Start now supply an independent Claude lane even when Codex is the saved
         # preference. Other callers retain the saved routing preference.
-        claude_lane = (idle or studio_start) and not claude_limited and not claude_busy
+        claude_lane = (idle or studio_start or claude_capacity["final_day"]) and not claude_limited and not claude_busy
         codex = (self.codex_alive(me) and not self.codex_paused_until(me)
                  and (bool(self.paused_until(me)) or claude_limited or (codex_first and not claude_lane)))
         paused = self.paused_until(me)
@@ -866,7 +868,7 @@ class Builds:
                         "(his laptop or live data), so it waits for the laptop worker."}
             if codex:
                 reason = ("Claude is paused for its plan limit, so Codex takes this one" if paused else
-                          "Claude is at its weekly floor, so Codex takes this one" if claude_limited else
+                          "Claude is at its weekly floor or personal reserve, so Codex takes this one" if claude_limited else
                           "Claude and Codex are working in parallel; this one goes to Codex")
                 return {**self._row(build_id), "say": reason + " within a minute or two."}
             if paused:
@@ -1525,40 +1527,149 @@ class Builds:
         """Was this usage reading typed in by hand (not read by a script)?"""
         return str((reading.get("payload") or {}).get("source_kind") or "").startswith("manual")
 
+    @staticmethod
+    def _reserve_taper(minimum, projected, remaining, now, reset_at):
+        """Reserve left at *now*. Both the learned and minimum parts reach zero at reset."""
+        base = min(float(remaining), max(float(minimum), float(projected)))
+        seconds = max(0.0, float(reset_at or 0) - float(now))
+        if seconds >= 86400:
+            return base
+        return base * seconds / 86400 if reset_at else base
+
+    def claude_minimum_reserve(self, user_id):
+        """New setting, with #187's floor as the additive rollout fallback."""
+        raw = self.setting(user_id, "claude_minimum_reserve", "")
+        if raw == "":
+            raw = self.setting(user_id, "claude_weekly_floor", "10")
+        try:
+            return max(10, min(100, int(raw or 10)))
+        except ValueError:
+            return 10
+
+    def set_claude_minimum_reserve(self, user_id, value):
+        try:
+            value = max(10, min(100, int(value)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Claude minimum reserve must be 10 to 100%.") from exc
+        self.set_setting(user_id, "claude_minimum_reserve", value)
+        return value
+
+    def _allowance_history(self, user_id, provider, product, period, now):
+        from core.usage_monitor import UsageMonitor
+        return [r for r in UsageMonitor(self.db, clock=lambda: now).history(
+            user_id, provider, period_kind=period, limit=500)
+                if r["product"] == product and r["usage_kind"] == "allowance"
+                and r.get("remaining_percent") is not None]
+
+    def _claude_history_estimates(self, user_id, now):
+        """Conservative percentages from four weeks of meter movement.
+
+        Intervals overlapping a Dieter Claude build are build samples, never personal-use samples. This deliberately
+        avoids pretending token counters and provider percentages are interchangeable.
+        """
+        weekly = sorted(self._allowance_history(user_id, "anthropic", "claude_code", "weekly", now),
+                        key=lambda r: r["observed_at"])
+        rolling = sorted(self._allowance_history(user_id, "anthropic", "claude_code", "rolling", now),
+                         key=lambda r: r["observed_at"])
+        builds = [dict(r) for r in self._conn().execute(
+            "SELECT created_at, updated_at FROM dieter_chat_builds WHERE user_id=? AND model='claude' "
+            "AND status='replied' AND created_at>?", (int(user_id), now - 28 * 86400)).fetchall()]
+
+        def drops(rows, build_intervals):
+            personal, attributed = [], []
+            for before, after in zip(rows, rows[1:]):
+                if after["observed_at"] <= before["observed_at"] or before.get("reset_at") != after.get("reset_at"):
+                    continue
+                drop = float(before["remaining_percent"]) - float(after["remaining_percent"])
+                if drop <= 0:
+                    continue
+                overlap = any((b["created_at"] or 0) < after["observed_at"]
+                              and (b["updated_at"] or now) > before["observed_at"] for b in build_intervals)
+                (attributed if overlap else personal).append(drop)
+            return personal, attributed
+
+        personal, _ = drops(weekly, builds)
+        _, build_samples = drops(rolling, builds)
+        projected = statistics.median(personal[-12:]) if len(personal) >= 3 else 0.0
+        if len(build_samples) >= 4:
+            ordered = sorted(build_samples[-20:])
+            typical = ordered[min(len(ordered) - 1, int(len(ordered) * .75))]
+        else:
+            typical = 20.0
+        return projected, max(5.0, min(100.0, typical))
+
+    def claude_capacity(self, user_id, now=None):
+        """One decision and one display summary for every Claude admission path (Studio #193)."""
+        now = float(now or time.time())
+        try:
+            from core.usage_monitor import UsageMonitor
+            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "anthropic")
+            fresh_after = now - 2 * 3600
+            def latest(period):
+                candidates = [r for r in rows if r["product"] == "claude_code"
+                              and r["usage_kind"] == "allowance" and r["period_kind"] == period
+                              and r["freshness"] == "current" and r.get("remaining_percent") is not None
+                              and r["observed_at"] >= fresh_after and r.get("reset_at")]
+                return max(candidates, key=lambda r: r["observed_at"], default=None)
+            weekly, rolling = latest("weekly"), latest("rolling")
+            minimum = self.claude_minimum_reserve(user_id)
+            projected, typical = self._claude_history_estimates(user_id, now)
+            if not weekly or not rolling:
+                known = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"]
+                # Before the meter has ever reported, retain the pre-#192 behavior. Once a reading exists, stale or
+                # partial data gets the conservative one-build fallback.
+                running = bool(self._conn().execute(
+                    "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND model='claude' "
+                    "AND status IN ('starting','working') AND updated_at>? LIMIT 1",
+                    (int(user_id), now - STALE_SECONDS)).fetchone())
+                allowed = True if not known else not running
+                reason = "usage meter has not reported yet" if not known else "stale or missing usage reading"
+                if weekly:
+                    remaining = float(weekly["remaining_percent"])
+                    reserve = self._reserve_taper(minimum, projected, remaining, now, weekly["reset_at"])
+                    allowed = remaining > reserve and allowed
+                    if remaining <= reserve:
+                        reason = "personal reserve"
+                return {"current": False, "allowed": allowed, "reason": reason,
+                        "minimum_reserve": minimum, "effective_reserve": None, "build_available": None,
+                        "weekly_remaining": None, "rolling_remaining": None, "typical_build": typical,
+                        "final_day": False}
+            remaining = float(weekly["remaining_percent"])
+            reserve = self._reserve_taper(minimum, projected, remaining, now, weekly["reset_at"])
+            available = max(0.0, remaining - reserve)
+            rolling_room = float(rolling["remaining_percent"])
+            weekly_ok, rolling_ok = available > 0, rolling_room >= typical
+            reason = "available"
+            if not weekly_ok:
+                reason = "personal reserve"
+            elif not rolling_ok:
+                reason = "five-hour room cannot fit a typical build"
+            return {"current": True, "allowed": weekly_ok and rolling_ok, "reason": reason,
+                    "minimum_reserve": minimum, "effective_reserve": reserve, "build_available": available,
+                    "weekly_remaining": remaining, "rolling_remaining": rolling_room, "typical_build": typical,
+                    "weekly_reset_at": weekly["reset_at"], "rolling_reset_at": rolling["reset_at"],
+                    "projected_personal_use": projected, "final_day": weekly["reset_at"] - now <= 86400}
+        except Exception:
+            running = bool(self._conn().execute(
+                "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND model='claude' "
+                "AND status IN ('starting','working') AND updated_at>? LIMIT 1",
+                (int(user_id), now - STALE_SECONDS)).fetchone())
+            return {"current": False, "allowed": not running, "reason": "usage reading unavailable",
+                    "minimum_reserve": self.claude_minimum_reserve(user_id), "effective_reserve": None,
+                    "build_available": None, "weekly_remaining": None, "rolling_remaining": None,
+                    "typical_build": 20.0, "final_day": False}
+
     def claude_on_weekly_pace(self, user_id):
         """Whether the independent Claude lane may take a job.
 
         Current readings enforce the configurable weekly floor and the rolling five-hour limit. Missing or stale
         readings allow one Claude job at a time so a broken meter cannot starve the lane.
         """
-        try:
-            from core.usage_monitor import UsageMonitor
-
-            now = time.time()
-            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "anthropic")
-            fresh_after = now - 3 * 3600
-            weekly = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
-                      and r["period_kind"] == "weekly" and r["freshness"] == "current"
-                      and r.get("remaining_percent") is not None and r["observed_at"] >= fresh_after]
-            rolling = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
-                       and r["period_kind"] == "rolling" and r["freshness"] == "current"
-                       and r.get("remaining_percent") is not None and r["observed_at"] >= fresh_after]
-            if not weekly:
-                known = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
-                         and r["period_kind"] == "weekly"]
-                return (not any(b["model"] == "claude" for b in self.running(user_id))) if known else True
-            reading = max(weekly, key=lambda r: r["observed_at"])
-            if rolling and max(rolling, key=lambda r: r["observed_at"])["remaining_percent"] <= 0:
-                return False
-            return reading["remaining_percent"] >= self.claude_weekly_floor(user_id)
-        except Exception:
-            return not any(b["model"] == "claude" for b in self.running(user_id))
+        return self.claude_capacity(user_id)["allowed"]
 
     def claude_weekly_floor(self, user_id):
-        try:
-            return max(0, min(100, int(self.setting(user_id, "claude_weekly_floor", "15") or 15)))
-        except ValueError:
-            return 15
+        """Compatibility name for callers and old forms during rollout."""
+        return self.claude_minimum_reserve(user_id)
 
     def paused_until(self, user_id):
         """When the pause for the plan's limit ends (0 when not paused)."""
@@ -1648,6 +1759,7 @@ class Builds:
     def always_on(self, user_id):
         """What the Now screen shows about it: the switch, the pause line and the credits reminder."""
         until = self.paused_until(user_id)
+        capacity = self.claude_capacity(user_id)
         text = ""
         if until:
             from datetime import datetime
@@ -1663,10 +1775,11 @@ class Builds:
                        "Claude paused until ~" + at(until) + " - Codex is building"
             elif self.keep_working(user_id) and self.setting(user_id, "codex_seen", "0") != "0":
                 text += " (the Codex worker on your PC isn't running, so builds wait)"
-        elif not self.claude_on_weekly_pace(user_id):
-            text = f"Claude is at its {self.claude_weekly_floor(user_id)}% weekly floor; Codex and Duet keep working."
+        elif not capacity["allowed"]:
+            text = f"Claude is waiting at its weekly floor/reserve: {capacity['reason']}; Codex and Duet keep working."
         return {"on": self.keep_working(user_id), "paused": text,
                 "claude_weekly_floor": self.claude_weekly_floor(user_id),
+                "claude_capacity": capacity,
                 "runner_preference": self.runner_preference(user_id),
                 "background_preference": self.runner_preference(user_id),
                 "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed",
@@ -1777,26 +1890,61 @@ class Builds:
     def codex_slots_summary(self, user_id):
         """What Now shows beside the switch: the setting and each live PC's capacity and idle reasons."""
         return {"setting": self.codex_slots_setting(user_id), "max": CODEX_SLOTS_MAX,
-                "machines": self.codex_slots(user_id)}
+                "machines": self.codex_slots(user_id), "allowance": self.codex_allowance_summary(user_id),
+                "mode": self.codex_slot_mode(user_id), "reserve": self.codex_minimum_reserve(user_id)}
+
+    def codex_slot_mode(self, user_id):
+        value = self.setting(user_id, "codex_slot_mode", "strict_pace")
+        return value if value in {"strict_pace", "reserve", "always_on"} else "strict_pace"
+
+    def codex_minimum_reserve(self, user_id):
+        try:
+            return max(0, min(100, int(self.setting(user_id, "codex_minimum_reserve", "15") or 15)))
+        except ValueError:
+            return 15
+
+    def set_codex_allowance_policy(self, user_id, mode, reserve):
+        if mode not in {"strict_pace", "reserve", "always_on"}:
+            raise ValueError("Codex slot 2 mode is strict pace, reserve rule, or always on.")
+        try:
+            reserve = max(0, min(100, int(reserve)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Codex reserve must be 0 to 100%.") from exc
+        self.set_setting(user_id, "codex_slot_mode", mode)
+        self.set_setting(user_id, "codex_minimum_reserve", reserve)
+
+    def codex_allowance_summary(self, user_id, now=None):
+        now = float(now or time.time())
+        result = {"current": False, "allowed": False, "remaining": None, "effective_reserve": None,
+                  "reason": "the Codex allowance reading is unknown or stale"}
+        try:
+            from core.usage_monitor import UsageMonitor
+            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "openai")
+            weekly = [r for r in rows if r["product"] == "shared_agent_pool" and r["usage_kind"] == "allowance"
+                      and r["period_kind"] == "weekly" and r["freshness"] == "current"
+                      and r.get("remaining_percent") is not None and r.get("reset_at")
+                      and r["observed_at"] >= now - 2 * 3600]
+            if not weekly:
+                return result
+            reading = max(weekly, key=lambda r: r["observed_at"])
+            remaining = float(reading["remaining_percent"])
+            reserve = self._reserve_taper(self.codex_minimum_reserve(user_id), 0, remaining, now,
+                                           reading["reset_at"])
+            mode = self.codex_slot_mode(user_id)
+            pace = max(0, min(100, (reading["reset_at"] - now) * 100 / (7 * 86400)))
+            allowed = remaining >= pace if mode == "strict_pace" else (
+                remaining > reserve if mode == "reserve" else True)
+            reason = "slot 2 on" if allowed else ("strict weekly pace" if mode == "strict_pace" else "Codex reserve")
+            return {"current": True, "allowed": allowed, "remaining": remaining,
+                    "effective_reserve": reserve, "reason": reason, "mode": mode,
+                    "reset_at": reading["reset_at"]}
+        except Exception:
+            return result
 
     def codex_allowance_room(self, user_id):
         """A second slot may work only on a current Codex weekly reading with room: at least as much left as there is
         week left (the rule Claude uses). Unknown, stale or tight readings say no; this reads stored readings only."""
-        try:
-            from core.usage_monitor import UsageMonitor
-
-            now = time.time()
-            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "openai")
-            weekly = [r for r in rows if r["product"] == "shared_agent_pool" and r["usage_kind"] == "allowance"
-                      and r["period_kind"] == "weekly" and r["freshness"] == "current"
-                      and r.get("remaining_percent") is not None and r.get("reset_at")]
-            if not weekly:
-                return False
-            reading = max(weekly, key=lambda r: r["observed_at"])
-            time_left_percent = max(0, min(100, (reading["reset_at"] - now) * 100 / (7 * 86400)))
-            return reading["remaining_percent"] >= time_left_percent
-        except Exception:
-            return False
+        return self.codex_allowance_summary(user_id)["allowed"]
 
     def machine_capacity(self, user_id, machine):
         """How many builds this PC may run now, and why not more: {capacity, limit_reason}."""
