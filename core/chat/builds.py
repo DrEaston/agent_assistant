@@ -2143,6 +2143,8 @@ class Builds:
         last = last or self._latest_for("report_id", report_id)
         if not last or last["status"] != "replied" or not last.get("report_state"):
             return ""
+        if last.get("outcome") == "blocked_on_report":
+            return ""  # it has its own retry rule (blocker done, or an hour)
         if last["updated_at"] <= time.time() - REPEAT_QUIET_SECONDS:
             return ""
         if self.plan_progress(report_id)["next_phase"]:
