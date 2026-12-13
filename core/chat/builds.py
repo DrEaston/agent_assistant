@@ -1313,7 +1313,8 @@ class Builds:
                                          "attempts": reported.get("attempts") is True})
             build = self._row(number) if number else None
             current = self._requirements_for(build) if build else None
-        result = {"build": number, "repo": (build.get("repo") or "") if build else ""}
+        result = {"build": number, "repo": (build.get("repo") or "") if build else "",
+                  "slots_setting": self.codex_slots_wanted()}  # the worker follows it between builds (Studio #200)
         if current and current[1]:
             result["local_repo"] = current[1]
         if build and build.get("lease_token"):
@@ -1719,6 +1720,16 @@ class Builds:
         except ValueError:
             value = 1
         return max(1, min(CODEX_SLOTS_MAX, value))
+
+    def codex_slots_wanted(self):
+        """How many slots the PC worker should run (Studio #200): his slots setting. The worker has no session, so this
+        is the highest setting among the people Dieter builds for; Dieter still decides when a second slot works."""
+        users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
+        users |= {r["user_id"] for r in self._conn().execute(
+            "SELECT user_id FROM dieter_chat_settings WHERE key = 'codex_slots_per_machine'")}
+        users.add(get_current_user_id())
+        users.discard(None)
+        return max([self.codex_slots_setting(u) for u in users] or [1])
 
     def set_codex_slots(self, user_id, value):
         """Set his ceiling on Codex builds per PC (Studio #191): 1 or 2. Lowering it only stops new claims; a build
