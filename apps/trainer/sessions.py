@@ -94,3 +94,35 @@ def is_race(session, kinds=()):
     """A race: one of its runs is labelled a race, or what was fast in it was a race distance."""
     return any("race" in run["category"] or "race" in run["title"].lower() for run in session) or \
         any(kind in ("3K", "5K", "10K", "half", "marathon") for kind in kinds)
+
+
+def view(session):
+    """A session ready for the log and run-page templates, without changing its runs."""
+    if not session:
+        return None
+    miles = sum(run["distance_m"] for run in session) / 1609.344
+    seconds = sum(run["elapsed_s"] for run in session)
+    first = session[0]
+    return {"day": first["start"].date() if first["start"] else None,
+            "time": first["start"].strftime("%H:%M") if first["start"] else "",
+            "title": "Run session" if len(session) > 1 else first["title"],
+            "miles": round(miles, 2), "minutes": round(seconds / 60), "runs": session}
+
+
+def recent(db, user_id, limit=12):
+    """Recent run sessions, newest first. Replaced copies are left out by live_runs."""
+    conn = db.connect()
+    columns = _columns(conn)
+    if not columns:
+        return []
+    local = "COALESCE(NULLIF(started_at_local, ''), started_at)" if "started_at_local" in columns else "started_at"
+    gone = "AND COALESCE(strava_deleted_at, '') = ''" if "strava_deleted_at" in columns else ""
+    days = conn.execute(
+        f"SELECT DISTINCT substr({local}, 1, 10) AS day FROM trainer_imported_workouts "
+        f"WHERE user_id = ? {gone} AND lower(COALESCE(workout_category, activity_type, '')) LIKE '%run%' "
+        "ORDER BY day DESC LIMIT ?", (user_id, int(limit))).fetchall()
+    result = []
+    for row in days:
+        result.extend(view(one) for one in group(live_runs(db, user_id, row["day"])))
+    result.sort(key=lambda item: (item["day"], item["time"]), reverse=True)
+    return result[:limit]
