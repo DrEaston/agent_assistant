@@ -2414,14 +2414,19 @@ class Builds:
                 state = self._pr_for_build(build)
                 if state == "open" or state is None:
                     continue  # not decided yet
-                self._set(build["id"], chain_done=1)
                 if state != "merged":
+                    self._set(build["id"], chain_done=1)
                     continue
                 if self.chain_paused(build["report_id"]):
+                    self._set(build["id"], chain_done=1)
                     continue
                 try:
                     if next_step(build):
                         started += 1
+                    # A merged PR can be visible before its deployed regression-disposition file is.
+                    # Mark the sweep complete only after the callback succeeds, so that transient
+                    # completion failures are retried by the next sweep.
+                    self._set(build["id"], chain_done=1)
                 except Exception as exc:
                     try:
                         from core import errors
