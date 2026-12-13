@@ -124,6 +124,8 @@ def held_merge_action(number: int, request: Request):
     result = merges.merge(number, repo=repo)
     if result["ok"]:
         notify_routes.store().done(_user_id(), merges.key(number, repo))
+        if repo.lower() == merges.REPO.lower():
+            answer_merge_questions(number)
     message = quote(result["message"], safe="")
     return RedirectResponse(url=f"{BASE}/merges/{number}?repo={quote(repo, safe='')}&message={message}", status_code=303)
 
@@ -281,6 +283,36 @@ def _start_after_last_answer(saved):
         return {"started": False, "queued": False}
 
 
+def _held_merge_numbers(text, user_id=None):
+    """Pull request numbers in a question's words that are held for him (an open merge item in For you)."""
+    import re
+
+    notify, user_id = _notify(), user_id or _user_id()
+    if not notify or not user_id:
+        return []
+    mentioned = {int(n) for n in re.findall(r"#(\d+)", str(text or ""))}
+    found = []
+    try:
+        for item in notify.posted(user_id):
+            parts = str(item.get("key") or "").split(":")
+            if (item.get("kind") == "merge" and len(parts) == 2 and parts[1].isdigit()
+                    and str(item.get("url") or "").startswith(BASE + "/merges/") and int(parts[1]) in mentioned):
+                found.append(int(parts[1]))
+    except Exception:
+        return []
+    return found
+
+
+def answer_merge_questions(number, user_id=None):
+    """He tapped Merge and it merged: answer the open questions that asked him to merge that pull request."""
+    for q in store().open_questions():
+        if number in _held_merge_numbers(q["question"], user_id):
+            try:
+                answer_question(q["id"], f"Merged #{number}", user_id)
+            except Exception as exc:
+                print(f"Warning: could not close a merge question: {exc!r}")
+
+
 def _skipped(skip):
     return [int(n) for n in str(skip or "").split(",") if n.strip().isdigit()][:100]
 
@@ -319,7 +351,8 @@ def studio_questions(request: Request, skip: str = "", first: int = 0, answered:
     if card:
         from core.preview_links import question_preview
 
-        card = dict(card, preview=question_preview(card["question"]))
+        card = dict(card, preview=question_preview(card["question"]),
+                    merge_numbers=_held_merge_numbers(card["question"]))
     for_you = _for_you(request) if not card and not skipped else []
     return render("studio_questions.html", request, card=card, position=len(waiting) - len(fresh) + 1,
                   total=len(waiting), skip=",".join(str(n) for n in skipped), skipped=len(waiting) - len(fresh),
