@@ -34,7 +34,7 @@ with a note); a session on one of his projects ends with `assistant_log_session`
    in a few sentences, what changes for him and how to check it in the preview.
 3. The `ci` workflow runs the tests. The `preview` workflow posts a preview link (a copy of the site with a
    copy of his data; nothing there reaches the live site). Fix anything that fails.
-4. **Claude merges once the tests pass** (Curtis, Dec 4: "everything passing"). Wait for the `ci` check on the pull
+4. **Claude merges once the tests pass** (Curtis, Dec 4: "everything passing"). A `risk-high` pull request is the exception (see Merge risk below). Wait for the `ci` check on the pull
    request to finish (`gh pr checks <n> --watch`); when it's green, `gh pr merge <n> --squash --delete-branch`.
    Never merge with a failing or unfinished `ci` check, and never push straight to `main`. If the tests fail and
    you can't fix them, don't merge: tell him with `studio_ready_to_merge` instead, saying what fails.
@@ -47,6 +47,15 @@ with a note); a session on one of his projects ends with `assistant_log_session`
    The one exception, whichever agent you are: a pull request that changes `.github/workflows/deploy.yml`,
    `undo.yml` or `automerge.yml` (the ways to ship and roll back) is opened with the `hold` label and left for him to
    merge; `automerge` adds the label itself if you forget. Never merge one of those yourself unless he says "merge <number>".
+   **Merge risk** (Studio #224, `docs/merge_risk_plan.md`): `automerge` labels every pull request `risk-low`,
+   `risk-normal` or `risk-high` from its diff (`.github/scripts/merge_risk.py`). Low is docs, tests and Markdown only;
+   high is `core/chat/`, `apps/pipeline.py`, `.github/`, `database.py`, any `store.py`, a diff that adds
+   CREATE/ALTER/DROP TABLE, or paths about usage, credit, spend, billing, payment, checkout, orders or Instacart;
+   normal is everything else. Low and normal merge on green as above. High merges only after an independent review of
+   its exact head commit, recorded with `pr_review_submit`, by an agent from a different provider than the builder
+   (Anthropic: Claude, Duet; OpenAI: Codex, ChatGPT); a failing review holds it and is written on the report. Never
+   merge a `risk-high` pull request yourself: leave it to `automerge`. `pr_review_queue` lists the ones you may
+   review; a push makes a new head commit that needs its own review.
    A build that pushes work in progress opens its pull request as a draft and marks it ready (`gh pr ready`) only
    when finished. When many pull requests or answers pile up, clear them as docs/claude_runs.md, "When work piles
    up", says.

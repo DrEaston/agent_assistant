@@ -148,6 +148,12 @@ class Studio224ReviewTests(_Setup):
         with self.assertRaises(Invalid):
             self.reviews.submit(700, "not-a-sha", "claude", "pass", ["diff"], "x")
 
+    def test_studio_224_report_shows_each_pull_requests_risk(self):
+        self.reviews.check(700, SHA, "high", ["core/chat/builds.py"])
+        self.reviews.check(700, SHA2, "high", ["core/chat/builds.py"])
+        notes = [item["summary"] for item in self.history() if item["action"] == "merge risk"]
+        self.assertEqual(notes, ["Pull request #700: high risk (core/chat/builds.py)"])
+
     def test_studio_224_risk_is_recorded_once_per_commit(self):
         self.reviews.check(700, SHA, "high", ["first"])
         self.assertEqual(self.reviews.check(700, SHA, "low", ["second"])["risk"], "high")
@@ -232,6 +238,102 @@ class Studio224MergeCheckTests(_Setup):
         alerts = conn.execute("SELECT count(*) FROM coord_messages WHERE dedup_key=?",
                               (f"pr-review-overdue:700:{SHA}",)).fetchone()[0]
         self.assertEqual(alerts, 1)
+
+
+def _gate_module():
+    spec = importlib.util.spec_from_file_location("risk_gate", ROOT / ".github" / "scripts" / "risk_gate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _FakeGh:
+    """Records gh calls and answers the few reads the gate makes."""
+
+    def __init__(self, diff="", labels=None, comments="", pulls=None, run_id="99"):
+        self.calls, self.diff, self.labels, self.comments = [], diff, labels or [], comments
+        self.pulls, self.run_id = pulls or [], run_id
+
+    def __call__(self, *args, stdin=None):
+        self.calls.append(args)
+        if args[:2] == ("pr", "diff"):
+            return 0, self.diff
+        if args[:2] == ("pr", "view"):
+            return 0, json.dumps(self.labels)
+        if args[:2] == ("pr", "list"):
+            return 0, json.dumps(self.pulls)
+        if args[0] == "api" and "/comments" in args[1]:
+            return 0, self.comments
+        if args[0] == "api" and "ci.yml/runs" in args[1]:
+            return 0, self.run_id
+        return 0, ""
+
+    def did(self, *prefix):
+        return [call for call in self.calls if call[:len(prefix)] == prefix]
+
+
+DOCS_DIFF = "diff --git a/docs/a.md b/docs/a.md\n+hello\n"
+CHAT_DIFF = "diff --git a/core/chat/builds.py b/core/chat/builds.py\n+x = 1\n"
+
+
+class Studio224GateTests(unittest.TestCase):
+    def setUp(self):
+        self.gate = _gate_module()
+
+    def test_studio_224_docs_only_merges_on_green_with_low_label(self):
+        fake = _FakeGh(diff=DOCS_DIFF)
+        ok, reason = self.gate.check(5, SHA, run=fake, ask=lambda *a: {"ok": True, "reason": "low risk"})
+        self.assertTrue(ok)
+        self.assertIn("low", reason)
+        self.assertTrue(any("risk-low" in call for call in fake.did("pr", "edit")))
+
+    def test_studio_224_high_waits_and_comments_once_per_commit(self):
+        waiting = {"ok": False, "reason": "high risk: waiting for an independent review"}
+        fake = _FakeGh(diff=CHAT_DIFF, labels=["risk-normal"])
+        ok, _ = self.gate.check(6, SHA, run=fake, ask=lambda *a: waiting)
+        self.assertFalse(ok)
+        edit = fake.did("pr", "edit")[0]
+        self.assertIn("risk-high", edit)
+        self.assertIn("--remove-label", edit)
+        self.assertEqual(len(fake.did("pr", "comment")), 1)
+        again = _FakeGh(diff=CHAT_DIFF, labels=["risk-high"], comments=self.gate.MARKER.format(sha=SHA))
+        self.gate.check(6, SHA, run=again, ask=lambda *a: waiting)
+        self.assertEqual(again.did("pr", "comment"), [])
+        self.assertEqual(again.did("pr", "edit"), [])
+
+    def test_studio_224_high_merges_after_passing_review(self):
+        fake = _FakeGh(diff=CHAT_DIFF)
+        ok, _ = self.gate.check(6, SHA, run=fake, ask=lambda *a: {"ok": True, "reason": "passed review by duet"})
+        self.assertTrue(ok)
+
+    def test_studio_224_unreachable_dieter_holds_only_high(self):
+        self.assertEqual(self.gate.decide("high", None)[0], False)
+        self.assertEqual(self.gate.decide("normal", None)[0], True)
+        self.assertEqual(self.gate.decide("low", None)[0], True)
+
+    def test_studio_224_recheck_reruns_ci_only_for_reviewed_high(self):
+        pulls = [{"number": 7, "headRefOid": SHA, "isDraft": False, "labels": [{"name": "risk-high"}]},
+                 {"number": 8, "headRefOid": SHA2, "isDraft": False, "labels": [{"name": "risk-high"}]},
+                 {"number": 9, "headRefOid": SHA, "isDraft": False, "labels": [{"name": "hold"}]}]
+        fake = _FakeGh(pulls=pulls)
+        rerun = self.gate.recheck(run=fake, ask=lambda pr, *a: {"ok": pr == 7})
+        self.assertEqual(rerun, [7])
+        self.assertEqual(len([call for call in fake.calls if "-X" in call]), 1)
+
+    def test_studio_224_automerge_runs_the_gate_and_rechecks(self):
+        workflow = (ROOT / ".github" / "workflows" / "automerge.yml").read_text(encoding="utf-8")
+        self.assertIn("python .github/scripts/risk_gate.py check \"$n\" \"$SHA\"", workflow)
+        self.assertIn("python .github/scripts/risk_gate.py recheck", workflow)
+        self.assertIn("issues: write", workflow)
+        self.assertIn("BUILD_SYSTEM: '^\\.github/workflows/(deploy|undo|automerge)\\.yml$'", workflow)
+        gate = workflow.index("risk_gate.py check")
+        self.assertLess(workflow.index("merge_gate.py"), gate)
+        self.assertLess(gate, workflow.index("gh pr merge"))
+
+    def test_studio_224_rules_are_in_claude_md(self):
+        text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        for needle in ("risk-high", "pr_review_submit", "merge_risk.py", "different provider"):
+            self.assertIn(needle, text)
 
 
 if __name__ == "__main__":
