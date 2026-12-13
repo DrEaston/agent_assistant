@@ -5,6 +5,7 @@ dispatches. Lanes are a shared pool: nothing here is a reservation or a fixed as
 clearly marked typical estimate so the chart remains useful. The forecast is recomputed on every load.
 """
 
+import math
 from statistics import median
 
 PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
@@ -12,6 +13,19 @@ MIN_SAMPLES = 3
 TYPICAL_MINUTES = 30
 LANE_NAMES = {"claude": "Claude", "codex": "Codex"}
 KINDS = ("ready", "waiting", "blocked", "watching")
+
+
+def _durations(values):
+    """Return usable completed-build durations; live history can include unfinished rows."""
+    durations = []
+    for value in values or ():
+        try:
+            duration = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(duration) and duration > 0:
+            durations.append(duration)
+    return durations
 
 
 def lanes_for(report):
@@ -58,7 +72,7 @@ def estimates(samples):
     """Median minutes per runner, only from at least MIN_SAMPLES observed builds; otherwise None (unknown)."""
     out = {}
     for runner in LANE_NAMES:
-        values = [float(v) for v in (samples or {}).get(runner, [])]
+        values = _durations((samples or {}).get(runner, []))
         out[runner] = round(median(values)) if len(values) >= MIN_SAMPLES else None
     return out
 
@@ -76,7 +90,7 @@ def forecast(backlog, samples=None, free_lanes=None):
     done, order, pending = {}, [], list(items)
     typical = {}
     for runner in LANE_NAMES:
-        observed = [float(v) for v in (samples or {}).get(runner, []) if float(v) > 0]
+        observed = _durations((samples or {}).get(runner, []))
         typical[runner] = round(median(observed)) if observed else TYPICAL_MINUTES
     slots = {}
     for runner in LANE_NAMES:
