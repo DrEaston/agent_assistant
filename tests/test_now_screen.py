@@ -334,7 +334,8 @@ class OpenPullRequestsTests(unittest.TestCase):
             first = builds.open_pull_requests(now=1000)
             builds.open_pull_requests(now=1030)
         self.assertEqual(get.call_count, 1)
-        self.assertEqual(first, [{"number": 7, "title": "A change", "url": "https://github.com/x/y/pull/7", "draft": True}])
+        self.assertEqual(first, [{"number": 7, "title": "A change", "url": "https://github.com/x/y/pull/7", "draft": True,
+                                  "branch": ""}])
         data = now.build_now(builds=[], for_you=[], questions=[], startables=[], pulls=first)
         self.assertEqual(data["pulls"][0]["number"], 7)
         builds._PR_CACHE.update(at=0.0, items=[])
