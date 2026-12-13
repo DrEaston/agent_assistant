@@ -336,5 +336,30 @@ class Studio224GateTests(unittest.TestCase):
             self.assertIn(needle, text)
 
 
+
+class Studio224SignedOutReachTests(unittest.TestCase):
+    """Live check, Dec 13: the automerge risk gate got "Dieter unreachable" on every pull request because the sign-in
+    check stopped the workflow (no session cookie) before the route could check DIETER_BUILD_TOKEN."""
+
+    @classmethod
+    def setUpClass(cls):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import api
+        cls.api = api
+
+    def test_studio_224_workflow_endpoints_reach_their_token_check_without_a_session(self):
+        client = TestClient(self.api.app)
+        client.cookies.clear()
+        with mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "workflow-secret"}):
+            for path in ("/chat/api/pr-merge-check", "/chat/api/main-test-failure"):
+                wrong = client.post(path, json={}, headers={"X-Dieter-Build": "nope"}, follow_redirects=False)
+                self.assertEqual(401, wrong.status_code, path)  # the route's own token check, not the sign-in page
+                right = client.post(path, json={}, headers={"X-Dieter-Build": "workflow-secret"},
+                                    follow_redirects=False)
+                self.assertEqual(422, right.status_code, path)  # past the token check: the empty body is refused
+
+
 if __name__ == "__main__":
     unittest.main()
