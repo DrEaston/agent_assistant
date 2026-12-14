@@ -1,8 +1,12 @@
-"""Connector tools for independent pull request reviews (Studio #224 phase 2, docs/merge_risk_plan.md).
+"""Connector tools for independent pull request reviews (Studio #224, docs/merge_risk_plan.md).
 
 pr_review_queue lists high-risk pull requests waiting for a review; pr_review_submit records one review of one head
 commit. A reviewer from the builder's provider is refused. These tools never merge, push or change code.
 """
+
+import os
+
+import httpx
 
 from core.connector.tools import STRINGS, Tool, ToolError, ToolSet
 
@@ -14,6 +18,24 @@ _state = {"reviews": None}
 
 ROLE = {"type": "string", "enum": list(ROLES), "description": "The role you act as (your sign-in decides)."}
 NOT_A_MERGE = " Never merges, pushes or changes code: the automerge workflow reads the result."
+REPO_API = "https://api.github.com/repos/DrEaston/agent_assistant"
+
+
+def _rerun_ci(sha, client=httpx):
+    """Re-run the latest CI for the reviewed head. False leaves the scheduled fallback available."""
+    token = (os.getenv("DIETER_GITHUB_TOKEN") or "").strip()
+    if not token:
+        return False
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    response = client.get(f"{REPO_API}/actions/workflows/ci.yml/runs",
+                          params={"head_sha": sha, "event": "pull_request", "per_page": 1},
+                          headers=headers, timeout=10)
+    runs = response.json().get("workflow_runs", []) if response.status_code == 200 else []
+    if not runs:
+        return False
+    response = client.post(f"{REPO_API}/actions/runs/{runs[0]['id']}/rerun", headers=headers, timeout=10)
+    return response.status_code in (201, 202)
 
 
 def configure(db):
@@ -40,7 +62,8 @@ def submit(args):
         role = coord._acting_role(args)
         review = _reviews().submit(args.get("pr"), args.get("head_sha"), role, args.get("verdict"),
                                    args.get("checked"), args.get("notes"), reviewer_id=args.get("worker_id") or "")
-        return {"review": review}
+        triggered = _rerun_ci(review["head_sha"]) if review["verdict"] == "pass" else False
+        return {"review": review, "ci_triggered": triggered}
     return coord._call(run)
 
 

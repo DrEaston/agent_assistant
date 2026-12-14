@@ -10,6 +10,7 @@ reached, low and normal still merge and high waits. recheck re-runs ci for a hig
 its review passed, so the normal automerge run (which runs this check again) merges it.
 """
 
+import hashlib
 import json
 import os
 import subprocess
@@ -31,10 +32,11 @@ def gh(*args, stdin=None):
     return result.returncode, result.stdout
 
 
-def ask_dieter(pr, sha, risk, reasons, token=None, opener=urllib.request.urlopen):
+def ask_dieter(pr, sha, risk, reasons, fingerprint="", parents=None, token=None, opener=urllib.request.urlopen):
     """Dieter's answer as a dict, or None when it can't be reached or refuses."""
     token = token if token is not None else os.environ.get("DIETER_BUILD_TOKEN", "")
-    body = json.dumps({"pr": int(pr), "head_sha": sha, "risk": risk, "reasons": reasons}).encode()
+    body = json.dumps({"pr": int(pr), "head_sha": sha, "risk": risk, "reasons": reasons,
+                       "diff_fingerprint": fingerprint, "parents": parents or []}).encode()
     request = urllib.request.Request(f"{DIETER}/chat/api/pr-merge-check", data=body, method="POST",
                                      headers={"X-Dieter-Build": token, "Content-Type": "application/json"})
     try:
@@ -42,6 +44,25 @@ def ask_dieter(pr, sha, risk, reasons, token=None, opener=urllib.request.urlopen
             return json.loads(response.read().decode() or "{}")
     except (urllib.error.URLError, OSError, ValueError):
         return None
+
+
+def diff_fingerprint(diff):
+    """Hash the pull request's own changed lines, ignoring git object ids and hunk line numbers."""
+    kept = []
+    for line in str(diff or "").splitlines():
+        if line.startswith(("diff --git ", "--- ", "+++ ")):
+            kept.append(line)
+        elif line.startswith(("+", "-")) and not line.startswith(("+++", "---")):
+            kept.append(line)
+    return hashlib.sha256("\n".join(kept).encode()).hexdigest()
+
+
+def commit_parents(sha, run=gh):
+    code, out = run("api", f"repos/{{owner}}/{{repo}}/commits/{sha}", "--jq", "[.parents[].sha]")
+    try:
+        return json.loads(out) if code == 0 else []
+    except (TypeError, ValueError):
+        return []
 
 
 def decide(risk, answer):
@@ -83,7 +104,8 @@ def check(pr, sha, run=gh, ask=ask_dieter):
     code, out = run("pr", "view", str(pr), "--json", "labels", "--jq", "[.labels[].name]")
     current = json.loads(out) if code == 0 and out.strip() else []
     label(pr, risk, current, run)
-    answer = ask(pr, sha, risk, reasons)
+    fingerprint = diff_fingerprint(diff) if code == 0 else ""
+    answer = ask(pr, sha, risk, reasons, fingerprint, commit_parents(sha, run))
     ok, reason = decide(risk, answer)
     if not ok and risk == "high":
         comment_once(pr, sha, (

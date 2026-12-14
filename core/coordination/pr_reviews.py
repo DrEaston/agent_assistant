@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS dieter_pr_risk (
     reasons TEXT DEFAULT '[]',
     report_id INTEGER,
     builder_lane TEXT DEFAULT '',
+    diff_fingerprint TEXT DEFAULT '',
+    parents TEXT DEFAULT '[]',
     created_at REAL,
     PRIMARY KEY (pr, head_sha)
 );
@@ -82,6 +84,11 @@ class PRReviews:
         conn = self.db.connect()
         if self._ready_conn is not conn:
             conn.executescript(SCHEMA)  # IF NOT EXISTS: safe after the live database is restored at startup
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(dieter_pr_risk)")}
+            if "diff_fingerprint" not in columns:
+                conn.execute("ALTER TABLE dieter_pr_risk ADD COLUMN diff_fingerprint TEXT DEFAULT ''")
+            if "parents" not in columns:
+                conn.execute("ALTER TABLE dieter_pr_risk ADD COLUMN parents TEXT DEFAULT '[]'")
             conn.commit()
             self._ready_conn = conn
         return conn
@@ -112,9 +119,10 @@ class PRReviews:
     def _risk_shape(row):
         out = dict(row)
         out["reasons"] = json.loads(out.get("reasons") or "[]")
+        out["parents"] = json.loads(out.get("parents") or "[]")
         return out
 
-    def record_risk(self, pr, sha, risk, reasons=None):
+    def record_risk(self, pr, sha, risk, reasons=None, diff_fingerprint="", parents=None):
         """Record the risk for this head commit once. Returns (record, created)."""
         pr, sha = _pr(pr), _sha(sha)
         risk = str(risk or "").strip().lower()
@@ -124,12 +132,17 @@ class PRReviews:
         if existing:
             return existing, False
         reasons = [_text(item, 300) for item in (reasons or [])[:20] if str(item or "").strip()]
+        fingerprint = str(diff_fingerprint or "").strip().lower()
+        if fingerprint and not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+            raise Invalid("diff_fingerprint must be a SHA-256 hex digest.")
+        parents = [_sha(item) for item in (parents or [])[:3]]
         lane, report_id = self.builder(pr)
         before = self._conn().execute("SELECT risk FROM dieter_pr_risk WHERE pr=? ORDER BY created_at DESC LIMIT 1",
                                       (pr,)).fetchone()
         self._conn().execute(
-            "INSERT OR IGNORE INTO dieter_pr_risk (pr, head_sha, risk, reasons, report_id, builder_lane, created_at) "
-            "VALUES (?,?,?,?,?,?,?)", (pr, sha, risk, json.dumps(reasons), report_id, lane, self.clock()))
+            "INSERT OR IGNORE INTO dieter_pr_risk (pr, head_sha, risk, reasons, report_id, builder_lane, "
+            "diff_fingerprint, parents, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (pr, sha, risk, json.dumps(reasons), report_id, lane, fingerprint, json.dumps(parents), self.clock()))
         self.db._commit()
         if report_id and (not before or before["risk"] != risk):  # the report shows each pull request's risk
             why = "; ".join(reasons)[:300]
@@ -188,10 +201,10 @@ class PRReviews:
                 dedup_key=f"pr-review:{pr}:{sha}:{review_id}", sender_id=_text(reviewer_id, 100))
         return next(item for item in self.reviews(pr, sha) if item["id"] == review_id)
 
-    def check(self, pr, sha, risk, reasons=None):
+    def check(self, pr, sha, risk, reasons=None, diff_fingerprint="", parents=None):
         """May this head commit merge? low and normal: yes. high: only with a passing independent review of this
         exact commit, and no failing review of it."""
-        record, _ = self.record_risk(pr, sha, risk, reasons)
+        record, _ = self.record_risk(pr, sha, risk, reasons, diff_fingerprint, parents)
         out = {"pr": record["pr"], "head_sha": record["head_sha"], "risk": record["risk"],
                "reasons": record["reasons"], "builder_lane": record["builder_lane"], "report_id": record["report_id"],
                "overdue": False}
@@ -206,8 +219,27 @@ class PRReviews:
         if passed:
             return dict(out, ok=True, reason=f"high risk: passed review by {passed[-1]['reviewer_role']}",
                         review=passed[-1])
+        inherited = self._inherited_pass(record)
+        if inherited:
+            inherited = dict(inherited)
+            return dict(out, ok=True, reason=f"high risk: unchanged after merging main; passed review by "
+                        f"{inherited['reviewer_role']}", review=inherited,
+                        inherited_from=inherited["head_sha"])
         waited = self.clock() - (record["created_at"] or self.clock())
         return dict(out, ok=False, reason="high risk: waiting for an independent review", overdue=waited >= OVERDUE)
+
+    def _inherited_pass(self, record):
+        """Carry a pass only to a merge commit whose parent was reviewed and whose PR diff is unchanged."""
+        fingerprint = record.get("diff_fingerprint") or ""
+        parents = record.get("parents") or []
+        if not fingerprint or len(parents) < 2:
+            return None
+        placeholders = ",".join("?" for _ in parents)
+        return self._conn().execute(
+            "SELECT v.* FROM dieter_pr_reviews v JOIN dieter_pr_risk r "
+            "ON r.pr=v.pr AND r.head_sha=v.head_sha WHERE v.pr=? AND v.verdict='pass' "
+            f"AND v.head_sha IN ({placeholders}) AND r.diff_fingerprint=? ORDER BY v.id DESC LIMIT 1",
+            [record["pr"], *parents, fingerprint]).fetchone()
 
     def queue(self, limit=20):
         """High-risk head commits with no review yet, oldest first, with who may review them."""

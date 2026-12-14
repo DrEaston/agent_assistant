@@ -362,8 +362,9 @@ def pr_merge_check(payload: dict = Body(default={}), x_dieter_build: str = Heade
     from core.coordination.store import Invalid
     reasons = payload.get("reasons") if isinstance(payload.get("reasons"), list) else []
     try:
-        result = PRReviews(_setup["db"]).check(payload.get("pr"), payload.get("head_sha"), payload.get("risk"),
-                                               reasons)
+        result = PRReviews(_setup["db"]).check(
+            payload.get("pr"), payload.get("head_sha"), payload.get("risk"), reasons,
+            payload.get("diff_fingerprint"), payload.get("parents"))
     except Invalid as exc:
         return JSONResponse({"error": str(exc)}, status_code=422)
     if result["overdue"]:
