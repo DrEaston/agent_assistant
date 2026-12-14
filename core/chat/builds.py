@@ -2834,7 +2834,10 @@ class Builds:
             if found:
                 by_branch.setdefault(int(found.group(1)), pull)
         if not by_number:
-            return 0
+            changed = self._close_ended_work(user_id, {})
+            if changed:
+                self.db._commit()
+            return changed
         conn = self._conn()
         now = time.time()
         rows = conn.execute("SELECT id, pull_request, work_id FROM dieter_chat_builds WHERE user_id = ? AND "
@@ -2852,8 +2855,31 @@ class Builds:
                 conn.execute("UPDATE dieter_build_work SET pull_request = ? WHERE id = ? AND "
                              "COALESCE(pull_request, 0) != ?", (number, row["work_id"], number))
             changed += 1
+        changed += self._close_ended_work(user_id, by_number)
         if changed:
             self.db._commit()
+        return changed
+
+    def _close_ended_work(self, user_id, by_number):
+        """Open work whose pull request GitHub shows merged or closed is marked so, which releases its file claims
+        (`_holders` keeps an ended build's claims only while its work is open). Without this, work stayed open until
+        a new build was queued from the same origin, and its stale claims blocked unrelated builds. When GitHub's
+        list doesn't name the pull request, the newest build that recorded its state decides (a one-time backfill).
+        Leaves updated_at alone, so the Now timeline's merge markers keep their times. Returns rows changed."""
+        conn = self._conn()
+        changed = 0
+        for row in conn.execute("SELECT id, pull_request FROM dieter_build_work WHERE user_id = ? AND state = 'open' "
+                                "AND pull_request IS NOT NULL", (int(user_id),)).fetchall():
+            number = int(row["pull_request"])
+            state = str((by_number.get(number) or {}).get("state") or "")
+            if state not in ("merged", "closed"):
+                build = conn.execute("SELECT github_pr_state FROM dieter_chat_builds WHERE work_id = ? AND "
+                                     "github_pr = ? AND github_pr_state IN ('merged', 'closed') ORDER BY id DESC "
+                                     "LIMIT 1", (row["id"], number)).fetchone()
+                state = build["github_pr_state"] if build else ""
+            if state in ("merged", "closed"):
+                changed += conn.execute("UPDATE dieter_build_work SET state = ? WHERE id = ? AND state = 'open'",
+                                        (state, row["id"])).rowcount
         return changed
 
     def backfill_pull_requests(self, user_id):
