@@ -19,6 +19,7 @@ from core.coordination import pr_review_connector
 from core.coordination.pr_reviews import OVERDUE, PRReviews
 from core.coordination.store import Invalid, Refused
 from core.notify import routes as notify_routes
+from apps.issues import merges
 from database import Database, reset_current_user_id, set_current_user_id
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +27,54 @@ SHA = "a" * 40
 SHA2 = "b" * 40
 SHA3 = "c" * 40
 FINGERPRINT = "d" * 64
+
+
+class _Notifications:
+    def __init__(self):
+        self.items = []
+
+    def post(self, user_id, app, key, title, **fields):
+        self.items.append(dict(user_id=user_id, app=app, key=key, title=title, **fields))
+        return len(self.items)
+
+
+class _Response:
+    status_code = 200
+
+    def __init__(self, data):
+        self.data = data
+
+    def json(self):
+        return self.data
+
+
+class Studio224ReadyNoticeTests(unittest.TestCase):
+    def _request(self, risk):
+        return lambda method, path, **kwargs: _Response({
+            "number": 700, "state": "open", "labels": [{"name": risk}] if risk else []})
+
+    def test_studio_224_high_risk_never_tells_curtis_it_is_ready_to_merge(self):
+        notify = _Notifications()
+        self.assertFalse(merges.post_ready(notify, 1, 700, "Safety change",
+                                           request=self._request("risk-high")))
+        self.assertEqual(notify.items, [])
+
+    def test_studio_224_missing_risk_label_fails_closed(self):
+        notify = _Notifications()
+        self.assertFalse(merges.post_ready(notify, 1, 700, "Unclassified change",
+                                           request=self._request("")))
+        self.assertEqual(notify.items, [])
+
+    def test_studio_224_low_and_normal_risk_can_still_notify(self):
+        for risk in ("risk-low", "risk-normal"):
+            notify = _Notifications()
+            self.assertTrue(merges.post_ready(notify, 1, 700, "Ordinary change", request=self._request(risk)))
+            self.assertEqual(notify.items[0]["key"], "merge:700")
+
+    def test_studio_224_external_repo_keeps_manual_merge_notice(self):
+        notify = _Notifications()
+        self.assertTrue(merges.post_ready(notify, 1, 7, "Other project", repo="Owner/project",
+                                          request=lambda *a, **k: self.fail("external PR should not be fetched")))
 
 
 def _risk_module():

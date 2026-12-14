@@ -67,6 +67,22 @@ def post(notify, user_id, number, title, what="", minutes=None, held=False, repo
                        kind="merge", push=True, minutes=minutes)
 
 
+def post_ready(notify, user_id, number, title, what="", minutes=None, repo=REPO, project="", request=_request):
+    """Post an agent's ready notice only when the merge gate says Curtis may merge it himself.
+
+    Dieter's own repository labels every pull request before it can merge.  A missing label means the risk check has
+    not finished yet; risk-high means automerge, not Curtis, must wait for and verify the independent review.
+    External repositories do not use Dieter's merge gate and keep their existing manual-ready behavior.
+    """
+    if repo.lower() == REPO.lower():
+        pr = pull(number, request=request, repo=repo)
+        labels = {str(label.get("name") or "") for label in (pr or {}).get("labels") or []}
+        risk = labels & {"risk-low", "risk-normal", "risk-high"}
+        if not pr or pr.get("state") != "open" or risk not in ({"risk-low"}, {"risk-normal"}):
+            return False
+    return bool(post(notify, user_id, number, title, what, minutes, repo=repo, project=project))
+
+
 def held_pulls(request=_request):
     response = request("GET", "/pulls", params={"state": "open", "per_page": 100})
     if response.status_code != 200:

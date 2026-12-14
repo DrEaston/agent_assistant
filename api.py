@@ -545,7 +545,8 @@ def _chat_page_logged(said, reply, page_url, private):
 def _chat_build_ready(user_id, number, title, what, repo="", project=""):
     """A build's pull request passed its tests: Ready to merge in his For you list (apps/issues/merges.py)."""
     from apps.issues import merges
-    merges.post(notify_routes.store(), user_id, number, title, what, repo=repo or merges.REPO, project=project)
+    merges.post_ready(notify_routes.store(), user_id, number, title, what,
+                      repo=repo or merges.REPO, project=project)
 
 
 chat_routes.configure(db, _chat_page_answer, allowed=_chat_page_allowed,
