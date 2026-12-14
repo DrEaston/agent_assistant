@@ -321,8 +321,12 @@ class Studio216AuditTests(Base):
         self.add_build(45 * 60, status="queued", report_id=217, chat_id=2, model="claude")
         self.assertEqual([], self.idle())  # Claude's own work, and Claude isn't paused
         self.builds.pause_for_limit(1, time.time() + 3600)
-        self.assertEqual(1, len(self.idle()))  # paused Claude hands it over: now it counts
+        self.assertEqual([], self.idle())  # paused Claude: still Claude's until it is handed over (review 7)
+        self.hand_to_codex(217)
+        self.assertEqual(1, len(self.idle()))  # handed over: now it counts
         self.builds.set_setting(1, "paused_until", "0")
+        self.db.connect().execute("UPDATE dieter_chat_builds SET status='replied' WHERE report_id=217")
+        self.db._commit()
         self.add_build(45 * 60, status="queued", report_id=218, chat_id=3)
         self.builds._set_report_lane(218, "claude_duet")
         self.assertEqual([], self.idle())  # that report belongs to another lane
@@ -400,6 +404,56 @@ class Studio216AuditTests(Base):
         self.assertEqual(result["findings"], latest["findings"])
         self.assertIn("quiet_meter", [f["check"] for f in latest["findings"]])
         self.assertEqual(5, len(latest["checks"]))
+
+
+    def hand_to_codex(self, report_id):
+        self.db.connect().execute("UPDATE dieter_chat_builds SET model='codex', builder_lane='codex' "
+                                  "WHERE report_id=? AND status='queued'", (report_id,))
+        self.db._commit()
+
+    def checkin(self, worker_id, slots=1, **capabilities):
+        caps = dict({"worker_id": worker_id, "slots": slots, "dieter_repo": True, "dieter_connector": False,
+                     "gpu": False, "local_repos": [], "on_pc": True}, **capabilities)
+        return self.builds.codex_checkin(caps)
+
+    def test_studio_216_audit_only_slot_two_when_the_pc_may_run_one(self):
+        """ChatGPT's review 7 of PR #531: slot 2 alone checked in, so the PC's capacity is 1 and slot 2 is above it."""
+        self.two_slots()
+        self.db.connect().execute("DELETE FROM dieter_codex_workers WHERE worker_id='pc/slot-1'")
+        self.db._commit()
+        self.assertEqual(1, self.builds.machine_capacity(1, "pc")["capacity"])
+        self.add_build(45 * 60, status="queued", report_id=217, chat_id=2)
+        self.assertEqual([], self.builds.codex_free_slots(1))
+        self.assertEqual([], self.idle())
+        self.assertIsNone(self.checkin("pc/slot-2", slots=2))  # the scheduler agrees: slot 2 takes nothing
+
+    def test_studio_216_audit_judges_the_free_slot_not_the_busy_one(self):
+        """ChatGPT's review 7 of PR #531: busy slot 1 has the connector, free slot 2 doesn't."""
+        self.two_slots()
+        self.worker("pc/slot-1", slots=2, dieter_connector=True)
+        self.codex_running("pc/slot-1", chat_id=3)
+        self.add_build(45 * 60, status="queued", report_id=219, chat_id=4)
+        self.set_requirements(219, ["dieter_connector"])
+        self.assertEqual([("pc", "pc/slot-2")], [(m, w) for m, w, _ in self.builds.codex_free_slots(1)])
+        self.assertEqual([], self.idle())  # only the busy slot could run it
+        self.assertIsNone(self.checkin("pc/slot-2", slots=2))  # and slot 2's check-in doesn't take it
+        self.add_build(45 * 60, status="queued", report_id=220, chat_id=5)
+        self.assertEqual(["1 build Codex could take queued over 30 min while Codex has 1 free slot."], self.idle())
+
+    def test_studio_216_audit_paused_claude_work_waits_for_its_handover(self):
+        """ChatGPT's review 7 of PR #531: with Claude paused, its queued work isn't Codex's until it is handed over,
+        and the audit and the reservation say the same."""
+        self.worker("pc")
+        self.add_build(45 * 60, status="queued", report_id=217, chat_id=2, model="claude", lane="claude")
+        self.builds.pause_for_limit(1, time.time() + 3600)
+        build = dict(self.builds._conn().execute("SELECT * FROM dieter_chat_builds WHERE report_id=217").fetchone())
+        caps = self.builds._clean_capabilities({"dieter_repo": True, "on_pc": True})
+        self.assertFalse(self.builds.codex_may_take(build, 1, caps))
+        self.assertEqual([], self.idle())
+        self.hand_to_codex(217)
+        build = dict(self.builds._conn().execute("SELECT * FROM dieter_chat_builds WHERE report_id=217").fetchone())
+        self.assertTrue(self.builds.codex_may_take(build, 1, caps))
+        self.assertEqual(["1 build Codex could take queued over 30 min while Codex has 1 free slot."], self.idle())
 
 
 if __name__ == "__main__":

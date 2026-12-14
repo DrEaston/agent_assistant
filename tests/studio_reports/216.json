@@ -24,6 +24,9 @@
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_a_paused_codex_is_not_idle",
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_only_work_codex_may_take_counts",
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_duet_idle_only_after_its_hourly_wake",
-    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_checks_needs_on_the_pc_with_the_free_slot"
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_checks_needs_on_the_pc_with_the_free_slot",
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_only_slot_two_when_the_pc_may_run_one",
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_judges_the_free_slot_not_the_busy_one",
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_paused_claude_work_waits_for_its_handover"
   ]
 }

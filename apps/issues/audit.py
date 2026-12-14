@@ -134,33 +134,6 @@ def old_escalations(db, user_id, now):
     return found
 
 
-def _codex_free_machines(builds, user_id):
-    """[(free slots, [capabilities of that PC's workers])] for each live PC with room now: its capacity (its slots,
-    his setting, the allowance) less the builds it runs. A paused Codex claims nothing, so it has none. A build only
-    counts as waiting for Codex if a PC with a free slot could run it (ChatGPT's reviews of PRs #526 and #531)."""
-    if builds.codex_paused_until(user_id):
-        return []
-    capabilities = dict(builds._recent_workers())
-    free = []
-    for machine, slots in builds._live_machines().items():
-        room = builds.machine_capacity(user_id, machine)["capacity"] - len(builds._machine_builds(user_id, machine))
-        if room > 0:
-            free.append((room, [capabilities[worker] for worker, _, _ in slots if worker in capabilities]))
-    return free
-
-
-def _codex_could_take(builds, build, user_id, machine_capabilities):
-    """The checks a Codex check-in makes before it takes a queued build: the report's lane and approvals, Claude's
-    own work (unless Claude is paused and would hand it over), and what the build needs on a PC with a free slot."""
-    from core.chat import lanes
-
-    if not builds._report_may_start(build, lanes.CODEX):
-        return False
-    if build.get("model") != "codex" and builds.can_run(build, "claude") and not builds.paused_until(user_id):
-        return False
-    return any(builds._worker_can_run(build, capabilities) for capabilities in machine_capabilities)
-
-
 def _duet_could_take(builds, build):
     from core.chat import lanes
 
@@ -169,9 +142,9 @@ def _duet_could_take(builds, build):
 
 
 def idle_runners(db, user_id, now, builds=None):
-    """Builds queued over WAITING_AFTER that a runner with room could take. Codex counts its free slots (a second slot
-    too), not whether it runs anything; a paused Codex has none. Only work that runner may take counts: its report's
-    lane and approvals, what it needs (a PC repository, the connector), and nothing ahead of it on the same files.
+    """Builds queued over WAITING_AFTER that a runner with room could take. Codex counts the slots a check-in could fill
+    now (a second slot too), each judged on its own capabilities; a paused Codex has none. Only work that slot's
+    reservation would accept counts, by the scheduler's own test (builds.codex_may_take).
     Duet wakes hourly, so its own queued work counts once it has waited past DUET_WAITING_AFTER."""
     if builds is None:
         return []  # the hourly tick passes the scheduler; without it there is nothing to judge eligibility by
@@ -184,14 +157,13 @@ def idle_runners(db, user_id, now, builds=None):
     going = builds.running(user_id)
     rows = [b for b in rows if not builds._blocked(b, going)]
     found = []
-    machines = _codex_free_machines(builds, user_id) if rows else []
-    if machines:
-        able = [caps for _, caps_list in machines for caps in caps_list]
-        waiting = [b for b in rows if _codex_could_take(builds, b, user_id, able)]
+    # The scheduler's own read-only tests (ChatGPT's reviews of PRs #526 and #531): only slots a check-in could fill
+    # now, each judged on its own capabilities, and only builds that slot's reservation would accept.
+    slots = builds.codex_free_slots(user_id)
+    if slots:
+        waiting = [b for b in rows if any(builds.codex_may_take(b, user_id, caps, going) for _, _, caps in slots)]
         if waiting:
-            # free slots on the PCs that could run at least one of the waiting builds
-            free = sum(room for room, caps_list in machines
-                       if any(_codex_could_take(builds, b, user_id, caps_list) for b in waiting))
+            free = sum(1 for _, _, caps in slots if any(builds.codex_may_take(b, user_id, caps, going) for b in waiting))
             found.append(_finding("idle_runners", f"{_builds(len(waiting))} Codex could take queued over 30 min "
                                   f"while Codex has {free} free slot{'s' if free != 1 else ''}."))
     try:
