@@ -91,5 +91,38 @@ class StaleWorkClaimTests(unittest.TestCase):
         self.assertIn(build, self.builds._holders(1))
 
 
+    def test_reopened_pull_request_keeps_holding_despite_closed_history(self):
+        # review 11 on #537: a build recorded "closed", then the pull request was reopened; GitHub says open now.
+        build, work = self.ended_build_with_work(602, recorded_state="closed")
+        # older than sync's seven-day window, so its recorded "closed" isn't refreshed
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET created_at = ? WHERE id = ?",
+                                    (time.time() - 30 * 86400, build))
+        self.builds.sync_github_pulls(1, [{"number": 602, "branch": "someone-else", "state": "open",
+                                           "merge_sha": ""}])
+        self.assertEqual(self.work_state(work)["state"], "open")
+        self.assertIn(build, self.builds._holders(1))
+
+    def test_unlisted_pull_request_closed_in_history_keeps_holding(self):
+        # Outside GitHub's list (or GitHub couldn't answer), a recorded "closed" may since have been reopened.
+        build, work = self.ended_build_with_work(603, recorded_state="closed")
+        self.builds.sync_github_pulls(1, [{"number": 999, "branch": "other", "state": "open", "merge_sha": ""}])
+        self.builds.sync_github_pulls(1, [])
+        self.assertEqual(self.work_state(work)["state"], "open")
+        self.assertIn(build, self.builds._holders(1))
+
+    def test_unlisted_pull_request_merged_in_history_closes(self):
+        build, work = self.ended_build_with_work(604, recorded_state="merged")
+        self.builds.sync_github_pulls(1, [{"number": 999, "branch": "other", "state": "open", "merge_sha": ""}])
+        self.assertEqual(self.work_state(work)["state"], "merged")
+        self.assertNotIn(build, self.builds._holders(1))
+
+    def test_listed_state_beats_history(self):
+        # GitHub's current answer wins over an older build record in either direction.
+        build, work = self.ended_build_with_work(605, recorded_state="merged")
+        self.builds.sync_github_pulls(1, [{"number": 605, "branch": "someone-else", "state": "open",
+                                           "merge_sha": ""}])
+        self.assertEqual(self.work_state(work)["state"], "open")
+
+
 if __name__ == "__main__":
     unittest.main()
