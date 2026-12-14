@@ -1,9 +1,12 @@
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import database
+from apps.assistant import routes as assistant_routes
 from core.coordination.store import CoordinationStore, Refused, WAKE_SECONDS
+from core.notify.store import NotifyStore
 
 
 class Studio220CoordinationTests(unittest.TestCase):
@@ -79,6 +82,27 @@ class Studio220CoordinationTests(unittest.TestCase):
         self.assertEqual([message["id"]], [item["id"] for item in inbox])
         taken = self.store.set_status(message["id"], "acknowledged", "codex")
         self.assertEqual(("acknowledged", "codex"), (taken["status"], taken["owner_role"]))
+
+    def test_studio_220_acknowledgement_clears_unanswered_today_alert(self):
+        message, _ = self.store.post("claude", "duet", "message", "Information request #7",
+                                     dedup_key="stale-alert")
+        now = time.time()
+        self.db.connect().execute("UPDATE coord_messages SET curtis_notified_at=? WHERE id=?", (now, message["id"]))
+        notify = NotifyStore(self.db)
+        key = f"coord-unanswered:{message['id']}"
+        notify.post(1, "studio", key, "Agent message has no answer")
+        self.store.set_status(message["id"], "acknowledged", "duet")
+
+        old_db = assistant_routes._state["db"]
+        assistant_routes._state["db"] = self.db
+        silent = type("Silent", (), {"check_silent_meters": lambda self, user, notifier: None})()
+        try:
+            with patch.object(assistant_routes, "usage_records", return_value=silent), \
+                    patch("core.notify.routes.store", return_value=notify):
+                assistant_routes.usage_tick(1)
+        finally:
+            assistant_routes._state["db"] = old_db
+        self.assertIsNotNone(notify.item(1, key)["done_at"])
 
 
 if __name__ == "__main__":

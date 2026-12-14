@@ -78,7 +78,12 @@ def usage_tick(user_id):
 
     notifier = notify_routes.store()
     usage_records().check_silent_meters(user_id, notifier)
-    for message in CoordinationStore(_db()).overdue():
+    coordination = CoordinationStore(_db())
+    # Repair alerts created before the acknowledgement hook existed (and any status change made outside the
+    # connector). The coordination record is authoritative; an answered message is no longer waiting on Curtis.
+    for key in coordination.answered_notification_keys():
+        notifier.done(user_id, key)
+    for message in coordination.overdue():
         if message["action"] != "notify_curtis":
             continue
         waited = int((time.time() - message["last_delivered_at"]) / 60)

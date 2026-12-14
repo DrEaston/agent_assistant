@@ -510,6 +510,13 @@ class CoordinationStore:
             self.db._commit()
         return due
 
+    def answered_notification_keys(self):
+        """Notification keys left behind after an unanswered message was subsequently handled."""
+        rows = self._conn().execute(
+            "SELECT id FROM coord_messages WHERE user_id=? AND curtis_notified_at IS NOT NULL "
+            "AND status NOT IN ('open','owner_named')", (self._user(),)).fetchall()
+        return [f"coord-unanswered:{row['id']}" for row in rows]
+
     def mark_read(self, role, worker_id, up_to_id):
         """Move the cursor forward to up_to_id (never back)."""
         role, worker_id = self._who(role, worker_id)
