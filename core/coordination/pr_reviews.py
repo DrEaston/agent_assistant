@@ -242,7 +242,10 @@ class PRReviews:
         return self._conn().execute(
             "SELECT v.* FROM dieter_pr_reviews v JOIN dieter_pr_risk r "
             "ON r.pr=v.pr AND r.head_sha=v.head_sha WHERE v.pr=? AND v.verdict='pass' "
-            f"AND v.head_sha IN ({placeholders}) AND r.diff_fingerprint=? ORDER BY v.id DESC LIMIT 1",
+            f"AND v.head_sha IN ({placeholders}) AND r.diff_fingerprint=? "
+            "AND NOT EXISTS (SELECT 1 FROM dieter_pr_reviews failed "
+            "WHERE failed.pr=v.pr AND failed.head_sha=v.head_sha AND failed.verdict='fail') "
+            "ORDER BY v.id DESC LIMIT 1",
             [record["pr"], *parents, fingerprint]).fetchone()
 
     def queue(self, limit=20):

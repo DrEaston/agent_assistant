@@ -184,6 +184,17 @@ class Studio224ReviewTests(_Setup):
         self.assertTrue(result["ok"])
         self.assertEqual(result["inherited_from"], SHA)
 
+    def test_studio_224_failed_parent_review_blocks_inherited_pass(self):
+        self.reviews.check(700, SHA, "high", diff_fingerprint=FINGERPRINT)
+        self.reviews.submit(700, SHA, "claude", "pass", ["diff"], "Fine.")
+        self.reviews.submit(700, SHA, "duet", "fail", ["diff"], "Unsafe edge case.")
+
+        result = self.reviews.check(700, SHA2, "high", diff_fingerprint=FINGERPRINT,
+                                    parents=[SHA, SHA3])
+
+        self.assertFalse(result["ok"])
+        self.assertIn("waiting for an independent review", result["reason"])
+
     def test_studio_224_changed_diff_or_non_merge_needs_a_fresh_review(self):
         self.reviews.check(700, SHA, "high", diff_fingerprint=FINGERPRINT)
         self.reviews.submit(700, SHA, "claude", "pass", ["diff"], "Fine.")
