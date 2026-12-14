@@ -180,6 +180,9 @@ class PRReviews:
             report_id = report_id or record.get("report_id")
         builder_provider = PROVIDERS.get(lane, "")
         reviewer_provider = PROVIDERS[reviewer_role]
+        if not builder_provider:
+            raise Refused(f"Pull request #{pr} has no known builder provider; an independent review cannot be "
+                          "verified until its build is linked.")
         if builder_provider and builder_provider == reviewer_provider:
             raise Refused(f"Pull request #{pr} was built by {lane} ({builder_provider}); a review must come from a "
                           f"different provider than {reviewer_provider}.")
@@ -252,7 +255,7 @@ class PRReviews:
         for row in rows:
             item = self._risk_shape(row)
             provider = PROVIDERS.get(item["builder_lane"], "")
-            item["may_review"] = [role for role in ROLES if not provider or PROVIDERS[role] != provider]
+            item["may_review"] = [role for role in ROLES if provider and PROVIDERS[role] != provider]
             item["waiting_minutes"] = int((self.clock() - (item["created_at"] or self.clock())) / 60)
             out.append(item)
         return out
