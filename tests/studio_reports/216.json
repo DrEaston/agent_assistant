@@ -7,6 +7,8 @@
     "tests.test_studio_216.Studio216RecordTests.test_studio_216_view_shows_todays_settings",
     "tests.test_studio_216.Studio216RecordTests.test_studio_216_a_reading_reset_time_wins_over_the_seeded_weekday",
     "tests.test_studio_216.Studio216RecordTests.test_studio_216_freshness_limits_come_from_the_records",
+    "tests.test_studio_216.Studio216RecordTests.test_studio_216_retires_legacy_claude_pool_labels_but_keeps_both_windows",
+    "tests.test_studio_216.Studio216RecordTests.test_studio_216_old_saved_claude_pool_label_is_presented_as_the_shared_plan",
     "tests.test_studio_216.Studio216SilentMeterTests.test_studio_216_quiet_meter_posts_one_push_and_a_reading_clears_it",
     "tests.test_studio_216.Studio216SilentMeterTests.test_studio_216_hourly_check_clears_a_meter_that_reported_again",
     "tests.test_studio_216.Studio216SilentMeterTests.test_studio_216_failed_attempts_do_not_count_as_a_reading",

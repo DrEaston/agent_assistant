@@ -24,6 +24,14 @@ class InvalidSnapshot(ValueError):
 CLAUDE_FRESH_SECONDS = 2 * 3600
 
 
+def _pool_label(provider, product, usage_kind, label):
+    """Retire the old per-client labels for Anthropic's shared plan (Studio #216)."""
+    if provider == "anthropic" and product in {"claude_chat", "claude_code"} \
+            and usage_kind == "allowance":
+        return "Claude plan"
+    return label
+
+
 def _text(value, name, length=100):
     value = " ".join(str(value or "").split())
     if not value or len(value) > length:
@@ -283,7 +291,8 @@ class UsageMonitor:
             "credit_spend", "api_spend"} else remaining
         if availability == "current" and value is None:
             raise InvalidSnapshot("a current reading needs its displayed value.")
-        pool = _text(raw.get("product_pool"), "product_pool", 100)
+        pool = _pool_label(provider, product, usage_kind,
+                           _text(raw.get("product_pool"), "product_pool", 100))
         identity = f"reset:{reset:.3f}" if reset is not None else f"open:{period}"
         normalized = {"schema_version": 2, "provider": provider, "source_kind": source,
                       "product": product, "usage_kind": usage_kind, "product_pool": pool,
@@ -308,6 +317,8 @@ class UsageMonitor:
 
     def _decorate(self, row, now, previous=None):
         item = dict(row)
+        item["product_pool"] = _pool_label(item["provider"], item["product"], item["usage_kind"],
+                                             item["product_pool"])
         age = max(0, now - item["observed_at"])
         stale_after = CAPABILITIES[item["provider"]]["freshness"].get(item["period_kind"], 24 * 3600)
         reset_expired = item.get("reset_at") is not None and item["reset_at"] <= now

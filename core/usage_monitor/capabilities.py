@@ -32,9 +32,11 @@ CAPABILITIES = {
         "label": "Claude",
         "freshness": freshness_for("anthropic"),
         "products": {
-            "claude_chat": {"label": "Claude chat", "usage_kinds": {"allowance"},
+            # Anthropic exposes these source products, but both draw on one plan. Keep the
+            # product keys for collector compatibility and present the shared pool name.
+            "claude_chat": {"label": "Claude plan", "usage_kinds": {"allowance"},
                             "periods": {"rolling", "daily", "weekly", "monthly"}},
-            "claude_code": {"label": "Claude Code", "usage_kinds": {"allowance"},
+            "claude_code": {"label": "Claude plan", "usage_kinds": {"allowance"},
                             "periods": {"rolling", "daily", "weekly", "monthly"}},
             "claude_duet": {"label": "Claude Duet", "usage_kinds": {"credit_spend"},
                              "periods": {"credits"}, "separate_card": True},
