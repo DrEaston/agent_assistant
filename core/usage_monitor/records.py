@@ -229,9 +229,23 @@ class UsageRecords:
                     seen.append(key)
         return seen
 
+    def _meter_started_at(self, user_id, provider, source_kind):
+        """When this expected meter became active, used as the grace-period start for a first reading."""
+        self._seed(int(user_id))
+        rows = self._conn().execute(
+            "SELECT record,updated_at FROM usage_allowances WHERE user_id=? ORDER BY updated_at", [int(user_id)]
+        ).fetchall()
+        for row in rows:
+            allowance = json.loads(row["record"])
+            if any(source.get("meter") and source.get("provider") == provider
+                   and source.get("source_kind") == source_kind for source in allowance.get("sources", [])):
+                return float(row["updated_at"])
+        return self.clock()
+
     def check_silent_meters(self, user_id, notifier=None):
         """Run hourly. A meter with no good reading for SILENT_AFTER posts one push (For you, so it shows on Now);
-        a meter that has reported again clears its alert. A meter that never reported is not watched yet."""
+        a meter that has reported again clears its alert. A meter that attempts but never succeeds gets the same
+        grace period from its allowance's activation, then reports that its first reading is still missing."""
         user_id, now = int(user_id), self.clock()
         conn = self._conn()
         posted, cleared = [], []
@@ -242,22 +256,28 @@ class UsageRecords:
                                    [user_id, provider, source_kind]).fetchone()
             except Exception:  # usage_sources is made by the monitor on its first reading
                 row = None
-            if not row or not row["last_success"]:
+            if not row or (not row["last_success"] and not row["last_attempt"]):
                 continue
             alert = self._open_alert(user_id, provider, source_kind)
-            silent = now - float(row["last_success"]) >= SILENT_AFTER
+            first_missing = not row["last_success"]
+            silent_since = (self._meter_started_at(user_id, provider, source_kind) if first_missing
+                            else float(row["last_success"]))
+            silent = now - silent_since >= SILENT_AFTER
             if silent and not alert:
                 notifier = self._notifier(notifier)
-                key = f"usage-silent:{provider}:{source_kind}:{int(row['last_success'])}"
-                body = (f"The {label} meter last sent a reading {_ago(now - float(row['last_success']))} ago"
-                        f" ({_label(row['last_success'])}).")
+                key = f"usage-silent:{provider}:{source_kind}:{int(silent_since)}"
+                if first_missing:
+                    body = f"The {label} meter has attempted to check in but has not sent its first reading."
+                else:
+                    body = (f"The {label} meter last sent a reading {_ago(now - silent_since)} ago"
+                            f" ({_label(silent_since)}).")
                 if row["unavailable_reason"]:
                     body += f" Last try: {row['unavailable_reason'][:160]}"
                 notifier.post(user_id, "assistant", key, f"{label} meter has gone quiet",
                               url="/apps/assistant/usage", body=body, kind="usage_silent", push=True)
                 conn.execute("INSERT INTO usage_meter_alerts (user_id,provider,source_kind,silent_since,alerted_at,"
                              "notify_key) VALUES (?,?,?,?,?,?)",
-                             [user_id, provider, source_kind, float(row["last_success"]), now, key])
+                             [user_id, provider, source_kind, silent_since, now, key])
                 posted.append(key)
             elif alert and not silent:
                 cleared.append(self._clear(user_id, alert, notifier, now))
