@@ -123,7 +123,8 @@ class CodexLaneTests(unittest.TestCase):
         manual = self.queue("a")
         self.assertEqual((self.b._row(manual)["status"], self.b._row(manual)["model"]), ("queued", "codex"))
         background = self.b.start(self.chats.create("background")["id"], "work", report_id=5, idle=True)
-        self.assertEqual((background["status"], background["model"]), ("starting", "claude"))
+        # Studio #213: automatic work goes to Codex too while a Codex worker is alive (no automatic Claude builds).
+        self.assertEqual((background["status"], background["model"]), ("queued", "codex"))
         self.assertEqual(self.b.codex_checkin(), manual)
 
     def test_background_falls_back_to_claude_when_codex_is_offline_or_paused(self):
