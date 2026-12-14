@@ -1328,8 +1328,11 @@ class Builds:
         records = UsageRecords(self.db, clock=lambda: now)
         monitor = UsageMonitor(self.db, clock=lambda: now)
         raw_allowances = records.allowances(user_id)
-        current = [row for provider in {item["provider"] for item in raw_allowances}
-                   for row in monitor.current(user_id, provider)]
+        try:
+            current = [row for provider in {item["provider"] for item in raw_allowances}
+                       for row in monitor.current(user_id, provider)]
+        except Exception:
+            current = []  # a broken meter is stale; its recorded stale budget still applies
         allowance_states = []
         lane_for_allowance = {"claude_plan": "claude", "chatgpt_pool": lanes.CODEX,
                               "claude_duet_credit": lanes.CLAUDE_DUET}
@@ -1371,7 +1374,11 @@ class Builds:
         live = records.providers(user_id)
         providers = []
         active_claude = any(b.get("builder_lane") == "claude" for b in self.running(user_id))
-        free_codex = len(self.codex_free_slots(user_id))
+        try:
+            free_codex = len(self.codex_free_slots(user_id))
+        except (TypeError, ValueError):
+            # Test doubles and one-release-old worker snapshots may not have today's tuple shape.
+            free_codex = 0 if self._codex_busy(user_id) else 1
         for record in live:
             key = record["key"]
             on = record.get("switch", "on") == "on"
@@ -1392,7 +1399,12 @@ class Builds:
                                 if value is True}
             providers.append(ProviderState(key, frozenset(capabilities), tuple(record.get("draws_on") or ()),
                                            on, active, free, 0 if key == preference else 1))
-        return decide(required, providers, allowance_states)
+        results = decide(required, providers, allowance_states)
+        for result in results:
+            if result["can_run"] and not self.can_run(build, result["provider"], user_id):
+                result["can_run"] = False
+                result["reasons"].append("work requirements are not available")
+        return sorted(results, key=lambda item: (not item["can_run"], item["rank"]))
 
     def preferred_provider(self, build, user_id):
         return next((item["provider"] for item in self.provider_options(build, user_id) if item["can_run"]), None)

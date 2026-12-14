@@ -323,7 +323,7 @@ class Studio213CodexFirstTests(unittest.TestCase):
         build = self.b.start(self.chats.create("no codex")["id"], "work", report_id=50, studio_start=True)
         self.assertEqual((build["status"], build["model"]), ("starting", "claude"))
 
-    def test_studio_213_idle_picker_can_fill_claude_after_codex_slots(self):
+    def test_studio_213_idle_picker_only_fills_a_free_codex_slot(self):
         self.assertTrue(self.b.idle_room(1))  # no Codex worker alive: Claude stays the fallback
         self.codex_up()
         self.assertTrue(self.b.idle_room(1))
