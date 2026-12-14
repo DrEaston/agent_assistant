@@ -73,7 +73,11 @@ class HeldMergeTests(unittest.TestCase):
         pull = held()
 
         def request(method, path, **kwargs):
-            return Response(data=[pull])
+            if path == "/pulls":
+                return Response(data=[pull])
+            if path == "/pulls/42":
+                return Response(data=pull)
+            return Response(data={"number": 9, "state": "closed", "merged": True})
 
         self.assertEqual(merges.sync(notify, 1, request), 1)
         item = next(item for item in notify.posted(1) if item["key"] == "merge:42")
@@ -83,11 +87,29 @@ class HeldMergeTests(unittest.TestCase):
         self.assertIn("Unblocks #81", item["body"])
         self.assertIn("merge:9", notify.done_keys)
 
-    def test_sync_does_not_close_an_ordinary_ready_to_merge_item(self):
+    def test_studio_231_sync_closes_merged_ordinary_ready_to_merge_item(self):
         notify = Notifications()
         notify.post(1, "studio", "merge:8", "Ready", kind="merge", url="https://github.com/example/pull/8")
 
-        merges.sync(notify, 1, lambda method, path, **kwargs: Response(data=[]))
+        def request(method, path, **kwargs):
+            if path == "/pulls":
+                return Response(data=[])
+            return Response(data={"number": 8, "state": "closed", "merged": True})
+
+        merges.sync(notify, 1, request)
+
+        self.assertIn("merge:8", notify.done_keys)
+
+    def test_sync_keeps_an_open_ordinary_ready_to_merge_item(self):
+        notify = Notifications()
+        notify.post(1, "studio", "merge:8", "Ready", kind="merge", url="https://github.com/example/pull/8")
+
+        def request(method, path, **kwargs):
+            if path == "/pulls":
+                return Response(data=[])
+            return Response(data={"number": 8, "state": "open", "merged": False})
+
+        merges.sync(notify, 1, request)
 
         self.assertNotIn("merge:8", notify.done_keys)
 

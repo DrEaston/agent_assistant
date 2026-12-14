@@ -105,6 +105,9 @@ def sync(notify, user_id, request=_request):
     for pull in pulls:
         posted += bool(post(notify, user_id, pull["number"], pull.get("title") or "Pull request",
                             _plain_words(pull), minutes=3, held=True, repo=REPO))
+    # Ready-to-merge notifications are not limited to held safety-workflow PRs. Reconcile every merge item here,
+    # on both the hourly tick and the page refresh, so an ordinary PR that automerge finished does not stay open.
+    watch(notify, user_id, state=lambda number, repo: _state(number, repo, request))
     for item in notify.posted(user_id):
         if (item.get("kind") == "merge" and str(item.get("url") or "").startswith("/apps/issues/merges/")
                 and int(item["key"].rsplit(":", 1)[1]) not in held):
@@ -175,8 +178,8 @@ def merge(number, request=_request, repo=REPO):
     return {"ok": True, "message": message}
 
 
-def _state(number, repo=REPO):
-    pr = pull(number, repo=repo)
+def _state(number, repo=REPO, request=_request):
+    pr = pull(number, request=request, repo=repo)
     return None if not pr else ("merged" if pr.get("merged") else pr.get("state"))
 
 
