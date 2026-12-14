@@ -2112,10 +2112,24 @@ class Builds:
         return out
 
     def failed_twice(self, report_id=None, project_id=None):
-        """The last two builds on this report or project both failed (a plan limit isn't a failure)."""
+        """The last two real attempts both failed (limits and intentional releases are not failures)."""
         column, value = ("report_id", report_id) if report_id else ("project_id", project_id)
-        rows = self._conn().execute(f"SELECT status, plan_limit FROM dieter_chat_builds WHERE {column} = ? "
-                                    "AND plan_limit = 0 ORDER BY id DESC LIMIT 2", (int(value),)).fetchall()
+        candidates = self._conn().execute(
+            f"SELECT status, plan_limit, progress FROM dieter_chat_builds WHERE {column} = ? "
+            "AND plan_limit = 0 ORDER BY id DESC", (int(value),)).fetchall()
+        rows = []
+        for row in candidates:
+            try:
+                progress = json.loads(row["progress"] or "[]")
+            except (TypeError, ValueError):
+                progress = []
+            released = any(isinstance(item, dict)
+                           and str(item.get("line") or "").startswith("Released:")
+                           for item in progress)
+            if not released:
+                rows.append(row)
+            if len(rows) == 2:
+                break
         return len(rows) == 2 and all(r["status"] == "failed" for r in rows)
 
     def _latest_for(self, column, value):

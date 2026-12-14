@@ -29,6 +29,8 @@ When Claude's plan is out, Codex (or any agent) can do a run by these same steps
    - Dieter code (Studio reports, Trainer V1, the capstone's code, the animation studio, the calcium imaging
      viewer): the usual way in CLAUDE.md: a branch, tests, a pull request, and you merge it
      once the `ci` check passes (CLAUDE.md, steps 4-5; the `automerge` workflow also merges it if you can't).
+     Except: never merge a pull request labelled `risk-high` or `hold` yourself, even when `gh pr merge` works;
+     leave it open for `automerge` (risk-high merges only after an independent review; CLAUDE.md, Merge risk).
      One pull request per run.
    - Research and writing (CCT, the OpenAI Residency, plans): the work is a note on the project
      (`assistant_add_project_note`) or a document in `docs/` through a pull request: findings with sources, a
@@ -83,6 +85,7 @@ instead of the four separate calls. At the start of a run on a project, call it 
   same For you question), saying exactly what to click and what it unblocks, so it reaches For
   you and Now with a push the same day. Don't end silently or retry in 1-minute builds.
 - Push straight to `main`, or merge a pull request before its `ci` check has passed.
+- Merge a pull request labelled `risk-high` or `hold` yourself (PR #538 was merged before its review on Dec 14).
 - Spend money, change cloud settings or secrets, delete data, or send anything to other people.
 - Change how a page looks or what gets saved unless he already said yes to that change (in a Studio report he wrote or
   asked for, a plan whose decisions for him he has answered, or an answer on the project). Otherwise ask.

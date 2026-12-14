@@ -9,8 +9,9 @@ from unittest import mock
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from database import Database
-from core.chat.builds import slot_identity as chat_slot_identity
+from database import Database, reset_current_user_id, set_current_user_id
+from core.chat.builds import Builds, slot_identity as chat_slot_identity
+from core.chat.store import ChatStore
 from core.usage_monitor import UsageMonitor, UsageRecords
 from core.usage_monitor.capabilities import CAPABILITIES
 from core.usage_monitor.records import SILENT_AFTER, freshness_for
@@ -116,6 +117,26 @@ class Studio216RecordTests(Base):
         self.assertEqual(2 * 3600, freshness_for("anthropic")["weekly"])
         self.assertEqual(86400, freshness_for("anthropic")["credits"])
 
+    def test_studio_216_retires_legacy_claude_pool_labels_but_keeps_both_windows(self):
+        monitor = UsageMonitor(self.db, clock=lambda: self.now)
+        rolling = dict(self.claude_reading(NOW - 60), period_kind="rolling",
+                       product_pool="Claude chat", reset_at=NOW + 3600)
+        weekly = dict(self.claude_reading(NOW - 30), product_pool="Claude Code")
+        self.assertEqual("Claude plan", monitor.record_snapshot(1, rolling)["product_pool"])
+        self.assertEqual("Claude plan", monitor.record_snapshot(1, weekly)["product_pool"])
+        current = monitor.current(1, "anthropic")
+        self.assertEqual({"rolling", "weekly"}, {row["period_kind"] for row in current})
+        self.assertEqual({"Claude plan"}, {row["product_pool"] for row in current})
+        self.assertEqual("Claude plan", CAPABILITIES["anthropic"]["products"]["claude_chat"]["label"])
+        self.assertEqual("Claude plan", CAPABILITIES["anthropic"]["products"]["claude_code"]["label"])
+
+    def test_studio_216_old_saved_claude_pool_label_is_presented_as_the_shared_plan(self):
+        monitor = UsageMonitor(self.db, clock=lambda: self.now)
+        saved = monitor.record_snapshot(1, self.claude_reading(NOW - 60))
+        self.db.connect().execute("UPDATE usage_snapshots SET product_pool='Claude Code' WHERE id=?",
+                                  [saved["id"]])
+        self.assertEqual("Claude plan", monitor.current(1, "anthropic")[0]["product_pool"])
+
 
 class Studio216SilentMeterTests(Base):
     def test_studio_216_quiet_meter_posts_one_push_and_a_reading_clears_it(self):
@@ -195,10 +216,53 @@ class Studio216SilentMeterTests(Base):
         self.assertEqual(1, len(result["posted"]))
         self.assertIn("sign-in expired", notifier.posts[0]["body"])
 
-    def test_studio_216_meter_that_never_reported_is_not_watched(self):
+    def test_studio_216_meter_that_never_attempted_is_not_watched(self):
         notifier = FakeNotifier()
         self.assertEqual({"posted": [], "cleared": []}, self.records.check_silent_meters(1, notifier))
         self.assertEqual([], notifier.posts)
+
+    def test_studio_216_meter_with_attempts_but_no_first_reading_alerts_after_grace(self):
+        notifier = FakeNotifier()
+        self.records.allowances(1)
+        monitor = UsageMonitor(self.db, clock=lambda: self.now)
+        monitor.record_refresh_failure(1, "anthropic", "claude_oauth_usage", "reader stopped")
+        self.now += SILENT_AFTER - 1
+        self.assertEqual([], self.records.check_silent_meters(1, notifier)["posted"])
+        self.now += 2
+        result = self.records.check_silent_meters(1, notifier)
+        self.assertEqual(1, len(result["posted"]))
+        self.assertIn("has not sent its first reading", notifier.posts[0]["body"])
+        self.assertIn("reader stopped", notifier.posts[0]["body"])
+
+
+class Studio216ReleasedBuildTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        self.temp.close()
+        self.db = Database(self.temp.name)
+        self.db.init()
+        self.token = set_current_user_id(1)
+        self.chats = ChatStore(self.db)
+        self.builds = Builds(self.db, self.chats, dispatch=lambda build_id: None)
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        os.unlink(self.temp.name)
+
+    def test_studio_216_intentional_duet_releases_do_not_trip_failed_twice(self):
+        for reason in ("nothing to build while review waits", "prerequisite goes first"):
+            build = self.builds.start(self.chats.create("Studio 216")["id"], "work", report_id=216)
+            self.builds._set(build["id"], status="working", builder_lane="claude_duet",
+                             claimed_by_worker="duet", lease_token="lease", lease_until=time.time() + 60)
+            self.assertTrue(self.builds.duet_release(build["id"], "lease", "duet", reason))
+        self.assertFalse(self.builds.failed_twice(report_id=216))
+
+        for _ in range(2):
+            build = self.builds.start(self.chats.create("Studio 216")["id"], "work", report_id=216)
+            self.builds._set(build["id"], status="failed")
+        self.assertTrue(self.builds.failed_twice(report_id=216))
 
 
 class Studio216PageTests(Base):
