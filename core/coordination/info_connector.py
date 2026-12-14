@@ -98,8 +98,17 @@ def claim(args):
 def acknowledge(args):
     def run():
         role = coord._acting_role(args, "role")
-        request = _store().acknowledge(whole_number(args.get("request_id"), "request_id"), role,
-                                       args.get("worker_id") or "")
+        request_id = whole_number(args.get("request_id"), "request_id")
+        request = _store().acknowledge(request_id, role, args.get("worker_id") or "")
+        # The inbox pointer and the request are one delivery. Clear the pointer too, or its independent overdue
+        # check can falsely tell Curtis that an already-acknowledged request was ignored.
+        coordination = coord._store()
+        message, _ = coordination.post(request["sender_role"], role, "message",
+                                       f"Information request #{request_id}",
+                                       dedup_key=f"info-request-{request_id}-{role}", sender_id="info-requests")
+        if message["status"] == "open":
+            coordination.set_status(message["id"], "acknowledged", role, args.get("worker_id") or "",
+                                    "information request delivery acknowledged")
         return {"request": _brief(request)}
     return coord._call(run)
 
