@@ -1,0 +1,28 @@
+# Labels and queues high-risk work as soon as a pull request opens or changes, while ci is still running.
+name: risk-label
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  label:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      DIETER_BUILD_TOKEN: ${{ secrets.DIETER_BUILD_TOKEN }}
+    steps:
+      # pull_request_target runs trusted main, never code from the pull request.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Label risk and queue review
+        run: python .github/scripts/risk_gate.py check "${{ github.event.pull_request.number }}" "${{ github.event.pull_request.head.sha }}" || true

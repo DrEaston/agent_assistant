@@ -638,6 +638,14 @@ def tick(user_id):
     from . import health
 
     try:
+        from core.chat import builds as chat_builds
+        from core.chat import routes as chat_routes
+
+        chat_routes.builds().sync_github_pulls(user_id, chat_builds.all_pull_requests())
+    except Exception as exc:
+        print(f"Warning: pull request state could not sync: {type(exc).__name__}")
+
+    try:
         health.run_due_checks(store())
     except Exception as exc:
         print(f"Warning: health checks could not run: {type(exc).__name__}")

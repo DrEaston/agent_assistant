@@ -1110,7 +1110,14 @@ class Builds:
             return []
         holders = self._holders(user_id)
         if exclude:
+            excluded = self._row(exclude)
             holders.pop(int(exclude), None)
+            # A continuation build works on the same branch and pull request. Its predecessor's claims protect
+            # that work from everybody else, but must not deadlock the continuation itself.
+            if excluded and excluded.get("work_id"):
+                for holder in list(holders):
+                    if (self._row(holder) or {}).get("work_id") == excluded["work_id"]:
+                        holders.pop(holder, None)
         return self.claims.conflicts(claims, holders)
 
     def declare_claims(self, build_id, claims):
