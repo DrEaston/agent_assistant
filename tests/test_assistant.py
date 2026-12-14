@@ -154,7 +154,7 @@ class AssistantTests(unittest.TestCase):
         weekly = [r for r in rows if r["product"] == "claude_code" and r["period_kind"] == "weekly"]
         self.assertEqual(1, len(weekly))
         self.assertEqual("allowance", weekly[0]["usage_kind"])
-        self.assertEqual("Claude Code", weekly[0]["product_pool"])
+        self.assertEqual("Claude plan", weekly[0]["product_pool"])
         self.assertEqual(10, weekly[0]["remaining_percent"])
         # 10% left with ~6 of 7 days to go is ahead of pace, so Claude's pacing now holds builds back.
         self.assertFalse(Builds(self.db, None).claude_on_weekly_pace(self.user_id))

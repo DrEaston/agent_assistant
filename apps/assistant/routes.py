@@ -315,7 +315,7 @@ def assistant_usage_page(request: Request):
         readings = [row for row in monitor.current(user_id, provider)
                     if row["freshness"] == "current" and row["product"] != "claude_duet"]
         if provider == "anthropic":
-            # Claude chat and Claude Code consume the same plan. A source may report both, so keep only the
+            # Claude sources consume the same plan. A source may report both, so keep only the
             # newest reading for each shared plan window instead of showing two apparent allowances.
             shared = {}
             other = []
@@ -354,7 +354,7 @@ def assistant_usage_page(request: Request):
 # reading Claude's weekly pacing reads (core/chat/builds.py claude_on_weekly_pace); the pool labels match the
 # PC collector's (scripts/collect_ai_usage.py), so a typed reading and an automatic one land on the same card.
 QUICK_READINGS = {
-    "anthropic": {"label": "Claude", "product": "claude_code", "product_pool": "Claude Code",
+    "anthropic": {"label": "Claude", "product": "claude_code", "product_pool": "Claude plan",
                   "reset": (1, "13:00"),  # Tuesday 1:00 pm
                   "hint": "From Claude's Usage screen or Claude Code /usage: the weekly limit."},
     "openai": {"label": "Codex", "product": "shared_agent_pool", "product_pool": "Codex shared pool",

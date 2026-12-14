@@ -117,6 +117,26 @@ class Studio216RecordTests(Base):
         self.assertEqual(2 * 3600, freshness_for("anthropic")["weekly"])
         self.assertEqual(86400, freshness_for("anthropic")["credits"])
 
+    def test_studio_216_retires_legacy_claude_pool_labels_but_keeps_both_windows(self):
+        monitor = UsageMonitor(self.db, clock=lambda: self.now)
+        rolling = dict(self.claude_reading(NOW - 60), period_kind="rolling",
+                       product_pool="Claude chat", reset_at=NOW + 3600)
+        weekly = dict(self.claude_reading(NOW - 30), product_pool="Claude Code")
+        self.assertEqual("Claude plan", monitor.record_snapshot(1, rolling)["product_pool"])
+        self.assertEqual("Claude plan", monitor.record_snapshot(1, weekly)["product_pool"])
+        current = monitor.current(1, "anthropic")
+        self.assertEqual({"rolling", "weekly"}, {row["period_kind"] for row in current})
+        self.assertEqual({"Claude plan"}, {row["product_pool"] for row in current})
+        self.assertEqual("Claude plan", CAPABILITIES["anthropic"]["products"]["claude_chat"]["label"])
+        self.assertEqual("Claude plan", CAPABILITIES["anthropic"]["products"]["claude_code"]["label"])
+
+    def test_studio_216_old_saved_claude_pool_label_is_presented_as_the_shared_plan(self):
+        monitor = UsageMonitor(self.db, clock=lambda: self.now)
+        saved = monitor.record_snapshot(1, self.claude_reading(NOW - 60))
+        self.db.connect().execute("UPDATE usage_snapshots SET product_pool='Claude Code' WHERE id=?",
+                                  [saved["id"]])
+        self.assertEqual("Claude plan", monitor.current(1, "anthropic")[0]["product_pool"])
+
 
 class Studio216SilentMeterTests(Base):
     def test_studio_216_quiet_meter_posts_one_push_and_a_reading_clears_it(self):
