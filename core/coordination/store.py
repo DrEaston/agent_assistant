@@ -23,7 +23,7 @@ RECIPIENTS = ROLES + ("all",)
 KINDS = ("finding", "message", "escalation")
 SEVERITIES = ("low", "medium", "high", "urgent")
 PROMOTER = "claude"  # the agreed promotion owner
-WAKE_SECONDS = {"claude": 5 * 60, "codex": 2 * 60, "duet": 65 * 60, "chatgpt": 65 * 60}
+WAKE_SECONDS = {"claude": 5 * 60, "codex": 2 * 60, "duet": 65 * 60, "chatgpt": 3 * 60 * 60 + 15 * 60}
 BACKUP_ORDER = ("codex", "claude", "chatgpt", "duet")
 TEAM_POLICY_V1 = """Agent coordination is the primary operational channel; project #20 is historical evidence and fallback.
 Each agent has one lasting inbox identity: chatgpt, claude, codex or duet.
@@ -449,8 +449,14 @@ class CoordinationStore:
         redeliver_before = time.time() - WAKE_SECONDS[role]
         sql = (f"SELECT {select} FROM coord_messages WHERE user_id=? AND "
                "(id>? OR (status IN ('open','owner_named') AND COALESCE(last_delivered_at,0)<?)) "
-               "AND recipient_role IN (?, 'all') AND sender_role<>? ORDER BY id")
-        params = [user, after, redeliver_before, role, role]
+               "AND (recipient_role IN (?, 'all') OR (kind='escalation' AND backup_role=? AND "
+               "status='owner_named' AND created_at < ? - CASE owner_role "
+               "WHEN 'claude' THEN ? WHEN 'codex' THEN ? WHEN 'duet' THEN ? WHEN 'chatgpt' THEN ? END)) "
+               "AND sender_role<>? ORDER BY id")
+        # A backup sees an untouched escalation after the owner's own wake window. This is deliberately based on
+        # creation time: a paused owner never reads it, so last_delivered_at remains NULL.
+        params = [user, after, redeliver_before, role, role, time.time(), WAKE_SECONDS["claude"],
+                  WAKE_SECONDS["codex"], WAKE_SECONDS["duet"], WAKE_SECONDS["chatgpt"], role]
         if limit:
             sql += " LIMIT ?"
             params.append(int(limit))
@@ -480,15 +486,22 @@ class CoordinationStore:
         """Unacknowledged deliveries whose owner window elapsed; first retry, then surface to Curtis."""
         now = float(now or time.time())
         rows = self._conn().execute(
-            "SELECT * FROM coord_messages WHERE status IN ('open','owner_named') AND last_delivered_at IS NOT NULL "
-            "AND curtis_notified_at IS NULL ORDER BY last_delivered_at").fetchall()
+            "SELECT * FROM coord_messages WHERE status IN ('open','owner_named') "
+            "AND curtis_notified_at IS NULL ORDER BY COALESCE(last_delivered_at,created_at)").fetchall()
         due = []
         for row in rows:
             item = self._shape(row)
             role = item["owner_role"] or item["recipient_role"]
-            if role not in WAKE_SECONDS or now - item["last_delivered_at"] < WAKE_SECONDS[role]:
+            last_attempt = item["last_delivered_at"] or item["created_at"]
+            if role not in WAKE_SECONDS or now - last_attempt < WAKE_SECONDS[role]:
                 continue
             if item["delivery_count"] < 2:
+                # Posting is the first delivery opportunity even when a paused owner never polls. Record this
+                # retry so the next elapsed window escalates to Curtis instead of returning "redeliver" forever.
+                retry_count = max(2, item["delivery_count"] + 1)
+                self._conn().execute(
+                    "UPDATE coord_messages SET last_delivered_at=?,delivery_count=? WHERE id=?",
+                    (now, retry_count, item["id"]))
                 due.append(dict(item, action="redeliver"))
             else:
                 self._conn().execute("UPDATE coord_messages SET curtis_notified_at=? WHERE id=?", (now, item["id"]))

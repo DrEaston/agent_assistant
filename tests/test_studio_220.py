@@ -59,6 +59,27 @@ class Studio220CoordinationTests(unittest.TestCase):
         self.assertEqual("notify_curtis", due[0]["action"])
         self.assertIsNotNone(self.store.message(message["id"])["curtis_notified_at"])
 
+    def test_studio_220_never_read_escalation_becomes_overdue(self):
+        message, _ = self.store.post("chatgpt", "claude", "escalation", "Paused owner", dedup_key="never-read")
+        old = time.time() - WAKE_SECONDS["claude"] - 1
+        self.db.connect().execute("UPDATE coord_messages SET created_at=? WHERE id=?", (old, message["id"]))
+        due = self.store.overdue()
+        self.assertEqual([(message["id"], "redeliver")], [(item["id"], item["action"]) for item in due])
+        retried = self.store.message(message["id"])
+        self.assertEqual(2, retried["delivery_count"])
+        self.assertIsNotNone(retried["last_delivered_at"])
+        due = self.store.overdue(now=retried["last_delivered_at"] + WAKE_SECONDS["claude"] + 1)
+        self.assertEqual("notify_curtis", due[0]["action"])
+
+    def test_studio_220_paused_owner_escalation_reaches_backup(self):
+        message, _ = self.store.post("chatgpt", "claude", "escalation", "Paused owner", dedup_key="backup")
+        old = time.time() - max(WAKE_SECONDS.values()) - 1
+        self.db.connect().execute("UPDATE coord_messages SET created_at=? WHERE id=?", (old, message["id"]))
+        inbox = self.store.read_unread("codex")
+        self.assertEqual([message["id"]], [item["id"] for item in inbox])
+        taken = self.store.set_status(message["id"], "acknowledged", "codex")
+        self.assertEqual(("acknowledged", "codex"), (taken["status"], taken["owner_role"]))
+
 
 if __name__ == "__main__":
     unittest.main()
