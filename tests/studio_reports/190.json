@@ -1,0 +1,17 @@
+{
+  "report": 190,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_189.Studio189StoredTests.test_studio_189_every_watch_run_gets_a_row_and_strava_copies_are_left_out",
+    "tests.test_studio_189.Studio189StoredTests.test_studio_189_rebuild_is_repeatable_and_strava_anchors_are_not_used",
+    "tests.test_studio_189.Studio189StoredTests.test_studio_189_stale_after_a_new_run_and_tool_is_read_only",
+    "tests.test_studio_189.Studio189StoredTests.test_studio_189_warning_flags_a_big_session_after_easy_weeks",
+    "tests.test_studio_190.Studio190NarrativeTests.test_studio_190_every_written_file_is_marked_private",
+    "tests.test_studio_190.Studio190NarrativeTests.test_studio_190_interval_is_fisher_z_and_needs_four_pairs",
+    "tests.test_studio_190.Studio190NarrativeTests.test_studio_190_render_fills_sample_sizes_intervals_and_keeps_strava_as_history",
+    "tests.test_studio_190.Studio190NarrativeTests.test_studio_190_synthetic_checks_run_the_frozen_detector_tests",
+    "tests.test_studio_190.Studio190NarrativeTests.test_studio_190_template_is_safe_to_commit_and_has_every_placeholder",
+    "tests.test_studio_190.Studio190StoredTests.test_studio_190_build_uses_watch_runs_only_and_leaves_the_database_alone",
+    "tests.test_studio_190.Studio190StoredTests.test_studio_190_empty_database_still_renders"
+  ]
+}

@@ -308,6 +308,95 @@ def codex_checkin(capabilities: dict = Body(default={}), x_dieter_build: str = H
     return builds().codex_work(capabilities)
 
 
+@router.post("/chat/api/codex/probe")
+def codex_probe(x_dieter_build: str = Header("")):
+    """A freshly installed PC worker checks it can reach Dieter before it replaces the old one (Studio #200). Unlike a
+    check-in it records nothing and never hands out a build."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    return {"ok": True, "slots_setting": builds().codex_slots_wanted()}
+
+
+@router.post("/chat/api/main-test-failure")
+def main_test_failure(payload: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """A failed deploy gate tells Curtis and every agent what landed after the last green main."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    sha = str(payload.get("sha") or "").strip()[:40]
+    run_id = str(payload.get("run_id") or "").strip()[:30]
+    merges = [" ".join(str(item).split())[:200] for item in payload.get("merges", [])
+              if str(item).strip()][:20]
+    if not sha or not run_id:
+        return JSONResponse({"error": "sha and run_id are required."}, status_code=422)
+    body = "Main failed its full test suite. Deploy was held. Merges since the last green main: " + \
+           ("; ".join(merges) if merges else "none found")
+    conn = _setup["db"].connect()
+    users = [row[0] for row in conn.execute("SELECT id FROM users WHERE role = 'admin'").fetchall()]
+    from database import reset_current_user_id, set_current_user_id
+    from core.coordination.store import CoordinationStore
+    from core.notify import routes as notify_routes
+    for user_id in users:
+        token = set_current_user_id(user_id)
+        try:
+            key = f"main-test-failure:{sha}"
+            notify_routes.store().post(user_id, "studio", key, "Main tests failed; deploy held",
+                                       url=f"https://github.com/DrEaston/agent_assistant/actions/runs/{run_id}",
+                                       body=body, kind="build-failure", push=True)
+            CoordinationStore(_setup["db"]).post(
+                "codex", "all", "escalation", "Main tests failed; deploy held", body=body,
+                severity="urgent", evidence=[f"https://github.com/DrEaston/agent_assistant/actions/runs/{run_id}"],
+                related_report_id=223, dedup_key=key, sender_id="deploy-gate")
+        finally:
+            reset_current_user_id(token)
+    return {"ok": True, "notified": len(users)}
+
+
+@router.post("/chat/api/pr-merge-check")
+def pr_merge_check(payload: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """May this pull request's head commit merge? (Studio #224, docs/merge_risk_plan.md). The automerge workflow sends
+    the risk from .github/scripts/merge_risk.py; low and normal merge on green, high needs a passing independent
+    review of that exact commit. A high one waiting 4 hours for review goes to Curtis once."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    from core.coordination.pr_reviews import PRReviews
+    from core.coordination.store import Invalid
+    reasons = payload.get("reasons") if isinstance(payload.get("reasons"), list) else []
+    try:
+        result = PRReviews(_setup["db"]).check(
+            payload.get("pr"), payload.get("head_sha"), payload.get("risk"), reasons,
+            payload.get("diff_fingerprint"), payload.get("parents"))
+    except Invalid as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    if result["overdue"]:
+        _review_overdue(result)
+    return result
+
+
+def _review_overdue(result):
+    """One push to Curtis and one escalation per head commit when no independent review came in 4 hours."""
+    pr, sha = result["pr"], result["head_sha"]
+    url = f"https://github.com/DrEaston/agent_assistant/pull/{pr}"
+    body = (f"Pull request #{pr} is high risk ({'; '.join(result['reasons'])[:300]}) and has waited 4 hours for an "
+            "independent review. It won't merge by itself.")
+    conn = _setup["db"].connect()
+    users = [row[0] for row in conn.execute("SELECT id FROM users WHERE role = 'admin'").fetchall()]
+    from database import reset_current_user_id, set_current_user_id
+    from core.coordination.store import CoordinationStore
+    from core.notify import routes as notify_routes
+    for user_id in users:
+        token = set_current_user_id(user_id)
+        try:
+            key = f"pr-review-overdue:{pr}:{sha}"
+            notify_routes.store().post(user_id, "studio", key, f"Pull request #{pr} waits for review", url=url,
+                                       body=body, kind="build-failure", push=True)
+            CoordinationStore(_setup["db"]).post(
+                "claude", "all", "escalation", f"Pull request #{pr} waits for independent review", body=body,
+                severity="high", evidence=[url], related_report_id=result.get("report_id"), dedup_key=key,
+                sender_id="merge-check")
+        finally:
+            reset_current_user_id(token)
+
+
 def _lost(build_id, body=None, worker="", attempt=""):
     """409 when the calling Codex attempt no longer owns this build (Studio #180): it was taken back after its worker
     went quiet, or another slot has it. The worker stops on this answer without changing anything."""
@@ -626,7 +715,14 @@ def sweep_idle(user_id):
         token = set_current_user_id(user_id)
         try:
             reports = issues_routes.idle_reports()
-            projects = project_builds.idle_projects(assistant_routes.board_store())
+            board = assistant_routes.board_store()
+            projects = project_builds.idle_projects(board)
+            try:  # Studio #203 phase 4: non-code projects get research tasks, not builds
+                from core.coordination import research_connector
+
+                project_builds.file_research_tasks(board, research_connector.records())
+            except Exception as exc:
+                _log("always on (research tasks)", exc)
         finally:
             reset_current_user_id(token)
 
@@ -703,10 +799,7 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
     if isinstance(body.get("ask"), dict):
         ok = builds().ask(build_id, body["ask"].get("question"), body["ask"].get("options"))
         return {"ok": ok}
-    try:
-        number = int(body.get("pull_request") or 0) or None
-    except (TypeError, ValueError):
-        number = None
+    number = chat_builds.pr_number(body.get("pull_request"))  # a number, "#482" or a link (Studio #197)
     row = builds()._row(build_id) or {}
     if any(key in body for key in ("plan_phases", "phases_completed", "next_phase")):
         phase_error = builds().record_phase_reply(
@@ -723,6 +816,11 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            completed=any(key in body for key in ("reply", "report_status", "project")),
                            worker_id=body.get("worker_id") or x_dieter_worker,
                            attempt=body.get("attempt") or x_dieter_attempt)
+    if done and body.get("runner_model"):
+        # Every runner reports the model that ran when it finishes (Studio #215): Codex learns it only from its own
+        # run, after the check-in that claimed the build.
+        lane = row.get("builder_lane") or ("codex" if row.get("model") == "codex" else "claude")
+        builds().record_runner(build_id, lane, body.get("runner_model"))
     if done and number:
         # The runner reports its pull request before it waits for CI. Create held build-system merge items in
         # this request; Cloud Run may not receive another request until the hourly backstop sweep.

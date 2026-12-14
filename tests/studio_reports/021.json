@@ -1,0 +1,7 @@
+{
+  "report": 21,
+  "kind": "test",
+  "tests": [
+    "tests.test_scheduler_notes.SchedulerNoteChecklistTests.test_studio_021_make_checklist_uses_only_nested_leaf_bullets"
+  ]
+}

@@ -28,7 +28,8 @@ class BuildPromptTests(unittest.TestCase):
         for path in (ROOT / "docs/build_prompt.md", ROOT / "docs/claude_runs.md"):
             text = path.read_text()
             self.assertIn("test_studio_NNN_", text, path)
-            self.assertIn("tests/studio_regressions.json", text, path)
+            self.assertIn("tests/studio_reports/NNN.json", text, path)
+            self.assertNotIn("tests/studio_regressions.json", text, path)
             self.assertIn("not_testable", text, path)
 
     def test_the_claude_workflow_follows_the_shared_prompt(self):

@@ -31,6 +31,10 @@ class AlwaysOnTests(unittest.TestCase):
             "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
             "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
             "remaining_percent": 100, "reset_at": now + 7 * 86400})
+        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
+            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
+            "usage_kind": "allowance", "period_kind": "rolling", "product_pool": "Claude Code",
+            "remaining_percent": 100, "reset_at": now + 5 * 3600})
         self.log, self.areas = [], {}
 
     def tearDown(self):
@@ -170,6 +174,8 @@ class AlwaysOnTests(unittest.TestCase):
                 self.pick(projects=[{"id": 1, "name": "P"}])
                 for b in list(self.builds.running(1)):
                     self.builds.update(b["id"], reply="Done.")
+                    # earlier today, not this hour: Studio #211's hourly stop isn't what this tests
+                    self.builds._set(b["id"], created_at=time.time() - 3700)
         self.assertEqual(self.log.count(("project", 1)), chat_builds.IDLE_PER_PROJECT_DAY)
 
     def test_credits_reminder_can_be_dismissed(self):

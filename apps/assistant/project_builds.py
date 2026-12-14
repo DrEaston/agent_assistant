@@ -14,6 +14,9 @@ def start_after_answer(project, asked, answer):
         from . import other_repos, routes as assistant_routes
 
         executive.record_approval(assistant_routes._db(), "project", project["id"], "answered")
+        if non_code(project.get("description")):  # Studio #203: no builds; Always on files its research task
+            return {"started": False, "queued": False,
+                    "say": "Saved. This project doesn't take software builds, so its next step goes to the research lane."}
 
         try:
             repo = other_repos.repo_of(assistant_routes.repo_store().lives_in(project["id"]))
@@ -118,6 +121,41 @@ def actionable_action(actions, today=None):
     return None
 
 
+# Studio #203 phase 4: a project whose own description says it isn't software work never gets a build from Always
+# on. Its next action becomes a research task for the research lane (core/coordination/research.py) instead.
+_NON_CODE = re.compile(
+    r"\bnon-code\b|\bnot (?:a )?(?:studio )?build work\b|\bno (?:studio |software )?builds\b|"
+    r"\b(?:do not|don't|never) (?:submit to studio or )?(?:initiate|start|launch|run) (?:any )?(?:software |studio )?builds?\b",
+    re.IGNORECASE)
+# An action that needs Curtis himself (his car, accounts, a purchase, a call, a measurement) stays with him: the
+# research lane refuses it, so it isn't filed.
+_NEEDS_HIM = re.compile(
+    r"\b(buy|purchase|order|pay|book|call|phone|email|e-mail|text|message|contact|visit|drive|test drive|sign|"
+    r"register|file|submit|measure|inspect|install|replace|remove|reset|unplug|plug|disassemble|take apart|"
+    r"bring|take (?:it|the car)|dealer|dealership|vin|mechanic|shop appointment)\b", re.IGNORECASE)
+RESEARCH_SENDER = ("claude", "always-on")
+
+
+def project_description(board, project_id):
+    """The project's own description ('' when it can't be read)."""
+    try:
+        row = board.db.get_project_by_id(project_id)
+        text = dict(row).get("description") if row else ""
+    except Exception:
+        return ""
+    return text if isinstance(text, str) else ""
+
+
+def non_code(description):
+    """True when a project's description says it takes no software builds ("Non-code ...", "no Studio builds",
+    "do not initiate software builds", "not Studio build work")."""
+    return bool(_NON_CODE.search(str(description or "")))
+
+
+def needs_him(action):
+    return bool(_NEEDS_HIM.search(str(action or "")))
+
+
 def idle_projects(board):
     """Projects the always-on picker may start, in order ([{id, name, note}]): the ones waiting on Claude (he
     answered), then the ready ones (nobody) that have a next action. Never one waiting on him. A project whose work
@@ -127,6 +165,8 @@ def idle_projects(board):
 
     out = []
     for p in board.panels():
+        if non_code(project_description(board, p["id"])):
+            continue  # Studio #203: research goes to the research lane (file_research_tasks), never a build
         repo = ""
         if str(p.get("lives_in") or "").startswith("local:"):
             if p["lives_in"].partition(":")[2].lower() not in {
@@ -143,6 +183,40 @@ def idle_projects(board):
                         "note": action["action"] if action else p["waiting_note"],
                         "action_id": action.get("id") if action else None, "repo": repo,
                         "lives_in": p.get("lives_in") or "dieter", "waiting": p["waiting_on"]})
+    return out
+
+
+def file_research_tasks(board, records):
+    """Always on's part for non-code projects (Studio #203 phase 4): each one not waiting on him gets its next
+    assistant action filed once as a research task (the dedup key is project:action, so a later sweep files nothing
+    new). Actions that need him stay with him. Returns [{project_id, action, request_id, created}]. Never raises."""
+    out = []
+    if records is None:
+        return out
+    try:
+        panels = board.panels()
+    except Exception:
+        return out
+    for p in panels:
+        try:
+            if p.get("waiting_on") == "you" or not non_code(project_description(board, p["id"])):
+                continue
+            action = actionable_action(p.get("actions") or ([p.get("next")] if p.get("next") else []))
+            if not action or needs_him(action["action"]):
+                continue
+            task, created = records.create_task(
+                RESEARCH_SENDER[0], p["id"], action["action"], sender_id=RESEARCH_SENDER[1],
+                context=f"Next action on project #{int(p['id'])} ({_clean(p.get('name'), 120)}), a non-code "
+                        "project: research it, don't build.")
+            out.append({"project_id": p["id"], "action": action["action"], "request_id": task["id"],
+                        "created": created})
+        except Exception as exc:
+            try:
+                from core import errors
+
+                errors.record("always on (research task)", exc)
+            except Exception:
+                pass
     return out
 
 

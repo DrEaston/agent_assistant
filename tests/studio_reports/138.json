@@ -1,0 +1,9 @@
+{
+  "report": 138,
+  "kind": "test",
+  "tests": [
+    "tests.test_runner_handoff.RunnerHandoffTests.test_studio_138_build_notes_do_not_wake_an_empty_project",
+    "tests.test_project_builds.ProjectBuildTests.test_studio_138_picker_skips_dated_and_human_only_actions",
+    "tests.test_health_checks.HealthCheckTests.test_studio_138_restart_loop_names_empty_project_runs"
+  ]
+}

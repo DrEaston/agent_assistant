@@ -1,0 +1,7 @@
+{
+  "report": 106,
+  "kind": "test",
+  "tests": [
+    "tests.test_notify_push.PushPageTests.test_studio_106_notification_click_resolves_urls_on_the_origin"
+  ]
+}

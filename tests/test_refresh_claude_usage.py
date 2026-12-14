@@ -11,9 +11,14 @@ class ClaudeUsageRefreshTests(unittest.TestCase):
     @staticmethod
     def response():
         response = mock.MagicMock()
-        response.__enter__.return_value.read.return_value = json.dumps({
-            "five_hour": {"utilization": 10}, "seven_day": {"utilization": 20},
-        }).encode()
+        entered = response.__enter__.return_value
+        entered.read.return_value = b'{"content": []}'
+        entered.headers = {
+            "anthropic-ratelimit-unified-5h-utilization": "0.10",
+            "anthropic-ratelimit-unified-5h-reset": "21000",
+            "anthropic-ratelimit-unified-7d-utilization": "0.20",
+            "anthropic-ratelimit-unified-7d-reset": "22000",
+        }
         return response
 
     def test_studio_112_fresh_reading_skips_claude(self):
@@ -38,10 +43,14 @@ class ClaudeUsageRefreshTests(unittest.TestCase):
         self.assertEqual(0, result)
         request = opener.call_args.args[0]
         self.assertEqual("Bearer secret", request.headers["Authorization"])
+        self.assertEqual("POST", request.get_method())
+        self.assertEqual("claude-code/2.1", request.headers["User-agent"])
 
     def test_missing_unattended_credential_does_not_start_claude(self):
         runner = mock.Mock()
-        result = refresh_claude_usage.refresh(now=20_000, state_path="missing",
-                                              token_loader=lambda: "", runner=runner)
+        with tempfile.TemporaryDirectory() as folder:
+            result = refresh_claude_usage.refresh(now=20_000, state_path=Path(folder) / "state.json",
+                                                  token_loader=lambda: "", runner=runner,
+                                                  failure_sender=mock.Mock())
         self.assertEqual(1, result)
         runner.assert_not_called()

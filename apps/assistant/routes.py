@@ -6,6 +6,7 @@ forms are still in api.py; move them here when you touch them.
 
 import os
 import re
+import time
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Form, HTTPException, Request
@@ -48,6 +49,46 @@ def usage_monitor():
     from core.notify import routes as notify_routes
 
     return UsageMonitor(_db(), notifier=notify_routes.store())
+
+
+def usage_records():
+    from core.usage_monitor import UsageRecords
+
+    return UsageRecords(_db())
+
+
+def usage_records_view(user_id, monitor=None):
+    """Allowance and runner records with today's live settings (Studio #216). Never stops the page loading."""
+    try:
+        from core.chat import routes as chat_routes
+        builds = chat_routes.builds()
+    except Exception:
+        builds = None
+    try:
+        return usage_records().view(user_id, builds=builds, monitor=monitor)
+    except Exception as exc:
+        print(f"Warning: the allowance records couldn't load: {type(exc).__name__}")
+        return None
+
+
+def usage_tick(user_id):
+    """Hourly usage and agent-delivery checks that surface on For you and Now."""
+    from core.coordination.store import CoordinationStore
+    from core.notify import routes as notify_routes
+
+    notifier = notify_routes.store()
+    usage_records().check_silent_meters(user_id, notifier)
+    for message in CoordinationStore(_db()).overdue():
+        if message["action"] != "notify_curtis":
+            continue
+        waited = int((time.time() - message["last_delivered_at"]) / 60)
+        notifier.post(
+            user_id, "studio", f"coord-unanswered:{message['id']}",
+            f"Agent message #{message['id']} has no answer",
+            url="/apps/issues/now",
+            body=(f"{message['owner_role']} and backup {message['backup_role']} did not acknowledge "
+                  f"{message['title']} after {waited} minutes and a redelivery."),
+            kind="coordination", push=True)
 
 
 def _usage_view(row):
@@ -254,6 +295,16 @@ def assistant_reading_page(request: Request, show: str = ""):
                               suggestions=store.suggestions())
 
 
+def _claude_code_notice(monitor, user_id):
+    """The Claude Code reading's age, or plainly why it is not current (Studio #213)."""
+    status = monitor.claude_code_status(user_id)
+    if status["fresh"]:
+        minutes = int(status["age_seconds"]) // 60
+        age = "just now" if minutes < 1 else f"{minutes} min ago" if minutes < 120 else f"{minutes // 60} h ago"
+        return {"fresh": True, "text": f"Claude Code reading is current (read {age})."}
+    return {"fresh": False, "text": f"Claude Code reading is not current. {status['reason']}"}
+
+
 @router.get("/apps/assistant/usage")
 def assistant_usage_page(request: Request):
     monitor = usage_monitor()
@@ -293,7 +344,9 @@ def assistant_usage_page(request: Request):
         groups.append({"label": "Claude Duet credit", "readings": [_usage_view(row) for row in duet]})
     else:
         missing.append("Claude Duet credit")
-    return pages.usage_page(providers=groups, capabilities={}, missing=missing)
+    return pages.usage_page(providers=groups, capabilities={}, missing=missing,
+                            claude_code=_claude_code_notice(monitor, user_id),
+                            records=usage_records_view(user_id, monitor))
 
 
 # The one number he usually knows (Studio #112): "% used this week", as the providers show it (Dec 9: he typed what
@@ -402,6 +455,10 @@ async def usage_snapshot_api(request: Request):
         return JSONResponse({"error": "Send JSON."}, status_code=400)
     user_token = set_current_user_id(user_id)
     try:
+        if isinstance(body, dict) and body.get("refresh_failed"):
+            usage_monitor().record_refresh_failure(user_id, body.get("provider"), body.get("source_kind"),
+                                                   body.get("reason"))
+            return {"saved": False, "recorded_failure": True}
         reading = usage_monitor().record_snapshot(user_id, body)
         return {"saved": True, "snapshot_id": reading["id"], "freshness": reading["freshness"]}
     except InvalidSnapshot as exc:

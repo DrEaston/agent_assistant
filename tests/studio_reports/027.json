@@ -1,0 +1,7 @@
+{
+  "report": 27,
+  "kind": "test",
+  "tests": [
+    "tests.test_app_issue_menu.AppIssueMenuTests.test_studio_027_ask_dieter_action_uses_the_shared_header_style"
+  ]
+}

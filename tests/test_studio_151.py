@@ -49,9 +49,10 @@ class MultilaneSchedulerTests(unittest.TestCase):
         manual = self.start()
         background = self.builds.start(self.chats.create("Background")['id'], "work", idle=True)
         self.assertEqual(self.builds.runner_preference(1), "codex")
+        # Studio #213: idle work no longer takes a free Claude lane while Codex is alive.
         self.assertEqual([(manual["status"], manual["model"]), (background["status"], background["model"])],
-                         [("queued", "codex"), ("starting", "claude")])
-        self.assertEqual(self.sent, [background["id"]])
+                         [("queued", "codex"), ("queued", "codex")])
+        self.assertEqual(self.sent, [])
 
     def test_studio_151_independent_claude_and_codex_jobs_run_together(self):
         self.builds.set_setting(1, "runner_preference", "claude")

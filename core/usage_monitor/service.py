@@ -21,6 +21,9 @@ class InvalidSnapshot(ValueError):
     pass
 
 
+CLAUDE_FRESH_SECONDS = 2 * 3600
+
+
 def _text(value, name, length=100):
     value = " ".join(str(value or "").split())
     if not value or len(value) > length:
@@ -57,7 +60,43 @@ class UsageMonitor:
         saved = self.store.add(user_id, reading, now)
         result = self._decorate(saved, now, previous[0] if previous else None)
         self._warn(user_id, result, previous[0] if previous else None, now)
+        if reading["availability"] == "current":
+            try:  # a meter that went quiet and has now reported clears its alert (Studio #216)
+                from .records import UsageRecords
+                UsageRecords(self.store.db, clock=self.clock).reading_arrived(
+                    user_id, reading["provider"], reading["source_kind"], self.notifier)
+            except Exception as exc:
+                print(f"Warning: the silent-meter alert could not be cleared: {type(exc).__name__}")
         return result
+
+    def record_refresh_failure(self, user_id, provider, source_kind, reason):
+        """A usage refresh failed: keep the reason (short, no provider text) and leave the last good reading alone."""
+        provider = _text(provider, "provider", 50).lower()
+        if provider not in CAPABILITIES or source_kind not in SOURCES:
+            raise InvalidSnapshot("source_kind is not supported.")
+        reason = " ".join(str(reason or "").split())[:200] or "refresh failed"
+        self.store.note_failed_attempt(int(user_id), provider, source_kind, reason, self.clock())
+
+    def claude_code_status(self, user_id):
+        """What Assistant says about the Claude Code reading: its age and, when it is old, why (Studio #213)."""
+        now = self.clock()
+        rows = [r for r in self.current(user_id, "anthropic") if r["product"] == "claude_code"
+                and r["usage_kind"] == "allowance" and r.get("remaining_percent") is not None]
+        newest = max((r["observed_at"] for r in rows), default=None)
+        source = next((s for s in self.store.sources(int(user_id), "anthropic")
+                       if s["source_kind"] == "claude_oauth_usage"), None)
+        age = None if newest is None else max(0, now - newest)
+        fresh = age is not None and age <= CLAUDE_FRESH_SECONDS
+        reason = ""
+        if not fresh:
+            if source and source["unavailable_reason"]:
+                reason = source["unavailable_reason"]
+            elif newest is None:
+                reason = "No Claude Code reading has arrived yet."
+            else:
+                reason = "No new reading has arrived; the refresh on the PC may not be running."
+        return {"fresh": fresh, "age_seconds": age, "last_reading_at": newest,
+                "last_attempt_at": source["last_attempt"] if source else None, "reason": reason}
 
     def record_build_usage(self, user_id, build_id, payload):
         """Validate and upsert one session's cumulative token counters."""
