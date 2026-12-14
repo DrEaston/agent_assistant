@@ -119,12 +119,23 @@ dieter_chat = _load("dieter_chat_215", ".github/scripts/dieter_chat.py")
 codex_worker = _load("codex_build_worker_215", "scripts/codex_build_worker.py")
 
 
+BANNER = ("OpenAI Codex v0.50\n--------\nworkdir: /w\nmodel: gpt-observed\nprovider: openai\n--------\n"
+          "thinking\nmodel: gpt-agent-wrote-this\n")
+
+
+class Ran:
+    def __init__(self, code=0, out="", err=""):
+        self.returncode, self.stdout, self.stderr = code, out, err
+
+
 class Studio215ModelTests(unittest.TestCase):
-    """Reopened Dec 13: every build said "not reported". Each runner now sends the model that ran with its reply."""
+    """Reopened Dec 13: every build said "not reported". Review 9 (Dec 14): only what the runner observed counts as
+    the model; a configured model is marked as such; the AI's reply file never decides it."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        env = mock.patch.dict(os.environ, {"DIETER_RUNNER_MODEL": "", "CLAUDE_EXECUTION_FILE": "", "CLAUDE_MODEL": "",
+        env = mock.patch.dict(os.environ, {"DIETER_RUNNER_MODEL": "", "DIETER_RUNNER_MODEL_CONFIGURED": "",
+                                           "CLAUDE_EXECUTION_FILE": "", "CLAUDE_MODEL": "",
                                            "DIETER_CODEX_MODEL": "", "CODEX_HOME": self.tmp.name,
                                            "DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
         env.start()
@@ -145,25 +156,119 @@ class Studio215ModelTests(unittest.TestCase):
         self.assertEqual(dieter_chat.model_from_execution_file(self.write("none.json", "[]")), "")
         self.assertEqual(dieter_chat.model_from_execution_file(str(Path(self.tmp.name) / "missing.json")), "")
         with mock.patch.dict(os.environ, {"CLAUDE_EXECUTION_FILE": as_list}):
-            self.assertEqual(dieter_chat.runner_model({}), "claude-test-model")
+            self.assertEqual(dieter_chat.runner_model(), "claude-test-model")
 
-    def test_studio_215_runner_model_order(self):
-        self.assertEqual(dieter_chat.runner_model({}), "")
-        with mock.patch.dict(os.environ, {"CLAUDE_MODEL": "from-env"}):
-            self.assertEqual(dieter_chat.runner_model({}), "from-env")
-            with mock.patch.dict(os.environ, {"DIETER_RUNNER_MODEL": "gpt-worker"}):
-                self.assertEqual(dieter_chat.runner_model({}), "gpt-worker")
-                self.assertEqual(dieter_chat.runner_model({"runner_model": "said  by\nreply"}), "said by reply")
+    def test_studio_215_observed_beats_configured_and_the_reply_never_counts(self):
+        run_file = self.write("run.json", json.dumps([{"type": "system", "model": "claude-observed"}]))
+        everything = {"CLAUDE_EXECUTION_FILE": run_file, "DIETER_RUNNER_MODEL": "gpt-observed",
+                      "DIETER_RUNNER_MODEL_CONFIGURED": "gpt-configured", "CLAUDE_MODEL": "claude-configured"}
+        with mock.patch.dict(os.environ, everything):
+            self.assertEqual(dieter_chat.runner_model({"runner_model": "reply-says-this"}), "claude-observed")
+        with mock.patch.dict(os.environ, dict(everything, CLAUDE_EXECUTION_FILE="")):
+            self.assertEqual(dieter_chat.runner_model({"runner_model": "reply-says-this"}), "gpt-observed")
+        with mock.patch.dict(os.environ, {"DIETER_RUNNER_MODEL_CONFIGURED": "gpt-configured"}):
+            self.assertEqual(dieter_chat.runner_model({"runner_model": "reply-says-this"}), "gpt-configured (configured)")
+        # Nothing observed or configured: unknown, whatever the AI wrote in its reply file.
+        self.assertEqual(dieter_chat.runner_model({"runner_model": "reply-says-this"}), "")
 
-    def test_studio_215_codex_worker_reads_its_model(self):
-        banner = "OpenAI Codex v0.50\n--------\nworkdir: /w\nmodel: gpt-5-codex\nprovider: openai\n--------\n"
-        self.assertEqual(codex_worker.codex_model(banner), "gpt-5-codex")
+    def test_studio_215_codex_header_is_observed_config_is_only_configured(self):
+        self.assertEqual(codex_worker.observed_model(BANNER), "gpt-observed")
+        self.assertEqual(codex_worker.observed_model("no header\nmodel: gpt-agent-wrote-this\n" + "x\n" * 40), "")
+        self.assertEqual(codex_worker.observed_model("--------\nworkdir: /w\n--------\nmodel: gpt-late\n"), "")
         self.write("config.toml", 'model = "gpt-config"\n\n[profiles.fast]\nmodel = "gpt-mini"\n')
-        self.assertEqual(codex_worker.codex_model("no banner here"), "gpt-config")
+        with mock.patch.dict(os.environ, {"DIETER_CODEX_MODEL": "pinned-but-ignored"}):
+            self.assertEqual(codex_worker.configured_model(), "gpt-config")
+            self.assertEqual(codex_worker.runner_model_env("gpt-observed"),
+                             {"DIETER_RUNNER_MODEL": "gpt-observed", "DIETER_RUNNER_MODEL_CONFIGURED": "gpt-config"})
+            self.assertEqual(codex_worker.runner_model_env(""), {"DIETER_RUNNER_MODEL_CONFIGURED": "gpt-config"})
+            self.assertEqual(codex_worker.failure_model("gpt-observed"), "gpt-observed")
+            self.assertEqual(codex_worker.failure_model(""), "gpt-config (configured)")
         self.write("config.toml", '[profiles.fast]\nmodel = "gpt-mini"\n')
-        self.assertEqual(codex_worker.codex_model(""), "")
-        with mock.patch.dict(os.environ, {"DIETER_CODEX_MODEL": "pinned"}):
-            self.assertEqual(codex_worker.codex_model(banner), "pinned")
+        self.assertEqual(codex_worker.configured_model(), "")
+        self.assertEqual(codex_worker.failure_model(""), "")
+
+    def test_studio_215_interactive_session_reports_the_model_app_server_runs(self):
+        events = iter([
+            {"id": 1, "result": {}}, {"id": 2, "result": {"account": {"type": "chatgpt"}}},
+            {"id": 3, "result": {"thread": {"id": "t-1"}, "model": "gpt-app-server"}},
+            {"id": 4, "result": {"turn": {"id": "u-1"}}},
+            {"method": "item/agentMessage/delta", "params": {"threadId": "other", "model": "not-this-thread"}},
+            {"method": "turn/completed", "params": {"threadId": "t-1", "turn": {"id": "u-1", "status": "failed"}}},
+        ])
+        observed = {}
+        outcome = codex_worker.interactive_turn([].append, lambda _: next(events), lambda: {}, lambda line: None,
+                                                codex_worker.HOME, "Build", codex_worker.time.monotonic() + 30,
+                                                None, observed)
+        self.assertEqual((outcome, observed.get("model")), ("failed", "gpt-app-server"))
+
+    def test_studio_215_failed_build_keeps_its_model(self):
+        bodies = []
+        codex_worker.report_failure(3, "crash", "t", lambda req, timeout: bodies.append(json.loads(req.data)),
+                                    runner_model="gpt-observed")
+        codex_worker.report_failure(4, "crash", "t", lambda req, timeout: bodies.append(json.loads(req.data)))
+        self.assertEqual(bodies[0]["runner_model"], "gpt-observed")
+        self.assertNotIn("runner_model", bodies[1])
+
+
+class Studio215WorkerEndToEndTests(unittest.TestCase):
+    """The worker runs Codex (faked), finishes, and Dieter's route records the model Codex's header named."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        root = Path(self.tmp.name)
+        for name, value in (("HOME", root), ("CLONE", root / "clone"), ("LOG", root / "w.log")):
+            patch = mock.patch.object(codex_worker, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        (root / "clone" / ".git").mkdir(parents=True)
+        (root / "codex-home").mkdir()
+        (root / "codex-home" / "config.toml").write_text('model = "gpt-configured"\n', encoding="utf-8")
+        env = mock.patch.dict(os.environ, {"DIETER_CODEX": "codex", "DIETER_BUILD_TOKEN": "secret",
+                                           "DIETER_GITHUB_TOKEN": "gh", "CODEX_HOME": str(root / "codex-home"),
+                                           "DIETER_CODEX_INTERACTIVE": "", "DIETER_RUNNER_MODEL": "",
+                                           "DIETER_RUNNER_MODEL_CONFIGURED": "", "CLAUDE_EXECUTION_FILE": "",
+                                           "CLAUDE_MODEL": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def runner(self, header, reply_text, seen):
+        def run(cmd, cwd, env=None, **kw):
+            if cmd[:3] == ["git", "worktree", "add"]:
+                tree = Path(cmd[-2])
+                (tree / "docs").mkdir(parents=True)
+                (tree / "docs" / "build_prompt.md").write_text("intro\n\n---\n\nDo the build.\n")
+            if cmd[0] == "codex":
+                if reply_text is not None:
+                    (Path(cmd[cmd.index("-C") + 1]) / ".dieter-reply.json").write_text(reply_text)
+                return Ran(out="final message\nmodel: gpt-agent-wrote-this\n", err=header)
+            if len(cmd) > 2 and cmd[-1] == "reply":
+                seen.update({k: v for k, v in (env or {}).items() if k.startswith("DIETER_RUNNER_MODEL")})
+            return Ran()
+        return run
+
+    def test_studio_215_worker_completion_records_the_observed_model(self):
+        seen = {}
+        reply = json.dumps({"reply": "Done", "runner_model": "reply-claims-gpt-9"})
+        self.assertEqual(codex_worker.build(7, self.runner(BANNER, reply, seen), "secret"), "replied")
+        self.assertEqual(seen, {"DIETER_RUNNER_MODEL": "gpt-observed",
+                                "DIETER_RUNNER_MODEL_CONFIGURED": "gpt-configured"})
+        with mock.patch.dict(os.environ, seen):
+            self.assertEqual(dieter_chat.runner_model(json.loads(reply)), "gpt-observed")
+
+    def test_studio_215_worker_without_a_header_sends_only_the_configured_model(self):
+        seen = {}
+        self.assertEqual(codex_worker.build(8, self.runner("", "{}", seen), "secret"), "replied")
+        self.assertEqual(seen, {"DIETER_RUNNER_MODEL_CONFIGURED": "gpt-configured"})
+        with mock.patch.dict(os.environ, seen):
+            self.assertEqual(dieter_chat.runner_model(), "gpt-configured (configured)")
+
+    def test_studio_215_worker_failure_sends_the_observed_model(self):
+        sent = []
+        with mock.patch.object(codex_worker, "report_failure",
+                               lambda n, tail, token, **kw: sent.append(kw.get("runner_model"))):
+            self.assertEqual(codex_worker.build(9, self.runner(BANNER, None, {}), "secret"), "failed")
+        self.assertEqual(sent, ["gpt-observed"])
 
 
 class Studio215FinishRouteTests(unittest.TestCase):
@@ -211,3 +316,30 @@ class Studio215FinishRouteTests(unittest.TestCase):
         self.assertEqual(done.status_code, 200)
         row = self.builds._row(build["id"])
         self.assertEqual((row["builder_lane"], row["runner_model"]), ("codex", "gpt-5-codex"))
+
+    def codex_build(self):
+        checkin = {"worker_id": "pc", "dieter_repo": True, "attempts": True}
+        self.client.post("/chat/api/codex/checkin", headers={"X-Dieter-Build": "secret"}, json=checkin)
+        cur = self.db.connect().execute(
+            "INSERT INTO app_feedback_reports (title, raw_feedback, user_id) VALUES ('Synthetic', 'Test', 1)")
+        self.db._commit()
+        build = self.builds.start(self.chats.create("Synthetic")["id"], "work", report_id=cur.lastrowid)
+        got = self.client.post("/chat/api/codex/checkin", headers={"X-Dieter-Build": "secret"}, json=checkin).json()
+        self.assertEqual(got["build"], build["id"])
+        return build["id"], {"X-Dieter-Build": "secret", "X-Dieter-Worker": "pc", "X-Dieter-Attempt": got["attempt"]}
+
+    def test_studio_215_failed_codex_build_records_its_model(self):
+        build_id, headers = self.codex_build()
+        failed = self.client.post(f"/chat/api/builds/{build_id}", headers=headers,
+                                  json={"status": "failed", "reply": "Codex didn't finish this one.",
+                                        "runner_model": "gpt-observed"})
+        self.assertEqual(failed.status_code, 200)
+        self.assertEqual(self.builds._row(build_id)["runner_model"], "gpt-observed")
+
+    def test_studio_215_configured_model_never_replaces_an_observed_one(self):
+        build_id, _ = self.codex_build()
+        self.builds.record_runner(build_id, "codex", "gpt-observed")
+        self.builds.record_runner(build_id, "codex", "gpt-configured (configured)")
+        self.assertEqual(self.builds._row(build_id)["runner_model"], "gpt-observed")
+        self.builds.record_runner(build_id, "codex", "gpt-newer-observed")
+        self.assertEqual(self.builds._row(build_id)["runner_model"], "gpt-newer-observed")
