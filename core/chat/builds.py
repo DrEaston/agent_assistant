@@ -820,13 +820,17 @@ class Builds:
         claude_capacity = self.claude_capacity(me)
         claude_limited = not claude_capacity["allowed"]
         claude_busy = any(b["model"] == "claude" for b in self.running(me))
-        codex_first = (self.runner_preference(me) == "codex" and self.codex_alive(me)
-                       and not self.codex_paused_until(me))
-        # Automatic Studio work and Start now supply an independent Claude lane even when Codex is the saved
-        # preference. Other callers retain the saved routing preference.
-        claude_lane = (idle or studio_start or claude_capacity["final_day"]) and not claude_limited and not claude_busy
-        codex = (self.codex_alive(me) and not self.codex_paused_until(me)
-                 and (bool(self.paused_until(me)) or claude_limited or (codex_first and not claude_lane)))
+        codex_free = self.codex_alive(me) and not self.codex_paused_until(me)
+        codex_first = self.runner_preference(me) == "codex" and codex_free
+        # No automatic Claude builds (Studio #213, Curtis Dec 13 "Do both"): idle picks, chained next steps and
+        # Studio's Start now go to Codex whenever a Codex worker is alive and not paused, even with Claude free,
+        # unless he saved the Claude preference. They fall back to Claude only when no Codex worker can take them.
+        # This replaces #187's independent Claude lane for automatic work. Claude's last day before its weekly reset
+        # still takes chat requests.
+        automatic = idle or chained or studio_start
+        claude_lane = claude_capacity["final_day"] and not claude_limited and not claude_busy
+        codex = codex_free and (bool(self.paused_until(me)) or claude_limited
+                                or (codex_first and (automatic or not claude_lane)))
         paused = self.paused_until(me)
         approval = self.report_eligibility(report_id)
         approval_wait = not approval["eligible"]
@@ -1884,17 +1888,16 @@ class Builds:
                                     (*params, time.time() - 86400)).fetchone()["n"]
 
     def idle_room(self, user_id):
-        """May the picker start another build now: switched on, under the daily count, and either Claude isn't paused
-        and fewer than 3 are going, or Claude is paused and a live Codex worker has nothing queued or going (Codex
-        builds one at a time, so the picker hands it the next thing as each one ends)."""
+        """May the picker start another build now: switched on, under the daily count, and Duet's reservation is free,
+        or a live Codex slot is free when Codex is the runner or Claude is paused (Studio #213), or Claude is the
+        runner (no live Codex worker, or the Claude preference) and on its weekly pace with fewer than 3 going."""
         if not self.keep_working(user_id) or self._count("user_id = ? AND idle = 1", (user_id,)) >= IDLE_PER_DAY:
             return False
         if self.duet_room(user_id):
             return True
         if self.paused_until(user_id) or self.background_runner(user_id) == "codex":
-            if (not self.paused_until(user_id) and self.claude_on_weekly_pace(user_id)
-                    and not any(b["model"] == "claude" for b in self.running(user_id))):
-                return self._ordinary_running(user_id) < MAX_RUNNING
+            # While a Codex worker is alive, idle picks only fill a free Codex slot, never a free Claude (Studio #213:
+            # no automatic Claude builds). With no Codex worker, Claude stays the fallback within its usage gate.
             return self.codex_alive(user_id) and not self.codex_paused_until(user_id) and not self._codex_busy(user_id)
         return self.claude_on_weekly_pace(user_id) and self._ordinary_running(user_id) < MAX_RUNNING
 

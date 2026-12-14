@@ -22,6 +22,11 @@
     "tests.test_studio_213.Studio213WorkerScriptsTests.test_studio_213_worker_runs_mains_refresh_not_the_stale_clone_copy",
     "tests.test_studio_213.Studio213WorkerScriptsTests.test_studio_213_codex_reading_also_uses_mains_copy",
     "tests.test_studio_213.Studio213WorkerScriptsTests.test_studio_213_falls_back_to_the_clone_when_main_cant_be_read",
-    "tests.test_studio_213.Studio213WorkerScriptsTests.test_studio_213_each_slot_has_its_own_script_folder"
+    "tests.test_studio_213.Studio213WorkerScriptsTests.test_studio_213_each_slot_has_its_own_script_folder",
+    "tests.test_studio_213.Studio213CodexFirstTests.test_studio_213_automatic_builds_go_to_codex_when_claude_is_free",
+    "tests.test_studio_213.Studio213CodexFirstTests.test_studio_213_codex_preference_alone_sends_a_chat_request_to_codex",
+    "tests.test_studio_213.Studio213CodexFirstTests.test_studio_213_saved_claude_preference_keeps_a_chat_request_on_claude",
+    "tests.test_studio_213.Studio213CodexFirstTests.test_studio_213_automatic_build_falls_back_to_claude_only_without_codex",
+    "tests.test_studio_213.Studio213CodexFirstTests.test_studio_213_idle_picker_only_fills_a_free_codex_slot"
   ]
 }
