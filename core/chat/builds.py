@@ -995,6 +995,90 @@ class Builds:
         return bool(row["report_id"] and area and any(str(b.get("area") or "").strip().lower() == area
                                                       for b in rows if b.get("report_id")))
 
+    @staticmethod
+    def _build_name(build):
+        if build.get("report_id"):
+            return f"build #{build['id']} for report #{build['report_id']}"
+        if build.get("project_id"):
+            return f"build #{build['id']} for project #{build['project_id']}"
+        return f"build #{build['id']}"
+
+    def _report_dependencies(self, report_id):
+        """Unfinished reports this report follows, without importing the Issues app into the scheduler."""
+        if not report_id:
+            return []
+        conn = self._conn()
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio_report_order'").fetchone():
+            return []
+        row = conn.execute("SELECT after_json FROM studio_report_order WHERE report_id=?", (int(report_id),)).fetchone()
+        try:
+            after = [int(n) for n in json.loads(row[0] or "[]")] if row else []
+        except (TypeError, ValueError):
+            after = []
+        if not after:
+            return []
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_feedback_reports'").fetchone():
+            return after
+        marks = ",".join("?" for _ in after)
+        done = {int(r[0]) for r in conn.execute(
+            f"SELECT id FROM app_feedback_reports WHERE id IN ({marks}) AND status IN ('done', 'watching')", after)}
+        return [n for n in after if n not in done]
+
+    def codex_blocker_reason(self, build, capabilities, going=None):
+        """Why this particular free Codex slot cannot claim a queued build, in scheduler terms."""
+        name = self._build_name(build)
+        dependencies = self._report_dependencies(build.get("report_id"))
+        if dependencies:
+            return f"{name} waits for report #{dependencies[0]} to finish"
+        assigned = self.report_lane(build.get("report_id"))
+        if assigned and assigned != lanes.CODEX:
+            return f"{name} is assigned to {lanes.label(assigned)}"
+        approval = self.report_eligibility(build.get("report_id"))
+        if not approval["eligible"]:
+            kinds = ", ".join(a["approval_class"] for a in approval["pending_approval"])
+            return f"{name} waits for Curtis's {kinds} approval"
+        current = self._requirements_for(build)
+        if current is None:
+            return f"{name} needs a supported PC repository"
+        requirements, local_repo = current
+        missing = []
+        if "dieter_connector" in requirements and not capabilities["dieter_connector"]:
+            missing.append("the Dieter connector")
+        if "needs_gpu" in requirements and not capabilities["gpu"]:
+            missing.append("a GPU")
+        if "pc_repo" in requirements and not local_repo and not (capabilities.get("on_pc") and capabilities["dieter_repo"]):
+            missing.append("a PC checkout of Dieter")
+        if local_repo and local_repo not in capabilities["local_repos"]:
+            missing.append(f"the {local_repo} PC repository")
+        if not local_repo and not capabilities["dieter_repo"]:
+            missing.append("the Dieter repository")
+        if missing:
+            return f"{name} needs " + ", ".join(missing)
+        rows = [self._row(b["id"]) for b in (self.running(build["user_id"]) if going is None else going)]
+        for other in rows:
+            other_name = self._build_name(other)
+            if build.get("project_id") and other.get("project_id") == build["project_id"]:
+                return f"{name} overlaps {other_name} on project #{build['project_id']}"
+            if other["chat_id"] == build["chat_id"]:
+                return f"{name} overlaps {other_name} in the same conversation"
+            if build.get("repo") and (other.get("repo") or "").lower() == build["repo"].lower():
+                return f"{name} overlaps {other_name} in {build['repo']}"
+        claims = self.claim_blockers(build["user_id"], self._claims_for(build), exclude=build["id"])
+        if claims:
+            holder, claim = claims[0]
+            work = self._conn().execute(
+                "SELECT pull_request FROM dieter_build_work WHERE id=(SELECT work_id FROM dieter_chat_builds WHERE id=?)",
+                (holder,)).fetchone()
+            pr = f" (pull request #{work[0]})" if work and work[0] else ""
+            return f"{name} has a file claim conflict on {claim} with build #{holder}{pr}"
+        area = str(build.get("area") or "").strip().lower()
+        if build.get("report_id") and area:
+            other = next((b for b in rows if b.get("report_id") and
+                          str(b.get("area") or "").strip().lower() == area), None)
+            if other:
+                return f"{name} overlaps {self._build_name(other)} in {area}"
+        return f"{name} is not eligible for this slot"
+
     # --- Claims: which files a build holds (docs/build_collision_plan.md, phase 1) ---
 
     def _claims_for(self, build):
@@ -2086,9 +2170,11 @@ class Builds:
 
     def codex_slots(self, user_id):
         """Each live PC's slots: what each one holds, or why it is idle (Studio #175)."""
-        queued = self._conn().execute(
-            "SELECT count(*) FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' AND status = 'queued'",
-            (user_id,)).fetchone()[0]
+        queued = [dict(r) for r in self._conn().execute(
+            "SELECT * FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' AND status = 'queued' "
+            "ORDER BY rank, id", (user_id,)).fetchall()]
+        capabilities = dict(self._recent_workers())
+        going = self.running(user_id)
         out = []
         for machine, slots in sorted(self._live_machines().items()):
             cap = self.machine_capacity(user_id, machine)
@@ -2103,7 +2189,10 @@ class Builds:
                 elif len(active) >= cap["capacity"]:
                     reason = "this PC is already at its limit"
                 elif queued:
-                    reason = "queued work is blocked by another build, its requirements or approvals"
+                    caps = capabilities.get(worker_id) or self._clean_capabilities({})
+                    reason = next((self.codex_blocker_reason(b, caps, going) for b in queued
+                                   if not self.codex_may_take(b, user_id, caps, going)),
+                                  "queued work is not eligible for this slot")
                 else:
                     reason = "no eligible work is queued"
                 entries.append({"worker_id": worker_id, "slot": slot, "build_id": build_id, "idle_reason": reason})
