@@ -167,6 +167,78 @@ def checkin(slot=None):
         str(got.get("local_repo") or ""), str(got.get("attempt") or "")[:100]
 
 
+MODEL_LINE = re.compile(r"^\s*model:\s*([A-Za-z0-9][A-Za-z0-9._:/-]{0,59})\s*$", re.MULTILINE)
+CONFIG_MODEL = re.compile(r"""^\s*model\s*=\s*["']([^"'\n]{1,60})["']""")
+MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,59}$")
+
+
+def observed_model(header=""):
+    """The model Codex says it is running (Studio #215): the "model:" line in the header `codex exec` prints on
+    stderr before the session starts. Only the block between the header's first two "--------" lines (within its
+    first 30 lines) is read, so nothing the agent itself writes later can pass for it. "" when there's no header."""
+    lines = []
+    rules = 0
+    for line in (header or "").splitlines()[:30]:
+        if line.strip().startswith("--------"):
+            rules += 1
+            if rules == 2:
+                break
+            continue
+        if rules == 1:
+            lines.append(line)
+    if rules < 2:
+        return ""
+    found = MODEL_LINE.search("\n".join(lines))
+    return found.group(1) if found else ""
+
+
+def event_model(value):
+    """A model name from an App Server message (thread/start's result, token usage or thread events), or ""."""
+    if not isinstance(value, dict):
+        return ""
+    for holder in (value, value.get("thread") if isinstance(value.get("thread"), dict) else {}):
+        model = holder.get("model")
+        if isinstance(model, str) and MODEL_NAME.match(model.strip()):
+            return model.strip()
+    return ""
+
+
+def configured_model():
+    """The top-level `model = "..."` in Codex's config.toml: what Codex is set to use, not proof of what ran.
+    Dieter shows it marked "(configured)". "" when unset."""
+    config = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+    try:
+        lines = config.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        if line.strip().startswith("["):
+            break  # only the top-level setting, not a profile's
+        found = CONFIG_MODEL.match(line)
+        if found:
+            return found.group(1).strip()
+    return ""
+
+
+def runner_model_env(observed):
+    """What the reply step is told (Studio #215): the observed model, and the configured one kept apart."""
+    env = {}
+    if observed:
+        env["DIETER_RUNNER_MODEL"] = observed
+    configured = configured_model()
+    if configured:
+        env["DIETER_RUNNER_MODEL_CONFIGURED"] = configured
+    return env
+
+
+def failure_model(observed):
+    """The model to record on a failed build: observed, else configured and marked, else ""."""
+    if observed:
+        return observed
+    configured = configured_model()
+    return (configured[:47] + " (configured)") if configured else ""
+
+
 def prompt_text(worktree):
     """docs/build_prompt.md after its '---' line (the same instructions Claude follows)."""
     text = (Path(worktree) / "docs" / "build_prompt.md").read_text(encoding="utf-8")
@@ -300,9 +372,16 @@ def _codex_usage_payload(thread, params, outcome, started_at, ended_at=None):
     return payload
 
 
-def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, telemetry=None):
-    """Drive one App Server turn and forward Dieter redirects while it runs."""
+def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, telemetry=None, observed=None):
+    """Drive one App Server turn and forward Dieter redirects while it runs. `observed["model"]` gets the model App
+    Server says the session runs (Studio #215)."""
     sequence = 0
+    observed = observed if observed is not None else {}
+
+    def see(value):
+        model = event_model(value)
+        if model:
+            observed["model"] = model
 
     def request(method, params):
         nonlocal sequence
@@ -340,8 +419,10 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
     if account.get("type") != "chatgpt":
         raise RuntimeError("The Dieter bridge requires a ChatGPT sign-in")
     started_at = time.time()
-    thread = call("thread/start", {"cwd": str(worktree), "approvalPolicy": "never",
-                                   "sandbox": "workspace-write"})["thread"]["id"]
+    started = call("thread/start", {"cwd": str(worktree), "approvalPolicy": "never",
+                                    "sandbox": "workspace-write"})
+    see(started)
+    thread = started["thread"]["id"]
     progress(f"Started Codex session {thread}")
     turn = call("turn/start", {"threadId": thread, "input": [text_input(prompt)]})["turn"]["id"]
     next_poll = 0
@@ -378,6 +459,8 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
                 raise RuntimeError("Codex could not accept the redirect")
             pending = None
         params = event.get("params") or {}
+        if params.get("threadId") == thread or (params.get("thread") or {}).get("id") == thread:
+            see(params)
         if event.get("method") == "thread/tokenUsage/updated" and params.get("threadId") == thread:
             token_params = params
         if event.get("method") == "turn/completed" and params.get("threadId") == thread:
@@ -388,7 +471,8 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
     raise TimeoutError("Codex turn timed out")
 
 
-def run_interactive(number, token, worktree, env, prompt, timeout, worker=None, attempt="", lost=None):
+def run_interactive(number, token, worktree, env, prompt, timeout, worker=None, attempt="", lost=None,
+                    observed=None):
     child_env = {k: v for k, v in env.items() if k != "OPENAI_API_KEY"}
     with subprocess.Popen([codex_exe(), "app-server", "-c", "sandbox_workspace_write.network_access=true"],
                           cwd=worktree, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -423,7 +507,7 @@ def run_interactive(number, token, worktree, env, prompt, timeout, worker=None, 
                                     lambda: build_api(number, token, "/messages", worker=worker, attempt=attempt),
                                     lambda line: build_api(number, token, body={"status": "working", "progress": line},
                                                            worker=worker, attempt=attempt),
-                                    worktree, prompt, time.monotonic() + timeout, telemetry)
+                                    worktree, prompt, time.monotonic() + timeout, telemetry, observed)
         finally:
             done.set()
             if child.poll() is None:
@@ -521,12 +605,13 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             return "fetch-failed"
         env["RUN_URL"] = ""
         minutes = float(os.environ.get("DIETER_CODEX_MINUTES") or 60)
+        observed = {}  # the model Codex itself reported running (Studio #215)
         try:
             prompt = prompt_text(worktree) if not (repo or local_repo) else \
                 dieter_file(OTHER_PROMPT, runner, dieter_clone).split("\n---\n", 1)[-1].strip()
             if os.environ.get("DIETER_CODEX_INTERACTIVE") == "1":
                 outcome = run_interactive(number, token, worktree, env, prompt, minutes * 60, worker=me,
-                                          attempt=attempt, lost=lost)
+                                          attempt=attempt, lost=lost, observed=observed)
                 if lost.is_set():
                     return "lease-lost"
                 if outcome == "stopped":
@@ -538,6 +623,7 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
                                       lost=lost)
                 else:
                     out = runner(codex_command(worktree), worktree, env, input=prompt, timeout=minutes * 60)
+                observed["model"] = observed_model(out.stderr or "")
                 tail = ((out.stdout or "") + (out.stderr or ""))[-3000:]
         except subprocess.TimeoutExpired:
             tail = ""
@@ -550,9 +636,13 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             return "lease-lost"  # another attempt or slot owns it now: no reply, no failure report
         reply_file = Path(worktree) / ".dieter-reply.json"
         if reply_file.exists():
+            env.pop("DIETER_RUNNER_MODEL", None)
+            env.pop("DIETER_RUNNER_MODEL_CONFIGURED", None)
+            env.update(runner_model_env(observed.get("model")))  # dieter_chat.py sends it (Studio #215)
             reply = runner([sys.executable, script, "reply"], worktree, env)
             return "replied" if reply.returncode == 0 else "reply-failed"
-        report_failure(number, tail, token, worker=me, attempt=attempt)
+        report_failure(number, tail, token, worker=me, attempt=attempt,
+                       runner_model=failure_model(observed.get("model")))
         return "failed"
     finally:
         marker.unlink(missing_ok=True)
@@ -563,7 +653,7 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             Path(script).unlink(missing_ok=True)
 
 
-def report_failure(number, tail, token, post=None, worker=None, attempt=""):
+def report_failure(number, tail, token, post=None, worker=None, attempt="", runner_model=""):
     """No reply file: tell Dieter. Codex's wording for a reached limit pauses only the Codex lane."""
     words = ("usage limit", "rate limit", "limit reached", "hit your limit", "plan limit")
     hit = any(w in tail.lower() for w in words)
@@ -575,6 +665,8 @@ def report_failure(number, tail, token, post=None, worker=None, attempt=""):
             "worker_id": worker or worker_id()}
     if attempt:
         body["attempt"] = attempt
+    if runner_model:
+        body["runner_model"] = runner_model  # a failed build still used its allowance (Studio #215)
     req = urllib.request.Request(f"{DIETER}/chat/api/builds/{int(number)}", method="POST",
                                  data=json.dumps(body).encode(), headers=identity_headers(token, worker, attempt))
     (post or urllib.request.urlopen)(req, timeout=30)

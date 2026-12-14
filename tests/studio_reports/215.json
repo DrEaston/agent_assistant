@@ -6,6 +6,17 @@
     "tests.test_studio_215.Studio215Tests.test_studio_215_each_runner_is_recorded_as_itself",
     "tests.test_studio_215.Studio215Tests.test_studio_215_log_pick_names_the_build_lane_not_the_preference",
     "tests.test_studio_215.Studio215Tests.test_studio_215_github_state_beats_notes",
-    "tests.test_studio_215.Studio215Tests.test_studio_215_branch_finds_pull_request_without_notes"
+    "tests.test_studio_215.Studio215Tests.test_studio_215_branch_finds_pull_request_without_notes",
+    "tests.test_studio_215.Studio215FinishRouteTests.test_studio_215_codex_finish_records_the_model_that_ran",
+    "tests.test_studio_215.Studio215ModelTests.test_studio_215_claude_code_run_reports_the_model_from_its_execution_file",
+    "tests.test_studio_215.Studio215ModelTests.test_studio_215_observed_beats_configured_and_the_reply_never_counts",
+    "tests.test_studio_215.Studio215ModelTests.test_studio_215_codex_header_is_observed_config_is_only_configured",
+    "tests.test_studio_215.Studio215ModelTests.test_studio_215_interactive_session_reports_the_model_app_server_runs",
+    "tests.test_studio_215.Studio215ModelTests.test_studio_215_failed_build_keeps_its_model",
+    "tests.test_studio_215.Studio215WorkerEndToEndTests.test_studio_215_worker_completion_records_the_observed_model",
+    "tests.test_studio_215.Studio215WorkerEndToEndTests.test_studio_215_worker_without_a_header_sends_only_the_configured_model",
+    "tests.test_studio_215.Studio215WorkerEndToEndTests.test_studio_215_worker_failure_sends_the_observed_model",
+    "tests.test_studio_215.Studio215FinishRouteTests.test_studio_215_failed_codex_build_records_its_model",
+    "tests.test_studio_215.Studio215FinishRouteTests.test_studio_215_configured_model_never_replaces_an_observed_one"
   ]
 }

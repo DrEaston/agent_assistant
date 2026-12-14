@@ -1362,7 +1362,11 @@ class Builds:
         fields = {"builder_lane": lane}
         if lane == lanes.CLAUDE and build.get("model") != "codex":
             fields["model"] = "claude"
-        if model or not build.get("runner_model"):
+        held = str(build.get("runner_model") or "")
+        observed_held = held and held != "not reported" and not held.endswith("(configured)")
+        if model.endswith("(configured)") and observed_held:
+            model = ""  # a configured model never replaces one the runner observed (Studio #215)
+        if model or not held:
             fields["runner_model"] = model or "not reported"
         self._set(build_id, **fields)
         try:
