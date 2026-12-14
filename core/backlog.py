@@ -12,6 +12,7 @@ PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
 MIN_SAMPLES = 3
 TYPICAL_MINUTES = 30
 LANE_NAMES = {"claude": "Claude", "codex": "Codex"}
+REQUIREMENT_LABELS = {"dieter_connector": "Dieter access", "pc_repo": "a repo on your PC"}
 KINDS = ("ready", "waiting", "blocked", "watching")
 
 
@@ -59,7 +60,11 @@ def classify(reports, running_report_ids=()):
                 reason += " (not in the queue)"
         else:
             kind, reason = "ready", "ready"
+        requirements = [r for r in report.get("execution_requirements") or [] if r in REQUIREMENT_LABELS]
         rows.append({"id": rid, "title": report.get("title") or f"Report #{rid}", "kind": kind, "reason": reason,
+                     "status": report.get("status_label") or str(report.get("status") or "open").replace("_", " ").title(),
+                     "runner": "Codex on your PC" if requirements else "Claude or Codex",
+                     "needs": " and ".join(REQUIREMENT_LABELS[r] for r in requirements),
                      "priority": report.get("priority") or "normal", "depends_on": deps,
                      "area": report.get("area") or "", "lanes": [LANE_NAMES[x] for x in lanes_for(report)],
                      "lane_keys": lanes_for(report), "url": f"/apps/issues/{rid}"})
@@ -115,7 +120,8 @@ def forecast(backlog, samples=None, free_lanes=None):
             area_free[pick["area"]] = end
         done[pick["id"]] = (start, end)
         order.append({"position": len(order) + 1, "id": pick["id"], "title": pick["title"], "url": pick["url"],
-                      "priority": pick["priority"], "lanes": pick["lanes"],
+                      "priority": pick["priority"], "lanes": pick["lanes"], "status": pick["status"],
+                      "runner": pick["runner"], "needs": pick["needs"],
                       "start_minutes": None if start is None else round(start),
                       "minutes": minutes,
                       "lane": LANE_NAMES.get(lane), "estimate": "duration unknown" if not lane else

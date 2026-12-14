@@ -202,7 +202,10 @@ class PageTests(unittest.TestCase):
             for_you=[{"title": "Ready to merge: a change", "kind": "merge", "url": "/pr"}],
             questions=[{"project_id": 2, "project": "Alpha", "question": "Ship it?"}],
             startables=[{"id": 3, "title": "Studio #3: Other", "status": "New", "execution_requirements": ["dieter_connector"],
-                         "start_url": "/apps/issues/3/start?then=now"}])
+                         "start_url": "/apps/issues/3/start?then=now"}],
+            reports=[{"id": 3, "title": "Studio #3: Other", "status": "open", "status_label": "New",
+                      "priority": "normal", "blocked_by": [], "open_questions": 0,
+                      "execution_requirements": ["dieter_connector"], "area": "Studio"}])
         html = studio.render("studio_now.html", request, title="Now", now=data, builds_ready=True, current="/apps/issues/now",
                             stuck=["Studio #4: Broken"],
                             always_on={"on": True, "paused": "Paused: Claude plan limit, resumes ~14:30",
@@ -212,7 +215,7 @@ class PageTests(unittest.TestCase):
                                                            "effective_reserve": 15, "build_available": 35,
                                                            "rolling_remaining": 80, "typical_build": 20},
                                        "credits_reminder": True}).body.decode()
-        for text in ("Running now", "Next up", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Minimum kept for you",
+        for text in ("Running now", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Minimum kept for you",
                      "/apps/issues/now/claude-reserve", "15% kept for you", "35% available for builds", "Paused: Claude plan limit, resumes ~14:30",
                      "Usage credits are on: overnight builds may spend them.", "Skipped until you look", "Studio #4: Broken", "Ship it?", "Merge", "Studio #9", "Start next",
                      "/apps/issues/start-next", "/apps/issues/now/answer", "Codex on your PC", "Needs Dieter access"):
@@ -221,6 +224,7 @@ class PageTests(unittest.TestCase):
                      "Asked Curtis", "Empty", "Failed", "/static/ui/dieter-timeline.js"):
             self.assertIn(text, html)
         self.assertIn("Coming up", html)
+        self.assertNotIn("Next up", html)
         self.assertNotIn("Projected work", html)
         self.assertNotIn("Queue all", html)  # only one thing is ready
         self.assertNotIn("Start now", html)
