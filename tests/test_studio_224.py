@@ -493,6 +493,21 @@ class Studio224GateTests(unittest.TestCase):
         self.assertLess(workflow.index("merge_gate.py"), gate)
         self.assertLess(gate, workflow.index("gh pr merge"))
 
+    def test_studio_224_risk_is_labelled_and_review_queued_while_ci_runs(self):
+        workflow = (ROOT / ".github" / "workflows" / "risk-label.yml").read_text(encoding="utf-8")
+        self.assertIn("pull_request_target", workflow)
+        self.assertIn("types: [opened, reopened, synchronize]", workflow)
+        self.assertIn("ref: main", workflow)
+        self.assertIn("risk_gate.py check", workflow)
+
+    def test_studio_224_clean_main_refresh_explicitly_runs_ci_and_automerge(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        automerge = (ROOT / ".github" / "workflows" / "automerge.yml").read_text(encoding="utf-8")
+        refresh = (ROOT / ".github" / "workflows" / "refresh-prs.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_dispatch:", ci)
+        self.assertIn("workflow_dispatch", automerge)
+        self.assertIn("actions: write", refresh)
+
     def test_studio_224_rules_are_in_claude_md(self):
         text = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
         for needle in ("risk-high", "pr_review_submit", "merge_risk.py", "different provider"):

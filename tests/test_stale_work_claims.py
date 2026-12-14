@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from apps.issues import routes as issues_routes
 from core.chat import builds as chat_builds
 from core.chat.store import ChatStore
 from database import Database, reset_current_user_id, set_current_user_id
@@ -122,6 +123,21 @@ class StaleWorkClaimTests(unittest.TestCase):
         self.builds.sync_github_pulls(1, [{"number": 605, "branch": "someone-else", "state": "open",
                                            "merge_sha": ""}])
         self.assertEqual(self.work_state(work)["state"], "open")
+
+    def test_studio_224_hourly_tick_syncs_ended_pull_requests_without_opening_now(self):
+        pulls = [{"number": 547, "branch": "chat-1-x", "state": "closed", "merge_sha": ""}]
+        sync = mock.Mock()
+        fake_builds = mock.Mock(sync_github_pulls=sync)
+        state = {"store": None, "reviews": None, "db": self.db, "require_admin": None,
+                 "summarize": None, "areas": ()}
+        with mock.patch.object(issues_routes, "_state", state), \
+             mock.patch("apps.issues.health.run_due_checks"), \
+             mock.patch("apps.issues.audit.run"), \
+             mock.patch("core.chat.routes.builds", return_value=fake_builds), \
+             mock.patch("core.chat.builds.all_pull_requests", return_value=pulls), \
+             mock.patch("core.notify.push.available", return_value=False):
+            issues_routes.tick(1)
+        sync.assert_called_once_with(1, pulls)
 
 
 if __name__ == "__main__":
