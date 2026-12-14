@@ -15,6 +15,7 @@
     "tests.test_studio_224.Studio224ReviewTests.test_studio_224_high_waits_for_review_from_another_provider",
     "tests.test_studio_224.Studio224ReviewTests.test_studio_224_review_counts_only_for_its_commit",
     "tests.test_studio_224.Studio224ReviewTests.test_studio_224_review_carries_across_unchanged_merge_of_main",
+    "tests.test_studio_224.Studio224ReviewTests.test_studio_224_failed_parent_review_blocks_inherited_pass",
     "tests.test_studio_224.Studio224ReviewTests.test_studio_224_changed_diff_or_non_merge_needs_a_fresh_review",
     "tests.test_studio_224.Studio224ReviewTests.test_studio_224_failing_review_holds_and_writes_why",
     "tests.test_studio_224.Studio224ReviewTests.test_studio_224_review_needs_verdict_checks_and_notes",
