@@ -99,3 +99,14 @@ the 4-hour alert makes sure a high-risk change never just sits there unnoticed.
 `tests/test_studio_224.py` covers: risk levels for each path family and the schema rule; an unknown diff counts as
 high; the same provider can't review; a review for an old head doesn't count; a failing review holds and notes the
 report; the endpoint needs the build token; low and normal pass the check. `tests/studio_reports/224.json` lists them.
+
+## Recovery gaps found live
+
+The live checks on Dec 14 added three idempotent recovery rules without weakening independent review:
+
+- A pull request is risk-labelled and, when high, queued for review as soon as it opens or changes, while CI runs.
+- A clean branch that falls behind `main` is updated automatically and gets an explicit CI run; an unchanged
+  conflict-free merge of `main` may inherit the prior passing review under the rule above.
+- A continuation build ignores claims held by an earlier build for the same work, while those claims still block
+  unrelated work. The hourly tick also syncs GitHub pull-request state so merged or closed work releases claims
+  without somebody opening Studio Now.
