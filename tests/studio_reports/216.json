@@ -31,6 +31,8 @@
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_checks_needs_on_the_pc_with_the_free_slot",
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_only_slot_two_when_the_pc_may_run_one",
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_judges_the_free_slot_not_the_busy_one",
-    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_paused_claude_work_waits_for_its_handover"
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_paused_claude_work_waits_for_its_handover",
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_idle_slot_names_missing_capability_and_build",
+    "tests.test_studio_216.Studio216AuditTests.test_studio_216_idle_slot_names_overlapping_build"
   ]
 }
