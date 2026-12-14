@@ -9,6 +9,7 @@ from apps.kitchen.manifest import APP as KITCHEN_APP
 from apps.launcher.manifest import APP as LAUNCHER_APP
 from apps.music.manifest import APP as MUSIC_APP
 from apps.trainer.manifest import APP as TRAINER_APP
+from apps.social.manifest import APP as SOCIAL_APP
 
 
 CCT_ROADMAP_APP = {
@@ -58,6 +59,7 @@ APP_MANIFESTS = [
     ACADEMY_APP,
     TRAINER_APP,
     MUSIC_APP,
+    SOCIAL_APP,
     CCT_ROADMAP_APP,
     LAUNCHER_APP,
 ]
@@ -68,6 +70,7 @@ GLOBAL_NAV_APPS = [
     KITCHEN_APP,
     TRAINER_APP,
     MUSIC_APP,
+    SOCIAL_APP,
 ]
 
 

@@ -1,0 +1,31 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Social Studio{% endblock %}
+{% block content %}
+  {% call ui.page_header("Social Studio", crumbs=[("Dieter", "/")], sub="Sourced drafts only. Approval never publishes anything.") %}
+  <form method="post" action="/apps/social/draft-week"><button type="submit">Draft this week</button></form>
+  {% endcall %}
+<main class="wrap">
+  {% if saved %}{% call ui.banner("ok") %}Draft queue updated.{% endcall %}{% endif %}
+  {% for draft in drafts %}
+  <article class="card stack">
+    <div class="row spread"><div><span class="tag">{{ draft.kind_label }}</span> <span class="muted">Week of {{ draft.week }}</span></div>{{ ui.tag(draft.status|title, "ok" if draft.status in ("approved", "copied") else "warn" if draft.status == "rejected" else none) }}</div>
+    <form method="post" action="/apps/social/{{ draft.id }}/save" class="stack">
+      <label for="caption-{{ draft.id }}">Caption</label>
+      <textarea id="caption-{{ draft.id }}" name="caption" maxlength="2200" rows="6" required>{{ draft.caption }}</textarea>
+      <div class="small muted">{{ draft.caption|length }} characters</div>
+      <button type="submit" class="quiet">Save edit</button>
+    </form>
+    <div><strong>Sources</strong>{% for claim in draft.claims %}<div class="list-row"><div class="grow"><div>{{ claim.claim_text }}</div><a href="{{ claim.source_url }}">{{ claim.source_label }}</a></div></div>{% endfor %}</div>
+    <div class="row">
+      {% if draft.status in ("proposed", "editing") %}<form method="post" action="/apps/social/{{ draft.id }}/approve"><button type="submit">Approve</button></form>{% endif %}
+      {% if draft.status != "rejected" %}<form method="post" action="/apps/social/{{ draft.id }}/reject"><button type="submit" class="quiet danger">Reject</button></form>{% endif %}
+      {% if draft.status in ("approved", "copied") %}<form method="post" action="/apps/social/{{ draft.id }}/copy"><button type="submit" class="quiet">Copy caption</button></form>{% endif %}
+      {% if draft.status == "rejected" %}<form method="post" action="/apps/social/{{ draft.id }}/edit"><button type="submit">Return to editing</button></form>{% endif %}
+    </div>
+  </article>
+  {% else %}
+  {{ ui.empty("No drafts yet. Draft this week creates two safe placeholders for the manual queue.") }}
+  {% endfor %}
+</main>
+{% endblock %}
