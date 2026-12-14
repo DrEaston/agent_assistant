@@ -28,14 +28,17 @@ def _rerun_ci(sha, client=httpx):
         return False
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28"}
-    response = client.get(f"{REPO_API}/actions/workflows/ci.yml/runs",
-                          params={"head_sha": sha, "event": "pull_request", "per_page": 1},
-                          headers=headers, timeout=10)
-    runs = response.json().get("workflow_runs", []) if response.status_code == 200 else []
-    if not runs:
+    try:
+        response = client.get(f"{REPO_API}/actions/workflows/ci.yml/runs",
+                              params={"head_sha": sha, "event": "pull_request", "per_page": 1},
+                              headers=headers, timeout=10)
+        runs = response.json().get("workflow_runs", []) if response.status_code == 200 else []
+        if not runs:
+            return False
+        response = client.post(f"{REPO_API}/actions/runs/{runs[0]['id']}/rerun", headers=headers, timeout=10)
+        return response.status_code in (201, 202)
+    except Exception:  # A saved review remains valid; the scheduled recheck is the fallback.
         return False
-    response = client.post(f"{REPO_API}/actions/runs/{runs[0]['id']}/rerun", headers=headers, timeout=10)
-    return response.status_code in (201, 202)
 
 
 def configure(db):

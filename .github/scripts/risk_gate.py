@@ -98,13 +98,13 @@ def comment_once(pr, sha, text, run=gh):
 
 
 def check(pr, sha, run=gh, ask=ask_dieter):
-    code, diff = run("pr", "diff", str(pr))
-    paths, added = merge_risk.parse_diff(diff if code == 0 else "")
+    diff_code, diff = run("pr", "diff", str(pr))
+    paths, added = merge_risk.parse_diff(diff if diff_code == 0 else "")
     risk, reasons = merge_risk.classify(paths, added)
     code, out = run("pr", "view", str(pr), "--json", "labels", "--jq", "[.labels[].name]")
     current = json.loads(out) if code == 0 and out.strip() else []
     label(pr, risk, current, run)
-    fingerprint = diff_fingerprint(diff) if code == 0 else ""
+    fingerprint = diff_fingerprint(diff) if diff_code == 0 else ""
     answer = ask(pr, sha, risk, reasons, fingerprint, commit_parents(sha, run))
     ok, reason = decide(risk, answer)
     if not ok and risk == "high":

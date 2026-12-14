@@ -51,7 +51,8 @@ class Studio224RiskTests(unittest.TestCase):
     def test_studio_224_build_data_and_money_changes_are_high(self):
         for path in ("core/chat/builds.py", "database.py", "apps/kitchen/store.py", "apps/pipeline.py",
                      ".github/scripts/merge_gate.py", ".github/workflows/ci.yml", "core/usage/gate.py",
-                     "apps/kitchen/instacart.py", "core/billing.py"):
+                     "apps/kitchen/instacart.py", "core/billing.py", "scripts/codex_build_worker.py",
+                     "core/coordination/pr_reviews.py", "api.py"):
             level, reasons = self.risk.classify([path])
             self.assertEqual(level, "high", path)
             self.assertTrue(reasons[0].startswith(path))
@@ -166,6 +167,13 @@ class Studio224ReviewTests(_Setup):
             self.reviews.submit(700, SHA, "claude", "pass", ["diff"], "")
         with self.assertRaises(Invalid):
             self.reviews.submit(700, "not-a-sha", "claude", "pass", ["diff"], "x")
+
+    def test_studio_224_unknown_builder_cannot_receive_an_independent_review(self):
+        self.reviews.check(702, SHA, "high")
+        with self.assertRaises(Refused):
+            self.reviews.submit(702, SHA, "duet", "pass", ["diff"], "Fine.")
+        queued = next(item for item in self.reviews.queue() if item["pr"] == 702)
+        self.assertEqual(queued["may_review"], [])
 
     def test_studio_224_report_shows_each_pull_requests_risk(self):
         self.reviews.check(700, SHA, "high", ["core/chat/builds.py"])
@@ -377,10 +385,34 @@ class Studio224GateTests(unittest.TestCase):
         client.post.assert_called_once()
         self.assertIn("/actions/runs/91/rerun", client.post.call_args.args[0])
 
+    def test_studio_224_saved_review_survives_ci_rerun_failure(self):
+        client = mock.Mock()
+        client.get.side_effect = RuntimeError("GitHub unavailable")
+        with mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "token"}):
+            self.assertFalse(pr_review_connector._rerun_ci(SHA, client=client))
+
     def test_studio_224_unreachable_dieter_holds_only_high(self):
         self.assertEqual(self.gate.decide("high", None)[0], False)
         self.assertEqual(self.gate.decide("normal", None)[0], True)
         self.assertEqual(self.gate.decide("low", None)[0], True)
+
+    def test_studio_224_unreadable_diff_never_gets_a_carryover_fingerprint(self):
+        class DiffFailure(_FakeGh):
+            def __call__(self, *args, stdin=None):
+                if args[:2] == ("pr", "diff"):
+                    self.calls.append(args)
+                    return 1, ""
+                return super().__call__(*args, stdin=stdin)
+
+        seen = {}
+        def ask(*args):
+            seen["args"] = args
+            return {"ok": False, "reason": "waiting"}
+
+        ok, reason = self.gate.check(6, SHA, run=DiffFailure(), ask=ask)
+        self.assertFalse(ok)
+        self.assertIn("high risk", reason)
+        self.assertEqual(seen["args"][4], "")
 
     def test_studio_224_recheck_reruns_ci_only_for_reviewed_high(self):
         pulls = [{"number": 7, "headRefOid": SHA, "isDraft": False, "labels": [{"name": "risk-high"}]},

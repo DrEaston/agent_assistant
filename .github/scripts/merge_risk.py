@@ -15,6 +15,9 @@ LEVELS = ("low", "normal", "high")
 
 HIGH_PATHS = (
     (re.compile(r"^core/chat/"), "build and routing system (core/chat/)"),
+    (re.compile(r"^core/coordination/pr_reviews\.py$"), "independent review gate"),
+    (re.compile(r"^scripts/codex_build_worker\.py$"), "Codex build worker"),
+    (re.compile(r"^api\.py$"), "authentication and shared routing (api.py)"),
     (re.compile(r"^apps/pipeline\.py$"), "app ownership list (apps/pipeline.py)"),
     (re.compile(r"^\.github/scripts/"), "merge and build scripts (.github/scripts/)"),
     (re.compile(r"^\.github/workflows/"), "GitHub workflows"),
