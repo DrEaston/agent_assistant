@@ -222,6 +222,7 @@ class PRReviews:
         inherited = self._inherited_pass(record)
         if inherited:
             inherited = dict(inherited)
+            inherited["checked"] = json.loads(inherited.get("checked") or "[]")
             return dict(out, ok=True, reason=f"high risk: unchanged after merging main; passed review by "
                         f"{inherited['reviewer_role']}", review=inherited,
                         inherited_from=inherited["head_sha"])
