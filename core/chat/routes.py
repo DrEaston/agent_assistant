@@ -815,8 +815,11 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            completed=any(key in body for key in ("reply", "report_status", "project")),
                            worker_id=body.get("worker_id") or x_dieter_worker,
                            attempt=body.get("attempt") or x_dieter_attempt)
-    if done and body.get("runner_model") and (row.get("model") or "claude") != "codex":
-        builds().record_runner(build_id, row.get("builder_lane") or "claude", body.get("runner_model"))
+    if done and body.get("runner_model"):
+        # Every runner reports the model that ran when it finishes (Studio #215): Codex learns it only from its own
+        # run, after the check-in that claimed the build.
+        lane = row.get("builder_lane") or ("codex" if row.get("model") == "codex" else "claude")
+        builds().record_runner(build_id, lane, body.get("runner_model"))
     if done and number:
         # The runner reports its pull request before it waits for CI. Create held build-system merge items in
         # this request; Cloud Run may not receive another request until the hourly backstop sweep.

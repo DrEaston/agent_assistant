@@ -200,6 +200,39 @@ def report_claude_token_availability(post=dieter):
         return False, None
 
 
+def model_from_execution_file(path):
+    """The model Claude Code says it ran (Studio #215): the "model" of the run's system/init message in the
+    claude-code-action execution file (a JSON list of messages, or one message per line). "" if it isn't there."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, TypeError, ValueError):
+        return ""
+    try:
+        messages = json.loads(text)
+    except ValueError:
+        messages = []
+        for line in text.splitlines():
+            try:
+                messages.append(json.loads(line))
+            except ValueError:
+                continue
+    if isinstance(messages, dict):
+        messages = [messages]
+    for message in messages if isinstance(messages, list) else []:
+        if isinstance(message, dict) and message.get("type") == "system" and isinstance(message.get("model"), str):
+            return message["model"].strip()[:60]
+    return ""
+
+
+def runner_model(out):
+    """Which model ran this build, as its runner reports it (Studio #215): the reply file's own runner_model, then
+    DIETER_RUNNER_MODEL (the Codex worker sets it), then Claude Code's execution file, then CLAUDE_MODEL."""
+    return " ".join(str(out.get("runner_model") or os.environ.get("DIETER_RUNNER_MODEL")
+                        or model_from_execution_file(os.environ.get("CLAUDE_EXECUTION_FILE") or "")
+                        or os.environ.get("CLAUDE_MODEL") or "").split())[:60]
+
+
 def reply():
     report_claude_token_availability()
     run_url = os.environ.get("RUN_URL", "")
@@ -232,7 +265,7 @@ def reply():
     merged = None if number else merged_pull_request(out.get("branch"))
     dieter("POST", {"status": "replied", "reply": text, "pull_request": number, "run_url": run_url,
                     "merged_pull_request": merged,
-                    "runner_model": out.get("runner_model") or os.environ.get("CLAUDE_MODEL", ""),
+                    "runner_model": runner_model(out),
                     "title": out.get("title") or "", "what": out.get("what") or "", "tests_passed": passed,
                     "branch": out.get("branch") or "", "notes": out.get("notes") or "",
                     "project": out.get("project") if isinstance(out.get("project"), dict) else None,

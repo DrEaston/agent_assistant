@@ -167,6 +167,33 @@ def checkin(slot=None):
         str(got.get("local_repo") or ""), str(got.get("attempt") or "")[:100]
 
 
+MODEL_LINE = re.compile(r"^\s*model:\s*([A-Za-z0-9][A-Za-z0-9._:/-]{0,59})\s*$", re.MULTILINE)
+CONFIG_MODEL = re.compile(r"""^\s*model\s*=\s*["']([^"'\n]{1,60})["']""")
+
+
+def codex_model(output=""):
+    """Which model Codex ran (Studio #215), for Dieter's build record: DIETER_CODEX_MODEL if set, else the "model:"
+    line `codex exec` prints in its header, else the top-level `model = "..."` in Codex's config.toml. "" when
+    none says (Dieter then shows "not reported")."""
+    if os.environ.get("DIETER_CODEX_MODEL"):
+        return os.environ["DIETER_CODEX_MODEL"].strip()[:60]
+    found = MODEL_LINE.search(output or "")
+    if found:
+        return found.group(1)
+    config = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+    try:
+        lines = config.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        if line.strip().startswith("["):
+            break  # only the top-level setting, not a profile's
+        found = CONFIG_MODEL.match(line)
+        if found:
+            return found.group(1).strip()
+    return ""
+
+
 def prompt_text(worktree):
     """docs/build_prompt.md after its '---' line (the same instructions Claude follows)."""
     text = (Path(worktree) / "docs" / "build_prompt.md").read_text(encoding="utf-8")
@@ -521,6 +548,7 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             return "fetch-failed"
         env["RUN_URL"] = ""
         minutes = float(os.environ.get("DIETER_CODEX_MINUTES") or 60)
+        said = ""  # everything `codex exec` printed: its header names the model (Studio #215)
         try:
             prompt = prompt_text(worktree) if not (repo or local_repo) else \
                 dieter_file(OTHER_PROMPT, runner, dieter_clone).split("\n---\n", 1)[-1].strip()
@@ -538,7 +566,8 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
                                       lost=lost)
                 else:
                     out = runner(codex_command(worktree), worktree, env, input=prompt, timeout=minutes * 60)
-                tail = ((out.stdout or "") + (out.stderr or ""))[-3000:]
+                said = (out.stdout or "") + (out.stderr or "")
+                tail = said[-3000:]
         except subprocess.TimeoutExpired:
             tail = ""
         except (OSError, RuntimeError):
@@ -550,6 +579,9 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             return "lease-lost"  # another attempt or slot owns it now: no reply, no failure report
         reply_file = Path(worktree) / ".dieter-reply.json"
         if reply_file.exists():
+            model = codex_model(said)
+            if model:
+                env["DIETER_RUNNER_MODEL"] = model  # dieter_chat.py sends it with the reply (Studio #215)
             reply = runner([sys.executable, script, "reply"], worktree, env)
             return "replied" if reply.returncode == 0 else "reply-failed"
         report_failure(number, tail, token, worker=me, attempt=attempt)

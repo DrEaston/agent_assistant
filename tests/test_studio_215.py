@@ -1,10 +1,18 @@
 """Studio #215: a build's lane and model are the runner that really took it."""
 
+import importlib.util
+import json
+import os
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from core.chat import routes as chat_routes
 from core.chat.builds import Builds
 from core.chat.store import ChatStore
 from core.executive import store as executive
@@ -95,3 +103,111 @@ class Studio215Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+ROOT = Path(__file__).parent.parent
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+dieter_chat = _load("dieter_chat_215", ".github/scripts/dieter_chat.py")
+codex_worker = _load("codex_build_worker_215", "scripts/codex_build_worker.py")
+
+
+class Studio215ModelTests(unittest.TestCase):
+    """Reopened Dec 13: every build said "not reported". Each runner now sends the model that ran with its reply."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        env = mock.patch.dict(os.environ, {"DIETER_RUNNER_MODEL": "", "CLAUDE_EXECUTION_FILE": "", "CLAUDE_MODEL": "",
+                                           "DIETER_CODEX_MODEL": "", "CODEX_HOME": self.tmp.name,
+                                           "DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def write(self, name, text):
+        path = Path(self.tmp.name) / name
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def test_studio_215_claude_code_run_reports_the_model_from_its_execution_file(self):
+        init = {"type": "system", "subtype": "init", "model": "claude-test-model"}
+        as_list = self.write("run.json", json.dumps([init, {"type": "assistant"}]))
+        as_lines = self.write("run.jsonl", json.dumps({"type": "user"}) + "\n" + json.dumps(init) + "\n")
+        self.assertEqual(dieter_chat.model_from_execution_file(as_list), "claude-test-model")
+        self.assertEqual(dieter_chat.model_from_execution_file(as_lines), "claude-test-model")
+        self.assertEqual(dieter_chat.model_from_execution_file(self.write("none.json", "[]")), "")
+        self.assertEqual(dieter_chat.model_from_execution_file(str(Path(self.tmp.name) / "missing.json")), "")
+        with mock.patch.dict(os.environ, {"CLAUDE_EXECUTION_FILE": as_list}):
+            self.assertEqual(dieter_chat.runner_model({}), "claude-test-model")
+
+    def test_studio_215_runner_model_order(self):
+        self.assertEqual(dieter_chat.runner_model({}), "")
+        with mock.patch.dict(os.environ, {"CLAUDE_MODEL": "from-env"}):
+            self.assertEqual(dieter_chat.runner_model({}), "from-env")
+            with mock.patch.dict(os.environ, {"DIETER_RUNNER_MODEL": "gpt-worker"}):
+                self.assertEqual(dieter_chat.runner_model({}), "gpt-worker")
+                self.assertEqual(dieter_chat.runner_model({"runner_model": "said  by\nreply"}), "said by reply")
+
+    def test_studio_215_codex_worker_reads_its_model(self):
+        banner = "OpenAI Codex v0.50\n--------\nworkdir: /w\nmodel: gpt-5-codex\nprovider: openai\n--------\n"
+        self.assertEqual(codex_worker.codex_model(banner), "gpt-5-codex")
+        self.write("config.toml", 'model = "gpt-config"\n\n[profiles.fast]\nmodel = "gpt-mini"\n')
+        self.assertEqual(codex_worker.codex_model("no banner here"), "gpt-config")
+        self.write("config.toml", '[profiles.fast]\nmodel = "gpt-mini"\n')
+        self.assertEqual(codex_worker.codex_model(""), "")
+        with mock.patch.dict(os.environ, {"DIETER_CODEX_MODEL": "pinned"}):
+            self.assertEqual(codex_worker.codex_model(banner), "pinned")
+
+
+class Studio215FinishRouteTests(unittest.TestCase):
+    """A Codex build learns its model only when it finishes, so the finish call must record it (it skipped Codex)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "route.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.chats = ChatStore(self.db)
+        self.builds = Builds(self.db, self.chats, dispatch=lambda *_: None, pr_state=lambda work: "open",
+                             find_branch=lambda build_id, repo=None: "")
+        patch = mock.patch.dict(chat_routes._setup, {"db": self.db, "dispatch": lambda *_: None,
+                                                     "find_branch": lambda build_id, repo=None: ""})
+        patch.start()
+        self.addCleanup(patch.stop)
+        app = FastAPI()
+        app.include_router(chat_routes.router)
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def test_studio_215_codex_finish_records_the_model_that_ran(self):
+        checkin = {"worker_id": "pc", "dieter_repo": True, "attempts": True}
+        self.client.post("/chat/api/codex/checkin", headers={"X-Dieter-Build": "secret"}, json=checkin)
+        cur = self.db.connect().execute(
+            "INSERT INTO app_feedback_reports (title, raw_feedback, user_id) VALUES ('Synthetic', 'Test', 1)")
+        self.db._commit()
+        build = self.builds.start(self.chats.create("Synthetic")["id"], "work", report_id=cur.lastrowid)
+        got = self.client.post("/chat/api/codex/checkin", headers={"X-Dieter-Build": "secret"},
+                               json=checkin).json()
+        self.assertEqual(got["build"], build["id"])
+        self.assertEqual(self.builds._row(build["id"])["runner_model"], "not reported")
+        headers = {"X-Dieter-Build": "secret", "X-Dieter-Worker": "pc", "X-Dieter-Attempt": got["attempt"]}
+        done = self.client.post(f"/chat/api/builds/{build['id']}", headers=headers,
+                                json={"status": "replied", "reply": "Done", "runner_model": "gpt-5-codex"})
+        self.assertEqual(done.status_code, 200)
+        row = self.builds._row(build["id"])
+        self.assertEqual((row["builder_lane"], row["runner_model"]), ("codex", "gpt-5-codex"))
