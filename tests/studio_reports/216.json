@@ -16,6 +16,7 @@
     "tests.test_studio_216.Studio216SilentMeterTests.test_studio_216_meter_with_attempts_but_no_first_reading_alerts_after_grace",
     "tests.test_studio_216.Studio216ReleasedBuildTests.test_studio_216_intentional_duet_releases_do_not_trip_failed_twice",
     "tests.test_studio_216.Studio216PageTests.test_studio_216_records_macro_renders_allowances_runners_and_quiet_meters",
+    "tests.test_studio_216.Studio216PageTests.test_studio_216_allowance_efficiency_shows_outcomes_and_uncertainty",
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_repeat_builds_on_any_lane",
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_builds_that_each_made_a_pull_request_are_not_a_loop",
     "tests.test_studio_216.Studio216AuditTests.test_studio_216_audit_idle_runner_while_work_waits",

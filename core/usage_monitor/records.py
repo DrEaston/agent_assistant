@@ -215,7 +215,73 @@ class UsageRecords:
                          active_until_label=_day(item["active_until"]) if item.get("active_until") else "",
                          wake_label=_wake(item.get("wake_seconds") or 0))
             providers.append(state)
-        return {"allowances": allowances, "providers": providers, "silent": self.open_alerts(user_id)}
+        return {"allowances": allowances, "providers": providers, "silent": self.open_alerts(user_id),
+                "efficiency": self._efficiency(user_id, builds)}
+
+    def _efficiency(self, user_id, builds):
+        """A small, honest seven-day outcome view grouped by the allowance that paid for the run.
+
+        This is descriptive only: it does not change admission or ranking. Builds know their runner, but Dieter
+        does not yet record allowance debits per build, historical free-slot samples, or reviews done outside the
+        merge gate. Those gaps are kept visible instead of turning estimates into precise-looking measurements.
+        """
+        if builds is None:
+            return None
+        now = self.clock()
+        since = now - 7 * DAY
+        try:
+            runs = builds.timeline(int(user_id), since=since, now=now)["builds"]
+        except Exception:
+            return None
+        groups = {item["key"]: {"key": item["key"], "label": item["label"], "runs": 0,
+                                 "productive": 0, "failures": 0, "retries": 0, "reviews": 0,
+                                 "idle_slots": None}
+                  for item in self.allowances(user_id)}
+        allowance_for = {"claude_code": "claude_plan", "claude_duet": "claude_duet_credit",
+                         "codex": "chatgpt_pool"}
+        seen = set()
+        prs = {}
+        for run in runs:
+            key = allowance_for.get(run.get("builder"))
+            if key not in groups:
+                continue
+            row = groups[key]
+            row["runs"] += 1
+            outcome = run.get("outcome")
+            row["productive"] += outcome in {"shipped", "checked"}
+            row["failures"] += outcome == "failed"
+            identity = (("report", run["report_id"]) if run.get("report_id") else
+                        ("project", run["project_id"]) if run.get("project_id") else
+                        ("chat", run.get("chat_id")))
+            identity = (key, identity)
+            if identity in seen:
+                row["retries"] += 1
+            seen.add(identity)
+            if run.get("pull_request"):
+                prs[int(run["pull_request"])] = key
+        try:
+            placeholders = ",".join("?" for _ in prs)
+            if placeholders and self._conn().execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dieter_pr_reviews'").fetchone():
+                for review in self._conn().execute(
+                        f"SELECT pr, COUNT(*) AS total FROM dieter_pr_reviews WHERE pr IN ({placeholders}) "
+                        "AND created_at>=? GROUP BY pr", [*prs, since]).fetchall():
+                    group = groups[prs[int(review["pr"])]]
+                    group["reviews"] += int(review["total"])
+        except Exception:
+            pass
+        try:
+            groups["chatgpt_pool"]["idle_slots"] = len(builds.codex_free_slots(int(user_id)))
+        except Exception:
+            pass
+        for row in groups.values():
+            row["outcome_note"] = "Medium confidence: runner and outcome are recorded; allowance use is inferred."
+            row["retry_note"] = "Retries count repeat work started during this seven-day window."
+            row["review_note"] = "Merge-gate reviews only; informal reviews are not recorded here."
+            row["idle_note"] = ("Current eligible free Codex slots; historical idle capacity is not recorded."
+                                if row["key"] == "chatgpt_pool" else
+                                "Historical eligible idle capacity is not recorded for this runner yet.")
+        return {"period": "Last 7 days", "allowances": list(groups.values())}
 
     # --- Silent meters ---
 
