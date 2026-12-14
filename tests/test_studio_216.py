@@ -9,8 +9,9 @@ from unittest import mock
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from database import Database
-from core.chat.builds import slot_identity as chat_slot_identity
+from database import Database, reset_current_user_id, set_current_user_id
+from core.chat.builds import Builds, slot_identity as chat_slot_identity
+from core.chat.store import ChatStore
 from core.usage_monitor import UsageMonitor, UsageRecords
 from core.usage_monitor.capabilities import CAPABILITIES
 from core.usage_monitor.records import SILENT_AFTER, freshness_for
@@ -195,10 +196,53 @@ class Studio216SilentMeterTests(Base):
         self.assertEqual(1, len(result["posted"]))
         self.assertIn("sign-in expired", notifier.posts[0]["body"])
 
-    def test_studio_216_meter_that_never_reported_is_not_watched(self):
+    def test_studio_216_meter_that_never_attempted_is_not_watched(self):
         notifier = FakeNotifier()
         self.assertEqual({"posted": [], "cleared": []}, self.records.check_silent_meters(1, notifier))
         self.assertEqual([], notifier.posts)
+
+    def test_studio_216_meter_with_attempts_but_no_first_reading_alerts_after_grace(self):
+        notifier = FakeNotifier()
+        self.records.allowances(1)
+        monitor = UsageMonitor(self.db, clock=lambda: self.now)
+        monitor.record_refresh_failure(1, "anthropic", "claude_oauth_usage", "reader stopped")
+        self.now += SILENT_AFTER - 1
+        self.assertEqual([], self.records.check_silent_meters(1, notifier)["posted"])
+        self.now += 2
+        result = self.records.check_silent_meters(1, notifier)
+        self.assertEqual(1, len(result["posted"]))
+        self.assertIn("has not sent its first reading", notifier.posts[0]["body"])
+        self.assertIn("reader stopped", notifier.posts[0]["body"])
+
+
+class Studio216ReleasedBuildTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        self.temp.close()
+        self.db = Database(self.temp.name)
+        self.db.init()
+        self.token = set_current_user_id(1)
+        self.chats = ChatStore(self.db)
+        self.builds = Builds(self.db, self.chats, dispatch=lambda build_id: None)
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        os.unlink(self.temp.name)
+
+    def test_studio_216_intentional_duet_releases_do_not_trip_failed_twice(self):
+        for reason in ("nothing to build while review waits", "prerequisite goes first"):
+            build = self.builds.start(self.chats.create("Studio 216")["id"], "work", report_id=216)
+            self.builds._set(build["id"], status="working", builder_lane="claude_duet",
+                             claimed_by_worker="duet", lease_token="lease", lease_until=time.time() + 60)
+            self.assertTrue(self.builds.duet_release(build["id"], "lease", "duet", reason))
+        self.assertFalse(self.builds.failed_twice(report_id=216))
+
+        for _ in range(2):
+            build = self.builds.start(self.chats.create("Studio 216")["id"], "work", report_id=216)
+            self.builds._set(build["id"], status="failed")
+        self.assertTrue(self.builds.failed_twice(report_id=216))
 
 
 class Studio216PageTests(Base):
