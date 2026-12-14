@@ -55,7 +55,8 @@ with a note); a session on one of his projects ends with `assistant_log_session`
    its exact head commit, recorded with `pr_review_submit`, by an agent from a different provider than the builder
    (Anthropic: Claude, Duet; OpenAI: Codex, ChatGPT); a failing review holds it and is written on the report. Never
    merge a `risk-high` pull request yourself: leave it to `automerge`. `pr_review_queue` lists the ones you may
-   review; a push makes a new head commit that needs its own review.
+   review. A push makes a new head commit that needs its own review, except for a conflict-free merge of `main` when
+   the pull request's own diff is unchanged; Dieter verifies both before carrying the passing review forward.
    A build that pushes work in progress opens its pull request as a draft and marks it ready (`gh pr ready`) only
    when finished. When many pull requests or answers pile up, clear them as docs/claude_runs.md, "When work piles
    up", says.

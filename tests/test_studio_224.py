@@ -24,6 +24,8 @@ from database import Database, reset_current_user_id, set_current_user_id
 ROOT = Path(__file__).resolve().parents[1]
 SHA = "a" * 40
 SHA2 = "b" * 40
+SHA3 = "c" * 40
+FINGERPRINT = "d" * 64
 
 
 def _risk_module():
@@ -123,6 +125,23 @@ class Studio224ReviewTests(_Setup):
         self.reviews.check(700, SHA, "high")
         self.reviews.submit(700, SHA, "claude", "pass", ["diff"], "Fine.")
         self.assertFalse(self.reviews.check(700, SHA2, "high")["ok"])
+
+    def test_studio_224_review_carries_across_unchanged_merge_of_main(self):
+        self.reviews.check(700, SHA, "high", diff_fingerprint=FINGERPRINT)
+        self.reviews.submit(700, SHA, "claude", "pass", ["diff"], "Fine.")
+        result = self.reviews.check(700, SHA2, "high", diff_fingerprint=FINGERPRINT,
+                                    parents=[SHA, SHA3])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["inherited_from"], SHA)
+
+    def test_studio_224_changed_diff_or_non_merge_needs_a_fresh_review(self):
+        self.reviews.check(700, SHA, "high", diff_fingerprint=FINGERPRINT)
+        self.reviews.submit(700, SHA, "claude", "pass", ["diff"], "Fine.")
+        changed = self.reviews.check(700, SHA2, "high", diff_fingerprint="e" * 64,
+                                     parents=[SHA, SHA3])
+        direct_push = self.reviews.check(700, SHA3, "high", diff_fingerprint=FINGERPRINT, parents=[SHA])
+        self.assertFalse(changed["ok"])
+        self.assertFalse(direct_push["ok"])
 
     def test_studio_224_failing_review_holds_and_writes_why(self):
         self.reviews.check(701, SHA, "high")
@@ -341,6 +360,22 @@ class Studio224GateTests(unittest.TestCase):
         fake = _FakeGh(diff=CHAT_DIFF)
         ok, _ = self.gate.check(6, SHA, run=fake, ask=lambda *a: {"ok": True, "reason": "passed review by duet"})
         self.assertTrue(ok)
+
+    def test_studio_224_diff_fingerprint_survives_only_metadata_changes(self):
+        before = CHAT_DIFF.replace("+x = 1", "@@ -1 +1 @@\n-x = 0\n+x = 1")
+        after = before.replace("@@ -1 +1 @@", "@@ -8 +8 @@")
+        changed = after.replace("+x = 1", "+x = 2")
+        self.assertEqual(self.gate.diff_fingerprint(before), self.gate.diff_fingerprint(after))
+        self.assertNotEqual(self.gate.diff_fingerprint(before), self.gate.diff_fingerprint(changed))
+
+    def test_studio_224_passing_review_triggers_ci_without_waiting_for_schedule(self):
+        client = mock.Mock()
+        client.get.return_value = mock.Mock(status_code=200, json=lambda: {"workflow_runs": [{"id": 91}]})
+        client.post.return_value = mock.Mock(status_code=201)
+        with mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "token"}):
+            self.assertTrue(pr_review_connector._rerun_ci(SHA, client=client))
+        client.post.assert_called_once()
+        self.assertIn("/actions/runs/91/rerun", client.post.call_args.args[0])
 
     def test_studio_224_unreachable_dieter_holds_only_high(self):
         self.assertEqual(self.gate.decide("high", None)[0], False)

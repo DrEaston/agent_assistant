@@ -14,8 +14,9 @@ The review records live with agent coordination in `core/coordination/`. There's
 - Every pull request gets a risk label (`risk:low`, `risk:normal` or `risk:high`) worked out from the files it
   changes. The label shows on the pull request, and the build's Studio report gets one note with the level.
 - `risk:low` and `risk:normal` merge on green, as today.
-- `risk:high` merges only after a passing review of its current head commit by an agent from a different provider
-  than the one that built it. A failing review holds the merge, and the reason goes on the report.
+- `risk:high` merges only after a passing review by an agent from a different provider than the one that built it.
+  A new push needs a fresh review, except for a conflict-free merge of `main` whose pull-request diff is unchanged.
+  A failing review holds the merge, and the reason goes on the report.
 - The `hold` label and the safety-workflow rule (deploy, undo, automerge wait for Curtis) stay exactly as they are.
 - CLAUDE.md lists the rules and the file list, so every agent follows them.
 
@@ -44,8 +45,11 @@ whose pull request it is (#215's runner record). A Codex build can be reviewed b
 Code or Duet build can be reviewed by ChatGPT or Codex. If no build is recorded for the pull request (for example, a
 person opened it), any agent may review it.
 
-A review counts only for the head commit it names. A new push needs a new review. Reviews use agent time like any
-other work, under the allowances in #216.
+A review counts only for the head commit it names. A new push needs a new review, except when the new head is a merge
+commit with the reviewed head as a parent and the canonical pull-request diff has the same fingerprint. That narrow
+exception lets GitHub merge `main` into a reviewed branch without making the same work cycle through review again;
+any changed pull-request line or ordinary push still needs a fresh review. Reviews use agent time like any other work,
+under the allowances in #216.
 
 ## Records and tools
 
@@ -69,8 +73,9 @@ answers ok only when a passing review exists for that head commit. Otherwise it 
 
 After the existing hold and safety checks and before `merge_gate.py`, `automerge.yml` runs `merge_risk.py`, sets the
 risk label, and calls `/chat/api/pr-merge-check`. A high pull request without a passing review gets one comment
-("Waiting for an independent review: ...") and isn't merged. When a review passes, Dieter starts the pull request's
-`ci` again, so the next automerge run picks it up. If Dieter can't be reached, a high pull request isn't merged.
+("Waiting for an independent review: ...") and isn't merged. When a review passes, Dieter immediately re-runs the
+pull request's latest `ci`, so the next automerge run picks it up; the scheduled recheck remains a fallback. If Dieter
+can't be reached, a high pull request isn't merged.
 
 **Waiting too long (default, he can change it):** if no review arrives within 4 hours, Dieter sends Curtis one push
 and the agents one escalation. The pull request never merges without a review. He can still merge it himself with
