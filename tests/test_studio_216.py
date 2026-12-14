@@ -280,6 +280,37 @@ class Studio216PageTests(Base):
                      "Codex on the PC", "Claude Code", "Claude plan meter has gone quiet"):
             self.assertIn(text, html)
 
+    def test_studio_216_allowance_efficiency_shows_outcomes_and_uncertainty(self):
+        class Builds:
+            def timeline(inner, user_id, since, now):
+                return {"builds": [
+                    {"builder": "codex", "outcome": "shipped", "report_id": 216, "project_id": None,
+                     "chat_id": 1, "pull_request": 545},
+                    {"builder": "codex", "outcome": "failed", "report_id": 216, "project_id": None,
+                     "chat_id": 1, "pull_request": None},
+                    {"builder": "claude_code", "outcome": "checked", "report_id": 215, "project_id": None,
+                     "chat_id": 2, "pull_request": None},
+                ]}
+
+            def codex_free_slots(inner, user_id):
+                return [("pc", "pc/slot-2", {})]
+
+        self.db.connect().executescript(
+            "CREATE TABLE dieter_pr_reviews (pr INTEGER, created_at REAL);"
+            f"INSERT INTO dieter_pr_reviews VALUES (545, {NOW});")
+        self.db._commit()
+        view = self.records.view(1, builds=Builds())
+        codex = next(a for a in view["efficiency"]["allowances"] if a["key"] == "chatgpt_pool")
+        self.assertEqual((2, 1, 1, 1, 1, 1),
+                         (codex["runs"], codex["productive"], codex["failures"], codex["retries"],
+                          codex["reviews"], codex["idle_slots"]))
+        from jinja2 import Environment, FileSystemLoader
+        html = Environment(loader=FileSystemLoader("core/ui")).from_string(
+            '{% import "components.html" as ui %}{{ ui.usage_records(r) }}').render(r=view)
+        for text in ("Allowance efficiency", "1 productive outcome from 2 runs", "1 failure", "1 retry",
+                     "1 merge-gate review", "1 eligible slot free now", "Medium confidence"):
+            self.assertIn(text, html)
+
 
 class Studio216AuditTests(Base):
     """The live audit checklist Curtis added on Dec 13 ("Yes, add both")."""
