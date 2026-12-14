@@ -2,6 +2,10 @@
   "report": 224,
   "kind": "test",
   "tests": [
+    "tests.test_studio_224.Studio224ReadyNoticeTests.test_studio_224_high_risk_never_tells_curtis_it_is_ready_to_merge",
+    "tests.test_studio_224.Studio224ReadyNoticeTests.test_studio_224_missing_risk_label_fails_closed",
+    "tests.test_studio_224.Studio224ReadyNoticeTests.test_studio_224_low_and_normal_risk_can_still_notify",
+    "tests.test_studio_224.Studio224ReadyNoticeTests.test_studio_224_external_repo_keeps_manual_merge_notice",
     "tests.test_studio_224.Studio224RiskTests.test_studio_224_docs_and_tests_only_are_low",
     "tests.test_studio_224.Studio224RiskTests.test_studio_224_ordinary_app_code_is_normal",
     "tests.test_studio_224.Studio224RiskTests.test_studio_224_build_data_and_money_changes_are_high",

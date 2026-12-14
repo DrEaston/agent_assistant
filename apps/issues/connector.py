@@ -367,8 +367,12 @@ def ready_to_merge(args):
     title = " ".join(str(args.get("title") or "").split())
     if not title:
         raise ToolError("Give the change a short title, as he'd say it.")
-    merges.post(notify_routes.store(), get_current_user_id(), number, title, args.get("what") or "",
-                whole_minutes(args.get("minutes")))
+    posted = merges.post_ready(notify_routes.store(), get_current_user_id(), number, title, args.get("what") or "",
+                               whole_minutes(args.get("minutes")))
+    if not posted:
+        return {"posted": False, "message": "Dieter did not ask Curtis to merge it. The pull request is closed, "
+                                             "still waiting for its risk label, or high risk and reserved for the "
+                                             "independent-review gate."}
     return {"posted": True, "message": "It's in For you, with a push to his phone (outside quiet hours). It goes "
                                        "away by itself once the pull request is merged or closed."}
 
