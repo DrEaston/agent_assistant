@@ -1,5 +1,6 @@
 """Studio #229: one Coming up section with an always-visible projection chart."""
 import unittest
+from pathlib import Path
 
 from core import backlog
 
@@ -27,6 +28,18 @@ class Studio229ComingUpTests(unittest.TestCase):
         rows = backlog.build([report(2, blocked_by=[1]), report(1)], [], {}, None)["forecast"]["order"]
         self.assertEqual([1, 2], [row["id"] for row in rows])
         self.assertTrue(rows[0]["critical"])
+
+    def test_studio_229_coming_up_keeps_queue_details_without_a_second_section(self):
+        row = report(1, status_label="In progress", priority="high",
+                     execution_requirements=["dieter_connector"])
+        item = backlog.build([row], [], {}, None)["forecast"]["order"][0]
+        self.assertEqual((item["status"], item["runner"], item["needs"]),
+                         ("In progress", "Codex on your PC", "Dieter access"))
+
+        template = Path("apps/issues/templates/studio_now.html").read_text(encoding="utf-8")
+        self.assertEqual(template.count('ui.section("Coming up")'), 1)
+        self.assertNotIn('ui.section("Next up")', template)
+        self.assertNotIn("Â·", template)
 
 
 if __name__ == "__main__":
