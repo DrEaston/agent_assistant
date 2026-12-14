@@ -1308,6 +1308,20 @@ class Builds:
                 reset_current_user_id(token)
         return None
 
+    def codex_may_take(self, build, user_id, capabilities, going=None):
+        """Read-only: would a free Codex slot with these capabilities reserve this build? The one test both the
+        reservation and the live audit use (Studio #216, ChatGPT's review 7 of PR #531). A build Claude may run and
+        that isn't Codex's yet stays Claude's until it is handed over, paused Claude or not."""
+        if build["status"] != "queued" or build["user_id"] != user_id:
+            return False
+        if self.codex_paused_until(user_id) or not self._report_may_start(build, lanes.CODEX):
+            return False
+        if build["model"] != "codex" and self.can_run(build, "claude"):
+            return False  # the selected policy still assigns this to Claude
+        if not self._worker_can_run(build, capabilities):
+            return False
+        return not self._blocked(build, self.running(user_id) if going is None else going)
+
     def _reserve_codex_build(self, build_id, user_id, worker_id, capabilities, attempts=False):
         """Atomically recheck every gate and reserve one queued build for one worker.
 
@@ -1317,19 +1331,10 @@ class Builds:
         """
         with self._reservation_lock:
             build = self._row(build_id)
-            if build["status"] != "queued" or build["user_id"] != user_id:
-                return False
-            if self.codex_paused_until(user_id) or not self._report_may_start(build, lanes.CODEX):
-                return False
             machine, slot = slot_identity(worker_id)
             if self._machine_full(user_id, machine, slot):
                 return False  # rechecked under the lock: two slots of one PC can't pass its limit together
-            if build["model"] != "codex" and self.can_run(build, "claude"):
-                return False  # the selected policy still assigns this to Claude
-            if not self._worker_can_run(build, capabilities):
-                return False
-            going = self.running(user_id)
-            if self._blocked(build, going):
+            if not self.codex_may_take(build, user_id, capabilities):
                 return False
             if build["project_id"]:
                 work, _ = self.continue_work("project", build["project_id"], build["request"])
@@ -2059,6 +2064,22 @@ class Builds:
         capacity = self.machine_capacity(user_id, machine)["capacity"]
         return slot > capacity or len(self._machine_builds(user_id, machine)) >= capacity
 
+    def codex_free_slots(self, user_id):
+        """Read-only: [(machine, worker_id, capabilities)] for each live Codex slot a check-in could fill now, by the
+        same rules check-in uses: Codex not paused, the slot holds no build, and it is within its PC's capacity with
+        the PC below its limit. A busy slot's capabilities never count for a free one (Studio #216)."""
+        if self.codex_paused_until(user_id):
+            return []
+        capabilities = dict(self._recent_workers())
+        free = []
+        for machine, slots in sorted(self._live_machines().items()):
+            active = self._machine_active(user_id, machine)
+            for worker_id, slot, _ in sorted(slots, key=lambda s: s[1]):
+                if worker_id in active or self._machine_full(user_id, machine, slot):
+                    continue
+                free.append((machine, worker_id, capabilities.get(worker_id) or self._clean_capabilities({})))
+        return free
+
     def codex_slots(self, user_id):
         """Each live PC's slots: what each one holds, or why it is idle (Studio #175)."""
         queued = self._conn().execute(
@@ -2758,7 +2779,8 @@ class Builds:
         except ValueError:
             lines = []
         now = time.time()
-        self._note_pull_request(build, pr_in_text(line))  # even when the line itself is too soon to keep
+        if not line.startswith("Released:"):  # a release reason names other work, never this build's own pull request
+            self._note_pull_request(build, pr_in_text(line))  # even when the line itself is too soon to keep
         if lines and now - lines[-1]["at"] < PROGRESS_GAP:
             return False
         lines.append({"at": now, "line": line})

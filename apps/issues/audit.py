@@ -13,6 +13,7 @@ HOUR = 3600
 REPEAT_WINDOW = 6 * HOUR
 REPEAT_LIMIT = 3            # builds of one report or project in REPEAT_WINDOW without a new pull request
 WAITING_AFTER = 30 * 60     # queued this long while a runner sits idle
+DUET_WAITING_AFTER = 65 * 60  # Duet claims when it wakes, once an hour: only longer than that is idle
 # How long an escalation may stay open before it shows, by severity, until #220 gives each agent its own window.
 ESCALATION_WINDOW = {"urgent": HOUR, "high": 4 * HOUR, "medium": 24 * HOUR, "low": 72 * HOUR}
 ESCALATION_OPEN = ("detected", "owner_named", "acknowledged", "recovering", "blocked")
@@ -133,37 +134,54 @@ def old_escalations(db, user_id, now):
     return found
 
 
+def _duet_could_take(builds, build):
+    from core.chat import lanes
+
+    return (build.get("builder_lane") == lanes.CLAUDE_DUET and builds._report_may_start(build, lanes.CLAUDE_DUET)
+            and builds.can_run(build, lanes.CLAUDE_DUET))
+
+
 def idle_runners(db, user_id, now, builds=None):
-    """Builds queued over WAITING_AFTER while a live Codex worker or a usable Duet lane has nothing running."""
+    """Builds queued over WAITING_AFTER that a runner with room could take. Codex counts the slots a check-in could fill
+    now (a second slot too), each judged on its own capabilities; a paused Codex has none. Only work that slot's
+    reservation would accept counts, by the scheduler's own test (builds.codex_may_take).
+    Duet wakes hourly, so its own queued work counts once it has waited past DUET_WAITING_AFTER."""
+    if builds is None:
+        return []  # the hourly tick passes the scheduler; without it there is nothing to judge eligibility by
     conn = db.connect()
-    waiting = conn.execute("SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND status='queued' "
-                           "AND created_at<=?", (user_id, now - WAITING_AFTER)).fetchone()[0]
-    if not waiting:
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM dieter_chat_builds WHERE user_id=? AND status='queued' AND created_at<=? ORDER BY rank, id",
+        (user_id, now - WAITING_AFTER)).fetchall()]
+    if not rows:
         return []
-    idle = []
+    going = builds.running(user_id)
+    rows = [b for b in rows if not builds._blocked(b, going)]
+    found = []
+    # The scheduler's own read-only tests (ChatGPT's reviews of PRs #526 and #531): only slots a check-in could fill
+    # now, each judged on its own capabilities, and only builds that slot's reservation would accept.
+    slots = builds.codex_free_slots(user_id)
+    if slots:
+        waiting = [b for b in rows if any(builds.codex_may_take(b, user_id, caps, going) for _, _, caps in slots)]
+        if waiting:
+            free = sum(1 for _, _, caps in slots if any(builds.codex_may_take(b, user_id, caps, going) for b in waiting))
+            found.append(_finding("idle_runners", f"{_builds(len(waiting))} Codex could take queued over 30 min "
+                                  f"while Codex has {free} free slot{'s' if free != 1 else ''}."))
     try:
-        workers = conn.execute("SELECT count(*) FROM dieter_codex_workers WHERE seen_at>=?",
-                               (now - 300,)).fetchone()[0]
+        duet_ok = bool(builds.duet_available(user_id))
     except Exception:
-        workers = 0
-    codex_running = conn.execute("SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND model='codex' "
-                                 "AND status IN ('starting','working')", (user_id,)).fetchone()[0]
-    if workers and not codex_running:
-        idle.append("Codex")
-    duet_ok = False
-    if builds is not None:
-        try:
-            duet_ok = bool(builds.duet_available(user_id))
-        except Exception:
-            duet_ok = False
-    duet_running = conn.execute("SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND builder_lane="
-                                "'claude_duet' AND status IN ('queued','starting','working')", (user_id,)).fetchone()[0]
-    if duet_ok and not duet_running:
-        idle.append("Claude Duet")
-    if not idle:
-        return []
-    return [_finding("idle_runners", f"{waiting} build{'s' if waiting != 1 else ''} queued over 30 min while "
-                     f"{' and '.join(idle)} {'is' if len(idle) == 1 else 'are'} idle.")]
+        duet_ok = False
+    duet_busy = conn.execute("SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND builder_lane="
+                             "'claude_duet' AND status IN ('starting','working')", (user_id,)).fetchone()[0]
+    if duet_ok and not duet_busy:
+        waiting = [b for b in rows if b["created_at"] <= now - DUET_WAITING_AFTER and _duet_could_take(builds, b)]
+        if waiting:
+            found.append(_finding("idle_runners", f"{_builds(len(waiting))} for Claude Duet queued over "
+                                  f"{DUET_WAITING_AFTER // 60} min while Claude Duet is idle."))
+    return found
+
+
+def _builds(n):
+    return f"{n} build{'s' if n != 1 else ''}"
 
 
 CHECKS = (
