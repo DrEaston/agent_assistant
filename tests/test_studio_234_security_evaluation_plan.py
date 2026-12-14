@@ -9,7 +9,7 @@ COVERAGE = ROOT / "tests" / "studio_reports" / "234.json"
 
 
 class TestStudio234SecurityEvaluationPlan(unittest.TestCase):
-    def test_plan_covers_required_safety_and_measurement_contract(self):
+    def test_studio_234_plan_covers_required_safety_and_measurement_contract(self):
         text = PLAN.read_text(encoding="utf-8").lower()
         required = (
             "threat model",
@@ -31,8 +31,8 @@ class TestStudio234SecurityEvaluationPlan(unittest.TestCase):
     def test_report_coverage_points_to_automated_check(self):
         record = json.loads(COVERAGE.read_text(encoding="utf-8"))
         self.assertEqual(234, record["report"])
-        self.assertIn("test_studio_234", record["automated_test"])
-        self.assertNotIn("not_testable", record)
+        self.assertEqual("test", record["kind"])
+        self.assertTrue(any("test_studio_234" in name for name in record["tests"]))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 {
   "report": 234,
-  "title": "Research sandboxed autonomous security evaluation",
-  "promise": "A public-safe research proposal defines the synthetic range, threat model, controls, tests, metrics, costs, recovery, and approval boundaries.",
-  "automated_test": "tests.test_studio_234_security_evaluation_plan.TestStudio234SecurityEvaluationPlan",
-  "replacement_check": "Read docs/security_evaluation_plan.md and confirm it authorizes no live target, personal data, credential, deployment, spending, or production test."
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_234_security_evaluation_plan.TestStudio234SecurityEvaluationPlan.test_studio_234_plan_covers_required_safety_and_measurement_contract"
+  ]
 }
