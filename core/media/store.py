@@ -152,6 +152,9 @@ class MediaStore:
         conn = self.db.connect()
         if not self._ready:
             conn.executescript(SCHEMA)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(media_items)")}
+            if "social_approved" not in columns:
+                conn.execute("ALTER TABLE media_items ADD COLUMN social_approved INTEGER NOT NULL DEFAULT 0")
             conn.commit()
             self._ready = True
         return conn
@@ -171,6 +174,7 @@ class MediaStore:
         item["has_alpha"] = bool(item["has_alpha"])
         item["who"] = who(item["made_by"])
         item["kind"] = "video" if item["format"] in VIDEOS else "picture"
+        item["social_approved"] = bool(item.get("social_approved", 0))
         item["page"] = f"/media/{item['id']}"
         item["file"] = f"/media/{item['id']}/file" if item["status"] != "discarded" else ""
         return item
@@ -248,6 +252,13 @@ class MediaStore:
         """Kept videos, each with whether anything has been made from it yet."""
         return [dict(v, taken_in=bool(self.made_from(v["id"]))) for v in self.items("kept") if v["kind"] == "video"]
 
+    def social_items(self):
+        """Kept pictures explicitly approved by their owner for Social Studio."""
+        rows = self._conn().execute(
+            "SELECT * FROM media_items WHERE user_id=? AND status='kept' AND social_approved=1 "
+            "AND format NOT IN ('MP4','MOV') ORDER BY created_at DESC", [self._user()]).fetchall()
+        return [self._out(row) for row in rows]
+
     def today(self):
         """For the Today page: pictures waiting for his OK (None when there are none)."""
         waiting = self.items("waiting", limit=50)
@@ -266,6 +277,14 @@ class MediaStore:
         if row["status"] == "discarded":
             raise Invalid("That picture was already discarded.")
         self._drop(row)
+
+    def set_social_approval(self, item_id, approved):
+        row = self._row(item_id)
+        if row["status"] != "kept" or row["format"] in VIDEOS:
+            raise Invalid("Only a kept picture can be approved for Social Studio.")
+        self._conn().execute("UPDATE media_items SET social_approved=? WHERE id=?", [int(bool(approved)), row["id"]])
+        self.db._commit()
+        return self.item(row["id"])
 
     def _set(self, row, status):
         self._conn().execute("UPDATE media_items SET status = ?, decided_at = ? WHERE id = ?",

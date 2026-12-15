@@ -222,3 +222,15 @@ def media_discard(media_id: str):
     except Invalid as exc:
         return back(f"/media/{quote(media_id)}", error=str(exc))
     return back("/media", message="Discarded and deleted.")
+
+
+@router.post("/media/{media_id}/social/{action}")
+def media_social_approval(media_id: str, action: str):
+    try:
+        if action not in ("approve", "revoke"):
+            raise Invalid("Choose approve or revoke.")
+        connector.store().set_social_approval(media_id, action == "approve")
+    except Invalid as exc:
+        return back(f"/media/{quote(media_id)}", error=str(exc))
+    message = "Approved for Social Studio." if action == "approve" else "Social Studio approval removed."
+    return back(f"/media/{quote(media_id)}", message=message)

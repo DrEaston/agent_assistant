@@ -27,6 +27,10 @@ class SocialStore:
         CREATE TABLE IF NOT EXISTS social_revisions (
           id INTEGER PRIMARY KEY, draft_id INTEGER NOT NULL, caption TEXT NOT NULL, event TEXT NOT NULL,
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        CREATE TABLE IF NOT EXISTS social_assets (
+          id INTEGER PRIMARY KEY, draft_id INTEGER NOT NULL, media_id TEXT NOT NULL,
+          asset_kind TEXT NOT NULL, alt_text TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(draft_id, media_id));
         """)
         return conn
 
@@ -81,7 +85,22 @@ class SocialStore:
         item = dict(row)
         item["kind_label"] = KINDS[item["kind"]]
         item["claims"] = [dict(c) for c in self._conn().execute("SELECT * FROM social_claims WHERE draft_id=? ORDER BY id", (item["id"],))]
+        item["assets"] = [dict(a) for a in self._conn().execute("SELECT * FROM social_assets WHERE draft_id=? ORDER BY id", (item["id"],))]
         return item
+
+    def attach_media(self, user_id, draft_id, media_id, alt_text, asset_kind="photo"):
+        if not self.get(user_id, draft_id):
+            raise DraftValidationError("Draft not found.")
+        if asset_kind not in {"photo", "graphic"}:
+            raise DraftValidationError("Unknown asset type.")
+        alt_text = str(alt_text or "").strip()
+        if not alt_text:
+            raise DraftValidationError("Alt text is required.")
+        self._conn().execute(
+            "INSERT OR IGNORE INTO social_assets(draft_id,media_id,asset_kind,alt_text) VALUES(?,?,?,?)",
+            (draft_id, str(media_id), asset_kind, alt_text))
+        self.db._commit()
+        return self.get(user_id, draft_id)
 
     def edit(self, user_id, draft_id, caption):
         draft = self.get(user_id, draft_id)

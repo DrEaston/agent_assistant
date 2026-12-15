@@ -4,6 +4,7 @@ from pathlib import Path
 
 from apps.social.store import SocialStore
 from core.sourced_drafts import Claim, DraftValidationError, validate_claims
+from core.social_graphics import render_claim_graphic
 from database import Database
 
 
@@ -47,6 +48,16 @@ class SocialStoreTests(unittest.TestCase):
                     validate_claims([claim])
         with self.assertRaises(DraftValidationError):
             validate_claims([])
+
+    def test_studio_237_attached_assets_keep_alt_text_and_graphics_use_claims(self):
+        draft = self.store.create_fixture_week(1, "2026-12-14")[0]
+        saved = self.store.attach_media(1, draft["id"], "med-approved", "Runner on a track")
+        self.assertEqual((saved["assets"][0]["media_id"], saved["assets"][0]["alt_text"]),
+                         ("med-approved", "Runner on a track"))
+        graphic = render_claim_graphic(draft["kind_label"], [claim["claim_text"] for claim in draft["claims"]])
+        self.assertTrue(graphic.startswith(b"\x89PNG"))
+        with self.assertRaises(ValueError):
+            render_claim_graphic("No facts", [])
 
 
 if __name__ == "__main__":
