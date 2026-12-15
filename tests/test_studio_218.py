@@ -49,6 +49,12 @@ class Studio218RunnerPathTests(unittest.TestCase):
         self.assertFalse(self.builds.runner_renew("test", build["id"], "wrong", "worker-1"))
         self.assertFalse(self.builds.runner_renew("test", build["id"], claimed["lease_token"], "worker-2"))
 
+    def test_studio_218_dispatched_provider_cannot_claim(self):
+        build = self.queued()
+        self.builds._set(build["id"], builder_lane="claude")
+        self.assertIsNone(self.builds.runner_claim("claude", "worker-1"))
+        self.assertEqual(self.builds._row(build["id"])["status"], "queued")
+
     def test_studio_218_capability_release_is_not_offered_to_same_provider(self):
         build = self.queued()
         claimed = self.builds.runner_claim("test", "worker-1")

@@ -705,7 +705,7 @@ class Builds:
         provider_key = str(provider_key or "").strip()[:60]
         worker_id = str(worker_id or "").strip()[:100]
         provider = self.provider(user_id, provider_key) if user_id else None
-        if not provider or not worker_id:
+        if not provider or provider.get("gets_work") != "claims" or not worker_id:
             return None
         if provider_key == lanes.CLAUDE_DUET:
             return self.duet_claim(worker_id, model)
