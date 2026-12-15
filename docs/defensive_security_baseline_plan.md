@@ -39,8 +39,11 @@ Another app reuses this by defining its resource/action vocabulary and calling t
    immutable baseline comparison and append-only-in-process audit events.
 3. **regression-gates** (complete here): synthetic cross-user/object/tool/worker denial, agent-authored widening denial,
    exception expiry, drift detection and compromised-worker containment while an unrelated worker continues.
-4. **connector-rollout**: after independent risk review, derive the first production policy from existing handler
-   behavior, run it in audit-only mode, reconcile every mismatch, then enforce it for one connector tool family.
+4. **connector-rollout** (complete): the production policy is derived from each signed-in client's existing filtered
+   tool list. Every call records an allow/deny comparison; non-Studio families remain audit-only so a mismatch cannot
+   interrupt them, while the Studio family enforces the same visibility contract for direct and meta-tool calls.
+   Unknown or hidden Studio calls deny before dispatch. Synthetic tests reconcile the expected mismatches: visible
+   Studio calls allow, hidden/unknown Studio calls deny, and an unknown non-Studio call is observed only.
 5. **worker-and-identity-rollout**: privately inventory effective PC/GitHub/cloud permissions, reduce only verified
    excess, bind short-lived credentials where supported, and perform a sanitized revocation drill.
 
