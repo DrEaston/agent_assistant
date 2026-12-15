@@ -686,11 +686,13 @@ class StudioStore:
         added = 0
         for report_id, (flag, by_report, by_pr, fixed_pr, note) in REGRESSION_SEEDS.items():
             if report_id in exists and report_id not in seen:
-                conn.execute("INSERT INTO studio_regressions (report_id, regression, caused_by_report, caused_by_pr, "
-                             "fixed_by_pr, note, decided_by) VALUES (?, ?, ?, ?, ?, ?, 'claude')",
-                             (report_id, flag, by_report, by_pr, fixed_pr, note))
+                inserted = conn.execute(
+                    "INSERT INTO studio_regressions (report_id, regression, caused_by_report, caused_by_pr, "
+                    "fixed_by_pr, note, decided_by) VALUES (?, ?, ?, ?, ?, ?, 'claude') "
+                    "ON CONFLICT(report_id) DO NOTHING",
+                    (report_id, flag, by_report, by_pr, fixed_pr, note))
                 seen.add(report_id)
-                added += 1
+                added += inserted.rowcount
         rows = conn.execute("SELECT id, title, raw_feedback FROM app_feedback_reports WHERE created_at >= ?",
                             (REGRESSIONS_SINCE,)).fetchall()
         fresh = [r for r in rows if r["id"] not in seen]
@@ -699,17 +701,20 @@ class StudioStore:
         logged = []
         for row in fresh:
             flag, why = looks_like_regression(f"{row['title'] or ''}\n{row['raw_feedback'] or ''}", done)
-            conn.execute("INSERT INTO studio_regressions (report_id, regression, note, decided_by) VALUES (?, ?, ?, 'auto')",
-                         (row["id"], int(flag), why))
-            logged.append((row["id"], flag, why))
-        if added or fresh:
+            inserted = conn.execute(
+                "INSERT INTO studio_regressions (report_id, regression, note, decided_by) "
+                "VALUES (?, ?, ?, 'auto') ON CONFLICT(report_id) DO NOTHING",
+                (row["id"], int(flag), why))
+            if inserted.rowcount:
+                logged.append((row["id"], flag, why))
+        if added or logged:
             self._commit()
         for report_id, flag, why in logged:
             if flag:
                 self.db.append_app_feedback_report_action(report_id, "regression",
                                                           f"Flagged as a regression (something that used to work). {why}")
             self._log_regression(report_id, flag, f"Checked automatically. {why}".strip())
-        return added + len(fresh)
+        return added + len(logged)
 
     def regression(self, report_id):
         """The report's regression flag: {regression, caused_by_report, caused_by_pr, fixed_by_pr, note, decided_by}."""
