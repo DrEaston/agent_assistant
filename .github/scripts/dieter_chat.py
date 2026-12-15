@@ -58,6 +58,13 @@ def dieter(method, data=None, path=""):
         raise urllib.error.HTTPError(exc.url, exc.code, exc.msg, exc.hdrs, io.BytesIO(body)) from None
 
 
+def finish(data):
+    """All workflow replies enter Dieter through the provider-keyed finish operation (Studio #218)."""
+    provider = os.environ.get("DIETER_RUNNER_PROVIDER") or ("claude" if os.environ.get("GITHUB_ACTIONS") == "true"
+                                                            else "codex")
+    return dieter("POST", {**data, "provider": provider}, "/finish")
+
+
 def github(path):
     req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/{path}",
                                  headers={"Authorization": f"Bearer {os.environ.get('GH_TOKEN', '')}",
@@ -277,7 +284,7 @@ def reply():
                  "failed": f"\n\nThe tests failed on #{number}. Say \"fix the tests on {number}\" and I'll sort it out.",
                  "": f"\n\nThe tests on #{number} are still running."}[result]
     merged = None if number else merged_pull_request(out.get("branch"))
-    dieter("POST", {"status": "replied", "reply": text, "pull_request": number, "run_url": run_url,
+    finish({"status": "replied", "reply": text, "pull_request": number, "run_url": run_url,
                     "merged_pull_request": merged,
                     "runner_model": runner_model(),
                     "title": out.get("title") or "", "what": out.get("what") or "", "tests_passed": passed,
