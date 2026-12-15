@@ -1,0 +1,16 @@
+{
+  "report": 245,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_245.Studio245RecoveryTests.test_studio_245_diagnostics_separate_stale_from_depleted",
+    "tests.test_studio_245.Studio245RecoveryTests.test_studio_245_weekly_only_plan_needs_no_five_hour_meter",
+    "tests.test_studio_245.Studio245RecoveryTests.test_studio_245_refresh_requests_coalesce_and_are_audited",
+    "tests.test_studio_245.Studio245RecoveryTests.test_studio_245_success_needs_a_real_new_reading",
+    "tests.test_studio_245.Studio245RecoveryTests.test_studio_245_verified_refresh_restores_runner_and_reports_it",
+    "tests.test_studio_245.Studio245RecoveryTests.test_studio_245_insufficient_allowance_stays_blocked_after_refresh",
+    "tests.test_studio_245.Studio245RecoveryTests.test_studio_245_failures_retry_then_escalate_with_cause",
+    "tests.test_studio_245.Studio245RecoveryTests.test_studio_245_an_unanswered_worker_times_out_and_escalates",
+    "tests.test_studio_245.Studio245RecoveryTests.test_studio_245_stale_reading_triggers_one_bounded_automatic_refresh",
+    "tests.test_studio_245.Studio245RecoveryTests.test_studio_245_refresh_does_not_touch_an_active_sibling_build"
+  ]
+}

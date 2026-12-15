@@ -852,6 +852,44 @@ def refresh_claude_usage_if_due(now=None, collector=None):
     return (collector or collect_claude_usage)()
 
 
+def usage_refresh_command(post=None):
+    """Studio #245: Dieter may ask for a usage reading right now (no build, no model call). Returns the command or None."""
+    req = urllib.request.Request(f"{DIETER}/chat/api/usage-refresh/claim", method="POST",
+                                 data=json.dumps({"worker_id": worker_id()}).encode(),
+                                 headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
+                                          "Content-Type": "application/json"})
+    with (post or urllib.request.urlopen)(req, timeout=30) as r:
+        return (json.loads(r.read() or b"{}")).get("command")
+
+
+def answer_usage_refresh(slot=None, command=None, collectors=None, post=None):
+    """Run the collector for the asked provider and report ok or failed. Dieter, not this worker, decides whether a
+    new reading really arrived. A command for a provider this PC can't read is answered as failed, not ignored."""
+    try:
+        command = command or usage_refresh_command()
+    except Exception as exc:
+        log(f"usage refresh poll failed: {type(exc).__name__}")
+        return None
+    if not command:
+        return None
+    clone = slot_clone(slot)
+    wanted = {"codex": collect_usage, "claude": collect_claude_usage, "claude_duet": collect_claude_usage}
+    collect = (collectors or wanted).get(command.get("provider"))
+    result = collect(clone=clone) if collect else "unsupported"
+    body = {"worker_id": worker_id(slot), "ok": result == "ok",
+            "detail": "" if result == "ok" else f"collector {result}"}
+    req = urllib.request.Request(f"{DIETER}/chat/api/usage-refresh/{command['correlation_id']}/result",
+                                 method="POST", data=json.dumps(body).encode(),
+                                 headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
+                                          "Content-Type": "application/json"})
+    try:
+        (post or urllib.request.urlopen)(req, timeout=30)
+    except Exception as exc:
+        log(f"usage refresh answer failed: {type(exc).__name__}")
+    log(f"usage refresh {command['correlation_id']} ({command.get('provider')}): {result}")
+    return result
+
+
 def loop_once(slot=None):
     where = "" if slot is None else f"slot {int(slot)}: "
     try:
@@ -871,6 +909,7 @@ def loop_once(slot=None):
         codex_usage, claude_usage = collect_all_usage(clone=slot_clone(slot))
         log(f"{where}usage: {codex_usage}; Claude {claude_usage}")
     else:
+        answer_usage_refresh(slot)
         got_usage = refresh_claude_usage_if_due(collector=lambda: collect_claude_usage(clone=slot_clone(slot)))
         if got_usage:
             log(f"{where}idle Claude usage refresh: {got_usage}")

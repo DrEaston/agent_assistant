@@ -78,6 +78,11 @@ def usage_tick(user_id):
 
     notifier = notify_routes.store()
     usage_records().check_silent_meters(user_id, notifier)
+    try:  # a stale reading that blocks a runner asks the PC for a real one (Studio #245)
+        from core.chat import routes as chat_routes
+        chat_routes.usage_recovery().sweep(user_id)
+    except Exception as exc:
+        print(f"Warning: the usage refresh sweep failed: {type(exc).__name__}")
     coordination = CoordinationStore(_db())
     # Repair alerts created before the acknowledgement hook existed (and any status change made outside the
     # connector). The coordination record is authoritative; an answered message is no longer waiting on Curtis.

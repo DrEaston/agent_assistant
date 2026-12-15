@@ -330,6 +330,33 @@ def runner_finish(provider: str, build_id: int, body: dict = Body(default={}),
     return build_update(build_id, body, x_dieter_build, x_dieter_worker, x_dieter_attempt)
 
 
+def usage_recovery():
+    from core.chat.usage_recovery import UsageRecovery
+    return UsageRecovery(_setup["db"], builds())
+
+
+@router.post("/chat/api/usage-refresh/claim")
+def usage_refresh_claim(body: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """A worker asks for a waiting "read usage now" command (Studio #245). It never starts a build or spends anything."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    command = usage_recovery().worker_claim(str(body.get("worker_id") or "worker"))
+    return {"command": command}
+
+
+@router.post("/chat/api/usage-refresh/{correlation_id}/result")
+def usage_refresh_result(correlation_id: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """The worker's answer. Dieter checks that a real new reading arrived before it calls this a success."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    from core.chat.usage_recovery import RecoveryError
+    try:
+        return usage_recovery().worker_result(correlation_id, str(body.get("worker_id") or "worker"),
+                                              body.get("ok") is True, str(body.get("detail") or ""))
+    except RecoveryError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+
 @router.post("/chat/api/codex/probe")
 def codex_probe(x_dieter_build: str = Header("")):
     """A freshly installed PC worker checks it can reach Dieter before it replaces the old one (Studio #200). Unlike a

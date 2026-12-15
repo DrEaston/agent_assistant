@@ -209,6 +209,44 @@ def set_codex_slots(args):
     return builds.codex_slots_summary(get_current_user_id())
 
 
+def _recovery():
+    from core.chat import routes as chat_routes
+    return chat_routes.usage_recovery()
+
+
+def _recovery_call(fn):
+    from core.chat.usage_recovery import RecoveryError
+    try:
+        return fn()
+    except RecoveryError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def usage_diagnostics(args):
+    """Read-only: why each runner can or can't take work (windows, sources, freshness, reserve, capacity)."""
+    _admin()
+    return _recovery_call(lambda: _recovery().diagnose(get_current_user_id(), args.get("runner") or None))
+
+
+def usage_refresh(args):
+    """Ask for a real usage reading now. Idempotent; no model call, no spend, no limit changes."""
+    _admin()
+    who = str(args.get("assistant") or "assistant").strip().lower()[:40]
+    return _recovery_call(lambda: _recovery().request_refresh(
+        get_current_user_id(), args.get("runner"), who, str(args.get("reason") or "")))
+
+
+def usage_refresh_status(args):
+    _admin()
+    return _recovery_call(lambda: _recovery().status(args.get("correlation_id")))
+
+
+def usage_reevaluate(args):
+    """Ask the scheduler to look again at a runner with its ordinary rules. Never forces a start."""
+    _admin()
+    return _recovery_call(lambda: _recovery().reconcile(get_current_user_id(), args.get("runner") or None))
+
+
 def _duet_builds():
     from core.chat import routes as chat_routes
     return chat_routes.builds()
@@ -468,6 +506,25 @@ def health_diagnostic(args):
 
 def tools():
     return ToolSet("studio", [
+        Tool("studio_usage_diagnostics", "Why a runner is blocked",
+             "Read-only. For each build runner (or one): the allowance windows that apply, where each reading came from, "
+             "how old it is, reset times, the reserve, configured versus actual capacity and the exact blocking reason.",
+             usage_diagnostics, {"runner": {"type": "string", "description": "claude, codex or claude_duet; omit for all."}},
+             read_only=True),
+        Tool("studio_usage_refresh", "Refresh a runner's usage now",
+             "Queue a real usage reading for a runner (the PC worker collects it; no model call and no spend). Repeats "
+             "join the open request. Returns a correlation id; poll studio_usage_refresh_status. It cannot set numbers, "
+             "limits or reserves.", usage_refresh,
+             {"runner": {"type": "string"}, "reason": {"type": "string"}, "assistant": {"type": "string"}},
+             ("runner",)),
+        Tool("studio_usage_refresh_status", "Usage refresh status",
+             "State of a refresh (queued, accepted, succeeded, failed), its audit trail and what the scheduler said "
+             "afterwards.", usage_refresh_status, {"correlation_id": {"type": "string"}},
+             ("correlation_id",), read_only=True),
+        Tool("studio_usage_reevaluate", "Re-evaluate a runner",
+             "Ask the scheduler to look again at a runner with its normal rules (admission, claims, leases and approvals "
+             "still apply). Returns whether it can run and, if not, why.", usage_reevaluate,
+             {"runner": {"type": "string"}}),
         Tool("studio_runner_claim", "Claim runner work",
              "Claim work through the shared provider-keyed runner path.", runner_claim,
              {"provider": {"type": "string"}, "worker_id": {"type": "string"},
