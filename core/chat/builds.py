@@ -834,9 +834,10 @@ class Builds:
         paused = self.paused_until(me)
         approval = self.report_eligibility(report_id)
         approval_wait = not approval["eligible"]
-        assigned_lane = self.report_lane(report_id)
+        assigned_lane = self.report_lane(report_id) or self.preferred_provider(
+            {"report_id": report_id, "user_id": me, "automatic": automatic}, me)
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
-        wait = not missing and (approval_wait or assigned_lane == lanes.CLAUDE_DUET or bool(paused)
+        wait = not missing and (approval_wait or assigned_lane in (lanes.CLAUDE_DUET, lanes.CODEX) or bool(paused)
                                 or codex or needs_other or claude_limited
                                 or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
@@ -1316,9 +1317,127 @@ class Builds:
         return workers
 
     def _someone_can_run(self, build, user_id):
-        return (self.can_run(build, "claude")
-                or (self.codex_alive(user_id) and self.can_run(build, "codex", user_id))
-                or (self.duet_available(user_id) and self.can_run(build, lanes.CLAUDE_DUET, user_id)))
+        return any(item["can_run"] for item in self.provider_options(build, user_id))
+
+    def provider_options(self, build, user_id, now=None):
+        """One record-driven answer, including explanations, for every scheduling path."""
+        from core.chat.scheduler import AllowanceState, ProviderState, decide
+        from core.usage_monitor import UsageMonitor, UsageRecords
+
+        now = float(now or time.time())
+        records = UsageRecords(self.db, clock=lambda: now)
+        monitor = UsageMonitor(self.db, clock=lambda: now)
+        raw_allowances = records.allowances(user_id)
+        try:
+            current = [row for provider in {item["provider"] for item in raw_allowances}
+                       for row in monitor.current(user_id, provider)]
+        except Exception:
+            current = []  # a broken meter is stale; its recorded stale budget still applies
+        allowance_states = []
+        states_for_allowance = {}
+        lane_for_allowance = {"claude_plan": "claude", "chatgpt_pool": lanes.CODEX,
+                              "claude_duet_credit": lanes.CLAUDE_DUET}
+        for allowance in raw_allowances:
+            matching = [row for row in current for source in allowance.get("sources", [])
+                        if row.get("provider") == source.get("provider")
+                        and row.get("product") == source.get("product")]
+            reserve = float((allowance.get("reserve") or {}).get("value") or 0)
+            setting = (allowance.get("reserve") or {}).get("setting")
+            if setting:
+                try:
+                    reserve = float(self.setting(user_id, setting, reserve))
+                except ValueError:
+                    pass
+            lane = lane_for_allowance.get(allowance["key"], "")
+            # Every independently reported window is a gate. A newer healthy weekly
+            # row must not hide an exhausted rolling row (or vice versa).
+            groups = {}
+            for row in matching:
+                identity = (row.get("period_kind") or "credits", row.get("usage_kind") or "allowance")
+                previous = groups.get(identity)
+                if previous is None or (row.get("observed_at") or 0) > (previous.get("observed_at") or 0):
+                    groups[identity] = row
+            if not groups:
+                groups[("credits", "allowance")] = None
+            keys = []
+            for (period, usage_kind), latest in groups.items():
+                key = allowance["key"] + (f":{period}:{usage_kind}" if len(groups) > 1 else "")
+                keys.append(key)
+                fresh_for = float((allowance.get("freshness") or {}).get(period, 0))
+                observed = float((latest or {}).get("observed_at") or 0)
+                fresh = bool(latest and observed >= now - fresh_for and latest.get("freshness") == "current")
+                remaining = ((latest or {}).get("remaining_percent") if allowance.get("unit") == "percent"
+                             else (latest or {}).get("remaining_credits"))
+                if allowance.get("unit") == "dollars" and latest and latest.get("availability") == "current":
+                    amounts = [window.get("amount") for window in allowance.get("windows", [])
+                               if window.get("amount") is not None]
+                    spent = latest.get("spend_amount")
+                    remaining = (max(0.0, float(max(amounts)) - float(spent))
+                                 if amounts and spent is not None else latest.get("credit_balance"))
+                stale_builds = self._conn().execute(
+                    "SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+                    "AND created_at>? AND status IN ('starting','working','replied')",
+                    (int(user_id), lane, observed)).fetchone()[0]
+                allowance_states.append(AllowanceState(
+                    key, float((latest or {}).get("reset_at") or float("inf")), remaining, reserve, fresh,
+                    int(allowance.get("stale_budget") or 0), stale_builds,
+                    float(allowance.get("typical_cost") or 0)))
+            states_for_allowance[allowance["key"]] = keys
+
+        requirements = self._requirements_for(build)
+        required = set((requirements or (set(), None))[0])
+        preference = self.runner_preference(user_id)
+        automatic = bool(build.get("automatic") or build.get("idle") or build.get("chained")
+                         or build.get("studio_start"))
+        codex_available_for_automatic = (automatic and preference != "claude" and self.codex_alive(user_id)
+                                         and not self.codex_paused_until(user_id))
+        live = records.providers(user_id)
+        providers = []
+        active_claude = any(b.get("builder_lane") == "claude" for b in self.running(user_id))
+        try:
+            free_codex = len(self.codex_free_slots(user_id))
+            if not free_codex and not self._recent_workers() and self.codex_alive(user_id):
+                # Carry over the pre-#216 codex_seen setting until a worker sends the
+                # richer per-machine record.
+                free_codex = 0 if self._codex_busy(user_id) else 1
+        except (TypeError, ValueError):
+            # Test doubles and one-release-old worker snapshots may not have today's tuple shape.
+            free_codex = 0 if self._codex_busy(user_id) else 1
+        for record in live:
+            key = record["key"]
+            on = record.get("switch", "on") == "on"
+            if key == "claude":
+                # Studio #213 reserves Claude Code for coordination and requested chats while
+                # a Codex worker is available. This is a work-kind policy, not an allowance
+                # shortcut: the record-driven gates still decide whether every remaining
+                # provider can run the work.
+                on = on and not self.paused_until(user_id) and not codex_available_for_automatic
+                free = 0 if active_claude else int(record.get("slots") or 1)
+            elif key == lanes.CODEX:
+                on = on and self.codex_alive(user_id) and not self.codex_paused_until(user_id)
+                free = free_codex
+            else:
+                on = on and self.duet_available(user_id)
+                free = 1 if self.duet_room(user_id) else 0
+            active = (not record.get("active_from") or record["active_from"] <= now) and (
+                not record.get("active_until") or record["active_until"] > now)
+            capabilities = set(record.get("capabilities") or [])
+            if key == lanes.CODEX:
+                capabilities = {name for _, values in self._recent_workers() for name, value in values.items()
+                                if value is True}
+            draws_on = tuple(state for base in (record.get("draws_on") or ())
+                             for state in states_for_allowance.get(base, (base,)))
+            providers.append(ProviderState(key, frozenset(capabilities), draws_on,
+                                           on, active, free, 0 if key == preference else 1))
+        results = decide(required, providers, allowance_states)
+        for result in results:
+            if result["can_run"] and not self.can_run(build, result["provider"], user_id):
+                result["can_run"] = False
+                result["reasons"].append("work requirements are not available")
+        return sorted(results, key=lambda item: (not item["can_run"], item["rank"]))
+
+    def preferred_provider(self, build, user_id):
+        return next((item["provider"] for item in self.provider_options(build, user_id) if item["can_run"]), None)
 
     def needs_codex(self, build):
         """Claude can't do it (needs a laptop repository or the connector) but the Codex worker could."""
@@ -1988,13 +2107,8 @@ class Builds:
         runner (no live Codex worker, or the Claude preference) and on its weekly pace with fewer than 3 going."""
         if not self.keep_working(user_id) or self._count("user_id = ? AND idle = 1", (user_id,)) >= IDLE_PER_DAY:
             return False
-        if self.duet_room(user_id):
-            return True
-        if self.paused_until(user_id) or self.background_runner(user_id) == "codex":
-            # While a Codex worker is alive, idle picks only fill a free Codex slot, never a free Claude (Studio #213:
-            # no automatic Claude builds). With no Codex worker, Claude stays the fallback within its usage gate.
-            return self.codex_alive(user_id) and not self.codex_paused_until(user_id) and not self._codex_busy(user_id)
-        return self.claude_on_weekly_pace(user_id) and self._ordinary_running(user_id) < MAX_RUNNING
+        return any(item["can_run"] for item in self.provider_options(
+            {"user_id": user_id, "automatic": True}, user_id))
 
     def _ordinary_running(self, user_id):
         """Active ordinary builds; Duet has its own single reservation and lease capacity."""
@@ -2501,27 +2615,19 @@ class Builds:
                     if held:
                         self.why_not.append(f"report {r['id']}: waiting for build {held[0][0]}: {held[0][1]}")
                         continue
-                    if not self._someone_can_run({"report_id": r["id"], "user_id": user_id}, user_id):
+                    work = {"report_id": r["id"], "user_id": user_id, "automatic": True}
+                    if not self._someone_can_run(work, user_id):
                         self.why_not.append(f"report {r['id']}: needs something no available runner has")
                         continue
                     if not self.report_eligible(r["id"]):
                         self.why_not.append(f"report {r['id']}: " + (self.recent_success_skip(r["id"]) or
                                             "not eligible (limit, failures, open pull request or nothing to build)"))
                         continue
-                    use_duet = (self.duet_room(user_id)
-                                and self.can_run({"report_id": r["id"], "user_id": user_id},
-                                                 lanes.CLAUDE_DUET, user_id))
-                    ordinary_room = (self._ordinary_running(user_id) < MAX_RUNNING
-                                     and (self.background_runner(user_id) != "codex"
-                                          or not self._codex_busy(user_id)))
-                    if not use_duet and not ordinary_room:
-                        self.why_not.append(f"report {r['id']}: available runner lanes are full")
-                        continue
+                    choice = self.preferred_provider(work, user_id)
                     tried.add(key)
-                    if use_duet:
-                        self._set_report_lane(r["id"], lanes.CLAUDE_DUET)
+                    self._set_report_lane(r["id"], choice)
                     began = bool(start_report(r["id"]))
-                    if use_duet and not began:
+                    if not began:
                         self._set_report_lane(r["id"], "")
                     if began:
                         self._log_pick("report", r["id"], reports, projects, tried, "next ready Studio report")
@@ -2534,7 +2640,8 @@ class Builds:
                         if p["id"] in busy_projects or (p.get("repo") or "").lower() in busy_repos:
                             self.why_not.append(f"project {p['id']}: it or its repo already has a build")
                             continue
-                        if not self._someone_can_run({"project_id": p["id"], "user_id": user_id}, user_id):
+                        if not self._someone_can_run(
+                                {"project_id": p["id"], "user_id": user_id, "automatic": True}, user_id):
                             self.why_not.append(f"project {p['id']}: needs something no available runner has")
                             continue
                         if not self.project_eligible(p["id"]):
