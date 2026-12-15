@@ -20,6 +20,8 @@ from core.coordination.pr_reviews import OVERDUE, PRReviews
 from core.coordination.store import Invalid, Refused
 from core.notify import routes as notify_routes
 from apps.issues import merges
+from core.chat import builds as chat_builds
+from core.chat.store import ChatStore
 from database import Database, reset_current_user_id, set_current_user_id
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -275,6 +277,43 @@ class Studio224ReviewTests(_Setup):
             coord._state.clear()
             coord._state.update(old_coord)
             pr_review_connector._state["reviews"] = None
+
+
+class Studio224FailedReviewRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "failed-review.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        self.builds = chat_builds.Builds(
+            self.db, ChatStore(self.db), dispatch=lambda *args: None, pr_state=lambda work: "open")
+        self.reviews = PRReviews(self.db)
+        conn = self.db.connect()
+        conn.execute("INSERT INTO app_feedback_reports (title, raw_feedback, user_id) "
+                     "VALUES ('Synthetic', 'Test', 1)")
+        self.report = conn.execute("SELECT max(id) FROM app_feedback_reports").fetchone()[0]
+        self.build = self.builds.start(
+            ChatStore(self.db).create("c")["id"], "work", report_id=self.report, area="chat")
+        self.builds._set(self.build["id"], status="replied", pull_request=700, builder_lane="codex")
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def test_studio_224_failed_current_review_requeues_report_with_open_pr(self):
+        self.reviews.check(700, SHA, "high")
+        self.reviews.submit(700, SHA, "duet", "fail", ["diff"], "Needs a correction.")
+
+        self.assertTrue(self.builds.report_eligible(self.report))
+
+    def test_studio_224_old_failed_review_does_not_requeue_corrected_open_pr(self):
+        self.reviews.check(700, SHA, "high")
+        self.reviews.submit(700, SHA, "duet", "fail", ["diff"], "Needs a correction.")
+        self.reviews.check(700, SHA2, "high")
+
+        self.assertFalse(self.builds.report_eligible(self.report))
 
 
 class Studio224ReviewLinkTests(_Setup):
