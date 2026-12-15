@@ -157,7 +157,7 @@ def checkin(slot=None):
     """(the next build number waiting for Codex or None, the repository it runs in: owner/repo, or "" for Dieter's
     own, the approved local checkout or "", this attempt's token or "")."""
     body = json.dumps(capabilities(slot)).encode()
-    req = urllib.request.Request(f"{DIETER}/chat/api/codex/checkin", method="POST", data=body,
+    req = urllib.request.Request(f"{DIETER}/chat/api/runners/codex/claim", method="POST", data=body,
                                  headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
                                           "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:

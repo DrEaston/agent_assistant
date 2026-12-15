@@ -1,0 +1,78 @@
+"""Studio #218: one provider-keyed claim, renew, finish path for every runner."""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from apps.issues import connector
+from core.chat.builds import Builds
+from core.chat.store import ChatStore
+from core.usage_monitor.records import UsageRecords
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+class Studio218RunnerPathTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "runner.db"))
+        self.db.init()
+        self.user = set_current_user_id(1)
+        self.builds = Builds(self.db, ChatStore(self.db), dispatch=lambda *_: None)
+        records = UsageRecords(self.db)
+        records.providers(1)
+        provider = {"key": "test", "label": "Test runner", "gets_work": "claims", "slots": 1,
+                    "capabilities": ["dieter_repo"], "draws_on": [], "switch": "on"}
+        self.db.connect().execute(
+            "INSERT OR REPLACE INTO usage_providers (user_id,key,label,record,updated_at) VALUES (1,?,?,?,1)",
+            ("test", "Test runner", json.dumps(provider)))
+        self.db._commit()
+
+    def tearDown(self):
+        reset_current_user_id(self.user)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def queued(self):
+        build = self.builds.start(self.builds.chats.create("runner test")["id"], "work")
+        self.builds._set(build["id"], status="queued", builder_lane="test")
+        return self.builds._row(build["id"])
+
+    def test_studio_218_any_configured_provider_claims_renews_and_is_fenced(self):
+        build = self.queued()
+        claimed = self.builds.runner_claim("test", "worker-1", "test-model")
+        self.assertEqual(claimed["id"], build["id"])
+        self.assertTrue(self.builds.runner_renew("test", build["id"], claimed["lease_token"], "worker-1"))
+        self.assertFalse(self.builds.runner_renew("test", build["id"], "wrong", "worker-1"))
+        self.assertFalse(self.builds.runner_renew("test", build["id"], claimed["lease_token"], "worker-2"))
+
+    def test_studio_218_capability_release_is_not_offered_to_same_provider(self):
+        build = self.queued()
+        claimed = self.builds.runner_claim("test", "worker-1")
+        self.assertTrue(self.builds.runner_release("test", build["id"], claimed["lease_token"], "worker-1",
+                                                  "needs the laptop", capability=True))
+        self.assertIsNone(self.builds.runner_claim("test", "worker-2"))
+
+    def test_studio_218_duet_tools_remain_aliases_to_shared_lease(self):
+        with mock.patch.object(connector, "_admin"), mock.patch.object(connector, "_duet_builds",
+                                                                      return_value=self.builds):
+            self.assertFalse(connector.runner_claim({"provider": "missing", "worker_id": "w"})["claimed"])
+        source = (Path(__file__).parents[1] / "apps" / "issues" / "connector.py").read_text(encoding="utf-8")
+        for name in ("studio_duet_claim", "studio_duet_progress", "studio_duet_complete", "studio_duet_release"):
+            self.assertIn(name, source)
+
+    def test_studio_218_worker_and_cloud_workflow_use_provider_path(self):
+        root = Path(__file__).parents[1]
+        worker = (root / "scripts" / "codex_build_worker.py").read_text(encoding="utf-8")
+        workflow = (root / ".github" / "workflows" / "claude-chat.yml").read_text(encoding="utf-8")
+        reply = (root / ".github" / "scripts" / "dieter_chat.py").read_text(encoding="utf-8")
+        self.assertIn("/chat/api/runners/codex/claim", worker)
+        self.assertIn("DIETER_RUNNER_PROVIDER: claude", workflow)
+        self.assertIn('"/finish"', reply)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -219,6 +219,60 @@ def _duet_packet(build):
             "lease_until": build["lease_until"], "packet": _duet_builds().for_run(build["id"])}
 
 
+def runner_claim(args):
+    _admin()
+    provider = str(args.get("provider") or "").strip()
+    worker_id = str(args.get("worker_id") or "").strip()
+    build = _duet_builds().runner_claim(provider, worker_id, str(args.get("model") or ""),
+                                        args.get("capabilities") if isinstance(args.get("capabilities"), dict) else {})
+    return ({"claimed": True, "provider": provider, **_duet_packet(build)} if build else
+            {"claimed": False, "provider": provider, "message": "No eligible work is ready."})
+
+
+def runner_renew(args):
+    _admin()
+    build_id = whole_number(args.get("build_id"), "build_id")
+    if not _duet_builds().runner_renew(args.get("provider"), build_id, args.get("lease_token"),
+                                      args.get("worker_id"), args.get("progress") or ""):
+        raise ToolError("That runner lease is missing, expired, or no longer active.")
+    return _duet_packet(_duet_builds()._row(build_id))
+
+
+def runner_release(args):
+    _admin()
+    if not _duet_builds().runner_release(args.get("provider"), whole_number(args.get("build_id"), "build_id"),
+                                         args.get("lease_token"), args.get("worker_id"), args.get("reason") or "",
+                                         args.get("capability") is True):
+        raise ToolError("That runner lease is missing, expired, or no longer active.")
+    return {"released": True}
+
+
+def runner_finish(args):
+    _admin()
+    build_id = whole_number(args.get("build_id"), "build_id")
+    row = _duet_builds()._row(build_id)
+    if (row and row.get("user_id") == get_current_user_id()
+            and row.get("builder_lane") == str(args.get("provider") or "")
+            and row.get("claimed_by_worker") == str(args.get("worker_id") or "")[:100]
+            and row.get("lease_token") == str(args.get("lease_token") or "")
+            and row.get("status") in ("replied", "failed", "stopped")):
+        return {"completed": True, "status": row["status"]}
+    if not _duet_builds().runner_renew(args.get("provider"), build_id, args.get("lease_token"),
+                                      args.get("worker_id")):
+        raise ToolError("That runner lease is missing, expired, or no longer active.")
+    reply = args.get("result")
+    if not isinstance(reply, dict):
+        raise ToolError("result is the structured Dieter build reply object.")
+    from core.chat import routes as chat_routes
+    response = chat_routes.build_update(build_id, reply, os.environ.get("DIETER_BUILD_TOKEN", ""), "", "")
+    if getattr(response, "status_code", 200) >= 400:
+        raise ToolError("Dieter rejected the structured build reply.")
+    row = _duet_builds()._row(build_id)
+    if row and row.get("status") in ("replied", "failed", "stopped"):
+        _duet_builds()._set(build_id, lease_until=0)
+    return {"completed": True, "status": (row or {}).get("status")}
+
+
 def duet_claim(args):
     _admin()
     worker_id = str(args.get("worker_id") or "").strip()
@@ -411,6 +465,27 @@ def health_diagnostic(args):
 
 def tools():
     return ToolSet("studio", [
+        Tool("studio_runner_claim", "Claim runner work",
+             "Claim work through the shared provider-keyed runner path.", runner_claim,
+             {"provider": {"type": "string"}, "worker_id": {"type": "string"},
+              "model": {"type": "string"}, "capabilities": {"type": "object"}},
+             ("provider", "worker_id")),
+        Tool("studio_runner_renew", "Renew runner work",
+             "Renew an owned runner lease and optionally post progress.", runner_renew,
+             {"provider": {"type": "string"}, "build_id": {"type": "integer"},
+              "lease_token": {"type": "string"}, "worker_id": {"type": "string"},
+              "progress": {"type": "string"}}, ("provider", "build_id", "lease_token", "worker_id")),
+        Tool("studio_runner_finish", "Finish runner work",
+             "Submit the standard structured reply through the shared finish path.", runner_finish,
+             {"provider": {"type": "string"}, "build_id": {"type": "integer"},
+              "lease_token": {"type": "string"}, "worker_id": {"type": "string"},
+              "result": {"type": "object"}}, ("provider", "build_id", "lease_token", "worker_id", "result")),
+        Tool("studio_runner_release", "Release runner work",
+             "Release an attempt; capability=true prevents the same provider from receiving it again.", runner_release,
+             {"provider": {"type": "string"}, "build_id": {"type": "integer"},
+              "lease_token": {"type": "string"}, "worker_id": {"type": "string"},
+              "reason": {"type": "string"}, "capability": {"type": "boolean"}},
+             ("provider", "build_id", "lease_token", "worker_id", "reason")),
         Tool("studio_duet_claim", "Claim Claude Duet work",
              "Claude Duet only: atomically lease the next eligible assigned Studio report and return its normal "
              "build packet. Retrying returns that worker's active lease.", duet_claim,
