@@ -103,7 +103,7 @@ class Studio224RiskTests(unittest.TestCase):
         for path in ("core/chat/builds.py", "database.py", "apps/kitchen/store.py", "apps/pipeline.py",
                      ".github/scripts/merge_gate.py", ".github/workflows/ci.yml", "core/usage/gate.py",
                      "apps/kitchen/instacart.py", "core/billing.py", "scripts/codex_build_worker.py",
-                     "core/coordination/pr_reviews.py", "api.py"):
+                     "core/coordination/pr_reviews.py", "core/connector/authorization.py", "api.py"):
             level, reasons = self.risk.classify([path])
             self.assertEqual(level, "high", path)
             self.assertTrue(reasons[0].startswith(path))
@@ -248,9 +248,25 @@ class Studio224ReviewTests(_Setup):
         self.assertTrue(self.reviews.check(702, SHA, "high")["ok"])
 
     def test_studio_224_registered_builder_provider_cannot_be_rewritten(self):
+        self.reviews.check(702, SHA, "high")
         self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report)
+        self.reviews.check(702, SHA2, "high")
         with self.assertRaises(Refused):
             self.reviews.register_builder(702, SHA2, "codex", "codex-worker", self.report)
+
+    def test_studio_224_builder_registration_needs_authenticated_exact_head(self):
+        with self.assertRaises(Refused):
+            self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report)
+        self.reviews.check(702, SHA, "high")
+        self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report)
+        self.reviews.check(702, SHA2, "high")
+        self.assertEqual(self.reviews.builder(702, SHA2), ("", None))
+
+    def test_studio_224_registration_cannot_override_chat_build_provenance(self):
+        self.reviews.check(700, SHA, "high")
+        with self.assertRaises(Refused):
+            self.reviews.register_builder(700, SHA, "claude", "scheduled-claude", self.report)
+        self.assertEqual(self.reviews.builder(700, SHA), ("codex", self.report))
 
     def test_studio_224_builder_registration_uses_authenticated_connector_role(self):
         pr_review_connector._state["reviews"] = self.reviews
@@ -258,9 +274,11 @@ class Studio224ReviewTests(_Setup):
         coord._state["db"] = self.db
         app = connector_app.set("Claude")
         try:
+            self.reviews.check(702, SHA, "high")
             out = pr_review_connector.register({"role": "claude", "pr": 702, "head_sha": SHA,
                                                 "worker_id": "scheduled-claude", "report_id": self.report})
             self.assertEqual(out["builder"]["builder_lane"], "claude")
+            self.reviews.check(703, SHA, "high")
             with self.assertRaises(ToolError):
                 pr_review_connector.register({"role": "codex", "pr": 703, "head_sha": SHA,
                                               "worker_id": "codex-worker"})

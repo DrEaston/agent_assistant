@@ -83,8 +83,9 @@ def tools():
     return ToolSet("pr_review", [
         Tool("pr_review_register_builder", "Register a pull request's builder",
              "Register a pull request you opened outside Dieter's Chat builds, using your authenticated agent role. "
-             "Call this as soon as the pull request opens so independent review can be routed and verified. The "
-             "builder provider is immutable; this never reviews or merges the pull request." + NOT_A_MERGE,
+             "Call this after the risk gate records the pull request's exact head so independent review can be "
+             "routed and verified. Authoritative Chat-build evidence cannot be overridden, and every later head "
+             "must be registered separately. This never reviews or merges the pull request." + NOT_A_MERGE,
              register,
              {"role": ROLE, "pr": {"type": "integer"}, "head_sha": {"type": "string"},
               "worker_id": {"type": "string"}, "report_id": {"type": "integer"}},
