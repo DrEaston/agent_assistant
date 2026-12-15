@@ -1,3 +1,5 @@
+import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -40,7 +42,10 @@ class Studio239CorrectionPilotTests(unittest.TestCase):
         self.assertEqual("synthetic", case["provenance"]["privacy_class"])
 
         self.assertEqual("mock-tool-v1", case["fixture"]["schema"])
-        self.assertEqual(64, len(case["fixture_digest"]))
+        fixture_bytes = json.dumps(
+            case["fixture"], sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        ).encode("utf-8")
+        self.assertEqual(hashlib.sha256(fixture_bytes).hexdigest(), case["fixture_digest"])
 
         # The promoted case is a self-contained regression artifact. Replay it
         # without reading the private candidate ledger again.
