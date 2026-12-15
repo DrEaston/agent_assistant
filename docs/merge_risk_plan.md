@@ -110,3 +110,5 @@ The live checks on Dec 14 added three idempotent recovery rules without weakenin
 - A continuation build ignores claims held by an earlier build for the same work, while those claims still block
   unrelated work. The hourly tick also syncs GitHub pull-request state so merged or closed work releases claims
   without somebody opening Studio Now.
+- A failed review of the current head re-queues its Studio report for a correction build even while the held pull
+  request remains open. A failure on an older head does not re-queue work after a correction has been pushed.
