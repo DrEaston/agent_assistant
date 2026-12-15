@@ -2305,8 +2305,31 @@ class Builds:
         if last.get("nothing_built"):
             return False  # it said there's nothing to build (or only a live check is left): don't spend another run
         if last.get("pull_request"):
+            if self._pull_request_failed_review(last["pull_request"]):
+                return True  # the held PR needs a correction build, not a manual close (Studio #224)
             return self._pr_for_build(last) in ("merged", "closed")
         return True
+
+    def _pull_request_failed_review(self, pull_request):
+        """Whether the latest recorded head of an open PR has a failing independent review.
+
+        Review submission records risk before it can record a verdict, so the newest risk row is the current head
+        known to Dieter. Older failed heads must not wake a report after a correction has already been pushed.
+        """
+        conn = self._conn()
+        tables = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('dieter_pr_risk','dieter_pr_reviews')"
+        ).fetchall()
+        if len(tables) != 2:
+            return False
+        row = conn.execute(
+            "SELECT head_sha FROM dieter_pr_risk WHERE pr=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (int(pull_request),)).fetchone()
+        if not row:
+            return False
+        return bool(conn.execute(
+            "SELECT 1 FROM dieter_pr_reviews WHERE pr=? AND head_sha=? AND verdict='fail' LIMIT 1",
+            (int(pull_request), row["head_sha"])).fetchone())
 
     def recent_success_skip(self, report_id, last=None):
         """Why the picker must not rebuild this report yet, or "" (Studio #213, repeat guard).
