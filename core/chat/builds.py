@@ -835,7 +835,7 @@ class Builds:
         approval = self.report_eligibility(report_id)
         approval_wait = not approval["eligible"]
         assigned_lane = self.report_lane(report_id) or self.preferred_provider(
-            {"report_id": report_id, "user_id": me}, me)
+            {"report_id": report_id, "user_id": me, "automatic": automatic}, me)
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
         wait = not missing and (approval_wait or assigned_lane in (lanes.CLAUDE_DUET, lanes.CODEX) or bool(paused)
                                 or codex or needs_other or claude_limited
@@ -1383,6 +1383,10 @@ class Builds:
         requirements = self._requirements_for(build)
         required = set((requirements or (set(), None))[0])
         preference = self.runner_preference(user_id)
+        automatic = bool(build.get("automatic") or build.get("idle") or build.get("chained")
+                         or build.get("studio_start"))
+        codex_available_for_automatic = (automatic and preference != "claude" and self.codex_alive(user_id)
+                                         and not self.codex_paused_until(user_id))
         live = records.providers(user_id)
         providers = []
         active_claude = any(b.get("builder_lane") == "claude" for b in self.running(user_id))
@@ -1399,7 +1403,11 @@ class Builds:
             key = record["key"]
             on = record.get("switch", "on") == "on"
             if key == "claude":
-                on = on and not self.paused_until(user_id)
+                # Studio #213 reserves Claude Code for coordination and requested chats while
+                # a Codex worker is available. This is a work-kind policy, not an allowance
+                # shortcut: the record-driven gates still decide whether every remaining
+                # provider can run the work.
+                on = on and not self.paused_until(user_id) and not codex_available_for_automatic
                 free = 0 if active_claude else int(record.get("slots") or 1)
             elif key == lanes.CODEX:
                 on = on and self.codex_alive(user_id) and not self.codex_paused_until(user_id)
@@ -2095,7 +2103,8 @@ class Builds:
         runner (no live Codex worker, or the Claude preference) and on its weekly pace with fewer than 3 going."""
         if not self.keep_working(user_id) or self._count("user_id = ? AND idle = 1", (user_id,)) >= IDLE_PER_DAY:
             return False
-        return any(item["can_run"] for item in self.provider_options({"user_id": user_id}, user_id))
+        return any(item["can_run"] for item in self.provider_options(
+            {"user_id": user_id, "automatic": True}, user_id))
 
     def _ordinary_running(self, user_id):
         """Active ordinary builds; Duet has its own single reservation and lease capacity."""
@@ -2602,14 +2611,15 @@ class Builds:
                     if held:
                         self.why_not.append(f"report {r['id']}: waiting for build {held[0][0]}: {held[0][1]}")
                         continue
-                    if not self._someone_can_run({"report_id": r["id"], "user_id": user_id}, user_id):
+                    work = {"report_id": r["id"], "user_id": user_id, "automatic": True}
+                    if not self._someone_can_run(work, user_id):
                         self.why_not.append(f"report {r['id']}: needs something no available runner has")
                         continue
                     if not self.report_eligible(r["id"]):
                         self.why_not.append(f"report {r['id']}: " + (self.recent_success_skip(r["id"]) or
                                             "not eligible (limit, failures, open pull request or nothing to build)"))
                         continue
-                    choice = self.preferred_provider({"report_id": r["id"], "user_id": user_id}, user_id)
+                    choice = self.preferred_provider(work, user_id)
                     tried.add(key)
                     self._set_report_lane(r["id"], choice)
                     began = bool(start_report(r["id"]))
@@ -2626,7 +2636,8 @@ class Builds:
                         if p["id"] in busy_projects or (p.get("repo") or "").lower() in busy_repos:
                             self.why_not.append(f"project {p['id']}: it or its repo already has a build")
                             continue
-                        if not self._someone_can_run({"project_id": p["id"], "user_id": user_id}, user_id):
+                        if not self._someone_can_run(
+                                {"project_id": p["id"], "user_id": user_id, "automatic": True}, user_id):
                             self.why_not.append(f"project {p['id']}: needs something no available runner has")
                             continue
                         if not self.project_eligible(p["id"]):
