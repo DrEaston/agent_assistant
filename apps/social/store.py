@@ -31,6 +31,13 @@ class SocialStore:
           id INTEGER PRIMARY KEY, draft_id INTEGER NOT NULL, media_id TEXT NOT NULL,
           asset_kind TEXT NOT NULL, alt_text TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
           UNIQUE(draft_id, media_id));
+        CREATE TABLE IF NOT EXISTS social_skips (
+          id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, week TEXT NOT NULL, kind TEXT NOT NULL,
+          reason TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(user_id, week, kind));
+        CREATE TABLE IF NOT EXISTS social_style_preferences (
+          id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, preference TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(user_id, preference));
         """)
         return conn
 
@@ -80,6 +87,35 @@ class SocialStore:
     def queue(self, user_id):
         rows = self._conn().execute("SELECT * FROM social_drafts WHERE user_id=? ORDER BY week DESC, kind", (user_id,)).fetchall()
         return [self._inflate(row) for row in rows]
+
+    def skips(self, user_id):
+        return [dict(row) for row in self._conn().execute(
+            "SELECT * FROM social_skips WHERE user_id=? ORDER BY week DESC, kind", (user_id,)).fetchall()]
+
+    def skip(self, user_id, week, kind, reason):
+        if kind not in KINDS:
+            raise DraftValidationError("Unknown draft type.")
+        self._conn().execute(
+            "INSERT INTO social_skips(user_id,week,kind,reason) VALUES(?,?,?,?) "
+            "ON CONFLICT(user_id,week,kind) DO UPDATE SET reason=excluded.reason,created_at=CURRENT_TIMESTAMP",
+            (user_id, week, kind, str(reason).strip()))
+        self.db._commit()
+
+    def clear_skip(self, user_id, week, kind):
+        self._conn().execute("DELETE FROM social_skips WHERE user_id=? AND week=? AND kind=?", (user_id, week, kind))
+        self.db._commit()
+
+    def add_style_preference(self, user_id, preference):
+        preference = str(preference or "").strip()
+        if not preference:
+            raise DraftValidationError("A style preference is required.")
+        self._conn().execute("INSERT OR IGNORE INTO social_style_preferences(user_id,preference) VALUES(?,?)",
+                             (user_id, preference[:300]))
+        self.db._commit()
+
+    def style_preferences(self, user_id):
+        return [row["preference"] for row in self._conn().execute(
+            "SELECT preference FROM social_style_preferences WHERE user_id=? ORDER BY id", (user_id,)).fetchall()]
 
     def _inflate(self, row):
         item = dict(row)
