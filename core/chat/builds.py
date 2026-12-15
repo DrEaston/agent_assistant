@@ -1369,7 +1369,11 @@ class Builds:
                 remaining = ((latest or {}).get("remaining_percent") if allowance.get("unit") == "percent"
                              else (latest or {}).get("remaining_credits"))
                 if allowance.get("unit") == "dollars" and latest and latest.get("availability") == "current":
-                    remaining = float("inf")
+                    amounts = [window.get("amount") for window in allowance.get("windows", [])
+                               if window.get("amount") is not None]
+                    spent = latest.get("spend_amount")
+                    remaining = (max(0.0, float(max(amounts)) - float(spent))
+                                 if amounts and spent is not None else latest.get("credit_balance"))
                 stale_builds = self._conn().execute(
                     "SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
                     "AND created_at>? AND status IN ('starting','working','replied')",

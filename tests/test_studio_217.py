@@ -1,8 +1,17 @@
 """Studio #217: one record-driven scheduler policy."""
 
+import os
+import tempfile
+import time
 import unittest
+from pathlib import Path
+from unittest import mock
 
+from core.chat import builds as chat_builds
+from core.chat.store import ChatStore
 from core.chat.scheduler import AllowanceState, ProviderState, decide, pick
+from core.usage_monitor import UsageMonitor
+from database import Database, reset_current_user_id, set_current_user_id
 
 
 class Studio217SchedulerTests(unittest.TestCase):
@@ -68,3 +77,39 @@ class Studio217SchedulerTests(unittest.TestCase):
                         [self.allowance(fresh=False, stale_builds=1)])[0]
         self.assertEqual(["turned off", "no free slot", "missing pc_repo", "pool stale budget used"],
                          result["reasons"])
+
+
+class Studio217DollarReserveTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "d.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        env = mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "gh", "DIETER_BUILD_TOKEN": "secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.builds = chat_builds.Builds(self.db, ChatStore(self.db), dispatch=lambda _build: None)
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def duet_reading(self, spent, observed_at):
+        UsageMonitor(self.db, clock=lambda: observed_at).record_snapshot(1, {
+            "provider": "anthropic", "source_kind": "connector_agent", "product": "claude_duet",
+            "usage_kind": "credit_spend", "product_pool": "Claude Duet credit", "period_kind": "credits",
+            "spend_amount": spent, "currency": "USD", "availability": "current", "observed_at": observed_at,
+            "reset_at": observed_at + 86400})
+
+    def test_studio_217_duet_dollar_balance_obeys_its_reserve(self):
+        now = time.time()
+        self.duet_reading(480, now - 2)  # $20 remains from the $500 window, below the $25 reserve.
+        blocked = {row["provider"]: row for row in self.builds.provider_options({"user_id": 1}, 1, now)}
+        self.assertFalse(blocked["claude_duet"]["can_run"])
+        self.assertIn("claude_duet_credit is at its reserve", blocked["claude_duet"]["reasons"])
+
+        self.duet_reading(470, now - 1)  # A fresh $30 balance restores eligibility.
+        restored = {row["provider"]: row for row in self.builds.provider_options({"user_id": 1}, 1, now)}
+        self.assertTrue(restored["claude_duet"]["can_run"])
