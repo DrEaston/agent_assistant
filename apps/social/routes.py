@@ -11,6 +11,7 @@ from database import get_current_user_id
 
 from .manifest import APP
 from .store import SocialStore
+from .generation import WeeklyDraftService
 
 router = APIRouter()
 BASE = "/apps/social"
@@ -38,6 +39,7 @@ def queue(request: Request, saved: int = 0):
     drafts = _store().queue(get_current_user_id())
     return HTMLResponse(_templates.get_template("social_queue.html").render(
         request=request, app=APP, page_url=BASE, drafts=drafts,
+        skips=_store().skips(get_current_user_id()), styles=_store().style_preferences(get_current_user_id()),
         photos=media_connector.store().social_items(), saved=bool(saved)))
 
 
@@ -46,6 +48,19 @@ def draft_week(request: Request):
     _admin(request)
     _store().create_fixture_week(get_current_user_id())
     return RedirectResponse(BASE + "?saved=1", status_code=303)
+
+
+@router.post(BASE + "/style")
+def style(request: Request, preference: str = Form(...)):
+    _admin(request)
+    _store().add_style_preference(get_current_user_id(), preference)
+    return RedirectResponse(BASE + "?saved=1", status_code=303)
+
+
+def tick(user_id):
+    """Hourly notification tick: idempotently make this week's safe slots."""
+    from core.notify import routes as notify_routes
+    return WeeklyDraftService(_store(), notify=notify_routes.store()).run(user_id)
 
 
 @router.post(BASE + "/{draft_id}/save")

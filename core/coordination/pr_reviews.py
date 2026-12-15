@@ -50,6 +50,15 @@ CREATE TABLE IF NOT EXISTS dieter_pr_reviews (
     created_at REAL
 );
 CREATE INDEX IF NOT EXISTS dieter_pr_reviews_pr ON dieter_pr_reviews (pr, head_sha, id);
+CREATE TABLE IF NOT EXISTS dieter_pr_builder_heads (
+    pr INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    builder_lane TEXT NOT NULL,
+    builder_id TEXT NOT NULL,
+    report_id INTEGER,
+    created_at REAL,
+    PRIMARY KEY (pr, head_sha)
+);
 """
 
 
@@ -93,22 +102,83 @@ class PRReviews:
             self._ready_conn = conn
         return conn
 
-    def builder(self, pr):
+    def builder(self, pr, head_sha=None):
         """(builder_lane, report_id) of the latest build that opened this pull request, or ('', None). A build that
         failed or was released only names the pull request when no other build does: PR #526's review landed on
         #217 because a released #217 build's reason mentioned it."""
+        pr = _pr(pr)
         row = None
         for order in ("status='failed', id DESC", "id DESC"):  # the second for a build table without a status
             try:
                 row = self._conn().execute(
                     f"SELECT builder_lane, report_id FROM dieter_chat_builds WHERE pull_request=? ORDER BY {order} "
-                    "LIMIT 1", (_pr(pr),)).fetchone()
+                    "LIMIT 1", (pr,)).fetchone()
                 break
             except sqlite3.OperationalError:  # build tables not made yet (a fresh database)
                 continue
         if not row:
-            return "", None
+            registered = self._conn().execute(
+                "SELECT builder_lane, report_id FROM dieter_pr_builder_heads WHERE pr=? AND head_sha=?",
+                (pr, _sha(head_sha))).fetchone() if head_sha else None
+            return (str(registered["builder_lane"] or ""), registered["report_id"]) if registered else ("", None)
         return str(row["builder_lane"] or ""), row["report_id"]
+
+    def register_builder(self, pr, head_sha, builder_role, builder_id, report_id=None, evidence_provider=""):
+        """Link an out-of-band pull request to the authenticated agent that opened it.
+
+        Chat builds already have provenance in dieter_chat_builds. This additive record is for scheduled or manual
+        agents. The risk gate must already have authenticated this exact pull-request head, and authoritative Chat
+        build provenance always wins. Registrations are per head so a later push needs fresh evidence.
+        """
+        pr, head_sha = _pr(pr), _sha(head_sha)
+        role = str(builder_role or "").strip().lower()
+        lane = "claude_duet" if role == "duet" else role
+        if role not in ROLES or lane not in PROVIDERS:
+            raise Invalid(f"builder_role must be one of: {', '.join(ROLES)}.")
+        builder_id = _text(builder_id, 100)
+        if not builder_id:
+            raise Invalid("Register with your worker_id so the builder identity is auditable.")
+        if str(evidence_provider or "").strip().lower() != PROVIDERS[lane]:
+            raise Refused("The pull request head does not have provider-owned GitHub authorship matching your "
+                          "authenticated role, so its builder cannot be registered.")
+        if report_id not in (None, ""):
+            try:
+                report_id = int(report_id)
+            except (TypeError, ValueError):
+                raise Invalid("report_id must be a Studio report number.") from None
+            report = self._conn().execute("SELECT id FROM app_feedback_reports WHERE id=?", (report_id,)).fetchone()
+            if not report:
+                raise Invalid(f"There's no Studio report {report_id}.")
+        else:
+            report_id = None
+        if not self.risk(pr, head_sha):
+            raise Refused(f"Pull request #{pr} head {head_sha[:7]} has not been authenticated by the risk gate.")
+        authoritative_lane, _ = self.builder(pr)
+        if authoritative_lane and PROVIDERS.get(authoritative_lane) != PROVIDERS[lane]:
+            raise Refused(f"Pull request #{pr} is already linked to {authoritative_lane}; authenticated build "
+                          "provenance cannot be overridden.")
+        existing = self._conn().execute(
+            "SELECT * FROM dieter_pr_builder_heads WHERE pr=? AND head_sha=?", (pr, head_sha)).fetchone()
+        prior = self._conn().execute(
+            "SELECT builder_lane FROM dieter_pr_builder_heads WHERE pr=? ORDER BY created_at DESC LIMIT 1",
+            (pr,)).fetchone()
+        if prior and PROVIDERS.get(prior["builder_lane"]) != PROVIDERS[lane]:
+            raise Refused(f"Pull request #{pr} is already registered to {prior['builder_lane']}; its builder "
+                          "provider cannot be changed.")
+        if not existing:
+            self._conn().execute(
+                "INSERT INTO dieter_pr_builder_heads (pr,head_sha,builder_lane,builder_id,report_id,created_at) "
+                "VALUES (?,?,?,?,?,?)", (pr, head_sha, lane, builder_id, report_id, self.clock()))
+        else:
+            self._conn().execute(
+                "UPDATE dieter_pr_builder_heads SET builder_id=?, report_id=COALESCE(report_id, ?) "
+                "WHERE pr=? AND head_sha=?", (builder_id, report_id, pr, head_sha))
+        self._conn().execute(
+            "UPDATE dieter_pr_risk SET builder_lane=?, report_id=COALESCE(report_id, ?) "
+            "WHERE pr=? AND head_sha=? AND COALESCE(builder_lane, '')=''", (lane, report_id, pr, head_sha))
+        self.db._commit()
+        return dict(self._conn().execute(
+            "SELECT * FROM dieter_pr_builder_heads WHERE pr=? AND head_sha=?", (pr, head_sha)).fetchone())
 
     def risk(self, pr, sha):
         row = self._conn().execute("SELECT * FROM dieter_pr_risk WHERE pr=? AND head_sha=?",
@@ -136,7 +206,7 @@ class PRReviews:
         if fingerprint and not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
             raise Invalid("diff_fingerprint must be a SHA-256 hex digest.")
         parents = [_sha(item) for item in (parents or [])[:3]]
-        lane, report_id = self.builder(pr)
+        lane, report_id = self.builder(pr, sha)
         before = self._conn().execute("SELECT risk FROM dieter_pr_risk WHERE pr=? ORDER BY created_at DESC LIMIT 1",
                                       (pr,)).fetchone()
         self._conn().execute(
@@ -173,7 +243,7 @@ class PRReviews:
         notes = str(notes or "").strip()[:4000]
         if not notes:
             raise Invalid("A review needs notes: what you found, or why it passes.")
-        lane, report_id = self.builder(pr)
+        lane, report_id = self.builder(pr, sha)
         record = self.risk(pr, sha)
         if record:
             lane = lane or record.get("builder_lane") or ""
