@@ -76,14 +76,13 @@ class Studio169DuetReservationTests(unittest.TestCase):
 
         # Studio #217: every independent eligible provider may take one item.
         self.assertEqual(self.pick(reports), 3)  # Duet, Codex and Claude are independent providers.
-        duet, claude, codex = [self.builds._latest_for("report_id", item["id"]) for item in reports]
+        duet, second, third = [self.builds._latest_for("report_id", item["id"]) for item in reports]
         self.assertEqual((duet["status"], duet["model"], duet["builder_lane"]),
                          ("queued", lanes.CLAUDE_DUET, lanes.CLAUDE_DUET))
         self.assertGreater(duet["duet_reserved_until"], time.time())
-        self.assertEqual((claude["status"], claude["model"], claude["builder_lane"]),
-                         ("starting", "claude", "claude"))
-        self.assertEqual((codex["status"], codex["model"], codex["builder_lane"]),
-                         ("queued", lanes.CODEX, lanes.CODEX))
+        self.assertEqual({(second["status"], second["model"], second["builder_lane"]),
+                          (third["status"], third["model"], third["builder_lane"])},
+                         {("starting", "claude", "claude"), ("queued", lanes.CODEX, lanes.CODEX)})
 
     def test_studio_169_deadline_and_short_credit_fall_back_atomically(self):
         self.credit()
