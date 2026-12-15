@@ -3,6 +3,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from core.connector.authorization import ConnectorAuthorization
 from core.security.permissions import (
     PermissionBroker, PermissionPolicy, PermissionRule, TemporaryException,
 )
@@ -63,6 +64,26 @@ class Studio246DefensiveSecurityTests(unittest.TestCase):
         self.assertFalse(compromised.allowed)
         self.assertEqual("worker_revoked", compromised.reason)
         self.assertTrue(healthy.allowed)
+
+    def test_studio_246_connector_audits_all_tools_and_enforces_studio_family(self):
+        gate = ConnectorAuthorization()
+        claude = {"id": 1, "connector_client": "client-a", "connector_app": "Claude"}
+        visible = {"studio_list_reports", "memory_search"}
+
+        self.assertTrue(gate.check(claude, "studio_list_reports", visible))
+        self.assertFalse(gate.check(claude, "studio_delete_report", visible))
+        # Other families stay audit-only while their mismatches are reconciled.
+        self.assertTrue(gate.check(claude, "memory_unexpected", visible))
+
+        self.assertEqual(["enforce", "enforce", "audit"], [e["mode"] for e in gate.events])
+        self.assertEqual([False, True, True], [e["mismatch"] for e in gate.events])
+
+    def test_studio_246_chatgpt_cannot_reach_hidden_studio_tools_through_meta_call(self):
+        gate = ConnectorAuthorization()
+        chatgpt = {"id": 2, "connector_client": "client-b", "connector_app": "ChatGPT"}
+        visible = {"memory_search", "dieter_use_tool"}
+        self.assertFalse(gate.check(chatgpt, "studio_list_reports", visible))
+        self.assertEqual("default_deny", gate.events[-1]["reason"])
 
     def test_studio_246_plan_and_report_coverage_record_verified_and_deferred_scope(self):
         plan = (ROOT / "docs" / "defensive_security_baseline_plan.md").read_text(encoding="utf-8").lower()

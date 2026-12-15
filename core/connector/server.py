@@ -12,6 +12,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from .authorization import ConnectorAuthorization
 from .oauth import public_base
 from .tools import CLAUDE_ONLY, IMAGES, ToolError
 
@@ -81,7 +82,7 @@ CLAUDE_ONLY_NOTES = """
 
 
 def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instructions=INSTRUCTIONS, lists=None,
-                remind=None, reminder_done=None, audit=None):
+                remind=None, reminder_done=None, audit=None, authorization=None):
     """toolsets: ToolSet / RemoteToolSet list. authenticate(request) -> user or None.
     run_as(user, fn) runs fn() with the app's current-user set (fn runs in a worker thread).
     signer(user) -> the user fields remote services need.
@@ -89,6 +90,7 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
     than Dieter's gets a line saying so. remind(user, missing_names) puts one reminder on his For you list;
     reminder_done(user) closes it when Claude lists the current tools."""
     router = APIRouter()
+    authorization = authorization or ConnectorAuthorization()
 
     def challenge(request, invalid):
         base = public_base(request)
@@ -159,11 +161,18 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
         name = str(params.get("name") or "")
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         note = ""
+        visible_names = {FIND_TOOLS, USE_TOOL, *(t["name"] for t in all_tools(user))}
+        if not authorization.check(user, name, visible_names):
+            return {"content": [{"type": "text", "text": "This connector is not allowed to use that tool."}],
+                    "isError": True}
         if name == FIND_TOOLS:
             return {"content": [{"type": "text", "text": json.dumps(find_tools(user, arguments), ensure_ascii=False,
                                                                     indent=1)}], "isError": False}
         if name == USE_TOOL:
             inner = str(arguments.get("name") or "")
+            if not authorization.check(user, inner, visible_names):
+                return {"content": [{"type": "text", "text":
+                                     "This connector is not allowed to use that tool."}], "isError": True}
             if inner in (FIND_TOOLS, USE_TOOL) or not owner(inner) or hidden(user, inner):
                 return {"content": [{"type": "text", "text": f"Dieter has no tool called {inner!r}. "
                                                              "dieter_find_tools lists them."}], "isError": True}
