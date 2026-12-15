@@ -126,6 +126,8 @@ class CorrectionLedger:
             "app": candidate["task"]["app"],
             "dimension": "corrections",
             "prompt": candidate["task"]["prompt"],
+            "fixture": candidate["fixture"],
+            "fixture_digest": _digest(candidate["fixture"]),
             **candidate["oracle"],
             "provenance": {
                 "source_kind": candidate["source_kind"],

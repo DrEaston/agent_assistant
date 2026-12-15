@@ -39,10 +39,15 @@ class Studio239CorrectionPilotTests(unittest.TestCase):
         self.assertEqual(first["evidence_digest"], case["provenance"]["evidence_digest"])
         self.assertEqual("synthetic", case["provenance"]["privacy_class"])
 
-        old = MockToolReplay(first["fixture"]).run(
+        self.assertEqual("mock-tool-v1", case["fixture"]["schema"])
+        self.assertEqual(64, len(case["fixture_digest"]))
+
+        # The promoted case is a self-contained regression artifact. Replay it
+        # without reading the private candidate ledger again.
+        old = MockToolReplay(case["fixture"]).run(
             lambda tools: {"answer": "Set it to 220 C."}
         )
-        corrected_replay = MockToolReplay(first["fixture"])
+        corrected_replay = MockToolReplay(case["fixture"])
         fixed = corrected_replay.run(
             lambda tools: {"answer": f"Set it to {tools.call('recipe_read')['temperature']} C."}
         )
