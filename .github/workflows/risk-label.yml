@@ -2,7 +2,7 @@
 name: risk-label
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize]
 
 permissions:
@@ -20,7 +20,8 @@ jobs:
       GH_REPO: ${{ github.repository }}
       DIETER_BUILD_TOKEN: ${{ secrets.DIETER_BUILD_TOKEN }}
     steps:
-      # pull_request_target runs trusted main, never code from the pull request.
+      # Run only for branches in this repository and check out trusted main,
+      # never code from the pull request.
       - uses: actions/checkout@v4
         with:
           ref: main

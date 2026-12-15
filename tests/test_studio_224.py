@@ -534,8 +534,10 @@ class Studio224GateTests(unittest.TestCase):
 
     def test_studio_224_risk_is_labelled_and_review_queued_while_ci_runs(self):
         workflow = (ROOT / ".github" / "workflows" / "risk-label.yml").read_text(encoding="utf-8")
-        self.assertIn("pull_request_target", workflow)
+        self.assertIn("pull_request:", workflow)
+        self.assertNotIn("pull_request_target", workflow)
         self.assertIn("types: [opened, reopened, synchronize]", workflow)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workflow)
         self.assertIn("ref: main", workflow)
         self.assertIn("risk_gate.py check", workflow)
 
