@@ -123,7 +123,7 @@ class PRReviews:
             return (str(registered["builder_lane"] or ""), registered["report_id"]) if registered else ("", None)
         return str(row["builder_lane"] or ""), row["report_id"]
 
-    def register_builder(self, pr, head_sha, builder_role, builder_id, report_id=None):
+    def register_builder(self, pr, head_sha, builder_role, builder_id, report_id=None, evidence_provider=""):
         """Link an out-of-band pull request to the authenticated agent that opened it.
 
         Chat builds already have provenance in dieter_chat_builds. This additive record is for scheduled or manual
@@ -138,6 +138,9 @@ class PRReviews:
         builder_id = _text(builder_id, 100)
         if not builder_id:
             raise Invalid("Register with your worker_id so the builder identity is auditable.")
+        if str(evidence_provider or "").strip().lower() != PROVIDERS[lane]:
+            raise Refused("The pull request head does not have provider-owned GitHub authorship matching your "
+                          "authenticated role, so its builder cannot be registered.")
         if report_id not in (None, ""):
             try:
                 report_id = int(report_id)
