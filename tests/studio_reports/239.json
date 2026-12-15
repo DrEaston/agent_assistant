@@ -2,6 +2,8 @@
   "report": 239,
   "kind": "test",
   "tests": [
-    "tests.test_studio_239_agent_improvement_plan.Studio239AgentImprovementPlanTests.test_studio_239_plan_covers_required_lifecycle_and_boundaries"
+    "tests.test_studio_239_agent_improvement_plan.Studio239AgentImprovementPlanTests.test_studio_239_plan_covers_required_lifecycle_and_boundaries",
+    "tests.test_studio_239_correction_pilot.Studio239CorrectionPilotTests.test_end_to_end_correction_becomes_deterministic_regression",
+    "tests.test_studio_239_correction_pilot.Studio239CorrectionPilotTests.test_rejection_revocation_and_observed_privacy_boundaries"
   ]
 }
