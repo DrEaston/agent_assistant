@@ -1,0 +1,7 @@
+{
+  "report": 239,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_239_agent_improvement_plan.Studio239AgentImprovementPlanTests.test_studio_239_plan_covers_required_lifecycle_and_boundaries"
+  ]
+}
