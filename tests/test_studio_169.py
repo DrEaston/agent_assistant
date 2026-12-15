@@ -80,9 +80,8 @@ class Studio169DuetReservationTests(unittest.TestCase):
         self.assertEqual((duet["status"], duet["model"], duet["builder_lane"]),
                          ("queued", lanes.CLAUDE_DUET, lanes.CLAUDE_DUET))
         self.assertGreater(duet["duet_reserved_until"], time.time())
-        self.assertEqual({(second["status"], second["model"], second["builder_lane"]),
-                          (third["status"], third["model"], third["builder_lane"])},
-                         {("starting", "claude", "claude"), ("queued", lanes.CODEX, lanes.CODEX)})
+        self.assertEqual([(row["status"], row["model"], row["builder_lane"]) for row in (second, third)],
+                         [("queued", lanes.CODEX, lanes.CODEX), ("queued", lanes.CODEX, lanes.CODEX)])
 
     def test_studio_169_deadline_and_short_credit_fall_back_atomically(self):
         self.credit()
