@@ -329,4 +329,6 @@ class Studio213CodexFirstTests(unittest.TestCase):
         self.assertTrue(self.b.idle_room(1))
         for n in range(2):  # fill every live slot
             self.b.start(self.chats.create(f"fill {n}")["id"], "work", report_id=60 + n, idle=True)
-        self.assertFalse(self.b.idle_room(1))  # Claude is still free, but idle picks don't use it
+        options = {item["provider"]: item for item in self.b.provider_options(
+            {"user_id": 1, "automatic": True}, 1)}
+        self.assertFalse(options["claude"]["can_run"])  # Claude stays reserved while Codex is available.

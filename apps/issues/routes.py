@@ -618,7 +618,17 @@ def _now_for(user, admin_user, for_you):
     except Exception as exc:
         print(f"Warning: the Now projection couldn't load: {exc!r}")
         parts["reports"], parts["duration_estimates"] = [], {}
-    return core_now.build_now(**parts)
+    result = core_now.build_now(**parts)
+    builds_service = chat_routes.builds()
+    for item in result.get("backlog", {}).get("items", []):
+        if item.get("id") and item.get("kind") in {"ready", "waiting"}:
+            item["provider_options"] = builds_service.provider_options(
+                {"report_id": item["id"], "user_id": user}, user)
+    options = {item["id"]: item.get("provider_options") for item in result.get("backlog", {}).get("items", [])
+               if item.get("provider_options")}
+    for item in result.get("backlog", {}).get("forecast", {}).get("order", []):
+        item["provider_options"] = options.get(item.get("id"), [])
+    return result
 
 
 def now_list(request):

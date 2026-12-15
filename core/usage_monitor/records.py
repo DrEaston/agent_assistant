@@ -31,7 +31,7 @@ SEED_ALLOWANCES = (
     {"key": "claude_duet_credit", "label": "Claude Duet credit", "provider": "anthropic", "unit": "dollars",
      "windows": [{"period": "weekly", "weekday": 1, "time": "13:00", "amount": 500}],
      "ends_at": _stamp(2027, 1, 9, 0, 59), "ends_kind": "ends", "ends_approximate": False,
-     "reserve": {"value": 0, "unit": "dollars"}, "spend_order": 1,
+     "reserve": {"value": 25, "unit": "dollars"}, "spend_order": 1,
      "sources": [{"provider": "anthropic", "source_kind": "connector_agent", "product": "claude_duet",
                   "meter": True}],
      "freshness": {"credits": DAY}, "stale_budget": 2, "typical_cost": None,

@@ -80,6 +80,7 @@ class Studio216RecordTests(Base):
         moment = datetime.fromtimestamp(weekly["at"], ZONE)
         self.assertEqual((1, 13, 0), (moment.weekday(), moment.hour, moment.minute))  # Tuesday 1:00 PM
         self.assertEqual("Tue Dec 15, 1:00 PM", weekly["label"])
+        self.assertEqual(25, duet["reserve"]["value"])
         codex = by["chatgpt_pool"]
         self.assertEqual(("tier_change", True, "Jan 9, 2027"),
                          (codex["ends_kind"], codex["ends_approximate"], codex["ends_label"]))
