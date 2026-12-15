@@ -61,6 +61,7 @@ jobs:
       - name: Send Claude's reply to Dieter
         if: always()
         env:
+          DIETER_RUNNER_PROVIDER: claude
           DIETER_BUILD_TOKEN: ${{ secrets.DIETER_BUILD_TOKEN }}
           GH_TOKEN: ${{ steps.claude.outputs.github_token || github.token }}
           CLAUDE_OUTCOME: ${{ steps.claude.outcome }}

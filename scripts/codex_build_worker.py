@@ -157,7 +157,7 @@ def checkin(slot=None):
     """(the next build number waiting for Codex or None, the repository it runs in: owner/repo, or "" for Dieter's
     own, the approved local checkout or "", this attempt's token or "")."""
     body = json.dumps(capabilities(slot)).encode()
-    req = urllib.request.Request(f"{DIETER}/chat/api/codex/checkin", method="POST", data=body,
+    req = urllib.request.Request(f"{DIETER}/chat/api/runners/codex/claim", method="POST", data=body,
                                  headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
                                           "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
@@ -309,11 +309,16 @@ def heartbeat(number, token, stop, every=60, post=None, worker=None, attempt="",
         try:
             answer = post()
         except Exception as exc:
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            print(f"runner renewal error at {stamp} for {worker or worker_id()}: {type(exc).__name__}",
+                  file=sys.stderr, flush=True)
             if lost_answer(exc):
                 if lost is not None:
                     lost.set()
                 return
             continue
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        print(f"runner renewal received at {stamp} for {worker or worker_id()}", file=sys.stderr, flush=True)
         if isinstance(answer, dict) and answer.get("status") == "stopped":
             if lost is not None:
                 lost.set()
