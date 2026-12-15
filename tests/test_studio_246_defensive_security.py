@@ -7,6 +7,7 @@ from core.connector.authorization import ConnectorAuthorization
 from core.security.permissions import (
     PermissionBroker, PermissionPolicy, PermissionRule, TemporaryException,
 )
+from scripts.security_identity_audit import redacted_inventory, synthetic_revocation_drill
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,9 +86,25 @@ class Studio246DefensiveSecurityTests(unittest.TestCase):
         self.assertFalse(gate.check(chatgpt, "studio_list_reports", visible))
         self.assertEqual("default_deny", gate.events[-1]["reason"])
 
+    def test_studio_246_private_inventory_is_redacted_and_mock_revocation_preserves_other_lane(self):
+        inventory = redacted_inventory(Path("missing-worker-home"), environ={
+            "DIETER_BUILD_TOKEN": "secret-value",
+            "DIETER_DEVICE_TOKEN": "another-secret",
+        }, which=lambda command: None, auth_probe=lambda path, command: False)
+        rendered = json.dumps(inventory)
+        self.assertNotIn("secret-value", rendered)
+        self.assertNotIn("another-secret", rendered)
+        self.assertTrue(inventory["build_credential_configured"])
+        self.assertTrue(inventory["connector_credential_configured"])
+
+        drill = synthetic_revocation_drill()
+        self.assertTrue(drill["compromised_worker_denied"])
+        self.assertTrue(drill["unrelated_lane_continues"])
+        self.assertGreaterEqual(drill["audit_events_recorded"], 3)
+
     def test_studio_246_plan_and_report_coverage_record_verified_and_deferred_scope(self):
         plan = (ROOT / "docs" / "defensive_security_baseline_plan.md").read_text(encoding="utf-8").lower()
-        for phrase in ("effective authority", "deferred and unverified", "default-deny", "independent risk review",
+        for phrase in ("effective authority", "redacted pc check", "default-deny", "independent risk review",
                        "without pausing other lanes", "does not assume kubernetes"):
             self.assertIn(phrase, plan)
         record = json.loads((ROOT / "tests" / "studio_reports" / "246.json").read_text(encoding="utf-8"))

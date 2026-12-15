@@ -17,8 +17,11 @@ Verified from the repository on December 15, 2026:
 | Data stores | Shared SQLite stores rely on current-user context and per-helper ownership checks | Keep object ownership checks, add cross-user regression cases for every externally callable mutating tool, and fail closed when identity is absent. |
 | Deploy | Dedicated GitHub workflow and cloud credentials; production settings are outside this repository | Preserve the deployment/risk gate. Inventory effective GitHub and cloud IAM privately before reducing it; do not infer permissions from Kubernetes because Dieter does not assume Kubernetes. |
 
-No secret values, live account identifiers, or private IAM output belong in this inventory. Effective cloud and PC
-permissions remain **deferred and unverified** until a connector-capable PC run can inspect sanitized metadata.
+No secret values, live account identifiers, or private IAM output belong in this inventory. A redacted PC check on
+December 15, 2026 verified that the worker directory has no broad writable Windows ACL, the required worker and
+connector credentials are configured, and the GitHub and cloud CLIs have active authentication. It did not expose
+credential values or identities, query private IAM records, or change an account. Credential lifetime and the exact
+GitHub/cloud grants remain unverified because reducing them requires an account change outside this report's authority.
 
 ## Shared enforcement contract
 
@@ -44,8 +47,11 @@ Another app reuses this by defining its resource/action vocabulary and calling t
    interrupt them, while the Studio family enforces the same visibility contract for direct and meta-tool calls.
    Unknown or hidden Studio calls deny before dispatch. Synthetic tests reconcile the expected mismatches: visible
    Studio calls allow, hidden/unknown Studio calls deny, and an unknown non-Studio call is observed only.
-5. **worker-and-identity-rollout**: privately inventory effective PC/GitHub/cloud permissions, reduce only verified
-   excess, bind short-lived credentials where supported, and perform a sanitized revocation drill.
+5. **worker-and-identity-rollout** (complete to the approved read-only boundary): `scripts/security_identity_audit.py`
+   repeats the redacted PC/authentication check and a synthetic drill that revokes one invented worker while another
+   lane continues. The output is limited to booleans, counts and fixed statuses. No live credential is revoked and no
+   GitHub/cloud setting is changed. Exact grants, credential lifetime and any real reduction stay deferred until an
+   independently approved account-change task can inspect and alter those private controls.
 
 Production rollout must preserve current scheduler recovery work and deployment gates. A mismatch in audit-only mode
 is evidence to investigate, not permission to widen the baseline. A verified critical exposure is reported privately
@@ -55,5 +61,6 @@ and promptly, never described in a public fixture or Studio note.
 
 Run `python -m unittest tests.test_studio_246_defensive_security`. The tests use a fixed UTC clock and invented users,
 objects and workers. They prove policy decisions and isolation, not Cloud IAM, Windows ACLs, network egress isolation,
-credential lifetime, or complete connector coverage. Those risks remain until phases 4 and 5 finish with sanitized
-evidence and an independent risk review.
+credential lifetime, exact private GitHub/cloud grants, or complete connector coverage. Run
+`python scripts/security_identity_audit.py` on the worker PC for the sanitized phase-5 evidence. Any later live grant
+reduction or credential rotation requires its own approval and independent risk review.
