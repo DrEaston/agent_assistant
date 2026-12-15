@@ -164,6 +164,12 @@ def set_status(args):
             whole_number(args.get("message_id"), "message_id"), args.get("status"), role,
             by_id=args.get("worker_id") or "", note=args.get("note") or "", evidence=args.get("evidence"),
             owner_role=args.get("owner_role") or "")
+        if message["status"] not in ("open", "owner_named"):
+            # A late answer must also withdraw the earlier Today / For you alert.
+            from core.notify import routes as notify_routes
+            notifier = notify_routes.store()
+            if notifier is not None:  # The connector can be configured alone in tests and maintenance scripts.
+                notifier.done(get_current_user_id(), f"coord-unanswered:{message['id']}")
         return {"message": _message(message), "history": _store().events(message["id"])}
     return _call(run)
 

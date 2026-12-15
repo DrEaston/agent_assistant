@@ -208,6 +208,7 @@ class Studio206ConnectorTests(unittest.TestCase):
         self.db = Database(str(Path(self.tmp.name) / "info.db"))
         self.db.init()
         self.token = set_current_user_id(1)
+        info_connector.coord.configure(self.db)
         info_connector.configure(self.db)
         conn = self.db.connect()
         conn.execute("INSERT INTO projects (name) VALUES ('P')")
@@ -240,6 +241,16 @@ class Studio206ConnectorTests(unittest.TestCase):
             connector_app.set("Claude")
             listed = info_connector.list_requests({"role": "claude", "project_id": 1})
             self.assertEqual([r["id"] for r in listed["requests"]], [made["request"]["id"]])
+
+    def test_studio_220_request_ack_also_acknowledges_its_inbox_message(self):
+        with mock.patch("core.coordination.connector._admin"):
+            made = info_connector.create({"project_id": 1, "question": "Q?", "target_role": "claude",
+                                          "dedup_key": "ack-pointer"})
+            request_id = made["request"]["id"]
+            connector_app.set("Claude")
+            info_connector.acknowledge({"role": "claude", "request_id": request_id, "worker_id": "routine"})
+            pointer = info_connector.coord._store().read_unread("claude")[0]
+            self.assertEqual("acknowledged", pointer["status"])
 
 
 if __name__ == "__main__":

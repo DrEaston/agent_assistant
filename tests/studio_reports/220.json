@@ -6,6 +6,9 @@
     "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_read_without_ack_is_redelivered",
     "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_escalation_starts_with_owner_and_backup",
     "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_non_owner_cannot_acknowledge_escalation",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_second_unanswered_delivery_goes_to_curtis"
+    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_second_unanswered_delivery_goes_to_curtis",
+    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_never_read_escalation_becomes_overdue",
+    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_paused_owner_escalation_reaches_backup",
+    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_acknowledgement_clears_unanswered_today_alert"
   ]
 }
