@@ -76,7 +76,7 @@ class AlwaysOnTests(unittest.TestCase):
         self.assertIn("report 6", warning)
         self.assertEqual(self.builds.always_on(1)["idle_warning"], warning)
 
-    def test_studio_069_reports_first_with_recorded_provider_slots(self):
+    def test_studio_069_reports_first_then_projects_with_three_slots(self):
         reports = [{"id": 5, "area": "A"}, {"id": 6, "area": "B"}]
         projects = [{"id": 1, "name": "P1"}, {"id": 2, "name": "P2"}]
         self.assertEqual(self.pick(reports, projects), 1)

@@ -74,16 +74,16 @@ class Studio169DuetReservationTests(unittest.TestCase):
         reports = [self.report("Duet", "Assistant"), self.report("Claude", "Trainer"),
                    self.report("Codex", "Kitchen")]
 
-        # Studio #213 (Dec 13): idle picks no longer take a free Claude lane while Codex is alive, so the Duet
-        # reservation and the one Codex slot are filled and the third report waits.
-        self.assertEqual(self.pick(reports), 2)
-        duet, codex, waiting = [self.builds._latest_for("report_id", item["id"]) for item in reports]
+        # Studio #217: every independent eligible provider may take one item.
+        self.assertEqual(self.pick(reports), 3)  # Duet, Codex and Claude are independent providers.
+        duet, claude, codex = [self.builds._latest_for("report_id", item["id"]) for item in reports]
         self.assertEqual((duet["status"], duet["model"], duet["builder_lane"]),
                          ("queued", lanes.CLAUDE_DUET, lanes.CLAUDE_DUET))
         self.assertGreater(duet["duet_reserved_until"], time.time())
+        self.assertEqual((claude["status"], claude["model"], claude["builder_lane"]),
+                         ("starting", "claude", "claude"))
         self.assertEqual((codex["status"], codex["model"], codex["builder_lane"]),
                          ("queued", lanes.CODEX, lanes.CODEX))
-        self.assertIsNone(waiting)
 
     def test_studio_169_deadline_and_short_credit_fall_back_atomically(self):
         self.credit()
