@@ -1,0 +1,10 @@
+{
+  "report": 246,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_246_defensive_security.Studio246DefensiveSecurityTests.test_studio_246_default_deny_blocks_cross_scope_tool_worker_and_permission_actions",
+    "tests.test_studio_246_defensive_security.Studio246DefensiveSecurityTests.test_studio_246_exception_is_owned_worker_bound_and_expires",
+    "tests.test_studio_246_defensive_security.Studio246DefensiveSecurityTests.test_studio_246_permission_drift_gate_detects_agent_authored_expansion",
+    "tests.test_studio_246_defensive_security.Studio246DefensiveSecurityTests.test_studio_246_revoking_compromised_worker_preserves_unrelated_lane"
+  ]
+}

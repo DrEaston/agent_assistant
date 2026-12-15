@@ -1,0 +1,56 @@
+# Defensive security baseline and regression gates (Studio #246)
+
+## Boundary and verified inventory
+
+This implements the synthetic, externally enforced part of the approved
+[security evaluation proposal](security_evaluation_plan.md). It does not scan an external target, rotate a credential,
+change a cloud setting, spend money, or put a model in charge of authorization. Test identities and records are invented.
+
+Verified from the repository on December 15, 2026:
+
+| Boundary | Effective authority visible in code | Gap and least-privilege direction |
+| --- | --- | --- |
+| MCP connector | OAuth bearer identifies the person and connector; tool visibility separates ChatGPT-only restrictions; individual tool handlers own most object checks | Add one external role/resource/action decision before dispatch, then retain object ownership checks in handlers. Unknown combinations deny. |
+| GitHub CI | `.github/workflows/ci.yml` has `contents: read` | Keep this read-only and make synthetic authorization/drift tests part of its existing test run. |
+| Chat build worker | `claude-chat.yml` grants contents, pull requests, issues, actions and OIDC writes to one job | Split fetch/reply from code-authoring authority; remove OIDC and permissions not demonstrated necessary after current scheduler recovery work. Never let generated code edit its approved policy. |
+| Codex PC worker | Local process uses a device credential and worktree; exact OS and credential-store ACLs are outside this public repository | Verify on the PC without printing secrets; bind worker identity and slot, use expiring leases, and revoke one worker without pausing other lanes. |
+| Data stores | Shared SQLite stores rely on current-user context and per-helper ownership checks | Keep object ownership checks, add cross-user regression cases for every externally callable mutating tool, and fail closed when identity is absent. |
+| Deploy | Dedicated GitHub workflow and cloud credentials; production settings are outside this repository | Preserve the deployment/risk gate. Inventory effective GitHub and cloud IAM privately before reducing it; do not infer permissions from Kubernetes because Dieter does not assume Kubernetes. |
+
+No secret values, live account identifiers, or private IAM output belong in this inventory. Effective cloud and PC
+permissions remain **deferred and unverified** until a connector-capable PC run can inspect sanitized metadata.
+
+## Shared enforcement contract
+
+`core.security.permissions` provides a reusable deterministic broker. Its input is a stable worker identity, subject,
+role, resource and action. It denies unknown combinations, permission-management actions, cross-worker use of an
+exception, expired exceptions, and all actions by a revoked worker. Every decision emits a structured audit event.
+Temporary exceptions require an owner, reason, subject, worker, independent approver and timezone-aware expiry.
+
+The checked-in approved policy remains separate from the candidate policy. CI calls `permission_drift()` and fails on
+any added rule. A worker cannot approve its own exception or use natural-language/model output to modify the policy.
+Another app reuses this by defining its resource/action vocabulary and calling the broker before its existing handler.
+
+## Phases and gates
+
+1. **inventory** (complete here): record actual repository-visible trust boundaries, verified facts, gaps and deferred
+   private checks without exposing credentials.
+2. **policy-core** (complete here): shared default-deny role/resource/action broker, owned expiring exceptions,
+   immutable baseline comparison and append-only-in-process audit events.
+3. **regression-gates** (complete here): synthetic cross-user/object/tool/worker denial, agent-authored widening denial,
+   exception expiry, drift detection and compromised-worker containment while an unrelated worker continues.
+4. **connector-rollout**: after independent risk review, derive the first production policy from existing handler
+   behavior, run it in audit-only mode, reconcile every mismatch, then enforce it for one connector tool family.
+5. **worker-and-identity-rollout**: privately inventory effective PC/GitHub/cloud permissions, reduce only verified
+   excess, bind short-lived credentials where supported, and perform a sanitized revocation drill.
+
+Production rollout must preserve current scheduler recovery work and deployment gates. A mismatch in audit-only mode
+is evidence to investigate, not permission to widen the baseline. A verified critical exposure is reported privately
+and promptly, never described in a public fixture or Studio note.
+
+## Reproduction and remaining risk
+
+Run `python -m unittest tests.test_studio_246_defensive_security`. The tests use a fixed UTC clock and invented users,
+objects and workers. They prove policy decisions and isolation, not Cloud IAM, Windows ACLs, network egress isolation,
+credential lifetime, or complete connector coverage. Those risks remain until phases 4 and 5 finish with sanitized
+evidence and an independent risk review.
