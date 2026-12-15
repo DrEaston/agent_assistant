@@ -398,7 +398,8 @@ def request_change(args):
     result = _store_call(lambda: intake.file_request(
         routes.store(), title=full_title, detail=detail, area=area, source=who.lower(), create=create,
         add_to=args.get("add_to"), new_anyway=args.get("new_anyway", ""),
-        parallel_ok=args.get("parallel_ok", ""), needs_ok=args.get("needs_ok") or []))
+        parallel_ok=args.get("parallel_ok", ""), needs_ok=args.get("needs_ok") or [],
+        expense_proposal=args.get("expense_proposal")))
     if not result.get("created"):
         return result
     report_id = result["report_id"]
@@ -589,7 +590,20 @@ def tools():
                                                                "their area automatically; use after for a real "
                                                                "prerequisite."},
               "needs_ok": {"type": "array", "items": {"type": "string", "enum": ["money", "delete", "looks"]},
-                           "description": "Sensitive effects Curtis must approve before a build starts."}},
+                           "description": "Sensitive effects Curtis must approve before a build starts. Use money "
+                                          "only for incremental cost; existing subscriptions and infrastructure "
+                                          "need no spending approval."},
+              "expense_proposal": {"type": "object", "description": "Required with needs_ok money. A specific "
+                                            "incremental expense; missing details cannot authorize spending.",
+                                   "properties": {
+                                       "purpose": {"type": "string"},
+                                       "amount": {"type": "string", "description": "Exact amount or maximum cap."},
+                                       "currency": {"type": "string"},
+                                       "cadence": {"type": "string", "enum": ["one-time", "recurring"]},
+                                       "alternatives": {"type": "string"},
+                                       "necessity": {"type": "string"}},
+                                   "required": ["purpose", "amount", "currency", "cadence", "alternatives",
+                                                "necessity"]}},
              ("title", "what", "done_when", "assistant")),
         Tool("studio_ask", "Ask Curtis a question on a Studio report",
              "When a report needs him to decide something (a plan's open decisions, a choice that changes how a page "
