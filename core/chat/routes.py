@@ -305,7 +305,29 @@ def codex_checkin(capabilities: dict = Body(default={}), x_dieter_build: str = H
     """The Codex worker on his PC: "I'm alive; anything for me?" (docs/codex_fallback_plan.md)."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
-    return builds().codex_work(capabilities)
+    return builds().runner_work("codex", capabilities)
+
+
+@router.post("/chat/api/runners/{provider}/claim")
+def runner_claim(provider: str, capabilities: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """One polling endpoint for current and future provider adapters (Studio #218)."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    return builds().runner_work(provider, capabilities)
+
+
+@router.post("/chat/api/runners/{provider}/finish/{build_id}")
+def runner_finish(provider: str, build_id: int, body: dict = Body(default={}),
+                  x_dieter_build: str = Header(""), x_dieter_worker: str = Header(""),
+                  x_dieter_attempt: str = Header("")):
+    """Shared completion entrance. It delegates to the one structured-reply implementation."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    row = builds()._row(build_id) or {}
+    lane = row.get("builder_lane") or ("codex" if row.get("model") == "codex" else "claude")
+    if lane != provider:
+        return JSONResponse({"error": "That provider does not own this build."}, status_code=409)
+    return build_update(build_id, body, x_dieter_build, x_dieter_worker, x_dieter_attempt)
 
 
 @router.post("/chat/api/codex/probe")
@@ -866,3 +888,17 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
         sweep_chain(done["user_id"])
         sweep_idle(done["user_id"])
     return {"ok": True, "status": done["status"]} if done else JSONResponse({"error": "No such build."}, status_code=404)
+
+
+@router.post("/chat/api/builds/{build_id}/finish")
+def build_finish(build_id: int, body: dict = Body(...), x_dieter_build: str = Header(""),
+                 x_dieter_worker: str = Header(""), x_dieter_attempt: str = Header("")):
+    """Workflow-friendly form of the shared provider finish operation."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    provider = str(body.pop("provider", "") or "")
+    row = builds()._row(build_id) or {}
+    lane = row.get("builder_lane") or ("codex" if row.get("model") == "codex" else "claude")
+    if provider != lane:
+        return JSONResponse({"error": "That provider does not own this build."}, status_code=409)
+    return build_update(build_id, body, x_dieter_build, x_dieter_worker, x_dieter_attempt)
