@@ -237,6 +237,39 @@ class Studio224ReviewTests(_Setup):
         queued = next(item for item in self.reviews.queue() if item["pr"] == 702)
         self.assertEqual(queued["may_review"], [])
 
+    def test_studio_224_authenticated_out_of_band_builder_can_receive_review(self):
+        self.reviews.check(702, SHA, "high")
+        saved = self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report)
+        self.assertEqual(saved["builder_lane"], "claude")
+        queued = next(item for item in self.reviews.queue() if item["pr"] == 702)
+        self.assertIn("chatgpt", queued["may_review"])
+        self.assertNotIn("duet", queued["may_review"])
+        self.reviews.submit(702, SHA, "chatgpt", "pass", ["diff"], "Fine.")
+        self.assertTrue(self.reviews.check(702, SHA, "high")["ok"])
+
+    def test_studio_224_registered_builder_provider_cannot_be_rewritten(self):
+        self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report)
+        with self.assertRaises(Refused):
+            self.reviews.register_builder(702, SHA2, "codex", "codex-worker", self.report)
+
+    def test_studio_224_builder_registration_uses_authenticated_connector_role(self):
+        pr_review_connector._state["reviews"] = self.reviews
+        old_coord = dict(coord._state)
+        coord._state["db"] = self.db
+        app = connector_app.set("Claude")
+        try:
+            out = pr_review_connector.register({"role": "claude", "pr": 702, "head_sha": SHA,
+                                                "worker_id": "scheduled-claude", "report_id": self.report})
+            self.assertEqual(out["builder"]["builder_lane"], "claude")
+            with self.assertRaises(ToolError):
+                pr_review_connector.register({"role": "codex", "pr": 703, "head_sha": SHA,
+                                              "worker_id": "codex-worker"})
+        finally:
+            connector_app.reset(app)
+            coord._state.clear()
+            coord._state.update(old_coord)
+            pr_review_connector._state["reviews"] = None
+
     def test_studio_224_report_shows_each_pull_requests_risk(self):
         self.reviews.check(700, SHA, "high", ["core/chat/builds.py"])
         self.reviews.check(700, SHA2, "high", ["core/chat/builds.py"])

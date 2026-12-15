@@ -50,6 +50,14 @@ CREATE TABLE IF NOT EXISTS dieter_pr_reviews (
     created_at REAL
 );
 CREATE INDEX IF NOT EXISTS dieter_pr_reviews_pr ON dieter_pr_reviews (pr, head_sha, id);
+CREATE TABLE IF NOT EXISTS dieter_pr_builders (
+    pr INTEGER PRIMARY KEY,
+    head_sha TEXT NOT NULL,
+    builder_lane TEXT NOT NULL,
+    builder_id TEXT NOT NULL,
+    report_id INTEGER,
+    created_at REAL
+);
 """
 
 
@@ -97,18 +105,65 @@ class PRReviews:
         """(builder_lane, report_id) of the latest build that opened this pull request, or ('', None). A build that
         failed or was released only names the pull request when no other build does: PR #526's review landed on
         #217 because a released #217 build's reason mentioned it."""
+        pr = _pr(pr)
+        registered = self._conn().execute(
+            "SELECT builder_lane, report_id FROM dieter_pr_builders WHERE pr=?", (pr,)).fetchone()
+        if registered:
+            return str(registered["builder_lane"] or ""), registered["report_id"]
         row = None
         for order in ("status='failed', id DESC", "id DESC"):  # the second for a build table without a status
             try:
                 row = self._conn().execute(
                     f"SELECT builder_lane, report_id FROM dieter_chat_builds WHERE pull_request=? ORDER BY {order} "
-                    "LIMIT 1", (_pr(pr),)).fetchone()
+                    "LIMIT 1", (pr,)).fetchone()
                 break
             except sqlite3.OperationalError:  # build tables not made yet (a fresh database)
                 continue
         if not row:
             return "", None
         return str(row["builder_lane"] or ""), row["report_id"]
+
+    def register_builder(self, pr, head_sha, builder_role, builder_id, report_id=None):
+        """Link an out-of-band pull request to the authenticated agent that opened it.
+
+        Chat builds already have provenance in dieter_chat_builds. This additive record is for scheduled or manual
+        agents, and is immutable across providers so a later reviewer cannot rewrite the independence boundary.
+        """
+        pr, head_sha = _pr(pr), _sha(head_sha)
+        role = str(builder_role or "").strip().lower()
+        lane = "claude_duet" if role == "duet" else role
+        if role not in ROLES or lane not in PROVIDERS:
+            raise Invalid(f"builder_role must be one of: {', '.join(ROLES)}.")
+        builder_id = _text(builder_id, 100)
+        if not builder_id:
+            raise Invalid("Register with your worker_id so the builder identity is auditable.")
+        if report_id not in (None, ""):
+            try:
+                report_id = int(report_id)
+            except (TypeError, ValueError):
+                raise Invalid("report_id must be a Studio report number.") from None
+            report = self._conn().execute("SELECT id FROM app_feedback_reports WHERE id=?", (report_id,)).fetchone()
+            if not report:
+                raise Invalid(f"There's no Studio report {report_id}.")
+        else:
+            report_id = None
+        existing = self._conn().execute("SELECT * FROM dieter_pr_builders WHERE pr=?", (pr,)).fetchone()
+        if existing and PROVIDERS.get(existing["builder_lane"]) != PROVIDERS[lane]:
+            raise Refused(f"Pull request #{pr} is already registered to {existing['builder_lane']}; its builder "
+                          "provider cannot be changed.")
+        if not existing:
+            self._conn().execute(
+                "INSERT INTO dieter_pr_builders (pr,head_sha,builder_lane,builder_id,report_id,created_at) "
+                "VALUES (?,?,?,?,?,?)", (pr, head_sha, lane, builder_id, report_id, self.clock()))
+        else:
+            self._conn().execute(
+                "UPDATE dieter_pr_builders SET head_sha=?, builder_id=?, report_id=COALESCE(report_id, ?) WHERE pr=?",
+                (head_sha, builder_id, report_id, pr))
+        self._conn().execute(
+            "UPDATE dieter_pr_risk SET builder_lane=?, report_id=COALESCE(report_id, ?) "
+            "WHERE pr=? AND COALESCE(builder_lane, '')=''", (lane, report_id, pr))
+        self.db._commit()
+        return dict(self._conn().execute("SELECT * FROM dieter_pr_builders WHERE pr=?", (pr,)).fetchone())
 
     def risk(self, pr, sha):
         row = self._conn().execute("SELECT * FROM dieter_pr_risk WHERE pr=? AND head_sha=?",

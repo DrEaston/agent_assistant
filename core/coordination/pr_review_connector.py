@@ -60,6 +60,15 @@ def queue(args):
     return coord._call(run)
 
 
+def register(args):
+    def run():
+        role = coord._acting_role(args)
+        builder = _reviews().register_builder(args.get("pr"), args.get("head_sha"), role,
+                                              args.get("worker_id") or "", args.get("report_id"))
+        return {"registered": True, "builder": builder}
+    return coord._call(run)
+
+
 def submit(args):
     def run():
         role = coord._acting_role(args)
@@ -72,6 +81,14 @@ def submit(args):
 
 def tools():
     return ToolSet("pr_review", [
+        Tool("pr_review_register_builder", "Register a pull request's builder",
+             "Register a pull request you opened outside Dieter's Chat builds, using your authenticated agent role. "
+             "Call this as soon as the pull request opens so independent review can be routed and verified. The "
+             "builder provider is immutable; this never reviews or merges the pull request." + NOT_A_MERGE,
+             register,
+             {"role": ROLE, "pr": {"type": "integer"}, "head_sha": {"type": "string"},
+              "worker_id": {"type": "string"}, "report_id": {"type": "integer"}},
+             ("pr", "head_sha", "worker_id")),
         Tool("pr_review_queue", "Pull requests waiting for review",
              "High-risk pull requests (build and routing system, saved data, money) whose latest commit has no "
              "review yet, oldest first, limited to ones you may review: never one built by your own provider."
