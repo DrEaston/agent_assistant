@@ -187,6 +187,25 @@ class HealthCheckTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("1 project", result.summary)
 
+    def test_studio_244_restart_loop_waits_for_the_third_attempt_to_finish(self):
+        builds, _ = self.build_stores(); now = time.time()
+        project = self.db.add_project("A project")
+        conn = self.db.connect()
+        for offset in range(2):
+            conn.execute("INSERT INTO dieter_chat_builds "
+                         "(chat_id,user_id,request,status,created_at,updated_at,project_id,idle) "
+                         "VALUES (1,1,'x','replied',?,?,?,1)", (now-offset, now-offset, project))
+        conn.execute("INSERT INTO dieter_chat_builds "
+                     "(chat_id,user_id,request,status,created_at,updated_at,project_id,idle) "
+                     "VALUES (1,1,'x','working',?,?,?,1)", (now, now, project))
+        self.db._commit()
+
+        self.assertTrue(health_builds.restart_loop(self.db, now).ok)
+        conn.execute("UPDATE dieter_chat_builds SET status='failed' WHERE project_id=? AND status='working'",
+                     (project,))
+        self.db._commit()
+        self.assertFalse(health_builds.restart_loop(self.db, now).ok)
+
     def test_studio_162_restart_loop_does_not_count_queued_reservations(self):
         self.build_stores(); now = time.time()
         conn = self.db.connect()
