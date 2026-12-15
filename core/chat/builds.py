@@ -129,6 +129,12 @@ CREATE TABLE IF NOT EXISTS dieter_chat_settings (
     value TEXT DEFAULT '',
     PRIMARY KEY (user_id, key)
 );
+CREATE TABLE IF NOT EXISTS dieter_runner_pause_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, runner TEXT NOT NULL,
+    action TEXT NOT NULL, pause_kind TEXT NOT NULL, actor TEXT NOT NULL, reason TEXT NOT NULL,
+    source TEXT NOT NULL, expires_at REAL DEFAULT 0, created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dieter_runner_pause_events_user ON dieter_runner_pause_events (user_id, runner, id);
 CREATE TABLE IF NOT EXISTS dieter_codex_workers (
     worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL, capabilities_json TEXT DEFAULT '{}',
     machine_id TEXT DEFAULT '', slot INTEGER DEFAULT 1, slots INTEGER DEFAULT 1
@@ -1208,8 +1214,19 @@ class Builds:
                 "machines": self.codex_slots(user_id)}
 
     def codex_paused_until(self, user_id):
+        return max(self._local_pause_until(user_id, "codex"), self._manual_pause_until(user_id, "codex"))
+
+    def _local_pause_until(self, user_id, runner):
+        key = "paused_until" if runner == "claude" else "codex_paused_until"
         try:
-            until = float(self.setting(user_id, "codex_paused_until", "0") or 0)
+            until = float(self.setting(user_id, key, "0") or 0)
+        except ValueError:
+            until = 0
+        return until if until > time.time() else 0
+
+    def _manual_pause_until(self, user_id, runner):
+        try:
+            until = float(self.setting(user_id, f"{runner}_manual_paused_until", "0") or 0)
         except ValueError:
             until = 0
         return until if until > time.time() else 0
@@ -1933,11 +1950,59 @@ class Builds:
 
     def paused_until(self, user_id):
         """When the pause for the plan's limit ends (0 when not paused)."""
-        try:
-            until = float(self.setting(user_id, "paused_until", "0") or 0)
-        except ValueError:
-            until = 0
-        return until if until > time.time() else 0
+        return max(self._local_pause_until(user_id, "claude"), self._manual_pause_until(user_id, "claude"))
+
+    def runner_pause_status(self, user_id, runner):
+        """Read the effective pause and the independent gates which still control new claims."""
+        if runner not in {"claude", "codex"}:
+            raise ValueError("Runner must be claude or codex.")
+        local = self._local_pause_until(user_id, runner)
+        manual = self._manual_pause_until(user_id, runner)
+        gates = []
+        if runner == "claude":
+            capacity = self.claude_capacity(user_id)
+            if not capacity["allowed"]:
+                gates.append({"kind": "allowance", "reason": capacity["reason"], "provider_confirmed": True})
+        else:
+            capacity = self.codex_allowance_summary(user_id)
+            if capacity.get("current") and not capacity.get("allowed"):
+                gates.append({"kind": "allowance", "reason": capacity.get("reason") or "allowance gate",
+                              "provider_confirmed": True})
+        latest = self._conn().execute(
+            "SELECT action,pause_kind,actor,reason,source,expires_at,created_at FROM dieter_runner_pause_events "
+            "WHERE user_id=? AND runner=? ORDER BY id DESC LIMIT 1", (user_id, runner)).fetchone()
+        return {"runner": runner, "paused_until": max(local, manual) or None,
+                "local_hold_until": local or None, "manual_pause_until": manual or None,
+                "active_builds_affected": False, "other_gates": gates,
+                "latest_change": dict(latest) if latest else None}
+
+    def change_runner_pause(self, user_id, runner, action, pause_kind, actor, reason, source, expires_at=None):
+        """Set or clear a manual/local hold. Callers enforce explicit authorization."""
+        if runner not in {"claude", "codex"}:
+            raise ValueError("Runner must be claude or codex.")
+        if action not in {"set", "clear"} or pause_kind not in {"manual", "local"}:
+            raise ValueError("Action is set or clear; pause_kind is manual or local.")
+        reason, source, actor = str(reason or "").strip(), str(source or "").strip(), str(actor or "").strip()
+        if not reason or not source or not actor:
+            raise ValueError("Actor, reason, and source are required.")
+        if action == "set":
+            try:
+                expires_at = float(expires_at)
+            except (TypeError, ValueError):
+                raise ValueError("A future expires_at Unix timestamp is required.") from None
+            if not time.time() < expires_at <= time.time() + PAUSE_MAX:
+                raise ValueError("expires_at must be in the future and within the pause limit.")
+        else:
+            expires_at = 0
+        key = (f"{runner}_manual_paused_until" if pause_kind == "manual" else
+               ("paused_until" if runner == "claude" else "codex_paused_until"))
+        self.set_setting(user_id, key, expires_at)
+        self._conn().execute(
+            "INSERT INTO dieter_runner_pause_events "
+            "(user_id,runner,action,pause_kind,actor,reason,source,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (user_id, runner, action, pause_kind, actor, reason, source, expires_at, time.time()))
+        self.db._commit()
+        return self.runner_pause_status(user_id, runner)
 
     def pause_for_limit(self, user_id, reset_at=None):
         """The plan's limit was reached: nothing starts until its reset (an hour when we don't know when)."""
