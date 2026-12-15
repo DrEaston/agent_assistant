@@ -151,17 +151,30 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
         """A Claude-only tool, asked for by ChatGPT."""
         if (user or {}).get("connector_app") != "ChatGPT":
             return False
-        return bool(((tool_named(user, name) is None) and any(
-            t.get("name") == name for ts in toolsets for t in ts.list(signer(user)))))
+        toolset = owner(name)
+        return bool(toolset and tool_named(user, name) is None and any(
+            t.get("name") == name for t in toolset.list(signer(user))))
 
     def tool_named(user, name):
-        return next((t for t in all_tools(user) if t.get("name") == name), None)
+        toolset = owner(name)
+        if not toolset:
+            return None
+        tools = toolset.list(signer(user))
+        if (user or {}).get("connector_app") == "ChatGPT":
+            tools = [t for t in tools if not (t.get("_meta") or {}).get(CLAUDE_ONLY)]
+        return next((t for t in tools if t.get("name") == name), None)
+
+    def visible_names_for(user, name):
+        if name in (FIND_TOOLS, USE_TOOL):
+            return {FIND_TOOLS, USE_TOOL}
+        tool = tool_named(user, name)
+        return {tool["name"]} if tool else set()
 
     def call_tool(user, params):
         name = str(params.get("name") or "")
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         note = ""
-        visible_names = {FIND_TOOLS, USE_TOOL, *(t["name"] for t in all_tools(user))}
+        visible_names = visible_names_for(user, name)
         if not authorization.check(user, name, visible_names):
             return {"content": [{"type": "text", "text": "This connector is not allowed to use that tool."}],
                     "isError": True}
@@ -170,7 +183,7 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
                                                                     indent=1)}], "isError": False}
         if name == USE_TOOL:
             inner = str(arguments.get("name") or "")
-            if not authorization.check(user, inner, visible_names):
+            if not authorization.check(user, inner, visible_names_for(user, inner)):
                 return {"content": [{"type": "text", "text":
                                      "This connector is not allowed to use that tool."}], "isError": True}
             if inner in (FIND_TOOLS, USE_TOOL) or not owner(inner) or hidden(user, inner):
