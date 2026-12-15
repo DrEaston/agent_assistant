@@ -10,6 +10,7 @@ Two kinds of item, shown together ("For you" on Today, /notifications, the count
 Everything is per person (user_id); a source gets the person and whether they're an admin. Additive table only.
 """
 
+import json
 import time
 
 SCHEMA = """
@@ -29,6 +30,11 @@ CREATE TABLE IF NOT EXISTS dieter_notifications (
     done_at REAL,
     dismissed_at REAL,
     minutes INTEGER,
+    options TEXT DEFAULT '',
+    reply_to TEXT DEFAULT '',
+    answer TEXT,
+    answered_at REAL,
+    answer_read_at REAL,
     UNIQUE (user_id, key)
 );
 CREATE INDEX IF NOT EXISTS dieter_notifications_open ON dieter_notifications (user_id, done_at, dismissed_at);
@@ -145,13 +151,17 @@ class NotifyStore:
         conn = self.db.connect()
         if not self._ready:
             conn.executescript(SCHEMA)
-            if "minutes" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_notifications)")}:
-                conn.execute("ALTER TABLE dieter_notifications ADD COLUMN minutes INTEGER")  # older tables
+            have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_notifications)")}
+            for column, kind in (("minutes", "INTEGER"), ("options", "TEXT DEFAULT ''"), ("reply_to", "TEXT DEFAULT ''"),
+                                 ("answer", "TEXT"), ("answered_at", "REAL"), ("answer_read_at", "REAL")):
+                if column not in have:  # older tables
+                    conn.execute(f"ALTER TABLE dieter_notifications ADD COLUMN {column} {kind}")
             self.db._commit()
             self._ready = True
         return conn
 
-    def post(self, user_id, app, key, title, url="", body="", kind="", push=False, due_at=None, minutes=None):
+    def post(self, user_id, app, key, title, url="", body="", kind="", push=False, due_at=None, minutes=None,
+             options=None, reply_to=""):
         """Add an item, or refresh one still waiting with the same key. Returns its id, or None when he already
         finished or dismissed that key."""
         if not user_id:
@@ -168,9 +178,10 @@ class NotifyStore:
             self.db._commit()
             return row["id"]
         cur = conn.execute(
-            "INSERT INTO dieter_notifications (user_id, app, kind, key, title, body, url, created_at, due_at, push, minutes) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (user_id, app, kind, key, title[:200], body[:500], url, now, due_at or now, 1 if push else 0, minutes))
+            "INSERT INTO dieter_notifications (user_id, app, kind, key, title, body, url, created_at, due_at, push, minutes, "
+            "options, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (user_id, app, kind, key, title[:200], body[:500], url, now, due_at or now, 1 if push else 0, minutes,
+             json.dumps(list(options)) if options else "", reply_to or ""))
         self.db._commit()
         if push and self.after_post:
             try:
@@ -217,6 +228,44 @@ class NotifyStore:
         self.db._commit()
         return cur.rowcount == 1
 
+    def answer(self, user_id, item_id, choice):
+        """He tapped one of a question's buttons: save it and clear the note. False if it isn't a waiting question or
+        the choice isn't one of its options."""
+        conn = self._conn()
+        row = conn.execute("SELECT options FROM dieter_notifications WHERE id = ? AND user_id = ? AND done_at IS NULL "
+                           "AND dismissed_at IS NULL", (int(item_id), user_id)).fetchone()
+        try:
+            options = json.loads(row["options"]) if row and row["options"] else []
+        except ValueError:
+            options = []
+        if choice not in options:
+            return False
+        now = time.time()
+        conn.execute("UPDATE dieter_notifications SET answer = ?, answered_at = ?, done_at = ? WHERE id = ?",
+                     (choice, now, now, int(item_id)))
+        self.db._commit()
+        return True
+
+    def answers(self, user_id, sender="", reply_to="", unread=True, mark_read=True):
+        """His answers to questions an agent asked (keys note:<sender>:...), oldest first."""
+        conn = self._conn()
+        sql = "SELECT * FROM dieter_notifications WHERE user_id = ? AND answered_at IS NOT NULL"
+        args = [user_id]
+        if sender:
+            sql += " AND substr(key, 1, ?) = ?"
+            args += [len(f"note:{sender}:"), f"note:{sender}:"]
+        if reply_to:
+            sql += " AND reply_to = ?"
+            args.append(reply_to)
+        if unread:
+            sql += " AND answer_read_at IS NULL"
+        rows = [dict(r) for r in conn.execute(sql + " ORDER BY answered_at, id", args).fetchall()]
+        if mark_read and rows:
+            conn.execute("UPDATE dieter_notifications SET answer_read_at = ? WHERE id IN (%s)"
+                         % ",".join("?" * len(rows)), [time.time()] + [r["id"] for r in rows])
+            self.db._commit()
+        return rows
+
     def item(self, user_id, key):
         row = self._conn().execute("SELECT * FROM dieter_notifications WHERE user_id = ? AND key = ?",
                                         (user_id, key)).fetchone()
@@ -252,6 +301,10 @@ class NotifyStore:
     def _view(item):
         item["app_label"] = APPS.get(item["app"], item["app"].title())
         item["posted"] = True
+        try:
+            item["option_list"] = json.loads(item["options"]) if item.get("options") else []
+        except ValueError:
+            item["option_list"] = []
         if item.get("kind") == "todo" and str(item.get("key") or "").startswith("todo:"):
             try:
                 item["todo_id"] = int(item["key"].split(":", 2)[1])

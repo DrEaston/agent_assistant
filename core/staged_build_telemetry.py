@@ -105,15 +105,24 @@ class StagedTelemetryStore:
         if not isinstance(profile_version, int) or isinstance(profile_version, bool) or profile_version < 1:
             raise InvalidTelemetry("profile_version must be positive")
         started_at = _timestamp(time.time() if started_at is None else started_at, "started_at")
-        self._conn().execute(
+        conn = self._conn()
+        existing = conn.execute(
+            "SELECT * FROM staged_build_experiments WHERE user_id=? AND build_id=?",
+            [user_id, build_id],
+        ).fetchone()
+        assignment_values = {
+            "task_id": task_id, "task_stratum": task_stratum, "assignment": assignment,
+            "runner": runner, "profile_name": profile_name, "profile_version": profile_version,
+            "cli_version": cli_version, "started_at": started_at,
+        }
+        if existing:
+            if any(existing[name] != value for name, value in assignment_values.items()):
+                raise InvalidTelemetry("experiment assignment is immutable")
+            return
+        conn.execute(
             """INSERT INTO staged_build_experiments
                (user_id,build_id,task_id,task_stratum,assignment,runner,profile_name,
-                profile_version,cli_version,started_at) VALUES (?,?,?,?,?,?,?,?,?,?)
-               ON CONFLICT(user_id,build_id) DO UPDATE SET
-                task_id=excluded.task_id,task_stratum=excluded.task_stratum,
-                assignment=excluded.assignment,runner=excluded.runner,
-                profile_name=excluded.profile_name,profile_version=excluded.profile_version,
-                cli_version=excluded.cli_version,started_at=excluded.started_at""",
+                profile_version,cli_version,started_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
             [user_id, build_id, task_id, task_stratum, assignment, runner, profile_name,
              profile_version, cli_version, started_at],
         )
@@ -184,16 +193,38 @@ class StagedTelemetryStore:
                ON s.user_id=e.user_id AND s.build_id=e.build_id
                WHERE e.user_id=? GROUP BY e.user_id,e.build_id ORDER BY e.build_id""", [user_id]
         ).fetchall()]
-        usage = {row["build_id"]: dict(row) for row in conn.execute(
-            """SELECT build_id,SUM(input_tokens) input_tokens,SUM(cached_input_tokens) cached_input_tokens,
-                      SUM(output_tokens) output_tokens,SUM(reasoning_tokens) reasoning_tokens
-               FROM build_token_usage WHERE user_id=? GROUP BY build_id""", [user_id]
-        ).fetchall()} if conn.execute(
+        usage_rows = conn.execute(
+            """SELECT u.build_id,
+                      CASE WHEN COUNT(*)=(SELECT COUNT(*) FROM staged_build_stage_events s
+                                          WHERE s.user_id=u.user_id AND s.build_id=u.build_id)
+                             AND COUNT(u.input_tokens)=COUNT(*)
+                             AND COUNT(u.cached_input_tokens)=COUNT(*)
+                             AND COUNT(u.output_tokens)=COUNT(*)
+                             AND COUNT(u.reasoning_tokens)=COUNT(*)
+                           THEN 'complete' ELSE 'partial' END AS completeness,
+                      CASE WHEN COUNT(*)=(SELECT COUNT(*) FROM staged_build_stage_events s
+                                          WHERE s.user_id=u.user_id AND s.build_id=u.build_id)
+                                  AND COUNT(u.input_tokens)=COUNT(*) THEN SUM(u.input_tokens) END AS input_tokens,
+                      CASE WHEN COUNT(*)=(SELECT COUNT(*) FROM staged_build_stage_events s
+                                          WHERE s.user_id=u.user_id AND s.build_id=u.build_id)
+                                  AND COUNT(u.cached_input_tokens)=COUNT(*) THEN SUM(u.cached_input_tokens) END AS cached_input_tokens,
+                      CASE WHEN COUNT(*)=(SELECT COUNT(*) FROM staged_build_stage_events s
+                                          WHERE s.user_id=u.user_id AND s.build_id=u.build_id)
+                                  AND COUNT(u.output_tokens)=COUNT(*) THEN SUM(u.output_tokens) END AS output_tokens,
+                      CASE WHEN COUNT(*)=(SELECT COUNT(*) FROM staged_build_stage_events s
+                                          WHERE s.user_id=u.user_id AND s.build_id=u.build_id)
+                                  AND COUNT(u.reasoning_tokens)=COUNT(*) THEN SUM(u.reasoning_tokens) END AS reasoning_tokens
+               FROM build_token_usage u
+               WHERE u.user_id=? GROUP BY u.build_id""", [user_id]
+        ).fetchall() if conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='build_token_usage'"
-        ).fetchone() else {}
+        ).fetchone() else []
+        usage = {row["build_id"]: dict(row) for row in usage_rows}
         for row in rows:
-            row["usage"] = usage.get(row["build_id"], {"input_tokens": None, "cached_input_tokens": None,
-                                                       "output_tokens": None, "reasoning_tokens": None})
+            row["usage"] = usage.get(row["build_id"], {
+                "completeness": "unknown", "input_tokens": None, "cached_input_tokens": None,
+                "output_tokens": None, "reasoning_tokens": None,
+            })
             row.pop("user_id", None)
         groups = []
         for assignment in sorted(ASSIGNMENTS):

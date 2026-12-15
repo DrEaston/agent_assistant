@@ -151,6 +151,25 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(rows[released]["outcome"], "released")
         self.assertEqual(rows[failed]["outcome"], "failed")
 
+    def test_studio_210_pull_request_markers_name_their_build_without_guessing(self):
+        matched, unrelated = self._build("codex"), self._build("claude")
+        conn = self.builds._conn()
+        now_at = time.time()
+        work = conn.execute(
+            "INSERT INTO dieter_build_work (user_id, origin, origin_id, pull_request, state, created_at, updated_at) "
+            "VALUES (1, 'chat', 1, 501, 'merged', ?, ?)", (now_at - 20, now_at - 10)).lastrowid
+        conn.execute("UPDATE dieter_chat_builds SET work_id=? WHERE id=?", (work, matched))
+        conn.execute(
+            "INSERT INTO dieter_build_work (user_id, origin, origin_id, pull_request, state, created_at, updated_at) "
+            "VALUES (1, 'chat', 999, 502, 'merged', ?, ?)", (now_at - 20, now_at - 9))
+        self.db._commit()
+
+        markers = {marker["pull_request"]: marker for marker in self.builds.timeline(1, now=now_at)["markers"]}
+
+        self.assertEqual(markers[501]["build_id"], matched)
+        self.assertIsNone(markers[502]["build_id"])
+        self.assertNotEqual(markers[501]["build_id"], unrelated)
+
 
 class ProjectedWorkTests(unittest.TestCase):
     def test_studio_147_separates_ready_running_blocked_and_unknown_estimates(self):
@@ -183,23 +202,30 @@ class PageTests(unittest.TestCase):
             for_you=[{"title": "Ready to merge: a change", "kind": "merge", "url": "/pr"}],
             questions=[{"project_id": 2, "project": "Alpha", "question": "Ship it?"}],
             startables=[{"id": 3, "title": "Studio #3: Other", "status": "New", "execution_requirements": ["dieter_connector"],
-                         "start_url": "/apps/issues/3/start?then=now"}])
+                         "start_url": "/apps/issues/3/start?then=now"}],
+            reports=[{"id": 3, "title": "Studio #3: Other", "status": "open", "status_label": "New",
+                      "priority": "normal", "blocked_by": [], "open_questions": 0,
+                      "execution_requirements": ["dieter_connector"], "area": "Studio"}])
         html = studio.render("studio_now.html", request, title="Now", now=data, builds_ready=True, current="/apps/issues/now",
                             stuck=["Studio #4: Broken"],
                             always_on={"on": True, "paused": "Paused: Claude plan limit, resumes ~14:30",
                                        "runner_preference": "codex", "background_preference": "codex",
                                        "claude_weekly_floor": 15,
+                                       "claude_capacity": {"current": True, "minimum_reserve": 15,
+                                                           "effective_reserve": 15, "build_available": 35,
+                                                           "rolling_remaining": 80, "typical_build": 20},
                                        "credits_reminder": True}).body.decode()
-        for text in ("Running now", "Next up", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Claude stops taking new work at",
-                     "/apps/issues/now/claude-weekly-floor", "Paused: Claude plan limit, resumes ~14:30",
+        for text in ("Running now", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Minimum kept for you",
+                     "/apps/issues/now/claude-reserve", "15% kept for you", "35% available for builds", "Paused: Claude plan limit, resumes ~14:30",
                      "Usage credits are on: overnight builds may spend them.", "Skipped until you look", "Studio #4: Broken", "Ship it?", "Merge", "Studio #9", "Start next",
                      "/apps/issues/start-next", "/apps/issues/now/answer", "Codex on your PC", "Needs Dieter access"):
             self.assertIn(text, html)
         for text in ("Build timeline", "Last 2 h", "Last 6 h", "Today", "7 days", "Shipped", "Checked/closed",
                      "Asked Curtis", "Empty", "Failed", "/static/ui/dieter-timeline.js"):
             self.assertIn(text, html)
-        for text in ("Projected work", "Order, not promised start times", "Blocked", "Runner availability"):
-            self.assertIn(text, html)
+        self.assertIn("Coming up", html)
+        self.assertNotIn("Next up", html)
+        self.assertNotIn("Projected work", html)
         self.assertNotIn("Queue all", html)  # only one thing is ready
         self.assertNotIn("Start now", html)
 
@@ -216,9 +242,10 @@ class PageTests(unittest.TestCase):
                             stuck=[],
                             always_on={"on": False, "paused": "", "runner_preference": "claude", "background_preference": "claude",
                                        "claude_weekly_floor": 15,
+                                       "claude_capacity": {"current": False, "minimum_reserve": 15},
                                        "credits_reminder": True}).body.decode()
         self.assertIn("Turn on", html)
-        self.assertIn("Claude stops taking new work at", html)
+        self.assertIn("Minimum kept for you", html)
         self.assertNotIn("Usage credits are on", html)
         self.assertEqual((html.count("Start next"), html.count("Queue all")), (1, 1))
 
@@ -334,7 +361,8 @@ class OpenPullRequestsTests(unittest.TestCase):
             first = builds.open_pull_requests(now=1000)
             builds.open_pull_requests(now=1030)
         self.assertEqual(get.call_count, 1)
-        self.assertEqual(first, [{"number": 7, "title": "A change", "url": "https://github.com/x/y/pull/7", "draft": True}])
+        self.assertEqual(first, [{"number": 7, "title": "A change", "url": "https://github.com/x/y/pull/7", "draft": True,
+                                  "branch": ""}])
         data = now.build_now(builds=[], for_you=[], questions=[], startables=[], pulls=first)
         self.assertEqual(data["pulls"][0]["number"], 7)
         builds._PR_CACHE.update(at=0.0, items=[])
@@ -379,3 +407,12 @@ class TimelineSwipeTests(unittest.TestCase):
         page = (root / "apps/issues/templates/studio_now.html").read_text()
         self.assertEqual(css.count(".timeline-key-released, .timeline-build-released"), 2)  # light and dark
         self.assertIn('<span class="timeline-key-released">Released</span>', page)
+
+    def test_studio_210_markers_attach_to_build_bars_and_group_close_merges(self):
+        from pathlib import Path
+        js = (Path(__file__).resolve().parents[1] / "core/ui/static/dieter-timeline.js").read_text()
+        self.assertIn("buildPositions.set(build.id", js)
+        self.assertIn('target: position ? `build-${marker.build_id}` : "unmatched"', js)
+        self.assertIn("marker.x - previous.lastX <= 12", js)
+        self.assertIn("expandedMarkers === key", js)
+        self.assertIn("agent_assistant/pull/${marker.pull_request}", js)

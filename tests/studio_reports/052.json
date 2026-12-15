@@ -1,0 +1,7 @@
+{
+  "report": 52,
+  "kind": "test",
+  "tests": [
+    "tests.test_capstone.FrozenDetectorTests.test_studio_052_capstone_plan_has_only_h1_and_h2"
+  ]
+}

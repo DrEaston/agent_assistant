@@ -23,8 +23,8 @@ class Done:
 
 
 class Response:
-    def __init__(self, value):
-        self.value = value
+    def __init__(self, headers):
+        self.headers = headers
 
     def __enter__(self):
         return self
@@ -33,7 +33,7 @@ class Response:
         return False
 
     def read(self):
-        return json.dumps(self.value).encode()
+        return b'{"content": []}'
 
 
 class Studio192UsageRefreshTests(unittest.TestCase):
@@ -51,20 +51,26 @@ class Studio192UsageRefreshTests(unittest.TestCase):
         self.assertTrue(all(row["source_kind"] == "claude_oauth_usage" for row in snapshots))
 
     def test_studio_192_refresh_posts_both_windows_without_starting_claude(self):
-        usage = {"five_hour": {"utilization": 10}, "seven_day": {"utilization": 20}}
+        headers = {
+            "anthropic-ratelimit-unified-5h-utilization": "0.10",
+            "anthropic-ratelimit-unified-5h-reset": "21000",
+            "anthropic-ratelimit-unified-7d-utilization": "0.20",
+            "anthropic-ratelimit-unified-7d-reset": "22000",
+        }
         sent = []
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(refresh_claude_usage.reporter, "load_token", return_value="device-token"):
             state = Path(folder) / "usage.json"
             result = refresh_claude_usage.refresh(
                 now=20_000, state_path=state, token_loader=lambda: "claude-token",
-                opener=lambda request, timeout: Response(usage),
+                opener=lambda request, timeout: Response(headers),
                 sender=lambda url, token, snapshot: sent.append((url, token, snapshot)),
             )
             saved = json.loads(state.read_text())
         self.assertEqual(0, result)
         self.assertEqual(2, len(sent))
         self.assertEqual("device-token", sent[0][1])
+        self.assertEqual([90, 80], [row[2]["remaining_percent"] for row in sent])
         self.assertEqual(20_000, saved["claude_sent_at"])
 
 
@@ -87,7 +93,8 @@ class Studio192WorkerUpdateTests(unittest.TestCase):
                 self.assertEqual("new\n", installed.read_text(encoding="utf-8"))
                 (root / "codex-worker-build-active-slot-1").write_text("505")
                 self.assertEqual("busy", worker.self_update(run, clone, installed))
-        self.assertEqual(2, len(calls))
+        self.assertEqual(3, len(calls))  # fetch, show, and the new file's probe of Dieter (Studio #200)
+        self.assertEqual("--probe", calls[2][-1])
 
     def test_studio_192_installer_removes_the_obsolete_refresh_task(self):
         text = (ROOT / "scripts" / "install_codex_worker.ps1").read_text(encoding="utf-8")

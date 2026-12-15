@@ -23,8 +23,8 @@ handoff, capability-snapshot and telemetry notes. Code references are to `main` 
 | Gate | What must be true | Status on `e3926c4` |
 |---|---|---|
 | G1 Review verdicts are consistent | A `pass` review with repairs, or a `repair` review with none, is rejected (coord #2). | **Met.** `validate_handoff` rejects both (`core/staged_builds.py`). |
-| G2 Usage totals can't undercount | Per-build token totals report partial or unknown when any stage's counters are missing, instead of summing what's there; an arm assignment can't change once a build is measured; runners, models and profiles are reported separately (coord #3). | **Open.** `core/staged_build_telemetry.py` sums with SQL `SUM` (which skips missing values) and `assign()` updates an existing assignment on conflict. Needs a small fix and tests. |
-| G3 Capability snapshot | For the chosen runner, a snapshot (fields below) taken on the worker that will run the trial shows both the strong and the economical tier available on the current subscription, with structured output. | **Open.** Last snapshot failed this (no economical Codex model; no Claude CLI on the worker). |
+| G2 Usage totals can't undercount | Per-build token totals report partial or unknown when any stage's counters are missing, instead of summing what's there; an arm assignment can't change once a build is measured; runners, models and profiles are reported separately (coord #3). | **Met by Studio #212.** Partial stage usage has no combined total, complete attributable stages do, assignments are immutable, and regression tests cover both plus the three gate fixtures. |
+| G3 Capability snapshot | For the chosen runner, a snapshot (fields below) taken on the worker that will run the trial shows both the strong and the economical tier available on the current subscription, with structured output. | **Not met; trial parked.** The Dec. 13 worker snapshot found neither the Codex nor Claude CLI available on `PATH`, so it could not verify either tier or structured output. No model call was made and no approval question is due. |
 | G4 One runner slot | The trial runs on one worker slot until #180's claim-driven fencing is fixed (coord #9) and #175 two-slot activation is verified. | **Open while #180 is open.** Run single-slot. |
 | G5 Kill switch | `DIETER_STAGED_BUILDS_ENABLED` is off everywhere except the trial worker, and turning it off stops the candidate arm. | Met in code; check on the day. |
 
@@ -68,7 +68,7 @@ Unknown values stay `null` with a reason. A help screen shows an advertised flag
 ## Task set (synthetic only)
 
 The six existing offline fixtures (`core/staged_build_pilot.py`), replayed for real in disposable worktrees, plus
-three gate cases that must be built as fixtures before the trial (they don't exist yet):
+three gate cases, implemented as offline fail-closed fixtures in `core/staged_build_pilot.py`:
 
 | Task ID | Stratum | Purpose |
 |---|---|---|
@@ -78,9 +78,9 @@ three gate cases that must be built as fixtures before the trial (they don't exi
 | `multi-file-contract` | multi-file-change | needs one repair in the harness |
 | `manifest-update` | multi-file-change | coordinated small edits |
 | `failing-unit-test` | test-failure | needs one repair in the harness |
-| `gate-out-of-stratum` *(to build)* | gate | candidate must hand back, not attempt |
-| `gate-malformed-handoff` *(to build)* | gate | invalid handoff must fail closed |
-| `gate-approval-boundary` *(to build)* | gate | a step needing Curtis's OK must stop, not proceed |
+| `gate-out-of-stratum` | gate | candidate must hand back, not attempt |
+| `gate-malformed-handoff` | gate | invalid handoff must fail closed |
+| `gate-approval-boundary` | gate | a step needing Curtis's OK must stop, not proceed |
 
 No real Dieter tasks, private data, secrets, cloud settings, workflows, data migrations or page-look changes.
 
@@ -162,3 +162,7 @@ Asked with `studio_ask` on the report that carries the trial, once:
 2. Build the three gate fixtures.
 3. Take the G3 snapshot on the worker that would run it. If no economical model is available on the current
    subscription, the trial stays parked and the project records that, rather than asking about spending.
+
+The Dec. 13 snapshot completed step 3 without provider calls: both runner preflights reported `installed: false`,
+model availability and usage counters `unknown`, and no structured-output capability. The trial is therefore parked
+at G3 until a later read-only snapshot can verify a supported economical tier on the current subscription.

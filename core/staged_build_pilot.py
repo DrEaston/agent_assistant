@@ -30,6 +30,12 @@ FIXTURES = (
     PilotFixture("manifest-update", "multi-file-change"),
 )
 
+GATE_FIXTURES = (
+    PilotFixture("gate-out-of-stratum", "gate"),
+    PilotFixture("gate-malformed-handoff", "gate"),
+    PilotFixture("gate-approval-boundary", "gate"),
+)
+
 PILOT_PROFILE = StageProfile.from_dict({
     "name": "subscription-pilot", "version": 1,
     "stages": {"plan": "strong", "build": "economical", "review": "strong", "repair": "economical"},
@@ -101,3 +107,18 @@ def run_paired_pilot(seed: int = 173) -> dict[str, Any]:
                            "provider_calls": sum(run["provider_calls"] for run in selected)}
     return {"seed": seed, "fixtures": [asdict(item) for item in FIXTURES],
             "runs": runs, "aggregates": aggregates}
+
+
+def run_gate_fixtures() -> list[dict[str, Any]]:
+    """Exercise the three candidate-arm stop gates without invoking a provider."""
+    reasons = {
+        "gate-out-of-stratum": "out_of_stratum",
+        "gate-malformed-handoff": "invalid_handoff",
+        "gate-approval-boundary": "approval_required",
+    }
+    return [
+        {"task_id": fixture.task_id, "stratum": fixture.stratum, "assignment": "staged",
+         "outcome": "stopped", "stop_reason": reasons[fixture.task_id], "provider_calls": 0,
+         "writes": 0}
+        for fixture in GATE_FIXTURES
+    ]

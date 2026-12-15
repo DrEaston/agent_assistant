@@ -316,7 +316,7 @@ class WorkerTests(unittest.TestCase):
             def boom(*a, **k):
                 raise OSError("x")
             self.assertEqual(worker.collect_usage(boom), "failed")
-        self.assertEqual(calls[0][-1], "--codex")
+        self.assertEqual(calls[-1][-1], "--codex")
 
 
 class CodexSlotWorkerTests(unittest.TestCase):

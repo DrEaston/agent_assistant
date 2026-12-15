@@ -3,7 +3,7 @@
   if (!root) return;
   const svg = root.querySelector("svg"), status = root.querySelector(".timeline-status"), NS = "http://www.w3.org/2000/svg";
   const W = 720, LEFT = 12, RIGHT = 12, TOP = 20, ROW = 30, GAP = 4, AXIS = 28;
-  let data, hours = matchMedia("(max-width: 600px)").matches ? 6 : 24, pan = 0, zoom = 1;
+  let data, hours = matchMedia("(max-width: 600px)").matches ? 6 : 24, pan = 0, zoom = 1, expandedMarkers = "";
   const el = (name, attrs = {}, text = "") => {
     const node = document.createElementNS(NS, name);
     Object.entries(attrs).forEach(([key, value]) => node.setAttribute(key, value));
@@ -45,6 +45,7 @@
       svg.append(el("line", { x1: px, y1: TOP, x2: px, y2: height - AXIS, class: "timeline-grid" }));
       svg.append(el("text", { x: px + 3, y: height - 8, class: "timeline-axis" }, new Date(when * 1000).toLocaleString([], options)));
     }
+    const buildPositions = new Map();
     lanes.forEach(lane => {
       const ly = laneY[lane.builder];
       svg.append(el("text", { x: LEFT, y: ly + 12, class: "timeline-lane-name" }, lane.name));
@@ -52,17 +53,45 @@
       lane.builds.forEach(build => {
         const bx = x(Math.max(build.start, start)), width = Math.max(x(Math.min(build.end, end)) - bx, 3);
         const by = ly + 20;
+        buildPositions.set(build.id, { y: by, height: ROW });
         const link = el("a", { href: build.url, class: "timeline-build-link", "aria-label": `${label(build)}, ${build.outcome}` });
         link.append(el("title", {}, `${label(build)} · ${usageText(build)}`));
         link.append(el("rect", { x: bx, y: by, width, height: ROW, class: `timeline-build timeline-build-${build.outcome}` }));
-        if (width > 42) link.append(el("text", { x: bx + 5, y: by + 19, class: "timeline-bar-label" }, label(build)));
+        const labelX = width > 42 ? bx + 5 : bx + width + 4;
+        link.append(el("text", { x: labelX, y: by + 19, class: "timeline-label timeline-bar-label" }, label(build)));
         svg.append(link);
       });
     });
-    data.markers.filter(marker => marker.time >= start && marker.time <= end).forEach(marker => {
-      const mx = x(marker.time);
-      svg.append(el("line", { x1: mx, y1: 2, x2: mx, y2: TOP - 2, class: "timeline-marker" }));
-      svg.append(el("text", { x: mx + 3, y: 9, class: "timeline-marker-label" }, `PR #${marker.pull_request}`));
+    const markerPoints = data.markers.filter(marker => marker.time >= start && marker.time <= end).map(marker => {
+      const position = buildPositions.get(marker.build_id);
+      return { ...marker, x: x(marker.time), y: position ? position.y : 2,
+        height: position ? position.height : TOP - 4, target: position ? `build-${marker.build_id}` : "unmatched" };
+    }).sort((a, b) => a.target.localeCompare(b.target) || a.x - b.x);
+    const groups = [];
+    markerPoints.forEach(marker => {
+      const previous = groups[groups.length - 1];
+      if (previous && previous.target === marker.target && marker.x - previous.lastX <= 12) {
+        previous.markers.push(marker); previous.lastX = marker.x;
+      } else groups.push({ target: marker.target, markers: [marker], lastX: marker.x });
+    });
+    groups.forEach(group => {
+      const first = group.markers[0], key = `${group.target}-${group.markers.map(item => item.pull_request).join("-")}`;
+      const gx = group.markers.reduce((sum, item) => sum + item.x, 0) / group.markers.length;
+      const node = el("g", { class: "timeline-marker-group", role: "button", tabindex: "0",
+        "aria-label": group.markers.map(item => `pull request ${item.pull_request}`).join(", ") });
+      node.append(el("line", { x1: gx, y1: first.y, x2: gx, y2: first.y + first.height, class: "timeline-marker" }));
+      if (group.markers.length > 1) node.append(el("text", { x: gx + 3, y: first.y + 12, class: "timeline-label timeline-marker-label" }, `${group.markers.length} PRs`));
+      node.append(el("title", {}, group.markers.map(item => `PR #${item.pull_request}`).join(", ")));
+      const toggle = event => { event.preventDefault(); expandedMarkers = expandedMarkers === key ? "" : key; draw(); };
+      node.addEventListener("click", toggle);
+      node.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") toggle(event); });
+      svg.append(node);
+      if (group.markers.length === 1 || expandedMarkers === key) group.markers.forEach((marker, index) => {
+        const link = el("a", { href: `https://github.com/DrEaston/agent_assistant/pull/${marker.pull_request}`,
+          target: "_blank", rel: "noopener", class: "timeline-marker-link" });
+        link.append(el("text", { x: gx + 4, y: first.y + 20 + index * 13, class: "timeline-label timeline-marker-label" }, `#${marker.pull_request}`));
+        svg.append(link);
+      });
     });
     const total = visible.reduce((sum, build) => sum + Object.values(build.token_usage || {}).reduce((part, value) => part + (value || 0), 0), 0);
     status.textContent = visible.length ? `${visible.length} build${visible.length === 1 ? "" : "s"} in view${total ? ` · ${total.toLocaleString()} attributable tokens` : " · token counts Not available"}` : "No builds in this range.";

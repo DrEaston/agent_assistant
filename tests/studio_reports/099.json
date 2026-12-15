@@ -1,0 +1,7 @@
+{
+  "report": 99,
+  "kind": "test",
+  "tests": [
+    "tests.test_assistant.AssistantTests.test_studio_099_completing_and_reopening_todo_updates_its_notification"
+  ]
+}

@@ -14,6 +14,10 @@ finds a live defect, that defect becomes its own Studio report.
 
 ## Source of truth
 
+Update (Dec 13, 2026, Studio #194): the shared manifest was split into one file per report,
+`tests/studio_reports/NNN.json`, so parallel builds stop clashing; the table is printed by
+`scripts/studio_regression_coverage.py` instead of committed. The fields below are unchanged.
+
 Add a public, reviewable manifest at `tests/studio_regressions.json`. Each entry has:
 
 - `report`: the Studio report number;

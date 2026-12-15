@@ -74,6 +74,11 @@ def _day_before(cutoff):
     tomorrow in UTC. Look one day earlier; the exact start time is checked once the file is read."""
     return (date.fromisoformat(cutoff[:10]) - timedelta(days=1)).isoformat()
 
+
+# SQL: this listed activity's FIT file was downloaded and read (Studio #202)
+FIT_READ = ("(tr_coros_activities.fit_at != '' AND tr_coros_activities.fit_error = '' "
+            "AND tr_coros_activities.fit_key != '')")
+
 class CorosError(Exception):
     pass
 
@@ -524,6 +529,9 @@ class Coros:
 
     # ------------------------------------------------------------ activities and FIT files
 
+    # The FIT file's start time wins over COROS's list only once that file was actually read: a download or read
+    # that failed leaves fit_at stamped (with fit_error), and its list date must stay correctable (Studio #202).
+
     def list_window(self, user_id, start, end):
         """Store the activities between two dates. Returns how many COROS listed."""
         result = self.tool(user_id, "querySportRecords", {
@@ -539,9 +547,9 @@ class Coros:
                 "seconds, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, label_id) DO UPDATE SET "
                 "raw_json = excluded.raw_json, name = excluded.name, "
                 "sport_type = COALESCE(excluded.sport_type, tr_coros_activities.sport_type), "
-                "day = CASE WHEN tr_coros_activities.fit_at != '' THEN tr_coros_activities.day "
+                "day = CASE WHEN " + FIT_READ + " THEN tr_coros_activities.day "
                 "WHEN excluded.day != '' THEN excluded.day ELSE tr_coros_activities.day END, "
-                "started_at = CASE WHEN tr_coros_activities.fit_at != '' THEN tr_coros_activities.started_at "
+                "started_at = CASE WHEN " + FIT_READ + " THEN tr_coros_activities.started_at "
                 "WHEN excluded.started_at != '' THEN excluded.started_at "
                 "ELSE tr_coros_activities.started_at END, "
                 "distance_m = COALESCE(excluded.distance_m, tr_coros_activities.distance_m), "
@@ -572,7 +580,12 @@ class Coros:
         try:
             run = fit.read(data)
         except fit.FitError as exc:
-            raise CorosError(f"Couldn't read the FIT file: {exc}") from None
+            message = f"Couldn't read the FIT file: {exc}"
+            # marked unread right away, so COROS's list can still correct its date (Studio #202)
+            conn.execute("UPDATE tr_coros_activities SET fit_error = ? WHERE user_id = ? AND label_id = ?",
+                         (message[:300], user_id, row["label_id"]))
+            self.db._commit()
+            raise CorosError(message) from None
         self._keep_fit_metadata(user_id, row["label_id"], run)
         return run
 

@@ -1,0 +1,7 @@
+{
+  "report": 97,
+  "kind": "test",
+  "tests": [
+    "tests.test_assistant_calendar.AssistantCalendarTests.test_studio_097_sync_creates_updates_and_deletes_only_tagged_event"
+  ]
+}

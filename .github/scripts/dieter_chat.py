@@ -200,6 +200,53 @@ def report_claude_token_availability(post=dieter):
         return False, None
 
 
+def model_from_execution_file(path):
+    """The model Claude Code says it ran (Studio #215): the "model" of the run's system/init message in the
+    claude-code-action execution file (a JSON list of messages, or one message per line). "" if it isn't there."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, TypeError, ValueError):
+        return ""
+    try:
+        messages = json.loads(text)
+    except ValueError:
+        messages = []
+        for line in text.splitlines():
+            try:
+                messages.append(json.loads(line))
+            except ValueError:
+                continue
+    if isinstance(messages, dict):
+        messages = [messages]
+    for message in messages if isinstance(messages, list) else []:
+        if isinstance(message, dict) and message.get("type") == "system" and isinstance(message.get("model"), str):
+            return message["model"].strip()[:60]
+    return ""
+
+
+CONFIGURED = " (configured)"  # a model a setting asked for, not one the run was seen using (Studio #215)
+
+
+def configured_label(model):
+    """A configured model, marked so Dieter never shows it as the model that actually ran."""
+    model = " ".join(str(model or "").split())
+    return (model[:60 - len(CONFIGURED)] + CONFIGURED) if model else ""
+
+
+def runner_model(out=None):
+    """Which model ran this build (Studio #215). Only what the runner itself observed counts as the model: Claude
+    Code's execution file, then DIETER_RUNNER_MODEL (the Codex worker sets it from Codex's own output). Failing those,
+    a configured model (DIETER_RUNNER_MODEL_CONFIGURED, CLAUDE_MODEL) is sent marked "(configured)". The reply file is
+    written by the AI and is never used for this. "" when nothing says: Dieter then shows "not reported"."""
+    observed = model_from_execution_file(os.environ.get("CLAUDE_EXECUTION_FILE") or "") \
+        or os.environ.get("DIETER_RUNNER_MODEL") or ""
+    observed = " ".join(str(observed).split())[:60]
+    if observed:
+        return observed
+    return configured_label(os.environ.get("DIETER_RUNNER_MODEL_CONFIGURED") or os.environ.get("CLAUDE_MODEL"))
+
+
 def reply():
     report_claude_token_availability()
     run_url = os.environ.get("RUN_URL", "")
@@ -232,6 +279,7 @@ def reply():
     merged = None if number else merged_pull_request(out.get("branch"))
     dieter("POST", {"status": "replied", "reply": text, "pull_request": number, "run_url": run_url,
                     "merged_pull_request": merged,
+                    "runner_model": runner_model(),
                     "title": out.get("title") or "", "what": out.get("what") or "", "tests_passed": passed,
                     "branch": out.get("branch") or "", "notes": out.get("notes") or "",
                     "project": out.get("project") if isinstance(out.get("project"), dict) else None,

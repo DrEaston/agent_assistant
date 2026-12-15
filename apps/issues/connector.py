@@ -3,6 +3,7 @@ problem" inside Dieter, mark them done once they're fixed, and pass on a build r
 Admins only, like the Studio pages."""
 
 import os
+import re
 
 from core import conversations
 from core.reviews import Invalid as ReviewInvalid
@@ -177,6 +178,16 @@ def set_priority(args):
     return _brief(routes.store().report(report["id"]))
 
 
+def set_area(args):
+    """Move a report to another area (Studio #195), e.g. build-system work to Build system."""
+    _admin()
+    from apps.pipeline import studio_area_options
+
+    report = _report(args.get("report_id"))
+    _store_call(lambda: routes.store().set_area(report["id"], args.get("area"), allowed=studio_area_options()))
+    return _brief(routes.store().report(report["id"]))
+
+
 def start_now(args):
     """Only when he asks: hand a report to Claude Code now (Studio's Start now button)."""
     _admin()
@@ -211,13 +222,14 @@ def _duet_packet(build):
 def duet_claim(args):
     _admin()
     worker_id = str(args.get("worker_id") or "").strip()
-    build = _duet_builds().duet_claim(worker_id)
+    model = str(args.get("model") or "")
+    build = _duet_builds().duet_claim(worker_id, model)
     if not build:
         for report in routes.ready_reports():
             if report.get("builder_lane") == "claude_duet":
                 routes.start_report(report["id"])
                 break
-        build = _duet_builds().duet_claim(worker_id)
+        build = _duet_builds().duet_claim(worker_id, model)
     return ({"claimed": True, **_duet_packet(build)} if build else
             {"claimed": False, "message": "No eligible Claude Duet work is ready."})
 
@@ -287,6 +299,17 @@ def _text(args, name, limit, required=True):
     return value
 
 
+BUILD_SYSTEM_WORDS = re.compile(
+    r"\b(studio|build system|builds?|lanes?|workers?|usage|deploys?|duet|codex|automerge|regression files?)\b")
+
+
+def _guess_area(title, args):
+    """Requests about Studio, builds, workers or usage default to the Build system area (Studio #195); others stay
+    Not sure. Whole words only, so "plane" isn't a lane and "rebuilds" isn't a build."""
+    text = " ".join([title, str(args.get("what") or "")[:400]]).lower()
+    return "Build system" if BUILD_SYSTEM_WORDS.search(text) else "Not sure"
+
+
 def request_change(args):
     """An assistant passes on something Curtis wants built: a Studio report Claude Code picks up like his own."""
     _admin()
@@ -299,7 +322,9 @@ def request_change(args):
     details = _text(args, "details", 20000, required=False)
     if details:
         parts += ["", "## Details (data, examples, constraints)", details]
-    area = " ".join(_text(args, "area", 60, required=False).split()) or "Not sure"
+    area = " ".join(_text(args, "area", 60, required=False).split())
+    if not area or area.lower() == "not sure":
+        area = _guess_area(title, args)
     db = routes._state["db"]
     priority, after = args.get("priority") or None, args.get("after")
     if priority is not None and priority not in PRIORITIES:
@@ -342,8 +367,12 @@ def ready_to_merge(args):
     title = " ".join(str(args.get("title") or "").split())
     if not title:
         raise ToolError("Give the change a short title, as he'd say it.")
-    merges.post(notify_routes.store(), get_current_user_id(), number, title, args.get("what") or "",
-                whole_minutes(args.get("minutes")))
+    posted = merges.post_ready(notify_routes.store(), get_current_user_id(), number, title, args.get("what") or "",
+                               whole_minutes(args.get("minutes")))
+    if not posted:
+        return {"posted": False, "message": "Dieter did not ask Curtis to merge it. The pull request is closed, "
+                                             "still waiting for its risk label, or high risk and reserved for the "
+                                             "independent-review gate."}
     return {"posted": True, "message": "It's in For you, with a push to his phone (outside quiet hours). It goes "
                                        "away by itself once the pull request is merged or closed."}
 
@@ -385,7 +414,7 @@ def tools():
         Tool("studio_duet_claim", "Claim Claude Duet work",
              "Claude Duet only: atomically lease the next eligible assigned Studio report and return its normal "
              "build packet. Retrying returns that worker's active lease.", duet_claim,
-             {"worker_id": {"type": "string"}}, ("worker_id",)),
+             {"worker_id": {"type": "string"}, "model": {"type": "string"}}, ("worker_id",)),
         Tool("studio_duet_progress", "Renew Claude Duet work",
              "Claude Duet only: renew an active lease and optionally append one short progress line.", duet_progress,
              {"build_id": {"type": "integer"}, "lease_token": {"type": "string"},
@@ -471,7 +500,7 @@ def tools():
               "done_when": {"type": "string", "description": "How he'll check it works."},
               "details": {"type": "string", "description": "Optional: data, examples, inputs/outputs you need."},
               "area": {"type": "string", "description": "Optional: Kitchen, Assistant, Trainer, Music, Logbook, "
-                                                        "Animation, Connector, or Not sure."},
+                                                        "Animation, Connector, Build system (Studio, builds, lanes, workers, usage, deploys), or Not sure."},
               "assistant": {"type": "string", "enum": list(ASSISTANTS), "description": "Who is sending: you."},
               "priority": {"type": "string", "enum": list(PRIORITIES), "description": "Optional, if he said: high, "
                                                                                        "normal (default) or low."},
@@ -534,6 +563,12 @@ def tools():
              "worker installed with -Slots 2 and a current Codex allowance reading with room. Lowering it only stops "
              "new claims; a running build finishes. Returns the setting and each PC's capacity and idle reasons.",
              set_codex_slots, {"slots": {"type": "integer", "enum": [1, 2]}}, ("slots",)),
+        Tool("studio_set_area", "Move a Studio report to another area",
+             "Change a report's app area, e.g. Studio, builds, lanes, workers, usage or deploy work to Build system. "
+             "Only one build per area runs at a time, so the area decides what it waits for.",
+             set_area, dict(REPORT_ID, area={"type": "string", "description": "One of Studio's area names, e.g. "
+                                                                              "Build system, Assistant, Kitchen."}),
+             ("report_id", "area")),
         Tool("studio_start_now", "Start Claude Code on a report now",
              "Only when he asks to start something now: hands the report to Claude Code right away (Studio's Start "
              "now button) instead of waiting for the twice-a-day run. Claude replies in a conversation in Dieter's "

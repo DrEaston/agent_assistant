@@ -52,8 +52,14 @@ def refresh(pulls, run=gh, can_run_ci=False):
             code, _ = run("api", "-X", "PUT", f"repos/{{owner}}/{{repo}}/pulls/{number}/update-branch")
             if code != 0:
                 action = "flag-conflict"  # GitHub could not merge cleanly after all
-            elif flagged:
-                run("pr", "edit", number, "--remove-label", LABEL)
+            else:
+                # update-branch done with GITHUB_TOKEN deliberately emits no pull_request event. Start ci
+                # explicitly on the refreshed branch; automerge accepts that tested workflow_dispatch head.
+                branch = str(pull.get("headRefName") or "")
+                if branch:
+                    run("workflow", "run", "ci.yml", "--ref", branch)
+                if flagged:
+                    run("pr", "edit", number, "--remove-label", LABEL)
         if action in ("flag-conflict", "flag-behind") and not flagged:
             run("pr", "edit", number, "--add-label", LABEL)
             run("pr", "comment", number, "--body",
@@ -67,7 +73,7 @@ def refresh(pulls, run=gh, can_run_ci=False):
 
 def main():
     code, out = gh("pr", "list", "--state", "open", "--limit", "100",
-                   "--json", "number,isCrossRepository,mergeStateStatus,labels")
+                   "--json", "number,headRefName,isCrossRepository,mergeStateStatus,labels")
     if code != 0:
         raise SystemExit("could not list pull requests")
     done = refresh(json.loads(out or "[]"), can_run_ci=os.environ.get("REFRESH_CAN_RUN_CI") == "true")
