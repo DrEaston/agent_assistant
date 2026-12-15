@@ -309,11 +309,16 @@ def heartbeat(number, token, stop, every=60, post=None, worker=None, attempt="",
         try:
             answer = post()
         except Exception as exc:
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            print(f"runner renewal error at {stamp} for {worker or worker_id()}: {type(exc).__name__}",
+                  file=sys.stderr, flush=True)
             if lost_answer(exc):
                 if lost is not None:
                     lost.set()
                 return
             continue
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        print(f"runner renewal received at {stamp} for {worker or worker_id()}", file=sys.stderr, flush=True)
         if isinstance(answer, dict) and answer.get("status") == "stopped":
             if lost is not None:
                 lost.set()

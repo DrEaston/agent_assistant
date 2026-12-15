@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from apps.issues import connector
+from core.chat import routes as chat_routes
 from core.chat.builds import Builds
 from core.chat.store import ChatStore
 from core.usage_monitor.records import UsageRecords
@@ -21,6 +22,9 @@ class Studio218RunnerPathTests(unittest.TestCase):
         self.db.init()
         self.user = set_current_user_id(1)
         self.builds = Builds(self.db, ChatStore(self.db), dispatch=lambda *_: None)
+        self.saved_routes_state = dict(chat_routes._setup)
+        chat_routes._setup["db"] = self.db
+        chat_routes._setup["dispatch"] = lambda *_: None
         records = UsageRecords(self.db)
         records.providers(1)
         provider = {"key": "test", "label": "Test runner", "gets_work": "claims", "slots": 1,
@@ -31,6 +35,8 @@ class Studio218RunnerPathTests(unittest.TestCase):
         self.db._commit()
 
     def tearDown(self):
+        chat_routes._setup.clear()
+        chat_routes._setup.update(self.saved_routes_state)
         reset_current_user_id(self.user)
         if self.db.conn:
             self.db.conn.close()
@@ -48,6 +54,52 @@ class Studio218RunnerPathTests(unittest.TestCase):
         self.assertTrue(self.builds.runner_renew("test", build["id"], claimed["lease_token"], "worker-1"))
         self.assertFalse(self.builds.runner_renew("test", build["id"], "wrong", "worker-1"))
         self.assertFalse(self.builds.runner_renew("test", build["id"], claimed["lease_token"], "worker-2"))
+
+    def test_studio_218_provider_slot_limit_is_rechecked_for_each_claim(self):
+        first = self.queued()
+        second = self.queued()
+        claimed = self.builds.runner_claim("test", "worker-1", "test-model")
+        self.assertEqual(claimed["id"], first["id"])
+        self.assertIsNone(self.builds.runner_claim("test", "worker-2", "test-model"))
+        self.assertEqual(self.builds._row(second["id"])["status"], "queued")
+
+    def test_studio_218_collision_gate_blocks_overlapping_claim(self):
+        first = self.queued()
+        second = self.queued()
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET chat_id=? WHERE id=?",
+                                    (first["chat_id"], second["id"]))
+        self.builds._set(first["id"], status="working", claimed_by_worker="other",
+                         lease_token="other-attempt", lease_until=10**12)
+        self.assertIsNone(self.builds.runner_claim("test", "worker-2"))
+        self.assertEqual(self.builds._row(second["id"])["status"], "queued")
+
+    def test_studio_218_codex_attempt_renews_and_finishes_with_authentic_identity(self):
+        build = self.queued()
+        self.builds._set(build["id"], builder_lane="codex", model="codex", status="working",
+                         claimed_by_worker="slot-1", lease_token="attempt-1", lease_until=10**12)
+        with mock.patch.object(connector, "_admin"), mock.patch.object(connector, "_duet_builds",
+                                                                      return_value=self.builds), \
+                mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "token"}), \
+                mock.patch("core.chat.builds.token_ok", return_value=True):
+            renewed = connector.runner_renew({"provider": "codex", "build_id": build["id"],
+                                              "lease_token": "attempt-1", "worker_id": "slot-1"})
+            self.assertEqual(renewed["build_id"], build["id"])
+            finished = connector.runner_finish({"provider": "codex", "build_id": build["id"],
+                                                "lease_token": "attempt-1", "worker_id": "slot-1",
+                                                "result": {"reply": "done", "title": "Done", "what": "Done"}})
+        self.assertTrue(finished["completed"])
+        self.assertEqual(finished["status"], "replied")
+
+    def test_studio_218_expired_attempt_cannot_renew_or_finish(self):
+        build = self.queued()
+        self.builds._set(build["id"], status="working", claimed_by_worker="worker-1",
+                         lease_token="expired", lease_until=1)
+        self.assertFalse(self.builds.runner_renew("test", build["id"], "expired", "worker-1"))
+        with mock.patch.object(connector, "_admin"), mock.patch.object(connector, "_duet_builds",
+                                                                      return_value=self.builds):
+            with self.assertRaises(connector.ToolError):
+                connector.runner_finish({"provider": "test", "build_id": build["id"],
+                                         "lease_token": "expired", "worker_id": "worker-1", "result": {}})
 
     def test_studio_218_dispatched_provider_cannot_claim(self):
         build = self.queued()

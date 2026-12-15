@@ -713,6 +713,7 @@ class Builds:
             result = self.codex_work({**(capabilities or {}), "worker_id": worker_id, "model": model,
                                       "attempts": True})
             return self._row(result["build"]) if result.get("build") else None
+        capabilities = self._clean_capabilities(capabilities or {})
         now = time.time()
         conn = self._conn()
         conn.execute("BEGIN IMMEDIATE")
@@ -724,11 +725,14 @@ class Builds:
             build_id = active["id"] if active else None
             if build_id is None:
                 rows = conn.execute(
-                    "SELECT id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+                    "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
                     "AND id NOT IN (SELECT build_id FROM dieter_build_provider_exclusions WHERE provider_key=?) "
                     "AND (status='queued' OR (status='working' AND lease_until<=?)) ORDER BY rank,id",
                     (user_id, provider_key, provider_key, now)).fetchall()
-                for row in rows:
+                for raw in rows:
+                    row = dict(raw)
+                    if not self.runner_may_claim(row, provider_key, capabilities):
+                        continue
                     token = secrets.token_urlsafe(24)
                     changed = conn.execute(
                         "UPDATE dieter_chat_builds SET status='working',claimed_by_worker=?,lease_token=?,"
@@ -748,6 +752,19 @@ class Builds:
             raise
         self.record_runner(build_id, provider_key, model)
         return self._row(build_id)
+
+    def runner_may_claim(self, build, provider_key, capabilities=None):
+        """Apply the canonical scheduler, dependency, capability and collision gates before leasing work."""
+        user_id = int((build or {}).get("user_id") or 0)
+        if (not build or build.get("status") not in ("queued", "working")
+                or build.get("builder_lane") != provider_key
+                or not self._report_may_start(build, provider_key)
+                or not self._worker_can_run(build, self._clean_capabilities(capabilities or {}))
+                or self._blocked(build, self.running(user_id))):
+            return False
+        option = next((item for item in self.provider_options(build, user_id)
+                       if item["provider"] == provider_key), None)
+        return bool(option and option["can_run"])
 
     def runner_renew(self, provider_key, build_id, lease_token, worker_id, progress=""):
         """Renew only the exact provider/worker/attempt tuple that owns this lease."""
@@ -1517,9 +1534,15 @@ class Builds:
             elif key == lanes.CODEX:
                 on = on and self.codex_alive(user_id) and not self.codex_paused_until(user_id)
                 free = free_codex
-            else:
+            elif key == lanes.CLAUDE_DUET:
                 on = on and self.duet_available(user_id)
                 free = 1 if self.duet_room(user_id) else 0
+            else:
+                active_for_provider = self._conn().execute(
+                    "SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+                    "AND status IN ('starting','working') AND lease_until>?",
+                    (int(user_id), key, now)).fetchone()[0]
+                free = max(0, int(record.get("slots") or 1) - int(active_for_provider))
             active = (not record.get("active_from") or record["active_from"] <= now) and (
                 not record.get("active_until") or record["active_until"] > now)
             capabilities = set(record.get("capabilities") or [])
@@ -1655,8 +1678,10 @@ class Builds:
             attempt = secrets.token_urlsafe(24) if attempts else ""
             cur = self._conn().execute(
                 "UPDATE dieter_chat_builds SET work_id=?, status='starting', created_at=?, updated_at=?, "
-                "model='codex', builder_lane='codex', claimed_by_worker=?, lease_token=? WHERE id=? AND status='queued'",
-                (work["id"] if work else None, now, now, worker_id, attempt, build_id))
+                "model='codex', builder_lane='codex', claimed_by_worker=?, lease_token=?, lease_until=? "
+                "WHERE id=? AND status='queued'",
+                (work["id"] if work else None, now, now, worker_id, attempt,
+                 now + self.DUET_LEASE_SECONDS if attempts else 0, build_id))
             self.db._commit()
             if cur.rowcount == 1:
                 self.record_runner(build_id, lanes.CODEX, capabilities.get("model"))

@@ -264,7 +264,9 @@ def runner_finish(args):
     if not isinstance(reply, dict):
         raise ToolError("result is the structured Dieter build reply object.")
     from core.chat import routes as chat_routes
-    response = chat_routes.build_update(build_id, reply, os.environ.get("DIETER_BUILD_TOKEN", ""), "", "")
+    response = chat_routes.build_update(build_id, reply, os.environ.get("DIETER_BUILD_TOKEN", ""),
+                                        str(args.get("worker_id") or ""),
+                                        str(args.get("lease_token") or ""))
     if getattr(response, "status_code", 200) >= 400:
         raise ToolError("Dieter rejected the structured build reply.")
     row = _duet_builds()._row(build_id)
