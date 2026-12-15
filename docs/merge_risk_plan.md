@@ -105,8 +105,12 @@ report; the endpoint needs the build token; low and normal pass the check. `test
 The live checks on Dec 14 added three idempotent recovery rules without weakening independent review:
 
 - A pull request is risk-labelled and, when high, queued for review as soon as it opens or changes, while CI runs.
+  The early workflow uses the ordinary pull-request event, is limited to branches in this repository, and checks
+  out trusted `main`; this avoids the platform startup failures seen with its original target-event trigger.
 - A clean branch that falls behind `main` is updated automatically and gets an explicit CI run; an unchanged
   conflict-free merge of `main` may inherit the prior passing review under the rule above.
 - A continuation build ignores claims held by an earlier build for the same work, while those claims still block
   unrelated work. The hourly tick also syncs GitHub pull-request state so merged or closed work releases claims
   without somebody opening Studio Now.
+- A failed review of the current head re-queues its Studio report for a correction build even while the held pull
+  request remains open. A failure on an older head does not re-queue work after a correction has been pushed.

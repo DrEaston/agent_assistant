@@ -20,6 +20,8 @@ from core.coordination.pr_reviews import OVERDUE, PRReviews
 from core.coordination.store import Invalid, Refused
 from core.notify import routes as notify_routes
 from apps.issues import merges
+from core.chat import builds as chat_builds
+from core.chat.store import ChatStore
 from database import Database, reset_current_user_id, set_current_user_id
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -101,7 +103,7 @@ class Studio224RiskTests(unittest.TestCase):
         for path in ("core/chat/builds.py", "database.py", "apps/kitchen/store.py", "apps/pipeline.py",
                      ".github/scripts/merge_gate.py", ".github/workflows/ci.yml", "core/usage/gate.py",
                      "apps/kitchen/instacart.py", "core/billing.py", "scripts/codex_build_worker.py",
-                     "core/coordination/pr_reviews.py", "api.py"):
+                     "core/coordination/pr_reviews.py", "core/connector/authorization.py", "api.py"):
             level, reasons = self.risk.classify([path])
             self.assertEqual(level, "high", path)
             self.assertTrue(reasons[0].startswith(path))
@@ -235,6 +237,88 @@ class Studio224ReviewTests(_Setup):
         queued = next(item for item in self.reviews.queue() if item["pr"] == 702)
         self.assertEqual(queued["may_review"], [])
 
+    def test_studio_224_authenticated_out_of_band_builder_can_receive_review(self):
+        self.reviews.check(702, SHA, "high")
+        saved = self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report, "anthropic")
+        self.assertEqual(saved["builder_lane"], "claude")
+        queued = next(item for item in self.reviews.queue() if item["pr"] == 702)
+        self.assertIn("chatgpt", queued["may_review"])
+        self.assertNotIn("duet", queued["may_review"])
+        self.reviews.submit(702, SHA, "chatgpt", "pass", ["diff"], "Fine.")
+        self.assertTrue(self.reviews.check(702, SHA, "high")["ok"])
+
+    def test_studio_224_authenticated_agent_cannot_claim_an_unproved_builder(self):
+        self.reviews.check(702, SHA, "high")
+        for evidence in ("", "openai"):
+            with self.assertRaises(Refused):
+                self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report, evidence)
+        self.assertEqual(self.reviews.builder(702, SHA), ("", None))
+
+    def test_studio_224_registered_builder_provider_cannot_be_rewritten(self):
+        self.reviews.check(702, SHA, "high")
+        self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report, "anthropic")
+        self.reviews.check(702, SHA2, "high")
+        with self.assertRaises(Refused):
+            self.reviews.register_builder(702, SHA2, "codex", "codex-worker", self.report, "openai")
+
+    def test_studio_224_builder_registration_needs_authenticated_exact_head(self):
+        with self.assertRaises(Refused):
+            self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report, "anthropic")
+        self.reviews.check(702, SHA, "high")
+        self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report, "anthropic")
+        self.reviews.check(702, SHA2, "high")
+        self.assertEqual(self.reviews.builder(702, SHA2), ("", None))
+
+    def test_studio_224_registration_cannot_override_chat_build_provenance(self):
+        self.reviews.check(700, SHA, "high")
+        with self.assertRaises(Refused):
+            self.reviews.register_builder(700, SHA, "claude", "scheduled-claude", self.report, "anthropic")
+        self.assertEqual(self.reviews.builder(700, SHA), ("codex", self.report))
+
+    def test_studio_224_builder_registration_uses_authenticated_connector_role(self):
+        pr_review_connector._state["reviews"] = self.reviews
+        old_coord = dict(coord._state)
+        coord._state["db"] = self.db
+        app = connector_app.set("Claude")
+        try:
+            self.reviews.check(702, SHA, "high")
+            with mock.patch.object(pr_review_connector, "_head_provider", return_value="anthropic"):
+                out = pr_review_connector.register({"role": "claude", "pr": 702, "head_sha": SHA,
+                                                    "worker_id": "scheduled-claude", "report_id": self.report})
+            self.assertEqual(out["builder"]["builder_lane"], "claude")
+            self.reviews.check(703, SHA, "high")
+            with mock.patch.object(pr_review_connector, "_head_provider", return_value="anthropic"):
+                with self.assertRaises(ToolError):
+                    pr_review_connector.register({"role": "codex", "pr": 703, "head_sha": SHA,
+                                                  "worker_id": "codex-worker"})
+        finally:
+            connector_app.reset(app)
+            coord._state.clear()
+            coord._state.update(old_coord)
+            pr_review_connector._state["reviews"] = None
+
+    def test_studio_224_builder_proof_uses_linked_github_author_on_current_head(self):
+        client = mock.Mock()
+        client.get.side_effect = [
+            mock.Mock(status_code=200, json=lambda: {"head": {"sha": SHA}}),
+            mock.Mock(status_code=200, json=lambda: {"author": {"login": "claude"}}),
+        ]
+        with mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "token"}):
+            self.assertEqual(pr_review_connector._head_provider(702, SHA, client), "anthropic")
+        self.assertEqual(client.get.call_count, 2)
+
+    def test_studio_224_builder_proof_rejects_old_head_and_unlinked_author(self):
+        old = mock.Mock()
+        old.get.return_value = mock.Mock(status_code=200, json=lambda: {"head": {"sha": SHA2}})
+        unknown = mock.Mock()
+        unknown.get.side_effect = [
+            mock.Mock(status_code=200, json=lambda: {"head": {"sha": SHA}}),
+            mock.Mock(status_code=200, json=lambda: {"author": {"login": "DrEaston"}}),
+        ]
+        with mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": "token"}):
+            self.assertEqual(pr_review_connector._head_provider(702, SHA, old), "")
+            self.assertEqual(pr_review_connector._head_provider(702, SHA, unknown), "")
+
     def test_studio_224_report_shows_each_pull_requests_risk(self):
         self.reviews.check(700, SHA, "high", ["core/chat/builds.py"])
         self.reviews.check(700, SHA2, "high", ["core/chat/builds.py"])
@@ -275,6 +359,43 @@ class Studio224ReviewTests(_Setup):
             coord._state.clear()
             coord._state.update(old_coord)
             pr_review_connector._state["reviews"] = None
+
+
+class Studio224FailedReviewRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "failed-review.db"))
+        self.db.init()
+        self.token = set_current_user_id(1)
+        self.builds = chat_builds.Builds(
+            self.db, ChatStore(self.db), dispatch=lambda *args: None, pr_state=lambda work: "open")
+        self.reviews = PRReviews(self.db)
+        conn = self.db.connect()
+        conn.execute("INSERT INTO app_feedback_reports (title, raw_feedback, user_id) "
+                     "VALUES ('Synthetic', 'Test', 1)")
+        self.report = conn.execute("SELECT max(id) FROM app_feedback_reports").fetchone()[0]
+        self.build = self.builds.start(
+            ChatStore(self.db).create("c")["id"], "work", report_id=self.report, area="chat")
+        self.builds._set(self.build["id"], status="replied", pull_request=700, builder_lane="codex")
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def test_studio_224_failed_current_review_requeues_report_with_open_pr(self):
+        self.reviews.check(700, SHA, "high")
+        self.reviews.submit(700, SHA, "duet", "fail", ["diff"], "Needs a correction.")
+
+        self.assertTrue(self.builds.report_eligible(self.report))
+
+    def test_studio_224_old_failed_review_does_not_requeue_corrected_open_pr(self):
+        self.reviews.check(700, SHA, "high")
+        self.reviews.submit(700, SHA, "duet", "fail", ["diff"], "Needs a correction.")
+        self.reviews.check(700, SHA2, "high")
+
+        self.assertFalse(self.builds.report_eligible(self.report))
 
 
 class Studio224ReviewLinkTests(_Setup):
@@ -495,8 +616,10 @@ class Studio224GateTests(unittest.TestCase):
 
     def test_studio_224_risk_is_labelled_and_review_queued_while_ci_runs(self):
         workflow = (ROOT / ".github" / "workflows" / "risk-label.yml").read_text(encoding="utf-8")
-        self.assertIn("pull_request_target", workflow)
+        self.assertIn("pull_request:", workflow)
+        self.assertNotIn("pull_request_target", workflow)
         self.assertIn("types: [opened, reopened, synchronize]", workflow)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", workflow)
         self.assertIn("ref: main", workflow)
         self.assertIn("risk_gate.py check", workflow)
 

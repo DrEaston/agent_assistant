@@ -19,6 +19,7 @@ _state = {"reviews": None}
 ROLE = {"type": "string", "enum": list(ROLES), "description": "The role you act as (your sign-in decides)."}
 NOT_A_MERGE = " Never merges, pushes or changes code: the automerge workflow reads the result."
 REPO_API = "https://api.github.com/repos/DrEaston/agent_assistant"
+GITHUB_AUTHOR_PROVIDERS = {"claude": "anthropic"}
 
 
 def _rerun_ci(sha, client=httpx):
@@ -41,6 +42,26 @@ def _rerun_ci(sha, client=httpx):
         return False
 
 
+def _head_provider(pr, head_sha, client=httpx):
+    """Provider proved by GitHub's linked author account on the current exact head, never commit text."""
+    token = (os.getenv("DIETER_GITHUB_TOKEN") or "").strip()
+    if not token:
+        return ""
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    try:
+        pull = client.get(f"{REPO_API}/pulls/{int(pr)}", headers=headers, timeout=10)
+        if pull.status_code != 200 or str(pull.json().get("head", {}).get("sha") or "").lower() != head_sha.lower():
+            return ""
+        commit = client.get(f"{REPO_API}/commits/{head_sha}", headers=headers, timeout=10)
+        if commit.status_code != 200:
+            return ""
+        login = str((commit.json().get("author") or {}).get("login") or "").lower()
+        return GITHUB_AUTHOR_PROVIDERS.get(login, "")
+    except Exception:
+        return ""
+
+
 def configure(db):
     _state["reviews"] = PRReviews(db)
 
@@ -60,6 +81,16 @@ def queue(args):
     return coord._call(run)
 
 
+def register(args):
+    def run():
+        role = coord._acting_role(args)
+        provider = _head_provider(args.get("pr"), args.get("head_sha"))
+        builder = _reviews().register_builder(args.get("pr"), args.get("head_sha"), role,
+                                              args.get("worker_id") or "", args.get("report_id"), provider)
+        return {"registered": True, "builder": builder}
+    return coord._call(run)
+
+
 def submit(args):
     def run():
         role = coord._acting_role(args)
@@ -72,6 +103,16 @@ def submit(args):
 
 def tools():
     return ToolSet("pr_review", [
+        Tool("pr_review_register_builder", "Register a pull request's builder",
+             "Register a pull request you opened outside Dieter's Chat builds, using your authenticated agent role. "
+             "Call this after the risk gate records the pull request's exact head. GitHub must link that exact "
+             "head's author to your provider; names, branch text, commit messages and pull-request text do not "
+             "count. Authoritative Chat-build evidence cannot be overridden, and every later head must be "
+             "registered separately. This never reviews or merges the pull request." + NOT_A_MERGE,
+             register,
+             {"role": ROLE, "pr": {"type": "integer"}, "head_sha": {"type": "string"},
+              "worker_id": {"type": "string"}, "report_id": {"type": "integer"}},
+             ("pr", "head_sha", "worker_id")),
         Tool("pr_review_queue", "Pull requests waiting for review",
              "High-risk pull requests (build and routing system, saved data, money) whose latest commit has no "
              "review yet, oldest first, limited to ones you may review: never one built by your own provider."

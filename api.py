@@ -61,6 +61,7 @@ from apps.assistant import calendar as assistant_calendar, reading as assistant_
 from apps.music import routes as music_routes
 from apps.academy import routes as academy_routes
 from apps.issues import routes as studio_routes
+from apps.social import routes as social_routes
 from apps.registry import app_shell_for_path, global_nav_apps, launcher_cards
 from apps.pipeline import (
     project_id_for_area,
@@ -190,6 +191,8 @@ trainer_routes.configure(db)
 app.include_router(trainer_routes.router)  # Trainer's This week, Sunday check-in, usual week, calendar feed
 assistant_routes.configure(db)
 app.include_router(assistant_routes.router)  # the Assistant's pages and forms (apps/assistant/routes.py)
+social_routes.configure(db, lambda request: require_admin(request))
+app.include_router(social_routes.router)
 academy_routes.configure(db, jinja_env)
 app.include_router(academy_routes.router)
 
@@ -396,7 +399,8 @@ def _tick_chain(user_id):
 
 for _app, _tick in (("chain", _tick_chain), ("trainer", trainer_routes.tick), ("assistant", _tick_todos),
                      ("kitchen", _tick_meal_plan), ("studio", _tick_merges),
-                     ("now", studio_routes.tick), ("usage", assistant_routes.usage_tick)):
+                     ("now", studio_routes.tick), ("usage", assistant_routes.usage_tick),
+                     ("social", social_routes.tick)):
     notify_store.add_tick(_app, _tick)
 notify_store.add_clock_tick("coros", trainer_routes.coros_clock_tick)
 # "Ready to merge" shows only while the change is still waiting: merged or closed ones leave before he sees the list

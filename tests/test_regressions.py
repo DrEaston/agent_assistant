@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -70,6 +71,25 @@ class RegressionTests(unittest.TestCase):
         self.assertEqual(self.store.sweep_regressions(), 0)  # each report is checked once
         history = self.store.report(new)["history"]
         self.assertTrue(any(h.get("action") == "regression" for h in history))
+
+    def test_studio_248_overlapping_sweeps_keep_the_first_regression_result(self):
+        report_id = self.add("The shopping list stopped working.")
+
+        def overlapping_sweep(*_args):
+            self.db.connect().execute(
+                "INSERT INTO studio_regressions (report_id, regression, note, decided_by) "
+                "VALUES (?, 1, 'Checked by the overlapping request.', 'auto')",
+                (report_id,))
+            self.db._commit()
+            return True, "This should lose the race."
+
+        with patch("apps.issues.store.looks_like_regression", side_effect=overlapping_sweep):
+            self.assertEqual(self.store.sweep_regressions(), 0)
+
+        saved = self.store.regression(report_id)
+        self.assertTrue(saved["regression"])
+        self.assertEqual(saved["note"], "Checked by the overlapping request.")
+        self.assertFalse(any(item.get("action") == "regression" for item in self.store.report(report_id)["history"]))
 
     def test_the_dec_7_8_four_are_seeded(self):
         for number in (94, 99, 103, 106):
