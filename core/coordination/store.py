@@ -173,6 +173,8 @@ class CoordinationStore:
                 "last_delivered_at": "REAL",
                 "delivery_count": "INTEGER NOT NULL DEFAULT 0",
                 "curtis_notified_at": "REAL",
+                "on_hold": "INTEGER NOT NULL DEFAULT 0",  # Studio #220: nobody who'd receive it could act
+                "clock_from": "REAL",  # Studio #220: the answer window restarted here after a hold
             }.items():
                 if name not in columns:
                     conn.execute(f"ALTER TABLE coord_messages ADD COLUMN {name} {declaration}")
@@ -485,61 +487,73 @@ class CoordinationStore:
         return rows
 
     @staticmethod
-    def _answer_due(item, last_attempt, away):
-        """When this message's answer window ends, given who can act (Studio #220, Dec 15 reopen).
+    def _answer_due(item, since, away, now):
+        """(when this message's answer window ends, whether it is on hold), given who can act (Studio #220).
 
         away maps a role to when it can act again: a timestamp (paused until then) or True (it can't read its inbox
         and nobody knows when: Codex with every slot busy or no PC online). A window doesn't run while its role
-        can't act. An escalation whose owner is away runs on its backup's clock instead, from when the backup first
-        sees it. When nobody who would receive it can act, it waits UNREACHABLE_GRACE before reaching Curtis."""
+        can't act. An escalation whose owner is away runs on its backup's clock, from when the backup first sees it,
+        if the backup can act. While nobody who would receive it can act the message is on hold: with a known return
+        it waits for that return (overdue then restarts a full window), otherwise it waits UNREACHABLE_GRACE."""
         away = away or {}
         owner = item["owner_role"] or item["recipient_role"]
         if owner not in WAKE_SECONDS:
-            return None
+            return None, False
 
-        def start(role, since):
+        def available(role):
             until = away.get(role)
-            if until is True:
-                return None
-            return max(since, float(until or 0))
+            return not until or (until is not True and float(until) <= now)
 
-        owner_start = start(owner, last_attempt)
-        if owner_start is not None:
-            return owner_start + WAKE_SECONDS[owner]
+        if available(owner):
+            return since + WAKE_SECONDS[owner], False
+        roles = [owner]
         backup = item.get("backup_role")
-        if item["kind"] == "escalation" and backup in WAKE_SECONDS:
-            # The backup's inbox shows the escalation once the owner's own window has passed since it was posted.
-            backup_start = start(backup, max(last_attempt, item["created_at"] + WAKE_SECONDS[owner]))
-            if backup_start is not None:
-                return backup_start + WAKE_SECONDS[backup]
-        return last_attempt + UNREACHABLE_GRACE
+        if item["kind"] == "escalation" and backup in WAKE_SECONDS and backup != owner:
+            if available(backup):
+                # The backup's inbox shows the escalation once the owner's own window has passed since posting.
+                return max(since, item["created_at"] + WAKE_SECONDS[owner]) + WAKE_SECONDS[backup], False
+            roles.append(backup)
+        if any(away.get(role) is not True for role in roles):
+            return None, True  # someone returns at a known time; the window restarts then
+        return since + UNREACHABLE_GRACE, True
 
     def overdue(self, now=None, away=None):
         """Unacknowledged deliveries whose answer window elapsed; first retry, then surface to Curtis.
-        away: roles that can't act right now (see _answer_due); without it every role counts as on."""
+        away: roles that can't act right now (see _answer_due); without it every role counts as on. A message
+        held while nobody could act gets a full new window from the first check after someone can act again."""
         now = float(now or time.time())
-        rows = self._conn().execute(
+        conn = self._conn()
+        rows = conn.execute(
             "SELECT * FROM coord_messages WHERE status IN ('open','owner_named') "
             "AND curtis_notified_at IS NULL ORDER BY COALESCE(last_delivered_at,created_at)").fetchall()
-        due = []
+        due, changed = [], False
         for row in rows:
             item = self._shape(row)
             last_attempt = item["last_delivered_at"] or item["created_at"]
-            ends = self._answer_due(item, last_attempt, away)
+            since = max(last_attempt, float(item.get("clock_from") or 0))
+            ends, held = self._answer_due(item, since, away, now)
+            if held:
+                if not item.get("on_hold"):
+                    conn.execute("UPDATE coord_messages SET on_hold=1 WHERE id=?", (item["id"],))
+                    changed = True
+            elif item.get("on_hold"):
+                conn.execute("UPDATE coord_messages SET on_hold=0,clock_from=? WHERE id=?", (now, item["id"]))
+                changed = True
+                continue
             if ends is None or now < ends:
                 continue
+            changed = True
             if item["delivery_count"] < 2:
                 # Posting is the first delivery opportunity even when a paused owner never polls. Record this
                 # retry so the next elapsed window escalates to Curtis instead of returning "redeliver" forever.
                 retry_count = max(2, item["delivery_count"] + 1)
-                self._conn().execute(
-                    "UPDATE coord_messages SET last_delivered_at=?,delivery_count=? WHERE id=?",
-                    (now, retry_count, item["id"]))
+                conn.execute("UPDATE coord_messages SET last_delivered_at=?,delivery_count=? WHERE id=?",
+                             (now, retry_count, item["id"]))
                 due.append(dict(item, action="redeliver"))
             else:
-                self._conn().execute("UPDATE coord_messages SET curtis_notified_at=? WHERE id=?", (now, item["id"]))
+                conn.execute("UPDATE coord_messages SET curtis_notified_at=? WHERE id=?", (now, item["id"]))
                 due.append(dict(item, action="notify_curtis"))
-        if due:
+        if changed:
             self.db._commit()
         return due
 
