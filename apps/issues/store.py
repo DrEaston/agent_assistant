@@ -447,10 +447,11 @@ class StudioStore:
              _clean(parallel_ok_reason, 500)))
         self._commit()
 
-    def require_approvals(self, report_id, classes, asked_by=""):
+    def require_approvals(self, report_id, classes, asked_by="", expense_proposal=None):
         """Record sensitive-work gates and create one reusable question for each class."""
         labels = {
-            "money": ("May this work spend money?", ["Yes, approve spending", "No, do not spend"]),
+            "money": ("Approve this specific incremental expense?",
+                      ["No, continue without spending", "Yes, approve this expense"]),
             "delete": ("May this work delete data?", ["Yes, approve deletion", "No, keep the data"]),
             "looks": ("May this work change how the page looks?", ["Yes, approve the appearance change",
                                                                      "No, keep its current appearance"]),
@@ -464,12 +465,20 @@ class StudioStore:
                 saved.append(dict(row))
                 continue
             question, options = labels[approval_class]
+            context = "This approval must come from Curtis before a build can start."
+            recommended = options[0]
+            if approval_class == "money":
+                proposal = expense_proposal or {}
+                context = (f"Purpose: {proposal.get('purpose', '')}. Maximum: {proposal.get('amount', '')} "
+                           f"{proposal.get('currency', '')}. Cost: {proposal.get('cadence', '')}. "
+                           f"Alternatives: {proposal.get('alternatives', '')}. "
+                           f"Why necessary: {proposal.get('necessity', '')}. A denial still permits no-cost work.")
+                recommended = ""
             self._conn().execute(
                 "INSERT INTO studio_approval_requirements (report_id, approval_class) VALUES (?, ?)",
                 (int(report_id), approval_class))
             self._commit()
-            q = self.ask(report_id, question, options, options[0],
-                         "This approval must come from Curtis before a build can start.", asked_by)
+            q = self.ask(report_id, question, options, recommended, context, asked_by)
             self._conn().execute(
                 "UPDATE studio_approval_requirements SET question_id = ? WHERE report_id = ? AND approval_class = ?",
                 (q["id"], int(report_id), approval_class))
@@ -888,7 +897,9 @@ class StudioStore:
             "UPDATE studio_questions SET answer = ?, answered_by = ?, answered_at = CURRENT_TIMESTAMP WHERE id = ?",
             (answer, _clean(by, 40), q["id"]))
         if approval:
-            approved = bool(q["options"]) and answer == q["options"][0]
+            approve_option = ("Yes, approve this expense" if approval["approval_class"] == "money"
+                              else q["options"][0] if q["options"] else "")
+            approved = bool(approve_option) and answer == approve_option
             self._conn().execute(
                 "UPDATE studio_approval_requirements SET state = ?, answer = ?, approved_by = ?, "
                 "answered_at = CURRENT_TIMESTAMP WHERE question_id = ?",
