@@ -4,6 +4,7 @@
   "tests": [
     "tests.test_studio_217.Studio217SchedulerTests.test_studio_217_admission_uses_switch_date_slot_and_every_capability",
     "tests.test_studio_217.Studio217SchedulerTests.test_studio_217_reserve_and_stale_budget_block_until_fresh_reading",
+    "tests.test_studio_217.Studio217SchedulerTests.test_studio_217_every_allowance_window_must_have_room",
     "tests.test_studio_217.Studio217SchedulerTests.test_studio_217_rank_is_expiry_then_preference_then_cost",
     "tests.test_studio_217.Studio217SchedulerTests.test_studio_217_replays_need_no_policy_code_change",
     "tests.test_studio_217.Studio217SchedulerTests.test_studio_217_explanations_name_every_blocker"

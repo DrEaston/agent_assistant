@@ -1334,22 +1334,13 @@ class Builds:
         except Exception:
             current = []  # a broken meter is stale; its recorded stale budget still applies
         allowance_states = []
+        states_for_allowance = {}
         lane_for_allowance = {"claude_plan": "claude", "chatgpt_pool": lanes.CODEX,
                               "claude_duet_credit": lanes.CLAUDE_DUET}
         for allowance in raw_allowances:
             matching = [row for row in current for source in allowance.get("sources", [])
                         if row.get("provider") == source.get("provider")
                         and row.get("product") == source.get("product")]
-            latest = max(matching, key=lambda row: row.get("observed_at") or 0, default=None)
-            period = (latest or {}).get("period_kind") or "credits"
-            fresh_for = float((allowance.get("freshness") or {}).get(period, 0))
-            observed = float((latest or {}).get("observed_at") or 0)
-            fresh = bool(latest and observed >= now - fresh_for and latest.get("freshness") == "current")
-            remaining = ((latest or {}).get("remaining_percent") if allowance.get("unit") == "percent"
-                         else (latest or {}).get("remaining_credits"))
-            # Credit-spend meters report that credit is currently available and its reset, not a balance.
-            if allowance.get("unit") == "dollars" and latest and latest.get("availability") == "current":
-                remaining = float("inf")
             reserve = float((allowance.get("reserve") or {}).get("value") or 0)
             setting = (allowance.get("reserve") or {}).get("setting")
             if setting:
@@ -1358,15 +1349,36 @@ class Builds:
                 except ValueError:
                     pass
             lane = lane_for_allowance.get(allowance["key"], "")
-            stale_builds = self._conn().execute(
-                "SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
-                "AND created_at>? AND status IN ('starting','working','replied')",
-                (int(user_id), lane, observed)).fetchone()[0]
-            reset_at = float((latest or {}).get("reset_at") or float("inf"))
-            allowance_states.append(AllowanceState(
-                allowance["key"], reset_at, remaining, reserve, fresh,
-                int(allowance.get("stale_budget") or 0), stale_builds,
-                float(allowance.get("typical_cost") or 0)))
+            # Every independently reported window is a gate. A newer healthy weekly
+            # row must not hide an exhausted rolling row (or vice versa).
+            groups = {}
+            for row in matching:
+                identity = (row.get("period_kind") or "credits", row.get("usage_kind") or "allowance")
+                previous = groups.get(identity)
+                if previous is None or (row.get("observed_at") or 0) > (previous.get("observed_at") or 0):
+                    groups[identity] = row
+            if not groups:
+                groups[("credits", "allowance")] = None
+            keys = []
+            for (period, usage_kind), latest in groups.items():
+                key = allowance["key"] + (f":{period}:{usage_kind}" if len(groups) > 1 else "")
+                keys.append(key)
+                fresh_for = float((allowance.get("freshness") or {}).get(period, 0))
+                observed = float((latest or {}).get("observed_at") or 0)
+                fresh = bool(latest and observed >= now - fresh_for and latest.get("freshness") == "current")
+                remaining = ((latest or {}).get("remaining_percent") if allowance.get("unit") == "percent"
+                             else (latest or {}).get("remaining_credits"))
+                if allowance.get("unit") == "dollars" and latest and latest.get("availability") == "current":
+                    remaining = float("inf")
+                stale_builds = self._conn().execute(
+                    "SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+                    "AND created_at>? AND status IN ('starting','working','replied')",
+                    (int(user_id), lane, observed)).fetchone()[0]
+                allowance_states.append(AllowanceState(
+                    key, float((latest or {}).get("reset_at") or float("inf")), remaining, reserve, fresh,
+                    int(allowance.get("stale_budget") or 0), stale_builds,
+                    float(allowance.get("typical_cost") or 0)))
+            states_for_allowance[allowance["key"]] = keys
 
         requirements = self._requirements_for(build)
         required = set((requirements or (set(), None))[0])
@@ -1376,6 +1388,10 @@ class Builds:
         active_claude = any(b.get("builder_lane") == "claude" for b in self.running(user_id))
         try:
             free_codex = len(self.codex_free_slots(user_id))
+            if not free_codex and not self._recent_workers() and self.codex_alive(user_id):
+                # Carry over the pre-#216 codex_seen setting until a worker sends the
+                # richer per-machine record.
+                free_codex = 0 if self._codex_busy(user_id) else 1
         except (TypeError, ValueError):
             # Test doubles and one-release-old worker snapshots may not have today's tuple shape.
             free_codex = 0 if self._codex_busy(user_id) else 1
@@ -1397,7 +1413,9 @@ class Builds:
             if key == lanes.CODEX:
                 capabilities = {name for _, values in self._recent_workers() for name, value in values.items()
                                 if value is True}
-            providers.append(ProviderState(key, frozenset(capabilities), tuple(record.get("draws_on") or ()),
+            draws_on = tuple(state for base in (record.get("draws_on") or ())
+                             for state in states_for_allowance.get(base, (base,)))
+            providers.append(ProviderState(key, frozenset(capabilities), draws_on,
                                            on, active, free, 0 if key == preference else 1))
         results = decide(required, providers, allowance_states)
         for result in results:

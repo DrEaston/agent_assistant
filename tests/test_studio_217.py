@@ -34,6 +34,14 @@ class Studio217SchedulerTests(unittest.TestCase):
         self.assertIsNone(pick([], [provider], [self.allowance(fresh=False, stale_builds=1)]))
         self.assertEqual("runner", pick([], [provider], [self.allowance(fresh=True, stale_builds=1)])["provider"])
 
+    def test_studio_217_every_allowance_window_must_have_room(self):
+        provider = self.provider(allowance="weekly")
+        provider = ProviderState(**{**provider.__dict__, "allowance_keys": ("weekly", "rolling")})
+        allowances = [self.allowance("weekly", remaining=80), self.allowance("rolling", remaining=10)]
+        result = decide([], [provider], allowances)[0]
+        self.assertFalse(result["can_run"])
+        self.assertEqual(["rolling is at its reserve"], result["reasons"])
+
     def test_studio_217_rank_is_expiry_then_preference_then_cost(self):
         allowances = [self.allowance("soon", reset_at=100, typical_cost=9),
                       self.allowance("later", reset_at=200, typical_cost=1),
