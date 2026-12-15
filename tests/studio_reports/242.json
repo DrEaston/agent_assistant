@@ -1,5 +1,6 @@
 {
   "report": 242,
+  "kind": "test",
   "tests": [
     "tests.test_studio_242.Studio242ThresholdTests.test_studio_242_does_not_fit_a_race_against_its_own_short_segment",
     "tests.test_studio_242.Studio242ThresholdTests.test_studio_242_still_uses_an_independent_short_effort"
