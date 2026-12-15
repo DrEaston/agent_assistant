@@ -25,6 +25,8 @@ SEVERITIES = ("low", "medium", "high", "urgent")
 PROMOTER = "claude"  # the agreed promotion owner
 WAKE_SECONDS = {"claude": 5 * 60, "codex": 2 * 60, "duet": 65 * 60, "chatgpt": 3 * 60 * 60 + 15 * 60}
 BACKUP_ORDER = ("codex", "claude", "chatgpt", "duet")
+# When neither the owner nor (for an escalation) its backup can act, how long a message waits before Curtis hears.
+UNREACHABLE_GRACE = 6 * 60 * 60
 TEAM_POLICY_V1 = """Agent coordination is the primary operational channel; project #20 is historical evidence and fallback.
 Each agent has one lasting inbox identity: chatgpt, claude, codex or duet.
 Reading is not delivery; the recipient acknowledges each message. Unacknowledged work is redelivered after its wake interval.
@@ -482,8 +484,39 @@ class CoordinationStore:
             self.mark_read(role, worker_id, rows[-1]["id"])
         return rows
 
-    def overdue(self, now=None):
-        """Unacknowledged deliveries whose owner window elapsed; first retry, then surface to Curtis."""
+    @staticmethod
+    def _answer_due(item, last_attempt, away):
+        """When this message's answer window ends, given who can act (Studio #220, Dec 15 reopen).
+
+        away maps a role to when it can act again: a timestamp (paused until then) or True (it can't read its inbox
+        and nobody knows when: Codex with every slot busy or no PC online). A window doesn't run while its role
+        can't act. An escalation whose owner is away runs on its backup's clock instead, from when the backup first
+        sees it. When nobody who would receive it can act, it waits UNREACHABLE_GRACE before reaching Curtis."""
+        away = away or {}
+        owner = item["owner_role"] or item["recipient_role"]
+        if owner not in WAKE_SECONDS:
+            return None
+
+        def start(role, since):
+            until = away.get(role)
+            if until is True:
+                return None
+            return max(since, float(until or 0))
+
+        owner_start = start(owner, last_attempt)
+        if owner_start is not None:
+            return owner_start + WAKE_SECONDS[owner]
+        backup = item.get("backup_role")
+        if item["kind"] == "escalation" and backup in WAKE_SECONDS:
+            # The backup's inbox shows the escalation once the owner's own window has passed since it was posted.
+            backup_start = start(backup, max(last_attempt, item["created_at"] + WAKE_SECONDS[owner]))
+            if backup_start is not None:
+                return backup_start + WAKE_SECONDS[backup]
+        return last_attempt + UNREACHABLE_GRACE
+
+    def overdue(self, now=None, away=None):
+        """Unacknowledged deliveries whose answer window elapsed; first retry, then surface to Curtis.
+        away: roles that can't act right now (see _answer_due); without it every role counts as on."""
         now = float(now or time.time())
         rows = self._conn().execute(
             "SELECT * FROM coord_messages WHERE status IN ('open','owner_named') "
@@ -491,9 +524,9 @@ class CoordinationStore:
         due = []
         for row in rows:
             item = self._shape(row)
-            role = item["owner_role"] or item["recipient_role"]
             last_attempt = item["last_delivered_at"] or item["created_at"]
-            if role not in WAKE_SECONDS or now - last_attempt < WAKE_SECONDS[role]:
+            ends = self._answer_due(item, last_attempt, away)
+            if ends is None or now < ends:
                 continue
             if item["delivery_count"] < 2:
                 # Posting is the first delivery opportunity even when a paused owner never polls. Record this

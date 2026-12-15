@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import database
 from apps.assistant import routes as assistant_routes
-from core.coordination.store import CoordinationStore, Refused, WAKE_SECONDS
+from core.coordination.store import CoordinationStore, Refused, UNREACHABLE_GRACE, WAKE_SECONDS
 from core.notify.store import NotifyStore
 
 
@@ -103,6 +103,67 @@ class Studio220CoordinationTests(unittest.TestCase):
         finally:
             assistant_routes._state["db"] = old_db
         self.assertIsNotNone(notify.item(1, key)["done_at"])
+
+    def _age(self, message, seconds):
+        created = time.time() - seconds
+        self.db.connect().execute("UPDATE coord_messages SET created_at=? WHERE id=?", (created, message["id"]))
+        return created
+
+    def test_studio_220_paused_owner_window_starts_when_pause_ends(self):
+        message, _ = self.store.post("chatgpt", "claude", "message", "While Claude is paused", dedup_key="paused")
+        created = self._age(message, 15 * 60)
+        pause_ends = time.time() + 3600
+        self.assertEqual([], self.store.overdue(away={"claude": pause_ends}))
+        self.assertEqual([], self.store.overdue(now=pause_ends + WAKE_SECONDS["claude"] - 1,
+                                                away={"claude": pause_ends}))
+        due = self.store.overdue(now=pause_ends + WAKE_SECONDS["claude"] + 1, away={"claude": pause_ends})
+        self.assertEqual([(message["id"], "redeliver")], [(m["id"], m["action"]) for m in due])
+        self.assertLess(created, pause_ends)
+
+    def test_studio_220_busy_codex_is_not_raised_to_curtis_after_minutes(self):
+        message, _ = self.store.post("claude", "codex", "message", "Codex slots busy", dedup_key="busy")
+        created = self._age(message, 15 * 60)
+        self.assertEqual([], self.store.overdue(away={"codex": True}))
+        due = self.store.overdue(now=created + UNREACHABLE_GRACE + 1, away={"codex": True})
+        self.assertEqual("redeliver", due[0]["action"])
+        # Without the availability reading, today's behaviour is unchanged.
+        other, _ = self.store.post("claude", "codex", "message", "Codex on", dedup_key="on")
+        self._age(other, WAKE_SECONDS["codex"] + 1)
+        self.assertIn(other["id"], [m["id"] for m in self.store.overdue()])
+
+    def test_studio_220_escalation_with_away_owner_runs_on_backup_clock(self):
+        message, _ = self.store.post("chatgpt", "claude", "escalation", "Owner away", dedup_key="away-owner")
+        created = self._age(message, 0)
+        backup_due = created + WAKE_SECONDS["claude"] + WAKE_SECONDS["codex"]
+        self.assertEqual([], self.store.overdue(now=backup_due - 1, away={"claude": True}))
+        due = self.store.overdue(now=backup_due + 1, away={"claude": True})
+        self.assertEqual([(message["id"], "redeliver")], [(m["id"], m["action"]) for m in due])
+
+    def test_studio_220_agents_away_reads_pauses_and_busy_codex(self):
+        later = time.time() + 600
+
+        class Builds:
+            def paused_until(self, user):
+                return later
+
+            def codex_paused_until(self, user):
+                return 0
+
+            def codex_alive(self, user):
+                return True
+
+            def codex_free_slots(self, user):
+                return []
+
+        self.assertEqual({"claude": later, "codex": True}, assistant_routes.agents_away(1, Builds()))
+
+        class Broken:
+            def __getattr__(self, name):
+                def fail(*args):
+                    raise RuntimeError("no builds")
+                return fail
+
+        self.assertEqual({}, assistant_routes.agents_away(1, Broken()))
 
 
 if __name__ == "__main__":
