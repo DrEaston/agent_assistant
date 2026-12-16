@@ -84,6 +84,11 @@ def _author_providers(pr, head_sha, client=httpx):
             commits = response.json()
             for commit in commits:
                 login = str((commit.get("author") or {}).get("login") or "").lower()
+                # A bot may have pushed code for either provider.  Until an authenticated
+                # workflow record maps it to one, treating it like an unrelated human
+                # would let that provider review its own code.
+                if login.endswith("[bot]") and login not in GITHUB_AUTHOR_PROVIDERS:
+                    return None
                 if GITHUB_AUTHOR_PROVIDERS.get(login):
                     providers.add(GITHUB_AUTHOR_PROVIDERS[login])
             if len(commits) < 100:
