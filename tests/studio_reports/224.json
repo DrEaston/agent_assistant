@@ -59,6 +59,15 @@
     "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_review_claim_fails_closed_for_allowance_and_reserve",
     "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_review_lease_renews_recovers_and_expires_with_head",
     "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_capacity_is_visible_without_counting_coding_slots",
-    "tests.test_codex_worker.Studio224ReviewWorkerTests.test_studio_224_review_lane_runs_beside_coding_slots"
+    "tests.test_codex_worker.Studio224ReviewWorkerTests.test_studio_224_review_lane_runs_beside_coding_slots",
+    "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_review_claim_skips_a_head_in_backoff_for_the_next_one",
+    "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_clean_exit_without_a_recorded_review_goes_back_for_retry",
+    "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_clean_exit_with_a_recorded_review_counts",
+    "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_review_share_is_measured_not_assumed",
+    "tests.test_studio_224.Studio224BuilderProvenanceTests.test_studio_224_a_later_build_that_only_names_the_pr_does_not_take_it",
+    "tests.test_studio_224.Studio224BuilderProvenanceTests.test_studio_224_registration_carries_across_a_conflict_free_merge_of_main",
+    "tests.test_studio_224.Studio224BuilderProvenanceTests.test_studio_224_a_changed_diff_needs_fresh_builder_evidence",
+    "tests.test_codex_worker.Studio224ReviewWorkerTests.test_studio_224_clean_exit_only_counts_when_dieter_has_the_review",
+    "tests.test_codex_worker.Studio224ReviewWorkerTests.test_studio_224_review_lease_is_renewed_while_the_agent_runs"
   ]
 }

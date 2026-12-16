@@ -451,6 +451,91 @@ class Studio224ReviewerCapacityTests(_Setup):
         self.assertEqual(10, visible["share_percent"])
 
 
+    def test_studio_224_review_claim_skips_a_head_in_backoff_for_the_next_one(self):
+        # review 71: one head in retry backoff must not idle the review lane while another head waits
+        self.reviews.check(700, SHA, "high")
+        first = self.reviews.claim("duet", "reviewer-a", self.allowance())["task"]
+        self.reviews.release("duet", 700, SHA, "reviewer-a", first["lease_token"], "runner failed")
+        self.now[0] += 1
+        self.db.connect().execute("INSERT INTO dieter_chat_builds (pull_request, builder_lane, report_id) "
+                                  "VALUES (704, 'codex', ?)", (self.report,))
+        self.db._commit()
+        self.reviews.check(704, SHA2, "high")
+        nxt = self.reviews.claim("duet", "reviewer-b", self.allowance())
+        self.assertEqual(704, nxt["task"]["pr"])
+        self.reviews.release("duet", 704, SHA2, "reviewer-b", nxt["task"]["lease_token"], "runner failed")
+        blocked = self.reviews.claim("duet", "reviewer-c", self.allowance())
+        self.assertIsNone(blocked["task"])
+        self.assertEqual(2, len(blocked["skipped"]))  # names every head it skipped
+        self.assertIn("#700", blocked["reason"])
+        self.assertIn("#704", blocked["reason"])
+
+    def test_studio_224_clean_exit_without_a_recorded_review_goes_back_for_retry(self):
+        # review 71: exit 0 alone must not count as a review
+        self.reviews.check(700, SHA, "high")
+        task = self.reviews.claim("duet", "reviewer-a", self.allowance())["task"]
+        out = self.reviews.finish("duet", 700, SHA, "reviewer-a", task["lease_token"], self.allowance())
+        self.assertEqual({"recorded": False, "released": True}, out)
+        self.assertIn("backoff", self.reviews.claim("duet", "reviewer-b", self.allowance())["reason"])
+
+    def test_studio_224_clean_exit_with_a_recorded_review_counts(self):
+        self.reviews.check(700, SHA, "high")
+        task = self.reviews.claim("duet", "reviewer-a", self.allowance())["task"]
+        self.reviews.submit(700, SHA, "duet", "pass", ["diff"], "Fine.", reviewer_id="reviewer-a")
+        out = self.reviews.finish("duet", 700, SHA, "reviewer-a", task["lease_token"], self.allowance())
+        self.assertEqual({"recorded": True, "released": False}, out)
+        self.assertFalse(self.reviews.finish("duet", 700, SHA, "someone-else", task["lease_token"])["recorded"])
+
+    def test_studio_224_review_share_is_measured_not_assumed(self):
+        # review 71: review_used_percent was hardcoded 0, so the 10% share could never close
+        self.reviews.check(700, SHA, "high")
+        task = self.reviews.claim("duet", "reviewer-a", self.allowance(remaining_percent=70))["task"]
+        self.reviews.submit(700, SHA, "duet", "pass", ["diff"], "Fine.", reviewer_id="reviewer-a")
+        self.reviews.finish("duet", 700, SHA, "reviewer-a", task["lease_token"], self.allowance(remaining_percent=58))
+        used = self.reviews.review_used_percent("duet", 0)
+        self.assertEqual(12.0, used)
+        self.reviews.check(704, SHA2, "high")
+        self.db.connect().execute("INSERT INTO dieter_chat_builds (pull_request, builder_lane, report_id) "
+                                  "VALUES (704, 'codex', ?)", (self.report,))
+        self.db._commit()
+        refused = self.reviews.claim("duet", "reviewer-b", self.allowance(review_used_percent=used))
+        self.assertIsNone(refused["task"])
+        self.assertIn("10%", refused["reason"])
+        self.assertEqual(0.0, self.reviews.review_used_percent("duet", self.now[0] + 1))  # outside the window
+
+
+class Studio224BuilderProvenanceTests(_Setup):
+    """Coord #211: who built a pull request must not flip, and must survive Update branch."""
+
+    def test_studio_224_a_later_build_that_only_names_the_pr_does_not_take_it(self):
+        conn = self.db.connect()
+        conn.execute("INSERT INTO dieter_chat_builds (pull_request, builder_lane, report_id) VALUES (701, 'codex', ?)",
+                     (self.report,))  # like Codex build 782 naming #590 after Duet opened it
+        self.db._commit()
+        self.assertEqual(("claude_duet", self.report), self.reviews.builder(701, SHA))
+        self.reviews.check(701, SHA, "high")
+        queued = next(item for item in self.reviews.queue() if item["pr"] == 701)
+        self.assertIn("chatgpt", queued["may_review"])
+        self.assertNotIn("duet", queued["may_review"])
+
+    def test_studio_224_registration_carries_across_a_conflict_free_merge_of_main(self):
+        self.reviews.check(702, SHA, "high", diff_fingerprint=FINGERPRINT)
+        self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report, "anthropic")
+        merged = self.reviews.check(702, SHA2, "high", diff_fingerprint=FINGERPRINT, parents=["e" * 40, SHA])
+        self.assertEqual("claude", merged["builder_lane"])
+        self.assertEqual(("claude", self.report), self.reviews.builder(702, SHA2))
+        self.reviews.submit(702, SHA2, "chatgpt", "pass", ["diff"], "Fine.")
+        self.assertTrue(self.reviews.check(702, SHA2, "high")["ok"])
+
+    def test_studio_224_a_changed_diff_needs_fresh_builder_evidence(self):
+        self.reviews.check(702, SHA, "high", diff_fingerprint=FINGERPRINT)
+        self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report, "anthropic")
+        self.reviews.check(702, SHA2, "high", diff_fingerprint="f" * 64, parents=["e" * 40, SHA])
+        self.assertEqual(("", None), self.reviews.builder(702, SHA2))
+        self.reviews.check(702, SHA3, "high", diff_fingerprint=FINGERPRINT, parents=[SHA])  # not a merge
+        self.assertEqual(("", None), self.reviews.builder(702, SHA3))
+
+
 class Studio224ReviewLinkTests(_Setup):
     """ChatGPT's review of PR #526 was filed on #217: a released #217 build's reason said "PR #526"."""
 

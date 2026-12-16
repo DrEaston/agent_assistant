@@ -184,20 +184,42 @@ def review_api(action, body):
         return json.loads(response.read() or b"{}")
 
 
-def review_once(runner=None):
-    """Use the provider's independent review lease without occupying either coding slot."""
+REVIEW_RENEW_SECONDS = 5 * 60  # well inside the 15-minute review lease
+
+
+def _review_renewer(task, worker, stop, every=REVIEW_RENEW_SECONDS):
+    """Renew the review lease while the agent runs, so a slow review isn't handed to a second reviewer."""
+    body = {"pr": int(task["pr"]), "head_sha": str(task["head_sha"]), "worker_id": worker,
+            "lease_token": task["lease_token"]}
+    while not stop.wait(every):
+        try:
+            if not review_api("renew", body).get("renewed"):
+                log(f"review #{body['pr']}: lease renewal refused")
+                return
+        except Exception as exc:
+            log(f"review #{body['pr']}: lease renewal failed: {type(exc).__name__}")
+
+
+def review_once(runner=None, renew_every=REVIEW_RENEW_SECONDS):
+    """Use the provider's independent review lease without occupying either coding slot. A clean exit counts only
+    when Dieter has the review of that exact head; otherwise the task goes back for a retry."""
     runner = runner or run
     if not os.environ.get("DIETER_DEVICE_TOKEN"):
         return False
-    claimed = review_api("claim", {"worker_id": worker_id() + "/review"})
+    worker = worker_id() + "/review"
+    claimed = review_api("claim", {"worker_id": worker})
     task = claimed.get("task")
     if not task:
         return False
     pr, head = int(task["pr"]), str(task["head_sha"])
+    lease = {"pr": pr, "head_sha": head, "worker_id": worker, "lease_token": task["lease_token"]}
     prompt = f"""Independently review pull request #{pr} at exact head {head} in DrEaston/agent_assistant.
 Inspect the diff and relevant tests with gh. Do not edit, push, merge, or review another head. Use Dieter's
-pr_review_submit tool as role codex with worker_id {worker_id()}/review, verdict pass or fail, what you checked,
+pr_review_submit tool as role codex with worker_id {worker}, verdict pass or fail, what you checked,
 and concise evidence-based notes. A pass means this exact head is safe and correct; report any finding as fail."""
+    stop = threading.Event()
+    threading.Thread(target=_review_renewer, args=(task, worker, stop, renew_every), daemon=True,
+                     name=f"codex-review-renew-{pr}").start()
     try:
         if not (REVIEW_CLONE / ".git").exists():
             REVIEW_CLONE.parent.mkdir(parents=True, exist_ok=True)
@@ -207,16 +229,20 @@ and concise evidence-based notes. A pass means this exact head is safe and corre
                 raise RuntimeError("review clone failed")
         runner(["git", "fetch", "origin", "main"], REVIEW_CLONE, timeout=5 * 60)
         result = runner(codex_command(REVIEW_CLONE), REVIEW_CLONE, input=prompt, timeout=14 * 60)
+        stop.set()
         if result.returncode:
-            review_api("release", {"pr": pr, "head_sha": head, "worker_id": worker_id() + "/review",
-                                   "lease_token": task["lease_token"], "error": "review agent failed"})
+            review_api("release", dict(lease, error="review agent failed"))
             log(f"review #{pr}: agent failed")
-        else:
+        elif review_api("finish", lease).get("recorded"):
             log(f"review #{pr}: submitted")
+        else:
+            log(f"review #{pr}: agent exited without recording a review; released for retry")
     except Exception as exc:
-        review_api("release", {"pr": pr, "head_sha": head, "worker_id": worker_id() + "/review",
-                               "lease_token": task["lease_token"], "error": type(exc).__name__})
+        stop.set()
+        review_api("release", dict(lease, error=type(exc).__name__))
         log(f"review #{pr}: {type(exc).__name__}")
+    finally:
+        stop.set()
     return True
 
 

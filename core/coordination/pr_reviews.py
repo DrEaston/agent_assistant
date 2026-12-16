@@ -117,17 +117,26 @@ class PRReviews:
                 conn.execute("ALTER TABLE dieter_pr_risk ADD COLUMN diff_fingerprint TEXT DEFAULT ''")
             if "parents" not in columns:
                 conn.execute("ALTER TABLE dieter_pr_risk ADD COLUMN parents TEXT DEFAULT '[]'")
+            task_columns = {row[1] for row in conn.execute("PRAGMA table_info(dieter_pr_review_tasks)")}
+            if "start_remaining" not in task_columns:  # allowance reading at claim, for the review share
+                conn.execute("ALTER TABLE dieter_pr_review_tasks ADD COLUMN start_remaining REAL")
+            if "used_percent" not in task_columns:
+                conn.execute("ALTER TABLE dieter_pr_review_tasks ADD COLUMN used_percent REAL DEFAULT 0")
             conn.commit()
             self._ready_conn = conn
         return conn
 
     def builder(self, pr, head_sha=None):
-        """(builder_lane, report_id) of the latest build that opened this pull request, or ('', None). A build that
-        failed or was released only names the pull request when no other build does: PR #526's review landed on
-        #217 because a released #217 build's reason mentioned it."""
+        """(builder_lane, report_id) of the build that opened this pull request, or ('', None).
+
+        The earliest build that names the pull request wins, so a later build that only names it (Codex build 782
+        named #590 but pushed nothing) can't flip who built it (Studio #224). A build that failed or was released
+        only counts when no other build names the pull request: PR #526's review landed on #217 because a released
+        #217 build's reason mentioned it. Without a build, a registration for this exact head counts, or one
+        carried across conflict-free merges of main (#565 and #569 after Update branch)."""
         pr = _pr(pr)
         row = None
-        for order in ("status='failed', id DESC", "id DESC"):  # the second for a build table without a status
+        for order in ("status='failed', id", "id"):  # the second for a build table without a status
             try:
                 row = self._conn().execute(
                     f"SELECT builder_lane, report_id FROM dieter_chat_builds WHERE pull_request=? ORDER BY {order} "
@@ -136,11 +145,33 @@ class PRReviews:
             except sqlite3.OperationalError:  # build tables not made yet (a fresh database)
                 continue
         if not row:
-            registered = self._conn().execute(
-                "SELECT builder_lane, report_id FROM dieter_pr_builder_heads WHERE pr=? AND head_sha=?",
-                (pr, _sha(head_sha))).fetchone() if head_sha else None
+            registered = self._registration(pr, _sha(head_sha)) if head_sha else None
             return (str(registered["builder_lane"] or ""), registered["report_id"]) if registered else ("", None)
         return str(row["builder_lane"] or ""), row["report_id"]
+
+    def _registration(self, pr, head_sha, parents=None, fingerprint=None, depth=0):
+        """The registration for this exact head, or one carried from a parent when this head is a merge of main
+        that leaves the pull request's own diff unchanged (same diff fingerprint). Any other new head needs fresh
+        evidence."""
+        conn = self._conn()
+        exact = conn.execute("SELECT builder_lane, report_id FROM dieter_pr_builder_heads WHERE pr=? AND head_sha=?",
+                             (pr, head_sha)).fetchone()
+        if exact or depth >= 5:
+            return exact
+        if parents is None or fingerprint is None:
+            record = self.risk(pr, head_sha)
+            if not record:
+                return None
+            parents, fingerprint = record.get("parents") or [], record.get("diff_fingerprint") or ""
+        if not fingerprint or len(parents) < 2:
+            return None
+        for parent in parents:
+            record = self.risk(pr, parent)
+            if record and record.get("diff_fingerprint") == fingerprint:
+                carried = self._registration(pr, parent, record.get("parents") or [], fingerprint, depth + 1)
+                if carried:
+                    return carried
+        return None
 
     def register_builder(self, pr, head_sha, builder_role, builder_id, report_id=None, evidence_provider=""):
         """Link an out-of-band pull request to the authenticated agent that opened it.
@@ -226,6 +257,10 @@ class PRReviews:
             raise Invalid("diff_fingerprint must be a SHA-256 hex digest.")
         parents = [_sha(item) for item in (parents or [])[:3]]
         lane, report_id = self.builder(pr, sha)
+        if not lane:
+            carried = self._registration(pr, sha, parents, fingerprint)
+            if carried:
+                lane, report_id = str(carried["builder_lane"] or ""), carried["report_id"]
         before = self._conn().execute("SELECT risk FROM dieter_pr_risk WHERE pr=? ORDER BY created_at DESC LIMIT 1",
                                       (pr,)).fetchone()
         self._conn().execute(
@@ -281,8 +316,7 @@ class PRReviews:
             (pr, sha, reviewer_role, _text(reviewer_id, 100), reviewer_provider, builder_provider, verdict,
              json.dumps(checked), notes, report_id, self.clock()))
         self._conn().execute(
-            "UPDATE dieter_pr_review_tasks SET lease_until=0,worker_id='',lease_token='',updated_at=? "
-            "WHERE pr=? AND head_sha=? AND provider=?",
+            "UPDATE dieter_pr_review_tasks SET lease_until=0,updated_at=? WHERE pr=? AND head_sha=? AND provider=?",
             (self.clock(), pr, sha, reviewer_provider))
         self.db._commit()
         review_id = cur.lastrowid
@@ -404,27 +438,35 @@ class PRReviews:
                 if active["worker_id"] == worker_id:
                     return {"task": dict(active), "reason": "existing review lease"}
                 return {"task": None, "reason": "one reviewer is already active for this provider"}
-            eligible = next((item for item in self.queue(100) if role in item["may_review"]), None)
+            eligible, row, skipped = None, None, []
+            for item in self.queue(100):  # skip a head in backoff or at its retry limit; offer the next one
+                if role not in item["may_review"]:
+                    continue
+                task = conn.execute(
+                    "SELECT * FROM dieter_pr_review_tasks WHERE pr=? AND head_sha=? AND provider=?",
+                    (item["pr"], item["head_sha"], provider)).fetchone()
+                if task and task["attempts"] >= self.REVIEW_MAX_ATTEMPTS:
+                    skipped.append(f"#{item['pr']}: review retry limit reached")
+                elif task and task["retry_after"] > now:
+                    skipped.append(f"#{item['pr']}: review retry backoff")
+                else:
+                    eligible, row = item, task
+                    break
             if not eligible:
                 conn.rollback()
+                if skipped:
+                    return {"task": None, "reason": "; ".join(skipped), "skipped": skipped}
                 return {"task": None, "reason": "no eligible independent review is waiting"}
-            row = conn.execute(
-                "SELECT * FROM dieter_pr_review_tasks WHERE pr=? AND head_sha=? AND provider=?",
-                (eligible["pr"], eligible["head_sha"], provider)).fetchone()
-            if row and (row["attempts"] >= self.REVIEW_MAX_ATTEMPTS or row["retry_after"] > now):
-                conn.rollback()
-                reason = "review retry limit reached" if row["attempts"] >= self.REVIEW_MAX_ATTEMPTS else "review retry backoff"
-                return {"task": None, "reason": reason}
             token = secrets.token_urlsafe(24)
             attempts = int(row["attempts"] or 0) + 1 if row else 1
             conn.execute(
                 "INSERT INTO dieter_pr_review_tasks (pr,head_sha,provider,worker_id,lease_token,lease_until,attempts,"
-                "retry_after,last_error,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
+                "retry_after,last_error,created_at,updated_at,start_remaining) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(pr,head_sha,provider) DO UPDATE SET worker_id=excluded.worker_id,"
                 "lease_token=excluded.lease_token,lease_until=excluded.lease_until,attempts=excluded.attempts,"
-                "updated_at=excluded.updated_at",
+                "updated_at=excluded.updated_at,start_remaining=excluded.start_remaining",
                 (eligible["pr"], eligible["head_sha"], provider, worker_id, token,
-                 now + self.REVIEW_LEASE_SECONDS, attempts, 0, "", now, now))
+                 now + self.REVIEW_LEASE_SECONDS, attempts, 0, "", now, now, remaining))
             conn.commit()
         except Exception:
             conn.rollback()
@@ -463,6 +505,46 @@ class PRReviews:
             (now + backoff, _text(error, 300), now, _pr(pr), _sha(head_sha), provider))
         self.db._commit()
         return True
+
+    def finish(self, reviewer_role, pr, head_sha, worker_id, lease_token, allowance=None):
+        """A review agent exited cleanly. It counts only when a review of this exact head from this provider was
+        recorded; otherwise the task goes back with backoff, as a failure would. The allowance drop since the claim
+        counts toward the review share (it also includes coding slots running alongside, so it errs high)."""
+        provider, now = PROVIDERS.get(str(reviewer_role or "").lower()), self.clock()
+        if not provider:
+            return {"recorded": False, "released": False}
+        pr, head_sha = _pr(pr), _sha(head_sha)
+        row = self._conn().execute(
+            "SELECT * FROM dieter_pr_review_tasks WHERE pr=? AND head_sha=? AND provider=? AND worker_id=? "
+            "AND lease_token=?", (pr, head_sha, provider, _text(worker_id, 100), str(lease_token or ""))).fetchone()
+        if not row:
+            return {"recorded": False, "released": False}
+        allowance = allowance or {}
+        if allowance.get("availability") == "current" and row["start_remaining"] is not None:
+            try:
+                drop = max(0.0, float(row["start_remaining"]) - float(allowance["remaining_percent"]))
+            except (KeyError, TypeError, ValueError):
+                drop = 0.0
+            self._conn().execute(
+                "UPDATE dieter_pr_review_tasks SET used_percent=COALESCE(used_percent,0)+?,start_remaining=NULL,"
+                "updated_at=? WHERE pr=? AND head_sha=? AND provider=?", (drop, now, pr, head_sha, provider))
+            self.db._commit()
+        recorded = any(item["reviewer_provider"] == provider for item in self.reviews(pr, head_sha))
+        if recorded:
+            return {"recorded": True, "released": False}
+        released = self.release(reviewer_role, pr, head_sha, worker_id, lease_token,
+                                "review agent exited without recording a review")
+        return {"recorded": False, "released": released}
+
+    def review_used_percent(self, reviewer_role, since):
+        """Share of the provider's allowance spent on reviews since a time (the allowance window's start)."""
+        provider = PROVIDERS.get(str(reviewer_role or "").lower())
+        if not provider:
+            return 0.0
+        row = self._conn().execute(
+            "SELECT COALESCE(SUM(used_percent),0) AS used FROM dieter_pr_review_tasks WHERE provider=? AND updated_at>=?",
+            (provider, float(since or 0))).fetchone()
+        return float(row["used"] or 0)
 
     def capacity(self, reviewer_role):
         provider, now = PROVIDERS.get(str(reviewer_role or "").lower()), self.clock()
