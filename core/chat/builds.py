@@ -73,6 +73,7 @@ def pr_in_text(text, last=False):
     return found[-1] if last else found[0]
 REDIRECT_SECONDS = 180  # a message the running build hasn't picked up this long: stop it and start again with it
 STALE_SECONDS = 10 * 60  # a run that has not sent a heartbeat or progress update
+PROGRESS_STALE_SECONDS = 20 * 60  # a live worker cannot hold a slot forever without useful progress (#254)
 IDLE_PER_DAY = 100  # builds the picker starts by itself in a day, across everything (Studio #69; 100 from Dec 6, his call)
 IDLE_PER_PROJECT_DAY = 6  # doubled Dec 6, his call
 REPORT_PER_DAY = 12  # builds on one report in a day (chaining and the picker together; doubled Dec 6, his call)
@@ -364,7 +365,8 @@ class Builds:
                                  ("report_done_after_merge", "INTEGER DEFAULT 0"),
                                  ("report_done_note", "TEXT DEFAULT ''"),
                                  ("outcome", "TEXT DEFAULT ''"), ("report_state", "TEXT DEFAULT ''"),
-                                 ("blocked_on", "TEXT DEFAULT ''")):  # blocked_on: reports it said it waits for (#176)
+                                 ("blocked_on", "TEXT DEFAULT ''"),  # blocked_on: reports it said it waits for (#176)
+                                 ("progress_at", "REAL DEFAULT 0")):
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
             if "claimed_by_worker" not in have:
@@ -1800,10 +1802,10 @@ class Builds:
             attempt = secrets.token_urlsafe(24) if attempts else ""
             cur = self._conn().execute(
                 "UPDATE dieter_chat_builds SET work_id=?, status='starting', created_at=?, updated_at=?, "
-                "model='codex', builder_lane='codex', claimed_by_worker=?, lease_token=?, lease_until=? "
+                "model='codex', builder_lane='codex', claimed_by_worker=?, lease_token=?, lease_until=?, progress_at=? "
                 "WHERE id=? AND status='queued'",
                 (work["id"] if work else None, now, now, worker_id, attempt,
-                 now + self.DUET_LEASE_SECONDS if attempts else 0, build_id))
+                 now + self.DUET_LEASE_SECONDS if attempts else 0, now, build_id))
             self.db._commit()
             if cur.rowcount == 1:
                 self.record_runner(build_id, lanes.CODEX, capabilities.get("model"))
@@ -1886,24 +1888,31 @@ class Builds:
         return None
 
     def revoke_stale_codex(self, user_id, now=None):
-        """Take back Codex builds whose worker has sent nothing for STALE_SECONDS, atomically, before anything treats
-        their slot as free. A late heartbeat, progress line or reply from that attempt is then refused (fence)."""
+        """Take back Codex builds with an expired lease or no useful progress for 20 minutes.
+
+        Worker heartbeats deliberately do not refresh ``progress_at``. A healthy laptop therefore cannot keep a
+        silent attempt and its slot forever. Late calls from that attempt are refused by the fence.
+        """
         now = now or time.time()
-        cutoff = now - STALE_SECONDS
+        cutoff = now - PROGRESS_STALE_SECONDS
         taken = []
         with self._reservation_lock:
             conn = self._conn()
             rows = conn.execute(
-                "SELECT id, chat_id FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' "
-                "AND status IN ('starting', 'working') AND claimed_by_worker != '' AND updated_at <= ? ORDER BY id",
-                (int(user_id), cutoff)).fetchall()
+                "SELECT id, chat_id, lease_until, progress_at FROM dieter_chat_builds WHERE user_id = ? "
+                "AND model = 'codex' AND status IN ('starting', 'working') AND claimed_by_worker != '' "
+                "AND ((lease_until > 0 AND lease_until <= ?) OR COALESCE(NULLIF(progress_at,0),updated_at,created_at) <= ?) "
+                "ORDER BY id", (int(user_id), now, cutoff)).fetchall()
             for row in rows:
+                reason = "lease expired" if row["lease_until"] and row["lease_until"] <= now else \
+                    "no progress for 20 minutes"
                 changed = conn.execute(
                     "UPDATE dieter_chat_builds SET status='stopped', outcome=?, updated_at=? WHERE id=? "
-                    "AND model='codex' AND status IN ('starting', 'working') AND updated_at <= ?",
-                    (LEASE_LOST, now, row["id"], cutoff)).rowcount
+                    "AND model='codex' AND status IN ('starting', 'working') "
+                    "AND ((lease_until > 0 AND lease_until <= ?) OR COALESCE(NULLIF(progress_at,0),updated_at,created_at) <= ?)",
+                    (LEASE_LOST, now, row["id"], now, cutoff)).rowcount
                 if changed:
-                    taken.append(dict(row))
+                    taken.append(dict(row, reason=reason))
             if taken:
                 self.db._commit()
         from database import reset_current_user_id, set_current_user_id
@@ -1912,6 +1921,11 @@ class Builds:
             token = set_current_user_id(int(user_id))
             try:
                 build = self._row(row["id"])
+                if build.get("report_id"):
+                    self.db.append_app_feedback_report_action(
+                        build["report_id"], "build lease released",
+                        f"Build #{row['id']} was released: {row['reason']}. Its old attempt is fenced and the slot "
+                        "is free for ready work.")
                 try:  # keep what it pushed, so the next message carries on from there (as stop() does)
                     branch = self.find_branch(row["id"], build.get("repo") or None) or ""
                 except Exception:
@@ -1923,8 +1937,8 @@ class Builds:
                 pass
             try:
                 self.chats.add(row["chat_id"], "assistant",
-                               "Codex's worker sent nothing for 10 minutes, so I took this build back. Anything it "
-                               "sends now is ignored, and the work can start again.", actions=[{"type": "build"}])
+                               f"I took this build back because its {row['reason']}. Anything its old attempt sends "
+                               "now is ignored, and the work can start again.", actions=[{"type": "build"}])
             except Exception:
                 pass
             finally:
@@ -3389,7 +3403,7 @@ class Builds:
         if lines and now - lines[-1]["at"] < PROGRESS_GAP:
             return False
         lines.append({"at": now, "line": line})
-        self._set(build_id, progress=json.dumps(lines[-PROGRESS_KEEP:]))
+        self._set(build_id, progress=json.dumps(lines[-PROGRESS_KEEP:]), progress_at=now)
         return True
 
     def _note_pull_request(self, build, number):

@@ -20,7 +20,7 @@ VERDICTS = ("pass", "fail")
 PROVIDERS = {"claude": "anthropic", "claude_duet": "anthropic", "duet": "anthropic",
              "codex": "openai", "chatgpt": "openai", "gemini": "google"}
 LANE_ROLE = {"claude": "claude", "claude_duet": "duet", "codex": "codex"}
-OVERDUE = 4 * 3600  # a high-risk pull request waiting this long for review goes to Curtis
+OVERDUE = 30 * 60  # one prompt alert when no eligible provider has freed a reviewer (#254)
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
 
 SCHEMA = """
