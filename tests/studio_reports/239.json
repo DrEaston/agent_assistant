@@ -18,6 +18,9 @@
     "tests.test_studio_239_release_gates.Studio239ReleaseGateTests.test_studio_239_clean_frozen_evidence_promotes_and_policy_is_on_actions",
     "tests.test_studio_239_release_gates.Studio239ReleaseGateTests.test_studio_239_stale_incomplete_or_changed_evidence_cannot_promote",
     "tests.test_studio_239_release_gates.Studio239ReleaseGateTests.test_studio_239_reserved_approvals_risk_widening_and_failures_fail_safe",
-    "tests.test_studio_239_release_gates.Studio239ReleaseGateTests.test_studio_239_existing_reviews_and_human_approval_stay_authoritative"
+    "tests.test_studio_239_release_gates.Studio239ReleaseGateTests.test_studio_239_existing_reviews_and_human_approval_stay_authoritative",
+    "tests.test_studio_239_operations.Studio239OperationsTests.test_studio_239_metrics_use_exact_denominators_and_keep_missing_distinct",
+    "tests.test_studio_239_operations.Studio239OperationsTests.test_studio_239_detects_flaky_saturated_cases_and_owner_alerts",
+    "tests.test_studio_239_operations.Studio239OperationsTests.test_studio_239_rejects_counterfactuals_and_makes_no_causal_claim"
   ]
 }
