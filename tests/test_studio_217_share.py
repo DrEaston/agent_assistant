@@ -126,6 +126,23 @@ class Studio217WaitingOnReviewTests(unittest.TestCase):
                 mock.patch.object(routes, "_prs_waiting_on_review", return_value={590}):
             self.assertEqual([r["id"] for r in routes.ready_reports()], [218, 219])
 
+    def test_studio_217_duet_claim_starts_only_a_report_the_picker_would_start(self):
+        from apps.issues import connector, routes
+
+        eligible = {217: False, 218: True}  # 217: its pull request waits to be decided
+        builds = mock.Mock()
+        builds.duet_claim.return_value = None
+        builds.report_eligible.side_effect = lambda report_id: eligible[report_id]
+        started = []
+        with mock.patch.object(connector, "_admin"), \
+                mock.patch.object(connector, "_duet_builds", return_value=builds), \
+                mock.patch.object(routes, "ready_reports",
+                                  return_value=[{"id": 217, "builder_lane": "claude_duet"},
+                                                {"id": 218, "builder_lane": "claude_duet"}]), \
+                mock.patch.object(routes, "start_report", side_effect=lambda n: started.append(n) or {}):
+            connector.duet_claim({"worker_id": "duet-worker-1"})
+        self.assertEqual(started, [218])
+
     def test_studio_217_waiting_list_is_the_unreviewed_high_risk_heads(self):
         from apps.issues import routes
         from core.chat import routes as chat_routes
