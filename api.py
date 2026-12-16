@@ -53,7 +53,7 @@ from apps.trainer import invites as trainer_invites
 from apps.trainer import injuries as trainer_injuries
 from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
-from apps.kitchen import pages as kitchen_pages
+from apps.kitchen import onboarding as kitchen_onboarding, pages as kitchen_pages
 from apps.kitchen.planner import store as kitchen_planner
 from apps.kitchen.cookbooks import CookbookStore
 from apps.launcher import today as today_page
@@ -850,6 +850,7 @@ async def load_authenticated_user(request: Request, call_next):
     public_exact_paths = {"/cct-roadmap", "/thanksgiving/menu",  # the shareable Thanksgiving menu
                           "/", "/trainer",  # signed out: Dieter Trainer's landing page
                           "/privacy",       # its privacy page (apps/trainer/templates/trainer_privacy.html)
+                          "/kitchen/privacy", "/kitchen/terms",
                           "/coach",  # coach sign-in with a passcode (apps/trainer/coach.py)
                           "/strava/webhook"}  # Strava pushes new activities here (apps/trainer/strava.py)
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
@@ -898,6 +899,14 @@ async def load_authenticated_user(request: Request, call_next):
                 if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
                     return JSONResponse({"detail": "This account does not have access to that app."}, status_code=403)
                 return RedirectResponse(url=landing, status_code=303)
+            if ("kitchen" in pilot_apps and path not in ("/kitchen/privacy", "/kitchen/terms")
+                    and not path.startswith(PILOT_COMMON_PATHS)
+                    and path != "/apps/recipes/welcome"
+                    and path != "/apps/recipes/welcome/consent"
+                    and not kitchen_onboarding.Consent(db).accepted_current(user["id"])):
+                if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
+                    return JSONResponse({"detail": "Accept Kitchen privacy and beta terms first."}, status_code=403)
+                return RedirectResponse(url="/apps/recipes/welcome", status_code=303)
         response = await call_next(request)
         return response
     finally:
@@ -5708,6 +5717,40 @@ def login_page(request: Request):
     if request.state.current_user:
         return RedirectResponse(url="/", status_code=303)
     return render_auth_page(request, "login")
+
+
+def kitchen_contact():
+    return os.getenv("DIETER_CONTACT_EMAIL", "").strip() or "privacy@askdieter.ai"
+
+
+@app.get("/kitchen/privacy")
+def kitchen_privacy_page():
+    return kitchen_pages.privacy_page(kitchen_contact())
+
+
+@app.get("/kitchen/terms")
+def kitchen_terms_page():
+    return kitchen_pages.terms_page(kitchen_contact())
+
+
+@app.get("/apps/recipes/welcome")
+def kitchen_welcome_page(error: str = ""):
+    consent = kitchen_onboarding.Consent(db)
+    record = consent.ensure_invited(get_current_user_id())
+    if consent.accepted_current(get_current_user_id()):
+        return RedirectResponse(url="/apps/recipes", status_code=303)
+    return kitchen_pages.welcome_page(record, error)
+
+
+@app.post("/apps/recipes/welcome/consent")
+def kitchen_welcome_consent(privacy: str = Form(""), terms: str = Form("")):
+    try:
+        kitchen_onboarding.Consent(db).accept(
+            get_current_user_id(), privacy == "yes", terms == "yes"
+        )
+    except ValueError as exc:
+        return kitchen_welcome_page(str(exc))
+    return RedirectResponse(url="/apps/recipes", status_code=303)
 
 
 @app.post("/login")
