@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS studio_report_order (
 CREATE TABLE IF NOT EXISTS studio_report_lanes (
     report_id INTEGER PRIMARY KEY,
     lane TEXT NOT NULL DEFAULT '',
-    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    source TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS studio_regressions (
     report_id INTEGER PRIMARY KEY,
@@ -241,6 +242,9 @@ class StudioStore:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN destination_url TEXT DEFAULT ''")
             if "answered_by" not in columns:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN answered_by TEXT DEFAULT ''")
+            # Studio #217: who set a report's lane. "curtis" is his picker; "auto" is Dieter's own pick.
+            if "source" not in {r[1] for r in conn.execute("PRAGMA table_info(studio_report_lanes)")}:
+                conn.execute("ALTER TABLE studio_report_lanes ADD COLUMN source TEXT NOT NULL DEFAULT ''")
             # Report #123 is local-model work and must wait for the separate GPU worker.
             conn.execute(
                 "INSERT INTO studio_execution_requirements (report_id, requirements_json, updated_at) "
@@ -371,8 +375,9 @@ class StudioStore:
         conn.execute("SAVEPOINT assign_builder_lane")
         try:
             conn.execute(
-                "INSERT INTO studio_report_lanes (report_id, lane, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "
-                "ON CONFLICT(report_id) DO UPDATE SET lane=excluded.lane, updated_at=CURRENT_TIMESTAMP",
+                "INSERT INTO studio_report_lanes (report_id, lane, updated_at, source) "
+                "VALUES (?, ?, CURRENT_TIMESTAMP, 'curtis') ON CONFLICT(report_id) DO UPDATE SET "
+                "lane=excluded.lane, updated_at=CURRENT_TIMESTAMP, source='curtis'",
                 (int(report_id), lane))
             # A queued attempt is part of the assignment. Move both records together so a
             # runner can never claim an attempt from the report's previous lane.
