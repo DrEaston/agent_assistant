@@ -556,14 +556,15 @@ class Studio216AuditTests(Base):
         self.add_build(45 * 60, status="queued", report_id=219, chat_id=4)
         self.set_requirements(219, ["dieter_connector"])
         slot = self.builds.codex_slots(1)[0]["slots"][0]
-        self.assertEqual("build #1 for report #219 needs the Dieter connector", slot["idle_reason"])
+        self.assertEqual("nothing queued is eligible: build #1 for report #219 needs the Dieter connector",
+                         slot["idle_reason"])
 
     def test_studio_216_idle_slot_names_overlapping_build(self):
         self.worker("pc")
         self.add_build(45 * 60, status="queued", report_id=219, chat_id=4)
         self.codex_running("other-pc", chat_id=4)
         slot = self.builds.codex_slots(1)[0]["slots"][0]
-        self.assertEqual("build #1 for report #219 overlaps build #2 in the same conversation",
+        self.assertEqual("nothing queued is eligible: build #1 for report #219 overlaps build #2 in the same conversation",
                          slot["idle_reason"])
 
     def test_studio_216_idle_slot_ignores_finished_report_dependencies(self):
@@ -577,7 +578,8 @@ class Studio216AuditTests(Base):
         conn.execute("INSERT INTO studio_report_order (report_id, after_json) VALUES (219, '[218]')")
         self.db._commit()
         slot = self.builds.codex_slots(1)[0]["slots"][0]
-        self.assertEqual("build #1 for report #219 needs the Dieter connector", slot["idle_reason"])
+        self.assertEqual("nothing queued is eligible: build #1 for report #219 needs the Dieter connector",
+                         slot["idle_reason"])
 
 
 if __name__ == "__main__":

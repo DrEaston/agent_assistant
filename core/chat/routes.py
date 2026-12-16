@@ -133,12 +133,17 @@ def chat_page(chat_id: int, request: Request):
     except NotFound:
         return RedirectResponse("/chat", status_code=303)
     try:
-        running = len(builds().active(chat_id))
-        stale = len(builds().stale(chat_id))
+        service = builds()
+        running = len(service.active(chat_id))
+        stale = len(service.stale(chat_id))
+        latest = service.latest(chat_id)
+        queued_build = latest["id"] if latest and latest.get("status") == "queued" else None
     except Exception as exc:
         _log("/chat (builds)", exc)
         running = stale = 0
+        queued_build = None
     return _render("chat.html", request, chat=chat, running=running, stale=stale, chat_compose=True, builds_ready=not chat_builds.ready(),
+                   queued_build=queued_build,
                    messages=[{"id": m["id"], "role": m["role"], "text": m["text"], "client_id": m["client_id"],
                               "do": m["actions"]} for m in messages])
 
@@ -465,7 +470,7 @@ def main_test_failure(payload: dict = Body(default={}), x_dieter_build: str = He
 def pr_merge_check(payload: dict = Body(default={}), x_dieter_build: str = Header("")):
     """May this pull request's head commit merge? (Studio #224, docs/merge_risk_plan.md). The automerge workflow sends
     the risk from .github/scripts/merge_risk.py; low and normal merge on green, high needs a passing independent
-    review of that exact commit. A high one waiting 4 hours for review goes to Curtis once."""
+    review of that exact commit. A high one waiting 30 minutes for review goes to Curtis once."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
     from core.coordination.pr_reviews import PRReviews
@@ -483,22 +488,19 @@ def pr_merge_check(payload: dict = Body(default={}), x_dieter_build: str = Heade
 
 
 def _review_overdue(result):
-    """One push to Curtis and one escalation per head commit when no independent review came in 4 hours."""
+    """One agent escalation per head commit after 30 minutes; missed reviews never become Curtis's task."""
     pr, sha = result["pr"], result["head_sha"]
     url = f"https://github.com/DrEaston/agent_assistant/pull/{pr}"
-    body = (f"Pull request #{pr} is high risk ({'; '.join(result['reasons'])[:300]}) and has waited 4 hours for an "
+    body = (f"Pull request #{pr} is high risk ({'; '.join(result['reasons'])[:300]}) and has waited 30 minutes for an "
             "independent review. It won't merge by itself.")
     conn = _setup["db"].connect()
     users = [row[0] for row in conn.execute("SELECT id FROM users WHERE role = 'admin'").fetchall()]
     from database import reset_current_user_id, set_current_user_id
     from core.coordination.store import CoordinationStore
-    from core.notify import routes as notify_routes
     for user_id in users:
         token = set_current_user_id(user_id)
         try:
             key = f"pr-review-overdue:{pr}:{sha}"
-            notify_routes.store().post(user_id, "studio", key, f"Pull request #{pr} waits for review", url=url,
-                                       body=body, kind="build-failure", push=True)
             CoordinationStore(_setup["db"]).post(
                 "claude", "all", "escalation", f"Pull request #{pr} waits for independent review", body=body,
                 severity="high", evidence=[url], related_report_id=result.get("report_id"), dedup_key=key,
