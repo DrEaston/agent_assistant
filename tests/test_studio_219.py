@@ -167,6 +167,150 @@ class WaitingStateTests(unittest.TestCase):
             self.assertIsNone(self.builds.duet_claim("duet-worker"))
         self.assertEqual(self.builds._row(build["id"])["status"], "queued")
 
+    # Criterion 4: Now shows each waiting item with what it waits for, from the picker's own rule.
+
+    def test_studio_219_open_pull_request_gives_a_reason_and_holds_the_report(self):
+        report = self.report("in_progress")
+        build = self.start(report)
+        self.builds.update(build["id"], reply="Opened pull request #600.", pull_request=600)
+        reason = self.builds.report_wait_reason(report)
+        self.assertEqual(reason, "pull request #600 waits for review or merge")
+        self.assertFalse(self.builds.report_eligible(report))
+
+    def test_studio_219_now_reads_the_recorded_state_without_asking_github(self):
+        report = self.report("in_progress")
+        build = self.start(report)
+        self.builds.update(build["id"], reply="Opened pull request #600.", pull_request=600)
+        asked = []
+        self.builds.pr_state = lambda work: asked.append(work) or "open"
+        self.assertEqual(self.builds.report_wait_reason(report, live=False),
+                         "waiting to hear from GitHub about pull request #600")
+        self.builds._set(build["id"], github_pr_state="merged")
+        self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
+        self.assertEqual(asked, [])
+
+    def test_studio_219_stopped_build_with_open_pr_says_why(self):
+        report = self.report("in_progress")
+        self._stopped_with_pr(report, chat_builds.LEASE_LOST, None)
+        self.assertEqual(self.builds.report_wait_reason(report), "pull request #584 from a stopped build is still open")
+
+    def test_studio_219_blocked_report_names_what_it_waits_on(self):
+        prerequisite = self.report("watching")
+        dependent = self.report()
+        build = self.start(dependent)
+        self.builds.update(build["id"], reply=f"This waits on Studio #{prerequisite}.")
+        self.builds.remember_report_state(build["id"])
+        self.assertEqual(self.builds.report_wait_reason(dependent), f"waiting on #{prerequisite} to be done")
+
+    def test_studio_219_reason_and_picker_always_agree(self):
+        cases = []
+        fresh = self.report()
+        cases.append(fresh)
+        replied = self.report()
+        self.builds.update(self.start(replied)["id"], reply="The next phase is ready to start.")
+        cases.append(replied)
+        with_pr = self.report()
+        self.builds.update(self.start(with_pr)["id"], reply="Opened it.", pull_request=601)
+        cases.append(with_pr)
+        running = self.report()
+        self.start(running)
+        cases.append(running)
+        for report in cases:
+            self.assertEqual(self.builds.report_eligible(report), not self.builds.report_wait_reason(report), report)
+        self.assertTrue(self.builds.report_eligible(fresh))
+        self.assertFalse(self.builds.report_eligible(running))
+
+    def test_studio_219_now_shows_a_held_report_with_its_reason_not_as_next(self):
+        from core import backlog
+        reports = [{"id": 1, "title": "Held", "status": "open"}, {"id": 2, "title": "Free", "status": "open"}]
+        result = backlog.build(reports, (), {}, {"claude": 1, "codex": 1},
+                               {1: "pull request #600 waits for review or merge"})
+        kinds = {i["id"]: (i["kind"], i["reason"]) for i in result["items"]}
+        self.assertEqual(kinds[1], ("held", "pull request #600 waits for review or merge"))
+        self.assertEqual(kinds[2], ("ready", "ready"))
+        self.assertEqual(result["counts"]["held"], 1)
+        forecast_ids = {i["id"] for i in result["forecast"]["order"]}
+        self.assertIn(2, forecast_ids)
+        self.assertNotIn(1, forecast_ids)
+
+    def test_studio_219_now_asks_only_reports_nothing_else_explains(self):
+        from apps.issues import routes
+        asked = []
+
+        class FakeBuilds:
+            def report_wait_reason(self, report_id, live=True):
+                asked.append((report_id, live))
+                return "a build of it is running" if report_id == 3 else ""
+
+        waits = routes._report_waits(FakeBuilds(), [
+            {"id": 1, "status": "open", "blocked_by": [9]}, {"id": 2, "status": "watching"},
+            {"id": 3, "status": "open"}, {"id": 4, "status": "open"}])
+        self.assertEqual(waits, {3: "a build of it is running"})
+        self.assertEqual(asked, [(3, False), (4, False)])
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProjectAndReportDedupeTests(unittest.TestCase):
+    """Step 2 of #219's plan: a project step and a Studio report for the same work aren't both queued."""
+
+    setUp, tearDown, report = WaitingStateTests.setUp, WaitingStateTests.tearDown, WaitingStateTests.report
+
+    def project_build(self, request, status="queued", user_id=1, age=0):
+        now = time.time() - age
+        cur = self.builds._conn().execute(
+            "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, project_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, 7)", (self.chats.create("project")["id"], user_id, request, status, now, now))
+        self.db._commit()
+        return cur.lastrowid
+
+    def test_studio_219_a_step_names_reports_only_by_studio_or_report_number(self):
+        self.assertEqual(chat_builds.studio_refs("Finish Studio #219, then report #12"), {219, 12})
+        self.assertEqual(chat_builds.studio_refs("Studio report # 30"), {30})
+        self.assertEqual(chat_builds.studio_refs("Merge PR #590 and issue #4"), set())
+
+    def test_studio_219_project_step_naming_an_open_report_waits_for_it(self):
+        from apps.assistant import project_builds
+
+        projects = [{"id": 1, "note": "Build Studio #219's next phase"},
+                    {"id": 2, "note": "Write the recovery summary"},
+                    {"id": 3, "note": "Check report #12 once it ships"}]
+        kept, held = project_builds.without_studio_work(projects, open_report_ids=[219])
+        self.assertEqual([p["id"] for p in kept], [2, 3])  # #12 isn't open, so its project goes ahead
+        self.assertIn("Studio #219", held[1])
+
+    def test_studio_219_report_waits_while_a_project_step_does_its_work(self):
+        report = self.report()
+        build = self.project_build(f"Work on project #7. Selected action #3: finish Studio #{report}.")
+        reason = self.builds.report_wait_reason(report, live=False)
+        self.assertIn(f"build {build}", reason)
+        self.assertFalse(self.builds.report_eligible(report))
+
+        self.db.connect().execute("UPDATE dieter_chat_builds SET status = 'replied' WHERE id = ?", (build,))
+        self.db._commit()
+        self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
+
+    def test_studio_219_a_project_step_queued_for_hours_still_holds_the_report(self):
+        # review 74: a queued project build that waited past STALE_SECONDS let a duplicate report build start
+        report = self.report()
+        build = self.project_build(f"Selected action: finish Studio #{report}.", age=6 * 3600)
+        self.assertIn(f"build {build}", self.builds.report_wait_reason(report, live=False))
+
+    def test_studio_219_a_silent_running_project_step_does_not_hold_the_report(self):
+        report = self.report()
+        self.project_build(f"Selected action: finish Studio #{report}.", status="working",
+                           age=chat_builds.STALE_SECONDS + 60)
+        self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
+
+    def test_studio_219_another_users_project_step_does_not_hold_the_report(self):
+        # review 74: the query wasn't scoped to the report's owner
+        report = self.report()
+        self.project_build(f"Selected action: finish Studio #{report}.", user_id=2)
+        self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
+
+    def test_studio_219_project_step_on_other_work_does_not_hold_a_report(self):
+        report = self.report()
+        self.project_build("Work on project #7. Selected action #3: tidy the recovery notes (PR #590).")
+        self.assertEqual(self.builds.report_wait_reason(report, live=False), "")

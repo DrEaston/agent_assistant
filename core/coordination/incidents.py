@@ -30,15 +30,16 @@ def post_human_action(notifier, user_id, message):
         kind="coordination", push=message.get("severity") in CRITICAL, owner="curtis")
 
 
-def sync(coordination, notifier, user_id, now=None):
+def sync(coordination, notifier, user_id, now=None, away=None):
     """The hourly pass: redeliver or surface unanswered messages as incidents (pushed only when critical), add
-    human-action escalations to his To do, and clear the ones that were answered or recovered."""
+    human-action escalations to his To do, and clear the ones that were answered or recovered. away: agents that
+    can't act right now (Studio #220), so their messages are held rather than raised."""
     now = time.time() if now is None else now
     for key in coordination.answered_notification_keys():
         notifier.done(user_id, key)
     for key in coordination.recovered_human_action_keys():
         notifier.done(user_id, key)
-    for message in coordination.overdue(now):
+    for message in coordination.overdue(now, away=away):
         if message["action"] != "notify_curtis":
             continue
         waited = int((now - message["last_delivered_at"]) / 60)
