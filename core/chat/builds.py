@@ -1776,6 +1776,8 @@ class Builds:
             return False
         if self.codex_paused_until(user_id) or not self._report_may_start(build, lanes.CODEX):
             return False
+        if self._report_dependencies(build.get("report_id")):
+            return False  # its report goes after unfinished reports (Studio #254)
         if build["model"] != "codex" and self.can_run(build, "claude"):
             return False  # the selected policy still assigns this to Claude
         if not self._worker_can_run(build, capabilities):
@@ -1956,9 +1958,10 @@ class Builds:
             now = time.time()
             lease_until = now + self.DUET_LEASE_SECONDS if build.get("lease_token") else build.get("lease_until", 0)
             self._conn().execute(
-                "UPDATE dieter_chat_builds SET updated_at=?,lease_until=? "
+                "UPDATE dieter_chat_builds SET updated_at=?, "
+                "lease_until=CASE WHEN lease_until > 0 THEN ? ELSE lease_until END "
                 "WHERE id=? AND status IN ('starting', 'working')",
-                (now, lease_until, build["id"]))
+                (now, now + self.DUET_LEASE_SECONDS, build["id"]))  # a live attempt renews its lease (#254)
             self._conn().execute("UPDATE dieter_codex_workers SET seen_at=? WHERE worker_id=?",
                                  (now, build["claimed_by_worker"]))
             self.db._commit()

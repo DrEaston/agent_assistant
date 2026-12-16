@@ -1,5 +1,6 @@
 """Deadlock recovery for stale Codex builds and independent reviews (Studio #254)."""
 
+import json
 import time
 from unittest import mock
 
@@ -128,3 +129,58 @@ class Studio254DeadlockTests(_Setup):
     def test_studio_254_alerts_after_thirty_minutes(self):
         self.assertEqual(OVERDUE, 30 * 60)
 
+
+    def test_studio_254_heartbeat_renews_the_lease_so_a_working_build_is_kept(self):
+        self.assertIsNone(self.work("pc")["build"])
+        build = self.start()
+        claimed = self.work("pc")
+        now = time.time()
+        self.db.connect().execute("UPDATE dieter_chat_builds SET lease_until=? WHERE id=?", (now + 5, build["id"]))
+        self.db._commit()
+        self.builds.update(build["id"], status="working", worker_id="pc", attempt=claimed["attempt"])
+        self.assertGreater(self.builds._row(build["id"])["lease_until"], now + 600)
+        self.assertEqual(self.builds.revoke_stale_codex(1, now + 60), [])
+
+    def test_studio_254_closed_pull_request_leaves_the_review_line(self):
+        reviews = PRReviews(self.db)
+        reviews.check(585, "a" * 40, "high", ["x"])
+        reviews.check(579, "b" * 40, "high", ["x"])
+        self.db.connect().execute("UPDATE dieter_pr_risk SET builder_lane='claude'")
+        self.db._commit()
+        allowance = {"availability": "current", "remaining_percent": 90, "reserve_percent": 20,
+                     "review_used_percent": 0, "observed_at": time.time()}
+        task = reviews.claim("codex", "pc/review", allowance, is_open=lambda pr: pr != 585)["task"]
+        self.assertEqual(task["pr"], 579)
+        self.assertEqual([i["pr"] for i in reviews.queue()], [579])
+        self.assertEqual(reviews.drop_closed(reviews.queue(), lambda pr: None)[0]["pr"], 579)
+
+    def test_studio_254_overdue_review_escalates_without_a_push(self):
+        from core.chat import routes
+        posted, pushed = [], []
+
+        class Coord:
+            def __init__(self, db):
+                pass
+
+            def post(self, *args, **kwargs):
+                posted.append(kwargs)
+
+        with mock.patch.dict(routes._setup, {"db": self.db}), \
+                mock.patch("core.coordination.store.CoordinationStore", Coord), \
+                mock.patch("core.notify.store.NotifyStore.post", lambda *a, **k: pushed.append(k), create=True):
+            self.db.connect().execute("INSERT OR REPLACE INTO users (id, email, display_name, password_hash, role, status) "
+                "VALUES (1, 'a@example.com', 'A', 'x', 'admin', 'active')")
+            self.db._commit()
+            routes._review_overdue({"pr": 5, "head_sha": "c" * 40, "reasons": ["x"], "report_id": None})
+        self.assertTrue(posted)
+        self.assertEqual(pushed, [])
+
+    def test_studio_254_report_after_unfinished_report_is_not_claimed(self):
+        self.assertIsNone(self.work("pc")["build"])
+        first, second = self.start(), self.start()
+        conn = self.db.connect()
+        conn.execute("CREATE TABLE IF NOT EXISTS studio_report_order (report_id INTEGER PRIMARY KEY, after_json TEXT)")
+        conn.execute("INSERT INTO studio_report_order VALUES (?,?)",
+                     (self.builds._row(first["id"])["report_id"], json.dumps([self.builds._row(second["id"])["report_id"]])))
+        self.db._commit()
+        self.assertEqual(self.work("pc")["build"], second["id"])
