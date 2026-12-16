@@ -655,6 +655,7 @@ class Builds:
             (user_id, lanes.CLAUDE_DUET, now)).fetchall()
         eligible = [dict(row) for row in candidates
                     if self.report_lane(row["report_id"]) == lanes.CLAUDE_DUET
+                    and self.can_run(dict(row), lanes.CLAUDE_DUET, user_id)
                     and self._report_may_start(dict(row), lanes.CLAUDE_DUET)
                     and not self.claim_blockers(user_id, self._claims_for(dict(row)), exclude=row["id"])]
         # Studio #196: with nothing assigned to Duet, a ready build waiting behind a busy Codex comes to Duet.
@@ -2607,14 +2608,23 @@ class Builds:
         if last is None or last["status"] == "failed":
             return True
         if last["status"] == "stopped":
-            return not last.get("pull_request") or self._pr_for_build(last) in ("merged", "closed")
+            if not last.get("pull_request"):
+                return True
+            if last.get("outcome") == LEASE_LOST and self._pull_request_failed_review(last["pull_request"]):
+                # Its worker went quiet while the PR's current head had failed review. Queue the correction rather
+                # than leave the PR (and its file claims) waiting with nothing fixing it (Studio #219, coord #175).
+                # A build he stopped himself has no outcome and stays stopped.
+                return True
+            return self._pr_for_build(last) in ("merged", "closed")
         if last["status"] != "replied":
             return False
         if self.recent_success_skip(report_id, last):
             return False
         if last.get("outcome") == "blocked_on_report":
+            if last.get("report_state") != self.report_state(report_id, last.get("user_id")):
+                return True  # his answer or a changed request can replace the old dependency
             waiting = [n for n in _ids(last.get("blocked_on")) if not self._report_done(n)]
-            return not waiting or last["updated_at"] <= time.time() - BLOCKED_RETRY_SECONDS
+            return not waiting
         if last.get("outcome") in EMPTY_OUTCOMES:
             user = last.get("user_id")
             if last.get("report_state") == self.report_state(report_id, user):
@@ -2686,7 +2696,9 @@ class Builds:
                                        (int(report_id),)).fetchone()
         except Exception:
             return False
-        return bool(row) and row["status"] in ("done", "watching")
+        # Watching is deliberately unfinished: it is waiting for observation or another piece of work. Treating it
+        # as done wakes every report ordered after it and was the cause of Studio #204's repeated builds (#219).
+        return bool(row) and row["status"] == "done"
 
     def _record_blockers(self, build, blockers):
         """Record the reports a build said it's blocked on as this report's prerequisites ("after"), so the picker
@@ -2731,7 +2743,6 @@ class Builds:
         if self._recent_without_work(project_id) >= EMPTY_PER_HOUR:
             return False  # two finished runs this hour left no branch or pull request: wait (Studio #211)
         if (last and last["status"] == "replied" and last.get("nothing_built")
-                and last["updated_at"] > time.time() - 86400
                 and last.get("project_state") == self.project_state(project_id)):
             return False
         return (not self.failed_twice(project_id=project_id)
@@ -3609,8 +3620,6 @@ class Builds:
 
 EMPTY_OUTCOMES = ("nothing_to_build", "waiting_for_observation", "needs_live_data", "needs_pc_repo", "needs_curtis",
                   "wrong_repo", "merged_duplicate", "blocked_on_report")
-BLOCKED_RETRY_SECONDS = 3600  # a build blocked on another report: retried after an hour at most, or once it's done
-
 BLOCKING = re.compile(r"\bblock(?:ed|s|ing)?\b|\bwait(?:s|ing)?\s+(?:on|for|until)\b|\bdepends?\s+on\b|"
                       r"\bprerequisite\b|\bonce\b.{0,40}\b(?:is|are)\s+(?:live|done|merged|deployed)\b", re.I)
 REPORT_REF = re.compile(r"(?:\bstudio\s+(?:report\s+)?#?|\breport\s+#?|(?<![\w-])(?<!PR )(?<!pr )(?<!request )#)(\d{1,5})\b", re.I)
