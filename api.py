@@ -778,7 +778,7 @@ def passcode_coach_allowed(request):
 RUNNER_PATHS = ("/apps/trainer", "/trainer", "/privacy", "/logout", "/login", "/join/", "/static/", "/favicon.ico")
 PILOT_COMMON_PATHS = ("/logout", "/login", "/join/", "/static/", "/favicon.ico")
 PILOT_APP_PATHS = {
-    "kitchen": ("/apps/recipes", "/api/recipes"),
+    "kitchen": ("/apps/recipes", "/api/recipes", "/kitchen/privacy", "/kitchen/terms"),
     "trainer": ("/apps/trainer", "/trainer"),
 }
 
