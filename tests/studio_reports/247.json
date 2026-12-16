@@ -1,0 +1,11 @@
+{
+  "report": 247,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_247.Studio247Tests.test_studio_247_strict_pace_gate_names_threshold_and_next_time",
+    "tests.test_studio_247.Studio247Tests.test_studio_247_stale_and_unknown_readings_are_distinct",
+    "tests.test_studio_247.Studio247Tests.test_studio_247_write_needs_authorization_and_approvals",
+    "tests.test_studio_247.Studio247Tests.test_studio_247_retry_is_idempotent_and_stale_expectation_conflicts",
+    "tests.test_studio_247.Studio247Tests.test_studio_247_concurrent_same_request_writes_once"
+  ]
+}

@@ -135,6 +135,11 @@ CREATE TABLE IF NOT EXISTS dieter_runner_pause_events (
     source TEXT NOT NULL, expires_at REAL DEFAULT 0, created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS dieter_runner_pause_events_user ON dieter_runner_pause_events (user_id, runner, id);
+CREATE TABLE IF NOT EXISTS dieter_runner_control_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, request_id TEXT NOT NULL,
+    actor TEXT NOT NULL, reason TEXT NOT NULL, source TEXT NOT NULL, changes_json TEXT NOT NULL,
+    created_at REAL NOT NULL, UNIQUE (user_id, request_id)
+);
 CREATE TABLE IF NOT EXISTS dieter_codex_workers (
     worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL, capabilities_json TEXT DEFAULT '{}',
     machine_id TEXT DEFAULT '', slot INTEGER DEFAULT 1, slots INTEGER DEFAULT 1
@@ -334,6 +339,7 @@ class Builds:
         self.pr_state = pr_state or _pr_state
         self.cancel = cancel or _cancel
         self.find_branch = find_branch or _find_branch
+        self._controls_lock = threading.Lock()
         self._ready = False
         self.claims = claims_module.ClaimStore(lambda: self.db.connect(), lambda: self.db._commit())
 
@@ -2409,6 +2415,125 @@ class Builds:
                     "reset_at": reading["reset_at"]}
         except Exception:
             return result
+
+    def codex_runner_state(self, user_id, now=None):
+        """Configured and effective Codex state in one read (Studio #247), from the same settings and admission
+        rules the scheduler uses. Never writes. `gates` lists every remaining reason a second slot is held back,
+        each with a distinct code."""
+        now = float(now or time.time())
+        setting, mode, reserve = self.codex_slots_setting(user_id), self.codex_slot_mode(user_id), self.codex_minimum_reserve(user_id)
+        allowance = self.codex_allowance_summary(user_id, now)
+        gates = []
+        paused = self.codex_paused_until(user_id)
+        if paused:
+            kind = ("manual_hold" if self._manual_pause_until(user_id, "codex") else
+                    "local_hold_or_provider_limit")
+            gates.append({"code": kind, "detail": "Codex is paused for new claims", "next_eligible_at": paused})
+        reading = None
+        try:
+            from core.usage_monitor import UsageMonitor
+            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "openai")
+            weekly = [r for r in rows if r["product"] == "shared_agent_pool" and r["usage_kind"] == "allowance"
+                      and r["period_kind"] == "weekly"]
+            reading = max(weekly, key=lambda r: r["observed_at"]) if weekly else None
+        except Exception:
+            reading = None
+        pace = threshold = None
+        if allowance["current"]:
+            pace = max(0.0, min(100.0, (allowance["reset_at"] - now) * 100 / (7 * 86400)))
+            threshold = pace if mode == "strict_pace" else (allowance["effective_reserve"] if mode == "reserve" else 0)
+            if not allowance["allowed"]:
+                nxt = None
+                if mode == "strict_pace":  # pace falls linearly, so the moment it meets the reading is known
+                    nxt = allowance["reset_at"] - allowance["remaining"] * 7 * 86400 / 100
+                gates.append({"code": "strict_pace" if mode == "strict_pace" else "personal_reserve",
+                              "detail": f"{allowance['remaining']:.0f}% left against a threshold of {threshold:.1f}%",
+                              "next_eligible_at": nxt if nxt and nxt > now else None})
+        else:
+            code = "unknown_reading" if reading is None else "stale_reading"
+            gates.append({"code": code, "detail": allowance["reason"], "next_eligible_at": None})
+        machines = []
+        for machine, slots in sorted(self._live_machines().items()):
+            cap = self.machine_capacity(user_id, machine)
+            machines.append({"machine": machine, "live_slots": len({s[1] for s in slots}),
+                             "reported_slots": cap["reported_slots"], "effective_slots": cap["capacity"],
+                             "limit_reason": cap["limit_reason"]})
+        if not machines:
+            gates.append({"code": "no_worker_checked_in", "detail": "no Codex slot has checked in lately",
+                          "next_eligible_at": None})
+        wanted = setting
+        open_now = allowance["allowed"] and not paused  # a closed second-slot gate leaves exactly one slot
+        honored = all(m["effective_slots"] == (min(wanted, m["live_slots"], m["reported_slots"]) if open_now else 1)
+                      for m in machines)
+        return {"configured": {"slots": setting, "mode": mode, "reserve_percent": reserve},
+                "allowance": {"current": allowance["current"], "remaining_percent": allowance["remaining"],
+                              "pace_percent": pace, "effective_threshold_percent": threshold,
+                              "effective_reserve_percent": allowance["effective_reserve"],
+                              "source_observed_at": reading["observed_at"] if reading else None,
+                              "reset_at": allowance.get("reset_at") or (reading or {}).get("reset_at")},
+                "machines": machines, "gates": gates, "second_slot_open": allowance["allowed"] and not paused,
+                "scheduler_honors_setting": bool(machines) and honored, "checked_at": now,
+                "pause": self.runner_pause_status(user_id, "codex")}
+
+    def change_codex_controls(self, user_id, actor, reason, source, request_id, slots=None, mode=None, reserve=None,
+                              approve_policy=False, approve_reserve=False, expected_slots=None):
+        """Change the slot count, pacing mode or reserve with an audit row, then read the state back (Studio #247).
+        A repeated request_id changes nothing and returns the first result. Mode and reserve changes need their own
+        approval flags; reserve never changes silently and 'always_on' is not offered here."""
+        actor, reason, source, request_id = (str(v or "").strip() for v in (actor, reason, source, request_id))
+        if not (actor and reason and source and request_id):
+            raise ValueError("Actor, reason, source and request_id are required.")
+        if slots is None and mode is None and reserve is None:
+            raise ValueError("Give slots, mode or reserve to change.")
+        conn = self._conn()
+        with self._controls_lock:
+            if conn.execute("SELECT 1 FROM dieter_runner_control_events WHERE user_id=? AND request_id=?",
+                            (user_id, request_id)).fetchone():
+                return dict(self.codex_runner_state(user_id), already_applied=True)
+            if expected_slots is not None and int(expected_slots) != self.codex_slots_setting(user_id):
+                raise ValueError(f"Slots changed to {self.codex_slots_setting(user_id)} since you read it; read again.")
+            changes = {}
+            if slots is not None:
+                changes["slots"] = [self.codex_slots_setting(user_id), self._whole(slots, "slots")]
+            if mode is not None:
+                if mode not in {"strict_pace", "reserve"}:
+                    raise ValueError("Mode is strict_pace or reserve; always_on is not available here.")
+                if mode != self.codex_slot_mode(user_id):
+                    if not approve_policy:
+                        raise ValueError("Changing the pacing mode needs approve_policy after Curtis explicitly agrees.")
+                    changes["mode"] = [self.codex_slot_mode(user_id), mode]
+            if reserve is not None:
+                reserve = self._whole(reserve, "reserve")
+                if not 0 <= reserve <= 100:
+                    raise ValueError("Reserve is 0 to 100%.")
+                if reserve != self.codex_minimum_reserve(user_id):
+                    if not approve_reserve:
+                        raise ValueError("Changing the reserve needs approve_reserve after Curtis explicitly agrees.")
+                    changes["reserve"] = [self.codex_minimum_reserve(user_id), reserve]
+            if "slots" in changes:
+                self.set_codex_slots(user_id, changes["slots"][1])
+            if "mode" in changes or "reserve" in changes:
+                self.set_codex_allowance_policy(user_id, changes.get("mode", [0, self.codex_slot_mode(user_id)])[1],
+                                                changes.get("reserve", [0, self.codex_minimum_reserve(user_id)])[1])
+            conn.execute("INSERT INTO dieter_runner_control_events "
+                         "(user_id,request_id,actor,reason,source,changes_json,created_at) VALUES (?,?,?,?,?,?,?)",
+                         (user_id, request_id, actor, reason, source, json.dumps(changes), time.time()))
+            self.db._commit()
+        state = self.codex_runner_state(user_id)
+        saved = state["configured"]
+        state["applied"] = changes
+        state["persisted_matches"] = all(saved[{"slots": "slots", "mode": "mode", "reserve": "reserve_percent"}[k]] == v[1]
+                                          for k, v in changes.items())
+        return state
+
+    @staticmethod
+    def _whole(value, name):
+        try:
+            if isinstance(value, bool) or int(value) != float(value):
+                raise ValueError
+            return int(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{name} must be a whole number.") from None
 
     def codex_allowance_room(self, user_id):
         """A second slot may work only on a current Codex weekly reading with room: at least as much left as there is

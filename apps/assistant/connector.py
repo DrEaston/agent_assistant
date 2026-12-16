@@ -92,6 +92,29 @@ def runner_pause(args):
         raise ToolError(str(exc)) from None
 
 
+def codex_controls(args):
+    """Read or change Codex slots, pacing mode and reserve, with a verified readback (Studio #247)."""
+    from core.chat import routes as chat_routes
+    from database import get_current_user_id
+
+    user_id = get_current_user_id()
+    if user_id is None:
+        raise ToolError("Sign in to Dieter first.")
+    builds = chat_routes.builds()
+    if (args.get("action") or "read") == "read":
+        return builds.codex_runner_state(user_id)
+    if args.get("authorized") is not True:
+        raise ToolError("Set authorized to true only after Curtis explicitly asks for this change.")
+    try:
+        return builds.change_codex_controls(
+            user_id, connector_app.get() or "authenticated Dieter session", args.get("reason"),
+            args.get("source") or "connector", args.get("request_id"), slots=args.get("slots"),
+            mode=args.get("mode"), reserve=args.get("reserve"), approve_policy=args.get("approve_policy") is True,
+            approve_reserve=args.get("approve_reserve") is True, expected_slots=args.get("expected_slots"))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+
+
 def ask(args):
     project = _board_call(lambda: board().ask(_notify(), args.get("project_id"), args.get("question"), args.get("minutes")))
     return {"asked": True, "project": project["name"],
@@ -567,6 +590,21 @@ def tools():
               "expires_at": {"type": "number", "description": "Unix time; required for set."},
               "reason": {"type": "string"}, "source": {"type": "string"},
               "authorized": {"type": "boolean"}}, ("runner",)),
+        Tool("assistant_codex_controls", "Read or change Codex slots, pacing mode and reserve",
+             "Read: configured and effective Codex state (slots, mode, reserve, allowance reading and its time, "
+             "threshold, each PC's effective slots) and every gate still holding a second slot, with a code "
+             "(strict_pace, personal_reserve, stale_reading, unknown_reading, manual_hold, "
+             "local_hold_or_provider_limit, no_worker_checked_in) and the next eligible time when calculable. "
+             "Write (action set, authorized true only after Curtis explicitly asks): slots 1 or 2; mode "
+             "strict_pace or reserve needs approve_policy; a different reserve needs approve_reserve. request_id "
+             "makes a retry safe; reason and source are logged with the connector as actor. Returns the persisted "
+             "values read back. Never stops running builds, buys credit, or bypasses a provider limit. Pauses use "
+             "assistant_runner_pause.", codex_controls,
+             {"action": {"type": "string", "enum": ["read", "set"]}, "slots": {"type": "integer", "enum": [1, 2]},
+              "expected_slots": {"type": "integer"}, "mode": {"type": "string", "enum": ["strict_pace", "reserve"]},
+              "reserve": {"type": "integer"}, "approve_policy": {"type": "boolean"},
+              "approve_reserve": {"type": "boolean"}, "request_id": {"type": "string"}, "reason": {"type": "string"},
+              "source": {"type": "string"}, "authorized": {"type": "boolean"}}),
         Tool("assistant_report_usage_snapshot", "Report an AI usage reading",
              "Save one live usage reading exactly as the provider shows it. Keep each provider product separate. "
              "For Claude Duet credit use provider anthropic, product claude_duet, usage_kind credit_spend, "
