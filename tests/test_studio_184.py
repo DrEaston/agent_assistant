@@ -63,6 +63,14 @@ class _Setup(unittest.TestCase):
 
 
 class Studio184CheckinTests(_Setup):
+    def setUp(self):
+        super().setUp()
+        # His answers arrive on DAY too: save() reads the clock, and an answer more than 4 days after the question
+        # starts a new check-in, so these tests failed once the real date passed Dec 16, 2026.
+        clock = mock.patch.object(recovery, "time", mock.Mock(time=lambda: at("09:15")))
+        clock.start()
+        self.addCleanup(clock.stop)
+
     def test_studio_184_answered_strava_copy_is_not_asked_again_for_its_coros_copy(self):
         strava_id = self.workout("strava", "21313098128", "06:00", 2400, replaced=True)
         self.runs = [self.recent("21313098128", strava_id, ["tempo"], 160, "tempo")]
