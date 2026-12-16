@@ -3,7 +3,9 @@
 from .runner import load_cases, score
 from .corrections import CorrectionLedger, MockToolReplay
 from .failures import cluster_failures, normalize_failure
+from .replay import ReplayFixture, ReplaySandbox, partition_results, run_shadow
 
 __all__ = ["CorrectionLedger", "MockToolReplay", "cluster_failures", "load_cases",
-           "normalize_failure", "score"]
+           "normalize_failure", "partition_results", "ReplayFixture", "ReplaySandbox",
+           "run_shadow", "score"]
 
