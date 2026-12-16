@@ -2594,49 +2594,73 @@ class Builds:
             "AND COALESCE(w.branch, '') = ''", (int(project_id), time.time() - 3600)).fetchone()["n"]
 
     def report_eligible(self, report_id):
-        """The picker may start this report: not 6 builds on it today, the last two not both failures, nothing of
-        it running, and its last build didn't leave a pull request still waiting to be decided (or one GitHub can't
-        say about). A build that replied with a question is kept out earlier (idle_reports); one that replied with
-        nothing more to decide, or whose pull request has gone in, is picked up again to do the next thing."""
-        if self.failed_twice(report_id=report_id) or self._count("report_id = ?", (int(report_id),)) >= REPORT_PER_DAY:
-            return False
+        """The picker may start this report: report_wait_reason has nothing holding it (Studio #219)."""
+        return not self.report_wait_reason(report_id)
+
+    def report_wait_reason(self, report_id, live=True):
+        """Why the picker won't start this report now, in plain words, or "" when it may (Studio #219).
+
+        report_eligible is this rule's yes or no, so Studio's Now and the picker can't disagree. The picker may start
+        it when: not 6 builds on it today, the last two not both failures, nothing of it running, and its last build
+        didn't leave a pull request still waiting to be decided (or one GitHub can't say about). A build that replied
+        with a question is kept out earlier (idle_reports); one that replied with nothing more to decide, or whose
+        pull request has gone in, is picked up again to do the next thing.
+
+        live=False reads a pull request's state from what Dieter last recorded from GitHub instead of asking GitHub,
+        so Now can show every report's reason without a GitHub call per report; the picker always asks live."""
+        def pr_state(build):
+            return self._pr_for_build(build) if live else (build.get("github_pr_state") or None)
+
+        if self.failed_twice(report_id=report_id):
+            return "its last two builds failed; it waits until you look at it"
+        if self._count("report_id = ?", (int(report_id),)) >= REPORT_PER_DAY:
+            return f"built {REPORT_PER_DAY} times today; it waits until tomorrow"
         last = self._latest_for("report_id", report_id)
         if self._recent_empty("report_id", report_id) >= EMPTY_PER_HOUR:
-            return False
+            return "two runs this hour found nothing to build; it waits an hour"
         if self._running_for_report(report_id):
-            return False  # an older build of it is still going, even if a newer one has replied (Studio #176)
+            return "a build of it is running"  # an older build may still go though a newer one replied (Studio #176)
         if last is None or last["status"] == "failed":
-            return True
+            return ""
+        pr = last.get("pull_request")
         if last["status"] == "stopped":
-            if not last.get("pull_request"):
-                return True
-            if last.get("outcome") == LEASE_LOST and self._pull_request_failed_review(last["pull_request"]):
+            if not pr:
+                return ""
+            if last.get("outcome") == LEASE_LOST and self._pull_request_failed_review(pr):
                 # Its worker went quiet while the PR's current head had failed review. Queue the correction rather
                 # than leave the PR (and its file claims) waiting with nothing fixing it (Studio #219, coord #175).
                 # A build he stopped himself has no outcome and stays stopped.
-                return True
-            return self._pr_for_build(last) in ("merged", "closed")
+                return ""
+            return "" if pr_state(last) in ("merged", "closed") else \
+                f"pull request #{pr} from a stopped build is still open"
         if last["status"] != "replied":
-            return False
-        if self.recent_success_skip(report_id, last):
-            return False
+            return "a build of it is queued or starting"
+        skip = self.recent_success_skip(report_id, last)
+        if skip:
+            return skip
         if last.get("outcome") == "blocked_on_report":
             if last.get("report_state") != self.report_state(report_id, last.get("user_id")):
-                return True  # his answer or a changed request can replace the old dependency
+                return ""  # his answer or a changed request can replace the old dependency
             waiting = [n for n in _ids(last.get("blocked_on")) if not self._report_done(n)]
-            return not waiting
+            return ("waiting on " + ", ".join(f"#{n}" for n in waiting) + " to be done") if waiting else ""
         if last.get("outcome") in EMPTY_OUTCOMES:
             user = last.get("user_id")
             if last.get("report_state") == self.report_state(report_id, user):
-                return False  # same answer as last time: wait for a new answer, request text or capability
-            return True
+                # same answer as last time: wait for a new answer, request text or capability
+                return WAIT_REASONS.get(last["outcome"], "its last build found nothing to do") + \
+                    "; a new note or answer wakes it"
+            return ""
         if last.get("nothing_built"):
-            return False  # it said there's nothing to build (or only a live check is left): don't spend another run
-        if last.get("pull_request"):
-            if self._pull_request_failed_review(last["pull_request"]):
-                return True  # the held PR needs a correction build, not a manual close (Studio #224)
-            return self._pr_for_build(last) in ("merged", "closed")
-        return True
+            return "its last build found nothing to build; a new note or answer wakes it"
+        if pr:
+            if self._pull_request_failed_review(pr):
+                return ""  # the held PR needs a correction build, not a manual close (Studio #224)
+            state = pr_state(last)
+            if state in ("merged", "closed"):
+                return ""
+            return f"pull request #{pr} waits for review or merge" if state == "open" else \
+                f"waiting to hear from GitHub about pull request #{pr}"
+        return ""
 
     def _pull_request_failed_review(self, pull_request):
         """Whether the latest recorded head of an open PR has a failing independent review.
@@ -3620,6 +3644,14 @@ class Builds:
 
 EMPTY_OUTCOMES = ("nothing_to_build", "waiting_for_observation", "needs_live_data", "needs_pc_repo", "needs_curtis",
                   "wrong_repo", "merged_duplicate", "blocked_on_report")
+# What Now says a report waits for when its last build ended this way and nothing has changed since (Studio #219).
+WAIT_REASONS = {"nothing_to_build": "its last build found nothing to build",
+                "waiting_for_observation": "waiting to see the change run live",
+                "needs_live_data": "waiting for live data",
+                "needs_pc_repo": "waiting for a build on your PC",
+                "needs_curtis": "waiting on you",
+                "wrong_repo": "its last build was in the wrong repository",
+                "merged_duplicate": "its work was merged under another report"}
 BLOCKING = re.compile(r"\bblock(?:ed|s|ing)?\b|\bwait(?:s|ing)?\s+(?:on|for|until)\b|\bdepends?\s+on\b|"
                       r"\bprerequisite\b|\bonce\b.{0,40}\b(?:is|are)\s+(?:live|done|merged|deployed)\b", re.I)
 REPORT_REF = re.compile(r"(?:\bstudio\s+(?:report\s+)?#?|\breport\s+#?|(?<![\w-])(?<!PR )(?<!pr )(?<!request )#)(\d{1,5})\b", re.I)

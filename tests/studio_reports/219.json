@@ -12,6 +12,13 @@
     "tests.test_studio_219.WaitingStateTests.test_studio_219_studio_and_picker_agree_that_watching_is_not_done",
     "tests.test_studio_219.WaitingStateTests.test_studio_219_quiet_worker_on_a_failed_review_queues_the_correction",
     "tests.test_studio_219.WaitingStateTests.test_studio_219_stopped_pr_waiting_on_review_is_left_alone",
-    "tests.test_studio_219.WaitingStateTests.test_studio_219_build_curtis_stopped_stays_stopped"
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_build_curtis_stopped_stays_stopped",
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_open_pull_request_gives_a_reason_and_holds_the_report",
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_now_reads_the_recorded_state_without_asking_github",
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_stopped_build_with_open_pr_says_why",
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_blocked_report_names_what_it_waits_on",
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_reason_and_picker_always_agree",
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_now_shows_a_held_report_with_its_reason_not_as_next",
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_now_asks_only_reports_nothing_else_explains"
   ]
 }
