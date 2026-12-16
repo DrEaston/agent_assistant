@@ -330,6 +330,15 @@ def runner_finish(provider: str, build_id: int, body: dict = Body(default={}),
     return build_update(build_id, body, x_dieter_build, x_dieter_worker, x_dieter_attempt)
 
 
+@router.post("/chat/api/runners/{provider}/probe")
+def runner_probe(provider: str, x_dieter_build: str = Header("")):
+    """The updater's preflight on the shared runner path (Studio #249): it proves a new worker's token reaches the same
+    route family its claims use, past sign-in, without recording a check-in or handing out a build."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    return {"ok": True, "slots_setting": builds().codex_slots_wanted()}
+
+
 @router.post("/chat/api/codex/probe")
 def codex_probe(x_dieter_build: str = Header("")):
     """A freshly installed PC worker checks it can reach Dieter before it replaces the old one (Studio #200). Unlike a
