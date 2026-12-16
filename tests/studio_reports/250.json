@@ -1,0 +1,5 @@
+{
+  "report": 250,
+  "kind": "not_behavior",
+  "reason": "This pull request defines the approved implementation plan; report-numbered behavioral coverage is phase 4."
+}
