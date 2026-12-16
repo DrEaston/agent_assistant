@@ -659,6 +659,17 @@ class Studio224BuilderProvenanceTests(_Setup):
         with mock.patch.dict("os.environ", {"DIETER_GITHUB_TOKEN": ""}):
             self.assertIsNone(pr_review_connector._author_providers(702, SHA, mixed))
 
+    def test_studio_224_unknown_workflow_bot_authorship_fails_closed(self):
+        # A GitHub workflow can push code for either provider, so its generic account is not proof of independence.
+        class Client:
+            def get(self, url, **kwargs):
+                if url.endswith("/commits"):
+                    return _Response([{"author": {"login": "github-actions[bot]"}}])
+                return _Response({"head": {"sha": SHA}})
+
+        with mock.patch.dict("os.environ", {"DIETER_GITHUB_TOKEN": "t"}):
+            self.assertIsNone(pr_review_connector._author_providers(702, SHA, Client()))
+
 
 class Studio224ReviewLinkTests(_Setup):
     """ChatGPT's review of PR #526 was filed on #217: a released #217 build's reason said "PR #526"."""
