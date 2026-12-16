@@ -543,10 +543,26 @@ def chain_next(report_id):
     return bool(result.get("started") or result.get("queued"))
 
 
+def _prs_waiting_on_review():
+    """Pull requests whose latest head waits on an independent review (Studio #217). A report whose last build opened
+    one of these has nothing to do until the review comes back, so nothing automatic starts it again: on Dec 16 every
+    Claude Duet check started #217 afresh while its PR #590 waited on review, and each run had nothing to build. A
+    failed review leaves this list, so the correction build still starts."""
+    try:
+        from core.chat import routes as chat_routes
+        from core.coordination.pr_reviews import PRReviews
+
+        return {item["pr"] for item in PRReviews(chat_routes._setup["db"]).queue(100)}
+    except Exception:
+        return set()
+
+
 def ready_reports():
     """Reports Claude could start now, highest priority first, then oldest: New or In progress, not blocked, with no
-    build running or waiting for its turn."""
+    build running or waiting for its turn, and not waiting on an independent review of the pull request its last build
+    opened."""
     out = []
+    reviewing = None
     for r in store().reports("active"):
         if r["status"] not in STARTABLE or r["blocked_by"]:
             continue
@@ -556,6 +572,10 @@ def ready_reports():
         build = state["build"]
         if build and (build["running"] or build["status"] == "queued"):
             continue
+        if build and build.get("status") == "replied" and build.get("pull_request"):
+            reviewing = _prs_waiting_on_review() if reviewing is None else reviewing
+            if build["pull_request"] in reviewing:
+                continue
         out.append(r)
     return sorted(out, key=lambda r: (RANK.get(r.get("priority"), 1), r["id"]))
 

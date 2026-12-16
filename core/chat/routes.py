@@ -819,7 +819,7 @@ def sweep_idle(user_id):
         b.stop_unresponsive(user_id)
         if not b.idle_room(user_id):
             b.drain(user_id)
-            return 0
+            return 1 if b.share_backlog(user_id) else 0  # Studio #217: a full laptop's queue is shared
         from database import reset_current_user_id, set_current_user_id
 
         token = set_current_user_id(user_id)
