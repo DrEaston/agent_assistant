@@ -896,22 +896,33 @@ class Builds:
         try:
             if self.paused_until(user_id) or not self.claude_on_weekly_pace(user_id):
                 return None
-            going = self.running(user_id)
-            if len(going) >= MAX_RUNNING or any(b.get("builder_lane") == lanes.CLAUDE for b in going):
+            if self._claude_lane_full(user_id):
                 return None
+            going = self.running(user_id)
             for build in self._backlog_for(user_id, time.time()):
                 if (not self.can_run(build, lanes.CLAUDE, user_id)
                         or not self._report_may_start(build, lanes.CLAUDE)
                         or self._blocked(build, going)
                         or not self._may_take_backlog(build, lanes.CLAUDE, user_id)):
                     continue
+                # The limits are checked again inside the same statement, so two sweeps at once can't both start
+                # a Claude Code build from the snapshot they took before the loop (ChatGPT's review of #590).
+                now = time.time()
+                fresh = now - STALE_SECONDS
                 changed = self._conn().execute(
                     "UPDATE dieter_chat_builds SET status='starting', model=?, builder_lane=?, created_at=?, "
                     "updated_at=? WHERE id=? AND builder_lane=? AND status='queued' "
-                    "AND COALESCE(claimed_by_worker,'')=''",
-                    (lanes.CLAUDE, lanes.CLAUDE, time.time(), time.time(), build["id"], lanes.CODEX)).rowcount
+                    "AND COALESCE(claimed_by_worker,'')='' "
+                    "AND NOT EXISTS (SELECT 1 FROM dieter_chat_builds o WHERE o.user_id=? AND o.builder_lane=? "
+                    "AND o.status IN ('starting','working') AND o.updated_at>?) "
+                    "AND (SELECT COUNT(*) FROM dieter_chat_builds o WHERE o.user_id=? "
+                    "AND o.status IN ('starting','working') AND o.updated_at>?) < ?",
+                    (lanes.CLAUDE, lanes.CLAUDE, now, now, build["id"], lanes.CODEX,
+                     user_id, lanes.CLAUDE, fresh, user_id, fresh, MAX_RUNNING)).rowcount
                 self.db._commit()
                 if not changed:
+                    if self._claude_lane_full(user_id):
+                        return None  # another sweep started a Claude Code build first
                     continue  # the laptop claimed it first
                 self.add_progress(build["id"], "Moved from Codex's queue to Claude Code: Codex had no free slot for it.")
                 work, _ = self.continue_work("chat", build["chat_id"], build["request"])
@@ -925,6 +936,11 @@ class Builds:
         except Exception as exc:
             print(f"Warning: sharing Codex's queue failed: {exc!r}")
         return None
+
+    def _claude_lane_full(self, user_id):
+        """Studio #217: Claude Code already has a build going, or every build slot is taken."""
+        going = self.running(user_id)
+        return len(going) >= MAX_RUNNING or any(b.get("builder_lane") == lanes.CLAUDE for b in going)
 
     def duet_renew(self, build_id, lease_token, worker_id, progress=""):
         return self.runner_renew(lanes.CLAUDE_DUET, build_id, lease_token, worker_id, progress)

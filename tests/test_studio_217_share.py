@@ -78,6 +78,22 @@ class Studio217ShareTests(unittest.TestCase):
         self.assertEqual(self.sent, [waiting["id"]])
         self.assertIsNone(self.builds.share_backlog(1))  # one Claude Code build at a time
 
+    def test_studio_217_two_sweeps_at_once_start_only_one_claude_code_build(self):
+        self.busy_laptop()
+        _, first = self.waiting("First behind a full laptop")
+        _, second = self.waiting("Second behind a full laptop")
+        real_running = self.builds.running
+        snapshot = real_running(1)  # both sweeps looked before either started anything
+        # Both sweeps checked the limits and each build's gates before either started anything.
+        with mock.patch.object(self.builds, "running", return_value=snapshot), \
+                mock.patch.object(self.builds, "_may_take_backlog", return_value=True):
+            self.assertEqual(self.builds.share_backlog(1), first["id"])
+            self.builds._claude_lane_full = lambda user_id: False  # the second sweep's stale view
+            self.assertIsNone(self.builds.share_backlog(1))
+        self.assertEqual(self.builds._row(second["id"])["builder_lane"], lanes.CODEX)
+        self.assertEqual(self.builds._row(second["id"])["status"], "queued")
+        self.assertEqual(self.sent, [first["id"]])
+
     def test_studio_217_claude_code_leaves_work_the_laptop_can_start_now(self):
         self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True})  # a free slot (Studio #213 holds)
         _, waiting = self.waiting("The laptop has room")
