@@ -585,6 +585,7 @@ class Builds:
             (user_id, lanes.CLAUDE_DUET, now)).fetchall()
         eligible = [dict(row) for row in candidates
                     if self.report_lane(row["report_id"]) == lanes.CLAUDE_DUET
+                    and self.can_run(dict(row), lanes.CLAUDE_DUET, user_id)
                     and self._report_may_start(dict(row), lanes.CLAUDE_DUET)
                     and not self.claim_blockers(user_id, self._claims_for(dict(row)), exclude=row["id"])]
         conn.execute("BEGIN IMMEDIATE")
@@ -1815,7 +1816,7 @@ class Builds:
             return False
         if last.get("outcome") == "blocked_on_report":
             waiting = [n for n in _ids(last.get("blocked_on")) if not self._report_done(n)]
-            return not waiting or last["updated_at"] <= time.time() - BLOCKED_RETRY_SECONDS
+            return not waiting
         if last.get("outcome") in EMPTY_OUTCOMES:
             user = last.get("user_id")
             if last.get("report_state") == self.report_state(report_id, user):
@@ -1845,7 +1846,9 @@ class Builds:
                                        (int(report_id),)).fetchone()
         except Exception:
             return False
-        return bool(row) and row["status"] in ("done", "watching")
+        # Watching is deliberately unfinished: it is waiting for observation or another piece of work. Treating it
+        # as done wakes every report ordered after it and was the cause of Studio #204's repeated builds (#219).
+        return bool(row) and row["status"] == "done"
 
     def _record_blockers(self, build, blockers):
         """Record the reports a build said it's blocked on as this report's prerequisites ("after"), so the picker
@@ -1888,7 +1891,6 @@ class Builds:
         if self._recent_empty("project_id", project_id) >= EMPTY_PER_HOUR:
             return False
         if (last and last["status"] == "replied" and last.get("nothing_built")
-                and last["updated_at"] > time.time() - 86400
                 and last.get("project_state") == self.project_state(project_id)):
             return False
         return (not self.failed_twice(project_id=project_id)
@@ -2619,8 +2621,6 @@ class Builds:
 
 EMPTY_OUTCOMES = ("nothing_to_build", "waiting_for_observation", "needs_live_data", "needs_pc_repo", "needs_curtis",
                   "wrong_repo", "merged_duplicate", "blocked_on_report")
-BLOCKED_RETRY_SECONDS = 3600  # a build blocked on another report: retried after an hour at most, or once it's done
-
 BLOCKING = re.compile(r"\bblock(?:ed|s|ing)?\b|\bwait(?:s|ing)?\s+(?:on|for|until)\b|\bdepends?\s+on\b|"
                       r"\bprerequisite\b|\bonce\b.{0,40}\b(?:is|are)\s+(?:live|done|merged|deployed)\b", re.I)
 REPORT_REF = re.compile(r"(?:\bstudio\s+(?:report\s+)?#?|\breport\s+#?|(?<![\w-])(?<!PR )(?<!pr )(?<!request )#)(\d{1,5})\b", re.I)
