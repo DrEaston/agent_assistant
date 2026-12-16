@@ -102,7 +102,17 @@ def sync_status(args):
     recent = conn.execute("SELECT received_at, aspect_type, status, error FROM tr_strava_events ORDER BY id DESC "
                           "LIMIT 5").fetchall()
     newest = strava.log(routes._state["db"], user, limit=1, allowed_use="ai")
+    # Studio #253: what COROS hasn't brought in yet, and Strava copies waiting for it, so a missing run is explained
+    coros_state = routes.coros_client().status(user)
+    held = [{"started_at_local": r["started_at_local"], "activity_type": r["activity_type"],
+             "held_until": r["strava_held_until"]} for r in routes.sync().held(user)]
     return {"strava_connected": bool(profile.get("strava_refresh_token")),
+            "coros": {"connected": coros_state["connected"], "error": coros_state["error"],
+                      "new_activities_waiting": coros_state["waiting_new"],
+                      "files_used_today": coros_state["used_today"], "files_per_day": coros_state["per_day"],
+                      "daily_limit_frees_at_utc": coros_state["limit_frees_at"],
+                      "history_left": coros_state["history_left"], "last_file_problem": coros_state["last_error"]},
+            "strava_copies_waiting_for_coros": held,
             "live_sync": status["live"], "events_waiting": status["pending"],
             "recent_events": [dict(r) for r in recent],
             "history_import": {"activities_imported": status["history_count"], "finished": status["history_done"]},
