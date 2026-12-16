@@ -6,6 +6,7 @@ forms are still in api.py; move them here when you touch them.
 
 import os
 import re
+import time
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Form, HTTPException, Request
@@ -70,6 +71,34 @@ def usage_records_view(user_id, monitor=None):
         return None
 
 
+def agents_away(user_id, builds=None):
+    """Which agents can't read their coordination inbox right now (Studio #220): {role: until} for a pause with a
+    known end, {role: True} when nobody knows when. Claude and Codex pause on their plan limits; Codex reads its
+    inbox only when a build starts, so with no PC online or every slot busy it can't answer yet. Any reading that
+    fails leaves that agent counted as on, which is today's behaviour."""
+    if builds is None:
+        try:
+            from core.chat import routes as chat_routes
+            builds = chat_routes.builds()
+        except Exception:
+            return {}
+    away, now = {}, time.time()
+    for role, call in (("claude", builds.paused_until), ("codex", builds.codex_paused_until)):
+        try:
+            until = float(call(user_id) or 0)
+        except Exception:
+            continue
+        if until > now:
+            away[role] = until
+    if "codex" not in away:
+        try:
+            if not builds.codex_alive(user_id) or not builds.codex_free_slots(user_id):
+                away["codex"] = True
+        except Exception:
+            pass
+    return away
+
+
 def usage_tick(user_id):
     """Hourly usage and agent-delivery checks that surface on For you and Now."""
     from core.coordination.store import CoordinationStore
@@ -82,7 +111,7 @@ def usage_tick(user_id):
     # Unanswered agent messages are system incidents the agents own (Studio #250): they show on Now and push only
     # when critical. Only an escalation that names what Curtis must do reaches his To do. The coordination record is
     # authoritative; an answered or recovered message leaves both.
-    incidents.sync(CoordinationStore(_db()), notifier, user_id)
+    incidents.sync(CoordinationStore(_db()), notifier, user_id, away=agents_away(user_id))
 
 
 def _usage_view(row):
