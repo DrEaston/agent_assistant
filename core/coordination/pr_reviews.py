@@ -390,10 +390,20 @@ class PRReviews:
 
     def queue(self, limit=20):
         """High-risk head commits with no review yet, oldest first, with who may review them."""
-        rows = self._conn().execute(
+        conn = self._conn()
+        build_columns = {row[1] for row in conn.execute("PRAGMA table_info(dieter_chat_builds)")}
+        # Older test/preview databases can have the pre-#215 builds table. Until GitHub state has been recorded there,
+        # fail open for review rather than hiding a pull request whose state is unknown.
+        state_filter = ""
+        if "github_pr_state" in build_columns:
+            pr_column = "COALESCE(b.github_pr,b.pull_request)" if "github_pr" in build_columns else "b.pull_request"
+            state_filter = (" AND NOT EXISTS (SELECT 1 FROM dieter_chat_builds b WHERE "
+                            f"{pr_column}=r.pr AND b.github_pr_state IN ('merged','closed'))")
+        rows = conn.execute(
             "SELECT r.* FROM dieter_pr_risk r WHERE r.risk='high' AND NOT EXISTS (SELECT 1 FROM dieter_pr_reviews v "
             "WHERE v.pr=r.pr AND v.head_sha=r.head_sha) AND r.created_at = (SELECT MAX(created_at) FROM "
-            "dieter_pr_risk x WHERE x.pr=r.pr) ORDER BY r.created_at LIMIT ?", (max(1, min(int(limit), 100)),))
+            "dieter_pr_risk x WHERE x.pr=r.pr)" + state_filter + " ORDER BY r.created_at LIMIT ?",
+            (max(1, min(int(limit), 100)),))
         out = []
         for row in rows:
             item = self._risk_shape(row)

@@ -483,7 +483,7 @@ def pr_merge_check(payload: dict = Body(default={}), x_dieter_build: str = Heade
 
 
 def _review_overdue(result):
-    """One push to Curtis and one escalation per head commit when no independent review came in 30 minutes."""
+    """One agent-owned escalation per head commit when no independent review came in 30 minutes."""
     pr, sha = result["pr"], result["head_sha"]
     url = f"https://github.com/DrEaston/agent_assistant/pull/{pr}"
     body = (f"Pull request #{pr} is high risk ({'; '.join(result['reasons'])[:300]}) and has waited 30 minutes for an "
@@ -492,13 +492,10 @@ def _review_overdue(result):
     users = [row[0] for row in conn.execute("SELECT id FROM users WHERE role = 'admin'").fetchall()]
     from database import reset_current_user_id, set_current_user_id
     from core.coordination.store import CoordinationStore
-    from core.notify import routes as notify_routes
     for user_id in users:
         token = set_current_user_id(user_id)
         try:
             key = f"pr-review-overdue:{pr}:{sha}"
-            notify_routes.store().post(user_id, "studio", key, f"Pull request #{pr} waits for review", url=url,
-                                       body=body, kind="build-failure", push=True)
             CoordinationStore(_setup["db"]).post(
                 "claude", "all", "escalation", f"Pull request #{pr} waits for independent review", body=body,
                 severity="high", evidence=[url], related_report_id=result.get("report_id"), dedup_key=key,

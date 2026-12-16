@@ -973,6 +973,8 @@ class Builds:
         return True
 
     def _report_may_start(self, build, runner=""):
+        if self._report_dependencies((build or {}).get("report_id")):
+            return False
         assigned = self.pinned_lane((build or {}).get("report_id"))
         if assigned and assigned != runner:
             return False
@@ -1952,9 +1954,11 @@ class Builds:
             if self.fence(build["id"], worker_id, attempt):
                 return False
             now = time.time()
+            lease_until = now + self.DUET_LEASE_SECONDS if build.get("lease_token") else build.get("lease_until", 0)
             self._conn().execute(
-                "UPDATE dieter_chat_builds SET updated_at=? WHERE id=? AND status IN ('starting', 'working')",
-                (now, build["id"]))
+                "UPDATE dieter_chat_builds SET updated_at=?,lease_until=? "
+                "WHERE id=? AND status IN ('starting', 'working')",
+                (now, lease_until, build["id"]))
             self._conn().execute("UPDATE dieter_codex_workers SET seen_at=? WHERE worker_id=?",
                                  (now, build["claimed_by_worker"]))
             self.db._commit()
