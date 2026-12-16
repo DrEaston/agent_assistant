@@ -2608,7 +2608,14 @@ class Builds:
         if last is None or last["status"] == "failed":
             return True
         if last["status"] == "stopped":
-            return not last.get("pull_request") or self._pr_for_build(last) in ("merged", "closed")
+            if not last.get("pull_request"):
+                return True
+            if last.get("outcome") == LEASE_LOST and self._pull_request_failed_review(last["pull_request"]):
+                # Its worker went quiet while the PR's current head had failed review. Queue the correction rather
+                # than leave the PR (and its file claims) waiting with nothing fixing it (Studio #219, coord #175).
+                # A build he stopped himself has no outcome and stays stopped.
+                return True
+            return self._pr_for_build(last) in ("merged", "closed")
         if last["status"] != "replied":
             return False
         if self.recent_success_skip(report_id, last):

@@ -98,6 +98,47 @@ class WaitingStateTests(unittest.TestCase):
         self.studio.answer(question["id"], "Use the route that does not need the prerequisite.")
         self.assertTrue(self.builds.report_eligible(dependent))
 
+    def test_studio_219_studio_and_picker_agree_that_watching_is_not_done(self):
+        prerequisite = self.report("watching")
+        dependent = self.report()
+        self.studio.set_order(dependent, after=[prerequisite])
+        self.assertEqual(self.studio.report(dependent)["blocked_by"], [prerequisite])
+        self.assertFalse(self.builds._report_done(prerequisite))
+
+        self.db.connect().execute("UPDATE app_feedback_reports SET status = 'done' WHERE id = ?", (prerequisite,))
+        self.db._commit()
+        self.assertEqual(self.studio.report(dependent)["blocked_by"], [])
+        self.assertTrue(self.builds._report_done(prerequisite))
+
+    def _stopped_with_pr(self, report, outcome, verdict):
+        from core.coordination import pr_reviews
+        conn = self.db.connect()
+        conn.executescript(pr_reviews.SCHEMA)
+        build = self.start(report)
+        self.builds._set(build["id"], status="stopped", outcome=outcome, pull_request=584)
+        conn.execute("INSERT INTO dieter_pr_risk (pr, head_sha, risk, created_at) VALUES (584, 'abc1234', 'high', ?)",
+                     (time.time(),))
+        if verdict:
+            conn.execute("INSERT INTO dieter_pr_reviews (pr, head_sha, reviewer_role, verdict, created_at) "
+                         "VALUES (584, 'abc1234', 'duet', ?, ?)", (verdict, time.time()))
+        self.db._commit()
+        return build
+
+    def test_studio_219_quiet_worker_on_a_failed_review_queues_the_correction(self):
+        report = self.report("in_progress")
+        self._stopped_with_pr(report, chat_builds.LEASE_LOST, "fail")
+        self.assertTrue(self.builds.report_eligible(report))
+
+    def test_studio_219_stopped_pr_waiting_on_review_is_left_alone(self):
+        report = self.report("in_progress")
+        self._stopped_with_pr(report, chat_builds.LEASE_LOST, None)
+        self.assertFalse(self.builds.report_eligible(report))
+
+    def test_studio_219_build_curtis_stopped_stays_stopped(self):
+        report = self.report("in_progress")
+        self._stopped_with_pr(report, "", "fail")
+        self.assertFalse(self.builds.report_eligible(report))
+
     def test_studio_219_next_phase_ready_is_immediately_eligible(self):
         report = self.report()
         build = self.start(report)

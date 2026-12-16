@@ -8,6 +8,10 @@
     "tests.test_studio_219.WaitingStateTests.test_studio_219_answer_wakes_blocked_report",
     "tests.test_studio_219.WaitingStateTests.test_studio_219_next_phase_ready_is_immediately_eligible",
     "tests.test_studio_219.WaitingStateTests.test_studio_219_unchanged_project_wait_has_no_daily_retry",
-    "tests.test_studio_219.WaitingStateTests.test_studio_219_duet_cannot_claim_pc_work"
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_duet_cannot_claim_pc_work",
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_studio_and_picker_agree_that_watching_is_not_done",
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_quiet_worker_on_a_failed_review_queues_the_correction",
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_stopped_pr_waiting_on_review_is_left_alone",
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_build_curtis_stopped_stays_stopped"
   ]
 }
