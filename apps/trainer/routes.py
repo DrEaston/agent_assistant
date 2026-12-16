@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import activity_history, analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, race_result, recovery, rides, runpage, sessions, shoes, speed, strava, zepp
+from . import activity_history, analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, race_result, recovery, rides, runpage, sessions, shoes, speed, sprint_load, strava, zepp
 from .manifest import APP
 
 _state = {"db": None}
@@ -118,7 +118,17 @@ def tick(user_id):
             s.process(10)
     except Exception as exc:
         print(f"Warning: Trainer tick couldn't requeue runs: {exc!r}")
+    score_sprint_load(user_id)
     check_in()
+
+
+def score_sprint_load(user_id):
+    """Studio #256: a new watch run gets its sprint load on the clock, not only when a tool asks for it."""
+    try:
+        return sprint_load.refresh(_state["db"], user_id)
+    except Exception as exc:
+        print(f"Warning: Trainer couldn't score sprint load for user {user_id}: {exc!r}")
+        return None
 
 
 def coros_clock_tick(budget_seconds=60, monotonic=time.monotonic):
@@ -134,6 +144,7 @@ def coros_clock_tick(budget_seconds=60, monotonic=time.monotonic):
             client.sync(user_id, force=True)
             sync().release_held(user_id)
             checked += 1
+            score_sprint_load(user_id)
         except Exception as exc:
             print(f"Warning: Trainer clock couldn't check COROS for user {user_id}: {exc!r}")
         finally:
