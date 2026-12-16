@@ -2597,6 +2597,14 @@ class Builds:
         """The picker may start this report: report_wait_reason has nothing holding it (Studio #219)."""
         return not self.report_wait_reason(report_id)
 
+    def _project_build_naming(self, report_id):
+        """Id of a live project build whose step names this Studio report, or None (Studio #219)."""
+        rows = self._conn().execute(
+            "SELECT id, request FROM dieter_chat_builds WHERE project_id IS NOT NULL AND report_id IS NULL "
+            "AND status IN ('queued', 'starting', 'working') AND updated_at > ? ORDER BY id",
+            (time.time() - STALE_SECONDS,)).fetchall()
+        return next((r["id"] for r in rows if int(report_id) in studio_refs(r["request"])), None)
+
     def report_wait_reason(self, report_id, live=True):
         """Why the picker won't start this report now, in plain words, or "" when it may (Studio #219).
 
@@ -2620,6 +2628,9 @@ class Builds:
             return "two runs this hour found nothing to build; it waits an hour"
         if self._running_for_report(report_id):
             return "a build of it is running"  # an older build may still go though a newer one replied (Studio #176)
+        project_build = self._project_build_naming(report_id)
+        if project_build:
+            return f"a project step (build {project_build}) is already doing its work"
         if last is None or last["status"] == "failed":
             return ""
         pr = last.get("pull_request")
@@ -3645,6 +3656,15 @@ class Builds:
 EMPTY_OUTCOMES = ("nothing_to_build", "waiting_for_observation", "needs_live_data", "needs_pc_repo", "needs_curtis",
                   "wrong_repo", "merged_duplicate", "blocked_on_report")
 # What Now says a report waits for when its last build ended this way and nothing has changed since (Studio #219).
+_STUDIO_REF = re.compile(r"\b(?:studio(?:\s+report)?|report)\s*#\s*(\d{1,6})\b", re.I)
+
+
+def studio_refs(text):
+    """Studio report numbers a project's step names ("Studio #219", "report #219"): that step is the report's work,
+    so the two are never both queued (Studio #219)."""
+    return {int(n) for n in _STUDIO_REF.findall(str(text or ""))}
+
+
 WAIT_REASONS = {"nothing_to_build": "its last build found nothing to build",
                 "waiting_for_observation": "waiting to see the change run live",
                 "needs_live_data": "waiting for live data",

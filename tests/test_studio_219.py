@@ -251,3 +251,48 @@ class WaitingStateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProjectAndReportDedupeTests(unittest.TestCase):
+    """Step 2 of #219's plan: a project step and a Studio report for the same work aren't both queued."""
+
+    setUp, tearDown, report = WaitingStateTests.setUp, WaitingStateTests.tearDown, WaitingStateTests.report
+
+    def project_build(self, request, status="queued"):
+        now = time.time()
+        cur = self.builds._conn().execute(
+            "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, project_id) "
+            "VALUES (?, 1, ?, ?, ?, ?, 7)", (self.chats.create("project")["id"], request, status, now, now))
+        self.db._commit()
+        return cur.lastrowid
+
+    def test_studio_219_a_step_names_reports_only_by_studio_or_report_number(self):
+        self.assertEqual(chat_builds.studio_refs("Finish Studio #219, then report #12"), {219, 12})
+        self.assertEqual(chat_builds.studio_refs("Studio report # 30"), {30})
+        self.assertEqual(chat_builds.studio_refs("Merge PR #590 and issue #4"), set())
+
+    def test_studio_219_project_step_naming_an_open_report_waits_for_it(self):
+        from apps.assistant import project_builds
+
+        projects = [{"id": 1, "note": "Build Studio #219's next phase"},
+                    {"id": 2, "note": "Write the recovery summary"},
+                    {"id": 3, "note": "Check report #12 once it ships"}]
+        kept, held = project_builds.without_studio_work(projects, open_report_ids=[219])
+        self.assertEqual([p["id"] for p in kept], [2, 3])  # #12 isn't open, so its project goes ahead
+        self.assertIn("Studio #219", held[1])
+
+    def test_studio_219_report_waits_while_a_project_step_does_its_work(self):
+        report = self.report()
+        build = self.project_build(f"Work on project #7. Selected action #3: finish Studio #{report}.")
+        reason = self.builds.report_wait_reason(report, live=False)
+        self.assertIn(f"build {build}", reason)
+        self.assertFalse(self.builds.report_eligible(report))
+
+        self.db.connect().execute("UPDATE dieter_chat_builds SET status = 'replied' WHERE id = ?", (build,))
+        self.db._commit()
+        self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
+
+    def test_studio_219_project_step_on_other_work_does_not_hold_a_report(self):
+        report = self.report()
+        self.project_build("Work on project #7. Selected action #3: tidy the recovery notes (PR #590).")
+        self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
