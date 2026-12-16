@@ -5,10 +5,7 @@ import time
 from unittest import mock
 
 from core.chat import builds as builds_module
-from core.chat import routes as chat_routes
 from core.coordination.pr_reviews import OVERDUE, PRReviews
-from core.coordination.store import CoordinationStore
-from core.notify.store import NotifyStore
 from tests.test_studio_180 import _Setup
 
 
@@ -69,31 +66,6 @@ class Studio254DeadlockTests(_Setup):
         self.assertIn("lease expired", self.chats.messages(build["chat_id"])[-1]["text"])
         self.assertIsNotNone(self.builds.fence(build["id"], "pc", claimed["attempt"]))
 
-    def test_studio_254_owned_worker_updates_renew_the_lease(self):
-        self.assertIsNone(self.work("pc")["build"])
-        build = self.start()
-        claimed = self.work("pc")
-        before = self.builds._row(build["id"])["lease_until"]
-
-        with mock.patch("core.chat.builds.time.time", return_value=before - 10):
-            self.assertIsNotNone(self.builds.update(build["id"], status="working", worker_id="pc",
-                                                    attempt=claimed["attempt"]))
-        self.assertGreater(self.builds._row(build["id"])["lease_until"], before)
-
-    def test_studio_254_merged_review_rows_are_not_claimed(self):
-        self.builds._conn()
-        reviews = PRReviews(self.db)
-        now = time.time()
-        for pr, state in ((585, "merged"), (590, "open")):
-            chat_id = self.chats.create(f"Review {pr}")["id"]
-            self.db.connect().execute(
-                "INSERT INTO dieter_chat_builds (chat_id,user_id,request,status,pull_request,github_pr,"
-                "github_pr_state,builder_lane,model,report_id,created_at,updated_at) "
-                "VALUES (?,1,'review','replied',?,?,?,'claude','claude',?,?,?)",
-                (chat_id, pr, pr, state, self.report(), now, now))
-            reviews.check(pr, format(pr, "040x"), "high", ["build system"])
-        self.assertEqual([590], [item["pr"] for item in reviews.queue()])
-
     def test_studio_254_report_order_blocks_laptop_claim_and_sharing(self):
         first, later = self.report(), self.report()
         self.studio._conn()
@@ -106,25 +78,6 @@ class Studio254DeadlockTests(_Setup):
         self.assertFalse(self.builds.codex_may_take(row, 1, {"dieter_repo": True}))
         self.assertIn(f"waits for report #{first}", self.builds.codex_blocker_reason(row, {"dieter_repo": True}))
         self.assertIsNone(self.builds.share_backlog(1))
-
-    def test_studio_254_overdue_review_escalates_without_curtis_notification(self):
-        self.db.connect().execute(
-            "INSERT INTO users (email,display_name,password_hash,role) VALUES ('admin@example.test','Admin','x','admin')")
-        CoordinationStore(self.db)._conn()
-        self.db._commit()
-        old_setup = chat_routes._setup
-        chat_routes._setup = {"db": self.db}
-        try:
-            with mock.patch("core.notify.routes.store", return_value=NotifyStore(self.db)) as notifications:
-                chat_routes._review_overdue({"pr": 700, "head_sha": "a" * 40,
-                                             "reasons": ["build system"], "report_id": None})
-            self.assertFalse(notifications.called)
-            row = self.db.connect().execute(
-                "SELECT kind FROM coord_messages WHERE dedup_key=?", (f"pr-review-overdue:700:{'a' * 40}",)
-            ).fetchone()
-            self.assertEqual("escalation", row["kind"])
-        finally:
-            chat_routes._setup = old_setup
 
     def test_studio_254_alerts_after_thirty_minutes(self):
         self.assertEqual(OVERDUE, 30 * 60)

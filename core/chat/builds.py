@@ -1776,8 +1776,6 @@ class Builds:
             return False
         if self.codex_paused_until(user_id) or not self._report_may_start(build, lanes.CODEX):
             return False
-        if self._report_dependencies(build.get("report_id")):
-            return False  # its report goes after unfinished reports (Studio #254)
         if build["model"] != "codex" and self.can_run(build, "claude"):
             return False  # the selected policy still assigns this to Claude
         if not self._worker_can_run(build, capabilities):
