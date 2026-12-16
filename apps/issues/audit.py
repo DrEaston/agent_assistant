@@ -180,6 +180,46 @@ def idle_runners(db, user_id, now, builds=None):
     return found
 
 
+STALE_WORKER_MINUTES = 15  # setting runner_stale_minutes changes it (Studio #217)
+
+
+def stale_worker(db, user_id, now, builds=None):
+    """Studio #217 (the Dec 15 laptop outage): the Codex worker has stopped checking in while builds wait on its lane.
+    Says how long it has been quiet, how many builds wait, and how many another runner could take: the Duet spill and
+    the Claude drain move those once their report's lane isn't one Curtis chose. A paused Codex isn't silent."""
+    if builds is None:
+        return []
+    from core.chat import lanes
+    try:
+        minutes = max(1, int(float(builds.setting(user_id, "runner_stale_minutes", "") or STALE_WORKER_MINUTES)))
+    except ValueError:
+        minutes = STALE_WORKER_MINUTES
+    seen = float((builds.codex_status(user_id) or {}).get("last_checkin") or 0)
+    if not seen or now - seen < minutes * 60 or builds.codex_paused_until(user_id):
+        return []
+    rows = [dict(r) for r in db.connect().execute(
+        "SELECT * FROM dieter_chat_builds WHERE user_id=? AND status='queued' AND builder_lane=? ORDER BY rank, id",
+        (user_id, lanes.CODEX)).fetchall()]
+    if not rows:
+        return []
+    movable = 0
+    for b in rows:
+        if builds.pinned_lane(b.get("report_id")) == lanes.CODEX:
+            continue
+        try:
+            if any(builds.can_run(b, runner, user_id) for runner in (lanes.CLAUDE_DUET, lanes.CLAUDE)):
+                movable += 1
+        except Exception:
+            continue
+    quiet = int((now - seen) // 60)
+    text = (f"The Codex worker hasn't checked in for {quiet} min, and {_builds(len(rows))} wait on its lane.")
+    if movable:
+        text += f" {movable} of them can go to another runner."
+    else:
+        text += " None of them can go to another runner, so they wait for the laptop."
+    return [_finding("stale_worker", text)]
+
+
 def _builds(n):
     return f"{n} build{'s' if n != 1 else ''}"
 
@@ -190,6 +230,7 @@ CHECKS = (
     ("repeat_builds", "Repeat builds", repeat_builds),
     ("old_escalations", "Escalations", old_escalations),
     ("idle_runners", "Idle runners", idle_runners),
+    ("stale_worker", "Silent workers", stale_worker),
 )
 
 
@@ -200,7 +241,7 @@ def run(db, user_id, now=None, builds=None):
     findings = []
     for key, name, check in CHECKS:
         try:
-            if check is idle_runners:
+            if check in (idle_runners, stale_worker):
                 findings += check(db, user_id, now, builds=builds)
             else:
                 findings += check(db, user_id, now)

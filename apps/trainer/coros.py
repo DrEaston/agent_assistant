@@ -48,6 +48,7 @@ RECENT_DAYS = 14          # each pass lists this far back (querySportRecords has
 HISTORY_WINDOW = 30       # listed a month at a time, one older month per pass
 HISTORY_EMPTY_WINDOWS = 12  # a quiet year is a safe provider-history boundary for this running app
 HISTORY_PER_PASS = 10     # files per pass while the past is coming in (COROS allows 50 a day)
+NEW_RESERVE = 10          # of the 50, kept for new activities: the past never takes them (Studio #253)
 PASS_EVERY = 10 * 60      # seconds between passes when Trainer or Today opens (COROS has no push)
 FIT_SPORTS = {1: "Run", 2: "Ride", 5: "Swim", 10: "WeightTraining", 11: "Walk", 17: "Hike"}  # FIT sport -> type
 
@@ -221,6 +222,12 @@ def records(payload):
     return out
 
 
+def _label_order(label):
+    """COROS labelIds grow with time; compare them as numbers when they are numbers."""
+    text = str(label or "")
+    return (1, int(text)) if text.isdigit() else (0, 0)
+
+
 def _start_text(start):
     """COROS dates arrive as yyyyMMdd, unix seconds or ISO text: (day 'YYYY-MM-DD', started_at text)."""
     if start is None:
@@ -270,6 +277,7 @@ class Coros:
         self.db, self.blobs, self.mcp_url = db, blobs, mcp_url
         self.call = call or http
         self._ready = False
+        self.last_labels = []   # labelIds in the last list_window answer (Studio #253)
 
     def _conn(self):
         conn = self.db.connect()
@@ -540,6 +548,7 @@ class Coros:
         # What COROS sent, kept so the Log page can show it (its exact shape isn't documented)
         self.put(f"last_list_{user_id}", json.dumps(result, default=str)[:6000])
         conn, found = self._conn(), records(tool_payload(result))
+        self.last_labels = [r["label_id"] for r in found]
         for r in found:
             day, started = _start_text(r["start"])
             conn.execute(
@@ -621,11 +630,17 @@ class Coros:
         today = today or date.today()
         self._ensure_history(user_id, today)
         self.list_window(user_id, today - timedelta(days=RECENT_DAYS), today)
+        recent = set(self.last_labels)
+        self.put(f"recent_labels_{user_id}", json.dumps(sorted(recent)))
         history = self.history_left(user_id)
         if history:
             self._list_history(user_id)
             limit = max(limit, HISTORY_PER_PASS)
-        room = min(limit, FIT_PER_DAY - self.used_today(user_id))
+        used = self.used_today(user_id)
+        room = min(limit, FIT_PER_DAY - used)
+        # Studio #253: the past may use the daily files only down to NEW_RESERVE, so a run he did today is never
+        # stuck behind last year's (Dec 15 the past took all 50 by 18:15 UTC and that afternoon's run waited).
+        history_room = min(room, FIT_PER_DAY - NEW_RESERVE - used)
         conn = self._conn()
         # unknown list dates are eligible: the FIT timestamp is authoritative. So are ones read before a bad local
         # offset was caught (started_at in 1989): reading the saved file again puts them on the right day.
@@ -634,8 +649,15 @@ class Coros:
             "(fit_at = '' OR started_at = '' OR day = '' OR started_at < '2000') "
             "ORDER BY CASE WHEN day = '' THEN 0 WHEN day >= ? THEN 1 ELSE 2 END, day DESC",
             (user_id, cutoff[:10])).fetchall()
+        # What the last two weeks' list holds goes first, newest label first: a list date read out of COROS's text
+        # can be wrong (Dec 15's run was listed as Dec 2), so it never decides what waits.
+        new = sorted((r for r in rows if r["label_id"] in recent), key=lambda r: _label_order(r["label_id"]),
+                     reverse=True)
+        past = [r for r in rows if r["label_id"] not in recent]
+        chosen = new[:max(0, room)]
+        chosen += past[:max(0, min(room - len(chosen), history_room - len(chosen)))]
         added = 0
-        for row in rows[:max(0, room)]:
+        for row in chosen:
             try:
                 run = self._saved_run(row) if row["fit_key"] else self._download(user_id, row)
                 if run is None:
@@ -706,6 +728,7 @@ class Coros:
             "FROM tr_coros_activities WHERE user_id = ?", (user_id,)).fetchone()
         last_error = conn.execute("SELECT fit_error FROM tr_coros_activities WHERE user_id = ? AND fit_error != '' "
                                   "ORDER BY fit_at DESC LIMIT 1", (user_id,)).fetchone()
+        waiting = self.waiting(user_id)
         return {"connected": bool(row), "connected_at": (row or {}).get("connected_at", ""),
                 "error": (row or {}).get("error", ""), "found": counts["found"] or 0, "saved": counts["saved"] or 0,
                 "failed": counts["failed"] or 0, "runs": counts["runs"] or 0, "oldest": counts["oldest"] or "",
@@ -716,7 +739,27 @@ class Coros:
                 "history_completed_at": self.get(f"history_completed_at_{user_id}"),
                 "history_pause": self.get(f"history_pause_{user_id}"),
                 "last_list": self.get(f"last_list_{user_id}"),
-                "last_error": last_error["fit_error"] if last_error else ""}
+                "last_error": last_error["fit_error"] if last_error else "",
+                "waiting_new": waiting["count"], "limit_frees_at": waiting["frees_at"]}
+
+    def waiting(self, user_id):
+        """Studio #253: new activities (in the last two weeks' list) whose file isn't read yet, and, when COROS's daily
+        files are used up, when the next one frees (UTC, '' otherwise)."""
+        try:
+            recent = set(json.loads(self.get(f"recent_labels_{user_id}") or "[]"))
+        except ValueError:
+            recent = set()
+        rows = self._conn().execute("SELECT label_id FROM tr_coros_activities WHERE user_id = ? AND fit_at = '' AND "
+                                    "fit_error = ''", (user_id,)).fetchall()
+        count = sum(1 for r in rows if r["label_id"] in recent)
+        frees_at = ""
+        if count and self.used_today(user_id) >= FIT_PER_DAY - NEW_RESERVE:
+            since = (datetime.utcnow() - timedelta(hours=24)).isoformat(timespec="seconds")
+            oldest = self._conn().execute("SELECT MIN(fit_at) FROM tr_coros_activities WHERE user_id = ? AND "
+                                          "fit_at >= ?", (user_id, since)).fetchone()[0]
+            if oldest and self.used_today(user_id) >= FIT_PER_DAY:
+                frees_at = (datetime.fromisoformat(oldest) + timedelta(hours=24)).isoformat(timespec="seconds")
+        return {"count": count, "frees_at": frees_at}
 
     def added(self, user_id):
         return self.db.connect().execute("SELECT COUNT(*) FROM trainer_imported_workouts WHERE user_id = ? AND "

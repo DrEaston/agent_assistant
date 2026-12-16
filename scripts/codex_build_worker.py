@@ -32,6 +32,7 @@ Dieter's repository is reachable. It prints and logs "self-test: ok" or the firs
 the log says "alive" once an hour, so a quiet log means a quiet queue, not a dead worker.
 """
 
+import hashlib
 import json
 import os
 import queue
@@ -51,6 +52,7 @@ REPO = os.environ.get("DIETER_REPO", "DrEaston/agent_assistant")
 HOME = Path(os.environ.get("DIETER_WORKER_HOME") or
             Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "Dieter")
 CLONE = HOME / "codex-clone"
+REVIEW_CLONE = HOME / "codex-review-clone"
 LOG = HOME / "codex-worker.log"
 INSTANCE_PORT = 47653  # localhost-only guard; a listening socket lives for the worker process's lifetime
 SCRIPT = ".github/scripts/dieter_chat.py"
@@ -66,7 +68,13 @@ RAW_WORKER = f"https://raw.githubusercontent.com/{REPO}/main/scripts/codex_build
 PROBE_SECONDS = 180  # how long a new worker file has to reach Dieter before the old one stays (Studio #200)
 DRAINING = threading.Event()  # an update waits: slots take no new builds until every build is done
 WANTED = {"slots": None}  # the slots setting from the last check-in
-REJECTED = set()  # worker files that failed their probe; not tried again until main changes
+REJECTED = set()  # sha256 of worker files that failed their probe or their check-ins; not tried again (Studio #249)
+REJECTED_FILE_NAME = "codex-worker-rejected"  # the same list, kept on disk so a restart doesn't forget it
+TRIAL_FILE_NAME = "codex-worker-trial"  # a just-installed worker file, on trial until its first good check-in
+ROLLBACK_AFTER = 5 * 60  # seconds of failing check-ins after an update before going back to .prev (Studio #249)
+ROLLBACK_FAILURES = 3  # ...and at least this many failures in a row
+CHECKINS = {"failures": 0, "first_failure": 0.0}
+CHECKIN_LOCK = threading.Lock()
 
 
 def log(line):
@@ -165,6 +173,86 @@ def checkin(slot=None):
     note_slots_setting(got.get("slots_setting"))
     return (int(got["build"]) if got.get("build") else None), str(got.get("repo") or ""), \
         str(got.get("local_repo") or ""), str(got.get("attempt") or "")[:100]
+
+
+def review_api(action, body):
+    req = urllib.request.Request(f"{DIETER}/chat/api/runners/codex/reviews/{action}", method="POST",
+                                 data=json.dumps(body).encode(),
+                                 headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
+                                          "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as response:
+        return json.loads(response.read() or b"{}")
+
+
+REVIEW_RENEW_SECONDS = 5 * 60  # well inside the 15-minute review lease
+
+
+def _review_renewer(task, worker, stop, every=REVIEW_RENEW_SECONDS):
+    """Renew the review lease while the agent runs, so a slow review isn't handed to a second reviewer."""
+    body = {"pr": int(task["pr"]), "head_sha": str(task["head_sha"]), "worker_id": worker,
+            "lease_token": task["lease_token"]}
+    while not stop.wait(every):
+        try:
+            if not review_api("renew", body).get("renewed"):
+                log(f"review #{body['pr']}: lease renewal refused")
+                return
+        except Exception as exc:
+            log(f"review #{body['pr']}: lease renewal failed: {type(exc).__name__}")
+
+
+def review_once(runner=None, renew_every=REVIEW_RENEW_SECONDS):
+    """Use the provider's independent review lease without occupying either coding slot. A clean exit counts only
+    when Dieter has the review of that exact head; otherwise the task goes back for a retry."""
+    runner = runner or run
+    if not os.environ.get("DIETER_DEVICE_TOKEN"):
+        return False
+    worker = worker_id() + "/review"
+    claimed = review_api("claim", {"worker_id": worker})
+    task = claimed.get("task")
+    if not task:
+        return False
+    pr, head = int(task["pr"]), str(task["head_sha"])
+    lease = {"pr": pr, "head_sha": head, "worker_id": worker, "lease_token": task["lease_token"]}
+    prompt = f"""Independently review pull request #{pr} at exact head {head} in DrEaston/agent_assistant.
+Inspect the diff and relevant tests with gh. Do not edit, push, merge, or review another head. Use Dieter's
+pr_review_submit tool as role codex with worker_id {worker}, verdict pass or fail, what you checked,
+and concise evidence-based notes. A pass means this exact head is safe and correct; report any finding as fail."""
+    stop = threading.Event()
+    threading.Thread(target=_review_renewer, args=(task, worker, stop, renew_every), daemon=True,
+                     name=f"codex-review-renew-{pr}").start()
+    try:
+        if not (REVIEW_CLONE / ".git").exists():
+            REVIEW_CLONE.parent.mkdir(parents=True, exist_ok=True)
+            cloned = runner(["git", "clone", f"https://github.com/{REPO}.git", str(REVIEW_CLONE)], HOME,
+                            timeout=10 * 60)
+            if cloned.returncode:
+                raise RuntimeError("review clone failed")
+        runner(["git", "fetch", "origin", "main"], REVIEW_CLONE, timeout=5 * 60)
+        result = runner(codex_command(REVIEW_CLONE), REVIEW_CLONE, input=prompt, timeout=14 * 60)
+        stop.set()
+        if result.returncode:
+            review_api("release", dict(lease, error="review agent failed"))
+            log(f"review #{pr}: agent failed")
+        elif review_api("finish", lease).get("recorded"):
+            log(f"review #{pr}: submitted")
+        else:
+            log(f"review #{pr}: agent exited without recording a review; released for retry")
+    except Exception as exc:
+        stop.set()
+        review_api("release", dict(lease, error=type(exc).__name__))
+        log(f"review #{pr}: {type(exc).__name__}")
+    finally:
+        stop.set()
+    return True
+
+
+def review_loop(stop, pause=60):
+    while not stop.is_set():
+        try:
+            review_once()
+        except Exception as exc:
+            log(f"review check-in failed: {type(exc).__name__}")
+        stop.wait(pause)
 
 
 MODEL_LINE = re.compile(r"^\s*model:\s*([A-Za-z0-9][A-Za-z0-9._:/-]{0,59})\s*$", re.MULTILINE)
@@ -744,6 +832,35 @@ def active_build_exists():
     return any(HOME.glob("codex-worker-build-active*"))
 
 
+def file_hash(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def rejected(text):
+    """True for a worker file that failed its probe or its check-ins on this PC (Studio #249)."""
+    digest = file_hash(text)
+    if digest in REJECTED:
+        return True
+    try:
+        return digest in (HOME / REJECTED_FILE_NAME).read_text(encoding="utf-8").split()
+    except OSError:
+        return False
+
+
+def reject(text):
+    """Never install this worker file again, even after a restart. Keeps the last 20."""
+    digest = file_hash(text)
+    REJECTED.add(digest)
+    path = HOME / REJECTED_FILE_NAME
+    try:
+        kept = path.read_text(encoding="utf-8").split() if path.exists() else []
+        kept = [d for d in kept if d != digest][-19:] + [digest]
+        HOME.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def self_update(runner=run, clone=None, installed=None):
     """Install origin/main's worker between builds. The caller restarts after an update. The new file replaces the
     old one only once it has reached Dieter (`--probe`, Studio #200); the old one is kept beside it as `.prev`."""
@@ -760,7 +877,7 @@ def self_update(runner=run, clone=None, installed=None):
         fresh = result.stdout or ""
         if result.returncode or not fresh.strip() or fresh == installed.read_text(encoding="utf-8"):
             return "current" if not result.returncode else "failed"
-        if hash(fresh) in REJECTED:
+        if rejected(fresh):
             return "rejected"
         replacement = installed.with_suffix(installed.suffix + ".new")
         replacement.write_text(fresh, encoding="utf-8")
@@ -769,11 +886,14 @@ def self_update(runner=run, clone=None, installed=None):
         except Exception:
             probed = 1  # it didn't answer in time
         if probed:
-            REJECTED.add(hash(fresh))
+            reject(fresh)
             replacement.unlink(missing_ok=True)
             return "rejected"
         shutil.copyfile(installed, installed.with_suffix(installed.suffix + ".prev"))
         os.replace(replacement, installed)
+        # On trial until it checks in (Studio #249): if its check-ins keep failing, it goes back to .prev by itself.
+        (HOME / TRIAL_FILE_NAME).write_text(json.dumps({"since": time.time(), "sha256": file_hash(fresh)}),
+                                            encoding="utf-8")
         return "updated"
     except Exception:
         return "failed"
@@ -789,7 +909,7 @@ def code_waiting(installed=None, fetch=None):
                 fresh = r.read().decode("utf-8")
         else:
             fresh = fetch()
-        return bool(fresh.strip()) and fresh != installed.read_text(encoding="utf-8") and hash(fresh) not in REJECTED
+        return bool(fresh.strip()) and fresh != installed.read_text(encoding="utf-8") and not rejected(fresh)
     except Exception:
         return False
 
@@ -811,7 +931,7 @@ def apply_updates(clone=None, code=True, update=None, restart=None):
         if got == "updated":
             changed.append("worker updated from main")
         elif got == "rejected":
-            log("new worker file didn't reach Dieter; kept the old one")
+            log("new worker file was refused (it failed its probe or its check-ins here); kept the old one")
     wanted = slots_change()
     if wanted:
         save_slots(wanted)
@@ -826,13 +946,76 @@ def apply_updates(clone=None, code=True, update=None, restart=None):
 
 def probe():
     """`--probe`: can this file reach Dieter? Exit 0 when Dieter answered, never takes a build (Studio #200). It asks
-    on the runner path its claims use (Studio #249), so an update whose claims can't get past sign-in is refused."""
+    on the runner path its claims use (Studio #249), so an update whose claims can't get past sign-in is refused.
+    When Dieter says it understands dry runs, it then sends the very claim a check-in sends (same address, token and
+    body) marked as a dry run, which Dieter answers without recording a check-in or handing out a build."""
+    headers = {"X-Dieter-Build": os.environ.get("DIETER_BUILD_TOKEN", ""), "Content-Type": "application/json"}
     req = urllib.request.Request(f"{DIETER}/chat/api/runners/codex/probe", method="POST", data=b"{}",
-                                 headers={"X-Dieter-Build": os.environ.get("DIETER_BUILD_TOKEN", ""),
-                                          "Content-Type": "application/json"})
+                                 headers=headers)
     with urllib.request.urlopen(req, timeout=60) as r:
         got = json.loads(r.read() or b"{}")
-    return bool(got.get("ok"))
+    if not got.get("ok"):
+        return False
+    if not got.get("dry_run_claim"):
+        return True  # an older Dieter: the probe on the claim path is all it offers
+    req = urllib.request.Request(f"{DIETER}/chat/api/runners/codex/claim", method="POST",
+                                 data=json.dumps(capabilities(1)).encode(),
+                                 headers={**headers, "X-Dieter-Dry-Run": "1"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        claimed = json.loads(r.read() or b"{}")
+    return bool(claimed.get("dry_run")) and not claimed.get("build")
+
+
+def roll_back(installed=None, runner=run, restart=None):
+    """After an update whose check-ins keep failing (Studio #249): put back `.prev`, the file that last worked, mark
+    the failing file so it's never installed again, and restart. Only between builds, and only when `.prev` itself
+    still reaches Dieter, so an outage on Dieter's side doesn't throw out a good update."""
+    installed = Path(installed or __file__).resolve()
+    previous = installed.with_suffix(installed.suffix + ".prev")
+    trial = HOME / TRIAL_FILE_NAME
+    if active_build_exists():
+        return "busy"
+    if not previous.exists():
+        trial.unlink(missing_ok=True)
+        log("check-ins failing after an update, but there's no previous worker file to go back to")
+        return "no previous"
+    try:
+        probed = runner([sys.executable, str(previous), "--probe"], HOME, timeout=PROBE_SECONDS).returncode
+    except Exception:
+        probed = 1
+    if probed:
+        log("check-ins failing after an update, but the previous worker file can't reach Dieter either; kept this one")
+        return "dieter unreachable"
+    reject(installed.read_text(encoding="utf-8"))
+    shutil.copyfile(previous, installed)
+    trial.unlink(missing_ok=True)
+    log("check-ins kept failing after the update; went back to the previous worker file; restarting")
+    (restart or restart_after_update)()
+    return "rolled back"
+
+
+def note_checkin(ok, now=None, rollback=None):
+    """Count check-ins (Studio #249). A good one ends a new file's trial. While a new file is on trial, failures for
+    ROLLBACK_AFTER seconds (and at least ROLLBACK_FAILURES in a row) send the worker back to `.prev`."""
+    now = time.time() if now is None else now
+    trial = HOME / TRIAL_FILE_NAME
+    with CHECKIN_LOCK:
+        if ok:
+            CHECKINS.update(failures=0, first_failure=0.0)
+            if trial.exists():
+                trial.unlink(missing_ok=True)
+                log("new worker file checked in; it stays")
+            return ""
+        if not CHECKINS["failures"]:
+            CHECKINS["first_failure"] = now
+        CHECKINS["failures"] += 1
+        due = CHECKINS["failures"] >= ROLLBACK_FAILURES and now - CHECKINS["first_failure"] >= ROLLBACK_AFTER
+        if not due or not trial.exists():
+            return ""
+        got = (rollback or roll_back)()
+        if got != "rolled back":
+            CHECKINS.update(failures=0, first_failure=0.0)  # look again after another ROLLBACK_AFTER
+        return got
 
 
 def restart_after_update():
@@ -861,7 +1044,15 @@ def loop_once(slot=None):
         attempt = got[3] if len(got) > 3 else ""
     except Exception as exc:
         log(f"{where}check-in failed: {type(exc).__name__}")
+        try:
+            note_checkin(False)
+        except Exception as error:
+            log(f"{where}rollback check failed: {type(error).__name__}")
         return None
+    try:
+        note_checkin(True)
+    except Exception:
+        pass
     if number:
         log(f"{where}build {number}: started")
         try:
@@ -943,6 +1134,8 @@ def main():
         log("worker already running; stopped duplicate")
         return
     slots = slot_count()
+    review_stop = threading.Event()
+    threading.Thread(target=review_loop, args=(review_stop,), daemon=True, name="codex-review").start()
     log("worker started" + (f" with {slots} slots" if slots > 1 else ""))
     last_alive = time.time()
     last_usage = 0.0

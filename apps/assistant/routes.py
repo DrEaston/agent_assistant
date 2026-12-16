@@ -106,22 +106,12 @@ def usage_tick(user_id):
 
     notifier = notify_routes.store()
     usage_records().check_silent_meters(user_id, notifier)
-    coordination = CoordinationStore(_db())
-    # Repair alerts created before the acknowledgement hook existed (and any status change made outside the
-    # connector). The coordination record is authoritative; an answered message is no longer waiting on Curtis.
-    for key in coordination.answered_notification_keys():
-        notifier.done(user_id, key)
-    for message in coordination.overdue(away=agents_away(user_id)):
-        if message["action"] != "notify_curtis":
-            continue
-        waited = int((time.time() - message["last_delivered_at"]) / 60)
-        notifier.post(
-            user_id, "studio", f"coord-unanswered:{message['id']}",
-            f"Agent message #{message['id']} has no answer",
-            url="/apps/issues/now",
-            body=(f"{message['owner_role']} and backup {message['backup_role']} did not acknowledge "
-                  f"{message['title']} after {waited} minutes and a redelivery."),
-            kind="coordination", push=True)
+    from core.coordination import incidents
+
+    # Unanswered agent messages are system incidents the agents own (Studio #250): they show on Now and push only
+    # when critical. Only an escalation that names what Curtis must do reaches his To do. The coordination record is
+    # authoritative; an answered or recovered message leaves both.
+    incidents.sync(CoordinationStore(_db()), notifier, user_id, away=agents_away(user_id))
 
 
 def _usage_view(row):

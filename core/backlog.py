@@ -13,7 +13,7 @@ MIN_SAMPLES = 3
 TYPICAL_MINUTES = 30
 LANE_NAMES = {"claude": "Claude", "codex": "Codex"}
 REQUIREMENT_LABELS = {"dieter_connector": "Dieter access", "pc_repo": "a repo on your PC"}
-KINDS = ("ready", "waiting", "blocked", "watching")
+KINDS = ("ready", "waiting", "blocked", "watching", "held")
 
 
 def _durations(values):
@@ -39,8 +39,13 @@ def lanes_for(report):
     return ["claude", "codex"]
 
 
-def classify(reports, running_report_ids=()):
-    """Sort active reports into running / ready / waiting / blocked / watching, once each, with a reason."""
+def classify(reports, running_report_ids=(), waits=None):
+    """Sort active reports into running / ready / waiting / blocked / watching / held, once each, with a reason.
+
+    waits maps a report id to why the picker won't start it now (Builds.report_wait_reason). A report that would
+    otherwise be ready but is held that way shows as held, with that reason, instead of being forecast as next
+    (Studio #219): an open pull request, a build that found nothing to build, two failures in a row."""
+    waits = {int(k): v for k, v in (waits or {}).items() if v}
     running_report_ids = {int(n) for n in running_report_ids if n}
     active_ids = {int(r["id"]) for r in reports}
     rows = []
@@ -58,6 +63,8 @@ def classify(reports, running_report_ids=()):
             reason = "waiting on " + ", ".join(f"#{n}" for n in deps)
             if not any(n in active_ids for n in deps):
                 reason += " (not in the queue)"
+        elif rid in waits:
+            kind, reason = "held", waits[rid]
         else:
             kind, reason = "ready", "ready"
         requirements = [r for r in report.get("execution_requirements") or [] if r in REQUIREMENT_LABELS]
@@ -150,8 +157,8 @@ def chart(fc, width=600, label_w=60, row_h=26):
             "total_minutes": total}
 
 
-def build(reports, running_report_ids, samples, free_lanes):
-    backlog = classify(reports, running_report_ids)
+def build(reports, running_report_ids, samples, free_lanes, waits=None):
+    backlog = classify(reports, running_report_ids, waits)
     fc = forecast(backlog, samples, free_lanes)
     fc["chart"] = chart(fc)
     return {**backlog, "forecast": fc}

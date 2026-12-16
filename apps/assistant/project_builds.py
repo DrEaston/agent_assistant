@@ -186,6 +186,28 @@ def idle_projects(board):
     return out
 
 
+def studio_refs(text):
+    """Studio report numbers a project's note or action names ("Studio #219", "report #219")."""
+    from core.chat.builds import studio_refs as refs
+
+    return refs(text)
+
+
+def without_studio_work(projects, open_report_ids):
+    """Studio #219 step 6: a project step that names an open Studio report is that report's work, so the picker
+    leaves the project alone while the report is open, and the same work is never queued twice. Returns
+    (kept, {project id: why it waits})."""
+    open_ids = {int(n) for n in open_report_ids or ()}
+    kept, held = [], {}
+    for p in projects or ():
+        named = sorted(studio_refs(p.get("note")) & open_ids)
+        if named:
+            held[p["id"]] = "its next step is Studio #" + ", #".join(str(n) for n in named) + "'s work"
+        else:
+            kept.append(p)
+    return kept, held
+
+
 def file_research_tasks(board, records):
     """Always on's part for non-code projects (Studio #203 phase 4): each one not waiting on him gets its next
     assistant action filed once as a research task (the dedup key is project:action, so a later sweep files nothing

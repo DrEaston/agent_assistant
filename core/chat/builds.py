@@ -493,15 +493,40 @@ class Builds:
         pending = [dict(row) for row in rows]
         return {"eligible": not pending, "pending_approval": pending}
 
+    def _lanes_table(self):
+        """studio_report_lanes, made on first use, with the additive `source` column (Studio #217)."""
+        conn = self._conn()
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS studio_report_lanes (report_id INTEGER PRIMARY KEY, "
+            "lane TEXT NOT NULL DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP, "
+            "source TEXT NOT NULL DEFAULT '')")
+        if "source" not in {r[1] for r in conn.execute("PRAGMA table_info(studio_report_lanes)")}:
+            conn.execute("ALTER TABLE studio_report_lanes ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+        return conn
+
     def report_lane(self, report_id):
+        """The lane on a report's record, whoever set it: start() routes its next build there."""
         if not report_id:
             return ""
-        self._conn().execute(
-            "CREATE TABLE IF NOT EXISTS studio_report_lanes (report_id INTEGER PRIMARY KEY, "
-            "lane TEXT NOT NULL DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
-        row = self._conn().execute(
+        row = self._lanes_table().execute(
             "SELECT lane FROM studio_report_lanes WHERE report_id = ?", (int(report_id),)).fetchone()
         return row[0] if row else ""
+
+    def pinned_lane(self, report_id):
+        """The lane Curtis chose for a report on its page, or "" (Studio #217). Dieter's own picks ("auto": Always on,
+        the Duet spill) are where a build started, not a rule, so another runner may still take its queued build when
+        that lane can't. Rows from before the source was kept count as his, except "codex": Always on wrote those
+        for every report it started from Dec 15 (PR #562), which held queued work on a silent laptop."""
+        if not report_id:
+            return ""
+        row = self._lanes_table().execute(
+            "SELECT lane, source FROM studio_report_lanes WHERE report_id = ?", (int(report_id),)).fetchone()
+        if not row or not row[0]:
+            return ""
+        lane, source = row[0], row[1] or ""
+        if source == "curtis" or (source == "" and lane != lanes.CODEX):
+            return lane
+        return ""
 
     DUET_LEASE_SECONDS = 15 * 60
     DUET_WAKE_MINUTE_UTC = 33
@@ -548,14 +573,12 @@ class Builds:
             (int(user_id), lanes.CLAUDE_DUET)).fetchone()
         return row is None
 
-    def _set_report_lane(self, report_id, lane):
-        self._conn().execute(
-            "CREATE TABLE IF NOT EXISTS studio_report_lanes (report_id INTEGER PRIMARY KEY, "
-            "lane TEXT NOT NULL DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
-        self._conn().execute(
-            "INSERT INTO studio_report_lanes (report_id,lane,updated_at) VALUES (?,?,CURRENT_TIMESTAMP) "
-            "ON CONFLICT(report_id) DO UPDATE SET lane=excluded.lane,updated_at=CURRENT_TIMESTAMP",
-            (int(report_id), str(lane or "")))
+    def _set_report_lane(self, report_id, lane, source="auto"):
+        """Dieter's own lane pick for a report (Studio #217: marked "auto", so it never passes for Curtis's)."""
+        self._lanes_table().execute(
+            "INSERT INTO studio_report_lanes (report_id,lane,updated_at,source) VALUES (?,?,CURRENT_TIMESTAMP,?) "
+            "ON CONFLICT(report_id) DO UPDATE SET lane=excluded.lane,updated_at=CURRENT_TIMESTAMP,"
+            "source=excluded.source", (int(report_id), str(lane or ""), str(source or "")))
         self.db._commit()
 
     def recover_duet(self, user_id, checking_worker=None):
@@ -600,8 +623,9 @@ class Builds:
                      build["status"], build["lease_until"], reserved_until)).rowcount
                 if changed:
                     conn.execute(
-                        "INSERT INTO studio_report_lanes (report_id,lane,updated_at) VALUES (?,'',CURRENT_TIMESTAMP) "
-                        "ON CONFLICT(report_id) DO UPDATE SET lane='',updated_at=CURRENT_TIMESTAMP",
+                        "INSERT INTO studio_report_lanes (report_id,lane,updated_at,source) "
+                        "VALUES (?,'',CURRENT_TIMESTAMP,'auto') "
+                        "ON CONFLICT(report_id) DO UPDATE SET lane='',updated_at=CURRENT_TIMESTAMP,source='auto'",
                         (build["report_id"],))
                 conn.commit()
             except Exception:
@@ -631,6 +655,7 @@ class Builds:
             (user_id, lanes.CLAUDE_DUET, now)).fetchall()
         eligible = [dict(row) for row in candidates
                     if self.report_lane(row["report_id"]) == lanes.CLAUDE_DUET
+                    and self.can_run(dict(row), lanes.CLAUDE_DUET, user_id)
                     and self._report_may_start(dict(row), lanes.CLAUDE_DUET)
                     and not self.claim_blockers(user_id, self._claims_for(dict(row)), exclude=row["id"])]
         # Studio #196: with nothing assigned to Duet, a ready build waiting behind a busy Codex comes to Duet.
@@ -670,9 +695,9 @@ class Builds:
                          now, candidate["id"], user_id, lanes.CODEX)).rowcount
                     if changed:
                         conn.execute(
-                            "INSERT INTO studio_report_lanes (report_id,lane,updated_at) "
-                            "VALUES (?,?,CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE SET "
-                            "lane=excluded.lane,updated_at=CURRENT_TIMESTAMP",
+                            "INSERT INTO studio_report_lanes (report_id,lane,updated_at,source) "
+                            "VALUES (?,?,CURRENT_TIMESTAMP,'auto') ON CONFLICT(report_id) DO UPDATE SET "
+                            "lane=excluded.lane,updated_at=CURRENT_TIMESTAMP,source='auto'",
                             (int(candidate["report_id"]), lanes.CLAUDE_DUET))
                         build_id, moved = candidate["id"], True
                         break
@@ -830,7 +855,7 @@ class Builds:
         out = []
         for raw in rows:
             build = dict(raw)
-            if (self.report_lane(build["report_id"])
+            if (self.pinned_lane(build["report_id"])
                     or not self.can_run(build, lanes.CLAUDE_DUET, user_id)
                     or not self._report_may_start(build, lanes.CLAUDE_DUET)
                     or self._blocked(build, going)):
@@ -851,7 +876,7 @@ class Builds:
         return True
 
     def _report_may_start(self, build, runner=""):
-        assigned = self.report_lane((build or {}).get("report_id"))
+        assigned = self.pinned_lane((build or {}).get("report_id"))
         if assigned and assigned != runner:
             return False
         return self.report_eligibility((build or {}).get("report_id"))["eligible"]
@@ -1138,7 +1163,7 @@ class Builds:
         dependencies = self._report_dependencies(build.get("report_id"))
         if dependencies:
             return f"{name} waits for report #{dependencies[0]} to finish"
-        assigned = self.report_lane(build.get("report_id"))
+        assigned = self.pinned_lane(build.get("report_id"))
         if assigned and assigned != lanes.CODEX:
             return f"{name} is assigned to {lanes.label(assigned)}"
         approval = self.report_eligibility(build.get("report_id"))
@@ -2406,7 +2431,7 @@ class Builds:
             reason = "slot 2 on" if allowed else ("strict weekly pace" if mode == "strict_pace" else "Codex reserve")
             return {"current": True, "allowed": allowed, "remaining": remaining,
                     "effective_reserve": reserve, "reason": reason, "mode": mode,
-                    "reset_at": reading["reset_at"]}
+                    "reset_at": reading["reset_at"], "observed_at": reading["observed_at"]}
         except Exception:
             return result
 
@@ -2569,40 +2594,93 @@ class Builds:
             "AND COALESCE(w.branch, '') = ''", (int(project_id), time.time() - 3600)).fetchone()["n"]
 
     def report_eligible(self, report_id):
-        """The picker may start this report: not 6 builds on it today, the last two not both failures, nothing of
-        it running, and its last build didn't leave a pull request still waiting to be decided (or one GitHub can't
-        say about). A build that replied with a question is kept out earlier (idle_reports); one that replied with
-        nothing more to decide, or whose pull request has gone in, is picked up again to do the next thing."""
-        if self.failed_twice(report_id=report_id) or self._count("report_id = ?", (int(report_id),)) >= REPORT_PER_DAY:
-            return False
+        """The picker may start this report: report_wait_reason has nothing holding it (Studio #219)."""
+        return not self.report_wait_reason(report_id)
+
+    def _project_build_naming(self, report_id):
+        """Id of a live project build of the report's owner whose step names this Studio report, or None (Studio
+        #219). A queued build counts however long it has waited (it can sit behind a file claim for hours; review
+        74); a starting or working one only while it still sends heartbeats."""
+        try:
+            owner = self._conn().execute("SELECT user_id FROM app_feedback_reports WHERE id = ?",
+                                         (int(report_id),)).fetchone()
+        except Exception:
+            owner = None
+        if not owner:
+            return None
+        rows = self._conn().execute(
+            "SELECT id, request FROM dieter_chat_builds WHERE project_id IS NOT NULL AND report_id IS NULL "
+            "AND user_id = ? AND (status = 'queued' OR (status IN ('starting', 'working') AND updated_at > ?)) "
+            "ORDER BY id", (owner["user_id"], time.time() - STALE_SECONDS)).fetchall()
+        return next((r["id"] for r in rows if int(report_id) in studio_refs(r["request"])), None)
+
+    def report_wait_reason(self, report_id, live=True):
+        """Why the picker won't start this report now, in plain words, or "" when it may (Studio #219).
+
+        report_eligible is this rule's yes or no, so Studio's Now and the picker can't disagree. The picker may start
+        it when: not 6 builds on it today, the last two not both failures, nothing of it running, and its last build
+        didn't leave a pull request still waiting to be decided (or one GitHub can't say about). A build that replied
+        with a question is kept out earlier (idle_reports); one that replied with nothing more to decide, or whose
+        pull request has gone in, is picked up again to do the next thing.
+
+        live=False reads a pull request's state from what Dieter last recorded from GitHub instead of asking GitHub,
+        so Now can show every report's reason without a GitHub call per report; the picker always asks live."""
+        def pr_state(build):
+            return self._pr_for_build(build) if live else (build.get("github_pr_state") or None)
+
+        if self.failed_twice(report_id=report_id):
+            return "its last two builds failed; it waits until you look at it"
+        if self._count("report_id = ?", (int(report_id),)) >= REPORT_PER_DAY:
+            return f"built {REPORT_PER_DAY} times today; it waits until tomorrow"
         last = self._latest_for("report_id", report_id)
         if self._recent_empty("report_id", report_id) >= EMPTY_PER_HOUR:
-            return False
+            return "two runs this hour found nothing to build; it waits an hour"
         if self._running_for_report(report_id):
-            return False  # an older build of it is still going, even if a newer one has replied (Studio #176)
+            return "a build of it is running"  # an older build may still go though a newer one replied (Studio #176)
+        project_build = self._project_build_naming(report_id)
+        if project_build:
+            return f"a project step (build {project_build}) is already doing its work"
         if last is None or last["status"] == "failed":
-            return True
+            return ""
+        pr = last.get("pull_request")
         if last["status"] == "stopped":
-            return not last.get("pull_request") or self._pr_for_build(last) in ("merged", "closed")
+            if not pr:
+                return ""
+            if last.get("outcome") == LEASE_LOST and self._pull_request_failed_review(pr):
+                # Its worker went quiet while the PR's current head had failed review. Queue the correction rather
+                # than leave the PR (and its file claims) waiting with nothing fixing it (Studio #219, coord #175).
+                # A build he stopped himself has no outcome and stays stopped.
+                return ""
+            return "" if pr_state(last) in ("merged", "closed") else \
+                f"pull request #{pr} from a stopped build is still open"
         if last["status"] != "replied":
-            return False
-        if self.recent_success_skip(report_id, last):
-            return False
+            return "a build of it is queued or starting"
+        skip = self.recent_success_skip(report_id, last)
+        if skip:
+            return skip
         if last.get("outcome") == "blocked_on_report":
+            if last.get("report_state") != self.report_state(report_id, last.get("user_id")):
+                return ""  # his answer or a changed request can replace the old dependency
             waiting = [n for n in _ids(last.get("blocked_on")) if not self._report_done(n)]
-            return not waiting or last["updated_at"] <= time.time() - BLOCKED_RETRY_SECONDS
+            return ("waiting on " + ", ".join(f"#{n}" for n in waiting) + " to be done") if waiting else ""
         if last.get("outcome") in EMPTY_OUTCOMES:
             user = last.get("user_id")
             if last.get("report_state") == self.report_state(report_id, user):
-                return False  # same answer as last time: wait for a new answer, request text or capability
-            return True
+                # same answer as last time: wait for a new answer, request text or capability
+                return WAIT_REASONS.get(last["outcome"], "its last build found nothing to do") + \
+                    "; a new note or answer wakes it"
+            return ""
         if last.get("nothing_built"):
-            return False  # it said there's nothing to build (or only a live check is left): don't spend another run
-        if last.get("pull_request"):
-            if self._pull_request_failed_review(last["pull_request"]):
-                return True  # the held PR needs a correction build, not a manual close (Studio #224)
-            return self._pr_for_build(last) in ("merged", "closed")
-        return True
+            return "its last build found nothing to build; a new note or answer wakes it"
+        if pr:
+            if self._pull_request_failed_review(pr):
+                return ""  # the held PR needs a correction build, not a manual close (Studio #224)
+            state = pr_state(last)
+            if state in ("merged", "closed"):
+                return ""
+            return f"pull request #{pr} waits for review or merge" if state == "open" else \
+                f"waiting to hear from GitHub about pull request #{pr}"
+        return ""
 
     def _pull_request_failed_review(self, pull_request):
         """Whether the latest recorded head of an open PR has a failing independent review.
@@ -2662,7 +2740,9 @@ class Builds:
                                        (int(report_id),)).fetchone()
         except Exception:
             return False
-        return bool(row) and row["status"] in ("done", "watching")
+        # Watching is deliberately unfinished: it is waiting for observation or another piece of work. Treating it
+        # as done wakes every report ordered after it and was the cause of Studio #204's repeated builds (#219).
+        return bool(row) and row["status"] == "done"
 
     def _record_blockers(self, build, blockers):
         """Record the reports a build said it's blocked on as this report's prerequisites ("after"), so the picker
@@ -2707,7 +2787,6 @@ class Builds:
         if self._recent_without_work(project_id) >= EMPTY_PER_HOUR:
             return False  # two finished runs this hour left no branch or pull request: wait (Studio #211)
         if (last and last["status"] == "replied" and last.get("nothing_built")
-                and last["updated_at"] > time.time() - 86400
                 and last.get("project_state") == self.project_state(project_id)):
             return False
         return (not self.failed_twice(project_id=project_id)
@@ -2805,9 +2884,12 @@ class Builds:
                         continue
                     choice = self.preferred_provider(work, user_id)
                     tried.add(key)
-                    self._set_report_lane(r["id"], choice)
+                    # Studio #217: Curtis's own pick stays as he set it; only Dieter's pick is written (and undone).
+                    mine = not self.pinned_lane(r["id"])
+                    if mine:
+                        self._set_report_lane(r["id"], choice)
                     began = bool(start_report(r["id"]))
-                    if not began:
+                    if not began and mine:
                         self._set_report_lane(r["id"], "")
                     if began:
                         self._log_pick("report", r["id"], reports, projects, tried, "next ready Studio report")
@@ -3582,8 +3664,23 @@ class Builds:
 
 EMPTY_OUTCOMES = ("nothing_to_build", "waiting_for_observation", "needs_live_data", "needs_pc_repo", "needs_curtis",
                   "wrong_repo", "merged_duplicate", "blocked_on_report")
-BLOCKED_RETRY_SECONDS = 3600  # a build blocked on another report: retried after an hour at most, or once it's done
+# What Now says a report waits for when its last build ended this way and nothing has changed since (Studio #219).
+_STUDIO_REF = re.compile(r"\b(?:studio(?:\s+report)?|report)\s*#\s*(\d{1,6})\b", re.I)
 
+
+def studio_refs(text):
+    """Studio report numbers a project's step names ("Studio #219", "report #219"): that step is the report's work,
+    so the two are never both queued (Studio #219)."""
+    return {int(n) for n in _STUDIO_REF.findall(str(text or ""))}
+
+
+WAIT_REASONS = {"nothing_to_build": "its last build found nothing to build",
+                "waiting_for_observation": "waiting to see the change run live",
+                "needs_live_data": "waiting for live data",
+                "needs_pc_repo": "waiting for a build on your PC",
+                "needs_curtis": "waiting on you",
+                "wrong_repo": "its last build was in the wrong repository",
+                "merged_duplicate": "its work was merged under another report"}
 BLOCKING = re.compile(r"\bblock(?:ed|s|ing)?\b|\bwait(?:s|ing)?\s+(?:on|for|until)\b|\bdepends?\s+on\b|"
                       r"\bprerequisite\b|\bonce\b.{0,40}\b(?:is|are)\s+(?:live|done|merged|deployed)\b", re.I)
 REPORT_REF = re.compile(r"(?:\bstudio\s+(?:report\s+)?#?|\breport\s+#?|(?<![\w-])(?<!PR )(?<!pr )(?<!request )#)(\d{1,5})\b", re.I)

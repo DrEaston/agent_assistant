@@ -82,7 +82,8 @@ CREATE TABLE IF NOT EXISTS studio_report_order (
 CREATE TABLE IF NOT EXISTS studio_report_lanes (
     report_id INTEGER PRIMARY KEY,
     lane TEXT NOT NULL DEFAULT '',
-    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    source TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS studio_regressions (
     report_id INTEGER PRIMARY KEY,
@@ -241,6 +242,9 @@ class StudioStore:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN destination_url TEXT DEFAULT ''")
             if "answered_by" not in columns:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN answered_by TEXT DEFAULT ''")
+            # Studio #217: who set a report's lane. "curtis" is his picker; "auto" is Dieter's own pick.
+            if "source" not in {r[1] for r in conn.execute("PRAGMA table_info(studio_report_lanes)")}:
+                conn.execute("ALTER TABLE studio_report_lanes ADD COLUMN source TEXT NOT NULL DEFAULT ''")
             # Report #123 is local-model work and must wait for the separate GPU worker.
             conn.execute(
                 "INSERT INTO studio_execution_requirements (report_id, requirements_json, updated_at) "
@@ -305,8 +309,12 @@ class StudioStore:
         return {r["report_id"]: r["n"] for r in self._conn().execute(
             "SELECT report_id, count(*) AS n FROM studio_questions WHERE answered_at IS NULL GROUP BY 1")}
 
-    def _done_ids(self):
-        return {r[0] for r in self._conn().execute("SELECT id FROM app_feedback_reports WHERE status IN ('done', 'watching') "
+    def _done_ids(self, include_watching=False):
+        """Reports that are finished. For ordering ("after", blocked_by) only Done counts, the same rule the build
+        picker uses (builds._report_done): a Watching report is still waiting on something, so what comes after it
+        waits too (Studio #219, review 65 of PR #584). Regression spotting still counts Watching as shipped."""
+        statuses = "('done', 'watching')" if include_watching else "('done')"
+        return {r[0] for r in self._conn().execute(f"SELECT id FROM app_feedback_reports WHERE status IN {statuses} "
             "AND id NOT IN (SELECT report_id FROM studio_deleted_reports)")}
 
     def counts(self):
@@ -371,8 +379,9 @@ class StudioStore:
         conn.execute("SAVEPOINT assign_builder_lane")
         try:
             conn.execute(
-                "INSERT INTO studio_report_lanes (report_id, lane, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "
-                "ON CONFLICT(report_id) DO UPDATE SET lane=excluded.lane, updated_at=CURRENT_TIMESTAMP",
+                "INSERT INTO studio_report_lanes (report_id, lane, updated_at, source) "
+                "VALUES (?, ?, CURRENT_TIMESTAMP, 'curtis') ON CONFLICT(report_id) DO UPDATE SET "
+                "lane=excluded.lane, updated_at=CURRENT_TIMESTAMP, source='curtis'",
                 (int(report_id), lane))
             # A queued attempt is part of the assignment. Move both records together so a
             # runner can never claim an attempt from the report's previous lane.
@@ -706,7 +715,7 @@ class StudioStore:
                             (REGRESSIONS_SINCE,)).fetchall()
         fresh = [r for r in rows if r["id"] not in seen]
         if fresh:
-            done = self._done_ids()
+            done = self._done_ids(include_watching=True)
         logged = []
         for row in fresh:
             flag, why = looks_like_regression(f"{row['title'] or ''}\n{row['raw_feedback'] or ''}", done)
