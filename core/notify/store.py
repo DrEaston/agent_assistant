@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS dieter_notifications (
     answer TEXT,
     answered_at REAL,
     answer_read_at REAL,
+    owner TEXT DEFAULT '',
     UNIQUE (user_id, key)
 );
 CREATE INDEX IF NOT EXISTS dieter_notifications_open ON dieter_notifications (user_id, done_at, dismissed_at);
@@ -50,6 +51,20 @@ def complete_todo(database, notifications, user_id, item_id, done=True):
     else:
         database.reopen_scheduler_item(item_id)
         notifications.reopen_prefix(user_id, prefix)
+
+# Studio #250: system incidents that are the agents' to recover from (unanswered agent messages, a failed main test run,
+# a review that's overdue, a quiet usage meter). They're kept, pushed when critical and shown on Studio's Now under
+# System incidents, but they never fill his To do list or its count. An item posted with owner "curtis" is a real
+# action for him even when it's one of these kinds; owner "agents" marks any other kind as the agents' own.
+AGENT_OWNED_KINDS = frozenset({"coordination", "build-failure", "usage_silent"})
+
+
+def agent_owned(item):
+    owner = str((item or {}).get("owner") or "").strip()
+    if owner:
+        return owner == "agents"
+    return (item or {}).get("kind") in AGENT_OWNED_KINDS
+
 
 APPS = {"trainer": "Trainer", "studio": "Studio", "logbook": "Logbook", "media": "Media", "memory": "Memory",
         "assistant": "Assistant", "kitchen": "Kitchen"}
@@ -153,7 +168,8 @@ class NotifyStore:
             conn.executescript(SCHEMA)
             have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_notifications)")}
             for column, kind in (("minutes", "INTEGER"), ("options", "TEXT DEFAULT ''"), ("reply_to", "TEXT DEFAULT ''"),
-                                 ("answer", "TEXT"), ("answered_at", "REAL"), ("answer_read_at", "REAL")):
+                                 ("answer", "TEXT"), ("answered_at", "REAL"), ("answer_read_at", "REAL"),
+                                 ("owner", "TEXT DEFAULT ''")):
                 if column not in have:  # older tables
                     conn.execute(f"ALTER TABLE dieter_notifications ADD COLUMN {column} {kind}")
             self.db._commit()
@@ -161,11 +177,13 @@ class NotifyStore:
         return conn
 
     def post(self, user_id, app, key, title, url="", body="", kind="", push=False, due_at=None, minutes=None,
-             options=None, reply_to=""):
+             options=None, reply_to="", owner=""):
         """Add an item, or refresh one still waiting with the same key. Returns its id, or None when he already
-        finished or dismissed that key."""
+        finished or dismissed that key. owner: "" (his, or the agents' when kind is in AGENT_OWNED_KINDS), "curtis"
+        or "agents" (Studio #250)."""
         if not user_id:
             return None
+        owner = owner if owner in ("curtis", "agents") else ""
         now = time.time()
         conn = self._conn()
         row = conn.execute("SELECT id, done_at, dismissed_at FROM dieter_notifications WHERE user_id = ? AND key = ?",
@@ -179,9 +197,9 @@ class NotifyStore:
             return row["id"]
         cur = conn.execute(
             "INSERT INTO dieter_notifications (user_id, app, kind, key, title, body, url, created_at, due_at, push, minutes, "
-            "options, reply_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "options, reply_to, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (user_id, app, kind, key, title[:200], body[:500], url, now, due_at or now, 1 if push else 0, minutes,
-             json.dumps(list(options)) if options else "", reply_to or ""))
+             json.dumps(list(options)) if options else "", reply_to or "", owner))
         self.db._commit()
         if push and self.after_post:
             try:
@@ -312,11 +330,18 @@ class NotifyStore:
                 pass
         return item
 
-    def for_you(self, user_id, admin=False, now=None):
-        """Everything waiting on him: posted items first (newest first), then the live counts."""
+    def incidents(self, user_id, now=None):
+        """Waiting system incidents the agents own (Studio #250), newest first: on Studio's Now, not on his To do."""
         if not user_id:
             return []
-        items = self.posted(user_id, now=now)
+        return [item for item in self.posted(user_id, now=now) if agent_owned(item)]
+
+    def for_you(self, user_id, admin=False, now=None):
+        """Everything waiting on him: posted items first (newest first), then the live counts. System incidents the
+        agents own stay off it (Studio #250); incidents() lists them."""
+        if not user_id:
+            return []
+        items = [item for item in self.posted(user_id, now=now) if not agent_owned(item)]
         for app, fn in _sources:
             try:
                 for live in fn(user_id, admin) or []:
