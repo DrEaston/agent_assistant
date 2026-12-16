@@ -1,0 +1,19 @@
+{
+  "report": 249,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_249.Studio249SignInTests.test_studio_249_runner_paths_reach_their_token_check_without_a_session",
+    "tests.test_studio_249.Studio249SignInTests.test_studio_249_every_runner_route_is_public_to_sign_in",
+    "tests.test_studio_249.Studio249ProbeTests.test_studio_249_runner_probe_answers_without_recording_or_handing_out_a_build",
+    "tests.test_studio_249.Studio249ProbeTests.test_studio_249_worker_probe_asks_on_the_claim_path",
+    "tests.test_studio_249.Studio249ProbeTests.test_studio_249_dry_run_claim_answers_like_a_claim_without_taking_a_build",
+    "tests.test_studio_249.Studio249ProbeTests.test_studio_249_worker_preflight_sends_its_real_claim_as_a_dry_run",
+    "tests.test_studio_249.Studio249ProbeTests.test_studio_249_worker_preflight_fails_when_the_claim_is_not_a_dry_run",
+    "tests.test_studio_249.Studio249RollbackTests.test_studio_249_an_installed_update_is_on_trial_until_it_checks_in",
+    "tests.test_studio_249.Studio249RollbackTests.test_studio_249_failing_checkins_after_an_update_roll_back_after_a_few_minutes",
+    "tests.test_studio_249.Studio249RollbackTests.test_studio_249_failing_checkins_without_an_update_never_roll_back",
+    "tests.test_studio_249.Studio249RollbackTests.test_studio_249_rollback_restores_prev_and_the_bad_file_is_never_reinstalled",
+    "tests.test_studio_249.Studio249RollbackTests.test_studio_249_no_rollback_when_dieter_itself_is_unreachable_or_a_build_runs",
+    "tests.test_studio_249.Studio249RollbackTests.test_studio_249_a_failed_probe_is_remembered_across_restarts"
+  ]
+}

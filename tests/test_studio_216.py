@@ -424,7 +424,7 @@ class Studio216AuditTests(Base):
         self.db.connect().execute("UPDATE dieter_chat_builds SET status='replied' WHERE report_id=217")
         self.db._commit()
         self.add_build(45 * 60, status="queued", report_id=218, chat_id=3)
-        self.builds._set_report_lane(218, "claude_duet")
+        self.builds._set_report_lane(218, "claude_duet", source="curtis")  # his pick on the report (#217)
         self.assertEqual([], self.idle())  # that report belongs to another lane
         self.add_build(45 * 60, status="queued", report_id=219, chat_id=4)
         self.set_requirements(219, ["dieter_connector"])
@@ -499,7 +499,7 @@ class Studio216AuditTests(Base):
         latest = audit.latest(self.db, 1)
         self.assertEqual(result["findings"], latest["findings"])
         self.assertIn("quiet_meter", [f["check"] for f in latest["findings"]])
-        self.assertEqual(5, len(latest["checks"]))
+        self.assertEqual(6, len(latest["checks"]))
 
 
     def hand_to_codex(self, report_id):
