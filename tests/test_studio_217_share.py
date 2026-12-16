@@ -110,6 +110,51 @@ class Studio217ShareTests(unittest.TestCase):
         self.assertEqual((row["status"], row["builder_lane"]), ("queued", lanes.CODEX))
         self.assertEqual(self.sent, [])
 
+    def test_studio_217_build_started_during_duets_move_is_seen_before_moving(self):
+        self.credit()
+        self.busy_laptop()
+        _, candidate = self.waiting("Behind a full laptop")
+        _, rival = self.waiting("Same area, started meanwhile")
+
+        def claude_code_starts_meanwhile(build, provider_key, user_id):
+            # Claude Code takes a build in the same area after Duet has listed its candidates (ChatGPT's review 68).
+            if build["id"] == candidate["id"]:
+                self.builds._set(rival["id"], status="starting", model=lanes.CLAUDE, builder_lane=lanes.CLAUDE)
+            return True
+
+        with mock.patch.object(self.builds, "_may_take_backlog", side_effect=claude_code_starts_meanwhile):
+            self.assertIsNone(self.builds.duet_claim("duet-worker-1"))
+        row = self.builds._row(candidate["id"])
+        self.assertEqual((row["status"], row["builder_lane"]), ("queued", lanes.CODEX))
+
+    def test_studio_217_duet_claim_shares_the_reservation_lock(self):
+        self.credit()
+        self.busy_laptop()
+        self.waiting("Behind a full laptop")
+        held = []
+        real = self.builds._duet_spill_candidates
+
+        def spill(*args):
+            # A non-blocking try from another thread fails while Duet is choosing: the lock is held.
+            import threading
+            result = []
+
+            def try_lock():
+                got = self.builds._reservation_lock.acquire(blocking=False)
+                if got:
+                    self.builds._reservation_lock.release()
+                result.append(got)
+
+            thread = threading.Thread(target=try_lock)
+            thread.start()
+            thread.join()
+            held.append(not result[0])
+            return real(*args)
+
+        with mock.patch.object(self.builds, "_duet_spill_candidates", side_effect=spill):
+            self.assertIsNotNone(self.builds.duet_claim("duet-worker-1"))
+        self.assertEqual(held, [True])
+
     def test_studio_217_claude_code_leaves_work_the_laptop_can_start_now(self):
         self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True})  # a free slot (Studio #213 holds)
         _, waiting = self.waiting("The laptop has room")

@@ -649,6 +649,14 @@ class Builds:
                 "AND claimed_by_worker=? AND lease_until>? ORDER BY id LIMIT 1",
                 (user_id, lanes.CLAUDE_DUET, worker_id, now)).fetchone()
             return self._row(active["id"]) if active else None
+        # Studio #217 (ChatGPT's review 68 of #590): Duet chooses and takes its build under the same lock the laptop's
+        # claim and Claude Code's share_backlog take, and checks collisions again against a fresh list of what's
+        # going right before the write, so a build another lane started meanwhile can't end up beside one that
+        # shares its files, area, repo or conversation.
+        with self._reservation_lock:
+            return self._duet_claim_locked(conn, user_id, worker_id, now, model)
+
+    def _duet_claim_locked(self, conn, user_id, worker_id, now, model):
         candidates = conn.execute(
             "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
             "AND (status='queued' OR (status='working' AND lease_until<=?)) ORDER BY rank, id",
@@ -659,6 +667,9 @@ class Builds:
                     and not self.claim_blockers(user_id, self._claims_for(dict(row)), exclude=row["id"])]
         # Studio #196: with nothing assigned to Duet, a ready build waiting behind a busy Codex comes to Duet.
         spill = [] if eligible else self._duet_spill_candidates(user_id, worker_id, now)
+        if spill:
+            going = self.running(user_id)
+            spill = [build for build in spill if not self._blocked(build, going)]
         moved = False
         conn.execute("BEGIN IMMEDIATE")
         try:
