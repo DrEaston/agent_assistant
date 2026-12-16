@@ -12,6 +12,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from .authorization import ConnectorAuthorization
 from .oauth import public_base
 from .tools import CLAUDE_ONLY, IMAGES, ToolError
 
@@ -61,6 +62,8 @@ Thanksgiving planner), Assistant (projects, to-dos, reading), the Logbook (check
   question, offer once to update Dieter. If they agree (or say "update Dieter"), send a concise structured summary
   with chat_update_submit, not a transcript. Keep their statements separate from your recommendations. Never save
   private or restricted material without explicit consent, and never imply that Dieter can read chat history.
+  Before advising on a project, plan or goal, check chat_update_list for what other chats (ChatGPT, Claude, Claude
+  Duet) already saved; to correct an item, submit the new one with corrects set to its item_id.
 - Building: Dieter's code is changed by Claude Code, not by you. When they ask you to have something built or
   changed in Dieter, send it with studio_request_change (the outcome they want and how they'll check it, not code).
 - When they want to see something in Dieter (a recipe, a list, a day of the plan), give the link from dieter_open_page.
@@ -79,7 +82,7 @@ CLAUDE_ONLY_NOTES = """
 
 
 def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instructions=INSTRUCTIONS, lists=None,
-                remind=None, reminder_done=None, audit=None):
+                remind=None, reminder_done=None, audit=None, authorization=None):
     """toolsets: ToolSet / RemoteToolSet list. authenticate(request) -> user or None.
     run_as(user, fn) runs fn() with the app's current-user set (fn runs in a worker thread).
     signer(user) -> the user fields remote services need.
@@ -87,6 +90,7 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
     than Dieter's gets a line saying so. remind(user, missing_names) puts one reminder on his For you list;
     reminder_done(user) closes it when Claude lists the current tools."""
     router = APIRouter()
+    authorization = authorization or ConnectorAuthorization()
 
     def challenge(request, invalid):
         base = public_base(request)
@@ -147,21 +151,41 @@ def make_router(toolsets, authenticate, run_as, signer=lambda user: user, instru
         """A Claude-only tool, asked for by ChatGPT."""
         if (user or {}).get("connector_app") != "ChatGPT":
             return False
-        return bool(((tool_named(user, name) is None) and any(
-            t.get("name") == name for ts in toolsets for t in ts.list(signer(user)))))
+        toolset = owner(name)
+        return bool(toolset and tool_named(user, name) is None and any(
+            t.get("name") == name for t in toolset.list(signer(user))))
 
     def tool_named(user, name):
-        return next((t for t in all_tools(user) if t.get("name") == name), None)
+        toolset = owner(name)
+        if not toolset:
+            return None
+        tools = toolset.list(signer(user))
+        if (user or {}).get("connector_app") == "ChatGPT":
+            tools = [t for t in tools if not (t.get("_meta") or {}).get(CLAUDE_ONLY)]
+        return next((t for t in tools if t.get("name") == name), None)
+
+    def visible_names_for(user, name):
+        if name in (FIND_TOOLS, USE_TOOL):
+            return {FIND_TOOLS, USE_TOOL}
+        tool = tool_named(user, name)
+        return {tool["name"]} if tool else set()
 
     def call_tool(user, params):
         name = str(params.get("name") or "")
         arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         note = ""
+        visible_names = visible_names_for(user, name)
+        if not authorization.check(user, name, visible_names):
+            return {"content": [{"type": "text", "text": "This connector is not allowed to use that tool."}],
+                    "isError": True}
         if name == FIND_TOOLS:
             return {"content": [{"type": "text", "text": json.dumps(find_tools(user, arguments), ensure_ascii=False,
                                                                     indent=1)}], "isError": False}
         if name == USE_TOOL:
             inner = str(arguments.get("name") or "")
+            if not authorization.check(user, inner, visible_names_for(user, inner)):
+                return {"content": [{"type": "text", "text":
+                                     "This connector is not allowed to use that tool."}], "isError": True}
             if inner in (FIND_TOOLS, USE_TOOL) or not owner(inner) or hidden(user, inner):
                 return {"content": [{"type": "text", "text": f"Dieter has no tool called {inner!r}. "
                                                              "dieter_find_tools lists them."}], "isError": True}

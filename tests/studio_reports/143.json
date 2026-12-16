@@ -1,0 +1,7 @@
+{
+  "report": 143,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_143_pilot.Studio143PilotGateTests.test_studio_143_synthetic_coros_and_strava_pilot_gate"
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "report": 217,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_217.Studio217SchedulerTests.test_studio_217_admission_uses_switch_date_slot_and_every_capability",
+    "tests.test_studio_217.Studio217SchedulerTests.test_studio_217_reserve_and_stale_budget_block_until_fresh_reading",
+    "tests.test_studio_217.Studio217SchedulerTests.test_studio_217_every_allowance_window_must_have_room",
+    "tests.test_studio_217.Studio217SchedulerTests.test_studio_217_rank_is_expiry_then_preference_then_cost",
+    "tests.test_studio_217.Studio217SchedulerTests.test_studio_217_replays_need_no_policy_code_change",
+    "tests.test_studio_217.Studio217SchedulerTests.test_studio_217_explanations_name_every_blocker",
+    "tests.test_studio_217.Studio217DollarReserveTests.test_studio_217_duet_dollar_balance_obeys_its_reserve",
+    "tests.test_studio_213.Studio213CodexFirstTests.test_studio_213_idle_picker_only_fills_a_free_codex_slot",
+    "tests.test_studio_217_failover.Studio217FailoverTests.test_studio_217_auto_lane_pick_does_not_hold_work_on_a_silent_laptop",
+    "tests.test_studio_217_failover.Studio217FailoverTests.test_studio_217_curtis_lane_choice_still_pins_and_is_never_overwritten",
+    "tests.test_studio_217_failover.Studio217FailoverTests.test_studio_217_always_on_marks_its_own_pick_and_undoes_it_when_the_start_fails",
+    "tests.test_studio_217_failover.Studio217FailoverTests.test_studio_217_older_codex_rows_count_as_automatic_other_lanes_as_his",
+    "tests.test_studio_217_failover.Studio217FailoverTests.test_studio_217_working_build_on_a_silent_laptop_is_not_moved",
+    "tests.test_studio_217_failover.Studio217FailoverTests.test_studio_217_audit_names_a_silent_codex_worker_and_what_can_move",
+    "tests.test_studio_217_failover.Studio217FailoverTests.test_studio_217_audit_quiet_for_a_fresh_or_paused_worker_and_threshold_is_a_setting"
+  ]
+}

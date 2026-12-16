@@ -10,7 +10,7 @@ spec.loader.exec_module(refresh_prs)
 
 def pull(number, state, labels=(), fork=False):
     return {"number": number, "mergeStateStatus": state, "isCrossRepository": fork,
-            "labels": [{"name": name} for name in labels]}
+            "headRefName": f"chat-{number}-work", "labels": [{"name": name} for name in labels]}
 
 
 class Recorder:
@@ -27,8 +27,9 @@ class RefreshTests(unittest.TestCase):
     def test_clean_behind_branch_is_updated_once(self):
         run = Recorder()
         self.assertEqual(refresh_prs.refresh([pull(5, "BEHIND")], run, can_run_ci=True), {"5": "update"})
-        self.assertEqual(len(run.calls), 1)
+        self.assertEqual(len(run.calls), 2)
         self.assertIn("pulls/5/update-branch", run.calls[0][-1])
+        self.assertEqual(run.calls[1], ("workflow", "run", "ci.yml", "--ref", "chat-5-work"))
 
     def test_held_and_draft_pulls_are_refreshed_too(self):
         run = Recorder()

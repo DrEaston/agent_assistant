@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   id-token: write
 
 env:
@@ -26,6 +27,37 @@ concurrency:
 jobs:
   tests:
     uses: ./.github/workflows/ci.yml
+
+  report-test-failure:
+    needs: tests
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DIETER_BUILD_TOKEN: ${{ secrets.DIETER_BUILD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Name merges since the last green main and alert Dieter
+        run: |
+          last_green=$(gh run list --workflow ci.yml --branch main --event push --status success --limit 1 \
+            --json headSha --jq '.[0].headSha // empty')
+          if [ -n "$last_green" ] && git cat-file -e "$last_green^{commit}" 2>/dev/null; then
+            mapfile -t merges < <(git log --format='%h %s' "$last_green..$GITHUB_SHA")
+          else
+            mapfile -t merges < <(git log --format='%h %s' -20 "$GITHUB_SHA")
+          fi
+          jq -n --arg sha "$GITHUB_SHA" --arg run_id "$GITHUB_RUN_ID" \
+            --argjson merges "$(printf '%s\n' "${merges[@]}" | jq -R . | jq -s .)" \
+            '{sha: $sha, run_id: $run_id, merges: $merges}' > failure.json
+          curl --fail --silent --show-error --retry 3 \
+            -H "X-Dieter-Build: $DIETER_BUILD_TOKEN" -H "Content-Type: application/json" \
+            --data-binary @failure.json https://askdieter.ai/chat/api/main-test-failure
 
   deploy:
     needs: tests

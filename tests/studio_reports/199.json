@@ -1,0 +1,12 @@
+{
+  "report": 199,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_199.Studio199NotifyMeTests.test_studio_199_a_note_lands_in_for_you_and_pushes_with_its_link",
+    "tests.test_studio_199.Studio199NotifyMeTests.test_studio_199_one_push_per_sender_every_five_minutes_and_repeats_collapse",
+    "tests.test_studio_199.Studio199NotifyMeTests.test_studio_199_urgent_skips_the_wait_but_not_quiet_hours",
+    "tests.test_studio_199.Studio199NotifyMeTests.test_studio_199_a_cleared_note_can_be_sent_again",
+    "tests.test_studio_199.Studio199NotifyMeTests.test_studio_199_bad_input_is_refused_and_long_notes_are_cut",
+    "tests.test_studio_199.Studio199NotifyMeTests.test_studio_199_the_tool_is_on_the_connector"
+  ]
+}

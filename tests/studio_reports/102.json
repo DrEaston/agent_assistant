@@ -1,0 +1,8 @@
+{
+  "report": 102,
+  "kind": "test",
+  "tests": [
+    "tests.test_notify_push.PushTests.test_studio_102_post_sends_push_inside_the_request",
+    "tests.test_notify_push.PushTests.test_studio_102_webpush_marks_interrupting_notifications_urgent"
+  ]
+}

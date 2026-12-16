@@ -1,0 +1,17 @@
+{
+  "report": 153,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_153_owned_history.Studio153OwnedHistoryTests.test_studio_153_source_identity_is_idempotent_and_keeps_provenance",
+    "tests.test_studio_153_owned_history.Studio153OwnedHistoryTests.test_matching_is_deterministic_and_isolated_by_athlete",
+    "tests.test_studio_153_owned_history.Studio153OwnedHistoryTests.test_ambiguous_or_out_of_tolerance_runs_stay_unmatched",
+    "tests.test_studio_153_coros_history.Studio153CorosHistoryTests.test_studio_153_walks_complete_coros_history_and_repairs_dates",
+    "tests.test_studio_153_coros_history.Studio153CorosLocalTimeTests.test_studio_153_an_unbelievable_fit_offset_is_ignored",
+    "tests.test_studio_153_coros_history.Studio153CorosLocalTimeTests.test_studio_153_a_ride_saved_on_1989_is_put_back_and_replaces_stravas_copy",
+    "tests.test_studio_153_zepp_import.Studio153ZeppImportTests.test_studio_153_zepp_import_is_repeatable_scoped_and_aggregates_heart_rate",
+    "tests.test_studio_153_zepp_import.Studio153ZeppImportTests.test_studio_153_zepp_zip_is_layout_independent_and_rejects_unsafe_archives",
+    "tests.test_studio_153_zepp_import.Studio153ZeppImportTests.test_studio_153_zepp_malformed_rows_are_counted_without_raw_contents",
+    "tests.test_studio_153_coverage.Studio153CoverageTests.test_studio_153_monthly_coverage_counts_matches_and_boundaries",
+    "tests.test_studio_153_coverage.Studio153CoverageTests.test_studio_153_coverage_indexes_log_without_changing_strava_rows_or_other_athletes"
+  ]
+}

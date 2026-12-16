@@ -59,7 +59,9 @@ from apps.kitchen.cookbooks import CookbookStore
 from apps.launcher import today as today_page
 from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
 from apps.music import routes as music_routes
+from apps.academy import routes as academy_routes
 from apps.issues import routes as studio_routes
+from apps.social import routes as social_routes
 from apps.registry import app_shell_for_path, global_nav_apps, launcher_cards
 from apps.pipeline import (
     project_id_for_area,
@@ -189,11 +191,16 @@ trainer_routes.configure(db)
 app.include_router(trainer_routes.router)  # Trainer's This week, Sunday check-in, usual week, calendar feed
 assistant_routes.configure(db)
 app.include_router(assistant_routes.router)  # the Assistant's pages and forms (apps/assistant/routes.py)
+social_routes.configure(db, lambda request: require_admin(request))
+app.include_router(social_routes.router)
+academy_routes.configure(db, jinja_env)
+app.include_router(academy_routes.router)
 
 # Claude's connector (core/connector): /mcp for the tools, /oauth/* and /.well-known/* for signing in. Each app
 # adds its ToolSet here; an app running as its own service is reached through RemoteToolSet.
 from apps.issues import connector as studio_connector  # noqa: E402
 from apps.assistant import connector as assistant_connector, nav as assistant_nav  # noqa: E402
+from apps.academy import connector as academy_connector  # noqa: E402
 from apps.kitchen import connector as kitchen_connector  # noqa: E402
 from core.connector import oauth as connector_oauth, server as connector_server  # noqa: E402
 from core.connector.pages import open_page_tool  # noqa: E402
@@ -392,7 +399,8 @@ def _tick_chain(user_id):
 
 for _app, _tick in (("chain", _tick_chain), ("trainer", trainer_routes.tick), ("assistant", _tick_todos),
                      ("kitchen", _tick_meal_plan), ("studio", _tick_merges),
-                     ("now", studio_routes.tick)):
+                     ("now", studio_routes.tick), ("usage", assistant_routes.usage_tick),
+                     ("social", social_routes.tick)):
     notify_store.add_tick(_app, _tick)
 notify_store.add_clock_tick("coros", trainer_routes.coros_clock_tick)
 # "Ready to merge" shows only while the change is still waiting: merged or closed ones leave before he sees the list
@@ -406,7 +414,23 @@ from core.coordination import connector as coordination_connector  # noqa: E402 
 from core.connector.tools import connector_app  # noqa: E402
 coordination_connector.configure(db)
 COORDINATION_TOOLS = coordination_connector.tools()
+from core.coordination import info_connector  # noqa: E402  (shared information requests, Studio #206)
+info_connector.configure(db)
+INFO_REQUEST_TOOLS = info_connector.tools()
+from core.coordination import research_connector  # noqa: E402  (research and review lanes, Studio #203)
+research_connector.configure(db, info_connector._state["store"])
+RESEARCH_TOOLS = research_connector.tools()
+academy_connector.configure(db, research_connector.records())
+ACADEMY_TOOLS = academy_connector.tools()
+from core.coordination import pr_review_connector  # noqa: E402  (independent pull request reviews, Studio #224)
+pr_review_connector.configure(db)
+PR_REVIEW_TOOLS = pr_review_connector.tools()
 MEDIA_TOOLS = media_connector.tools()
+from core.notify import connector as notify_connector  # noqa: E402  (notify_me: any assistant pings him, Studio #199)
+NOTIFY_TOOLS = notify_connector.tools()
+from core import invitations_connector  # noqa: E402  (Members invites from a chat, Studio #198)
+invitations_connector.configure(db)
+MEMBERS_TOOLS = invitations_connector.tools()
 CONNECTOR_TOOLSETS = [
     KITCHEN_TOOLS,
     # Every app's pages (apps/<app>/nav.py): links Claude can hand over. Dieter's own chat opens them instead.
@@ -415,6 +439,10 @@ CONNECTOR_TOOLSETS = [
                                        memory_connector.PAGES])]),
     STUDIO_TOOLS,  # Studio reports, for the admin
     COORDINATION_TOOLS,  # agent coordination: team policy, findings, unread (Studio #164)
+    INFO_REQUEST_TOOLS,  # shared information requests between agents, not builds (Studio #206)
+    RESEARCH_TOOLS,  # research tasks, findings and independent reviews, not builds (Studio #203)
+    ACADEMY_TOOLS,  # reviewed project research becomes optional learning campaigns (Studio #204)
+    PR_REVIEW_TOOLS,  # independent reviews of high-risk pull requests (Studio #224)
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,
     MEDIA_TOOLS,
@@ -422,6 +450,8 @@ CONNECTOR_TOOLSETS = [
     DATA_TOOLS,
     MEMORY_TOOLS,
     CHAT_UPDATE_TOOLS,
+    NOTIFY_TOOLS,
+    MEMBERS_TOOLS,  # Members invites, for the admin (Studio #198)
 ]
 
 
@@ -519,7 +549,8 @@ def _chat_page_logged(said, reply, page_url, private):
 def _chat_build_ready(user_id, number, title, what, repo="", project=""):
     """A build's pull request passed its tests: Ready to merge in his For you list (apps/issues/merges.py)."""
     from apps.issues import merges
-    merges.post(notify_routes.store(), user_id, number, title, what, repo=repo or merges.REPO, project=project)
+    merges.post_ready(notify_routes.store(), user_id, number, title, what,
+                      repo=repo or merges.REPO, project=project)
 
 
 chat_routes.configure(db, _chat_page_answer, allowed=_chat_page_allowed,
@@ -798,6 +829,9 @@ async def load_authenticated_user(request: Request, call_next):
         "/cron/",  # Cloud Scheduler's hourly clock: checks its own token (core/notify/routes.py)
         "/chat/api/builds/",  # the claude-chat workflow: checks DIETER_BUILD_TOKEN (core/chat/builds.py)
         "/chat/api/codex/",  # the Codex worker on his PC: checks DIETER_BUILD_TOKEN too (scripts/codex_build_worker.py)
+        "/chat/api/runners/",  # every runner's claim, renew and finish (Studio #218): checks DIETER_BUILD_TOKEN (#249)
+        "/chat/api/pr-merge-check",  # the automerge workflow's risk gate: checks DIETER_BUILD_TOKEN (Studio #224)
+        "/chat/api/main-test-failure",  # the deploy workflow's failed test gate: checks DIETER_BUILD_TOKEN (#223)
         "/sw.js",  # the service worker that shows push notifications
         "/manifest.webmanifest",
     )
@@ -3682,6 +3716,10 @@ Rules:
 """
 
 
+BUILD_SYSTEM_WORDS = re.compile(r"\b(build system|build queue|lanes|codex workers?|pc workers?|usage readings?|"
+                                r"claude usage|deploys?|duet|automerge)\b")  # Studio #195: whole words only
+
+
 def app_area_from_url(page_url):
     """Infer the app area for a feedback report."""
     if page_url.startswith("/apps/recipes"):
@@ -3713,6 +3751,8 @@ def app_area_from_feedback_text(text):
         return "Scheduler"
     if any(token in normalized for token in ["planner app", "assistant app", "dieter assistant"]):
         return "Assistant / Planner"
+    if BUILD_SYSTEM_WORDS.search(normalized):
+        return "Build system"
     if any(token in normalized for token in ["studio", "issues app", "dieter issues", "issue inbox", "codex worker"]):
         return "Studio"
     if any(token in normalized for token in ["login", "guest account", "guest login", "auth"]):
@@ -3755,6 +3795,8 @@ def normalize_app_feedback_area(area, page_url=""):
         return "Music"
     if "auth" in lower or "login" in lower or "guest" in lower:
         return "Auth"
+    if BUILD_SYSTEM_WORDS.search(lower):
+        return "Build system"
     if "issue" in lower or "codex worker" in lower:
         return "Studio"
     if "assistant" in lower or "planner" in lower:

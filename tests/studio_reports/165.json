@@ -1,0 +1,8 @@
+{
+  "report": 165,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_165_memory_retrieval.Studio165MemoryRetrievalTests.test_studio_165_repeatable_scores_cover_retrieval_stale_facts_corrections_and_noise",
+    "tests.test_studio_165_memory_retrieval.Studio165MemoryRetrievalTests.test_studio_165_stale_or_irrelevant_answers_lower_the_named_scores"
+  ]
+}

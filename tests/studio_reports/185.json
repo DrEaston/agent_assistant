@@ -1,0 +1,18 @@
+{
+  "report": 185,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_185.Studio185ConnectorTests.test_studio_185_connector_by_run_id_and_bad_input",
+    "tests.test_studio_185.Studio185ConnectorTests.test_studio_185_connector_sets_official_time_by_date",
+    "tests.test_studio_185.Studio185MathTests.test_studio_185_official_time_from_his_words_only_near_the_watch_time",
+    "tests.test_studio_185.Studio185MathTests.test_studio_185_snaps_and_converts_to_the_race_distance",
+    "tests.test_studio_185.Studio185RaceTests.test_studio_185_a_run_that_isnt_a_race_shows_nothing",
+    "tests.test_studio_185.Studio185RaceTests.test_studio_185_certified_course_drops_converted_and_counts_extra_watch_distance",
+    "tests.test_studio_185.Studio185RaceTests.test_studio_185_close_watch_distance_shows_no_converted_time",
+    "tests.test_studio_185.Studio185RaceTests.test_studio_185_official_time_from_a_note_then_a_saved_one_wins",
+    "tests.test_studio_185.Studio185RaceTests.test_studio_185_race_session_shows_converted_and_watch_times",
+    "tests.test_studio_185.Studio185RaceTests.test_studio_185_run_page_form_saves_official_time_and_certified",
+    "tests.test_studio_185.Studio185RaceTests.test_studio_185_run_page_shows_the_race_result_card",
+    "tests.test_studio_185.Studio185RaceTests.test_studio_185_strava_copy_shares_the_coros_race_result"
+  ]
+}

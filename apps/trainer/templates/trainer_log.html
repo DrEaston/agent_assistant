@@ -47,6 +47,8 @@
   </div>
   {% endcall %}
 
+  {% endif %}
+
   {% if run_sessions %}
   {% call ui.section("Recent run sessions") %}
   <div class="card flush">
@@ -56,16 +58,14 @@
         <strong>{{ session.title }}</strong>
         <span class="small muted">{{ session.day.strftime("%a, %b ") }}{{ session.day.day }} at {{ session.time }} · {{ session.miles }} mi · {{ session.minutes }} min</span>
         {% if session.race %}<span class="small">{{ session.race }}</span>{% endif %}
-        {% if session.runs|length > 1 %}<span class="small">{% for run in session.runs %}<a href="/apps/trainer/run/{{ run.external_id }}">{{ run.title }}</a>{{ " · " if not loop.last }}{% endfor %}</span>{% endif %}
+        {% if session.runs|length > 1 %}<span class="small">{% for run in session.runs %}{% if run.page_url %}<a href="{{ run.page_url }}">{{ run.title }}</a>{% else %}{{ run.title }}{% endif %}{{ " · " if not loop.last }}{% endfor %}</span>{% endif %}
       </div>
-      {% if session.runs|length == 1 %}<a class="button quiet" href="/apps/trainer/run/{{ session.runs[0].external_id }}">Open</a>{% endif %}
+      {% if session.runs|length == 1 and session.runs[0].page_url %}<a class="button quiet" href="{{ session.runs[0].page_url }}">Open</a>{% endif %}
     </div>
     {% endfor %}
   </div>
   {% endcall %}
   {% endif %}
-  {% endif %}
-
   {% call ui.section("COROS") %}
   <div class="card stack" id="coros">
     {% if not coros_status.connected %}
@@ -77,6 +77,7 @@
       {% if coros_status.history_left %}<p class="small"><strong>Your past year is coming in:</strong> {{ coros_status.added }} so far, newest first. COROS sends {{ coros_status.per_day }} files a day, so it takes about a week; open Trainer now and then, or tap Check now.</p>{% endif %}
       <p class="small muted">Since {{ coros_status.since[:10] }}. {{ coros_status.added }} added from COROS so far. Dieter checks for new ones when you open Trainer or Today (every 10 minutes at most); Strava still brings in anything not recorded on your COROS watch, like Zwift rides.</p>
       {% if coros_status.error %}{% call ui.banner("warn") %}{{ coros_status.error }}{% endcall %}{% endif %}
+      {% if coros_status.waiting_new %}<p class="small"><strong>{{ coros_status.waiting_new }} new {{ "activity is" if coros_status.waiting_new == 1 else "activities are" }} waiting on COROS:</strong> {% if coros_status.limit_frees_at %}today's {{ coros_status.per_day }} files are used up, so {{ "it comes" if coros_status.waiting_new == 1 else "they come" }} in when the next one frees.{% else %}{{ "it comes" if coros_status.waiting_new == 1 else "they come" }} in on the next check.{% endif %} A run your watch also sent to Strava shows from Strava after a few hours, and COROS's copy replaces it later.</p>{% endif %}
       {% if coros_status.last_error %}<p class="small muted">Last file problem: {{ coros_status.last_error }}</p>{% endif %}
       <div class="row">
         <form method="post" action="/apps/trainer/coros/sync"><button type="submit">Check now</button></form>

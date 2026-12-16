@@ -18,6 +18,7 @@ import json
 import os
 import re
 import secrets
+import statistics
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -39,6 +40,37 @@ BRANCH_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
 FRESH = re.compile(r"\b(start fresh|start over|new pull request|new pr|from scratch)\b", re.I)
 NAMED_PR = re.compile(r"(?:\bon|#|pull request|\bpr)\s*#?(\d{1,6})\b", re.I)
 PROGRESS_GAP, PROGRESS_KEEP = 5, 30
+# A build's own pull request named in its progress or notes ("Opened pull request #475", "PR #478 is open",
+# "Draft pull request #472 is open", "PR 474 merged"). Lines that name another build's pull request as something
+# to wait for are left out (Studio #197).
+OWN_PR = re.compile(r"\b(?:pull request|PR)\s*#?\s*(\d{1,6})\b", re.I)
+OTHER_PR = re.compile(r"\b(?:wait(?:s|ing)? (?:for|on)|depends? on|blocked (?:by|on)|after|behind|another|other)\b"
+                      r"[^.;]{0,40}\b(?:pull request|PR)\s*#?\s*\d", re.I)
+PR_URL = re.compile(r"/pull/(\d{1,6})\b")
+
+
+def pr_number(value):
+    """A pull request number from what a runner sends: 482, "482", "#482" or a GitHub pull request link. None
+    otherwise (Studio #197: Duet sent links, which int() dropped)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    text = str(value).strip()
+    found = PR_URL.search(text) or re.fullmatch(r"#?\s*(\d{1,6})", text)
+    number = int(found.group(1)) if found else 0
+    return number or None
+
+
+def pr_in_text(text, last=False):
+    """The build's own pull request named in a progress line or notes, or None (Studio #197)."""
+    text = str(text or "")
+    if OTHER_PR.search(text):
+        return None
+    found = [int(m.group(1)) for m in OWN_PR.finditer(text) if int(m.group(1)) > 0]
+    if not found:
+        return None
+    return found[-1] if last else found[0]
 REDIRECT_SECONDS = 180  # a message the running build hasn't picked up this long: stop it and start again with it
 STALE_SECONDS = 10 * 60  # a run that has not sent a heartbeat or progress update
 IDLE_PER_DAY = 100  # builds the picker starts by itself in a day, across everything (Studio #69; 100 from Dec 6, his call)
@@ -97,9 +129,19 @@ CREATE TABLE IF NOT EXISTS dieter_chat_settings (
     value TEXT DEFAULT '',
     PRIMARY KEY (user_id, key)
 );
+CREATE TABLE IF NOT EXISTS dieter_runner_pause_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, runner TEXT NOT NULL,
+    action TEXT NOT NULL, pause_kind TEXT NOT NULL, actor TEXT NOT NULL, reason TEXT NOT NULL,
+    source TEXT NOT NULL, expires_at REAL DEFAULT 0, created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dieter_runner_pause_events_user ON dieter_runner_pause_events (user_id, runner, id);
 CREATE TABLE IF NOT EXISTS dieter_codex_workers (
     worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL, capabilities_json TEXT DEFAULT '{}',
     machine_id TEXT DEFAULT '', slot INTEGER DEFAULT 1, slots INTEGER DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS dieter_build_provider_exclusions (
+    build_id INTEGER NOT NULL, provider_key TEXT NOT NULL, reason TEXT DEFAULT '', created_at REAL NOT NULL,
+    PRIMARY KEY (build_id, provider_key)
 );
 CREATE TABLE IF NOT EXISTS studio_plan_phases (
     report_id INTEGER NOT NULL, phase_key TEXT NOT NULL, title TEXT DEFAULT '', position INTEGER NOT NULL,
@@ -201,13 +243,14 @@ FOLLOW_UP_NOTE = (
     "build), and next_phase (the first unfinished key or null). Completing one phase is progress, not a reason to "
     "end: keep going on the same branch and pull request unless a real blocker or hard run cap stops you. "
     "A Studio bug fix or promised behavior cannot be reported done without adding or updating a "
-    "`test_studio_NNN_...` regression test and its `tests/studio_regressions.json` row; when automation is "
-    "impossible, that row must give a specific `not_testable` reason and replacement check. "
+    "`test_studio_NNN_...` regression test and the report's own `tests/studio_reports/NNN.json` file (zero-padded "
+    "to three digits; there is no shared list to edit); when automation is impossible, that file must give a "
+    "specific `not_testable` reason and replacement check. "
     "Progress lines: he sees them on the Now screen while "
     "you work. Post one with `python .github/scripts/dieter_chat.py progress \"<line>\"` (one plain sentence under "
     "100 characters, no code, nothing personal): first the plan, before you change any file (what you understood, "
     "where the change goes, what you're leaving out); then when you choose between two ways or leave something out, "
-    "when tests fail and what you try, and when you open or update the pull request. "
+    "when tests fail and what you try, and when you open or update the pull request (name it: \"Opened pull request #N\"). "
     "Asking him mid-build: if you need his decision to go on (not for passwords, keys or spending money), run "
     "`python .github/scripts/dieter_chat.py ask \"<one short question>\" \"<choice>\" \"<choice>\"` (choices "
     "optional). It waits up to 10 minutes and prints his answer: carry on with it. If it prints \"no answer\", "
@@ -315,6 +358,9 @@ class Builds:
                                  ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0"),
                                  ("nothing_built", "INTEGER DEFAULT 0"), ("project_state", "TEXT DEFAULT ''"),
                                  ("model", "TEXT DEFAULT 'claude'"),
+                                 ("runner_model", "TEXT DEFAULT ''"),  # the model the runner said it used (#215)
+                                 ("github_pr", "INTEGER"), ("github_pr_state", "TEXT DEFAULT ''"),  # from GitHub (#215)
+                                 ("github_merge_sha", "TEXT DEFAULT ''"), ("github_checked_at", "REAL DEFAULT 0"),
                                  ("report_done_after_merge", "INTEGER DEFAULT 0"),
                                  ("report_done_note", "TEXT DEFAULT ''"),
                                  ("outcome", "TEXT DEFAULT ''"), ("report_state", "TEXT DEFAULT ''"),
@@ -447,15 +493,40 @@ class Builds:
         pending = [dict(row) for row in rows]
         return {"eligible": not pending, "pending_approval": pending}
 
+    def _lanes_table(self):
+        """studio_report_lanes, made on first use, with the additive `source` column (Studio #217)."""
+        conn = self._conn()
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS studio_report_lanes (report_id INTEGER PRIMARY KEY, "
+            "lane TEXT NOT NULL DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP, "
+            "source TEXT NOT NULL DEFAULT '')")
+        if "source" not in {r[1] for r in conn.execute("PRAGMA table_info(studio_report_lanes)")}:
+            conn.execute("ALTER TABLE studio_report_lanes ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+        return conn
+
     def report_lane(self, report_id):
+        """The lane on a report's record, whoever set it: start() routes its next build there."""
         if not report_id:
             return ""
-        self._conn().execute(
-            "CREATE TABLE IF NOT EXISTS studio_report_lanes (report_id INTEGER PRIMARY KEY, "
-            "lane TEXT NOT NULL DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
-        row = self._conn().execute(
+        row = self._lanes_table().execute(
             "SELECT lane FROM studio_report_lanes WHERE report_id = ?", (int(report_id),)).fetchone()
         return row[0] if row else ""
+
+    def pinned_lane(self, report_id):
+        """The lane Curtis chose for a report on its page, or "" (Studio #217). Dieter's own picks ("auto": Always on,
+        the Duet spill) are where a build started, not a rule, so another runner may still take its queued build when
+        that lane can't. Rows from before the source was kept count as his, except "codex": Always on wrote those
+        for every report it started from Dec 15 (PR #562), which held queued work on a silent laptop."""
+        if not report_id:
+            return ""
+        row = self._lanes_table().execute(
+            "SELECT lane, source FROM studio_report_lanes WHERE report_id = ?", (int(report_id),)).fetchone()
+        if not row or not row[0]:
+            return ""
+        lane, source = row[0], row[1] or ""
+        if source == "curtis" or (source == "" and lane != lanes.CODEX):
+            return lane
+        return ""
 
     DUET_LEASE_SECONDS = 15 * 60
     DUET_WAKE_MINUTE_UTC = 33
@@ -502,14 +573,12 @@ class Builds:
             (int(user_id), lanes.CLAUDE_DUET)).fetchone()
         return row is None
 
-    def _set_report_lane(self, report_id, lane):
-        self._conn().execute(
-            "CREATE TABLE IF NOT EXISTS studio_report_lanes (report_id INTEGER PRIMARY KEY, "
-            "lane TEXT NOT NULL DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
-        self._conn().execute(
-            "INSERT INTO studio_report_lanes (report_id,lane,updated_at) VALUES (?,?,CURRENT_TIMESTAMP) "
-            "ON CONFLICT(report_id) DO UPDATE SET lane=excluded.lane,updated_at=CURRENT_TIMESTAMP",
-            (int(report_id), str(lane or "")))
+    def _set_report_lane(self, report_id, lane, source="auto"):
+        """Dieter's own lane pick for a report (Studio #217: marked "auto", so it never passes for Curtis's)."""
+        self._lanes_table().execute(
+            "INSERT INTO studio_report_lanes (report_id,lane,updated_at,source) VALUES (?,?,CURRENT_TIMESTAMP,?) "
+            "ON CONFLICT(report_id) DO UPDATE SET lane=excluded.lane,updated_at=CURRENT_TIMESTAMP,"
+            "source=excluded.source", (int(report_id), str(lane or ""), str(source or "")))
         self.db._commit()
 
     def recover_duet(self, user_id, checking_worker=None):
@@ -554,8 +623,9 @@ class Builds:
                      build["status"], build["lease_until"], reserved_until)).rowcount
                 if changed:
                     conn.execute(
-                        "INSERT INTO studio_report_lanes (report_id,lane,updated_at) VALUES (?,'',CURRENT_TIMESTAMP) "
-                        "ON CONFLICT(report_id) DO UPDATE SET lane='',updated_at=CURRENT_TIMESTAMP",
+                        "INSERT INTO studio_report_lanes (report_id,lane,updated_at,source) "
+                        "VALUES (?,'',CURRENT_TIMESTAMP,'auto') "
+                        "ON CONFLICT(report_id) DO UPDATE SET lane='',updated_at=CURRENT_TIMESTAMP,source='auto'",
                         (build["report_id"],))
                 conn.commit()
             except Exception:
@@ -565,7 +635,7 @@ class Builds:
                 recovered.append(build["id"])
         return recovered
 
-    def duet_claim(self, worker_id):
+    def duet_claim(self, worker_id, model=""):
         """Atomically lease one queued Duet attempt for the signed-in owner."""
         user_id, now = get_current_user_id(), time.time()
         worker_id = str(worker_id or "").strip()[:100]
@@ -588,6 +658,9 @@ class Builds:
                     and self.can_run(dict(row), lanes.CLAUDE_DUET, user_id)
                     and self._report_may_start(dict(row), lanes.CLAUDE_DUET)
                     and not self.claim_blockers(user_id, self._claims_for(dict(row)), exclude=row["id"])]
+        # Studio #196: with nothing assigned to Duet, a ready build waiting behind a busy Codex comes to Duet.
+        spill = [] if eligible else self._duet_spill_candidates(user_id, worker_id, now)
+        moved = False
         conn.execute("BEGIN IMMEDIATE")
         try:
             active = conn.execute(
@@ -601,13 +674,32 @@ class Builds:
                 for candidate in eligible:
                     token = secrets.token_urlsafe(24)
                     changed = conn.execute(
-                        "UPDATE dieter_chat_builds SET status='working', model=?, claimed_by_worker=?, "
+                        "UPDATE dieter_chat_builds SET status='working', model=?, builder_lane=?, claimed_by_worker=?, "
                         "lease_token=?, lease_until=?, updated_at=? WHERE id=? AND "
                         "builder_lane=? AND (status='queued' OR (status='working' AND lease_until<=?))",
-                        (lanes.CLAUDE_DUET, worker_id, token,
+                        (lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, worker_id, token,
                          now + self.DUET_LEASE_SECONDS, now, candidate["id"], lanes.CLAUDE_DUET, now)).rowcount
                     if changed:
                         build_id = candidate["id"]
+                        break
+                for candidate in spill if build_id is None else ():
+                    # Only a build Codex hasn't reserved moves: a reservation sets status 'starting' (and a worker),
+                    # so this guard and Codex's own (status='queued') can't both win.
+                    token = secrets.token_urlsafe(24)
+                    changed = conn.execute(
+                        "UPDATE dieter_chat_builds SET status='working', model=?, builder_lane=?, "
+                        "claimed_by_worker=?, lease_token=?, lease_until=?, duet_reserved_until=0, updated_at=? "
+                        "WHERE id=? AND user_id=? AND builder_lane=? AND status='queued' "
+                        "AND COALESCE(claimed_by_worker,'')=''",
+                        (lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, worker_id, token, now + self.DUET_LEASE_SECONDS,
+                         now, candidate["id"], user_id, lanes.CODEX)).rowcount
+                    if changed:
+                        conn.execute(
+                            "INSERT INTO studio_report_lanes (report_id,lane,updated_at,source) "
+                            "VALUES (?,?,CURRENT_TIMESTAMP,'auto') ON CONFLICT(report_id) DO UPDATE SET "
+                            "lane=excluded.lane,updated_at=CURRENT_TIMESTAMP,source='auto'",
+                            (int(candidate["report_id"]), lanes.CLAUDE_DUET))
+                        build_id, moved = candidate["id"], True
                         break
                 if build_id is None:
                     conn.rollback()
@@ -616,20 +708,163 @@ class Builds:
         except Exception:
             conn.rollback()
             raise
+        self.record_runner(build_id, lanes.CLAUDE_DUET, model)
+        if moved:
+            self.add_progress(build_id, "Moved from Codex's queue to Claude Duet: Codex had no free slot for it.")
         return self._row(build_id)
 
-    def duet_renew(self, build_id, lease_token, worker_id, progress=""):
+    def provider(self, user_id, provider_key):
+        """One configured runner provider, or None. Provider rows are the onboarding boundary."""
+        from core.usage_monitor.records import UsageRecords
+        key = str(provider_key or "").strip()[:60]
+        return next((item for item in UsageRecords(self.db).providers(int(user_id))
+                     if item.get("key") == key and item.get("switch", "on") == "on"), None)
+
+    def runner_claim(self, provider_key, worker_id, model="", capabilities=None):
+        """The shared claim operation for every runner (Studio #218).
+
+        Existing providers keep their selection rules; a newly configured claiming provider can lease work
+        assigned to its provider key without adding another connector tool.
+        """
+        user_id = get_current_user_id()
+        provider_key = str(provider_key or "").strip()[:60]
+        worker_id = str(worker_id or "").strip()[:100]
+        provider = self.provider(user_id, provider_key) if user_id else None
+        if not provider or provider.get("gets_work") != "claims" or not worker_id:
+            return None
+        if provider_key == lanes.CLAUDE_DUET:
+            return self.duet_claim(worker_id, model)
+        if provider_key == lanes.CODEX:
+            result = self.codex_work({**(capabilities or {}), "worker_id": worker_id, "model": model,
+                                      "attempts": True})
+            return self._row(result["build"]) if result.get("build") else None
+        capabilities = self._clean_capabilities(capabilities or {})
+        now = time.time()
+        conn = self._conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            active = conn.execute(
+                "SELECT id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND status='working' "
+                "AND claimed_by_worker=? AND lease_until>? ORDER BY id LIMIT 1",
+                (user_id, provider_key, worker_id, now)).fetchone()
+            build_id = active["id"] if active else None
+            if build_id is None:
+                rows = conn.execute(
+                    "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+                    "AND id NOT IN (SELECT build_id FROM dieter_build_provider_exclusions WHERE provider_key=?) "
+                    "AND (status='queued' OR (status='working' AND lease_until<=?)) ORDER BY rank,id",
+                    (user_id, provider_key, provider_key, now)).fetchall()
+                for raw in rows:
+                    row = dict(raw)
+                    if not self.runner_may_claim(row, provider_key, capabilities):
+                        continue
+                    token = secrets.token_urlsafe(24)
+                    changed = conn.execute(
+                        "UPDATE dieter_chat_builds SET status='working',claimed_by_worker=?,lease_token=?,"
+                        "lease_until=?,updated_at=? WHERE id=? AND builder_lane=? "
+                        "AND (status='queued' OR (status='working' AND lease_until<=?))",
+                        (worker_id, token, now + self.DUET_LEASE_SECONDS, now, row["id"], provider_key, now)
+                    ).rowcount
+                    if changed:
+                        build_id = row["id"]
+                        break
+            if build_id is None:
+                conn.rollback()
+                return None
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        self.record_runner(build_id, provider_key, model)
+        return self._row(build_id)
+
+    def runner_may_claim(self, build, provider_key, capabilities=None):
+        """Apply the canonical scheduler, dependency, capability and collision gates before leasing work."""
+        user_id = int((build or {}).get("user_id") or 0)
+        if (not build or build.get("status") not in ("queued", "working")
+                or build.get("builder_lane") != provider_key
+                or not self._report_may_start(build, provider_key)
+                or not self._worker_can_run(build, self._clean_capabilities(capabilities or {}))
+                or self._blocked(build, self.running(user_id))):
+            return False
+        option = next((item for item in self.provider_options(build, user_id)
+                       if item["provider"] == provider_key), None)
+        return bool(option and option["can_run"])
+
+    def runner_renew(self, provider_key, build_id, lease_token, worker_id, progress=""):
+        """Renew only the exact provider/worker/attempt tuple that owns this lease."""
         now = time.time()
         changed = self._conn().execute(
-            "UPDATE dieter_chat_builds SET lease_until=?, updated_at=? WHERE id=? AND user_id=? "
-            "AND builder_lane=? AND status='working' AND claimed_by_worker=? "
+            "UPDATE dieter_chat_builds SET lease_until=?,updated_at=? WHERE id=? AND user_id=? "
+            "AND builder_lane=? AND status IN ('starting','working') AND claimed_by_worker=? "
             "AND lease_token=? AND lease_until>?",
             (now + self.DUET_LEASE_SECONDS, now, int(build_id), get_current_user_id(),
-             lanes.CLAUDE_DUET, str(worker_id or "")[:100], str(lease_token or ""), now)).rowcount
+             str(provider_key or "")[:60], str(worker_id or "")[:100], str(lease_token or ""), now)).rowcount
         self.db._commit()
         if changed and progress:
             self.add_progress(build_id, progress)
         return bool(changed)
+
+    def runner_release(self, provider_key, build_id, lease_token, worker_id, reason="", capability=False):
+        """Give an owned attempt back. Capability releases keep this provider from receiving it again."""
+        if not self.runner_renew(provider_key, build_id, lease_token, worker_id):
+            return False
+        reason = " ".join(str(reason or "Not buildable").split())[:180]
+        if capability:
+            self._conn().execute(
+                "INSERT OR REPLACE INTO dieter_build_provider_exclusions "
+                "(build_id,provider_key,reason,created_at) VALUES (?,?,?,?)",
+                (int(build_id), str(provider_key or "")[:60], reason, time.time()))
+        self.add_progress(build_id, "Released: " + reason)
+        self.claims.release(build_id)
+        self._set(build_id, status="queued", claimed_by_worker="", lease_token="", lease_until=0)
+        return True
+
+    def _codex_cannot_start(self, user_id):
+        """Codex can't start another build now: it's paused, no worker is checked in, or its running builds already
+        fill every live slot (Studio #196)."""
+        if self.codex_paused_until(user_id):
+            return True
+        machines = self._live_machines()
+        if not machines:
+            return True
+        active = self._conn().execute(
+            "SELECT count(*) FROM dieter_chat_builds WHERE user_id = ? AND builder_lane = ? AND "
+            "status IN ('starting', 'working') AND updated_at > ?",
+            (user_id, lanes.CODEX, time.time() - STALE_SECONDS)).fetchone()[0]
+        capacity = sum(self.machine_capacity(user_id, m)["capacity"] for m in machines)
+        return active >= max(1, capacity)
+
+    def _duet_spill_candidates(self, user_id, worker_id, now):
+        """Studio #196: Studio builds queued for Codex that Duet may take instead, best first. Only when Codex can't
+        start them now, Duet has no other attempt going, and each build passes the same gates a Duet build does:
+        Duet can do it (not PC-only), its approvals are in, no lane is pinned on its report, and nothing going
+        shares its conversation, repo, area or files."""
+        conn = self._conn()
+        other = conn.execute(
+            "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND (status IN ('queued','starting') "
+            "OR (status='working' AND lease_until>? AND claimed_by_worker!=?)) LIMIT 1",
+            (user_id, lanes.CLAUDE_DUET, now, worker_id)).fetchone()
+        if other or not self._codex_cannot_start(user_id):
+            return []
+        rows = conn.execute(
+            "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND status='queued' "
+            "AND report_id IS NOT NULL AND COALESCE(claimed_by_worker,'')='' ORDER BY rank, id",
+            (user_id, lanes.CODEX)).fetchall()
+        going = self.running(user_id)
+        out = []
+        for raw in rows:
+            build = dict(raw)
+            if (self.pinned_lane(build["report_id"])
+                    or not self.can_run(build, lanes.CLAUDE_DUET, user_id)
+                    or not self._report_may_start(build, lanes.CLAUDE_DUET)
+                    or self._blocked(build, going)):
+                continue
+            out.append(build)
+        return out
+
+    def duet_renew(self, build_id, lease_token, worker_id, progress=""):
+        return self.runner_renew(lanes.CLAUDE_DUET, build_id, lease_token, worker_id, progress)
 
     def duet_release(self, build_id, lease_token, worker_id, reason):
         if not self.duet_renew(build_id, lease_token, worker_id):
@@ -641,7 +876,7 @@ class Builds:
         return True
 
     def _report_may_start(self, build, runner=""):
-        assigned = self.report_lane((build or {}).get("report_id"))
+        assigned = self.pinned_lane((build or {}).get("report_id"))
         if assigned and assigned != runner:
             return False
         return self.report_eligibility((build or {}).get("report_id"))["eligible"]
@@ -714,21 +949,27 @@ class Builds:
         work, _ = self.continue_work("chat", chat_id, request, fresh)
         missing = ready()
         me = get_current_user_id()
-        claude_limited = not self.claude_on_weekly_pace(me)
+        claude_capacity = self.claude_capacity(me)
+        claude_limited = not claude_capacity["allowed"]
         claude_busy = any(b["model"] == "claude" for b in self.running(me))
-        codex_first = (self.runner_preference(me) == "codex" and self.codex_alive(me)
-                       and not self.codex_paused_until(me))
-        # Automatic Studio work and Start now supply an independent Claude lane even when Codex is the saved
-        # preference. Other callers retain the saved routing preference.
-        claude_lane = (idle or studio_start) and not claude_limited and not claude_busy
-        codex = (self.codex_alive(me) and not self.codex_paused_until(me)
-                 and (bool(self.paused_until(me)) or claude_limited or (codex_first and not claude_lane)))
+        codex_free = self.codex_alive(me) and not self.codex_paused_until(me)
+        codex_first = self.runner_preference(me) == "codex" and codex_free
+        # No automatic Claude builds (Studio #213, Curtis Dec 13 "Do both"): idle picks, chained next steps and
+        # Studio's Start now go to Codex whenever a Codex worker is alive and not paused, even with Claude free,
+        # unless he saved the Claude preference. They fall back to Claude only when no Codex worker can take them.
+        # This replaces #187's independent Claude lane for automatic work. Claude's last day before its weekly reset
+        # still takes chat requests.
+        automatic = idle or chained or studio_start
+        claude_lane = claude_capacity["final_day"] and not claude_limited and not claude_busy
+        codex = codex_free and (bool(self.paused_until(me)) or claude_limited
+                                or (codex_first and (automatic or not claude_lane)))
         paused = self.paused_until(me)
         approval = self.report_eligibility(report_id)
         approval_wait = not approval["eligible"]
-        assigned_lane = self.report_lane(report_id)
+        assigned_lane = self.report_lane(report_id) or self.preferred_provider(
+            {"report_id": report_id, "user_id": me, "automatic": automatic}, me)
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
-        wait = not missing and (approval_wait or assigned_lane == lanes.CLAUDE_DUET or bool(paused)
+        wait = not missing and (approval_wait or assigned_lane in (lanes.CLAUDE_DUET, lanes.CODEX) or bool(paused)
                                 or codex or needs_other or claude_limited
                                 or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
@@ -769,7 +1010,7 @@ class Builds:
                         "(his laptop or live data), so it waits for the laptop worker."}
             if codex:
                 reason = ("Claude is paused for its plan limit, so Codex takes this one" if paused else
-                          "Claude is at its weekly floor, so Codex takes this one" if claude_limited else
+                          "Claude is at its weekly floor or personal reserve, so Codex takes this one" if claude_limited else
                           "Claude and Codex are working in parallel; this one goes to Codex")
                 return {**self._row(build_id), "say": reason + " within a minute or two."}
             if paused:
@@ -887,6 +1128,90 @@ class Builds:
         return bool(row["report_id"] and area and any(str(b.get("area") or "").strip().lower() == area
                                                       for b in rows if b.get("report_id")))
 
+    @staticmethod
+    def _build_name(build):
+        if build.get("report_id"):
+            return f"build #{build['id']} for report #{build['report_id']}"
+        if build.get("project_id"):
+            return f"build #{build['id']} for project #{build['project_id']}"
+        return f"build #{build['id']}"
+
+    def _report_dependencies(self, report_id):
+        """Unfinished reports this report follows, without importing the Issues app into the scheduler."""
+        if not report_id:
+            return []
+        conn = self._conn()
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio_report_order'").fetchone():
+            return []
+        row = conn.execute("SELECT after_json FROM studio_report_order WHERE report_id=?", (int(report_id),)).fetchone()
+        try:
+            after = [int(n) for n in json.loads(row[0] or "[]")] if row else []
+        except (TypeError, ValueError):
+            after = []
+        if not after:
+            return []
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_feedback_reports'").fetchone():
+            return after
+        marks = ",".join("?" for _ in after)
+        done = {int(r[0]) for r in conn.execute(
+            f"SELECT id FROM app_feedback_reports WHERE id IN ({marks}) AND status IN ('done', 'watching')", after)}
+        return [n for n in after if n not in done]
+
+    def codex_blocker_reason(self, build, capabilities, going=None):
+        """Why this particular free Codex slot cannot claim a queued build, in scheduler terms."""
+        name = self._build_name(build)
+        dependencies = self._report_dependencies(build.get("report_id"))
+        if dependencies:
+            return f"{name} waits for report #{dependencies[0]} to finish"
+        assigned = self.pinned_lane(build.get("report_id"))
+        if assigned and assigned != lanes.CODEX:
+            return f"{name} is assigned to {lanes.label(assigned)}"
+        approval = self.report_eligibility(build.get("report_id"))
+        if not approval["eligible"]:
+            kinds = ", ".join(a["approval_class"] for a in approval["pending_approval"])
+            return f"{name} waits for Curtis's {kinds} approval"
+        current = self._requirements_for(build)
+        if current is None:
+            return f"{name} needs a supported PC repository"
+        requirements, local_repo = current
+        missing = []
+        if "dieter_connector" in requirements and not capabilities["dieter_connector"]:
+            missing.append("the Dieter connector")
+        if "needs_gpu" in requirements and not capabilities["gpu"]:
+            missing.append("a GPU")
+        if "pc_repo" in requirements and not local_repo and not (capabilities.get("on_pc") and capabilities["dieter_repo"]):
+            missing.append("a PC checkout of Dieter")
+        if local_repo and local_repo not in capabilities["local_repos"]:
+            missing.append(f"the {local_repo} PC repository")
+        if not local_repo and not capabilities["dieter_repo"]:
+            missing.append("the Dieter repository")
+        if missing:
+            return f"{name} needs " + ", ".join(missing)
+        rows = [self._row(b["id"]) for b in (self.running(build["user_id"]) if going is None else going)]
+        for other in rows:
+            other_name = self._build_name(other)
+            if build.get("project_id") and other.get("project_id") == build["project_id"]:
+                return f"{name} overlaps {other_name} on project #{build['project_id']}"
+            if other["chat_id"] == build["chat_id"]:
+                return f"{name} overlaps {other_name} in the same conversation"
+            if build.get("repo") and (other.get("repo") or "").lower() == build["repo"].lower():
+                return f"{name} overlaps {other_name} in {build['repo']}"
+        claims = self.claim_blockers(build["user_id"], self._claims_for(build), exclude=build["id"])
+        if claims:
+            holder, claim = claims[0]
+            work = self._conn().execute(
+                "SELECT pull_request FROM dieter_build_work WHERE id=(SELECT work_id FROM dieter_chat_builds WHERE id=?)",
+                (holder,)).fetchone()
+            pr = f" (pull request #{work[0]})" if work and work[0] else ""
+            return f"{name} has a file claim conflict on {claim} with build #{holder}{pr}"
+        area = str(build.get("area") or "").strip().lower()
+        if build.get("report_id") and area:
+            other = next((b for b in rows if b.get("report_id") and
+                          str(b.get("area") or "").strip().lower() == area), None)
+            if other:
+                return f"{name} overlaps {self._build_name(other)} in {area}"
+        return f"{name} is not eligible for this slot"
+
     # --- Claims: which files a build holds (docs/build_collision_plan.md, phase 1) ---
 
     def _claims_for(self, build):
@@ -918,7 +1243,14 @@ class Builds:
             return []
         holders = self._holders(user_id)
         if exclude:
+            excluded = self._row(exclude)
             holders.pop(int(exclude), None)
+            # A continuation build works on the same branch and pull request. Its predecessor's claims protect
+            # that work from everybody else, but must not deadlock the continuation itself.
+            if excluded and excluded.get("work_id"):
+                for holder in list(holders):
+                    if (self._row(holder) or {}).get("work_id") == excluded["work_id"]:
+                        holders.pop(holder, None)
         return self.claims.conflicts(claims, holders)
 
     def declare_claims(self, build_id, claims):
@@ -1008,8 +1340,19 @@ class Builds:
                 "machines": self.codex_slots(user_id)}
 
     def codex_paused_until(self, user_id):
+        return max(self._local_pause_until(user_id, "codex"), self._manual_pause_until(user_id, "codex"))
+
+    def _local_pause_until(self, user_id, runner):
+        key = "paused_until" if runner == "claude" else "codex_paused_until"
         try:
-            until = float(self.setting(user_id, "codex_paused_until", "0") or 0)
+            until = float(self.setting(user_id, key, "0") or 0)
+        except ValueError:
+            until = 0
+        return until if until > time.time() else 0
+
+    def _manual_pause_until(self, user_id, runner):
+        try:
+            until = float(self.setting(user_id, f"{runner}_manual_paused_until", "0") or 0)
         except ValueError:
             until = 0
         return until if until > time.time() else 0
@@ -1117,9 +1460,133 @@ class Builds:
         return workers
 
     def _someone_can_run(self, build, user_id):
-        return (self.can_run(build, "claude")
-                or (self.codex_alive(user_id) and self.can_run(build, "codex", user_id))
-                or (self.duet_available(user_id) and self.can_run(build, lanes.CLAUDE_DUET, user_id)))
+        return any(item["can_run"] for item in self.provider_options(build, user_id))
+
+    def provider_options(self, build, user_id, now=None):
+        """One record-driven answer, including explanations, for every scheduling path."""
+        from core.chat.scheduler import AllowanceState, ProviderState, decide
+        from core.usage_monitor import UsageMonitor, UsageRecords
+
+        now = float(now or time.time())
+        records = UsageRecords(self.db, clock=lambda: now)
+        monitor = UsageMonitor(self.db, clock=lambda: now)
+        raw_allowances = records.allowances(user_id)
+        try:
+            current = [row for provider in {item["provider"] for item in raw_allowances}
+                       for row in monitor.current(user_id, provider)]
+        except Exception:
+            current = []  # a broken meter is stale; its recorded stale budget still applies
+        allowance_states = []
+        states_for_allowance = {}
+        lane_for_allowance = {"claude_plan": "claude", "chatgpt_pool": lanes.CODEX,
+                              "claude_duet_credit": lanes.CLAUDE_DUET}
+        for allowance in raw_allowances:
+            matching = [row for row in current for source in allowance.get("sources", [])
+                        if row.get("provider") == source.get("provider")
+                        and row.get("product") == source.get("product")]
+            reserve = float((allowance.get("reserve") or {}).get("value") or 0)
+            setting = (allowance.get("reserve") or {}).get("setting")
+            if setting:
+                try:
+                    reserve = float(self.setting(user_id, setting, reserve))
+                except ValueError:
+                    pass
+            lane = lane_for_allowance.get(allowance["key"], "")
+            # Every independently reported window is a gate. A newer healthy weekly
+            # row must not hide an exhausted rolling row (or vice versa).
+            groups = {}
+            for row in matching:
+                identity = (row.get("period_kind") or "credits", row.get("usage_kind") or "allowance")
+                previous = groups.get(identity)
+                if previous is None or (row.get("observed_at") or 0) > (previous.get("observed_at") or 0):
+                    groups[identity] = row
+            if not groups:
+                groups[("credits", "allowance")] = None
+            keys = []
+            for (period, usage_kind), latest in groups.items():
+                key = allowance["key"] + (f":{period}:{usage_kind}" if len(groups) > 1 else "")
+                keys.append(key)
+                fresh_for = float((allowance.get("freshness") or {}).get(period, 0))
+                observed = float((latest or {}).get("observed_at") or 0)
+                fresh = bool(latest and observed >= now - fresh_for and latest.get("freshness") == "current")
+                remaining = ((latest or {}).get("remaining_percent") if allowance.get("unit") == "percent"
+                             else (latest or {}).get("remaining_credits"))
+                if allowance.get("unit") == "dollars" and latest and latest.get("availability") == "current":
+                    amounts = [window.get("amount") for window in allowance.get("windows", [])
+                               if window.get("amount") is not None]
+                    spent = latest.get("spend_amount")
+                    remaining = (max(0.0, float(max(amounts)) - float(spent))
+                                 if amounts and spent is not None else latest.get("credit_balance"))
+                stale_builds = self._conn().execute(
+                    "SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+                    "AND created_at>? AND status IN ('starting','working','replied')",
+                    (int(user_id), lane, observed)).fetchone()[0]
+                allowance_states.append(AllowanceState(
+                    key, float((latest or {}).get("reset_at") or float("inf")), remaining, reserve, fresh,
+                    int(allowance.get("stale_budget") or 0), stale_builds,
+                    float(allowance.get("typical_cost") or 0)))
+            states_for_allowance[allowance["key"]] = keys
+
+        requirements = self._requirements_for(build)
+        required = set((requirements or (set(), None))[0])
+        preference = self.runner_preference(user_id)
+        automatic = bool(build.get("automatic") or build.get("idle") or build.get("chained")
+                         or build.get("studio_start"))
+        codex_available_for_automatic = (automatic and preference != "claude" and self.codex_alive(user_id)
+                                         and not self.codex_paused_until(user_id))
+        live = records.providers(user_id)
+        providers = []
+        active_claude = any(b.get("builder_lane") == "claude" for b in self.running(user_id))
+        try:
+            free_codex = len(self.codex_free_slots(user_id))
+            if not free_codex and not self._recent_workers() and self.codex_alive(user_id):
+                # Carry over the pre-#216 codex_seen setting until a worker sends the
+                # richer per-machine record.
+                free_codex = 0 if self._codex_busy(user_id) else 1
+        except (TypeError, ValueError):
+            # Test doubles and one-release-old worker snapshots may not have today's tuple shape.
+            free_codex = 0 if self._codex_busy(user_id) else 1
+        for record in live:
+            key = record["key"]
+            on = record.get("switch", "on") == "on"
+            if key == "claude":
+                # Studio #213 reserves Claude Code for coordination and requested chats while
+                # a Codex worker is available. This is a work-kind policy, not an allowance
+                # shortcut: the record-driven gates still decide whether every remaining
+                # provider can run the work.
+                on = on and not self.paused_until(user_id) and not codex_available_for_automatic
+                free = 0 if active_claude else int(record.get("slots") or 1)
+            elif key == lanes.CODEX:
+                on = on and self.codex_alive(user_id) and not self.codex_paused_until(user_id)
+                free = free_codex
+            elif key == lanes.CLAUDE_DUET:
+                on = on and self.duet_available(user_id)
+                free = 1 if self.duet_room(user_id) else 0
+            else:
+                active_for_provider = self._conn().execute(
+                    "SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+                    "AND status IN ('starting','working') AND lease_until>?",
+                    (int(user_id), key, now)).fetchone()[0]
+                free = max(0, int(record.get("slots") or 1) - int(active_for_provider))
+            active = (not record.get("active_from") or record["active_from"] <= now) and (
+                not record.get("active_until") or record["active_until"] > now)
+            capabilities = set(record.get("capabilities") or [])
+            if key == lanes.CODEX:
+                capabilities = {name for _, values in self._recent_workers() for name, value in values.items()
+                                if value is True}
+            draws_on = tuple(state for base in (record.get("draws_on") or ())
+                             for state in states_for_allowance.get(base, (base,)))
+            providers.append(ProviderState(key, frozenset(capabilities), draws_on,
+                                           on, active, free, 0 if key == preference else 1))
+        results = decide(required, providers, allowance_states)
+        for result in results:
+            if result["can_run"] and not self.can_run(build, result["provider"], user_id):
+                result["can_run"] = False
+                result["reasons"].append("work requirements are not available")
+        return sorted(results, key=lambda item: (not item["can_run"], item["rank"]))
+
+    def preferred_provider(self, build, user_id):
+        return next((item["provider"] for item in self.provider_options(build, user_id) if item["can_run"]), None)
 
     def needs_codex(self, build):
         """Claude can't do it (needs a laptop repository or the connector) but the Codex worker could."""
@@ -1200,6 +1667,20 @@ class Builds:
                 reset_current_user_id(token)
         return None
 
+    def codex_may_take(self, build, user_id, capabilities, going=None):
+        """Read-only: would a free Codex slot with these capabilities reserve this build? The one test both the
+        reservation and the live audit use (Studio #216, ChatGPT's review 7 of PR #531). A build Claude may run and
+        that isn't Codex's yet stays Claude's until it is handed over, paused Claude or not."""
+        if build["status"] != "queued" or build["user_id"] != user_id:
+            return False
+        if self.codex_paused_until(user_id) or not self._report_may_start(build, lanes.CODEX):
+            return False
+        if build["model"] != "codex" and self.can_run(build, "claude"):
+            return False  # the selected policy still assigns this to Claude
+        if not self._worker_can_run(build, capabilities):
+            return False
+        return not self._blocked(build, self.running(user_id) if going is None else going)
+
     def _reserve_codex_build(self, build_id, user_id, worker_id, capabilities, attempts=False):
         """Atomically recheck every gate and reserve one queued build for one worker.
 
@@ -1209,19 +1690,10 @@ class Builds:
         """
         with self._reservation_lock:
             build = self._row(build_id)
-            if build["status"] != "queued" or build["user_id"] != user_id:
-                return False
-            if self.codex_paused_until(user_id) or not self._report_may_start(build, lanes.CODEX):
-                return False
             machine, slot = slot_identity(worker_id)
             if self._machine_full(user_id, machine, slot):
                 return False  # rechecked under the lock: two slots of one PC can't pass its limit together
-            if build["model"] != "codex" and self.can_run(build, "claude"):
-                return False  # the selected policy still assigns this to Claude
-            if not self._worker_can_run(build, capabilities):
-                return False
-            going = self.running(user_id)
-            if self._blocked(build, going):
+            if not self.codex_may_take(build, user_id, capabilities):
                 return False
             if build["project_id"]:
                 work, _ = self.continue_work("project", build["project_id"], build["request"])
@@ -1231,10 +1703,38 @@ class Builds:
             attempt = secrets.token_urlsafe(24) if attempts else ""
             cur = self._conn().execute(
                 "UPDATE dieter_chat_builds SET work_id=?, status='starting', created_at=?, updated_at=?, "
-                "model='codex', claimed_by_worker=?, lease_token=? WHERE id=? AND status='queued'",
-                (work["id"] if work else None, now, now, worker_id, attempt, build_id))
+                "model='codex', builder_lane='codex', claimed_by_worker=?, lease_token=?, lease_until=? "
+                "WHERE id=? AND status='queued'",
+                (work["id"] if work else None, now, now, worker_id, attempt,
+                 now + self.DUET_LEASE_SECONDS if attempts else 0, build_id))
             self.db._commit()
+            if cur.rowcount == 1:
+                self.record_runner(build_id, lanes.CODEX, capabilities.get("model"))
             return cur.rowcount == 1
+
+    def record_runner(self, build_id, lane, model=""):
+        """The runner that actually took this build (Studio #215): the lane is fixed here, not when work was offered.
+        Records the model the runner reported, or "not reported", and fixes the decision log's executor to match."""
+        lane = str(lane or "")
+        model = " ".join(str(model or "").split())[:60]
+        build = self._row(build_id)
+        if not build or (lane not in lanes.LANES and not self.provider(build.get("user_id"), lane)):
+            return
+        fields = {"builder_lane": lane}
+        if lane == lanes.CLAUDE and build.get("model") != "codex":
+            fields["model"] = "claude"
+        held = str(build.get("runner_model") or "")
+        observed_held = held and held != "not reported" and not held.endswith("(configured)")
+        if model.endswith("(configured)") and observed_held:
+            model = ""  # a configured model never replaces one the runner observed (Studio #215)
+        if model or not held:
+            fields["runner_model"] = model or "not reported"
+        self._set(build_id, **fields)
+        try:
+            from core.executive import store as executive
+            executive.set_executor(self.db, build_id, lane)
+        except Exception:
+            pass
 
     def codex_work(self, capabilities=None):
         """checkin plus where the build runs: {"build": number or None, "repo": owner/repo, "" for Dieter's own}."""
@@ -1244,15 +1744,23 @@ class Builds:
         with self._reservation_lock:
             # The slot count and attempt support survive the clean-up (Studio #180: the HTTP route used to drop them).
             number = self.codex_checkin({**capabilities, "worker_id": worker_id, "slots": reported.get("slots"),
+                                         "model": reported.get("model"),
                                          "attempts": reported.get("attempts") is True})
             build = self._row(number) if number else None
             current = self._requirements_for(build) if build else None
-        result = {"build": number, "repo": (build.get("repo") or "") if build else ""}
+        result = {"build": number, "repo": (build.get("repo") or "") if build else "",
+                  "slots_setting": self.codex_slots_wanted()}  # the worker follows it between builds (Studio #200)
         if current and current[1]:
             result["local_repo"] = current[1]
         if build and build.get("lease_token"):
             result["attempt"] = build["lease_token"]  # this attempt's token: send it on every call for this build
         return result
+
+    def runner_work(self, provider_key, capabilities=None):
+        """Token-authenticated claim adapter used by polling workers; selection still lives in runner methods."""
+        if str(provider_key or "") == lanes.CODEX:
+            return self.codex_work(capabilities)
+        return {"build": None, "repo": ""}
 
     # --- Fencing: a Codex worker that lost its build can't keep going (Studio #180) ---
 
@@ -1365,6 +1873,7 @@ class Builds:
             # report builds by priority (high first), then oldest; project builds by age
             queued = self._conn().execute("SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status = 'queued' "
                                           "ORDER BY rank, id", (user_id,)).fetchall()
+            started = 0
             for row in (dict(r) for r in queued):
                 if not self._report_may_start(row, lanes.CLAUDE):
                     continue
@@ -1372,6 +1881,10 @@ class Builds:
                     continue  # waiting for the Codex worker
                 if not self.can_run(row, "claude"):
                     continue  # needs the laptop worker; its check-in takes it, Claude never starts it
+                if started and not self.claude_on_weekly_pace(user_id):
+                    # Each start uses up room: look again before every further Claude job (Studio #213).
+                    self._hand_to_codex(user_id)
+                    break
                 going = self.running(user_id)
                 if len(going) >= MAX_RUNNING:
                     break
@@ -1382,6 +1895,7 @@ class Builds:
                 else:
                     work, _ = self.continue_work("chat", row["chat_id"], row["request"])
                 self._set(row["id"], work_id=work["id"] if work else None, status="starting", created_at=time.time())
+                started += 1
                 try:
                     self._send(row["id"])
                 except Exception:
@@ -1427,48 +1941,208 @@ class Builds:
         """Was this usage reading typed in by hand (not read by a script)?"""
         return str((reading.get("payload") or {}).get("source_kind") or "").startswith("manual")
 
+    @staticmethod
+    def _reserve_taper(minimum, projected, remaining, now, reset_at):
+        """Reserve left at *now*. Both the learned and minimum parts reach zero at reset."""
+        base = min(float(remaining), max(float(minimum), float(projected)))
+        seconds = max(0.0, float(reset_at or 0) - float(now))
+        if seconds >= 86400:
+            return base
+        return base * seconds / 86400 if reset_at else base
+
+    def claude_minimum_reserve(self, user_id):
+        """New setting, with #187's floor as the additive rollout fallback."""
+        raw = self.setting(user_id, "claude_minimum_reserve", "")
+        if raw == "":
+            raw = self.setting(user_id, "claude_weekly_floor", "10")
+        try:
+            return max(10, min(100, int(raw or 10)))
+        except ValueError:
+            return 10
+
+    def set_claude_minimum_reserve(self, user_id, value):
+        try:
+            value = max(10, min(100, int(value)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Claude minimum reserve must be 10 to 100%.") from exc
+        self.set_setting(user_id, "claude_minimum_reserve", value)
+        return value
+
+    def _allowance_history(self, user_id, provider, product, period, now):
+        from core.usage_monitor import UsageMonitor
+        return [r for r in UsageMonitor(self.db, clock=lambda: now).history(
+            user_id, provider, period_kind=period, limit=500)
+                if r["product"] == product and r["usage_kind"] == "allowance"
+                and r.get("remaining_percent") is not None]
+
+    def _claude_history_estimates(self, user_id, now):
+        """Conservative percentages from four weeks of meter movement.
+
+        Intervals overlapping a Dieter Claude build are build samples, never personal-use samples. This deliberately
+        avoids pretending token counters and provider percentages are interchangeable.
+        """
+        weekly = sorted(self._allowance_history(user_id, "anthropic", "claude_code", "weekly", now),
+                        key=lambda r: r["observed_at"])
+        rolling = sorted(self._allowance_history(user_id, "anthropic", "claude_code", "rolling", now),
+                         key=lambda r: r["observed_at"])
+        builds = [dict(r) for r in self._conn().execute(
+            "SELECT created_at, updated_at FROM dieter_chat_builds WHERE user_id=? AND model='claude' "
+            "AND status='replied' AND created_at>?", (int(user_id), now - 28 * 86400)).fetchall()]
+
+        def drops(rows, build_intervals):
+            personal, attributed = [], []
+            for before, after in zip(rows, rows[1:]):
+                if after["observed_at"] <= before["observed_at"] or before.get("reset_at") != after.get("reset_at"):
+                    continue
+                drop = float(before["remaining_percent"]) - float(after["remaining_percent"])
+                if drop <= 0:
+                    continue
+                overlap = any((b["created_at"] or 0) < after["observed_at"]
+                              and (b["updated_at"] or now) > before["observed_at"] for b in build_intervals)
+                (attributed if overlap else personal).append(drop)
+            return personal, attributed
+
+        personal, _ = drops(weekly, builds)
+        _, build_samples = drops(rolling, builds)
+        projected = statistics.median(personal[-12:]) if len(personal) >= 3 else 0.0
+        if len(build_samples) >= 4:
+            ordered = sorted(build_samples[-20:])
+            typical = ordered[min(len(ordered) - 1, int(len(ordered) * .75))]
+        else:
+            typical = 20.0
+        return projected, max(5.0, min(100.0, typical))
+
+    def claude_capacity(self, user_id, now=None):
+        """One decision and one display summary for every Claude admission path (Studio #193)."""
+        now = float(now or time.time())
+        try:
+            from core.usage_monitor import UsageMonitor
+            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "anthropic")
+            fresh_after = now - 2 * 3600
+            def latest(period):
+                candidates = [r for r in rows if r["product"] == "claude_code"
+                              and r["usage_kind"] == "allowance" and r["period_kind"] == period
+                              and r["freshness"] == "current" and r.get("remaining_percent") is not None
+                              and r["observed_at"] >= fresh_after and r.get("reset_at")]
+                return max(candidates, key=lambda r: r["observed_at"], default=None)
+            weekly, rolling = latest("weekly"), latest("rolling")
+            minimum = self.claude_minimum_reserve(user_id)
+            projected, typical = self._claude_history_estimates(user_id, now)
+            if not weekly or not rolling:
+                known = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"]
+                # Before the meter has ever reported, retain the pre-#192 behavior. Once a reading exists, stale or
+                # partial data gets the conservative one-build fallback.
+                running = bool(self._conn().execute(
+                    "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND model='claude' "
+                    "AND status IN ('starting','working') AND updated_at>? LIMIT 1",
+                    (int(user_id), now - STALE_SECONDS)).fetchone())
+                allowed = True if not known else not running
+                reason = "usage meter has not reported yet" if not known else "stale or missing usage reading"
+                # Each fresh limit is checked on its own before the unknown-reading fallback: a fresh exhausted
+                # five-hour window blocks Claude even when the weekly reading is missing or stale (Studio #213).
+                if weekly:
+                    remaining = float(weekly["remaining_percent"])
+                    reserve = self._reserve_taper(minimum, projected, remaining, now, weekly["reset_at"])
+                    if remaining <= reserve:
+                        allowed, reason = False, "personal reserve"
+                if rolling and float(rolling["remaining_percent"]) < typical:
+                    allowed, reason = False, "five-hour room cannot fit a typical build"
+                return {"current": False, "allowed": allowed, "reason": reason,
+                        "minimum_reserve": minimum, "effective_reserve": None, "build_available": None,
+                        "weekly_remaining": None, "rolling_remaining": None, "typical_build": typical,
+                        "final_day": False}
+            remaining = float(weekly["remaining_percent"])
+            reserve = self._reserve_taper(minimum, projected, remaining, now, weekly["reset_at"])
+            available = max(0.0, remaining - reserve)
+            rolling_room = float(rolling["remaining_percent"])
+            weekly_ok, rolling_ok = available > 0, rolling_room >= typical
+            reason = "available"
+            if not weekly_ok:
+                reason = "personal reserve"
+            elif not rolling_ok:
+                reason = "five-hour room cannot fit a typical build"
+            return {"current": True, "allowed": weekly_ok and rolling_ok, "reason": reason,
+                    "minimum_reserve": minimum, "effective_reserve": reserve, "build_available": available,
+                    "weekly_remaining": remaining, "rolling_remaining": rolling_room, "typical_build": typical,
+                    "weekly_reset_at": weekly["reset_at"], "rolling_reset_at": rolling["reset_at"],
+                    "projected_personal_use": projected, "final_day": weekly["reset_at"] - now <= 86400}
+        except Exception:
+            running = bool(self._conn().execute(
+                "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND model='claude' "
+                "AND status IN ('starting','working') AND updated_at>? LIMIT 1",
+                (int(user_id), now - STALE_SECONDS)).fetchone())
+            return {"current": False, "allowed": not running, "reason": "usage reading unavailable",
+                    "minimum_reserve": self.claude_minimum_reserve(user_id), "effective_reserve": None,
+                    "build_available": None, "weekly_remaining": None, "rolling_remaining": None,
+                    "typical_build": 20.0, "final_day": False}
+
     def claude_on_weekly_pace(self, user_id):
         """Whether the independent Claude lane may take a job.
 
         Current readings enforce the configurable weekly floor and the rolling five-hour limit. Missing or stale
         readings allow one Claude job at a time so a broken meter cannot starve the lane.
         """
-        try:
-            from core.usage_monitor import UsageMonitor
-
-            now = time.time()
-            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "anthropic")
-            fresh_after = now - 3 * 3600
-            weekly = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
-                      and r["period_kind"] == "weekly" and r["freshness"] == "current"
-                      and r.get("remaining_percent") is not None and r["observed_at"] >= fresh_after]
-            rolling = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
-                       and r["period_kind"] == "rolling" and r["freshness"] == "current"
-                       and r.get("remaining_percent") is not None and r["observed_at"] >= fresh_after]
-            if not weekly:
-                known = [r for r in rows if r["product"] == "claude_code" and r["usage_kind"] == "allowance"
-                         and r["period_kind"] == "weekly"]
-                return (not any(b["model"] == "claude" for b in self.running(user_id))) if known else True
-            reading = max(weekly, key=lambda r: r["observed_at"])
-            if rolling and max(rolling, key=lambda r: r["observed_at"])["remaining_percent"] <= 0:
-                return False
-            return reading["remaining_percent"] >= self.claude_weekly_floor(user_id)
-        except Exception:
-            return not any(b["model"] == "claude" for b in self.running(user_id))
+        return self.claude_capacity(user_id)["allowed"]
 
     def claude_weekly_floor(self, user_id):
-        try:
-            return max(0, min(100, int(self.setting(user_id, "claude_weekly_floor", "15") or 15)))
-        except ValueError:
-            return 15
+        """Compatibility name for callers and old forms during rollout."""
+        return self.claude_minimum_reserve(user_id)
 
     def paused_until(self, user_id):
         """When the pause for the plan's limit ends (0 when not paused)."""
-        try:
-            until = float(self.setting(user_id, "paused_until", "0") or 0)
-        except ValueError:
-            until = 0
-        return until if until > time.time() else 0
+        return max(self._local_pause_until(user_id, "claude"), self._manual_pause_until(user_id, "claude"))
+
+    def runner_pause_status(self, user_id, runner):
+        """Read the effective pause and the independent gates which still control new claims."""
+        if runner not in {"claude", "codex"}:
+            raise ValueError("Runner must be claude or codex.")
+        local = self._local_pause_until(user_id, runner)
+        manual = self._manual_pause_until(user_id, runner)
+        gates = []
+        if runner == "claude":
+            capacity = self.claude_capacity(user_id)
+            if not capacity["allowed"]:
+                gates.append({"kind": "allowance", "reason": capacity["reason"], "provider_confirmed": True})
+        else:
+            capacity = self.codex_allowance_summary(user_id)
+            if capacity.get("current") and not capacity.get("allowed"):
+                gates.append({"kind": "allowance", "reason": capacity.get("reason") or "allowance gate",
+                              "provider_confirmed": True})
+        latest = self._conn().execute(
+            "SELECT action,pause_kind,actor,reason,source,expires_at,created_at FROM dieter_runner_pause_events "
+            "WHERE user_id=? AND runner=? ORDER BY id DESC LIMIT 1", (user_id, runner)).fetchone()
+        return {"runner": runner, "paused_until": max(local, manual) or None,
+                "local_hold_until": local or None, "manual_pause_until": manual or None,
+                "active_builds_affected": False, "other_gates": gates,
+                "latest_change": dict(latest) if latest else None}
+
+    def change_runner_pause(self, user_id, runner, action, pause_kind, actor, reason, source, expires_at=None):
+        """Set or clear a manual/local hold. Callers enforce explicit authorization."""
+        if runner not in {"claude", "codex"}:
+            raise ValueError("Runner must be claude or codex.")
+        if action not in {"set", "clear"} or pause_kind not in {"manual", "local"}:
+            raise ValueError("Action is set or clear; pause_kind is manual or local.")
+        reason, source, actor = str(reason or "").strip(), str(source or "").strip(), str(actor or "").strip()
+        if not reason or not source or not actor:
+            raise ValueError("Actor, reason, and source are required.")
+        if action == "set":
+            try:
+                expires_at = float(expires_at)
+            except (TypeError, ValueError):
+                raise ValueError("A future expires_at Unix timestamp is required.") from None
+            if not time.time() < expires_at <= time.time() + PAUSE_MAX:
+                raise ValueError("expires_at must be in the future and within the pause limit.")
+        else:
+            expires_at = 0
+        key = (f"{runner}_manual_paused_until" if pause_kind == "manual" else
+               ("paused_until" if runner == "claude" else "codex_paused_until"))
+        self.set_setting(user_id, key, expires_at)
+        self._conn().execute(
+            "INSERT INTO dieter_runner_pause_events "
+            "(user_id,runner,action,pause_kind,actor,reason,source,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (user_id, runner, action, pause_kind, actor, reason, source, expires_at, time.time()))
+        self.db._commit()
+        return self.runner_pause_status(user_id, runner)
 
     def pause_for_limit(self, user_id, reset_at=None):
         """The plan's limit was reached: nothing starts until its reset (an hour when we don't know when)."""
@@ -1505,24 +2179,45 @@ class Builds:
         self.db._commit()
         return cur.rowcount
 
-    def handoff_all(self, user_id):
+    def handoff_all(self, user_id, reset_at=None):
         """"Claude's out" (one tap on Now, or the connector): pause Claude, clear its fast failures from "stuck", and
         queue the latest failed Claude build of each report, project or chat from the last day for Codex. Returns
         {"queued": [build ids], "forgiven": n, "claude_paused_until": t}."""
         if user_id is None:
             raise ValueError("Sign in to Dieter first.")
         forgiven = self.forgive_quick_failures(user_id)
-        until = self.paused_until(user_id) or self.pause_for_limit(user_id)
+        until = self.pause_for_limit(user_id, reset_at) if reset_at is not None else (
+            self.paused_until(user_id) or self.pause_for_limit(user_id))
         rows = self._conn().execute(
-            "SELECT id FROM dieter_chat_builds WHERE user_id = ? AND model = 'claude' AND status = 'failed' "
-            "AND created_at > ? ORDER BY id DESC", (user_id, time.time() - FORGIVE_WINDOW)).fetchall()
+            "SELECT b.* FROM dieter_chat_builds b WHERE b.user_id = ? AND b.model = 'claude' "
+            "AND b.builder_lane != ? AND b.status IN ('failed','replied','stopped','queued') AND b.created_at > ? "
+            "AND NOT EXISTS (SELECT 1 FROM dieter_chat_builds newer WHERE newer.user_id=b.user_id AND newer.id>b.id "
+            "AND ((b.report_id IS NOT NULL AND newer.report_id=b.report_id) "
+            "OR (b.project_id IS NOT NULL AND newer.project_id=b.project_id) "
+            "OR (b.report_id IS NULL AND b.project_id IS NULL AND newer.chat_id=b.chat_id))) "
+            "ORDER BY b.id DESC", (user_id, lanes.CLAUDE_DUET, time.time() - FORGIVE_WINDOW)).fetchall()
         queued = []
-        for r in rows:
-            try:
-                self.handoff_after_limit(user_id, r["id"])
-                queued.append(r["id"])
-            except ValueError:
-                continue  # a newer build on the same thing exists: that one is the one to continue
+        for raw in rows:
+            row = dict(raw)
+            if row["status"] == "replied" and row.get("report_id") and not self.report_eligible(row["report_id"]):
+                continue
+            active = self._conn().execute(
+                "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND id!=? AND status IN ('queued','starting','working') "
+                "AND ((? IS NOT NULL AND report_id=?) OR (? IS NOT NULL AND project_id=?) "
+                "OR (? IS NULL AND ? IS NULL AND chat_id=?)) LIMIT 1",
+                (user_id, row["id"], row.get("report_id"), row.get("report_id"),
+                 row.get("project_id"), row.get("project_id"), row.get("report_id"),
+                 row.get("project_id"), row["chat_id"])).fetchone()
+            if active:
+                continue
+            changed = self._conn().execute(
+                "UPDATE dieter_chat_builds SET status='queued', model='codex', builder_lane='codex', "
+                "plan_limit=1, run_url='', updated_at=? WHERE id=? AND status IN ('failed','replied','stopped','queued')",
+                (time.time(), row["id"])).rowcount
+            if changed:
+                queued.append(row["id"])
+        self.db._commit()
+        self.drain(user_id)
         return {"queued": queued, "forgiven": forgiven, "claude_paused_until": until}
 
     def handoff_after_limit(self, user_id, build_id):
@@ -1550,13 +2245,17 @@ class Builds:
     def always_on(self, user_id):
         """What the Now screen shows about it: the switch, the pause line and the credits reminder."""
         until = self.paused_until(user_id)
+        capacity = self.claude_capacity(user_id)
         text = ""
         if until:
             from datetime import datetime
             from zoneinfo import ZoneInfo
 
             def at(t):
-                return datetime.fromtimestamp(t, ZoneInfo(PICKER_ZONE)).strftime("%H:%M")
+                local = datetime.fromtimestamp(t, ZoneInfo(PICKER_ZONE))
+                now = datetime.fromtimestamp(time.time(), ZoneInfo(PICKER_ZONE))
+                return (local.strftime("%H:%M") if local.date() == now.date() else
+                        f"{local.strftime('%a %b')} {local.day}, {local.strftime('%H:%M')}")
 
             text = "Paused: Claude plan limit, resumes ~" + at(until)
             if self.keep_working(user_id) and self.codex_alive(user_id):
@@ -1565,10 +2264,11 @@ class Builds:
                        "Claude paused until ~" + at(until) + " - Codex is building"
             elif self.keep_working(user_id) and self.setting(user_id, "codex_seen", "0") != "0":
                 text += " (the Codex worker on your PC isn't running, so builds wait)"
-        elif not self.claude_on_weekly_pace(user_id):
-            text = f"Claude is at its {self.claude_weekly_floor(user_id)}% weekly floor; Codex and Duet keep working."
+        elif not capacity["allowed"]:
+            text = f"Claude is waiting at its weekly floor/reserve: {capacity['reason']}; Codex and Duet keep working."
         return {"on": self.keep_working(user_id), "paused": text,
                 "claude_weekly_floor": self.claude_weekly_floor(user_id),
+                "claude_capacity": capacity,
                 "runner_preference": self.runner_preference(user_id),
                 "background_preference": self.runner_preference(user_id),
                 "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed",
@@ -1591,24 +2291,29 @@ class Builds:
                 estimates[runner] = max(1, round(values[len(values) // 2]))
         return estimates
 
+    def duration_samples(self, user_id, days=14):
+        """Observed build minutes per runner over the last days: the only ground a forecast bar may stand on (Studio #209)."""
+        rows = self._conn().execute(
+            "SELECT model, updated_at - created_at AS seconds FROM dieter_chat_builds "
+            "WHERE user_id = ? AND status = 'replied' AND updated_at > ? AND updated_at - created_at BETWEEN 60 AND 14400",
+            (int(user_id), time.time() - days * 86400)).fetchall()
+        samples = {"claude": [], "codex": []}
+        for row in rows:
+            samples["codex" if row["model"] == "codex" else "claude"].append(float(row["seconds"]) / 60)
+        return samples
+
     def _count(self, where, params):
         return self._conn().execute(f"SELECT count(*) AS n FROM dieter_chat_builds WHERE {where} AND created_at > ?",
                                     (*params, time.time() - 86400)).fetchone()["n"]
 
     def idle_room(self, user_id):
-        """May the picker start another build now: switched on, under the daily count, and either Claude isn't paused
-        and fewer than 3 are going, or Claude is paused and a live Codex worker has nothing queued or going (Codex
-        builds one at a time, so the picker hands it the next thing as each one ends)."""
+        """May the picker start another build now: switched on, under the daily count, and Duet's reservation is free,
+        or a live Codex slot is free when Codex is the runner or Claude is paused (Studio #213), or Claude is the
+        runner (no live Codex worker, or the Claude preference) and on its weekly pace with fewer than 3 going."""
         if not self.keep_working(user_id) or self._count("user_id = ? AND idle = 1", (user_id,)) >= IDLE_PER_DAY:
             return False
-        if self.duet_room(user_id):
-            return True
-        if self.paused_until(user_id) or self.background_runner(user_id) == "codex":
-            if (not self.paused_until(user_id) and self.claude_on_weekly_pace(user_id)
-                    and not any(b["model"] == "claude" for b in self.running(user_id))):
-                return self._ordinary_running(user_id) < MAX_RUNNING
-            return self.codex_alive(user_id) and not self.codex_paused_until(user_id) and not self._codex_busy(user_id)
-        return self.claude_on_weekly_pace(user_id) and self._ordinary_running(user_id) < MAX_RUNNING
+        return any(item["can_run"] for item in self.provider_options(
+            {"user_id": user_id, "automatic": True}, user_id))
 
     def _ordinary_running(self, user_id):
         """Active ordinary builds; Duet has its own single reservation and lease capacity."""
@@ -1654,6 +2359,16 @@ class Builds:
             value = 1
         return max(1, min(CODEX_SLOTS_MAX, value))
 
+    def codex_slots_wanted(self):
+        """How many slots the PC worker should run (Studio #200): his slots setting. The worker has no session, so this
+        is the highest setting among the people Dieter builds for; Dieter still decides when a second slot works."""
+        users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
+        users |= {r["user_id"] for r in self._conn().execute(
+            "SELECT user_id FROM dieter_chat_settings WHERE key = 'codex_slots_per_machine'")}
+        users.add(get_current_user_id())
+        users.discard(None)
+        return max([self.codex_slots_setting(u) for u in users] or [1])
+
     def set_codex_slots(self, user_id, value):
         """Set his ceiling on Codex builds per PC (Studio #191): 1 or 2. Lowering it only stops new claims; a build
         already running in the second slot finishes, since only reservation checks the limit."""
@@ -1669,26 +2384,61 @@ class Builds:
     def codex_slots_summary(self, user_id):
         """What Now shows beside the switch: the setting and each live PC's capacity and idle reasons."""
         return {"setting": self.codex_slots_setting(user_id), "max": CODEX_SLOTS_MAX,
-                "machines": self.codex_slots(user_id)}
+                "machines": self.codex_slots(user_id), "allowance": self.codex_allowance_summary(user_id),
+                "mode": self.codex_slot_mode(user_id), "reserve": self.codex_minimum_reserve(user_id)}
+
+    def codex_slot_mode(self, user_id):
+        value = self.setting(user_id, "codex_slot_mode", "strict_pace")
+        return value if value in {"strict_pace", "reserve", "always_on"} else "strict_pace"
+
+    def codex_minimum_reserve(self, user_id):
+        try:
+            return max(0, min(100, int(self.setting(user_id, "codex_minimum_reserve", "15") or 15)))
+        except ValueError:
+            return 15
+
+    def set_codex_allowance_policy(self, user_id, mode, reserve):
+        if mode not in {"strict_pace", "reserve", "always_on"}:
+            raise ValueError("Codex slot 2 mode is strict pace, reserve rule, or always on.")
+        try:
+            reserve = max(0, min(100, int(reserve)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Codex reserve must be 0 to 100%.") from exc
+        self.set_setting(user_id, "codex_slot_mode", mode)
+        self.set_setting(user_id, "codex_minimum_reserve", reserve)
+
+    def codex_allowance_summary(self, user_id, now=None):
+        now = float(now or time.time())
+        result = {"current": False, "allowed": False, "remaining": None, "effective_reserve": None,
+                  "reason": "the Codex allowance reading is unknown or stale"}
+        try:
+            from core.usage_monitor import UsageMonitor
+            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "openai")
+            weekly = [r for r in rows if r["product"] == "shared_agent_pool" and r["usage_kind"] == "allowance"
+                      and r["period_kind"] == "weekly" and r["freshness"] == "current"
+                      and r.get("remaining_percent") is not None and r.get("reset_at")
+                      and r["observed_at"] >= now - 2 * 3600]
+            if not weekly:
+                return result
+            reading = max(weekly, key=lambda r: r["observed_at"])
+            remaining = float(reading["remaining_percent"])
+            reserve = self._reserve_taper(self.codex_minimum_reserve(user_id), 0, remaining, now,
+                                           reading["reset_at"])
+            mode = self.codex_slot_mode(user_id)
+            pace = max(0, min(100, (reading["reset_at"] - now) * 100 / (7 * 86400)))
+            allowed = remaining >= pace if mode == "strict_pace" else (
+                remaining > reserve if mode == "reserve" else True)
+            reason = "slot 2 on" if allowed else ("strict weekly pace" if mode == "strict_pace" else "Codex reserve")
+            return {"current": True, "allowed": allowed, "remaining": remaining,
+                    "effective_reserve": reserve, "reason": reason, "mode": mode,
+                    "reset_at": reading["reset_at"]}
+        except Exception:
+            return result
 
     def codex_allowance_room(self, user_id):
         """A second slot may work only on a current Codex weekly reading with room: at least as much left as there is
         week left (the rule Claude uses). Unknown, stale or tight readings say no; this reads stored readings only."""
-        try:
-            from core.usage_monitor import UsageMonitor
-
-            now = time.time()
-            rows = UsageMonitor(self.db, clock=lambda: now).current(user_id, "openai")
-            weekly = [r for r in rows if r["product"] == "shared_agent_pool" and r["usage_kind"] == "allowance"
-                      and r["period_kind"] == "weekly" and r["freshness"] == "current"
-                      and r.get("remaining_percent") is not None and r.get("reset_at")]
-            if not weekly:
-                return False
-            reading = max(weekly, key=lambda r: r["observed_at"])
-            time_left_percent = max(0, min(100, (reading["reset_at"] - now) * 100 / (7 * 86400)))
-            return reading["remaining_percent"] >= time_left_percent
-        except Exception:
-            return False
+        return self.codex_allowance_summary(user_id)["allowed"]
 
     def machine_capacity(self, user_id, machine):
         """How many builds this PC may run now, and why not more: {capacity, limit_reason}."""
@@ -1728,11 +2478,29 @@ class Builds:
         capacity = self.machine_capacity(user_id, machine)["capacity"]
         return slot > capacity or len(self._machine_builds(user_id, machine)) >= capacity
 
+    def codex_free_slots(self, user_id):
+        """Read-only: [(machine, worker_id, capabilities)] for each live Codex slot a check-in could fill now, by the
+        same rules check-in uses: Codex not paused, the slot holds no build, and it is within its PC's capacity with
+        the PC below its limit. A busy slot's capabilities never count for a free one (Studio #216)."""
+        if self.codex_paused_until(user_id):
+            return []
+        capabilities = dict(self._recent_workers())
+        free = []
+        for machine, slots in sorted(self._live_machines().items()):
+            active = self._machine_active(user_id, machine)
+            for worker_id, slot, _ in sorted(slots, key=lambda s: s[1]):
+                if worker_id in active or self._machine_full(user_id, machine, slot):
+                    continue
+                free.append((machine, worker_id, capabilities.get(worker_id) or self._clean_capabilities({})))
+        return free
+
     def codex_slots(self, user_id):
         """Each live PC's slots: what each one holds, or why it is idle (Studio #175)."""
-        queued = self._conn().execute(
-            "SELECT count(*) FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' AND status = 'queued'",
-            (user_id,)).fetchone()[0]
+        queued = [dict(r) for r in self._conn().execute(
+            "SELECT * FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' AND status = 'queued' "
+            "ORDER BY rank, id", (user_id,)).fetchall()]
+        capabilities = dict(self._recent_workers())
+        going = self.running(user_id)
         out = []
         for machine, slots in sorted(self._live_machines().items()):
             cap = self.machine_capacity(user_id, machine)
@@ -1747,7 +2515,10 @@ class Builds:
                 elif len(active) >= cap["capacity"]:
                     reason = "this PC is already at its limit"
                 elif queued:
-                    reason = "queued work is blocked by another build, its requirements or approvals"
+                    caps = capabilities.get(worker_id) or self._clean_capabilities({})
+                    reason = next((self.codex_blocker_reason(b, caps, going) for b in queued
+                                   if not self.codex_may_take(b, user_id, caps, going)),
+                                  "queued work is not eligible for this slot")
                 else:
                     reason = "no eligible work is queued"
                 entries.append({"worker_id": worker_id, "slot": slot, "build_id": build_id, "idle_reason": reason})
@@ -1756,10 +2527,24 @@ class Builds:
         return out
 
     def failed_twice(self, report_id=None, project_id=None):
-        """The last two builds on this report or project both failed (a plan limit isn't a failure)."""
+        """The last two real attempts both failed (limits and intentional releases are not failures)."""
         column, value = ("report_id", report_id) if report_id else ("project_id", project_id)
-        rows = self._conn().execute(f"SELECT status, plan_limit FROM dieter_chat_builds WHERE {column} = ? "
-                                    "AND plan_limit = 0 ORDER BY id DESC LIMIT 2", (int(value),)).fetchall()
+        candidates = self._conn().execute(
+            f"SELECT status, plan_limit, progress FROM dieter_chat_builds WHERE {column} = ? "
+            "AND plan_limit = 0 ORDER BY id DESC", (int(value),)).fetchall()
+        rows = []
+        for row in candidates:
+            try:
+                progress = json.loads(row["progress"] or "[]")
+            except (TypeError, ValueError):
+                progress = []
+            released = any(isinstance(item, dict)
+                           and str(item.get("line") or "").startswith("Released:")
+                           for item in progress)
+            if not released:
+                rows.append(row)
+            if len(rows) == 2:
+                break
         return len(rows) == 2 and all(r["status"] == "failed" for r in rows)
 
     def _latest_for(self, column, value):
@@ -1789,12 +2574,24 @@ class Builds:
     def remember_report_state(self, build_id):
         """Remember state after this build's own note, so only a later change wakes an empty run."""
         build = self._row(build_id)
-        if build and build.get("report_id") and build.get("outcome") in EMPTY_OUTCOMES:
+        if build and build.get("report_id") and (build.get("outcome") in EMPTY_OUTCOMES
+                                                 or build.get("status") == "replied"):
             self._set(build_id, report_state=self.report_state(build["report_id"], build["user_id"]))
 
     def _recent_empty(self, column, value):
         return self._conn().execute(f"SELECT count(*) AS n FROM dieter_chat_builds WHERE {column} = ? AND outcome != '' "
                                     "AND updated_at > ?", (int(value), time.time() - 3600)).fetchone()["n"]
+
+    def _recent_without_work(self, project_id):
+        """Picker runs on this project that finished in the last hour with no branch or pull request (Studio #211).
+
+        The same rule as the restart-loop health check: a project run that only answers or adds a note is fine, but a
+        third one inside an hour is a loop, whatever its reply says."""
+        return self._conn().execute(
+            "SELECT count(*) AS n FROM dieter_chat_builds b LEFT JOIN dieter_build_work w ON w.id = b.work_id "
+            "WHERE b.project_id = ? AND b.idle = 1 AND b.status IN ('replied', 'failed', 'stopped') "
+            "AND b.created_at > ? AND COALESCE(b.pull_request, w.pull_request) IS NULL "
+            "AND COALESCE(w.branch, '') = ''", (int(project_id), time.time() - 3600)).fetchone()["n"]
 
     def report_eligible(self, report_id):
         """The picker may start this report: not 6 builds on it today, the last two not both failures, nothing of
@@ -1814,6 +2611,8 @@ class Builds:
             return not last.get("pull_request") or self._pr_for_build(last) in ("merged", "closed")
         if last["status"] != "replied":
             return False
+        if self.recent_success_skip(report_id, last):
+            return False
         if last.get("outcome") == "blocked_on_report":
             waiting = [n for n in _ids(last.get("blocked_on")) if not self._report_done(n)]
             return not waiting
@@ -1825,8 +2624,50 @@ class Builds:
         if last.get("nothing_built"):
             return False  # it said there's nothing to build (or only a live check is left): don't spend another run
         if last.get("pull_request"):
+            if self._pull_request_failed_review(last["pull_request"]):
+                return True  # the held PR needs a correction build, not a manual close (Studio #224)
             return self._pr_for_build(last) in ("merged", "closed")
         return True
+
+    def _pull_request_failed_review(self, pull_request):
+        """Whether the latest recorded head of an open PR has a failing independent review.
+
+        Review submission records risk before it can record a verdict, so the newest risk row is the current head
+        known to Dieter. Older failed heads must not wake a report after a correction has already been pushed.
+        """
+        conn = self._conn()
+        tables = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('dieter_pr_risk','dieter_pr_reviews')"
+        ).fetchall()
+        if len(tables) != 2:
+            return False
+        row = conn.execute(
+            "SELECT head_sha FROM dieter_pr_risk WHERE pr=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (int(pull_request),)).fetchone()
+        if not row:
+            return False
+        return bool(conn.execute(
+            "SELECT 1 FROM dieter_pr_reviews WHERE pr=? AND head_sha=? AND verdict='fail' LIMIT 1",
+            (int(pull_request), row["head_sha"])).fetchone())
+
+    def recent_success_skip(self, report_id, last=None):
+        """Why the picker must not rebuild this report yet, or "" (Studio #213, repeat guard).
+
+        For REPEAT_QUIET_SECONDS after a successful reply, an unchanged report isn't rebuilt. A newer note or status
+        change, an answered question, or an unfinished plan phase is new work and releases it. (Start now and chained
+        steps don't ask this.) Compares the fingerprint saved when the build replied, not prose."""
+        last = last or self._latest_for("report_id", report_id)
+        if not last or last["status"] != "replied" or not last.get("report_state"):
+            return ""
+        if last.get("outcome") == "blocked_on_report":
+            return ""  # it has its own retry rule (blocker done, or an hour)
+        if last["updated_at"] <= time.time() - REPEAT_QUIET_SECONDS:
+            return ""
+        if self.plan_progress(report_id)["next_phase"]:
+            return ""
+        if last["report_state"] != self.report_state(report_id, last.get("user_id")):
+            return ""
+        return "recent successful build; no newer report activity"
 
     def _running_for_report(self, report_id):
         return self._conn().execute(
@@ -1890,6 +2731,8 @@ class Builds:
             return False  # its pull request is still open (or GitHub can't say): wait for it, don't build on it again
         if self._recent_empty("project_id", project_id) >= EMPTY_PER_HOUR:
             return False
+        if self._recent_without_work(project_id) >= EMPTY_PER_HOUR:
+            return False  # two finished runs this hour left no branch or pull request: wait (Studio #211)
         if (last and last["status"] == "replied" and last.get("nothing_built")
                 and last.get("project_state") == self.project_state(project_id)):
             return False
@@ -1936,8 +2779,14 @@ class Builds:
                           + [{"kind": "project", "id": p["id"]} for p in projects])
             state = {"reports_ready": len(reports), "projects_ready": len(projects),
                      "running": len(self.running(get_current_user_id())), "skipped": len(self.why_not)}
+            column = "report_id" if kind == "report" else "project_id"
+            row = self._conn().execute(
+                f"SELECT id, model, builder_lane FROM dieter_chat_builds WHERE {column}=? ORDER BY id DESC LIMIT 1",
+                (int(subject_id),)).fetchone()
+            # The runner the build was offered to (the claim records the one that really ran it: record_runner).
+            offered = ((row["builder_lane"] or row["model"]) if row else "") or self.background_runner(get_current_user_id())
             executive.log_decision(self.db, kind, subject_id, f"{kind} {subject_id}", candidates, why, state,
-                                   executor=self.background_runner(get_current_user_id()))
+                                   executor=offered, build_id=row["id"] if row else None)
         except Exception:
             pass
 
@@ -1972,26 +2821,22 @@ class Builds:
                     if held:
                         self.why_not.append(f"report {r['id']}: waiting for build {held[0][0]}: {held[0][1]}")
                         continue
-                    if not self._someone_can_run({"report_id": r["id"], "user_id": user_id}, user_id):
+                    work = {"report_id": r["id"], "user_id": user_id, "automatic": True}
+                    if not self._someone_can_run(work, user_id):
                         self.why_not.append(f"report {r['id']}: needs something no available runner has")
                         continue
                     if not self.report_eligible(r["id"]):
-                        self.why_not.append(f"report {r['id']}: not eligible (limit, failures, open pull request or nothing to build)")
+                        self.why_not.append(f"report {r['id']}: " + (self.recent_success_skip(r["id"]) or
+                                            "not eligible (limit, failures, open pull request or nothing to build)"))
                         continue
-                    use_duet = (self.duet_room(user_id)
-                                and self.can_run({"report_id": r["id"], "user_id": user_id},
-                                                 lanes.CLAUDE_DUET, user_id))
-                    ordinary_room = (self._ordinary_running(user_id) < MAX_RUNNING
-                                     and (self.background_runner(user_id) != "codex"
-                                          or not self._codex_busy(user_id)))
-                    if not use_duet and not ordinary_room:
-                        self.why_not.append(f"report {r['id']}: available runner lanes are full")
-                        continue
+                    choice = self.preferred_provider(work, user_id)
                     tried.add(key)
-                    if use_duet:
-                        self._set_report_lane(r["id"], lanes.CLAUDE_DUET)
+                    # Studio #217: Curtis's own pick stays as he set it; only Dieter's pick is written (and undone).
+                    mine = not self.pinned_lane(r["id"])
+                    if mine:
+                        self._set_report_lane(r["id"], choice)
                     began = bool(start_report(r["id"]))
-                    if use_duet and not began:
+                    if not began and mine:
                         self._set_report_lane(r["id"], "")
                     if began:
                         self._log_pick("report", r["id"], reports, projects, tried, "next ready Studio report")
@@ -2004,7 +2849,8 @@ class Builds:
                         if p["id"] in busy_projects or (p.get("repo") or "").lower() in busy_repos:
                             self.why_not.append(f"project {p['id']}: it or its repo already has a build")
                             continue
-                        if not self._someone_can_run({"project_id": p["id"], "user_id": user_id}, user_id):
+                        if not self._someone_can_run(
+                                {"project_id": p["id"], "user_id": user_id, "automatic": True}, user_id):
                             self.why_not.append(f"project {p['id']}: needs something no available runner has")
                             continue
                         if not self.project_eligible(p["id"]):
@@ -2045,14 +2891,19 @@ class Builds:
                 state = self._pr_for_build(build)
                 if state == "open" or state is None:
                     continue  # not decided yet
-                self._set(build["id"], chain_done=1)
                 if state != "merged":
+                    self._set(build["id"], chain_done=1)
                     continue
                 if self.chain_paused(build["report_id"]):
+                    self._set(build["id"], chain_done=1)
                     continue
                 try:
                     if next_step(build):
                         started += 1
+                    # A merged PR can be visible before its deployed regression-disposition file is.
+                    # Mark the sweep complete only after the callback succeeds, so that transient
+                    # completion failures are retried by the next sweep.
+                    self._set(build["id"], chain_done=1)
                 except Exception as exc:
                     try:
                         from core import errors
@@ -2151,6 +3002,7 @@ class Builds:
         self.chats._conn()
         rows = self._conn().execute(
             "SELECT b.id, b.chat_id, b.model, b.builder_lane, b.status, b.created_at, b.updated_at, b.pull_request, "
+            "b.github_pr, b.github_pr_state, b.github_merge_sha, "
             "b.report_id, b.project_id, b.progress, b.question, b.nothing_built, b.outcome, b.report_state, "
             "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
             "LEFT JOIN dieter_chats c ON c.id = b.chat_id WHERE b.user_id = ? AND b.created_at >= ? "
@@ -2205,23 +3057,34 @@ class Builds:
             row = dict(raw)
             end = now if row["status"] in ("starting", "working") else (row["updated_at"] or row["created_at"])
             sessions = usage_by_build.get(row["id"], [])
-            builder = "claude_duet" if row.get("builder_lane") == "claude_duet" else (
-                "codex" if row["model"] == "codex" else "claude_code")
+            claimed = bool(row.get("claimed_by_worker")) or row["status"] in ("working", "replied", "failed")
+            if claimed and row["model"] == "codex":
+                builder = "codex"  # what actually ran it, not where it was offered (Studio #215)
+            else:
+                builder = "claude_duet" if row.get("builder_lane") == "claude_duet" else (
+                    "codex" if row["model"] == "codex" else "claude_code")
             builds.append({"id": row["id"], "chat_id": row["chat_id"], "builder": builder,
                            "runner": "codex" if builder == "codex" else "claude",
+                           "runner_model": row.get("runner_model") or "not reported",
                            "start": row["created_at"], "end": max(end, row["created_at"] + 1),
                            "running": row["status"] in ("starting", "working"), "outcome": achieved(row),
                            "report_id": row["report_id"], "project_id": row["project_id"],
-                           "pull_request": row["pull_request"], "title": row["title"] or "Chat",
+                           "pull_request": row["github_pr"] or row["pull_request"],
+                           "pull_request_state": row["github_pr_state"] or "not checked",
+                           "merge_commit": row["github_merge_sha"] or "", "title": row["title"] or "Chat",
                            "url": f"/chat/{row['chat_id']}", "token_usage": token_summary(sessions),
                            "usage_sessions": [{name: session.get(name) for name in
                                                ("provider", "runner", "session_id", "model", "duration_seconds",
                                                 "outcome", "availability", "unavailable_reason", *token_fields)}
                                               for session in sessions]})
-        markers = [{"kind": "merge", "time": r["updated_at"], "pull_request": r["pull_request"]}
+        markers = [{"kind": "merge", "time": r["updated_at"], "pull_request": r["pull_request"],
+                    "build_id": r["build_id"]}
                    for r in (dict(x) for x in self._conn().execute(
-                       "SELECT pull_request, updated_at FROM dieter_build_work WHERE user_id = ? AND state = 'merged' "
-                       "AND updated_at >= ? AND pull_request IS NOT NULL ORDER BY updated_at", (int(user_id), since)))]
+                       "SELECT w.pull_request, w.updated_at, "
+                       "(SELECT MAX(b.id) FROM dieter_chat_builds b WHERE b.work_id = w.id) AS build_id "
+                       "FROM dieter_build_work w WHERE w.user_id = ? AND w.state = 'merged' "
+                       "AND w.updated_at >= ? AND w.pull_request IS NOT NULL ORDER BY w.updated_at",
+                       (int(user_id), since)))]
         reports = {}
         for build in builds:
             if not build["report_id"]:
@@ -2369,11 +3232,135 @@ class Builds:
         except ValueError:
             lines = []
         now = time.time()
+        if not line.startswith("Released:"):  # a release reason names other work, never this build's own pull request
+            self._note_pull_request(build, pr_in_text(line))  # even when the line itself is too soon to keep
         if lines and now - lines[-1]["at"] < PROGRESS_GAP:
             return False
         lines.append({"at": now, "line": line})
         self._set(build_id, progress=json.dumps(lines[-PROGRESS_KEEP:]))
         return True
+
+    def _note_pull_request(self, build, number):
+        """A running build opened its pull request: show it on the build from now on, not only once the run
+        finishes (Studio #197). Never replaces a number the runner sent itself."""
+        if not number or not build or build.get("pull_request") or build.get("status") not in ("starting", "working"):
+            return False
+        conn = self._conn()
+        conn.execute("UPDATE dieter_chat_builds SET pull_request = ? WHERE id = ? AND pull_request IS NULL",
+                     (int(number), int(build["id"])))
+        if build.get("work_id"):
+            conn.execute("UPDATE dieter_build_work SET pull_request = ? WHERE id = ? AND pull_request IS NULL",
+                         (int(number), int(build["work_id"])))
+        self.db._commit()
+        build["pull_request"] = int(number)
+        return True
+
+    def match_open_pulls(self, user_id, pulls):
+        """Running builds that haven't named their pull request yet get the open one on their own branch
+        (chat-<build id>-...), so every lane shows it while its checks run (Studio #197)."""
+        heads = {}
+        for pull in pulls or []:
+            found = re.match(r"chat-(\d+)-", str(pull.get("branch") or ""))
+            if found and pull.get("number"):
+                heads.setdefault(int(found.group(1)), int(pull["number"]))
+        if not heads:
+            return 0
+        rows = self._conn().execute(
+            "SELECT * FROM dieter_chat_builds WHERE user_id = ? AND status IN ('starting', 'working') "
+            "AND pull_request IS NULL", (int(user_id),)).fetchall()
+        return sum(1 for row in rows if self._note_pull_request(dict(row), heads.get(int(row["id"]))))
+
+    def sync_github_pulls(self, user_id, pulls, since=None):
+        """GitHub is the source of truth for a build's pull request (Studio #215): its number, whether it is open,
+        merged or closed, and the merge commit. A build's own branch (chat-<id>-...) finds it even when no note
+        names it; a number already stored is looked up by number. Text in notes stays a hint. Returns rows changed."""
+        by_branch, by_number = {}, {}
+        for pull in pulls or []:
+            if not pull.get("number"):
+                continue
+            by_number[int(pull["number"])] = pull
+            found = re.match(r"chat-(\d+)-", str(pull.get("branch") or ""))
+            if found:
+                by_branch.setdefault(int(found.group(1)), pull)
+        if not by_number:
+            changed = self._close_ended_work(user_id, {})
+            if changed:
+                self.db._commit()
+            return changed
+        conn = self._conn()
+        now = time.time()
+        rows = conn.execute("SELECT id, pull_request, work_id FROM dieter_chat_builds WHERE user_id = ? AND "
+                            "created_at >= ?", (int(user_id), since or now - 7 * 86400)).fetchall()
+        changed = 0
+        for row in rows:
+            pull = by_branch.get(int(row["id"])) or by_number.get(int(row["pull_request"] or 0))
+            if not pull:
+                continue
+            number = int(pull["number"])
+            conn.execute("UPDATE dieter_chat_builds SET github_pr = ?, github_pr_state = ?, github_merge_sha = ?, "
+                         "github_checked_at = ?, pull_request = ? WHERE id = ?",
+                         (number, pull.get("state") or "", pull.get("merge_sha") or "", now, number, row["id"]))
+            if row["work_id"]:
+                conn.execute("UPDATE dieter_build_work SET pull_request = ? WHERE id = ? AND "
+                             "COALESCE(pull_request, 0) != ?", (number, row["work_id"], number))
+            changed += 1
+        changed += self._close_ended_work(user_id, by_number)
+        if changed:
+            self.db._commit()
+        return changed
+
+    def _close_ended_work(self, user_id, by_number):
+        """Open work whose pull request has ended is marked so, which releases its file claims (`_holders` keeps an
+        ended build's claims only while its work is open). Without this, work stayed open until a new build was
+        queued from the same origin, and its stale claims blocked unrelated builds.
+        GitHub's current answer decides whenever it lists the pull request: merged or closed ends the work, open
+        keeps it (a closed pull request can be reopened). Only when GitHub's list leaves the pull request out (or
+        GitHub couldn't answer) does a build's recorded state count, and then only "merged", which can't be undone;
+        a recorded "closed" may since have been reopened. Leaves updated_at alone, so the Now timeline's merge
+        markers keep their times. Returns rows changed."""
+        conn = self._conn()
+        changed = 0
+        for row in conn.execute("SELECT id, pull_request FROM dieter_build_work WHERE user_id = ? AND state = 'open' "
+                                "AND pull_request IS NOT NULL", (int(user_id),)).fetchall():
+            number = int(row["pull_request"])
+            if number in by_number:
+                state = str(by_number[number].get("state") or "")
+            else:
+                merged = conn.execute("SELECT 1 FROM dieter_chat_builds WHERE work_id = ? AND github_pr = ? AND "
+                                      "github_pr_state = 'merged' LIMIT 1", (row["id"], number)).fetchone()
+                state = "merged" if merged else ""
+            if state in ("merged", "closed"):
+                changed += conn.execute("UPDATE dieter_build_work SET state = ? WHERE id = ? AND state = 'open'",
+                                        (state, row["id"])).rowcount
+        return changed
+
+    def backfill_pull_requests(self, user_id):
+        """Builds and work that opened a pull request but never stored its number (Studio #197): take it from the
+        build's progress lines, and a work row's from its builds or its notes. Leaves updated_at alone, so the
+        Now timeline's bars and merge markers keep their times. Returns how many rows it filled."""
+        conn = self._conn()
+        filled = 0
+        for row in conn.execute("SELECT id, progress FROM dieter_chat_builds WHERE user_id = ? AND "
+                                "pull_request IS NULL AND COALESCE(progress, '') != ''", (int(user_id),)).fetchall():
+            number = None
+            for line in reversed(self.progress_lines(dict(row))):
+                number = pr_in_text(line["line"], last=True)
+                if number:
+                    break
+            if number:
+                filled += conn.execute("UPDATE dieter_chat_builds SET pull_request = ? WHERE id = ? AND "
+                                       "pull_request IS NULL", (number, row["id"])).rowcount
+        for row in conn.execute("SELECT id, notes FROM dieter_build_work WHERE user_id = ? AND pull_request IS NULL",
+                                (int(user_id),)).fetchall():
+            build = conn.execute("SELECT pull_request FROM dieter_chat_builds WHERE work_id = ? AND "
+                                 "pull_request IS NOT NULL ORDER BY id DESC LIMIT 1", (row["id"],)).fetchone()
+            number = build["pull_request"] if build else pr_in_text(row["notes"])
+            if number:
+                filled += conn.execute("UPDATE dieter_build_work SET pull_request = ? WHERE id = ? AND "
+                                       "pull_request IS NULL", (int(number), row["id"])).rowcount
+        if filled:
+            self.db._commit()
+        return filled
 
     def progress_lines(self, build):
         """The lines Claude posted, as [{at, line}] (oldest first)."""
@@ -2523,23 +3510,23 @@ class Builds:
             return None  # another slot's build, or an attempt that lost it (Studio #180): nothing it says counts
         if build["status"] == "stopped":  # he stopped it: a late call from the run saves its branch, nothing more
             if reply and status != "failed":
-                self._save_work(build, branch, pull_request, notes)
+                self._save_work(build, branch, pull_request or build.get("pull_request"), notes)
             return self._row(build_id)
         if build.get("model") == "codex" and build["status"] in ("starting", "working") and owner:
             if not self._touch_owned(build, worker_id, attempt):
                 return None
         if progress and build["status"] in ("starting", "working"):
             self.add_progress(build_id, progress)
+            build = self._row(build_id) or build  # the line may have named its pull request (Studio #197)
         fields = {}
         if run_url:
             fields["run_url"] = str(run_url)[:300]
         if pull_request:
             fields["pull_request"] = int(pull_request)
         elif merged_pull_request and reply and status != "failed":
-            try:  # merged by the run itself: kept so chaining starts the next step (no "ready to merge" for it)
-                fields["pull_request"] = int(merged_pull_request)
-            except (TypeError, ValueError):
-                pass
+            # merged by the run itself: kept so chaining starts the next step (no "ready to merge" for it)
+            if pr_number(merged_pull_request):
+                fields["pull_request"] = pr_number(merged_pull_request)
         if reply or status == "replied":
             fields["status"] = "failed" if status == "failed" else "replied"
         elif completed:
@@ -2585,7 +3572,10 @@ class Builds:
         elif fields:
             self._set(build_id, **fields)
         if reply and status != "failed":
-            self._save_work(build, branch, pull_request, notes)
+            # The work row keeps the pull request the build ended with, also one the run merged itself or named
+            # in a progress line, so the Now timeline gets its merge marker (Studio #197).
+            self._save_work(build, branch, pull_request or fields.get("pull_request") or build.get("pull_request"),
+                            notes)
         if reply and not handoff_to_codex:
             from database import reset_current_user_id, set_current_user_id
 
@@ -2655,6 +3645,7 @@ def blocked_on_reports(reply, own_report_id=None):
             if number != int(own_report_id or 0) and number not in found:
                 found.append(number)
     return found
+REPEAT_QUIET_SECONDS = 2 * 3600  # a replied report isn't rebuilt this soon unless something new happened
 EMPTY_PER_HOUR = 2  # empty runs on one item per hour, whatever changed
 
 NEEDS_LIVE_DATA = re.compile(r"no access to (the )?(dieter|live|connector|studio)|connector (is )?(not|isn't) available|"
@@ -2686,7 +3677,8 @@ def empty_outcome(reply):
 NOTHING_TO_BUILD = re.compile(
     r"nothing (new |left |more )?to (build|change|do|merge)|no (new )?(code )?(change|work)s? (is |are )?(needed|left|to)|"
     r"(?:i |we )?(?:made|make) no (new )?(code )?(change|work)s?|(?:changed|built|touched) nothing|"
-    r"(only|just) (a |the )?(live )?(check|verification)\b.{0,40}\b(left|remains)|needs? (only )?a live check", re.I)
+    r"(only|just) (a |the )?(live )?(check|verification)\b.{0,40}\b(left|remains)|needs? (only )?a live check|"
+    r"\balready (been )?(completed|done|finished)\b.{0,80}\b(did not|didn't|without) repeat", re.I)
 
 
 def hash_text(text):
@@ -2727,6 +3719,33 @@ def parse_reply(text):
 _PR_CACHE = {"at": 0.0, "items": []}
 
 
+def all_pull_requests(now=None, ttl=120):
+    """Recent pull requests in any state, from GitHub (cached): [{number, state, branch, merge_sha}], where state is
+    open, merged or closed. [] when GitHub can't say (Studio #215)."""
+    now = now or time.time()
+    if now - _ALL_PR_CACHE["at"] < ttl:
+        return list(_ALL_PR_CACHE["items"])
+    items = []
+    if (os.getenv("DIETER_GITHUB_TOKEN") or "").strip():
+        import httpx
+
+        try:
+            r = httpx.get(f"https://api.github.com/repos/{REPO}/pulls", timeout=10, headers=_github_headers(),
+                          params={"state": "all", "sort": "updated", "direction": "desc", "per_page": 100})
+            if r.status_code == 200:
+                items = [{"number": p["number"], "branch": str((p.get("head") or {}).get("ref") or ""),
+                          "state": "merged" if p.get("merged_at") else ("open" if p.get("state") == "open" else "closed"),
+                          "merge_sha": str(p.get("merge_commit_sha") or "") if p.get("merged_at") else ""}
+                         for p in r.json()]
+        except Exception as exc:
+            print(f"Warning: couldn't list pull requests: {exc!r}")
+    _ALL_PR_CACHE.update(at=now, items=items)
+    return list(items)
+
+
+_ALL_PR_CACHE = {"at": 0.0, "items": []}
+
+
 def open_pull_requests(now=None, ttl=60):
     """Every open pull request in the repository, from GitHub (cached about a minute): [{number, title, url, draft}].
     [] when GitHub can't say (no token, or the token can't read pull requests): the Now screen just leaves it out."""
@@ -2745,7 +3764,8 @@ def open_pull_requests(now=None, ttl=60):
                                    "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
             if r.status_code == 200:
                 items = [{"number": p["number"], "title": str(p.get("title") or "")[:140], "url": p.get("html_url") or "",
-                          "draft": bool(p.get("draft"))} for p in r.json()]
+                          "draft": bool(p.get("draft")), "branch": str((p.get("head") or {}).get("ref") or "")}
+                         for p in r.json()]
         except Exception as exc:
             print(f"Warning: couldn't list open pull requests: {exc!r}")
     _PR_CACHE.update(at=now, items=items)

@@ -1,0 +1,7 @@
+{
+  "report": 42,
+  "kind": "test",
+  "tests": [
+    "tests.test_media.MediaPageTests.test_studio_042_chatgpt_sees_media_through_the_connector"
+  ]
+}

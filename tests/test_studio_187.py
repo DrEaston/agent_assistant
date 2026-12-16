@@ -25,23 +25,24 @@ class Studio187ParallelClaudeTests(unittest.TestCase):
         UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
             "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
             "usage_kind": "allowance", "period_kind": period, "product_pool": "Claude Code",
-            "remaining_percent": remaining, "reset_at": now + 86400})
+            "remaining_percent": remaining, "reset_at": now + 2 * 86400})
+    # #187's independent Claude lane for automatic work was replaced by Studio #213 (Curtis, Dec 13: no automatic
+    # Claude builds). These two check the replacement: with Codex alive, idle and Start now work goes to Codex.
     def test_studio_187_claude_and_codex_receive_separate_parallel_work(self):
         self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True})
-        claude = self.builds.start(self.chats.create("Claude")['id'], "work", idle=True)
-        codex = self.builds.start(self.chats.create("Codex")['id'], "work")
-        self.assertEqual((claude["status"], claude["model"]), ("starting", "claude"))
-        self.assertEqual((codex["status"], codex["model"]), ("queued", "codex"))
-        self.assertEqual(self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True}), codex["id"])
+        idle = self.builds.start(self.chats.create("Idle")['id'], "work", idle=True)
+        self.assertEqual((idle["status"], idle["model"]), ("queued", "codex"))
+        self.assertEqual(self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True}), idle["id"])
+        self.assertEqual(self.sent, [])
     def test_studio_187_start_now_uses_open_claude_lane_despite_codex_preference(self):
         self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True})
         self.builds.set_setting(1, "runner_preference", "codex")
         started = self.builds.start(self.chats.create("Report")['id'], "work", report_id=187, studio_start=True)
         self.assertEqual((started["status"], started["model"], started["builder_lane"]),
-                         ("starting", "claude", "claude"))
-        self.assertEqual(self.sent, [started["id"]])
+                         ("queued", "codex", "codex"))
+        self.assertEqual(self.sent, [])
     def test_studio_187_floor_is_configurable_and_rolling_limit_stops_new_claude_work(self):
-        self.builds.set_setting(1, "claude_weekly_floor", "25"); self.reading(24)
+        self.builds.set_setting(1, "claude_weekly_floor", "25"); self.reading(24); self.reading(80, "rolling")
         self.assertFalse(self.builds.claude_on_weekly_pace(1))
         self.assertEqual(25, self.builds.always_on(1)["claude_weekly_floor"])
         self.reading(80); self.reading(0, "rolling")

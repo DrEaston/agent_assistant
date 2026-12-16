@@ -1,0 +1,7 @@
+{
+  "report": 81,
+  "kind": "test",
+  "tests": [
+    "tests.test_executive_log.ExecutiveLogTests.test_studio_081_pick_then_approval_then_outcome"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "report": 201,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_201.Studio201RecentSessionsTests.test_studio_201_runner_log_shows_mixed_sources_without_dead_links",
+    "tests.test_studio_201.Studio201RecentSessionsTests.test_studio_201_session_view_links_only_supported_run_pages"
+  ]
+}

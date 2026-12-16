@@ -1,0 +1,7 @@
+{
+  "report": 26,
+  "kind": "test",
+  "tests": [
+    "tests.test_app_issue_menu.AppIssueMenuTests.test_studio_026_studio_launcher_action_is_a_compact_link"
+  ]
+}

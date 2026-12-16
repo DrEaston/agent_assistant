@@ -68,7 +68,10 @@ class Studio156Tests(unittest.TestCase):
         result = intake.file_request(
             self.store, title="Spend money safely", detail="Spend money safely for the same exact request.",
             area="Assistant", source="chatgpt", create=lambda: self.report("unused"),
-            add_to=report, needs_ok=["money"])
+            add_to=report, needs_ok=["money"], expense_proposal={
+                "purpose": "Synthetic service", "amount": "10 maximum", "currency": "USD",
+                "cadence": "one-time", "alternatives": "Use the existing subscription",
+                "necessity": "The paid path is faster"})
         self.assertEqual(result["pending_approval"], ["money"])
         self.assertEqual(self.store.pending_approvals(report)[0]["approval_class"], "money")
 

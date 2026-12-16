@@ -1,0 +1,8 @@
+{
+  "report": 146,
+  "kind": "test",
+  "tests": [
+    "tests.test_trainer_stimulus.StoredStimulusTests.test_studio_146_reads_stored_runs_and_rides_without_combining_them",
+    "tests.test_trainer_stimulus.StoredStimulusTests.test_studio_146_evaluation_keeps_dimensions_separate"
+  ]
+}

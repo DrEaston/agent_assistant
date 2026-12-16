@@ -10,11 +10,11 @@ from core.connector import chat
 from core.connector.pages import Page
 from core.connector.tools import Tool, ToolError, ToolSet, site_url
 
-from . import store as memory_store
+from . import decisions, store as memory_store
 from .store import KINDS, LEVELS, Invalid, MemoryStore
 from .updates import CERTAINTIES, SOURCES as UPDATE_SOURCES, SPEAKERS, TYPES, UpdateStore
 
-ASSISTANTS = ("chatgpt", "claude")
+ASSISTANTS = ("chatgpt", "claude", "duet")
 _state = {"store": None, "updates": None}
 
 
@@ -65,12 +65,27 @@ def _run(fn):
         raise ToolError(str(exc)) from None
 
 
+@contextlib.contextmanager
+def _model(source, model):
+    """Record which assistant and model wrote a note in the memory decisions log (Studio #207)."""
+    model = " ".join(str(model or "").split())[:80]
+    provider = decisions.MODEL_PROVIDER.set(source if source in ASSISTANTS else decisions.MODEL_PROVIDER.get())
+    name = decisions.MODEL_NAME.set(model or decisions.MODEL_NAME.get())
+    try:
+        yield
+    finally:
+        decisions.MODEL_NAME.reset(name)
+        decisions.MODEL_PROVIDER.reset(provider)
+
+
 def remember(args):
-    # In Ask Dieter the message being answered is set; anywhere else it's ChatGPT or Claude through the connector.
+    # In Ask Dieter the message being answered is set; anywhere else it's ChatGPT, Claude or Claude Duet through
+    # the connector.
     source = "chat" if chat.REQUEST.get() else (str(args.get("assistant") or "").lower() or "claude")
-    note = _run(lambda: store().remember(args.get("text"), args.get("kind") or "about",
-                                         source if source in ASSISTANTS + ("chat",) else "claude",
-                                         args.get("level") or "standard"))
+    source = source if source in ASSISTANTS + ("chat",) else "claude"
+    with _model(source, args.get("model")):
+        note = _run(lambda: store().remember(args.get("text"), args.get("kind") or "about", source,
+                                             args.get("level") or "standard"))
     out = _brief(note)
     if note["level"] == "restricted":
         out["text"] = "(restricted: saved, encrypted; you won't see it again unless he unlocks it)"
@@ -98,7 +113,20 @@ def forget(args):
 def submit_update(args):
     store()._conn()  # Ensure the existing note table is ready for dedupe and conflict checks.
     return _run(lambda: _state["updates"].submit(args.get("source"), args.get("date"), args.get("summary"),
-                                                  args.get("items")))
+                                                  args.get("items"), args.get("model")))
+
+
+def list_updates(args):
+    store()._conn()
+    return _run(lambda: _state["updates"].items(args.get("area"), args.get("query"), args.get("source"),
+                                                 bool(args.get("include_expired")), args.get("limit") or 20))
+
+
+def forget_update(args):
+    store()._conn()
+    out = _run(lambda: _state["updates"].forget(args.get("item_id")))
+    out["message"] = "Deleted. The same words won't be saved again from another chat."
+    return out
 
 
 PAGES = [Page("memory.home", "Memory", "Everything Dieter remembers about them; they can change or delete any note.",
@@ -140,7 +168,8 @@ def tools():
                                   "description": "standard (default); private (only looked up when relevant); "
                                                  "restricted (sensitive: encrypted, hidden until he unlocks it)."},
                         "assistant": {"type": "string", "enum": list(ASSISTANTS),
-                                      "description": "Who is saving it: you."}},
+                                      "description": "Who is saving it: you."},
+                        "model": {"type": "string", "description": "Your model name, if you know it."}},
              ("text",)),
         Tool("memory_forget", "Forget a note",
              "Delete a note from Dieter's memory when they ask you to forget it (note_id from memory_list or "
@@ -153,7 +182,8 @@ def update_tools():
     """A separate set because connector tool names are grouped by their public prefix."""
     return ToolSet("chat", [
         Tool("chat_update_submit", "Save a meaningful chat update",
-             "After a ChatGPT or Claude conversation changes a goal, decision, preference, plan, constraint, or "
+             "After a ChatGPT, Claude or Claude Duet conversation changes a goal, decision, preference, plan, "
+             "constraint, or "
              "open question, use this only after they say to update Dieter or agree when you ask once. Send a "
              "concise summary, never a transcript. Preserve who said each item. Assistant recommendations remain "
              "suggestions; uncertain items wait for review; conflicts never overwrite confirmed information. "
@@ -169,7 +199,30 @@ def update_tools():
                                        "expires": {"type": "string", "description": "Required for temporary items."},
                                        "certainty": {"type": "string", "enum": sorted(CERTAINTIES)},
                                        "area": {"type": "string", "description": "trainer, kitchen, general, or project:<name>."},
-                                       "level": {"type": "string", "enum": list(LEVELS)}},
-                         "required": ["text", "speaker", "type", "certainty", "area", "level"]}}},
+                                       "level": {"type": "string", "enum": list(LEVELS)},
+                                       "corrects": {"type": "integer",
+                                                    "description": "item_id (from chat_update_list) of an earlier "
+                                                                   "item this one corrects; the old one is then "
+                                                                   "no longer given to chats."}},
+                         "required": ["text", "speaker", "type", "certainty", "area", "level"]}},
+              "model": {"type": "string", "description": "Your model name, if you know it."}},
              ("source", "date", "summary", "items")),
+        Tool("chat_update_list", "What other chats told Dieter",
+             "Updates other assistants (ChatGPT, Claude, Claude Duet) saved with chat_update_submit, newest first: "
+             "goals, decisions, plan changes and open questions from chats outside Dieter. Check it, with "
+             "memory_search, before advising on a project or plan. said_by tells his own words from an "
+             "assistant's suggestion; status check means he hasn't confirmed it, conflict means it disagrees with "
+             "a note he kept. Corrected and deleted items are left out, and private or restricted items never "
+             "come through here.",
+             list_updates,
+             {"area": {"type": "string", "description": "trainer, kitchen, general, or project:<name>."},
+              "query": {"type": "string", "description": "Words that must all appear in the item."},
+              "source": {"type": "string", "enum": list(UPDATE_SOURCES)},
+              "include_expired": {"type": "boolean"},
+              "limit": {"type": "integer", "minimum": 1, "maximum": 50}},
+             read_only=True),
+        Tool("chat_update_forget", "Delete a chat update item",
+             "Delete one item another chat saved (item_id from chat_update_list) when he asks. Only a fingerprint "
+             "stays, so the same words aren't saved again.",
+             forget_update, {"item_id": {"type": "integer"}}, ("item_id",), destructive=True),
     ])

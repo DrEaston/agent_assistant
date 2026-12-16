@@ -1,5 +1,6 @@
 """The Codex build worker's command lines and clean-up, with Codex and Dieter faked (Studio #72, step 3)."""
 
+import contextlib
 import importlib.util
 import io
 import json
@@ -316,7 +317,27 @@ class WorkerTests(unittest.TestCase):
             def boom(*a, **k):
                 raise OSError("x")
             self.assertEqual(worker.collect_usage(boom), "failed")
-        self.assertEqual(calls[0][-1], "--codex")
+        self.assertEqual(calls[-1][-1], "--codex")
+
+
+    def test_studio_218_heartbeat_records_each_slot_receipt_and_error_time(self):
+        class Twice:
+            def __init__(self):
+                self.calls = 0
+
+            def wait(self, _seconds):
+                self.calls += 1
+                return self.calls > 1
+
+        for post, expected in ((lambda: {"ok": True}, "runner renewal received at"),
+                               (lambda: (_ for _ in ()).throw(OSError("offline")),
+                                "runner renewal error at")):
+            output = io.StringIO()
+            with contextlib.redirect_stderr(output):
+                worker.heartbeat(41, "t", Twice(), every=0, post=post,
+                                 worker="kitchen-pc/slot-2", lost=worker.threading.Event())
+            self.assertIn(expected, output.getvalue())
+            self.assertIn("kitchen-pc/slot-2", output.getvalue())
 
 
 class CodexSlotWorkerTests(unittest.TestCase):

@@ -1,0 +1,7 @@
+{
+  "report": 65,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio.StudioTests.test_studio_065_waiting_without_a_question_returns_to_progress"
+  ]
+}

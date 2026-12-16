@@ -29,7 +29,14 @@ When Claude's plan is out, Codex (or any agent) can do a run by these same steps
    - Dieter code (Studio reports, Trainer V1, the capstone's code, the animation studio, the calcium imaging
      viewer): the usual way in CLAUDE.md: a branch, tests, a pull request, and you merge it
      once the `ci` check passes (CLAUDE.md, steps 4-5; the `automerge` workflow also merges it if you can't).
+     Except: never merge a pull request labelled `risk-high` or `hold` yourself, even when `gh pr merge` works;
+     leave it open for `automerge` (risk-high merges only after an independent review; CLAUDE.md, Merge risk).
      One pull request per run.
+     If this scheduled session opens a pull request outside a Dieter Chat build, wait for its risk-label check, then
+     call `pr_review_register_builder` with its number, exact head commit, your
+     worker id and the Studio report number (when it has one). Register every later head separately. Chat builds are
+     linked automatically. The risk gate's exact-head record plus the signed-in builder makes this evidence auditable;
+     never infer its builder from a branch name, pull request body or commit text.
    - Research and writing (CCT, the OpenAI Residency, plans): the work is a note on the project
      (`assistant_add_project_note`) or a document in `docs/` through a pull request: findings with sources, a
      draft, a plan. Mark what's yours to check.
@@ -43,8 +50,10 @@ When Claude's plan is out, Codex (or any agent) can do a run by these same steps
    (`assistant_complete_project_action`) or add the next one. `assistant_set_waiting`: `nobody` when the next step
    is ready, `you` when he has to do or decide something.
    A Studio bug fix or promised behavior cannot be marked done unless its pull request adds or updates a
-   `test_studio_NNN_...` test and the report's row in `tests/studio_regressions.json`. If it truly cannot be
-   automated, record a specific `not_testable` reason and replacement check in that manifest instead.
+   `test_studio_NNN_...` test and the report's own file, `tests/studio_reports/NNN.json` (zero-padded to three
+   digits; `docs/studio_regression_coverage.md` shows the format). If it truly cannot be automated, record a
+   specific `not_testable` reason and replacement check in that file instead. There is no shared list or table to
+   edit, so builds in different areas don't clash (Studio #194).
 6. **Need him? Ask, don't guess.** Every question has to stand on its own (Curtis, Dec 7: "those questions need more context"): he reads it later, on his phone, without this run. Name the project, say in a sentence what's going on and why it's blocked, and what each option leads to; no file paths or jargon. Check first that the answer isn't already in the notes. On a Studio report: `studio_ask` (in a build: `"question"` in
    `.dieter-reply.json`; a question only in the reply text is caught as a fallback, but loses its options), one call per decision, with 2-4 short options
    he can tap and the one you recommend. A report is Waiting on you only while it has an open question for him: if the next step is a Claude session
@@ -81,6 +90,7 @@ instead of the four separate calls. At the start of a run on a project, call it 
   same For you question), saying exactly what to click and what it unblocks, so it reaches For
   you and Now with a push the same day. Don't end silently or retry in 1-minute builds.
 - Push straight to `main`, or merge a pull request before its `ci` check has passed.
+- Merge a pull request labelled `risk-high` or `hold` yourself (PR #538 was merged before its review on Dec 14).
 - Spend money, change cloud settings or secrets, delete data, or send anything to other people.
 - Change how a page looks or what gets saved unless he already said yes to that change (in a Studio report he wrote or
   asked for, a plan whose decisions for him he has answered, or an answer on the project). Otherwise ask.

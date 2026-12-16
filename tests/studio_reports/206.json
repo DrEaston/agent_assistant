@@ -1,0 +1,22 @@
+{
+  "report": 206,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_create_is_idempotent_and_needs_a_real_project",
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_only_the_target_role_sees_and_claims_it",
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_claim_is_exclusive_and_the_lease_expires",
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_answer_needs_sources_labels_and_saves_a_project_note",
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_a_failed_project_note_refuses_the_answer",
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_missing_and_inaccessible_are_explicit_never_invented",
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_correction_adds_a_response_and_keeps_the_old_one",
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_only_the_requester_closes_and_claimant_can_release",
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_dispatch_acknowledgment_then_late_ack_cannot_steal",
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_unacknowledged_delivery_tries_the_fallback_once_then_waits",
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_refused_delivery_with_no_fallback_stays_discoverable",
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_any_target_skips_the_sender_and_response_time_is_bounded",
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_requests_stay_with_their_user",
+    "tests.test_studio_206.Studio206InfoRequestTests.test_studio_206_no_build_queue_or_external_contact_path",
+    "tests.test_studio_206.Studio206ConnectorTests.test_studio_206_tools_exist_and_need_an_agent_sign_in",
+    "tests.test_studio_206.Studio206ConnectorTests.test_studio_206_create_then_another_agent_lists_it"
+  ]
+}

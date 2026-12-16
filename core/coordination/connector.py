@@ -96,7 +96,8 @@ def _message(message):
     if not message:
         return None
     keep = ("id", "sender_role", "sender_id", "recipient_role", "kind", "severity", "title", "body", "evidence",
-            "related_report_id", "linked_report_id", "owner_role", "status", "dedup_key", "created_at", "updated_at")
+            "related_report_id", "linked_report_id", "owner_role", "backup_role", "status", "dedup_key",
+            "delivery_count", "last_delivered_at", "curtis_notified_at", "created_at", "updated_at")
     out = {key: message.get(key) for key in keep if key in message}
     out["note"] = NOT_AN_APPROVAL
     return out
@@ -106,6 +107,8 @@ def policy_get(args):
     def run():
         key = str(args.get("key") or "team").strip().lower()
         version = args.get("version")
+        if key == "team":
+            _store().ensure_team_policy()
         policy = _store().policy(key, whole_number(version, "version") if version not in (None, "") else None)
         if not policy:
             return {"key": key, "policy": None, "versions": []}
@@ -161,6 +164,12 @@ def set_status(args):
             whole_number(args.get("message_id"), "message_id"), args.get("status"), role,
             by_id=args.get("worker_id") or "", note=args.get("note") or "", evidence=args.get("evidence"),
             owner_role=args.get("owner_role") or "")
+        if message["status"] not in ("open", "owner_named"):
+            # A late answer must also withdraw the earlier Today / For you alert.
+            from core.notify import routes as notify_routes
+            notifier = notify_routes.store()
+            if notifier is not None:  # The connector can be configured alone in tests and maintenance scripts.
+                notifier.done(get_current_user_id(), f"coord-unanswered:{message['id']}")
         return {"message": _message(message), "history": _store().events(message["id"])}
     return _call(run)
 

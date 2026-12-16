@@ -1,0 +1,7 @@
+{
+  "report": 57,
+  "kind": "test",
+  "tests": [
+    "tests.test_memory_flow.MemoryFlowTests.test_studio_057_memory_page_survives_a_part_that_fails"
+  ]
+}

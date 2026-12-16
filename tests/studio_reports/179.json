@@ -1,0 +1,8 @@
+{
+  "report": 179,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_179.ClaudePlanRefreshTests.test_studio_179_worker_runs_the_claude_refresh_from_its_clone",
+    "tests.test_studio_179.ClaudePlanRefreshTests.test_studio_179_readings_older_than_an_hour_are_refreshed"
+  ]
+}

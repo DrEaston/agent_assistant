@@ -75,7 +75,7 @@ class Studio164CoordinationStoreTests(unittest.TestCase):
                          ("open", ["core/chat/builds.py:513"], "high"))
         self.assertEqual([event["to_status"] for event in self.store.events(message["id"])], ["open"])
 
-    def test_studio_164_recipient_routing_and_unread_per_worker(self):
+    def test_studio_164_recipient_routing_and_one_cursor_per_role(self):
         to_claude, _ = self.finding()
         to_all, _ = self.store.post("claude", "all", "message", "Policy v2 is out", dedup_key="policy-v2")
         to_duet, _ = self.store.post("claude", "duet", "message", "Take #172 next", dedup_key="duet-172")
@@ -84,7 +84,7 @@ class Studio164CoordinationStoreTests(unittest.TestCase):
 
         self.assertEqual(self.store.unread_count("codex", "laptop-1"), 2)  # policy + duet's note to all
         self.assertEqual(self.store.unread_count("duet", "claude-duet-task-1"), 2)  # not its own note
-        self.assertEqual(self.store.unread_count("duet", "claude-duet-hourly-1"), 3)  # the other worker's note too
+        self.assertEqual(self.store.unread_count("duet", "claude-duet-hourly-1"), 2)  # same lasting Duet inbox
         self.assertEqual(self.store.unread_count("claude", ""), 2)  # the finding and Duet's note, not its own
 
         first = self.store.read_unread("duet", "claude-duet-task-1", limit=1)
@@ -93,7 +93,7 @@ class Studio164CoordinationStoreTests(unittest.TestCase):
         rest = self.store.read_unread("duet", "claude-duet-task-1")
         self.assertEqual([row["id"] for row in rest], [to_duet["id"]])
         self.assertEqual(self.store.read_unread("duet", "claude-duet-task-1"), [])
-        self.assertEqual(self.store.unread_count("duet", "claude-duet-hourly-1"), 3)  # its own cursor
+        self.assertEqual(self.store.unread_count("duet", "claude-duet-hourly-1"), 0)  # shared role cursor
         self.assertEqual(self.store.mark_read("duet", "claude-duet-task-1", 1), to_duet["id"])  # never moves back
         self.assertNotIn(to_claude["id"], [row["id"] for row in self.store.read_unread("codex", "laptop-1")])
 
@@ -145,26 +145,24 @@ class Studio164CoordinationStoreTests(unittest.TestCase):
     def test_studio_164_escalation_needs_owner_and_recovery_evidence(self):
         escalation, _ = self.store.post("chatgpt", "claude", "escalation", "No builds for 2 hours",
                                         severity="urgent", dedup_key="stall-1")
-        self.assertEqual(escalation["status"], "detected")
+        self.assertEqual(escalation["status"], "owner_named")
+        self.assertEqual(escalation["owner_role"], "claude")
+        self.assertTrue(escalation["backup_role"])
         with self.assertRaises(Invalid):
             self.store.link_report(escalation["id"], 10, "claude")
         with self.assertRaises(Invalid):
             self.store.set_status(escalation["id"], "closed", "claude")  # filing alone isn't recovery
         with self.assertRaises(Refused):
-            self.store.set_status(escalation["id"], "owner_named", "codex", owner_role="duet")
-        named = self.store.set_status(escalation["id"], "owner_named", "claude", owner_role="duet")
-        self.assertEqual(named["owner_role"], "duet")
-        with self.assertRaises(Refused):
-            self.store.set_status(escalation["id"], "acknowledged", "codex")
-        self.store.set_status(escalation["id"], "acknowledged", "duet")
+            self.store.set_status(escalation["id"], "acknowledged", "chatgpt")
+        owner = self.store.set_status(escalation["id"], "acknowledged", escalation["backup_role"])["owner_role"]
         with self.assertRaises(Invalid):
-            self.store.set_status(escalation["id"], "recovering", "duet")
-        self.store.set_status(escalation["id"], "recovering", "duet", evidence=["build 423 claimed"])
-        self.store.set_status(escalation["id"], "verified", "duet", evidence=["PR #430 merged"])
+            self.store.set_status(escalation["id"], "recovering", owner)
+        self.store.set_status(escalation["id"], "recovering", owner, evidence=["build 423 claimed"])
+        self.store.set_status(escalation["id"], "verified", owner, evidence=["PR #430 merged"])
         closed = self.store.set_status(escalation["id"], "closed", "claude", note="Work is moving")
         self.assertEqual(closed["status"], "closed")
         self.assertEqual([e["to_status"] for e in self.store.events(escalation["id"])],
-                         ["detected", "owner_named", "acknowledged", "recovering", "verified", "closed"])
+                         ["owner_named", "acknowledged", "recovering", "verified", "closed"])
 
     def test_studio_164_everything_is_scoped_to_the_signed_in_user(self):
         message, _ = self.finding()

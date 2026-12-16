@@ -20,11 +20,19 @@ by side. Each slot checks in as `<pc>/slot-<n>` with its own clone (codex-clone-
 worker id on every call for its build, so two builds never share a clone, a worktree or a lease. Dieter decides how
 many slots may work (its slots setting and the Codex allowance); with one slot the worker behaves exactly as before.
 
+Updates (Studio #192, #200): between builds the worker installs origin/main's version of this file and restarts, and it
+follows Studio's slots setting, which every check-in returns: when the setting differs from the slots it runs, it saves
+the setting (codex-worker-slots, which wins over DIETER_CODEX_SLOTS) and restarts. A new file replaces the old one only
+after it has reached Dieter (`--probe`); otherwise the old one keeps running. With two slots and an update waiting, the
+slots take no new builds until both are free, so a busy queue can't keep the worker from ever updating. Nothing ever
+cuts a build off: updates only happen with no build running.
+
 `--self-test` checks, without taking any build, that this PC can do one: Codex, git and gh run, gh is signed in, and
 Dieter's repository is reachable. It prints and logs "self-test: ok" or the first thing that failed. While running,
 the log says "alive" once an hour, so a quiet log means a quiet queue, not a dead worker.
 """
 
+import hashlib
 import json
 import os
 import queue
@@ -54,6 +62,18 @@ USAGE_EVERY = 15 * 60  # seconds between idle usage readings
 SELF_UPDATE_EVERY = 60 * 60
 MAX_SLOTS = 2  # the server's ceiling too (core/chat/builds.py CODEX_SLOTS_MAX)
 LOCAL_REPO_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+SLOTS_FILE_NAME = "codex-worker-slots"  # Studio's slots setting, saved by the worker itself (Studio #200)
+RAW_WORKER = f"https://raw.githubusercontent.com/{REPO}/main/scripts/codex_build_worker.py"
+PROBE_SECONDS = 180  # how long a new worker file has to reach Dieter before the old one stays (Studio #200)
+DRAINING = threading.Event()  # an update waits: slots take no new builds until every build is done
+WANTED = {"slots": None}  # the slots setting from the last check-in
+REJECTED = set()  # sha256 of worker files that failed their probe or their check-ins; not tried again (Studio #249)
+REJECTED_FILE_NAME = "codex-worker-rejected"  # the same list, kept on disk so a restart doesn't forget it
+TRIAL_FILE_NAME = "codex-worker-trial"  # a just-installed worker file, on trial until its first good check-in
+ROLLBACK_AFTER = 5 * 60  # seconds of failing check-ins after an update before going back to .prev (Studio #249)
+ROLLBACK_FAILURES = 3  # ...and at least this many failures in a row
+CHECKINS = {"failures": 0, "first_failure": 0.0}
+CHECKIN_LOCK = threading.Lock()
 
 
 def log(line):
@@ -75,12 +95,31 @@ def single_instance_socket():
 
 
 def slot_count():
-    """DIETER_CODEX_SLOTS, 1 or 2; anything else means 1."""
+    """Studio's slots setting as last saved by this worker, else DIETER_CODEX_SLOTS; 1 or 2, anything else means 1."""
     try:
-        count = int(os.environ.get("DIETER_CODEX_SLOTS") or 1)
+        saved = (HOME / SLOTS_FILE_NAME).read_text(encoding="utf-8").strip()
+    except OSError:
+        saved = ""
+    try:
+        count = int(saved or os.environ.get("DIETER_CODEX_SLOTS") or 1)
     except ValueError:
         count = 1
     return max(1, min(MAX_SLOTS, count))
+
+
+def note_slots_setting(value):
+    """Remember the slots setting a check-in returned (None when Dieter didn't send one)."""
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return
+    WANTED["slots"] = max(1, min(MAX_SLOTS, value))
+
+
+def slots_change():
+    """The slot count Studio wants, when it differs from what this worker runs; else None."""
+    wanted = WANTED["slots"]
+    return wanted if wanted and wanted != slot_count() else None
 
 
 def worker_id(slot=None):
@@ -125,13 +164,86 @@ def checkin(slot=None):
     """(the next build number waiting for Codex or None, the repository it runs in: owner/repo, or "" for Dieter's
     own, the approved local checkout or "", this attempt's token or "")."""
     body = json.dumps(capabilities(slot)).encode()
-    req = urllib.request.Request(f"{DIETER}/chat/api/codex/checkin", method="POST", data=body,
+    req = urllib.request.Request(f"{DIETER}/chat/api/runners/codex/claim", method="POST", data=body,
                                  headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
                                           "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         got = json.loads(r.read() or b"{}")
+    note_slots_setting(got.get("slots_setting"))
     return (int(got["build"]) if got.get("build") else None), str(got.get("repo") or ""), \
         str(got.get("local_repo") or ""), str(got.get("attempt") or "")[:100]
+
+
+MODEL_LINE = re.compile(r"^\s*model:\s*([A-Za-z0-9][A-Za-z0-9._:/-]{0,59})\s*$", re.MULTILINE)
+CONFIG_MODEL = re.compile(r"""^\s*model\s*=\s*["']([^"'\n]{1,60})["']""")
+MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,59}$")
+
+
+def observed_model(header=""):
+    """The model Codex says it is running (Studio #215): the "model:" line in the header `codex exec` prints on
+    stderr before the session starts. Only the block between the header's first two "--------" lines (within its
+    first 30 lines) is read, so nothing the agent itself writes later can pass for it. "" when there's no header."""
+    lines = []
+    rules = 0
+    for line in (header or "").splitlines()[:30]:
+        if line.strip().startswith("--------"):
+            rules += 1
+            if rules == 2:
+                break
+            continue
+        if rules == 1:
+            lines.append(line)
+    if rules < 2:
+        return ""
+    found = MODEL_LINE.search("\n".join(lines))
+    return found.group(1) if found else ""
+
+
+def event_model(value):
+    """A model name from an App Server message (thread/start's result, token usage or thread events), or ""."""
+    if not isinstance(value, dict):
+        return ""
+    for holder in (value, value.get("thread") if isinstance(value.get("thread"), dict) else {}):
+        model = holder.get("model")
+        if isinstance(model, str) and MODEL_NAME.match(model.strip()):
+            return model.strip()
+    return ""
+
+
+def configured_model():
+    """The top-level `model = "..."` in Codex's config.toml: what Codex is set to use, not proof of what ran.
+    Dieter shows it marked "(configured)". "" when unset."""
+    config = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+    try:
+        lines = config.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        if line.strip().startswith("["):
+            break  # only the top-level setting, not a profile's
+        found = CONFIG_MODEL.match(line)
+        if found:
+            return found.group(1).strip()
+    return ""
+
+
+def runner_model_env(observed):
+    """What the reply step is told (Studio #215): the observed model, and the configured one kept apart."""
+    env = {}
+    if observed:
+        env["DIETER_RUNNER_MODEL"] = observed
+    configured = configured_model()
+    if configured:
+        env["DIETER_RUNNER_MODEL_CONFIGURED"] = configured
+    return env
+
+
+def failure_model(observed):
+    """The model to record on a failed build: observed, else configured and marked, else ""."""
+    if observed:
+        return observed
+    configured = configured_model()
+    return (configured[:47] + " (configured)") if configured else ""
 
 
 def prompt_text(worktree):
@@ -204,11 +316,16 @@ def heartbeat(number, token, stop, every=60, post=None, worker=None, attempt="",
         try:
             answer = post()
         except Exception as exc:
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            print(f"runner renewal error at {stamp} for {worker or worker_id()}: {type(exc).__name__}",
+                  file=sys.stderr, flush=True)
             if lost_answer(exc):
                 if lost is not None:
                     lost.set()
                 return
             continue
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        print(f"runner renewal received at {stamp} for {worker or worker_id()}", file=sys.stderr, flush=True)
         if isinstance(answer, dict) and answer.get("status") == "stopped":
             if lost is not None:
                 lost.set()
@@ -267,9 +384,16 @@ def _codex_usage_payload(thread, params, outcome, started_at, ended_at=None):
     return payload
 
 
-def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, telemetry=None):
-    """Drive one App Server turn and forward Dieter redirects while it runs."""
+def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, telemetry=None, observed=None):
+    """Drive one App Server turn and forward Dieter redirects while it runs. `observed["model"]` gets the model App
+    Server says the session runs (Studio #215)."""
     sequence = 0
+    observed = observed if observed is not None else {}
+
+    def see(value):
+        model = event_model(value)
+        if model:
+            observed["model"] = model
 
     def request(method, params):
         nonlocal sequence
@@ -307,8 +431,10 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
     if account.get("type") != "chatgpt":
         raise RuntimeError("The Dieter bridge requires a ChatGPT sign-in")
     started_at = time.time()
-    thread = call("thread/start", {"cwd": str(worktree), "approvalPolicy": "never",
-                                   "sandbox": "workspace-write"})["thread"]["id"]
+    started = call("thread/start", {"cwd": str(worktree), "approvalPolicy": "never",
+                                    "sandbox": "workspace-write"})
+    see(started)
+    thread = started["thread"]["id"]
     progress(f"Started Codex session {thread}")
     turn = call("turn/start", {"threadId": thread, "input": [text_input(prompt)]})["turn"]["id"]
     next_poll = 0
@@ -345,6 +471,8 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
                 raise RuntimeError("Codex could not accept the redirect")
             pending = None
         params = event.get("params") or {}
+        if params.get("threadId") == thread or (params.get("thread") or {}).get("id") == thread:
+            see(params)
         if event.get("method") == "thread/tokenUsage/updated" and params.get("threadId") == thread:
             token_params = params
         if event.get("method") == "turn/completed" and params.get("threadId") == thread:
@@ -355,7 +483,8 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
     raise TimeoutError("Codex turn timed out")
 
 
-def run_interactive(number, token, worktree, env, prompt, timeout, worker=None, attempt="", lost=None):
+def run_interactive(number, token, worktree, env, prompt, timeout, worker=None, attempt="", lost=None,
+                    observed=None):
     child_env = {k: v for k, v in env.items() if k != "OPENAI_API_KEY"}
     with subprocess.Popen([codex_exe(), "app-server", "-c", "sandbox_workspace_write.network_access=true"],
                           cwd=worktree, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -390,7 +519,7 @@ def run_interactive(number, token, worktree, env, prompt, timeout, worker=None, 
                                     lambda: build_api(number, token, "/messages", worker=worker, attempt=attempt),
                                     lambda line: build_api(number, token, body={"status": "working", "progress": line},
                                                            worker=worker, attempt=attempt),
-                                    worktree, prompt, time.monotonic() + timeout, telemetry)
+                                    worktree, prompt, time.monotonic() + timeout, telemetry, observed)
         finally:
             done.set()
             if child.poll() is None:
@@ -488,12 +617,13 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             return "fetch-failed"
         env["RUN_URL"] = ""
         minutes = float(os.environ.get("DIETER_CODEX_MINUTES") or 60)
+        observed = {}  # the model Codex itself reported running (Studio #215)
         try:
             prompt = prompt_text(worktree) if not (repo or local_repo) else \
                 dieter_file(OTHER_PROMPT, runner, dieter_clone).split("\n---\n", 1)[-1].strip()
             if os.environ.get("DIETER_CODEX_INTERACTIVE") == "1":
                 outcome = run_interactive(number, token, worktree, env, prompt, minutes * 60, worker=me,
-                                          attempt=attempt, lost=lost)
+                                          attempt=attempt, lost=lost, observed=observed)
                 if lost.is_set():
                     return "lease-lost"
                 if outcome == "stopped":
@@ -505,6 +635,7 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
                                       lost=lost)
                 else:
                     out = runner(codex_command(worktree), worktree, env, input=prompt, timeout=minutes * 60)
+                observed["model"] = observed_model(out.stderr or "")
                 tail = ((out.stdout or "") + (out.stderr or ""))[-3000:]
         except subprocess.TimeoutExpired:
             tail = ""
@@ -517,9 +648,13 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             return "lease-lost"  # another attempt or slot owns it now: no reply, no failure report
         reply_file = Path(worktree) / ".dieter-reply.json"
         if reply_file.exists():
+            env.pop("DIETER_RUNNER_MODEL", None)
+            env.pop("DIETER_RUNNER_MODEL_CONFIGURED", None)
+            env.update(runner_model_env(observed.get("model")))  # dieter_chat.py sends it (Studio #215)
             reply = runner([sys.executable, script, "reply"], worktree, env)
             return "replied" if reply.returncode == 0 else "reply-failed"
-        report_failure(number, tail, token, worker=me, attempt=attempt)
+        report_failure(number, tail, token, worker=me, attempt=attempt,
+                       runner_model=failure_model(observed.get("model")))
         return "failed"
     finally:
         marker.unlink(missing_ok=True)
@@ -530,7 +665,7 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             Path(script).unlink(missing_ok=True)
 
 
-def report_failure(number, tail, token, post=None, worker=None, attempt=""):
+def report_failure(number, tail, token, post=None, worker=None, attempt="", runner_model=""):
     """No reply file: tell Dieter. Codex's wording for a reached limit pauses only the Codex lane."""
     words = ("usage limit", "rate limit", "limit reached", "hit your limit", "plan limit")
     hit = any(w in tail.lower() for w in words)
@@ -542,17 +677,50 @@ def report_failure(number, tail, token, post=None, worker=None, attempt=""):
             "worker_id": worker or worker_id()}
     if attempt:
         body["attempt"] = attempt
+    if runner_model:
+        body["runner_model"] = runner_model  # a failed build still used its allowance (Studio #215)
     req = urllib.request.Request(f"{DIETER}/chat/api/builds/{int(number)}", method="POST",
                                  data=json.dumps(body).encode(), headers=identity_headers(token, worker, attempt))
     (post or urllib.request.urlopen)(req, timeout=30)
 
 
+USAGE_SCRIPTS = ("collect_ai_usage.py", "report_ai_usage.py", "refresh_claude_usage.py")
+
+
+def usage_scripts(runner=run, clone=None):
+    """The folder to run the usage scripts from: main's newest copies (Studio #213). The clone's own working tree is
+    never updated after it's made (builds use worktrees from origin/main), so its scripts/ folder can be weeks old and
+    miss fixes such as the refresh's failure reports. Best effort: when main can't be read, the clone's copies run."""
+    clone = clone or CLONE
+    fallback = clone / "scripts"
+    try:
+        runner(["git", "fetch", "origin", "main"], clone, timeout=60)
+        fresh = {}
+        for name in USAGE_SCRIPTS:
+            got = runner(["git", "show", f"origin/main:scripts/{name}"], clone, timeout=60)
+            text = getattr(got, "stdout", "") or ""
+            if getattr(got, "returncode", 1) or not isinstance(text, str) or not text.strip():
+                return fallback
+            fresh[name] = text
+        folder = HOME / "usage-scripts" / clone.name
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, text in fresh.items():
+            target = folder / name
+            if not target.exists() or target.read_text(encoding="utf-8") != text:
+                partial = target.with_suffix(".new")
+                partial.write_text(text, encoding="utf-8")
+                os.replace(partial, target)
+        return folder
+    except Exception:
+        return fallback
+
+
 def collect_usage(runner=run, clone=None):
-    """Send Codex's newest local rate-limit reading to Dieter (scripts/collect_ai_usage.py in the worker's clone).
+    """Send Codex's newest local rate-limit reading to Dieter (scripts/collect_ai_usage.py, main's copy).
     Best effort: it never raises and never reads anything but Codex's own session files; the log says only ok/skipped."""
     clone = clone or CLONE
-    script = clone / "scripts" / "collect_ai_usage.py"
     try:
+        script = usage_scripts(runner, clone) / "collect_ai_usage.py"
         if not script.exists():
             return "skipped"
         done = runner([sys.executable, str(script), "--codex"], clone, timeout=120)
@@ -562,10 +730,10 @@ def collect_usage(runner=run, clone=None):
 
 
 def collect_claude_usage(runner=run, clone=None):
-    """Refresh Claude's plan reading using the worker's unattended Claude Code sign-in."""
+    """Refresh Claude's plan reading using the worker's unattended Claude Code sign-in (main's copy of the script)."""
     clone = clone or CLONE
-    script = clone / "scripts" / "refresh_claude_usage.py"
     try:
+        script = usage_scripts(runner, clone) / "refresh_claude_usage.py"
         if not script.exists():
             return "skipped"
         done = runner([sys.executable, str(script)], clone, timeout=240)
@@ -583,8 +751,38 @@ def active_build_exists():
     return any(HOME.glob("codex-worker-build-active*"))
 
 
+def file_hash(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def rejected(text):
+    """True for a worker file that failed its probe or its check-ins on this PC (Studio #249)."""
+    digest = file_hash(text)
+    if digest in REJECTED:
+        return True
+    try:
+        return digest in (HOME / REJECTED_FILE_NAME).read_text(encoding="utf-8").split()
+    except OSError:
+        return False
+
+
+def reject(text):
+    """Never install this worker file again, even after a restart. Keeps the last 20."""
+    digest = file_hash(text)
+    REJECTED.add(digest)
+    path = HOME / REJECTED_FILE_NAME
+    try:
+        kept = path.read_text(encoding="utf-8").split() if path.exists() else []
+        kept = [d for d in kept if d != digest][-19:] + [digest]
+        HOME.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def self_update(runner=run, clone=None, installed=None):
-    """Install origin/main's worker between builds. The caller restarts after an update."""
+    """Install origin/main's worker between builds. The caller restarts after an update. The new file replaces the
+    old one only once it has reached Dieter (`--probe`, Studio #200); the old one is kept beside it as `.prev`."""
     if active_build_exists():
         return "busy"
     clone = clone or CLONE
@@ -598,16 +796,163 @@ def self_update(runner=run, clone=None, installed=None):
         fresh = result.stdout or ""
         if result.returncode or not fresh.strip() or fresh == installed.read_text(encoding="utf-8"):
             return "current" if not result.returncode else "failed"
+        if rejected(fresh):
+            return "rejected"
         replacement = installed.with_suffix(installed.suffix + ".new")
         replacement.write_text(fresh, encoding="utf-8")
+        try:
+            probed = runner([sys.executable, str(replacement), "--probe"], HOME, timeout=PROBE_SECONDS).returncode
+        except Exception:
+            probed = 1  # it didn't answer in time
+        if probed:
+            reject(fresh)
+            replacement.unlink(missing_ok=True)
+            return "rejected"
+        shutil.copyfile(installed, installed.with_suffix(installed.suffix + ".prev"))
         os.replace(replacement, installed)
+        # On trial until it checks in (Studio #249): if its check-ins keep failing, it goes back to .prev by itself.
+        (HOME / TRIAL_FILE_NAME).write_text(json.dumps({"since": time.time(), "sha256": file_hash(fresh)}),
+                                            encoding="utf-8")
         return "updated"
     except Exception:
         return "failed"
 
 
+def code_waiting(installed=None, fetch=None):
+    """True when main has a worker file this one hasn't installed (read from the public repository, so it never touches
+    a clone a build is using). Used only to stop new claims while builds run; installing still waits for no build."""
+    installed = Path(installed or __file__).resolve()
+    try:
+        if fetch is None:
+            with urllib.request.urlopen(RAW_WORKER, timeout=30) as r:
+                fresh = r.read().decode("utf-8")
+        else:
+            fresh = fetch()
+        return bool(fresh.strip()) and fresh != installed.read_text(encoding="utf-8") and not rejected(fresh)
+    except Exception:
+        return False
+
+
+def save_slots(count):
+    HOME.mkdir(parents=True, exist_ok=True)
+    (HOME / SLOTS_FILE_NAME).write_text(str(int(count)), encoding="utf-8")
+
+
+def apply_updates(clone=None, code=True, update=None, restart=None):
+    """Between builds only: install a new worker file (when `code`) and follow Studio's slots setting, then restart
+    if either changed. Returns what happened: "busy", "restarted" or "".  """
+    if active_build_exists():
+        return "busy"
+    update, restart = update or self_update, restart or restart_after_update
+    changed = []
+    if code:
+        got = update(clone=clone)
+        if got == "updated":
+            changed.append("worker updated from main")
+        elif got == "rejected":
+            log("new worker file was refused (it failed its probe or its check-ins here); kept the old one")
+    wanted = slots_change()
+    if wanted:
+        save_slots(wanted)
+        changed.append(f"slots set to {wanted} by Studio")
+    DRAINING.clear()
+    if changed:
+        log("; ".join(changed) + "; restarting")
+        restart()
+        return "restarted"
+    return ""
+
+
+def probe():
+    """`--probe`: can this file reach Dieter? Exit 0 when Dieter answered, never takes a build (Studio #200). It asks
+    on the runner path its claims use (Studio #249), so an update whose claims can't get past sign-in is refused.
+    When Dieter says it understands dry runs, it then sends the very claim a check-in sends (same address, token and
+    body) marked as a dry run, which Dieter answers without recording a check-in or handing out a build."""
+    headers = {"X-Dieter-Build": os.environ.get("DIETER_BUILD_TOKEN", ""), "Content-Type": "application/json"}
+    req = urllib.request.Request(f"{DIETER}/chat/api/runners/codex/probe", method="POST", data=b"{}",
+                                 headers=headers)
+    with urllib.request.urlopen(req, timeout=60) as r:
+        got = json.loads(r.read() or b"{}")
+    if not got.get("ok"):
+        return False
+    if not got.get("dry_run_claim"):
+        return True  # an older Dieter: the probe on the claim path is all it offers
+    req = urllib.request.Request(f"{DIETER}/chat/api/runners/codex/claim", method="POST",
+                                 data=json.dumps(capabilities(1)).encode(),
+                                 headers={**headers, "X-Dieter-Dry-Run": "1"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        claimed = json.loads(r.read() or b"{}")
+    return bool(claimed.get("dry_run")) and not claimed.get("build")
+
+
+def roll_back(installed=None, runner=run, restart=None):
+    """After an update whose check-ins keep failing (Studio #249): put back `.prev`, the file that last worked, mark
+    the failing file so it's never installed again, and restart. Only between builds, and only when `.prev` itself
+    still reaches Dieter, so an outage on Dieter's side doesn't throw out a good update."""
+    installed = Path(installed or __file__).resolve()
+    previous = installed.with_suffix(installed.suffix + ".prev")
+    trial = HOME / TRIAL_FILE_NAME
+    if active_build_exists():
+        return "busy"
+    if not previous.exists():
+        trial.unlink(missing_ok=True)
+        log("check-ins failing after an update, but there's no previous worker file to go back to")
+        return "no previous"
+    try:
+        probed = runner([sys.executable, str(previous), "--probe"], HOME, timeout=PROBE_SECONDS).returncode
+    except Exception:
+        probed = 1
+    if probed:
+        log("check-ins failing after an update, but the previous worker file can't reach Dieter either; kept this one")
+        return "dieter unreachable"
+    reject(installed.read_text(encoding="utf-8"))
+    shutil.copyfile(previous, installed)
+    trial.unlink(missing_ok=True)
+    log("check-ins kept failing after the update; went back to the previous worker file; restarting")
+    (restart or restart_after_update)()
+    return "rolled back"
+
+
+def note_checkin(ok, now=None, rollback=None):
+    """Count check-ins (Studio #249). A good one ends a new file's trial. While a new file is on trial, failures for
+    ROLLBACK_AFTER seconds (and at least ROLLBACK_FAILURES in a row) send the worker back to `.prev`."""
+    now = time.time() if now is None else now
+    trial = HOME / TRIAL_FILE_NAME
+    with CHECKIN_LOCK:
+        if ok:
+            CHECKINS.update(failures=0, first_failure=0.0)
+            if trial.exists():
+                trial.unlink(missing_ok=True)
+                log("new worker file checked in; it stays")
+            return ""
+        if not CHECKINS["failures"]:
+            CHECKINS["first_failure"] = now
+        CHECKINS["failures"] += 1
+        due = CHECKINS["failures"] >= ROLLBACK_FAILURES and now - CHECKINS["first_failure"] >= ROLLBACK_AFTER
+        if not due or not trial.exists():
+            return ""
+        got = (rollback or roll_back)()
+        if got != "rolled back":
+            CHECKINS.update(failures=0, first_failure=0.0)  # look again after another ROLLBACK_AFTER
+        return got
+
+
 def restart_after_update():
     os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
+
+
+CLAUDE_USAGE_CHECK = {"at": 0.0}
+CLAUDE_USAGE_EVERY = 10 * 60
+
+
+def refresh_claude_usage_if_due(now=None, collector=None):
+    """Idle check-ins retry the Claude Code usage reading too, so it doesn't wait for a build to finish (Studio #213).
+    The refresh script skips itself while the reading is under an hour old; this keeps the checks ten minutes apart."""
+    now = time.time() if now is None else now
+    if now - CLAUDE_USAGE_CHECK["at"] < CLAUDE_USAGE_EVERY:
+        return None
+    CLAUDE_USAGE_CHECK["at"] = now
+    return (collector or collect_claude_usage)()
 
 
 def loop_once(slot=None):
@@ -618,7 +963,15 @@ def loop_once(slot=None):
         attempt = got[3] if len(got) > 3 else ""
     except Exception as exc:
         log(f"{where}check-in failed: {type(exc).__name__}")
+        try:
+            note_checkin(False)
+        except Exception as error:
+            log(f"{where}rollback check failed: {type(error).__name__}")
         return None
+    try:
+        note_checkin(True)
+    except Exception:
+        pass
     if number:
         log(f"{where}build {number}: started")
         try:
@@ -628,14 +981,21 @@ def loop_once(slot=None):
         log(f"{where}build {number}: {outcome}")
         codex_usage, claude_usage = collect_all_usage(clone=slot_clone(slot))
         log(f"{where}usage: {codex_usage}; Claude {claude_usage}")
+    else:
+        got_usage = refresh_claude_usage_if_due(collector=lambda: collect_claude_usage(clone=slot_clone(slot)))
+        if got_usage:
+            log(f"{where}idle Claude usage refresh: {got_usage}")
     return number
 
 
 def slot_loop(slot, stop, once=None, pause=60):
     """One slot's loop: check in, build, repeat. A crash in this slot is logged and the loop carries on; it never
-    stops the other slot."""
+    stops the other slot. While an update waits (DRAINING) it takes no new build."""
     once = once or loop_once
     while not stop.is_set():
+        if DRAINING.is_set():
+            stop.wait(pause)
+            continue
         try:
             got = once(slot)
         except Exception as exc:
@@ -673,6 +1033,13 @@ def self_test(runner=run):
 
 
 def main():
+    if "--probe" in sys.argv:
+        try:
+            ok = probe()
+        except Exception as exc:
+            ok = False
+            print(f"probe: {type(exc).__name__}")
+        sys.exit(0 if ok else 1)
     if "--self-test" in sys.argv:
         HOME.mkdir(parents=True, exist_ok=True)
         result = self_test()
@@ -704,20 +1071,28 @@ def main():
             if time.time() - last_usage >= USAGE_EVERY:
                 last_usage = time.time()
                 collect_all_usage(clone=slot_clone(1))  # once per machine, not per slot
-            if time.time() - last_update >= SELF_UPDATE_EVERY and not active_build_exists():
+            due = time.time() - last_update >= SELF_UPDATE_EVERY
+            if due and active_build_exists():
+                last_update, due = time.time(), False  # look once an hour, not every minute
+                if not DRAINING.is_set() and code_waiting():
+                    DRAINING.set()  # a new worker file waits: finish what's running, take nothing new
+                    log("update waiting; slots finish their builds first")
+            if slots_change() and not DRAINING.is_set():
+                DRAINING.set()
+                log("slots setting changed; slots finish their builds first")
+            if (due or DRAINING.is_set()) and not active_build_exists():
+                apply_updates(clone=slot_clone(1), code=due or DRAINING.is_set())
                 last_update = time.time()
-                if self_update(clone=slot_clone(1)) == "updated":
-                    log("worker updated from main; restarting")
-                    restart_after_update()
             if time.time() - last_alive >= 3600:
                 log("alive")
                 last_alive = time.time()
     while True:
-        if time.time() - last_update >= SELF_UPDATE_EVERY and not active_build_exists():
-            last_update = time.time()
-            if self_update() == "updated":
-                log("worker updated from main; restarting")
-                restart_after_update()
+        # One slot builds one thing at a time, so here it is always between builds.
+        due = time.time() - last_update >= SELF_UPDATE_EVERY
+        if (due or slots_change()) and not active_build_exists():
+            if due:
+                last_update = time.time()
+            apply_updates(code=due)
         if not loop_once():
             time.sleep(60)
         if time.time() - last_usage >= USAGE_EVERY:

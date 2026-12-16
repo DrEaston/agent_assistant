@@ -1,0 +1,7 @@
+{
+  "report": 144,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_144_personal_cookbooks.Studio144PersonalCookbooksTests.test_studio_144_synthetic_two_cook_permission_and_compatibility_gate"
+  ]
+}

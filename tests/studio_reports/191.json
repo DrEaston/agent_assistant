@@ -1,0 +1,11 @@
+{
+  "report": 191,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_191.CodexSlotsSwitchTests.test_studio_191_setting_is_one_or_two_and_sets_capacity",
+    "tests.test_studio_191.CodexSlotsSwitchTests.test_studio_191_lowering_stops_new_claims_but_not_a_running_build",
+    "tests.test_studio_191.CodexSlotsSwitchTests.test_studio_191_now_route_saves_the_switch",
+    "tests.test_studio_191.CodexSlotsSwitchTests.test_studio_191_connector_tool_sets_and_reports",
+    "tests.test_studio_191.CodexSlotsSwitchTests.test_studio_191_now_shows_the_switch_with_capacity_and_idle_reason"
+  ]
+}
