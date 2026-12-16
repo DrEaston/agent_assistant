@@ -584,6 +584,19 @@ def start_ready(everything=False):
 NOW = BASE + "/now"
 
 
+def _report_waits(builds_service, reports):
+    """{report id: why the picker won't start it now} for active reports with nothing else holding them (#219)."""
+    waits = {}
+    for report in reports:
+        if report.get("blocked_by") or report.get("open_questions") or \
+                report.get("status") in ("watching", "waiting", "ready_for_review"):
+            continue  # Now already says why these wait
+        reason = builds_service.report_wait_reason(report["id"], live=False)
+        if reason:
+            waits[int(report["id"])] = reason
+    return waits
+
+
 def _now_for(user, admin_user, for_you):
     """The Now list. Builds, pull requests and For you come from core; the Board's parts (questions, sessions, last
     run, projects worked on at his PC) are what Assistant registered with core.now."""
@@ -618,6 +631,11 @@ def _now_for(user, admin_user, for_you):
     except Exception as exc:
         print(f"Warning: the Now projection couldn't load: {exc!r}")
         parts["reports"], parts["duration_estimates"] = [], {}
+    try:  # why the picker is holding each report, from its own rule, so Now can't promise what won't start (#219)
+        parts["waits"] = _report_waits(chat_routes.builds(), parts.get("reports") or [])
+    except Exception as exc:
+        print(f"Warning: the Now screen couldn't load why reports wait: {exc!r}")
+        parts["waits"] = {}
     result = core_now.build_now(**parts)
     builds_service = chat_routes.builds()
     for item in result.get("backlog", {}).get("items", []):
