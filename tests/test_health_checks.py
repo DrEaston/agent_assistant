@@ -293,7 +293,9 @@ class HealthCheckTests(unittest.TestCase):
         self.assertTrue(health_integrity.new_error_class(self.db, now).ok)
         conn.execute("INSERT INTO dieter_errors (at,place,kind) VALUES (?,?,?)", (now - 5, "now", "KeyError"))
         self.db._commit()
-        self.assertFalse(health_integrity.new_error_class(self.db, now).ok)
+        result = health_integrity.new_error_class(self.db, now)
+        self.assertFalse(result.ok)
+        self.assertIn("now / KeyError", result.summary)
 
     def test_strava_canary_exercises_create_event_and_cleans_only_marked_rows(self):
         conn = self.db.connect()
