@@ -27,6 +27,20 @@
                     <p class="section-subtitle">
                         Created {{ member.created_at or "unknown" }}.
                     </p>
+                    {% if member.role != "admin" %}
+                        <form method="post" action="/admin/members/{{ member.id }}/ai-limit" class="inline-form">
+                            <label>Daily AI requests <input type="number" name="daily_limit" min="0" max="1000" value="{{ member.ai_usage.daily_limit }}"></label>
+                            <button type="submit" class="secondary compact">Save limit</button>
+                        </form>
+                        {% if member.ai_usage.days %}
+                            <p class="section-subtitle">Recent AI use:</p>
+                            <ul>{% for day in member.ai_usage.days %}
+                                <li>{{ day.usage_date }}: {{ day.calls }} calls, {{ day.input_tokens + day.output_tokens }} tokens, ${{ "%.4f"|format(day.estimated_cost_usd) }}</li>
+                            {% endfor %}</ul>
+                        {% else %}<p class="section-subtitle">No AI use recorded yet.</p>{% endif %}
+                    {% else %}
+                        <p class="section-subtitle">AI requests are unlimited for administrators.</p>
+                    {% endif %}
                     <div class="feedback-card-actions">
                         {% if member.status != "active" %}
                             <form method="post" action="/admin/members/{{ member.id }}/status" class="inline-form">
