@@ -150,7 +150,7 @@ def submit(args):
 def claim(args):
     def run():
         role = coord._acting_role(args)
-        return _reviews().claim(role, args.get("worker_id"), args.get("allowance"))
+        return _reviews().claim(role, args.get("worker_id"), args.get("allowance"), authors=_author_providers)
     return coord._call(run)
 
 

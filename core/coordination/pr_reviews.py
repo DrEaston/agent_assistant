@@ -414,11 +414,14 @@ class PRReviews:
                             recommended_reviewer=eligible[0] if eligible else None))
         return out
 
-    def claim(self, reviewer_role, worker_id, allowance):
+    def claim(self, reviewer_role, worker_id, allowance, authors=None):
         """Atomically lease review work independently of coding slots.
 
         The adapter supplies the provider allowance readback. Unknown/stale readings, personal-reserve room,
-        and a review share already at 10% all fail closed.
+        and a review share already at 10% all fail closed, counting the estimate this review would hold. authors,
+        when given, reads which providers wrote a pull request's commits (pr_review_connector._author_providers): a
+        head whose authorship can't be read, or that this provider wrote part of, is skipped without counting an
+        attempt, since submit would refuse its review.
         """
         role = str(reviewer_role or "").strip().lower()
         if role not in ROLES:
@@ -436,11 +439,37 @@ class PRReviews:
             observed_at = float(allowance.get("observed_at") or 0) or None
         except (KeyError, TypeError, ValueError):
             return {"task": None, "reason": "review allowance is unknown or stale"}
-        if remaining <= reserve:
+        estimate = self.REVIEW_ESTIMATE_PERCENT
+        if remaining - estimate <= reserve:
             return {"task": None, "reason": "the personal allowance reserve is protected"}
-        if used >= self.REVIEW_SHARE_PERCENT:
+        if used + estimate > self.REVIEW_SHARE_PERCENT:
             return {"task": None, "reason": "the 10% review allowance share is in use"}
         provider, now = PROVIDERS[role], self.clock()
+        candidates, skipped = [], []
+        busy = self._conn().execute("SELECT 1 FROM dieter_pr_review_tasks WHERE provider=? AND lease_until>? LIMIT 1",
+                                    (provider, now)).fetchone()
+        # GitHub is read here, before the write lock is taken, and only until the first head this role may take; the
+        # locked pass below checks the lease and backoff again.
+        for item in ([] if busy else self.queue(100)):
+            if role not in item["may_review"]:
+                continue
+            if authors is not None:
+                task = self._conn().execute(
+                    "SELECT attempts, retry_after FROM dieter_pr_review_tasks WHERE pr=? AND head_sha=? AND provider=?",
+                    (item["pr"], item["head_sha"], provider)).fetchone()
+                if task and (task["attempts"] >= self.REVIEW_MAX_ATTEMPTS or task["retry_after"] > now):
+                    candidates.append(item)  # the locked pass names why it's skipped
+                    continue
+                written_by = authors(item["pr"], item["head_sha"])
+                if written_by is None:
+                    skipped.append(f"#{item['pr']}: couldn't read who wrote its commits")
+                    continue
+                if provider in written_by:
+                    skipped.append(f"#{item['pr']}: {provider} wrote part of it")
+                    continue
+                candidates.append(item)
+                break
+            candidates.append(item)
         conn = self._conn()
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -452,10 +481,8 @@ class PRReviews:
                 if active["worker_id"] == worker_id:
                     return {"task": dict(active), "reason": "existing review lease"}
                 return {"task": None, "reason": "one reviewer is already active for this provider"}
-            eligible, row, skipped = None, None, []
-            for item in self.queue(100):  # skip a head in backoff or at its retry limit; offer the next one
-                if role not in item["may_review"]:
-                    continue
+            eligible, row = None, None
+            for item in candidates:  # skip a head in backoff or at its retry limit; offer the next one
                 task = conn.execute(
                     "SELECT * FROM dieter_pr_review_tasks WHERE pr=? AND head_sha=? AND provider=?",
                     (item["pr"], item["head_sha"], provider)).fetchone()

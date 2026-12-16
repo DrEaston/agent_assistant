@@ -74,6 +74,9 @@
     "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_a_review_whose_worker_vanished_keeps_its_charge",
     "tests.test_studio_224.Studio224BuilderProvenanceTests.test_studio_224_a_pr_written_by_two_companies_fails_closed",
     "tests.test_studio_224.Studio224BuilderProvenanceTests.test_studio_224_connector_refuses_a_review_when_authorship_cannot_be_read",
-    "tests.test_studio_224.Studio224BuilderProvenanceTests.test_studio_224_author_providers_reads_every_commit_on_the_exact_head"
+    "tests.test_studio_224.Studio224BuilderProvenanceTests.test_studio_224_author_providers_reads_every_commit_on_the_exact_head",
+    "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_review_claim_counts_the_estimate_against_reserve_and_share",
+    "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_worker_claim_skips_a_head_its_company_wrote_for_the_next_one",
+    "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_review_claim_skips_a_head_whose_authors_cant_be_read"
   ]
 }

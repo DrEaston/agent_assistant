@@ -381,7 +381,10 @@ def reviewer_claim(provider: str, body: dict = Body(default={}), x_dieter_build:
     role, refused = _review_role(provider, x_dieter_build)
     if refused:
         return refused
-    return PRReviews(_setup["db"]).claim(role, body.get("worker_id"), _review_allowance(role))
+    from core.coordination.pr_review_connector import _author_providers
+
+    return PRReviews(_setup["db"]).claim(role, body.get("worker_id"), _review_allowance(role),
+                                         authors=_author_providers)
 
 
 @router.post("/chat/api/runners/{provider}/reviews/renew")

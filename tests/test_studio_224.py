@@ -537,6 +537,45 @@ class Studio224ReviewerCapacityTests(_Setup):
         self.assertEqual(2 * self.reviews.REVIEW_ESTIMATE_PERCENT, self.reviews.review_used_percent("duet", 0))
 
 
+    def test_studio_224_review_claim_counts_the_estimate_against_reserve_and_share(self):
+        # ChatGPT, re-review of 4215ec1: the 2% a review holds must fit inside both limits before it starts
+        self.reviews.check(700, SHA, "high")
+        estimate = self.reviews.REVIEW_ESTIMATE_PERCENT
+        tight_reserve = self.allowance(remaining_percent=20 + estimate, reserve_percent=20)
+        self.assertIn("reserve", self.reviews.claim("duet", "a", tight_reserve)["reason"])
+        near_share = self.allowance(review_used_percent=self.reviews.REVIEW_SHARE_PERCENT - estimate + 0.5)
+        self.assertIn("10%", self.reviews.claim("duet", "b", near_share)["reason"])
+        self.assertTrue(self.reviews.claim("duet", "c", self.allowance())["task"])
+
+    def test_studio_224_worker_claim_skips_a_head_its_company_wrote_for_the_next_one(self):
+        # ChatGPT, re-review of 4215ec1: the laptop's claim path leased mixed-provider heads that submit refuses
+        self.db.connect().execute("INSERT INTO dieter_chat_builds (pull_request, builder_lane, report_id) "
+                                  "VALUES (704, 'codex', ?)", (self.report,))
+        self.db._commit()
+        self.reviews.check(700, SHA, "high")
+        self.now[0] += 1
+        self.reviews.check(704, SHA2, "high")
+        written = {700: {"anthropic"}, 704: set()}
+        with mock.patch.dict(routes._setup, {"db": self.db}), \
+                mock.patch.object(routes.chat_builds, "token_ok", return_value=True), \
+                mock.patch.object(routes, "_review_allowance", return_value=self.allowance()), \
+                mock.patch.object(pr_review_connector, "_author_providers",
+                                  side_effect=lambda pr, sha: written[pr]):
+            out = routes.reviewer_claim("anthropic", {"worker_id": "laptop/review"}, "token")
+        self.assertEqual(704, out["task"]["pr"])
+        skipped = self.db.connect().execute(
+            "SELECT count(*) FROM dieter_pr_review_tasks WHERE pr=700").fetchone()[0]
+        self.assertEqual(0, skipped)  # no attempt counted on the head it can't review
+
+    def test_studio_224_review_claim_skips_a_head_whose_authors_cant_be_read(self):
+        self.reviews.check(700, SHA, "high")
+        out = self.reviews.claim("duet", "a", self.allowance(), authors=lambda pr, sha: None)
+        self.assertIsNone(out["task"])
+        self.assertIn("couldn't read who wrote", out["reason"])
+        out = self.reviews.claim("duet", "a", self.allowance(), authors=lambda pr, sha: {"anthropic"})
+        self.assertIn("anthropic wrote part of it", out["reason"])
+
+
 class Studio224BuilderProvenanceTests(_Setup):
     """Coord #211: who built a pull request must not flip, and must survive Update branch."""
 
