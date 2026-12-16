@@ -424,3 +424,91 @@ class Studio203ConnectorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Studio203SeparateTests(_Setup):
+    """Phase 4: Always on stops building non-code projects; their next action becomes a research task."""
+
+    def setUp(self):
+        super().setUp()
+        from apps.assistant.board import Board
+
+        self.board = Board(self.db)
+        conn = self.db.connect()
+        conn.execute("UPDATE projects SET status='active', user_id=1, description=? WHERE id=?",
+                     ("Non-code synthetic maintenance project; do not initiate software builds.", self.pid))
+        conn.execute("INSERT INTO projects (name, status, description, user_id) VALUES "
+                     "('Synthetic code project', 'active', 'Build a small viewer.', 1)")
+        conn.commit()
+        self.code_pid = conn.execute("SELECT id FROM projects WHERE name='Synthetic code project'").fetchone()["id"]
+        self.db.add_recommended_action(self.pid, "Compare published fault codes for the synthetic latch")
+        self.db.add_recommended_action(self.code_pid, "Build the first viewer page")
+
+    def test_studio_203_non_code_wording_is_recognised(self):
+        from apps.assistant import project_builds as pb
+
+        for text in ("Non-code vehicle maintenance project; do not submit to Studio or initiate software builds.",
+                     "Non-code research and acquisition project, no Studio builds.",
+                     "Administrative project, not Studio build work.",
+                     "Never start builds from this project."):
+            self.assertTrue(pb.non_code(text), text)
+        for text in ("Build the calcium imaging viewer.", "Research project approved by Curtis.", ""):
+            self.assertFalse(pb.non_code(text), text)
+
+    def test_studio_203_always_on_never_picks_a_non_code_project(self):
+        from apps.assistant import project_builds as pb
+
+        picked = [p["id"] for p in pb.idle_projects(self.board)]
+        self.assertIn(self.code_pid, picked)
+        self.assertNotIn(self.pid, picked)
+
+    def test_studio_203_non_code_next_action_becomes_one_research_task(self):
+        from apps.assistant import project_builds as pb
+
+        filed = pb.file_research_tasks(self.board, self.research)
+        self.assertEqual([(f["project_id"], f["created"]) for f in filed], [(self.pid, True)])
+        task = self.requests.get(filed[0]["request_id"])
+        self.assertEqual((task["task_kind"], task["status"], task["target_role"]), ("research", "available", "duet"))
+        self.assertEqual(task["task_key"], task_key(self.pid, "Compare published fault codes for the synthetic latch"))
+        again = pb.file_research_tasks(self.board, self.research)  # the next sweep files nothing new
+        self.assertEqual([(f["request_id"], f["created"]) for f in again], [(filed[0]["request_id"], False)])
+        self.assertEqual(len(self.research.queue(self.pid)["tasks"]), 1)
+
+    def test_studio_203_actions_that_need_him_or_waiting_on_him_are_not_filed(self):
+        from apps.assistant import project_builds as pb
+
+        conn = self.db.connect()
+        conn.execute("UPDATE recommended_actions SET status='completed' WHERE project_id=?", (self.pid,))
+        conn.commit()
+        self.db.add_recommended_action(self.pid, "Take the car to the dealer and read the fault")
+        self.assertEqual(pb.file_research_tasks(self.board, self.research), [])
+        self.assertEqual(pb.file_research_tasks(self.board, None), [])
+
+    def test_studio_203_his_answer_on_a_non_code_project_starts_no_build(self):
+        from apps.assistant import project_builds as pb
+
+        with mock.patch("core.chat.routes.builds") as builds, \
+                mock.patch("core.executive.store.record_approval"):
+            result = pb.start_after_answer({"id": self.pid, "name": "Synthetic garage project",
+                                            "description": "Non-code project, no Studio builds."}, "Q?", "Yes")
+        self.assertFalse(result["started"])
+        self.assertIn("research lane", result["say"])
+        builds.return_value.start_project.assert_not_called()
+
+    def test_studio_203_sweep_files_research_and_starts_no_build_for_non_code(self):
+        from core.chat import routes as chat_routes
+
+        research_connector.configure(self.db, self.requests)
+        self.addCleanup(research_connector._state.update, {"records": None})
+        with mock.patch("apps.assistant.routes.board_store", return_value=self.board), \
+                mock.patch("apps.issues.routes.idle_reports", return_value=[]), \
+                mock.patch("core.chat.builds.ready", return_value=[]), \
+                mock.patch.object(chat_routes, "builds") as builds:
+            b = builds.return_value
+            b.idle_room.return_value = True
+            b.idle_pick.return_value = 0
+            b.why_not = []
+            chat_routes.sweep_idle(1)
+        projects = b.idle_pick.call_args[0][3]
+        self.assertNotIn(self.pid, [p["id"] for p in projects])
+        self.assertEqual(len(self.research.queue(self.pid)["tasks"]), 1)

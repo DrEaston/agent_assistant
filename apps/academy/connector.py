@@ -1,0 +1,135 @@
+"""Narrow connector tools for building and checking reviewed Academy campaigns."""
+
+from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
+from database import get_current_user_id
+
+from .store import AcademyStore
+
+
+_state = {"db": None, "research": None}
+
+
+def configure(database, research_records):
+    _state.update(db=database, research=research_records)
+
+
+def _store():
+    if _state["db"] is None:
+        raise ToolError("Academy isn't set up on this server.")
+    return AcademyStore(_state["db"])
+
+
+def _campaign(campaign_id):
+    campaign = _store().campaign(get_current_user_id(), whole_number(campaign_id, "campaign_id"))
+    if not campaign:
+        raise ToolError("That Academy campaign wasn't found.")
+    return campaign
+
+
+def create_campaign(args):
+    project_id = whole_number(args.get("project_id"), "project_id")
+    project = _state["db"].get_project_by_id(project_id)
+    if not project or project["user_id"] != get_current_user_id():
+        raise ToolError("That Assistant project wasn't found.")
+    depth = args.get("depth") or "working"
+    if depth not in ("survey", "working", "deep"):
+        raise ToolError("depth is survey, working or deep.")
+    campaign = _store().create_campaign(get_current_user_id(), str(project_id),
+                                        args.get("title") or project["name"], depth)
+    return {"campaign": campaign, "page": site_url(f"/apps/academy/{campaign['id']}")}
+
+
+def read_campaign(args):
+    return {"campaign": _campaign(args.get("campaign_id"))}
+
+
+def propose_quest(args):
+    campaign = _campaign(args.get("campaign_id"))
+    task_id = whole_number(args.get("research_task_id"), "research_task_id")
+    if _state["research"] is None:
+        raise ToolError("Reviewed research isn't available on this server.")
+    research = _state["research"].read(task_id)
+    task, findings = research["task"], research.get("findings") or []
+    finding = findings[-1] if findings else None
+    if task.get("status") != "accepted" or not finding:
+        raise ToolError("That research finding has not passed independent review.")
+    if str(task.get("project_id")) != str(campaign["project_id"]):
+        raise ToolError("The research finding belongs to a different Assistant project.")
+    prerequisites = args.get("prerequisites") or []
+    if not isinstance(prerequisites, list):
+        raise ToolError("prerequisites should be a list of skill keys.")
+    store = _store()
+    skill = store.add_skill(campaign["id"], args.get("skill_key") or "", args.get("title") or "",
+                            args.get("goal") or "", prerequisites, args.get("target_mastery") or 2,
+                            bool(args.get("safety")), args.get("rubric_version") or "1")
+    sources = [claim.get("source") for claim in finding.get("claims") or [] if claim.get("source")]
+    reviewed = {"id": f"research-task-{task_id}", "version": finding.get("id") or 1,
+                "review_status": "accepted", "lesson": args.get("lesson") or "",
+                "challenge": args.get("challenge") or "", "simulation": args.get("simulation") or "",
+                "sources": sources}
+    try:
+        quest = store.propose_quest(skill["id"], reviewed, args.get("worker_id") or "")
+    except (KeyError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
+    return {"skill": skill, "quest": quest, "campaign_id": campaign["id"]}
+
+
+def review_quest(args):
+    campaign = _campaign(args.get("campaign_id"))
+    quest_id = whole_number(args.get("quest_id"), "quest_id")
+    row = _store()._conn().execute(
+        "SELECT q.* FROM academy_quests q JOIN academy_skills s ON s.id=q.skill_id "
+        "WHERE q.id=? AND s.campaign_id=?", (quest_id, campaign["id"])).fetchone()
+    if not row:
+        raise ToolError("That quest wasn't found in this campaign.")
+    try:
+        _store().review_quest(quest_id, args.get("worker_id") or "", args.get("accepted", True))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    return {"reviewed": True, "accepted": bool(args.get("accepted", True)), "campaign_id": campaign["id"]}
+
+
+def record_agent_work(args):
+    campaign = _campaign(args.get("campaign_id"))
+    skill_id = whole_number(args.get("skill_id"), "skill_id")
+    if not any(skill["id"] == skill_id for skill in campaign["skills"]):
+        raise ToolError("That skill wasn't found in this campaign.")
+    evidence_id = _store().record_evidence(skill_id, "agent", args.get("worker_id") or "agent",
+                                           args.get("evidence_type") or "challenge", args.get("summary") or "")
+    return {"evidence_id": evidence_id, "actor_type": "agent",
+            "message": "Recorded as agent work; it cannot award learner mastery or XP."}
+
+
+def tools():
+    campaign_id = {"type": "integer", "description": "From academy_campaign_create or academy_campaign_read."}
+    worker = {"type": "string", "description": "The agent worker id, retained for provenance."}
+    return ToolSet("academy", [
+        Tool("academy_campaign_create", "Create an Academy campaign",
+             "Create or return the Academy campaign linked to an Assistant project. It never copies project tasks.",
+             create_campaign, {"project_id": {"type": "integer"}, "title": {"type": "string"},
+                               "depth": {"type": "string", "enum": ["survey", "working", "deep"]}},
+             ("project_id", "title")),
+        Tool("academy_campaign_read", "Read an Academy campaign",
+             "Read its prerequisite skills, accepted quests, mastery, XP and learner/agent boundary.",
+             read_campaign, {"campaign_id": campaign_id}, ("campaign_id",), read_only=True),
+        Tool("academy_quest_propose", "Propose a quest from reviewed research",
+             "Add one versioned quest only when its research task passed independent review and belongs to the same project.",
+             propose_quest, {"campaign_id": campaign_id, "research_task_id": {"type": "integer"},
+                             "skill_key": {"type": "string"}, "title": {"type": "string"},
+                             "goal": {"type": "string"}, "prerequisites": {"type": "array", "items": {"type": "string"}},
+                             "target_mastery": {"type": "integer", "minimum": 1, "maximum": 4},
+                             "safety": {"type": "boolean"}, "rubric_version": {"type": "string"},
+                             "lesson": {"type": "string"}, "challenge": {"type": "string"},
+                             "simulation": {"type": "string"}, "worker_id": worker},
+             ("campaign_id", "research_task_id", "skill_key", "title", "goal", "lesson", "challenge", "simulation", "worker_id")),
+        Tool("academy_quest_review", "Review an Academy quest",
+             "A different worker accepts or rejects a proposed quest after technical and safety review.", review_quest,
+             {"campaign_id": campaign_id, "quest_id": {"type": "integer"}, "worker_id": worker,
+              "accepted": {"type": "boolean"}}, ("campaign_id", "quest_id", "worker_id")),
+        Tool("academy_agent_work_record", "Record related agent work",
+             "Record agent-completed project work separately. It can never change learner mastery or earn learner XP.",
+             record_agent_work, {"campaign_id": campaign_id, "skill_id": {"type": "integer"},
+                                 "worker_id": worker, "evidence_type": {"type": "string"},
+                                 "summary": {"type": "string"}},
+             ("campaign_id", "skill_id", "worker_id", "summary")),
+    ])

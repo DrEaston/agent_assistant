@@ -23,6 +23,17 @@ RECIPIENTS = ROLES + ("all",)
 KINDS = ("finding", "message", "escalation")
 SEVERITIES = ("low", "medium", "high", "urgent")
 PROMOTER = "claude"  # the agreed promotion owner
+WAKE_SECONDS = {"claude": 5 * 60, "codex": 2 * 60, "duet": 65 * 60, "chatgpt": 3 * 60 * 60 + 15 * 60}
+BACKUP_ORDER = ("codex", "claude", "chatgpt", "duet")
+TEAM_POLICY_V1 = """Agent coordination is the primary operational channel; project #20 is historical evidence and fallback.
+Each agent has one lasting inbox identity: chatgpt, claude, codex or duet.
+Reading is not delivery; the recipient acknowledges each message. Unacknowledged work is redelivered after its wake interval.
+Every escalation starts with an owner and backup. If neither acknowledges after redelivery, notify Curtis on Now and by push.
+Information-request windows use the recipient's wake interval; claiming the request counts as an answer.
+Judgment reviews go to an available agent other than the builder. ChatGPT is preferred while available.
+Audits begin with the agent's inbox, then check spend pace, stale meters, repeated work, unanswered escalations and idle runners.
+Messages never approve spending, deletion, appearance, secrets or direction; those remain Curtis's Studio decisions.
+"""
 
 # Findings and messages.
 STATUSES = ("open", "acknowledged", "promoted", "added_to", "rejected", "resolved")
@@ -73,6 +84,10 @@ CREATE TABLE IF NOT EXISTS coord_messages (
     dedup_key TEXT NOT NULL,
     status TEXT NOT NULL,
     owner_role TEXT DEFAULT '',
+    backup_role TEXT DEFAULT '',
+    last_delivered_at REAL,
+    delivery_count INTEGER NOT NULL DEFAULT 0,
+    curtis_notified_at REAL,
     created_at REAL,
     updated_at REAL,
     UNIQUE (user_id, sender_role, dedup_key)
@@ -150,6 +165,15 @@ class CoordinationStore:
         conn = self.db.connect()
         if self._ready_conn is not conn:
             conn.executescript(SCHEMA)  # IF NOT EXISTS: safe after the live database is restored at startup
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(coord_messages)")}
+            for name, declaration in {
+                "backup_role": "TEXT DEFAULT ''",
+                "last_delivered_at": "REAL",
+                "delivery_count": "INTEGER NOT NULL DEFAULT 0",
+                "curtis_notified_at": "REAL",
+            }.items():
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE coord_messages ADD COLUMN {name} {declaration}")
             conn.commit()
             self._ready_conn = conn
         return conn
@@ -173,6 +197,19 @@ class CoordinationStore:
             row = conn.execute("SELECT * FROM coord_policies WHERE user_id=? AND key=? AND version=?",
                                (user, key, int(version))).fetchone()
         return dict(row) if row else None
+
+    def ensure_team_policy(self):
+        """Register Curtis's approved Studio #220 policy once; retries return the same first version."""
+        current = self.policy("team")
+        if current:
+            return current
+        conn, user = self._conn(), self._user()
+        conn.execute("INSERT OR IGNORE INTO coord_policies "
+                     "(user_id,key,version,text,changed_by,reason,created_at) VALUES (?,?,?,?,?,?,?)",
+                     (user, "team", 1, TEAM_POLICY_V1.strip(), "claude",
+                      "Curtis approved the coordination migration in Studio #220", time.time()))
+        self.db._commit()
+        return self.policy("team")
 
     def policy_versions(self, key="team"):
         conn, user = self._conn(), self._user()
@@ -247,12 +284,15 @@ class CoordinationStore:
                                 (user, sender_role, dedup_key)).fetchone()
         if existing:
             return self._shape(existing), False
-        status = "detected" if kind == "escalation" else "open"
+        status = "owner_named" if kind == "escalation" else "open"
+        owner = recipient_role if recipient_role in ROLES else PROMOTER
+        backup = next(role for role in BACKUP_ORDER if role != owner)
         cur = conn.execute(
             "INSERT OR IGNORE INTO coord_messages (user_id,sender_role,sender_id,recipient_role,kind,severity,title,"
-            "body,evidence,related_report_id,dedup_key,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "body,evidence,related_report_id,dedup_key,status,owner_role,backup_role,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (user, sender_role, sender_id, recipient_role, kind, severity, title, body, json.dumps(evidence),
-             int(related_report_id) if related_report_id else None, dedup_key, status, now, now))
+             int(related_report_id) if related_report_id else None, dedup_key, status, owner, backup, now, now))
         if not cur.rowcount:  # a concurrent retry won the race
             self.db._commit()
             return self._shape(conn.execute(
@@ -260,7 +300,9 @@ class CoordinationStore:
                 (user, sender_role, dedup_key)).fetchone()), False
         conn.execute("INSERT INTO coord_message_events (message_id,from_status,to_status,by_role,by_id,note,"
                      "evidence,created_at) VALUES (?,?,?,?,?,?,?,?)",
-                     (cur.lastrowid, "", status, sender_role, sender_id, "posted", json.dumps(evidence), now))
+                     (cur.lastrowid, "", status, sender_role, sender_id,
+                      f"posted; owner {owner}; backup {backup}" if kind == "escalation" else "posted",
+                      json.dumps(evidence), now))
         self.db._commit()
         return self.message(cur.lastrowid), True
 
@@ -346,6 +388,9 @@ class CoordinationStore:
                 raise Refused("Claude names the owner, or a role takes the escalation itself.")
             fields["owner_role"] = owner_role
         elif to_status in ("acknowledged", "recovering", "verified"):
+            if to_status == "acknowledged" and by_role == message.get("backup_role"):
+                fields["owner_role"] = by_role
+                owner = by_role
             if by_role != owner:
                 raise Refused("Only the escalation's owner moves it on.")
             if to_status in ("recovering", "verified") and not _evidence(evidence):
@@ -395,13 +440,23 @@ class CoordinationStore:
 
     @staticmethod
     def _who(role, worker_id):
-        return _role(role), _clean(worker_id, 100)
+        role = _role(role)
+        # Studio #220: the inbox belongs to the lasting agent identity, never a build or slot.
+        return role, role
 
     def _inbox_query(self, select, role, worker_id, after, limit=None):
         conn, user = self._conn(), self._user()
-        sql = (f"SELECT {select} FROM coord_messages WHERE user_id=? AND id>? AND recipient_role IN (?, 'all') "
-               "AND NOT (sender_role=? AND sender_id=?) ORDER BY id")
-        params = [user, after, role, role, worker_id]
+        redeliver_before = time.time() - WAKE_SECONDS[role]
+        sql = (f"SELECT {select} FROM coord_messages WHERE user_id=? AND "
+               "(id>? OR (status IN ('open','owner_named') AND COALESCE(last_delivered_at,0)<?)) "
+               "AND (recipient_role IN (?, 'all') OR (kind='escalation' AND backup_role=? AND "
+               "status='owner_named' AND created_at < ? - CASE owner_role "
+               "WHEN 'claude' THEN ? WHEN 'codex' THEN ? WHEN 'duet' THEN ? WHEN 'chatgpt' THEN ? END)) "
+               "AND sender_role<>? ORDER BY id")
+        # A backup sees an untouched escalation after the owner's own wake window. This is deliberately based on
+        # creation time: a paused owner never reads it, so last_delivered_at remains NULL.
+        params = [user, after, redeliver_before, role, role, time.time(), WAKE_SECONDS["claude"],
+                  WAKE_SECONDS["codex"], WAKE_SECONDS["duet"], WAKE_SECONDS["chatgpt"], role]
         if limit:
             sql += " LIMIT ?"
             params.append(int(limit))
@@ -420,8 +475,47 @@ class CoordinationStore:
         rows = [self._shape(row) for row in self._inbox_query("*", role, worker_id, self._cursor(role, worker_id),
                                                               limit)]
         if rows:
+            now = time.time()
+            self._conn().executemany(
+                "UPDATE coord_messages SET last_delivered_at=?, delivery_count=delivery_count+1 WHERE id=?",
+                [(now, row["id"]) for row in rows])
             self.mark_read(role, worker_id, rows[-1]["id"])
         return rows
+
+    def overdue(self, now=None):
+        """Unacknowledged deliveries whose owner window elapsed; first retry, then surface to Curtis."""
+        now = float(now or time.time())
+        rows = self._conn().execute(
+            "SELECT * FROM coord_messages WHERE status IN ('open','owner_named') "
+            "AND curtis_notified_at IS NULL ORDER BY COALESCE(last_delivered_at,created_at)").fetchall()
+        due = []
+        for row in rows:
+            item = self._shape(row)
+            role = item["owner_role"] or item["recipient_role"]
+            last_attempt = item["last_delivered_at"] or item["created_at"]
+            if role not in WAKE_SECONDS or now - last_attempt < WAKE_SECONDS[role]:
+                continue
+            if item["delivery_count"] < 2:
+                # Posting is the first delivery opportunity even when a paused owner never polls. Record this
+                # retry so the next elapsed window escalates to Curtis instead of returning "redeliver" forever.
+                retry_count = max(2, item["delivery_count"] + 1)
+                self._conn().execute(
+                    "UPDATE coord_messages SET last_delivered_at=?,delivery_count=? WHERE id=?",
+                    (now, retry_count, item["id"]))
+                due.append(dict(item, action="redeliver"))
+            else:
+                self._conn().execute("UPDATE coord_messages SET curtis_notified_at=? WHERE id=?", (now, item["id"]))
+                due.append(dict(item, action="notify_curtis"))
+        if due:
+            self.db._commit()
+        return due
+
+    def answered_notification_keys(self):
+        """Notification keys left behind after an unanswered message was subsequently handled."""
+        rows = self._conn().execute(
+            "SELECT id FROM coord_messages WHERE user_id=? AND curtis_notified_at IS NOT NULL "
+            "AND status NOT IN ('open','owner_named')", (self._user(),)).fetchall()
+        return [f"coord-unanswered:{row['id']}" for row in rows]
 
     def mark_read(self, role, worker_id, up_to_id):
         """Move the cursor forward to up_to_id (never back)."""

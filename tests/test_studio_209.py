@@ -36,12 +36,12 @@ class Studio209ForecastTests(unittest.TestCase):
 
     def test_studio_209_no_time_without_enough_observed_builds(self):
         rows = self.order([report(1)], samples={"claude": [30, 40], "codex": []})
-        self.assertIsNone(rows[0]["start_minutes"])
-        self.assertEqual("duration unknown", rows[0]["estimate"])
+        self.assertEqual(0, rows[0]["start_minutes"])
+        self.assertTrue(rows[0]["estimated"])
 
     def test_studio_209_no_time_without_known_capacity(self):
         rows = backlog.build([report(1)], [], SAMPLES, None)["forecast"]["order"]
-        self.assertIsNone(rows[0]["minutes"])
+        self.assertEqual(40, rows[0]["minutes"])
 
     def test_studio_209_priority_reorders(self):
         rows = self.order([report(1), report(2, priority="high")])
@@ -80,11 +80,11 @@ if __name__ == "__main__":
 
 
 class ForecastChartTests(unittest.TestCase):
-    def test_chart_only_for_known_times(self):
+    def test_chart_uses_estimates_until_times_are_known(self):
         from core import backlog as b
         reports = [{"id": 1, "title": "A", "area": "x"}, {"id": 2, "title": "B", "area": "y"}]
-        none = b.build(reports, [], {}, {"claude": 1})
-        self.assertIsNone(none["forecast"]["chart"])
+        estimated = b.build(reports, [], {}, {"claude": 1})
+        self.assertTrue(estimated["forecast"]["chart"]["lanes"][0]["bars"][0]["estimated"])
         got = b.build(reports, [], {"claude": [10, 10, 10]}, {"claude": 1})
         ch = got["forecast"]["chart"]
         self.assertEqual([l["name"] for l in ch["lanes"]], ["Claude"])

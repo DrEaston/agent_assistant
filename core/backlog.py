@@ -1,16 +1,32 @@
 """Studio Now: the shared backlog and the rolling forecast (Studio #209, docs/backlog_forecast_plan.md).
 
 Pure functions over the same report and build records the scheduler uses, so this cannot disagree with what
-dispatches. Lanes are a shared pool: nothing here is a reservation or a fixed assignment, and a time is shown only
-when it stands on at least MIN_SAMPLES observed builds. The forecast is recomputed on every load.
+dispatches. Lanes are a shared pool: nothing here is a reservation or a fixed assignment. Sparse history uses a
+clearly marked typical estimate so the chart remains useful. The forecast is recomputed on every load.
 """
 
+import math
 from statistics import median
 
 PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
 MIN_SAMPLES = 3
+TYPICAL_MINUTES = 30
 LANE_NAMES = {"claude": "Claude", "codex": "Codex"}
+REQUIREMENT_LABELS = {"dieter_connector": "Dieter access", "pc_repo": "a repo on your PC"}
 KINDS = ("ready", "waiting", "blocked", "watching")
+
+
+def _durations(values):
+    """Return usable completed-build durations; live history can include unfinished rows."""
+    durations = []
+    for value in values or ():
+        try:
+            duration = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(duration) and duration > 0:
+            durations.append(duration)
+    return durations
 
 
 def lanes_for(report):
@@ -44,7 +60,11 @@ def classify(reports, running_report_ids=()):
                 reason += " (not in the queue)"
         else:
             kind, reason = "ready", "ready"
+        requirements = [r for r in report.get("execution_requirements") or [] if r in REQUIREMENT_LABELS]
         rows.append({"id": rid, "title": report.get("title") or f"Report #{rid}", "kind": kind, "reason": reason,
+                     "status": report.get("status_label") or str(report.get("status") or "open").replace("_", " ").title(),
+                     "runner": "Codex on your PC" if requirements else "Claude or Codex",
+                     "needs": " and ".join(REQUIREMENT_LABELS[r] for r in requirements),
                      "priority": report.get("priority") or "normal", "depends_on": deps,
                      "area": report.get("area") or "", "lanes": [LANE_NAMES[x] for x in lanes_for(report)],
                      "lane_keys": lanes_for(report), "url": f"/apps/issues/{rid}"})
@@ -57,24 +77,30 @@ def estimates(samples):
     """Median minutes per runner, only from at least MIN_SAMPLES observed builds; otherwise None (unknown)."""
     out = {}
     for runner in LANE_NAMES:
-        values = [float(v) for v in (samples or {}).get(runner, [])]
+        values = _durations((samples or {}).get(runner, []))
         out[runner] = round(median(values)) if len(values) >= MIN_SAMPLES else None
     return out
 
 
 def forecast(backlog, samples=None, free_lanes=None):
-    """A ranked expected dispatch order, with start and length in minutes only where known.
+    """A ranked expected dispatch order, with observed or clearly estimated times.
 
     Walks ready and waiting work in priority order; a build starts after the work it depends on, no two builds in
     one area run together (area lock), and each takes the earliest free eligible lane. free_lanes is how many lanes
-    of each runner are free now ({"claude": 2, "codex": 1}); with no capacity known there are no times at all.
+    of each runner are free now ({"claude": 2, "codex": 1}).
     """
     est = estimates(samples)
     items = [i for i in backlog["items"] if i["kind"] in ("ready", "waiting")]
     ids = {i["id"] for i in items}
     done, order, pending = {}, [], list(items)
-    capacity_known = free_lanes is not None
-    slots = {k: [0.0] * max(int((free_lanes or {}).get(k, 0)), 0) for k in LANE_NAMES} if capacity_known else {}
+    typical = {}
+    for runner in LANE_NAMES:
+        observed = _durations((samples or {}).get(runner, []))
+        typical[runner] = round(median(observed)) if observed else TYPICAL_MINUTES
+    slots = {}
+    for runner in LANE_NAMES:
+        free = max(int((free_lanes or {}).get(runner, 0)), 0) if free_lanes is not None else 1
+        slots[runner] = [0.0] * free or [float(typical[runner])]
     area_free = {}
     while pending:
         # the next item whose dependencies (inside the queue) are already placed, best priority first
@@ -82,31 +108,31 @@ def forecast(backlog, samples=None, free_lanes=None):
         if pick is None:  # a dependency loop: show the rest in order, with no times
             pick = pending[0]
         pending.remove(pick)
-        known = capacity_known and all(est[k] for k in pick["lane_keys"] if slots.get(k)) and \
-            any(slots.get(k) for k in pick["lane_keys"])
-        after = max([done[d][1] for d in pick["depends_on"] if d in done] + [0.0]) if known else None
+        after = max([done[d][1] for d in pick["depends_on"] if d in done] + [0.0])
         start = end = lane = None
-        if known:
-            choices = [(max(min(slots[k]), after, area_free.get(pick["area"], 0.0) if pick["area"] else 0.0), k)
-                       for k in pick["lane_keys"] if slots.get(k)]
-            start, lane = min(choices)
-            end = start + est[lane]
-            slots[lane][slots[lane].index(min(slots[lane]))] = end
-            if pick["area"]:
-                area_free[pick["area"]] = end
+        choices = [(max(min(slots[k]), after, area_free.get(pick["area"], 0.0) if pick["area"] else 0.0), k)
+                   for k in pick["lane_keys"] if slots.get(k)]
+        start, lane = min(choices)
+        minutes = est[lane] or typical[lane]
+        end = start + minutes
+        slots[lane][slots[lane].index(min(slots[lane]))] = end
+        if pick["area"]:
+            area_free[pick["area"]] = end
         done[pick["id"]] = (start, end)
         order.append({"position": len(order) + 1, "id": pick["id"], "title": pick["title"], "url": pick["url"],
-                      "priority": pick["priority"], "lanes": pick["lanes"],
+                      "priority": pick["priority"], "lanes": pick["lanes"], "status": pick["status"],
+                      "runner": pick["runner"], "needs": pick["needs"],
                       "start_minutes": None if start is None else round(start),
-                      "minutes": est[lane] if lane else None,
+                      "minutes": minutes,
                       "lane": LANE_NAMES.get(lane), "estimate": "duration unknown" if not lane else
-                      f"about {est[lane]} min (estimate)"})
+                      f"about {minutes} min (estimate)", "estimated": est[lane] is None,
+                      "critical": any(pick["id"] in i["depends_on"] for i in items)})
     return {"order": order, "label": "Forecast: a scenario that changes as work finishes, not a reservation.",
             "estimates_from": MIN_SAMPLES}
 
 
 def chart(fc, width=600, label_w=60, row_h=26):
-    """Dashed forecast bars per lane, from the Now line to the right; only bars whose time is known (else None)."""
+    """Dashed forecast bars per lane, from the Now line to the right."""
     bars = [o for o in fc["order"] if o.get("lane") and o.get("start_minutes") is not None and o.get("minutes")]
     if not bars:
         return None
@@ -118,6 +144,7 @@ def chart(fc, width=600, label_w=60, row_h=26):
         lanes.append({"name": name, "y": y, "bars": [
             {"id": o["id"], "url": o["url"], "x": round(label_w + o["start_minutes"] * scale, 1),
              "w": max(round(o["minutes"] * scale, 1), 6), "y": y + 4,
+             "estimated": o.get("estimated", False),
              "title": f"#{o['id']} {o['title']}: {o['estimate']}"} for o in bars if o["lane"] == name]})
     return {"lanes": lanes, "width": width, "height": len(lanes) * row_h, "label_w": label_w, "row_h": row_h,
             "total_minutes": total}

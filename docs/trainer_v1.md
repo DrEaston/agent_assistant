@@ -2,7 +2,7 @@
 
 Project 12 ("Ship Dieter Trainer V1"), actions 72 (done definition) and 76 (later-list). Written by a scheduled
 Claude run on Dec 4, 2026; Curtis approved it as written that day (coach search left out of V1). Statuses last
-brought up to date on Dec 8, 2026 (see "Where it stands" at the end).
+brought up to date on Dec 14, 2026 (see "Where it stands" at the end).
 
 Trainer V1 is the smallest Trainer that is (1) good enough to use every day without hitting problems, and (2) able
 to collect what the capstone (project 11, `docs/capstone_plan.md`) needs. It is **not** the capstone's score itself,
@@ -22,7 +22,7 @@ Status key: **built** (live and in use), **check** (built, needs one look to be 
 | 1.3 | Whole history is in (a year or more), with laps and splits filled in over time. | built (history import finished) |
 | 1.4 | When sync breaks (token expired, Strava down), it shows on the Log page and in `studio_recent_errors`, not silently. | built (Dec 5: a "Strava stopped working" line on the Log page and an entry in `studio_recent_errors`; runs dropped after 5 tries are listed too) |
 | 1.5 | Strava connect/disconnect live in `apps/trainer/`, not the old shared app. | built (Dec 6: connect, callback and disconnect moved to `apps/trainer/routes.py`, token swap in `strava.py`) |
-| 1.6 | COROS as the source for new runs works end to end, or is clearly marked "not yet". | check, **his step**: COROS has never been connected (0 COROS activities on Dec 8). Connect COROS on Trainer > Log, then "Test with my latest run" (`docs/coros_plan.md` step 2). COROS saves now start the backup (Dec 5), so the sign-in survives a restart. |
+| 1.6 | COROS as the source for new runs works end to end, or is clearly marked "not yet". | built (checked live Dec 14): COROS was reconnected Dec 8; every activity Dec 8-13 arrived from COROS with its Strava copy linked to it (one run, `apps/trainer/sessions.py`), Strava events now say "held for COROS", and the newest session in the log is a COROS one. |
 
 ### 2. The week he actually uses
 
@@ -51,8 +51,8 @@ Status key: **built** (live and in use), **check** (built, needs one look to be 
 | --- | --- | --- |
 | 4.1 | Every menu item has a clear name and a page that makes sense with no data yet (a friend's new account). | built (Dec 4 walk-through from the code; empty states and labels fixed Dec 6). Not seen as a real new account. |
 | 4.2 | Pages that exist but aren't on the menu (Rides, Invites, Labels) are reachable from somewhere sensible, or removed from V1 on purpose. | built (Dec 6: Rides and Labels buttons on the Log page, Invites button on Log; "Coach" renamed "My athletes", his OK) |
-| 4.3 | No errors in `studio_recent_errors` from Trainer pages for a week of normal use. | check: no errors from Trainer pages Dec 4-8; one more look after Dec 11 makes a full week |
-| 4.4 | The welcome page and the landing page describe what's really there. | check: true except "Works with COROS" and "straight from your watch", which wait on 1.6 |
+| 4.3 | No errors in `studio_recent_errors` from Trainer pages for a week of normal use. | built (checked Dec 14): no errors from Trainer pages or tools Dec 4-14 |
+| 4.4 | The welcome page and the landing page describe what's really there. | built: "Works with COROS" and "straight from your watch" are true now that 1.6 is |
 
 ### 5. What the capstone needs from Trainer
 
@@ -81,15 +81,18 @@ Good ideas, parked on purpose. Picking one up means a Studio report or a project
 - **COROS's own numbers** (threshold, training load, sleep, HRV) (`coros_plan.md` step 3).
 - **Fueling taps** from `trainer_plan.md` (water tracking was dropped on Nov 28).
 
-## Where it stands (Dec 8, 2026)
+## Where it stands (Dec 14, 2026)
 
-Everything is built except three checks:
+**V1 is done**: every row is built, except coach search, which he moved to the later-list. Trainer stops growing
+until something on the later-list is picked on purpose.
 
-1. **1.6 COROS** (his step): connect COROS on Trainer > Log and tap "Test with my latest run". If the two sources
-   agree, 1.6 and 4.4 are done. If he'd rather not use COROS yet, 1.6 becomes "not yet" and the welcome and landing
-   pages need their COROS lines changed (a page change, so his yes first).
-2. **4.3 errors**: a Claude run looks at `studio_recent_errors` again after Dec 11.
-3. **4.4 welcome and landing pages**: follows 1.6.
+The last three checks, done by a scheduled Claude run from the live data:
+
+1. **1.6 COROS**: new runs come from COROS, and each Strava copy is linked to its COROS run rather than counted
+   twice. One thing to watch, not a V1 row: older COROS history (June 2025 to April 2026, 287 activities) has its
+   day but no start time yet, because those activities' files haven't been read.
+2. **4.3 errors**: none from Trainer between Dec 4 and Dec 14.
+3. **4.4 welcome and landing pages**: their COROS lines are now accurate. Not seen as a brand-new account.
 
 His three decisions from the first version are settled: the checklist stands as written, coach search is out of
 V1, and the temporary full coach view ends by itself (row 3.5).

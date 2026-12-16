@@ -305,7 +305,47 @@ def codex_checkin(capabilities: dict = Body(default={}), x_dieter_build: str = H
     """The Codex worker on his PC: "I'm alive; anything for me?" (docs/codex_fallback_plan.md)."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
-    return builds().codex_work(capabilities)
+    return builds().runner_work("codex", capabilities)
+
+
+@router.post("/chat/api/runners/{provider}/claim")
+def runner_claim(provider: str, capabilities: dict = Body(default={}), x_dieter_build: str = Header(""),
+                 x_dieter_dry_run: str = Header("")):
+    """One polling endpoint for current and future provider adapters (Studio #218). With `X-Dieter-Dry-Run: 1` it is
+    the updater's preflight (Studio #249): the same address, sign-in, token and body as a real claim, but it records
+    no check-in and hands out no build."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    if x_dieter_dry_run.strip() == "1":
+        if not isinstance(capabilities, dict):
+            return JSONResponse({"error": "Capabilities must be an object."}, status_code=422)
+        return {"ok": True, "dry_run": True, "build": None, "slots_setting": builds().codex_slots_wanted()}
+    return builds().runner_work(provider, capabilities)
+
+
+@router.post("/chat/api/runners/{provider}/finish/{build_id}")
+def runner_finish(provider: str, build_id: int, body: dict = Body(default={}),
+                  x_dieter_build: str = Header(""), x_dieter_worker: str = Header(""),
+                  x_dieter_attempt: str = Header("")):
+    """Shared completion entrance. It delegates to the one structured-reply implementation."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    row = builds()._row(build_id) or {}
+    lane = row.get("builder_lane") or ("codex" if row.get("model") == "codex" else "claude")
+    if lane != provider:
+        return JSONResponse({"error": "That provider does not own this build."}, status_code=409)
+    return build_update(build_id, body, x_dieter_build, x_dieter_worker, x_dieter_attempt)
+
+
+@router.post("/chat/api/runners/{provider}/probe")
+def runner_probe(provider: str, x_dieter_build: str = Header("")):
+    """The updater's preflight on the shared runner path (Studio #249): it proves a new worker's token reaches the same
+    route family its claims use, past sign-in, without recording a check-in or handing out a build."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    # dry_run_claim tells a new worker this Dieter understands X-Dieter-Dry-Run, so its preflight can try a claim
+    # without taking a build; an older Dieter leaves it out and the worker skips that step.
+    return {"ok": True, "slots_setting": builds().codex_slots_wanted(), "dry_run_claim": True}
 
 
 @router.post("/chat/api/codex/probe")
@@ -349,6 +389,52 @@ def main_test_failure(payload: dict = Body(default={}), x_dieter_build: str = He
         finally:
             reset_current_user_id(token)
     return {"ok": True, "notified": len(users)}
+
+
+@router.post("/chat/api/pr-merge-check")
+def pr_merge_check(payload: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """May this pull request's head commit merge? (Studio #224, docs/merge_risk_plan.md). The automerge workflow sends
+    the risk from .github/scripts/merge_risk.py; low and normal merge on green, high needs a passing independent
+    review of that exact commit. A high one waiting 4 hours for review goes to Curtis once."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    from core.coordination.pr_reviews import PRReviews
+    from core.coordination.store import Invalid
+    reasons = payload.get("reasons") if isinstance(payload.get("reasons"), list) else []
+    try:
+        result = PRReviews(_setup["db"]).check(
+            payload.get("pr"), payload.get("head_sha"), payload.get("risk"), reasons,
+            payload.get("diff_fingerprint"), payload.get("parents"))
+    except Invalid as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    if result["overdue"]:
+        _review_overdue(result)
+    return result
+
+
+def _review_overdue(result):
+    """One push to Curtis and one escalation per head commit when no independent review came in 4 hours."""
+    pr, sha = result["pr"], result["head_sha"]
+    url = f"https://github.com/DrEaston/agent_assistant/pull/{pr}"
+    body = (f"Pull request #{pr} is high risk ({'; '.join(result['reasons'])[:300]}) and has waited 4 hours for an "
+            "independent review. It won't merge by itself.")
+    conn = _setup["db"].connect()
+    users = [row[0] for row in conn.execute("SELECT id FROM users WHERE role = 'admin'").fetchall()]
+    from database import reset_current_user_id, set_current_user_id
+    from core.coordination.store import CoordinationStore
+    from core.notify import routes as notify_routes
+    for user_id in users:
+        token = set_current_user_id(user_id)
+        try:
+            key = f"pr-review-overdue:{pr}:{sha}"
+            notify_routes.store().post(user_id, "studio", key, f"Pull request #{pr} waits for review", url=url,
+                                       body=body, kind="build-failure", push=True)
+            CoordinationStore(_setup["db"]).post(
+                "claude", "all", "escalation", f"Pull request #{pr} waits for independent review", body=body,
+                severity="high", evidence=[url], related_report_id=result.get("report_id"), dedup_key=key,
+                sender_id="merge-check")
+        finally:
+            reset_current_user_id(token)
 
 
 def _lost(build_id, body=None, worker="", attempt=""):
@@ -669,7 +755,14 @@ def sweep_idle(user_id):
         token = set_current_user_id(user_id)
         try:
             reports = issues_routes.idle_reports()
-            projects = project_builds.idle_projects(assistant_routes.board_store())
+            board = assistant_routes.board_store()
+            projects = project_builds.idle_projects(board)
+            try:  # Studio #203 phase 4: non-code projects get research tasks, not builds
+                from core.coordination import research_connector
+
+                project_builds.file_research_tasks(board, research_connector.records())
+            except Exception as exc:
+                _log("always on (research tasks)", exc)
         finally:
             reset_current_user_id(token)
 
@@ -763,6 +856,11 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            completed=any(key in body for key in ("reply", "report_status", "project")),
                            worker_id=body.get("worker_id") or x_dieter_worker,
                            attempt=body.get("attempt") or x_dieter_attempt)
+    if done and body.get("runner_model"):
+        # Every runner reports the model that ran when it finishes (Studio #215): Codex learns it only from its own
+        # run, after the check-in that claimed the build.
+        lane = row.get("builder_lane") or ("codex" if row.get("model") == "codex" else "claude")
+        builds().record_runner(build_id, lane, body.get("runner_model"))
     if done and number:
         # The runner reports its pull request before it waits for CI. Create held build-system merge items in
         # this request; Cloud Run may not receive another request until the hourly backstop sweep.
@@ -808,3 +906,17 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
         sweep_chain(done["user_id"])
         sweep_idle(done["user_id"])
     return {"ok": True, "status": done["status"]} if done else JSONResponse({"error": "No such build."}, status_code=404)
+
+
+@router.post("/chat/api/builds/{build_id}/finish")
+def build_finish(build_id: int, body: dict = Body(...), x_dieter_build: str = Header(""),
+                 x_dieter_worker: str = Header(""), x_dieter_attempt: str = Header("")):
+    """Workflow-friendly form of the shared provider finish operation."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    provider = str(body.pop("provider", "") or "")
+    row = builds()._row(build_id) or {}
+    lane = row.get("builder_lane") or ("codex" if row.get("model") == "codex" else "claude")
+    if provider != lane:
+        return JSONResponse({"error": "That provider does not own this build."}, status_code=409)
+    return build_update(build_id, body, x_dieter_build, x_dieter_worker, x_dieter_attempt)
