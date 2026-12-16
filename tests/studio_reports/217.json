@@ -22,6 +22,8 @@
     "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_claude_code_takes_the_next_build_from_a_full_laptop",
     "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_claude_code_leaves_work_the_laptop_can_start_now",
     "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_curtis_lane_pick_and_build_needs_still_decide",
-    "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_builder_picker_is_at_the_top_of_the_report_page"
+    "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_builder_picker_is_at_the_top_of_the_report_page",
+    "tests.test_studio_217_share.Studio217WaitingOnReviewTests.test_studio_217_report_waiting_on_review_is_not_started_again",
+    "tests.test_studio_217_share.Studio217WaitingOnReviewTests.test_studio_217_waiting_list_is_the_unreviewed_high_risk_heads"
   ]
 }

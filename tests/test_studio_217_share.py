@@ -8,6 +8,7 @@ of a report's page, where he can find it."""
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from core.chat import lanes
 from core.usage_monitor import UsageMonitor
@@ -101,6 +102,45 @@ class Studio217ShareTests(unittest.TestCase):
         self.assertLess(builder, page.index('ui.section("What was said")'))
         self.assertLess(builder, page.index('ui.section("Questions for you")'))
         self.assertIn('value="claude_duet"', page[builder:page.index('ui.section("What was said")')])
+
+
+class Studio217WaitingOnReviewTests(unittest.TestCase):
+    """Dec 16: every Claude Duet check started #217 again while its PR #590 waited on review, and each run had
+    nothing to build. A report whose last build's pull request waits on an independent review isn't ready."""
+    setUp, tearDown = _Base.setUp, _Base.tearDown
+
+    def test_studio_217_report_waiting_on_review_is_not_started_again(self):
+        from apps.issues import routes
+
+        reports = [{"id": 217, "status": "in_progress", "blocked_by": [], "priority": "normal"},
+                   {"id": 218, "status": "in_progress", "blocked_by": [], "priority": "normal"},
+                   {"id": 219, "status": "in_progress", "blocked_by": [], "priority": "normal"}]
+        builds = {217: {"status": "replied", "running": False, "pull_request": 590},  # waits on review
+                  218: {"status": "replied", "running": False, "pull_request": 591},  # review failed: fix it
+                  219: {"status": "replied", "running": False, "pull_request": None}}
+        fake = mock.Mock()
+        fake.reports.return_value = reports
+        with mock.patch.object(routes, "store", return_value=fake), \
+                mock.patch.object(routes, "claude_state",
+                                  side_effect=lambda r: {"pending_approval": False, "build": builds[r["id"]]}), \
+                mock.patch.object(routes, "_prs_waiting_on_review", return_value={590}):
+            self.assertEqual([r["id"] for r in routes.ready_reports()], [218, 219])
+
+    def test_studio_217_waiting_list_is_the_unreviewed_high_risk_heads(self):
+        from apps.issues import routes
+        from core.chat import routes as chat_routes
+        from core.coordination.pr_reviews import PRReviews
+
+        with mock.patch.dict(chat_routes._setup, {"db": self.db}):
+            reviews = PRReviews(self.db)
+            reviews.record_risk(590, "a" * 40, "high")
+            reviews.record_risk(592, "b" * 40, "normal")
+            self.assertEqual(routes._prs_waiting_on_review(), {590})
+            self.db.connect().execute(
+                "INSERT INTO dieter_pr_reviews (pr, head_sha, reviewer_role, verdict, created_at) "
+                "VALUES (590, ?, 'chatgpt', 'fail', ?)", ("a" * 40, time.time()))
+            self.db._commit()
+            self.assertEqual(routes._prs_waiting_on_review(), set())  # a failed review lets the fix start
 
 
 if __name__ == "__main__":
