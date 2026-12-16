@@ -68,6 +68,12 @@
     "tests.test_studio_224.Studio224BuilderProvenanceTests.test_studio_224_registration_carries_across_a_conflict_free_merge_of_main",
     "tests.test_studio_224.Studio224BuilderProvenanceTests.test_studio_224_a_changed_diff_needs_fresh_builder_evidence",
     "tests.test_codex_worker.Studio224ReviewWorkerTests.test_studio_224_clean_exit_only_counts_when_dieter_has_the_review",
-    "tests.test_codex_worker.Studio224ReviewWorkerTests.test_studio_224_review_lease_is_renewed_while_the_agent_runs"
+    "tests.test_codex_worker.Studio224ReviewWorkerTests.test_studio_224_review_lease_is_renewed_while_the_agent_runs",
+    "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_a_review_on_the_same_cached_reading_is_not_free",
+    "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_a_failed_review_is_charged_when_released",
+    "tests.test_studio_224.Studio224ReviewerCapacityTests.test_studio_224_a_review_whose_worker_vanished_keeps_its_charge",
+    "tests.test_studio_224.Studio224BuilderProvenanceTests.test_studio_224_a_pr_written_by_two_companies_fails_closed",
+    "tests.test_studio_224.Studio224BuilderProvenanceTests.test_studio_224_connector_refuses_a_review_when_authorship_cannot_be_read",
+    "tests.test_studio_224.Studio224BuilderProvenanceTests.test_studio_224_author_providers_reads_every_commit_on_the_exact_head"
   ]
 }

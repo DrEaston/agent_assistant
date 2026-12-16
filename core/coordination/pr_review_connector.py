@@ -11,7 +11,7 @@ import httpx
 from core.connector.tools import STRINGS, Tool, ToolError, ToolSet
 
 from . import connector as coord
-from .pr_reviews import VERDICTS, PRReviews
+from .pr_reviews import PROVIDERS, VERDICTS, PRReviews
 from .store import ROLES
 
 _state = {"reviews": None}
@@ -62,6 +62,37 @@ def _head_provider(pr, head_sha, client=httpx):
         return ""
 
 
+def _author_providers(pr, head_sha, client=httpx):
+    """The providers whose GitHub accounts wrote commits on this pull request at this exact head, or None when that
+    can't be read (no token, GitHub error, or the head moved). Only linked author accounts count, never commit text.
+    An unread answer fails closed: the review isn't recorded."""
+    token = (os.getenv("DIETER_GITHUB_TOKEN") or "").strip()
+    if not token:
+        return None
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    try:
+        pull = client.get(f"{REPO_API}/pulls/{int(pr)}", headers=headers, timeout=10)
+        if pull.status_code != 200 or str(pull.json().get("head", {}).get("sha") or "").lower() != head_sha.lower():
+            return None
+        providers = set()
+        for page in range(1, 4):  # GitHub lists at most 250 commits on a pull request
+            response = client.get(f"{REPO_API}/pulls/{int(pr)}/commits", params={"per_page": 100, "page": page},
+                                  headers=headers, timeout=10)
+            if response.status_code != 200:
+                return None
+            commits = response.json()
+            for commit in commits:
+                login = str((commit.get("author") or {}).get("login") or "").lower()
+                if GITHUB_AUTHOR_PROVIDERS.get(login):
+                    providers.add(GITHUB_AUTHOR_PROVIDERS[login])
+            if len(commits) < 100:
+                return providers
+        return providers
+    except Exception:
+        return None
+
+
 def configure(db):
     _state["reviews"] = PRReviews(db)
 
@@ -76,8 +107,18 @@ def queue(args):
     def run():
         role = coord._acting_role(args)
         items = _reviews().queue(args.get("limit") or 20)
-        return {"role": role, "waiting": [item for item in items if role in item["may_review"]],
-                "others": len([item for item in items if role not in item["may_review"]])}
+        provider = PROVIDERS.get(role, "")
+        waiting, others = [], 0
+        for item in items:
+            if role not in item["may_review"]:
+                others += 1
+                continue
+            authors = _author_providers(item["pr"], item["head_sha"])
+            if authors is not None and provider in authors:  # this company wrote part of it: not independent
+                others += 1
+                continue
+            waiting.append(dict(item, authors_checked=authors is not None))
+        return {"role": role, "waiting": waiting, "others": others}
     return coord._call(run)
 
 
@@ -94,8 +135,13 @@ def register(args):
 def submit(args):
     def run():
         role = coord._acting_role(args)
+        authors = _author_providers(args.get("pr"), str(args.get("head_sha") or ""))
+        if authors is None:
+            raise ToolError("Couldn't read who wrote this pull request's commits on GitHub (or its head moved), so "
+                            "the review can't be checked as independent. Try again shortly.")
         review = _reviews().submit(args.get("pr"), args.get("head_sha"), role, args.get("verdict"),
-                                   args.get("checked"), args.get("notes"), reviewer_id=args.get("worker_id") or "")
+                                   args.get("checked"), args.get("notes"), reviewer_id=args.get("worker_id") or "",
+                                   author_providers=authors)
         triggered = _rerun_ci(review["head_sha"]) if review["verdict"] == "pass" else False
         return {"review": review, "ci_triggered": triggered}
     return coord._call(run)
@@ -121,7 +167,7 @@ def release(args):
         role = coord._acting_role(args)
         return {"released": _reviews().release(role, args.get("pr"), args.get("head_sha"),
                                                 args.get("worker_id"), args.get("lease_token"),
-                                                args.get("error") or "")}
+                                                args.get("error") or "", args.get("allowance"))}
     return coord._call(run)
 
 

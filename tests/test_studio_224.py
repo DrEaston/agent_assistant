@@ -346,14 +346,15 @@ class Studio224ReviewTests(_Setup):
         app = connector_app.set("Claude")
         try:
             self.reviews.check(700, SHA, "high")
-            queued = pr_review_connector.queue({"role": "duet"})
-            self.assertEqual([item["pr"] for item in queued["waiting"]], [700])
-            out = pr_review_connector.submit({"role": "duet", "pr": 700, "head_sha": SHA, "verdict": "pass",
-                                              "checked": ["diff"], "notes": "Fine.", "worker_id": "duet-1"})
-            self.assertEqual(out["review"]["reviewer_role"], "duet")
-            with self.assertRaises(ToolError):
-                pr_review_connector.submit({"role": "codex", "pr": 700, "head_sha": SHA, "verdict": "pass",
-                                            "checked": ["diff"], "notes": "Fine."})
+            with mock.patch.object(pr_review_connector, "_author_providers", return_value=set()):
+                queued = pr_review_connector.queue({"role": "duet"})
+                self.assertEqual([item["pr"] for item in queued["waiting"]], [700])
+                out = pr_review_connector.submit({"role": "duet", "pr": 700, "head_sha": SHA, "verdict": "pass",
+                                                  "checked": ["diff"], "notes": "Fine.", "worker_id": "duet-1"})
+                self.assertEqual(out["review"]["reviewer_role"], "duet")
+                with self.assertRaises(ToolError):
+                    pr_review_connector.submit({"role": "codex", "pr": 700, "head_sha": SHA, "verdict": "pass",
+                                                "checked": ["diff"], "notes": "Fine."})
         finally:
             connector_app.reset(app)
             coord._state.clear()
@@ -489,9 +490,12 @@ class Studio224ReviewerCapacityTests(_Setup):
     def test_studio_224_review_share_is_measured_not_assumed(self):
         # review 71: review_used_percent was hardcoded 0, so the 10% share could never close
         self.reviews.check(700, SHA, "high")
-        task = self.reviews.claim("duet", "reviewer-a", self.allowance(remaining_percent=70))["task"]
+        task = self.reviews.claim("duet", "reviewer-a",
+                                  self.allowance(remaining_percent=70, observed_at=900))["task"]
+        self.assertEqual(self.reviews.REVIEW_ESTIMATE_PERCENT, self.reviews.review_used_percent("duet", 0))  # held
         self.reviews.submit(700, SHA, "duet", "pass", ["diff"], "Fine.", reviewer_id="reviewer-a")
-        self.reviews.finish("duet", 700, SHA, "reviewer-a", task["lease_token"], self.allowance(remaining_percent=58))
+        self.reviews.finish("duet", 700, SHA, "reviewer-a", task["lease_token"],
+                            self.allowance(remaining_percent=58, observed_at=950))
         used = self.reviews.review_used_percent("duet", 0)
         self.assertEqual(12.0, used)
         self.reviews.check(704, SHA2, "high")
@@ -502,6 +506,35 @@ class Studio224ReviewerCapacityTests(_Setup):
         self.assertIsNone(refused["task"])
         self.assertIn("10%", refused["reason"])
         self.assertEqual(0.0, self.reviews.review_used_percent("duet", self.now[0] + 1))  # outside the window
+
+
+    def test_studio_224_a_review_on_the_same_cached_reading_is_not_free(self):
+        # ChatGPT, review of 38ee6ba: finishing against the reading taken at claim counted 0
+        self.reviews.check(700, SHA, "high")
+        task = self.reviews.claim("duet", "reviewer-a", self.allowance(observed_at=900))["task"]
+        self.reviews.submit(700, SHA, "duet", "pass", ["diff"], "Fine.", reviewer_id="reviewer-a")
+        self.reviews.finish("duet", 700, SHA, "reviewer-a", task["lease_token"], self.allowance(observed_at=900))
+        self.assertEqual(self.reviews.REVIEW_ESTIMATE_PERCENT, self.reviews.review_used_percent("duet", 0))
+
+    def test_studio_224_a_failed_review_is_charged_when_released(self):
+        # ChatGPT, review of 38ee6ba: release neither collected nor charged usage
+        self.reviews.check(700, SHA, "high")
+        task = self.reviews.claim("duet", "reviewer-a", self.allowance(remaining_percent=70, observed_at=900))["task"]
+        self.reviews.release("duet", 700, SHA, "reviewer-a", task["lease_token"], "runner failed",
+                             self.allowance(remaining_percent=65, observed_at=990))
+        self.assertEqual(5.0, self.reviews.review_used_percent("duet", 0))
+        self.now[0] += 61
+        again = self.reviews.claim("duet", "reviewer-b", self.allowance(observed_at=1000))["task"]
+        self.reviews.release("duet", 700, SHA, "reviewer-b", again["lease_token"], "timed out")  # no reading
+        self.assertEqual(5.0 + self.reviews.REVIEW_ESTIMATE_PERCENT, self.reviews.review_used_percent("duet", 0))
+
+    def test_studio_224_a_review_whose_worker_vanished_keeps_its_charge(self):
+        self.reviews.check(700, SHA, "high")
+        self.reviews.claim("duet", "reviewer-a", self.allowance(observed_at=900))
+        self.now[0] += self.reviews.REVIEW_LEASE_SECONDS + 1  # never released or finished
+        again = self.reviews.claim("duet", "reviewer-b", self.allowance(observed_at=1000))["task"]
+        self.assertEqual(2, again["attempts"])
+        self.assertEqual(2 * self.reviews.REVIEW_ESTIMATE_PERCENT, self.reviews.review_used_percent("duet", 0))
 
 
 class Studio224BuilderProvenanceTests(_Setup):
@@ -534,6 +567,58 @@ class Studio224BuilderProvenanceTests(_Setup):
         self.assertEqual(("", None), self.reviews.builder(702, SHA2))
         self.reviews.check(702, SHA3, "high", diff_fingerprint=FINGERPRINT, parents=[SHA])  # not a merge
         self.assertEqual(("", None), self.reviews.builder(702, SHA3))
+
+
+    def test_studio_224_a_pr_written_by_two_companies_fails_closed(self):
+        # ChatGPT, review of 38ee6ba: #591 was opened by Codex, then Duet wrote its head
+        self.reviews.check(700, SHA, "high")  # builder: codex (openai)
+        with self.assertRaises(Refused):
+            self.reviews.submit(700, SHA, "duet", "pass", ["diff"], "Fine.", author_providers={"anthropic"})
+        with self.assertRaises(Refused):
+            self.reviews.submit(700, SHA, "chatgpt", "pass", ["diff"], "Fine.", author_providers={"anthropic"})
+        self.assertFalse(self.reviews.check(700, SHA, "high")["ok"])
+        self.reviews.submit(700, SHA, "duet", "pass", ["diff"], "Fine.", author_providers=set())  # Codex alone
+        self.assertTrue(self.reviews.check(700, SHA, "high")["ok"])
+
+    def test_studio_224_connector_refuses_a_review_when_authorship_cannot_be_read(self):
+        pr_review_connector._state["reviews"] = self.reviews
+        old_coord = dict(coord._state)
+        coord._state["db"] = self.db
+        app = connector_app.set("Claude")
+        try:
+            self.reviews.check(700, SHA, "high")
+            with mock.patch.object(pr_review_connector, "_author_providers", return_value=None):
+                with self.assertRaises(ToolError):
+                    pr_review_connector.submit({"role": "duet", "pr": 700, "head_sha": SHA, "verdict": "pass",
+                                                "checked": ["diff"], "notes": "Fine."})
+            with mock.patch.object(pr_review_connector, "_author_providers", return_value={"anthropic"}):
+                self.assertEqual([], pr_review_connector.queue({"role": "duet"})["waiting"])
+                with self.assertRaises(ToolError):
+                    pr_review_connector.submit({"role": "duet", "pr": 700, "head_sha": SHA, "verdict": "pass",
+                                                "checked": ["diff"], "notes": "Fine."})
+            self.assertEqual([], self.reviews.reviews(700, SHA))
+        finally:
+            connector_app.reset(app)
+            coord._state.clear()
+            coord._state.update(old_coord)
+            pr_review_connector._state["reviews"] = None
+
+    def test_studio_224_author_providers_reads_every_commit_on_the_exact_head(self):
+        class Client:
+            def __init__(self, head, logins):
+                self.head, self.logins = head, logins
+
+            def get(self, url, **kwargs):
+                if url.endswith("/commits"):
+                    return _Response([{"author": {"login": login}} for login in self.logins])
+                return _Response({"head": {"sha": self.head}})
+        with mock.patch.dict("os.environ", {"DIETER_GITHUB_TOKEN": "t"}):
+            mixed = Client(SHA, ["DrEaston", "claude", "DrEaston"])
+            self.assertEqual({"anthropic"}, pr_review_connector._author_providers(702, SHA, mixed))
+            self.assertEqual(set(), pr_review_connector._author_providers(702, SHA, Client(SHA, ["DrEaston"])))
+            self.assertIsNone(pr_review_connector._author_providers(702, SHA, Client(SHA2, ["claude"])))
+        with mock.patch.dict("os.environ", {"DIETER_GITHUB_TOKEN": ""}):
+            self.assertIsNone(pr_review_connector._author_providers(702, SHA, mixed))
 
 
 class Studio224ReviewLinkTests(_Setup):

@@ -2431,7 +2431,7 @@ class Builds:
             reason = "slot 2 on" if allowed else ("strict weekly pace" if mode == "strict_pace" else "Codex reserve")
             return {"current": True, "allowed": allowed, "remaining": remaining,
                     "effective_reserve": reserve, "reason": reason, "mode": mode,
-                    "reset_at": reading["reset_at"]}
+                    "reset_at": reading["reset_at"], "observed_at": reading["observed_at"]}
         except Exception:
             return result
 

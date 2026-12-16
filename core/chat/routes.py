@@ -362,6 +362,7 @@ def _review_allowance(role):
     return {"availability": "current" if summary.get("current") else "unknown",
             "remaining_percent": summary.get("remaining"),
             "reserve_percent": summary.get("effective_reserve"),
+            "observed_at": summary.get("observed_at"),  # a review's usage counts only from a newer reading
             "review_used_percent": used}
 
 
@@ -410,7 +411,7 @@ def reviewer_release(provider: str, body: dict = Body(default={}), x_dieter_buil
         return refused
     released = PRReviews(_setup["db"]).release(role, body.get("pr"), body.get("head_sha"),
                                                 body.get("worker_id"), body.get("lease_token"),
-                                                body.get("error") or "")
+                                                body.get("error") or "", _review_allowance(role))
     return {"released": released}
 
 
