@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse
 from markupsafe import Markup, escape
 
 from apps.kitchen.manifest import APP as KITCHEN_APP
+from apps.kitchen import onboarding
 from core import ui
 
 _templates = ui.templates(Path(__file__).parent / "templates")
@@ -44,6 +45,22 @@ def render(name, **context):
     context.setdefault("report_url", REPORT_URL)
     context.setdefault("tabs", TABS)
     return HTMLResponse(_templates.get_template(name).render(**context))
+
+
+def privacy_page(contact):
+    return render("kitchen_privacy.html", title="Kitchen privacy", page_url="/kitchen/privacy",
+                  updated="December 16, 2026", contact=contact)
+
+
+def terms_page(contact):
+    return render("kitchen_terms.html", title="Kitchen beta terms", page_url="/kitchen/terms",
+                  updated="December 16, 2026", contact=contact)
+
+
+def welcome_page(consent=None, error=""):
+    return render("kitchen_welcome.html", title="Welcome to Kitchen", page_url="/apps/recipes/welcome",
+                  current="/apps/recipes", consent=consent, consent_error=error,
+                  privacy_version=onboarding.PRIVACY_VERSION, terms_version=onboarding.TERMS_VERSION)
 
 
 def chips_for(meals):

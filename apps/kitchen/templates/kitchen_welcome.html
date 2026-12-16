@@ -1,0 +1,19 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Welcome · Kitchen{% endblock %}
+{% block content %}
+{% call ui.page_header("Welcome to Dieter Kitchen", tabs=tabs, current=current,
+    sub="Before you begin, read and accept the privacy notice and beta terms.") %}{% endcall %}
+<main class="wrap">
+  <section class="card stack">
+    <h2>Kitchen beta</h2>
+    <p>Kitchen keeps the recipes, photos, shopping lists and meal plans you add so the app can work for you.</p>
+    {% if consent_error %}<p class="banner warn" role="alert">{{ consent_error }}</p>{% endif %}
+    <form method="post" action="/apps/recipes/welcome/consent" class="stack">
+      <label><input type="checkbox" name="privacy" value="yes" required> I accept the <a href="/kitchen/privacy">Kitchen privacy notice</a> ({{ privacy_version }}).</label>
+      <label><input type="checkbox" name="terms" value="yes" required> I accept the <a href="/kitchen/terms">Kitchen beta terms</a> ({{ terms_version }}).</label>
+      <button type="submit" class="button primary">Continue to Kitchen</button>
+    </form>
+  </section>
+</main>
+{% endblock %}
