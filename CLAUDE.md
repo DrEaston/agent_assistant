@@ -49,7 +49,7 @@ with a note); a session on one of his projects ends with `assistant_log_session`
    merge; `automerge` adds the label itself if you forget. Never merge one of those yourself unless he says "merge <number>".
    **Merge risk** (Studio #224, `docs/merge_risk_plan.md`): `automerge` labels every pull request `risk-low`,
    `risk-normal` or `risk-high` from its diff (`.github/scripts/merge_risk.py`). Low is docs, tests and Markdown only;
-   high is `core/chat/`, `apps/pipeline.py`, `.github/`, `database.py`, any `store.py`, a diff that adds
+   high is `core/chat/`, `core/connector/`, `apps/pipeline.py`, `.github/`, `database.py`, any `store.py`, a diff that adds
    CREATE/ALTER/DROP TABLE, or paths about usage, credit, spend, billing, payment, checkout, orders or Instacart;
    normal is everything else. Low and normal merge on green as above. High merges only after an independent review of
    its exact head commit, recorded with `pr_review_submit`, by an agent from a different provider than the builder

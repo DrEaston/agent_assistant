@@ -139,6 +139,10 @@ CREATE TABLE IF NOT EXISTS dieter_codex_workers (
     worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL, capabilities_json TEXT DEFAULT '{}',
     machine_id TEXT DEFAULT '', slot INTEGER DEFAULT 1, slots INTEGER DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS dieter_build_provider_exclusions (
+    build_id INTEGER NOT NULL, provider_key TEXT NOT NULL, reason TEXT DEFAULT '', created_at REAL NOT NULL,
+    PRIMARY KEY (build_id, provider_key)
+);
 CREATE TABLE IF NOT EXISTS studio_plan_phases (
     report_id INTEGER NOT NULL, phase_key TEXT NOT NULL, title TEXT DEFAULT '', position INTEGER NOT NULL,
     PRIMARY KEY (report_id, phase_key)
@@ -684,6 +688,113 @@ class Builds:
             self.add_progress(build_id, "Moved from Codex's queue to Claude Duet: Codex had no free slot for it.")
         return self._row(build_id)
 
+    def provider(self, user_id, provider_key):
+        """One configured runner provider, or None. Provider rows are the onboarding boundary."""
+        from core.usage_monitor.records import UsageRecords
+        key = str(provider_key or "").strip()[:60]
+        return next((item for item in UsageRecords(self.db).providers(int(user_id))
+                     if item.get("key") == key and item.get("switch", "on") == "on"), None)
+
+    def runner_claim(self, provider_key, worker_id, model="", capabilities=None):
+        """The shared claim operation for every runner (Studio #218).
+
+        Existing providers keep their selection rules; a newly configured claiming provider can lease work
+        assigned to its provider key without adding another connector tool.
+        """
+        user_id = get_current_user_id()
+        provider_key = str(provider_key or "").strip()[:60]
+        worker_id = str(worker_id or "").strip()[:100]
+        provider = self.provider(user_id, provider_key) if user_id else None
+        if not provider or provider.get("gets_work") != "claims" or not worker_id:
+            return None
+        if provider_key == lanes.CLAUDE_DUET:
+            return self.duet_claim(worker_id, model)
+        if provider_key == lanes.CODEX:
+            result = self.codex_work({**(capabilities or {}), "worker_id": worker_id, "model": model,
+                                      "attempts": True})
+            return self._row(result["build"]) if result.get("build") else None
+        capabilities = self._clean_capabilities(capabilities or {})
+        now = time.time()
+        conn = self._conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            active = conn.execute(
+                "SELECT id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND status='working' "
+                "AND claimed_by_worker=? AND lease_until>? ORDER BY id LIMIT 1",
+                (user_id, provider_key, worker_id, now)).fetchone()
+            build_id = active["id"] if active else None
+            if build_id is None:
+                rows = conn.execute(
+                    "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+                    "AND id NOT IN (SELECT build_id FROM dieter_build_provider_exclusions WHERE provider_key=?) "
+                    "AND (status='queued' OR (status='working' AND lease_until<=?)) ORDER BY rank,id",
+                    (user_id, provider_key, provider_key, now)).fetchall()
+                for raw in rows:
+                    row = dict(raw)
+                    if not self.runner_may_claim(row, provider_key, capabilities):
+                        continue
+                    token = secrets.token_urlsafe(24)
+                    changed = conn.execute(
+                        "UPDATE dieter_chat_builds SET status='working',claimed_by_worker=?,lease_token=?,"
+                        "lease_until=?,updated_at=? WHERE id=? AND builder_lane=? "
+                        "AND (status='queued' OR (status='working' AND lease_until<=?))",
+                        (worker_id, token, now + self.DUET_LEASE_SECONDS, now, row["id"], provider_key, now)
+                    ).rowcount
+                    if changed:
+                        build_id = row["id"]
+                        break
+            if build_id is None:
+                conn.rollback()
+                return None
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        self.record_runner(build_id, provider_key, model)
+        return self._row(build_id)
+
+    def runner_may_claim(self, build, provider_key, capabilities=None):
+        """Apply the canonical scheduler, dependency, capability and collision gates before leasing work."""
+        user_id = int((build or {}).get("user_id") or 0)
+        if (not build or build.get("status") not in ("queued", "working")
+                or build.get("builder_lane") != provider_key
+                or not self._report_may_start(build, provider_key)
+                or not self._worker_can_run(build, self._clean_capabilities(capabilities or {}))
+                or self._blocked(build, self.running(user_id))):
+            return False
+        option = next((item for item in self.provider_options(build, user_id)
+                       if item["provider"] == provider_key), None)
+        return bool(option and option["can_run"])
+
+    def runner_renew(self, provider_key, build_id, lease_token, worker_id, progress=""):
+        """Renew only the exact provider/worker/attempt tuple that owns this lease."""
+        now = time.time()
+        changed = self._conn().execute(
+            "UPDATE dieter_chat_builds SET lease_until=?,updated_at=? WHERE id=? AND user_id=? "
+            "AND builder_lane=? AND status IN ('starting','working') AND claimed_by_worker=? "
+            "AND lease_token=? AND lease_until>?",
+            (now + self.DUET_LEASE_SECONDS, now, int(build_id), get_current_user_id(),
+             str(provider_key or "")[:60], str(worker_id or "")[:100], str(lease_token or ""), now)).rowcount
+        self.db._commit()
+        if changed and progress:
+            self.add_progress(build_id, progress)
+        return bool(changed)
+
+    def runner_release(self, provider_key, build_id, lease_token, worker_id, reason="", capability=False):
+        """Give an owned attempt back. Capability releases keep this provider from receiving it again."""
+        if not self.runner_renew(provider_key, build_id, lease_token, worker_id):
+            return False
+        reason = " ".join(str(reason or "Not buildable").split())[:180]
+        if capability:
+            self._conn().execute(
+                "INSERT OR REPLACE INTO dieter_build_provider_exclusions "
+                "(build_id,provider_key,reason,created_at) VALUES (?,?,?,?)",
+                (int(build_id), str(provider_key or "")[:60], reason, time.time()))
+        self.add_progress(build_id, "Released: " + reason)
+        self.claims.release(build_id)
+        self._set(build_id, status="queued", claimed_by_worker="", lease_token="", lease_until=0)
+        return True
+
     def _codex_cannot_start(self, user_id):
         """Codex can't start another build now: it's paused, no worker is checked in, or its running builds already
         fill every live slot (Studio #196)."""
@@ -728,17 +839,7 @@ class Builds:
         return out
 
     def duet_renew(self, build_id, lease_token, worker_id, progress=""):
-        now = time.time()
-        changed = self._conn().execute(
-            "UPDATE dieter_chat_builds SET lease_until=?, updated_at=? WHERE id=? AND user_id=? "
-            "AND builder_lane=? AND status='working' AND claimed_by_worker=? "
-            "AND lease_token=? AND lease_until>?",
-            (now + self.DUET_LEASE_SECONDS, now, int(build_id), get_current_user_id(),
-             lanes.CLAUDE_DUET, str(worker_id or "")[:100], str(lease_token or ""), now)).rowcount
-        self.db._commit()
-        if changed and progress:
-            self.add_progress(build_id, progress)
-        return bool(changed)
+        return self.runner_renew(lanes.CLAUDE_DUET, build_id, lease_token, worker_id, progress)
 
     def duet_release(self, build_id, lease_token, worker_id, reason):
         if not self.duet_renew(build_id, lease_token, worker_id):
@@ -1433,9 +1534,15 @@ class Builds:
             elif key == lanes.CODEX:
                 on = on and self.codex_alive(user_id) and not self.codex_paused_until(user_id)
                 free = free_codex
-            else:
+            elif key == lanes.CLAUDE_DUET:
                 on = on and self.duet_available(user_id)
                 free = 1 if self.duet_room(user_id) else 0
+            else:
+                active_for_provider = self._conn().execute(
+                    "SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+                    "AND status IN ('starting','working') AND lease_until>?",
+                    (int(user_id), key, now)).fetchone()[0]
+                free = max(0, int(record.get("slots") or 1) - int(active_for_provider))
             active = (not record.get("active_from") or record["active_from"] <= now) and (
                 not record.get("active_until") or record["active_until"] > now)
             capabilities = set(record.get("capabilities") or [])
@@ -1571,8 +1678,10 @@ class Builds:
             attempt = secrets.token_urlsafe(24) if attempts else ""
             cur = self._conn().execute(
                 "UPDATE dieter_chat_builds SET work_id=?, status='starting', created_at=?, updated_at=?, "
-                "model='codex', builder_lane='codex', claimed_by_worker=?, lease_token=? WHERE id=? AND status='queued'",
-                (work["id"] if work else None, now, now, worker_id, attempt, build_id))
+                "model='codex', builder_lane='codex', claimed_by_worker=?, lease_token=?, lease_until=? "
+                "WHERE id=? AND status='queued'",
+                (work["id"] if work else None, now, now, worker_id, attempt,
+                 now + self.DUET_LEASE_SECONDS if attempts else 0, build_id))
             self.db._commit()
             if cur.rowcount == 1:
                 self.record_runner(build_id, lanes.CODEX, capabilities.get("model"))
@@ -1584,7 +1693,7 @@ class Builds:
         lane = str(lane or "")
         model = " ".join(str(model or "").split())[:60]
         build = self._row(build_id)
-        if not build or lane not in lanes.LANES:
+        if not build or (lane not in lanes.LANES and not self.provider(build.get("user_id"), lane)):
             return
         fields = {"builder_lane": lane}
         if lane == lanes.CLAUDE and build.get("model") != "codex":
@@ -1621,6 +1730,12 @@ class Builds:
         if build and build.get("lease_token"):
             result["attempt"] = build["lease_token"]  # this attempt's token: send it on every call for this build
         return result
+
+    def runner_work(self, provider_key, capabilities=None):
+        """Token-authenticated claim adapter used by polling workers; selection still lives in runner methods."""
+        if str(provider_key or "") == lanes.CODEX:
+            return self.codex_work(capabilities)
+        return {"build": None, "repo": ""}
 
     # --- Fencing: a Codex worker that lost its build can't keep going (Studio #180) ---
 

@@ -399,7 +399,8 @@ def _tick_chain(user_id):
 
 for _app, _tick in (("chain", _tick_chain), ("trainer", trainer_routes.tick), ("assistant", _tick_todos),
                      ("kitchen", _tick_meal_plan), ("studio", _tick_merges),
-                     ("now", studio_routes.tick), ("usage", assistant_routes.usage_tick)):
+                     ("now", studio_routes.tick), ("usage", assistant_routes.usage_tick),
+                     ("social", social_routes.tick)):
     notify_store.add_tick(_app, _tick)
 notify_store.add_clock_tick("coros", trainer_routes.coros_clock_tick)
 # "Ready to merge" shows only while the change is still waiting: merged or closed ones leave before he sees the list
@@ -828,6 +829,7 @@ async def load_authenticated_user(request: Request, call_next):
         "/cron/",  # Cloud Scheduler's hourly clock: checks its own token (core/notify/routes.py)
         "/chat/api/builds/",  # the claude-chat workflow: checks DIETER_BUILD_TOKEN (core/chat/builds.py)
         "/chat/api/codex/",  # the Codex worker on his PC: checks DIETER_BUILD_TOKEN too (scripts/codex_build_worker.py)
+        "/chat/api/runners/",  # every runner's claim, renew and finish (Studio #218): checks DIETER_BUILD_TOKEN (#249)
         "/chat/api/pr-merge-check",  # the automerge workflow's risk gate: checks DIETER_BUILD_TOKEN (Studio #224)
         "/chat/api/main-test-failure",  # the deploy workflow's failed test gate: checks DIETER_BUILD_TOKEN (#223)
         "/sw.js",  # the service worker that shows push notifications

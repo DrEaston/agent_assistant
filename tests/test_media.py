@@ -75,6 +75,8 @@ class MediaStoreTests(unittest.TestCase):
         self.assertEqual((stored, mime), (data, "image/png"))  # byte for byte, alpha and all
         with Image.open(io.BytesIO(stored)) as image:
             self.assertEqual(image.mode, "RGBA")
+        with self.assertRaises(Invalid):
+            self.store.keep(item["id"])
 
     def test_studio_237_social_approval_is_explicit_and_revocable(self):
         item = self.store.add(picture(), "Approved candidate", "you")
@@ -84,8 +86,6 @@ class MediaStoreTests(unittest.TestCase):
         self.assertEqual([item["id"]], [candidate["id"] for candidate in self.store.social_items()])
         self.store.set_social_approval(item["id"], False)
         self.assertEqual([], self.store.social_items())
-        with self.assertRaises(Invalid):
-            self.store.keep(item["id"])
 
     def test_after_a_restart_the_file_comes_back_from_cloud_storage(self):
         item = self.store.add(picture(), "Dragon", "chatgpt")

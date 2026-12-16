@@ -447,10 +447,11 @@ class StudioStore:
              _clean(parallel_ok_reason, 500)))
         self._commit()
 
-    def require_approvals(self, report_id, classes, asked_by=""):
+    def require_approvals(self, report_id, classes, asked_by="", expense_proposal=None):
         """Record sensitive-work gates and create one reusable question for each class."""
         labels = {
-            "money": ("May this work spend money?", ["Yes, approve spending", "No, do not spend"]),
+            "money": ("Approve this specific incremental expense?",
+                      ["No, continue without spending", "Yes, approve this expense"]),
             "delete": ("May this work delete data?", ["Yes, approve deletion", "No, keep the data"]),
             "looks": ("May this work change how the page looks?", ["Yes, approve the appearance change",
                                                                      "No, keep its current appearance"]),
@@ -464,12 +465,20 @@ class StudioStore:
                 saved.append(dict(row))
                 continue
             question, options = labels[approval_class]
+            context = "This approval must come from Curtis before a build can start."
+            recommended = options[0]
+            if approval_class == "money":
+                proposal = expense_proposal or {}
+                context = (f"Purpose: {proposal.get('purpose', '')}. Maximum: {proposal.get('amount', '')} "
+                           f"{proposal.get('currency', '')}. Cost: {proposal.get('cadence', '')}. "
+                           f"Alternatives: {proposal.get('alternatives', '')}. "
+                           f"Why necessary: {proposal.get('necessity', '')}. A denial still permits no-cost work.")
+                recommended = ""
             self._conn().execute(
                 "INSERT INTO studio_approval_requirements (report_id, approval_class) VALUES (?, ?)",
                 (int(report_id), approval_class))
             self._commit()
-            q = self.ask(report_id, question, options, options[0],
-                         "This approval must come from Curtis before a build can start.", asked_by)
+            q = self.ask(report_id, question, options, recommended, context, asked_by)
             self._conn().execute(
                 "UPDATE studio_approval_requirements SET question_id = ? WHERE report_id = ? AND approval_class = ?",
                 (q["id"], int(report_id), approval_class))
@@ -686,11 +695,13 @@ class StudioStore:
         added = 0
         for report_id, (flag, by_report, by_pr, fixed_pr, note) in REGRESSION_SEEDS.items():
             if report_id in exists and report_id not in seen:
-                conn.execute("INSERT INTO studio_regressions (report_id, regression, caused_by_report, caused_by_pr, "
-                             "fixed_by_pr, note, decided_by) VALUES (?, ?, ?, ?, ?, ?, 'claude')",
-                             (report_id, flag, by_report, by_pr, fixed_pr, note))
+                inserted = conn.execute(
+                    "INSERT INTO studio_regressions (report_id, regression, caused_by_report, caused_by_pr, "
+                    "fixed_by_pr, note, decided_by) VALUES (?, ?, ?, ?, ?, ?, 'claude') "
+                    "ON CONFLICT(report_id) DO NOTHING",
+                    (report_id, flag, by_report, by_pr, fixed_pr, note))
                 seen.add(report_id)
-                added += 1
+                added += inserted.rowcount
         rows = conn.execute("SELECT id, title, raw_feedback FROM app_feedback_reports WHERE created_at >= ?",
                             (REGRESSIONS_SINCE,)).fetchall()
         fresh = [r for r in rows if r["id"] not in seen]
@@ -699,17 +710,20 @@ class StudioStore:
         logged = []
         for row in fresh:
             flag, why = looks_like_regression(f"{row['title'] or ''}\n{row['raw_feedback'] or ''}", done)
-            conn.execute("INSERT INTO studio_regressions (report_id, regression, note, decided_by) VALUES (?, ?, ?, 'auto')",
-                         (row["id"], int(flag), why))
-            logged.append((row["id"], flag, why))
-        if added or fresh:
+            inserted = conn.execute(
+                "INSERT INTO studio_regressions (report_id, regression, note, decided_by) "
+                "VALUES (?, ?, ?, 'auto') ON CONFLICT(report_id) DO NOTHING",
+                (row["id"], int(flag), why))
+            if inserted.rowcount:
+                logged.append((row["id"], flag, why))
+        if added or logged:
             self._commit()
         for report_id, flag, why in logged:
             if flag:
                 self.db.append_app_feedback_report_action(report_id, "regression",
                                                           f"Flagged as a regression (something that used to work). {why}")
             self._log_regression(report_id, flag, f"Checked automatically. {why}".strip())
-        return added + len(fresh)
+        return added + len(logged)
 
     def regression(self, report_id):
         """The report's regression flag: {regression, caused_by_report, caused_by_pr, fixed_by_pr, note, decided_by}."""
@@ -883,7 +897,9 @@ class StudioStore:
             "UPDATE studio_questions SET answer = ?, answered_by = ?, answered_at = CURRENT_TIMESTAMP WHERE id = ?",
             (answer, _clean(by, 40), q["id"]))
         if approval:
-            approved = bool(q["options"]) and answer == q["options"][0]
+            approve_option = ("Yes, approve this expense" if approval["approval_class"] == "money"
+                              else q["options"][0] if q["options"] else "")
+            approved = bool(approve_option) and answer == approve_option
             self._conn().execute(
                 "UPDATE studio_approval_requirements SET state = ?, answer = ?, approved_by = ?, "
                 "answered_at = CURRENT_TIMESTAMP WHERE question_id = ?",
