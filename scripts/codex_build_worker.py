@@ -825,8 +825,9 @@ def apply_updates(clone=None, code=True, update=None, restart=None):
 
 
 def probe():
-    """`--probe`: can this file reach Dieter? Exit 0 when Dieter answered, never takes a build (Studio #200)."""
-    req = urllib.request.Request(f"{DIETER}/chat/api/codex/probe", method="POST", data=b"{}",
+    """`--probe`: can this file reach Dieter? Exit 0 when Dieter answered, never takes a build (Studio #200). It asks
+    on the runner path its claims use (Studio #249), so an update whose claims can't get past sign-in is refused."""
+    req = urllib.request.Request(f"{DIETER}/chat/api/runners/codex/probe", method="POST", data=b"{}",
                                  headers={"X-Dieter-Build": os.environ.get("DIETER_BUILD_TOKEN", ""),
                                           "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=60) as r:

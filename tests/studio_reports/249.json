@@ -1,0 +1,10 @@
+{
+  "report": 249,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_249.Studio249SignInTests.test_studio_249_runner_paths_reach_their_token_check_without_a_session",
+    "tests.test_studio_249.Studio249SignInTests.test_studio_249_every_runner_route_is_public_to_sign_in",
+    "tests.test_studio_249.Studio249ProbeTests.test_studio_249_runner_probe_answers_without_recording_or_handing_out_a_build",
+    "tests.test_studio_249.Studio249ProbeTests.test_studio_249_worker_probe_asks_on_the_claim_path"
+  ]
+}
