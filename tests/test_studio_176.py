@@ -107,15 +107,12 @@ class Studio176BlockedReportTests(unittest.TestCase):
                 self.reply_blocked(started[-1])
         self.assertEqual(len(started), 1)
 
-    def test_studio_176_eligible_again_once_the_blocker_is_done_or_after_an_hour(self):
+    def test_studio_176_eligible_again_only_once_the_blocker_is_done(self):
         build = self.start(self.blocked)["id"]
         self.reply_blocked(build)
         self.assertFalse(self.b.report_eligible(self.blocked))
         self.db.connect().execute("UPDATE dieter_chat_builds SET updated_at = ? WHERE id = ?",
                                   (time.time() - 2 * 3600, build))
-        self.db._commit()
-        self.assertTrue(self.b.report_eligible(self.blocked))
-        self.db.connect().execute("UPDATE dieter_chat_builds SET updated_at = ? WHERE id = ?", (time.time(), build))
         self.db._commit()
         self.assertFalse(self.b.report_eligible(self.blocked))
         self.db.connect().execute("UPDATE app_feedback_reports SET status = 'done' WHERE id = ?", (self.blocker,))
