@@ -26,7 +26,9 @@
     {% if report.builder_lane == 'claude_duet' %}<p class="muted small">Reserved for Claude Duet. Claude and Codex will skip it.</p>{% else %}<p class="muted small">Dieter picks whichever builder is free. When the laptop is busy, Claude Code or Claude Duet takes the next build.</p>{% endif %}
     {% if claude %}
       {% if claude.build and claude.build.status == "queued" %}
-        <div class="row">{{ ui.tag(claude.build.label) }}<a href="/chat/{{ claude.chat_id }}">Open the conversation</a></div>
+        <div class="row">{{ ui.tag(claude.build.label) }}<a href="/chat/{{ claude.chat_id }}">Open the conversation</a>
+          <form method="post" action="/apps/issues/{{ report.id }}/stop-build"><button type="submit" class="quiet">Stop</button></form>
+        </div>
         <p class="muted small">Claude is busy on other work (3 builds at once). This one starts by itself when there's room.</p>
       {% elif claude.build and claude.build.running %}
         <div class="row">{{ ui.tag(claude.build.label) }}<a href="/chat/{{ claude.chat_id }}">Open the conversation</a></div>

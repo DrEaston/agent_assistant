@@ -16,8 +16,8 @@
   </div>
   <p class="small muted" id="chat-building" role="status" hidden></p>
   <ul class="small muted" id="chat-progress" hidden></ul>
-  <div class="row" id="chat-running-actions" hidden>
-    <button type="button" class="quiet" id="chat-stop">Stop build</button>
+  <div class="row" id="chat-running-actions"{% if not queued_build %} hidden{% endif %}>
+    <button type="button" class="quiet" id="chat-stop">{{ "Stop queued build" if queued_build else "Stop build" }}</button>
   </div>
   <form class="chat-compose" id="chat-form">
     <label class="visually-hidden" for="chat-input">Message to Dieter</label>
@@ -166,7 +166,7 @@
   // Sending: each message has an id, so sending it again (after a lost connection or a deploy) is safe.
   let busy = false;
   // Claude Code's replies arrive on their own (core/chat/builds.py): look for them while a build is running.
-  let polling = false, stopId = null;
+  let polling = false, stopId = {{ queued_build | tojson }};
   $("chat-stop").addEventListener("click", async () => {
     if (!stopId || !confirm("Stop this build? Work so far stays on its branch.")) return;
     const r = await fetch(`/chat/api/builds/${stopId}/stop`, { method: "POST" }).catch(() => null);

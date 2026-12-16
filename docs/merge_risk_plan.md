@@ -77,8 +77,8 @@ risk label, and calls `/chat/api/pr-merge-check`. A high pull request without a 
 pull request's latest `ci`, so the next automerge run picks it up; the scheduled recheck remains a fallback. If Dieter
 can't be reached, a high pull request isn't merged.
 
-**Waiting too long (default, he can change it):** if no review arrives within 30 minutes, Dieter sends Curtis one push
-and the agents one escalation. The pull request never merges without a review. He can still merge it himself with
+**Waiting too long:** if no review arrives within 30 minutes, Dieter sends the agents one escalation. It does not push
+Curtis or add anything to his To do because the missed review is agent-owned. The pull request never merges without a review. He can still merge it himself with
 "merge <number>".
 
 This gate depends on reviews actually happening. The 30-minute alert makes sure a high-risk change never just sits

@@ -973,6 +973,8 @@ class Builds:
         return True
 
     def _report_may_start(self, build, runner=""):
+        if self._report_dependencies((build or {}).get("report_id")):
+            return False
         assigned = self.pinned_lane((build or {}).get("report_id"))
         if assigned and assigned != runner:
             return False
@@ -1953,8 +1955,10 @@ class Builds:
                 return False
             now = time.time()
             self._conn().execute(
-                "UPDATE dieter_chat_builds SET updated_at=? WHERE id=? AND status IN ('starting', 'working')",
-                (now, build["id"]))
+                "UPDATE dieter_chat_builds SET updated_at=?, "
+                "lease_until=CASE WHEN lease_until > 0 THEN ? ELSE lease_until END "
+                "WHERE id=? AND status IN ('starting', 'working')",
+                (now, now + self.DUET_LEASE_SECONDS, build["id"]))
             self._conn().execute("UPDATE dieter_codex_workers SET seen_at=? WHERE worker_id=?",
                                  (now, build["claimed_by_worker"]))
             self.db._commit()
@@ -2627,9 +2631,10 @@ class Builds:
                     reason = "this PC is already at its limit"
                 elif queued:
                     caps = capabilities.get(worker_id) or self._clean_capabilities({})
-                    reason = next((self.codex_blocker_reason(b, caps, going) for b in queued
-                                   if not self.codex_may_take(b, user_id, caps, going)),
-                                  "queued work is not eligible for this slot")
+                    blocked = [(b, self.codex_blocker_reason(b, caps, going)) for b in queued
+                               if not self.codex_may_take(b, user_id, caps, going)]
+                    details = "; ".join(reason for _, reason in blocked)
+                    reason = "nothing queued is eligible" + (f": {details}" if details else "")
                 else:
                     reason = "no eligible work is queued"
                 entries.append({"worker_id": worker_id, "slot": slot, "build_id": build_id, "idle_reason": reason})

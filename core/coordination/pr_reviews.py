@@ -118,6 +118,8 @@ class PRReviews:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(dieter_pr_risk)")}
             if "diff_fingerprint" not in columns:
                 conn.execute("ALTER TABLE dieter_pr_risk ADD COLUMN diff_fingerprint TEXT DEFAULT ''")
+            if "closed_at" not in columns:
+                conn.execute("ALTER TABLE dieter_pr_risk ADD COLUMN closed_at REAL")
             if "parents" not in columns:
                 conn.execute("ALTER TABLE dieter_pr_risk ADD COLUMN parents TEXT DEFAULT '[]'")
             task_columns = {row[1] for row in conn.execute("PRAGMA table_info(dieter_pr_review_tasks)")}
@@ -392,7 +394,7 @@ class PRReviews:
         """High-risk head commits with no review yet, oldest first, with who may review them."""
         rows = self._conn().execute(
             "SELECT r.* FROM dieter_pr_risk r WHERE r.risk='high' AND NOT EXISTS (SELECT 1 FROM dieter_pr_reviews v "
-            "WHERE v.pr=r.pr AND v.head_sha=r.head_sha) AND r.created_at = (SELECT MAX(created_at) FROM "
+            "WHERE v.pr=r.pr AND v.head_sha=r.head_sha) AND r.closed_at IS NULL AND r.created_at = (SELECT MAX(created_at) FROM "
             "dieter_pr_risk x WHERE x.pr=r.pr) ORDER BY r.created_at LIMIT ?", (max(1, min(int(limit), 100)),))
         out = []
         for row in rows:
@@ -402,6 +404,23 @@ class PRReviews:
             item["waiting_minutes"] = int((self.clock() - (item["created_at"] or self.clock())) / 60)
             out.append(item)
         return out
+
+    def mark_closed(self, pr):
+        """Remove a merged or closed pull request from the review line."""
+        self._conn().execute("UPDATE dieter_pr_risk SET closed_at=? WHERE pr=? AND closed_at IS NULL",
+                             (self.clock(), _pr(pr)))
+        self.db._commit()
+
+    def drop_closed(self, items, is_open):
+        kept, state = [], {}
+        for item in items:
+            if item["pr"] not in state:
+                state[item["pr"]] = is_open(item["pr"])
+                if state[item["pr"]] is False:
+                    self.mark_closed(item["pr"])
+            if state[item["pr"]] is not False:
+                kept.append(item)
+        return kept
 
     def routed_queue(self, available_roles, limit=20):
         """Claimable judgment jobs, routed away from the builder; ChatGPT remains first choice when available."""
@@ -414,7 +433,7 @@ class PRReviews:
                             recommended_reviewer=eligible[0] if eligible else None))
         return out
 
-    def claim(self, reviewer_role, worker_id, allowance, authors=None):
+    def claim(self, reviewer_role, worker_id, allowance, authors=None, is_open=None):
         """Atomically lease review work independently of coding slots.
 
         The adapter supplies the provider allowance readback. Unknown/stale readings, personal-reserve room,
@@ -452,6 +471,9 @@ class PRReviews:
         # locked pass below checks the lease and backoff again.
         for item in ([] if busy else self.queue(100)):
             if role not in item["may_review"]:
+                continue
+            if is_open is not None and is_open(item["pr"]) is False:
+                self.mark_closed(item["pr"])
                 continue
             if authors is not None:
                 task = self._conn().execute(
