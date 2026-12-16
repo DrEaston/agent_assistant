@@ -16,6 +16,12 @@
     "tests.test_studio_217_failover.Studio217FailoverTests.test_studio_217_older_codex_rows_count_as_automatic_other_lanes_as_his",
     "tests.test_studio_217_failover.Studio217FailoverTests.test_studio_217_working_build_on_a_silent_laptop_is_not_moved",
     "tests.test_studio_217_failover.Studio217FailoverTests.test_studio_217_audit_names_a_silent_codex_worker_and_what_can_move",
-    "tests.test_studio_217_failover.Studio217FailoverTests.test_studio_217_audit_quiet_for_a_fresh_or_paused_worker_and_threshold_is_a_setting"
+    "tests.test_studio_217_failover.Studio217FailoverTests.test_studio_217_audit_quiet_for_a_fresh_or_paused_worker_and_threshold_is_a_setting",
+    "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_queued_duet_build_that_cannot_start_does_not_block_the_backlog",
+    "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_duet_keeps_its_reserve_when_taking_the_backlog",
+    "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_claude_code_takes_the_next_build_from_a_full_laptop",
+    "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_claude_code_leaves_work_the_laptop_can_start_now",
+    "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_curtis_lane_pick_and_build_needs_still_decide",
+    "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_builder_picker_is_at_the_top_of_the_report_page"
   ]
 }

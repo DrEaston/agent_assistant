@@ -1,0 +1,107 @@
+"""Studio #217 (Curtis, Dec 15 8:04 PM: "There was no button to assign you. Fix it so you get work").
+
+When the laptop has more queued builds than free slots, an idle lane takes the next one it can do: Claude Duet through
+its claim, Claude Code through Always on. A queued Duet build that can't start yet no longer blocks Duet, each lane's
+reserve still holds, and Curtis's own lane pick on a report's page is the only pin. The Builder picker sits at the top
+of a report's page, where he can find it."""
+
+import time
+import unittest
+from pathlib import Path
+
+from core.chat import lanes
+from core.usage_monitor import UsageMonitor
+from tests.test_studio_163 import Studio163AutomaticDuetTests as _Base
+
+
+class Studio217ShareTests(unittest.TestCase):
+    setUp, tearDown = _Base.setUp, _Base.tearDown
+    report = _Base.report
+
+    def credit(self, spent=2):
+        now = time.time()
+        UsageMonitor(self.db).record_snapshot(1, {
+            "provider": "anthropic", "source_kind": "connector_agent", "product": "claude_duet",
+            "usage_kind": "credit_spend", "product_pool": "Claude Duet credit", "period_kind": "credits",
+            "spend_amount": spent, "currency": "USD", "availability": "current", "observed_at": now,
+            "reset_at": now + 86400})
+
+    def busy_laptop(self):
+        """A live laptop with one slot, already working on a build."""
+        self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True})
+        report = self.report("Already on the laptop", area="Kitchen")
+        build = self.builds.start(self.chats.create("busy")["id"], "work", report_id=report["id"], area="Kitchen")
+        self.builds._set(build["id"], status="working", model=lanes.CODEX, builder_lane=lanes.CODEX,
+                         claimed_by_worker="pc", lease_until=time.time() + 3600)
+        self.assertTrue(self.builds._codex_cannot_start(1))
+        self.sent.clear()
+
+    def waiting(self, title, area="Music", requirements=()):
+        report = self.report(title, area, requirements)
+        build = self.builds.start(self.chats.create(title)["id"], "work", report_id=report["id"], area=area)
+        self.builds._set(build["id"], status="queued", model=lanes.CODEX, builder_lane=lanes.CODEX,
+                         claimed_by_worker="")
+        self.sent.clear()
+        return report, self.builds._row(build["id"])
+
+    def stuck_duet_build(self):
+        """A Duet build that can't start yet (here: its report isn't in Duet's lane), like #253's chained check."""
+        report = self.report("Waiting for its turn", area="Trainer")
+        build = self.builds.start(self.chats.create("stuck")["id"], "work", report_id=report["id"], area="Trainer")
+        self.builds._set(build["id"], status="queued", model=lanes.CLAUDE_DUET, builder_lane=lanes.CLAUDE_DUET)
+        return self.builds._row(build["id"])
+
+    def test_studio_217_queued_duet_build_that_cannot_start_does_not_block_the_backlog(self):
+        self.credit()
+        self.busy_laptop()
+        stuck = self.stuck_duet_build()
+        _, waiting = self.waiting("Behind a full laptop")
+        row = self.builds.duet_claim("duet-worker-1")
+        self.assertEqual(row["id"], waiting["id"])
+        self.assertEqual(row["builder_lane"], lanes.CLAUDE_DUET)
+        self.assertEqual(self.builds._row(stuck["id"])["status"], "queued")
+
+    def test_studio_217_duet_keeps_its_reserve_when_taking_the_backlog(self):
+        self.credit(spent=480)  # $20 left of $500, under the $25 reserve
+        self.busy_laptop()
+        _, waiting = self.waiting("Behind a full laptop")
+        self.assertIsNone(self.builds.duet_claim("duet-worker-1"))
+        self.assertEqual(self.builds._row(waiting["id"])["builder_lane"], lanes.CODEX)
+
+    def test_studio_217_claude_code_takes_the_next_build_from_a_full_laptop(self):
+        self.busy_laptop()
+        _, waiting = self.waiting("Behind a full laptop")
+        self.assertEqual(self.builds.share_backlog(1), waiting["id"])
+        row = self.builds._row(waiting["id"])
+        self.assertEqual((row["status"], row["builder_lane"], row["model"]), ("starting", "claude", "claude"))
+        self.assertEqual(self.sent, [waiting["id"]])
+        self.assertIsNone(self.builds.share_backlog(1))  # one Claude Code build at a time
+
+    def test_studio_217_claude_code_leaves_work_the_laptop_can_start_now(self):
+        self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True})  # a free slot (Studio #213 holds)
+        _, waiting = self.waiting("The laptop has room")
+        self.assertIsNone(self.builds.share_backlog(1))
+        self.assertEqual(self.builds._row(waiting["id"])["builder_lane"], lanes.CODEX)
+        self.assertEqual(self.sent, [])
+
+    def test_studio_217_curtis_lane_pick_and_build_needs_still_decide(self):
+        self.credit()
+        self.busy_laptop()
+        pinned, kept = self.waiting("He chose Codex")
+        self.studio.set_builder_lane(pinned["id"], lanes.CODEX)
+        _, connector = self.waiting("Needs live data", area="Assistant", requirements=("dieter_connector",))
+        self.assertIsNone(self.builds.share_backlog(1))  # Claude Code can't reach live data; the pin holds
+        row = self.builds.duet_claim("duet-worker-1")  # Duet has the connector
+        self.assertEqual(row["id"], connector["id"])
+        self.assertEqual(self.builds._row(kept["id"])["builder_lane"], lanes.CODEX)
+
+    def test_studio_217_builder_picker_is_at_the_top_of_the_report_page(self):
+        page = (Path(__file__).resolve().parents[1] / "apps/issues/templates/studio_report.html").read_text()
+        builder = page.index('ui.section("Builder")')
+        self.assertLess(builder, page.index('ui.section("What was said")'))
+        self.assertLess(builder, page.index('ui.section("Questions for you")'))
+        self.assertIn('value="claude_duet"', page[builder:page.index('ui.section("What was said")')])
+
+
+if __name__ == "__main__":
+    unittest.main()

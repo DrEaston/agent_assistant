@@ -840,8 +840,11 @@ class Builds:
         Duet can do it (not PC-only), its approvals are in, no lane is pinned on its report, and nothing going
         shares its conversation, repo, area or files."""
         conn = self._conn()
+        # Studio #217 (Dec 16): only Duet work that is actually going counts. A queued Duet build that can't start
+        # yet (waiting on a dependency, a file claim or its own chained step) used to block every spill, so Duet sat
+        # idle while Codex's queue grew.
         other = conn.execute(
-            "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND (status IN ('queued','starting') "
+            "SELECT 1 FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND (status='starting' "
             "OR (status='working' AND lease_until>? AND claimed_by_worker!=?)) LIMIT 1",
             (user_id, lanes.CLAUDE_DUET, now, worker_id)).fetchone()
         if other or not self._codex_cannot_start(user_id):
@@ -857,10 +860,71 @@ class Builds:
             if (self.pinned_lane(build["report_id"])
                     or not self.can_run(build, lanes.CLAUDE_DUET, user_id)
                     or not self._report_may_start(build, lanes.CLAUDE_DUET)
-                    or self._blocked(build, going)):
+                    or self._blocked(build, going)
+                    or not self._may_take_backlog(build, lanes.CLAUDE_DUET, user_id)):
                 continue
             out.append(build)
         return out
+
+    def _may_take_backlog(self, build, provider_key, user_id):
+        """Studio #217: may this lane take a build out of another lane's backlog? Its own record-driven gates must
+        pass (switched on, active, the work's capabilities, and its allowance above its reserve, with fresh or
+        stale-budget readings). Only a free slot is ignored, because the caller already counted the slot."""
+        try:
+            options = self.provider_options(dict(build, rebalance=True), user_id)
+        except Exception:
+            return False
+        result = next((item for item in options if item["provider"] == provider_key), None)
+        return bool(result) and set(result["reasons"]) <= {"no free slot"}
+
+    def _backlog_for(self, user_id, now):
+        """Studio #217: queued Codex builds the laptop can't start now (every live slot is busy, it's paused or it's
+        quiet), best first. Pinned reports stay put: Curtis's own lane pick on a report's page is the only pin."""
+        if not self._codex_cannot_start(user_id):
+            return []
+        rows = self._conn().execute(
+            "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND status='queued' "
+            "AND report_id IS NOT NULL AND COALESCE(claimed_by_worker,'')='' ORDER BY rank, id",
+            (user_id, lanes.CODEX)).fetchall()
+        return [dict(row) for row in rows if not self.pinned_lane(row["report_id"])]
+
+    def share_backlog(self, user_id):
+        """Studio #217 (Curtis, Dec 15: "Fix it so you get work"): when Codex has more queued builds than free slots,
+        Claude Code takes the next one it can do, if it is switched on, not paused, has a free slot and its allowance
+        is above its reserve. (Claude Duet pulls its share through duet_claim's spill.) Each build's needs, approvals,
+        file claims and areas still apply. Returns the build id it started, or None. Never raises."""
+        try:
+            if self.paused_until(user_id) or not self.claude_on_weekly_pace(user_id):
+                return None
+            going = self.running(user_id)
+            if len(going) >= MAX_RUNNING or any(b.get("builder_lane") == lanes.CLAUDE for b in going):
+                return None
+            for build in self._backlog_for(user_id, time.time()):
+                if (not self.can_run(build, lanes.CLAUDE, user_id)
+                        or not self._report_may_start(build, lanes.CLAUDE)
+                        or self._blocked(build, going)
+                        or not self._may_take_backlog(build, lanes.CLAUDE, user_id)):
+                    continue
+                changed = self._conn().execute(
+                    "UPDATE dieter_chat_builds SET status='starting', model=?, builder_lane=?, created_at=?, "
+                    "updated_at=? WHERE id=? AND builder_lane=? AND status='queued' "
+                    "AND COALESCE(claimed_by_worker,'')=''",
+                    (lanes.CLAUDE, lanes.CLAUDE, time.time(), time.time(), build["id"], lanes.CODEX)).rowcount
+                self.db._commit()
+                if not changed:
+                    continue  # the laptop claimed it first
+                self.add_progress(build["id"], "Moved from Codex's queue to Claude Code: Codex had no free slot for it.")
+                work, _ = self.continue_work("chat", build["chat_id"], build["request"])
+                if work:
+                    self._set(build["id"], work_id=work["id"])
+                try:
+                    self._send(build["id"])
+                except Exception:
+                    self._set(build["id"], status="failed")
+                return build["id"]
+        except Exception as exc:
+            print(f"Warning: sharing Codex's queue failed: {exc!r}")
+        return None
 
     def duet_renew(self, build_id, lease_token, worker_id, progress=""):
         return self.runner_renew(lanes.CLAUDE_DUET, build_id, lease_token, worker_id, progress)
@@ -1531,8 +1595,10 @@ class Builds:
         preference = self.runner_preference(user_id)
         automatic = bool(build.get("automatic") or build.get("idle") or build.get("chained")
                          or build.get("studio_start"))
-        codex_available_for_automatic = (automatic and preference != "claude" and self.codex_alive(user_id)
-                                         and not self.codex_paused_until(user_id))
+        # Studio #217: work taken out of a backed-up Codex queue (build["rebalance"]) is past the #213 hand-off:
+        # Codex already had it and can't start it, so Claude may share the load above its reserve.
+        codex_available_for_automatic = (automatic and not build.get("rebalance") and preference != "claude"
+                                         and self.codex_alive(user_id) and not self.codex_paused_until(user_id))
         live = records.providers(user_id)
         providers = []
         active_claude = any(b.get("builder_lane") == "claude" for b in self.running(user_id))
@@ -2801,6 +2867,8 @@ class Builds:
         try:
             self.recover_duet(user_id)
             self.drain(user_id)
+            if self.share_backlog(user_id):
+                started += 1  # Studio #217: queued work waiting behind a full laptop goes before anything new
             while self.idle_room(user_id):
                 going = [self._row(b["id"]) for b in self.running(user_id)]
                 areas = {str(b.get("area") or "").strip().lower() for b in going if b.get("report_id")} - {""}
