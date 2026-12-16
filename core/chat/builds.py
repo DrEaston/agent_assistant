@@ -2598,11 +2598,20 @@ class Builds:
         return not self.report_wait_reason(report_id)
 
     def _project_build_naming(self, report_id):
-        """Id of a live project build whose step names this Studio report, or None (Studio #219)."""
+        """Id of a live project build of the report's owner whose step names this Studio report, or None (Studio
+        #219). A queued build counts however long it has waited (it can sit behind a file claim for hours; review
+        74); a starting or working one only while it still sends heartbeats."""
+        try:
+            owner = self._conn().execute("SELECT user_id FROM app_feedback_reports WHERE id = ?",
+                                         (int(report_id),)).fetchone()
+        except Exception:
+            owner = None
+        if not owner:
+            return None
         rows = self._conn().execute(
             "SELECT id, request FROM dieter_chat_builds WHERE project_id IS NOT NULL AND report_id IS NULL "
-            "AND status IN ('queued', 'starting', 'working') AND updated_at > ? ORDER BY id",
-            (time.time() - STALE_SECONDS,)).fetchall()
+            "AND user_id = ? AND (status = 'queued' OR (status IN ('starting', 'working') AND updated_at > ?)) "
+            "ORDER BY id", (owner["user_id"], time.time() - STALE_SECONDS)).fetchall()
         return next((r["id"] for r in rows if int(report_id) in studio_refs(r["request"])), None)
 
     def report_wait_reason(self, report_id, live=True):

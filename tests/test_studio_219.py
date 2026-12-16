@@ -258,11 +258,11 @@ class ProjectAndReportDedupeTests(unittest.TestCase):
 
     setUp, tearDown, report = WaitingStateTests.setUp, WaitingStateTests.tearDown, WaitingStateTests.report
 
-    def project_build(self, request, status="queued"):
-        now = time.time()
+    def project_build(self, request, status="queued", user_id=1, age=0):
+        now = time.time() - age
         cur = self.builds._conn().execute(
             "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, project_id) "
-            "VALUES (?, 1, ?, ?, ?, ?, 7)", (self.chats.create("project")["id"], request, status, now, now))
+            "VALUES (?, ?, ?, ?, ?, ?, 7)", (self.chats.create("project")["id"], user_id, request, status, now, now))
         self.db._commit()
         return cur.lastrowid
 
@@ -290,6 +290,24 @@ class ProjectAndReportDedupeTests(unittest.TestCase):
 
         self.db.connect().execute("UPDATE dieter_chat_builds SET status = 'replied' WHERE id = ?", (build,))
         self.db._commit()
+        self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
+
+    def test_studio_219_a_project_step_queued_for_hours_still_holds_the_report(self):
+        # review 74: a queued project build that waited past STALE_SECONDS let a duplicate report build start
+        report = self.report()
+        build = self.project_build(f"Selected action: finish Studio #{report}.", age=6 * 3600)
+        self.assertIn(f"build {build}", self.builds.report_wait_reason(report, live=False))
+
+    def test_studio_219_a_silent_running_project_step_does_not_hold_the_report(self):
+        report = self.report()
+        self.project_build(f"Selected action: finish Studio #{report}.", status="working",
+                           age=chat_builds.STALE_SECONDS + 60)
+        self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
+
+    def test_studio_219_another_users_project_step_does_not_hold_the_report(self):
+        # review 74: the query wasn't scoped to the report's owner
+        report = self.report()
+        self.project_build(f"Selected action: finish Studio #{report}.", user_id=2)
         self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
 
     def test_studio_219_project_step_on_other_work_does_not_hold_a_report(self):

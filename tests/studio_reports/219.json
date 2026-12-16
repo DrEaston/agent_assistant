@@ -23,6 +23,9 @@
     "tests.test_studio_219.ProjectAndReportDedupeTests.test_studio_219_a_step_names_reports_only_by_studio_or_report_number",
     "tests.test_studio_219.ProjectAndReportDedupeTests.test_studio_219_project_step_naming_an_open_report_waits_for_it",
     "tests.test_studio_219.ProjectAndReportDedupeTests.test_studio_219_report_waits_while_a_project_step_does_its_work",
-    "tests.test_studio_219.ProjectAndReportDedupeTests.test_studio_219_project_step_on_other_work_does_not_hold_a_report"
+    "tests.test_studio_219.ProjectAndReportDedupeTests.test_studio_219_project_step_on_other_work_does_not_hold_a_report",
+    "tests.test_studio_219.ProjectAndReportDedupeTests.test_studio_219_a_project_step_queued_for_hours_still_holds_the_report",
+    "tests.test_studio_219.ProjectAndReportDedupeTests.test_studio_219_a_silent_running_project_step_does_not_hold_the_report",
+    "tests.test_studio_219.ProjectAndReportDedupeTests.test_studio_219_another_users_project_step_does_not_hold_the_report"
   ]
 }
