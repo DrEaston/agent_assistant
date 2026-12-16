@@ -309,10 +309,17 @@ def codex_checkin(capabilities: dict = Body(default={}), x_dieter_build: str = H
 
 
 @router.post("/chat/api/runners/{provider}/claim")
-def runner_claim(provider: str, capabilities: dict = Body(default={}), x_dieter_build: str = Header("")):
-    """One polling endpoint for current and future provider adapters (Studio #218)."""
+def runner_claim(provider: str, capabilities: dict = Body(default={}), x_dieter_build: str = Header(""),
+                 x_dieter_dry_run: str = Header("")):
+    """One polling endpoint for current and future provider adapters (Studio #218). With `X-Dieter-Dry-Run: 1` it is
+    the updater's preflight (Studio #249): the same address, sign-in, token and body as a real claim, but it records
+    no check-in and hands out no build."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
+    if x_dieter_dry_run.strip() == "1":
+        if not isinstance(capabilities, dict):
+            return JSONResponse({"error": "Capabilities must be an object."}, status_code=422)
+        return {"ok": True, "dry_run": True, "build": None, "slots_setting": builds().codex_slots_wanted()}
     return builds().runner_work(provider, capabilities)
 
 
@@ -336,7 +343,9 @@ def runner_probe(provider: str, x_dieter_build: str = Header("")):
     route family its claims use, past sign-in, without recording a check-in or handing out a build."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
-    return {"ok": True, "slots_setting": builds().codex_slots_wanted()}
+    # dry_run_claim tells a new worker this Dieter understands X-Dieter-Dry-Run, so its preflight can try a claim
+    # without taking a build; an older Dieter leaves it out and the worker skips that step.
+    return {"ok": True, "slots_setting": builds().codex_slots_wanted(), "dry_run_claim": True}
 
 
 @router.post("/chat/api/codex/probe")
