@@ -46,7 +46,8 @@ from cloud_persistence import CloudStoragePersistence
 from approval_flow import is_confirmed, preview_response
 from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normalize_recipe_image
 from apps.kitchen import thanksgiving_archive
-from core import internal as core_internal, proxy as core_proxy, ui as core_ui, invitations as named_invitations
+from core import (internal as core_internal, proxy as core_proxy, ui as core_ui,
+                  invitations as named_invitations, ai_usage)
 from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, connector as trainer_connector, routes as trainer_routes
 from apps.trainer import invites as trainer_invites
@@ -124,6 +125,7 @@ recipe_ocr_service = RecipeOCRService(uploads_dir)
 # write) at the first request means the new version starts from the old one's last save, and never uploads a stale
 # copy over it. Locally and in tests (no Cloud Storage) it's prepared right away, at the end of this file.
 db = Database(str(db_path))
+ai_usage.configure(db)
 meal_planner = kitchen_planner.PlannerStore(db)
 _db_ready = {"done": False}
 _db_ready_lock = threading.Lock()
@@ -4864,6 +4866,8 @@ def dieter_chat_reply(message):
                 return dieter_chat.answer(DIETER_CHAT, message.content, message.conversation_history or [],
                                           message.page_url, message.page_title)
         result = connector_run_as(user, answer)
+    except ai_usage.DailyAILimitReached as exc:
+        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude"}
     except Exception as exc:
         print(f"Warning: Dieter's chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I lost my train of thought. Try that again?", "changed_fields": [],
@@ -5935,7 +5939,11 @@ def logout_form(request: Request):
 def _members_template_context(request, created_link=""):
     from core.launch_checklist import LaunchChecklist
 
-    return {"request": request, "members": dicts_from_rows(db.get_users_for_admin()),
+    members = dicts_from_rows(db.get_users_for_admin())
+    usage = ai_usage.admin_summary()
+    for member in members:
+        member["ai_usage"] = usage.get(member["id"], {"daily_limit": 20, "days": []})
+    return {"request": request, "members": members,
             "pilot": named_invitations.Invitations(db).list(),
             "launch_checks": LaunchChecklist(db).list(), "created_link": created_link}
 
@@ -6014,6 +6022,14 @@ def admin_update_member_status(
             safe_trainer_mode = member.get("requested_trainer_mode") if member else ""
         db.update_trainer_mode_for_user(user_id, safe_trainer_mode if safe_trainer_mode in {"athlete", "coach"} else "athlete")
         db.share_recipe_library_with_all_users()
+    return RedirectResponse(url="/admin/members", status_code=303)
+
+
+@app.post("/admin/members/{user_id}/ai-limit")
+def admin_update_member_ai_limit(request: Request, user_id: int, daily_limit: int = Form(...)):
+    """Change an invited Kitchen tester's daily provider-call allowance."""
+    require_admin(request)
+    ai_usage.set_limit(user_id, daily_limit)
     return RedirectResponse(url="/admin/members", status_code=303)
 
 
