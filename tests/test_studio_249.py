@@ -90,7 +90,8 @@ class Studio249ProbeTests(unittest.TestCase):
         before = self.builds._row(queued["id"])["status"]
         with mock.patch.object(chat_routes, "builds", return_value=self.builds):
             self.assertEqual(401, chat_routes.runner_probe("codex", x_dieter_build="wrong").status_code)
-            self.assertEqual({"ok": True, "slots_setting": 2}, chat_routes.runner_probe("codex", x_dieter_build="secret"))
+            self.assertEqual({"ok": True, "slots_setting": 2, "dry_run_claim": True},
+                             chat_routes.runner_probe("codex", x_dieter_build="secret"))
         self.assertEqual(before, self.builds._row(queued["id"])["status"])
         self.assertFalse(self.builds._row(queued["id"]).get("claimed_by_worker"))
         self.assertEqual(0, self.db.connect().execute("SELECT COUNT(*) FROM dieter_codex_workers").fetchone()[0])
@@ -106,6 +107,144 @@ class Studio249ProbeTests(unittest.TestCase):
                 mock.patch.object(worker.urllib.request, "urlopen", side_effect=opened):
             self.assertTrue(worker.probe())
         self.assertEqual(["https://dieter.example/chat/api/runners/codex/probe"], seen)
+
+    def test_studio_249_dry_run_claim_answers_like_a_claim_without_taking_a_build(self):
+        self.builds.set_codex_slots(1, 2)
+        queued = self.builds.start(self.chats.create("Synthetic")["id"], "work")
+        before = self.builds._row(queued["id"])["status"]
+        caps = {"worker_id": "synthetic-pc-slot-1", "dieter_repo": True, "attempts": True, "slots": 2}
+        with mock.patch.object(chat_routes, "builds", return_value=self.builds):
+            refused = chat_routes.runner_claim("codex", caps, x_dieter_build="wrong", x_dieter_dry_run="1")
+            self.assertEqual(401, refused.status_code)
+            got = chat_routes.runner_claim("codex", caps, x_dieter_build="secret", x_dieter_dry_run="1")
+        self.assertEqual({"ok": True, "dry_run": True, "build": None, "slots_setting": 2}, got)
+        self.assertEqual(before, self.builds._row(queued["id"])["status"])
+        self.assertFalse(self.builds._row(queued["id"]).get("claimed_by_worker"))
+        self.assertEqual(0, self.db.connect().execute("SELECT COUNT(*) FROM dieter_codex_workers").fetchone()[0])
+
+    def test_studio_249_worker_preflight_sends_its_real_claim_as_a_dry_run(self):
+        seen = []
+
+        def opened(req, timeout=None):
+            seen.append((req.full_url, req.get_header("X-dieter-dry-run"), json.loads(req.data or b"{}")))
+            if req.full_url.endswith("/probe"):
+                return _Response({"ok": True, "dry_run_claim": True})
+            return _Response({"ok": True, "dry_run": True, "build": None})
+
+        with mock.patch.object(worker, "DIETER", "https://dieter.example"), \
+                mock.patch.object(worker.urllib.request, "urlopen", side_effect=opened):
+            self.assertTrue(worker.probe())
+        self.assertEqual("https://dieter.example/chat/api/runners/codex/claim", seen[1][0])
+        self.assertEqual("1", seen[1][1])
+        self.assertIn("worker_id", seen[1][2])  # the same capabilities a check-in sends
+
+    def test_studio_249_worker_preflight_fails_when_the_claim_is_not_a_dry_run(self):
+        for claim_answer in ({"build": 7}, {"error": "Not allowed."}):
+            def opened(req, timeout=None, answer=claim_answer):
+                if req.full_url.endswith("/probe"):
+                    return _Response({"ok": True, "dry_run_claim": True})
+                return _Response(answer)
+
+            with mock.patch.object(worker.urllib.request, "urlopen", side_effect=opened):
+                self.assertFalse(worker.probe())
+
+
+class _Done:
+    def __init__(self, code=0, out=""):
+        self.returncode, self.stdout, self.stderr = code, out, ""
+
+
+class Studio249RollbackTests(unittest.TestCase):
+    """A new worker file whose check-ins keep failing goes back to `.prev` by itself and is never installed again."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.home = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        for patch in (mock.patch.object(worker, "HOME", self.home),
+                      mock.patch.object(worker, "LOG", self.home / "w.log"),
+                      mock.patch.object(worker, "REJECTED", set()),
+                      mock.patch.dict(worker.CHECKINS, {"failures": 0, "first_failure": 0.0})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.clone = self.home / "clone"
+        (self.clone / ".git").mkdir(parents=True)
+        self.installed = self.home / "codex_build_worker.py"
+        self.installed.write_text("old\n", encoding="utf-8")
+        self.trial = self.home / worker.TRIAL_FILE_NAME
+
+    def install_new(self, probe_code=0):
+        def run(command, cwd, **kwargs):
+            if command[-1] == "--probe":
+                return _Done(code=probe_code)
+            return _Done(out="new\n" if command[:2] == ["git", "show"] else "")
+        return worker.self_update(run, self.clone, self.installed)
+
+    def test_studio_249_an_installed_update_is_on_trial_until_it_checks_in(self):
+        self.assertEqual("updated", self.install_new())
+        self.assertTrue(self.trial.exists())
+        self.assertEqual("", worker.note_checkin(True, now=1000.0))
+        self.assertFalse(self.trial.exists())
+
+    def test_studio_249_failing_checkins_after_an_update_roll_back_after_a_few_minutes(self):
+        self.assertEqual("updated", self.install_new())
+        rollbacks = []
+        roll = lambda: rollbacks.append(1) or "rolled back"
+        self.assertEqual("", worker.note_checkin(False, now=1000.0, rollback=roll))
+        self.assertEqual("", worker.note_checkin(False, now=1060.0, rollback=roll))
+        self.assertEqual("", worker.note_checkin(False, now=1120.0, rollback=roll))  # three, but under five minutes
+        self.assertEqual([], rollbacks)
+        self.assertEqual("rolled back", worker.note_checkin(False, now=1000.0 + worker.ROLLBACK_AFTER, rollback=roll))
+        self.assertEqual([1], rollbacks)
+
+    def test_studio_249_failing_checkins_without_an_update_never_roll_back(self):
+        rollbacks = []
+        for minute in range(20):
+            worker.note_checkin(False, now=1000.0 + 60 * minute, rollback=lambda: rollbacks.append(1))
+        self.assertEqual([], rollbacks)
+
+    def test_studio_249_rollback_restores_prev_and_the_bad_file_is_never_reinstalled(self):
+        self.assertEqual("updated", self.install_new())
+        restarts = []
+        ok_probe = lambda command, cwd, **kw: _Done(code=0)
+        got = worker.roll_back(self.installed, runner=ok_probe, restart=lambda: restarts.append(1))
+        self.assertEqual("rolled back", got)
+        self.assertEqual([1], restarts)
+        self.assertEqual("old\n", self.installed.read_text(encoding="utf-8"))
+        self.assertFalse(self.trial.exists())
+        worker.REJECTED.clear()  # a restart forgets the in-memory list; the file on disk still remembers
+        probes = []
+
+        def run(command, cwd, **kwargs):
+            if command[-1] == "--probe":
+                probes.append(command)
+                return _Done()
+            return _Done(out="new\n" if command[:2] == ["git", "show"] else "")
+
+        self.assertEqual("rejected", worker.self_update(run, self.clone, self.installed))
+        self.assertEqual([], probes)
+        self.assertEqual("old\n", self.installed.read_text(encoding="utf-8"))
+        self.assertFalse(worker.code_waiting(self.installed, fetch=lambda: "new\n"))
+        self.assertTrue(worker.code_waiting(self.installed, fetch=lambda: "newer\n"))  # the next fix still installs
+
+    def test_studio_249_no_rollback_when_dieter_itself_is_unreachable_or_a_build_runs(self):
+        self.assertEqual("updated", self.install_new())
+        restarts = []
+        bad_probe = lambda command, cwd, **kw: _Done(code=1)
+        got = worker.roll_back(self.installed, runner=bad_probe, restart=lambda: restarts.append(1))
+        self.assertEqual("dieter unreachable", got)
+        self.assertEqual("new\n", self.installed.read_text(encoding="utf-8"))
+        (self.home / "codex-worker-build-active-slot-1").write_text("505")
+        got = worker.roll_back(self.installed, runner=lambda *a, **k: _Done(), restart=lambda: restarts.append(1))
+        self.assertEqual("busy", got)
+        self.assertEqual([], restarts)
+        self.assertEqual("new\n", self.installed.read_text(encoding="utf-8"))
+
+    def test_studio_249_a_failed_probe_is_remembered_across_restarts(self):
+        self.assertEqual("rejected", self.install_new(probe_code=1))
+        worker.REJECTED.clear()
+        self.assertEqual("rejected", self.install_new(probe_code=0))
+        self.assertEqual("old\n", self.installed.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

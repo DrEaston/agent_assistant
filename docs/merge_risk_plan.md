@@ -93,6 +93,44 @@ the 4-hour alert makes sure a high-risk change never just sits there unnoticed.
    the `hold` label, and Curtis merges it.
 4. **Check live:** after his merge, confirm a docs-only pull request merges on green, and that a high-risk pull
    request waits for a review and then merges once the review passes.
+5. **Reviewer capacity:** keep independent reviews moving even when every coding slot is occupied. This is a
+   recovery phase added after the live gate exposed a scheduling deadlock; it does not change which reviews count.
+
+## Reviewer capacity recovery
+
+The live gate can correctly hold a high-risk pull request and still stop all delivery: review work currently has to
+wait for an ordinary coding slot. When all eligible cross-provider slots are building, no reviewer is started, the
+held pull requests cannot merge, and their reports remain ineligible. Expired coding leases do not reliably help
+because the next ordinary build can take the freed slot first.
+
+Reviews become their own work type with their own short lease. They share each provider's existing allowance but do
+not consume a coding slot. A provider adapter polls for review work as well as builds and may run one review beside
+its coding work. The server hands out only a pull request that the adapter's authenticated provider may review, and
+the review still has to be submitted through `pr_review_submit` for the exact current head. A changed head expires
+the task; the worker fetches no replacement identity from branch names, pull-request text or commit text.
+
+The reserved review share is bounded and configurable. By default, at most one reviewer task runs per provider and
+review work may use no more than 10% of the provider's measured allowance window. It never uses Curtis's personal
+reserve, turns on usage credits, increases slots, or adds spending. When the allowance reading is unknown, stale or
+inside the personal reserve, no new reviewer starts. The Now page shows the review capacity, active lease and the
+reason it is idle, using the same allowance readback as coding work.
+
+Each eligible high-risk head wakes cross-provider reviewer adapters immediately, with the ordinary periodic poll as
+a fallback. Claims are atomic and expire after 15 minutes. A worker renews its own lease while reviewing; an expired
+or failed attempt returns to the queue with bounded backoff. After three failed attempts or four hours without an
+eligible provider, the existing overdue escalation names the blocker. Retries never relax provider independence or
+allow the builder's provider to claim the task.
+
+Implementation stays shared: the review-task store and admission decision live in `core/coordination/`; runner
+claim/renew/finish endpoints live beside the existing runner routes; each provider adapter supplies only the small
+piece that starts its agent with the review prompt. A future Google adapter uses the same endpoints by reporting its
+authenticated provider and allowance state.
+
+Regression checks cover: a reviewer claim while all coding slots are occupied; one active review per provider;
+atomic competing claims; same-provider refusal; exact-head expiry; lease recovery and bounded backoff; unknown,
+stale and reserve-bound allowance refusal; no coding-slot consumption; and visible idle/active state. The live check
+queues high-risk heads from both provider directions, confirms a cross-provider reviewer wakes while coding slots
+are full, and confirms a pass merges while a fail remains held with its reason.
 
 ## Tests
 
