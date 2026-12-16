@@ -346,14 +346,15 @@ class Studio224ReviewTests(_Setup):
         app = connector_app.set("Claude")
         try:
             self.reviews.check(700, SHA, "high")
-            queued = pr_review_connector.queue({"role": "duet"})
-            self.assertEqual([item["pr"] for item in queued["waiting"]], [700])
-            out = pr_review_connector.submit({"role": "duet", "pr": 700, "head_sha": SHA, "verdict": "pass",
-                                              "checked": ["diff"], "notes": "Fine.", "worker_id": "duet-1"})
-            self.assertEqual(out["review"]["reviewer_role"], "duet")
-            with self.assertRaises(ToolError):
-                pr_review_connector.submit({"role": "codex", "pr": 700, "head_sha": SHA, "verdict": "pass",
-                                            "checked": ["diff"], "notes": "Fine."})
+            with mock.patch.object(pr_review_connector, "_author_providers", return_value=set()):
+                queued = pr_review_connector.queue({"role": "duet"})
+                self.assertEqual([item["pr"] for item in queued["waiting"]], [700])
+                out = pr_review_connector.submit({"role": "duet", "pr": 700, "head_sha": SHA, "verdict": "pass",
+                                                  "checked": ["diff"], "notes": "Fine.", "worker_id": "duet-1"})
+                self.assertEqual(out["review"]["reviewer_role"], "duet")
+                with self.assertRaises(ToolError):
+                    pr_review_connector.submit({"role": "codex", "pr": 700, "head_sha": SHA, "verdict": "pass",
+                                                "checked": ["diff"], "notes": "Fine."})
         finally:
             connector_app.reset(app)
             coord._state.clear()
@@ -396,6 +397,267 @@ class Studio224FailedReviewRecoveryTests(unittest.TestCase):
         self.reviews.check(700, SHA2, "high")
 
         self.assertFalse(self.builds.report_eligible(self.report))
+
+
+class Studio224ReviewerCapacityTests(_Setup):
+    def allowance(self, **changes):
+        value = {"availability": "current", "remaining_percent": 70,
+                 "reserve_percent": 20, "review_used_percent": 0}
+        value.update(changes)
+        return value
+
+    def test_studio_224_review_claim_is_separate_atomic_and_provider_limited(self):
+        self.reviews.check(700, SHA, "high")
+        first = self.reviews.claim("duet", "reviewer-a", self.allowance())
+        self.assertEqual(700, first["task"]["pr"])
+        self.assertEqual("anthropic", first["task"]["provider"])
+        blocked = self.reviews.claim("claude", "reviewer-b", self.allowance())
+        self.assertIsNone(blocked["task"])
+        self.assertIn("already active", blocked["reason"])
+        self.assertFalse(self.reviews.claim("codex", "builder-provider", self.allowance())["task"])
+
+    def test_studio_224_review_claim_fails_closed_for_allowance_and_reserve(self):
+        self.reviews.check(700, SHA, "high")
+        cases = [
+            self.allowance(availability="stale"),
+            self.allowance(remaining_percent=20, reserve_percent=20),
+            self.allowance(review_used_percent=10),
+        ]
+        for number, allowance in enumerate(cases):
+            result = self.reviews.claim("duet", f"worker-{number}", allowance)
+            self.assertIsNone(result["task"])
+
+    def test_studio_224_review_lease_renews_recovers_and_expires_with_head(self):
+        now = [1000.0]
+        self.reviews.clock = lambda: now[0]
+        self.reviews.check(700, SHA, "high")
+        task = self.reviews.claim("duet", "reviewer-a", self.allowance())["task"]
+        self.assertTrue(self.reviews.renew("duet", 700, SHA, "reviewer-a", task["lease_token"]))
+        self.assertTrue(self.reviews.release("duet", 700, SHA, "reviewer-a", task["lease_token"], "runner failed"))
+        self.assertIn("backoff", self.reviews.claim("duet", "reviewer-b", self.allowance())["reason"])
+        now[0] += 61
+        recovered = self.reviews.claim("duet", "reviewer-b", self.allowance())["task"]
+        self.assertEqual(2, recovered["attempts"])
+        self.reviews.check(700, SHA2, "high")
+        now[0] += self.reviews.REVIEW_LEASE_SECONDS + 1
+        newest = self.reviews.claim("duet", "reviewer-c", self.allowance())["task"]
+        self.assertEqual(SHA2, newest["head_sha"])
+
+    def test_studio_224_capacity_is_visible_without_counting_coding_slots(self):
+        self.reviews.check(700, SHA, "high")
+        self.reviews.claim("duet", "reviewer-a", self.allowance())
+        visible = self.reviews.capacity("duet")
+        self.assertEqual(1, visible["waiting"])
+        self.assertEqual("reviewer-a", visible["active"]["worker_id"])
+        self.assertEqual(10, visible["share_percent"])
+
+
+    def test_studio_224_review_claim_skips_a_head_in_backoff_for_the_next_one(self):
+        # review 71: one head in retry backoff must not idle the review lane while another head waits
+        self.reviews.check(700, SHA, "high")
+        first = self.reviews.claim("duet", "reviewer-a", self.allowance())["task"]
+        self.reviews.release("duet", 700, SHA, "reviewer-a", first["lease_token"], "runner failed")
+        self.now[0] += 1
+        self.db.connect().execute("INSERT INTO dieter_chat_builds (pull_request, builder_lane, report_id) "
+                                  "VALUES (704, 'codex', ?)", (self.report,))
+        self.db._commit()
+        self.reviews.check(704, SHA2, "high")
+        nxt = self.reviews.claim("duet", "reviewer-b", self.allowance())
+        self.assertEqual(704, nxt["task"]["pr"])
+        self.reviews.release("duet", 704, SHA2, "reviewer-b", nxt["task"]["lease_token"], "runner failed")
+        blocked = self.reviews.claim("duet", "reviewer-c", self.allowance())
+        self.assertIsNone(blocked["task"])
+        self.assertEqual(2, len(blocked["skipped"]))  # names every head it skipped
+        self.assertIn("#700", blocked["reason"])
+        self.assertIn("#704", blocked["reason"])
+
+    def test_studio_224_clean_exit_without_a_recorded_review_goes_back_for_retry(self):
+        # review 71: exit 0 alone must not count as a review
+        self.reviews.check(700, SHA, "high")
+        task = self.reviews.claim("duet", "reviewer-a", self.allowance())["task"]
+        out = self.reviews.finish("duet", 700, SHA, "reviewer-a", task["lease_token"], self.allowance())
+        self.assertEqual({"recorded": False, "released": True}, out)
+        self.assertIn("backoff", self.reviews.claim("duet", "reviewer-b", self.allowance())["reason"])
+
+    def test_studio_224_clean_exit_with_a_recorded_review_counts(self):
+        self.reviews.check(700, SHA, "high")
+        task = self.reviews.claim("duet", "reviewer-a", self.allowance())["task"]
+        self.reviews.submit(700, SHA, "duet", "pass", ["diff"], "Fine.", reviewer_id="reviewer-a")
+        out = self.reviews.finish("duet", 700, SHA, "reviewer-a", task["lease_token"], self.allowance())
+        self.assertEqual({"recorded": True, "released": False}, out)
+        self.assertFalse(self.reviews.finish("duet", 700, SHA, "someone-else", task["lease_token"])["recorded"])
+
+    def test_studio_224_review_share_is_measured_not_assumed(self):
+        # review 71: review_used_percent was hardcoded 0, so the 10% share could never close
+        self.reviews.check(700, SHA, "high")
+        task = self.reviews.claim("duet", "reviewer-a",
+                                  self.allowance(remaining_percent=70, observed_at=900))["task"]
+        self.assertEqual(self.reviews.REVIEW_ESTIMATE_PERCENT, self.reviews.review_used_percent("duet", 0))  # held
+        self.reviews.submit(700, SHA, "duet", "pass", ["diff"], "Fine.", reviewer_id="reviewer-a")
+        self.reviews.finish("duet", 700, SHA, "reviewer-a", task["lease_token"],
+                            self.allowance(remaining_percent=58, observed_at=950))
+        used = self.reviews.review_used_percent("duet", 0)
+        self.assertEqual(12.0, used)
+        self.reviews.check(704, SHA2, "high")
+        self.db.connect().execute("INSERT INTO dieter_chat_builds (pull_request, builder_lane, report_id) "
+                                  "VALUES (704, 'codex', ?)", (self.report,))
+        self.db._commit()
+        refused = self.reviews.claim("duet", "reviewer-b", self.allowance(review_used_percent=used))
+        self.assertIsNone(refused["task"])
+        self.assertIn("10%", refused["reason"])
+        self.assertEqual(0.0, self.reviews.review_used_percent("duet", self.now[0] + 1))  # outside the window
+
+
+    def test_studio_224_a_review_on_the_same_cached_reading_is_not_free(self):
+        # ChatGPT, review of 38ee6ba: finishing against the reading taken at claim counted 0
+        self.reviews.check(700, SHA, "high")
+        task = self.reviews.claim("duet", "reviewer-a", self.allowance(observed_at=900))["task"]
+        self.reviews.submit(700, SHA, "duet", "pass", ["diff"], "Fine.", reviewer_id="reviewer-a")
+        self.reviews.finish("duet", 700, SHA, "reviewer-a", task["lease_token"], self.allowance(observed_at=900))
+        self.assertEqual(self.reviews.REVIEW_ESTIMATE_PERCENT, self.reviews.review_used_percent("duet", 0))
+
+    def test_studio_224_a_failed_review_is_charged_when_released(self):
+        # ChatGPT, review of 38ee6ba: release neither collected nor charged usage
+        self.reviews.check(700, SHA, "high")
+        task = self.reviews.claim("duet", "reviewer-a", self.allowance(remaining_percent=70, observed_at=900))["task"]
+        self.reviews.release("duet", 700, SHA, "reviewer-a", task["lease_token"], "runner failed",
+                             self.allowance(remaining_percent=65, observed_at=990))
+        self.assertEqual(5.0, self.reviews.review_used_percent("duet", 0))
+        self.now[0] += 61
+        again = self.reviews.claim("duet", "reviewer-b", self.allowance(observed_at=1000))["task"]
+        self.reviews.release("duet", 700, SHA, "reviewer-b", again["lease_token"], "timed out")  # no reading
+        self.assertEqual(5.0 + self.reviews.REVIEW_ESTIMATE_PERCENT, self.reviews.review_used_percent("duet", 0))
+
+    def test_studio_224_a_review_whose_worker_vanished_keeps_its_charge(self):
+        self.reviews.check(700, SHA, "high")
+        self.reviews.claim("duet", "reviewer-a", self.allowance(observed_at=900))
+        self.now[0] += self.reviews.REVIEW_LEASE_SECONDS + 1  # never released or finished
+        again = self.reviews.claim("duet", "reviewer-b", self.allowance(observed_at=1000))["task"]
+        self.assertEqual(2, again["attempts"])
+        self.assertEqual(2 * self.reviews.REVIEW_ESTIMATE_PERCENT, self.reviews.review_used_percent("duet", 0))
+
+
+    def test_studio_224_review_claim_counts_the_estimate_against_reserve_and_share(self):
+        # ChatGPT, re-review of 4215ec1: the 2% a review holds must fit inside both limits before it starts
+        self.reviews.check(700, SHA, "high")
+        estimate = self.reviews.REVIEW_ESTIMATE_PERCENT
+        tight_reserve = self.allowance(remaining_percent=20 + estimate, reserve_percent=20)
+        self.assertIn("reserve", self.reviews.claim("duet", "a", tight_reserve)["reason"])
+        near_share = self.allowance(review_used_percent=self.reviews.REVIEW_SHARE_PERCENT - estimate + 0.5)
+        self.assertIn("10%", self.reviews.claim("duet", "b", near_share)["reason"])
+        self.assertTrue(self.reviews.claim("duet", "c", self.allowance())["task"])
+
+    def test_studio_224_worker_claim_skips_a_head_its_company_wrote_for_the_next_one(self):
+        # ChatGPT, re-review of 4215ec1: the laptop's claim path leased mixed-provider heads that submit refuses
+        self.db.connect().execute("INSERT INTO dieter_chat_builds (pull_request, builder_lane, report_id) "
+                                  "VALUES (704, 'codex', ?)", (self.report,))
+        self.db._commit()
+        self.reviews.check(700, SHA, "high")
+        self.now[0] += 1
+        self.reviews.check(704, SHA2, "high")
+        written = {700: {"anthropic"}, 704: set()}
+        with mock.patch.dict(routes._setup, {"db": self.db}), \
+                mock.patch.object(routes.chat_builds, "token_ok", return_value=True), \
+                mock.patch.object(routes, "_review_allowance", return_value=self.allowance()), \
+                mock.patch.object(pr_review_connector, "_author_providers",
+                                  side_effect=lambda pr, sha: written[pr]):
+            out = routes.reviewer_claim("anthropic", {"worker_id": "laptop/review"}, "token")
+        self.assertEqual(704, out["task"]["pr"])
+        skipped = self.db.connect().execute(
+            "SELECT count(*) FROM dieter_pr_review_tasks WHERE pr=700").fetchone()[0]
+        self.assertEqual(0, skipped)  # no attempt counted on the head it can't review
+
+    def test_studio_224_review_claim_skips_a_head_whose_authors_cant_be_read(self):
+        self.reviews.check(700, SHA, "high")
+        out = self.reviews.claim("duet", "a", self.allowance(), authors=lambda pr, sha: None)
+        self.assertIsNone(out["task"])
+        self.assertIn("couldn't read who wrote", out["reason"])
+        out = self.reviews.claim("duet", "a", self.allowance(), authors=lambda pr, sha: {"anthropic"})
+        self.assertIn("anthropic wrote part of it", out["reason"])
+
+
+class Studio224BuilderProvenanceTests(_Setup):
+    """Coord #211: who built a pull request must not flip, and must survive Update branch."""
+
+    def test_studio_224_a_later_build_that_only_names_the_pr_does_not_take_it(self):
+        conn = self.db.connect()
+        conn.execute("INSERT INTO dieter_chat_builds (pull_request, builder_lane, report_id) VALUES (701, 'codex', ?)",
+                     (self.report,))  # like Codex build 782 naming #590 after Duet opened it
+        self.db._commit()
+        self.assertEqual(("claude_duet", self.report), self.reviews.builder(701, SHA))
+        self.reviews.check(701, SHA, "high")
+        queued = next(item for item in self.reviews.queue() if item["pr"] == 701)
+        self.assertIn("chatgpt", queued["may_review"])
+        self.assertNotIn("duet", queued["may_review"])
+
+    def test_studio_224_registration_carries_across_a_conflict_free_merge_of_main(self):
+        self.reviews.check(702, SHA, "high", diff_fingerprint=FINGERPRINT)
+        self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report, "anthropic")
+        merged = self.reviews.check(702, SHA2, "high", diff_fingerprint=FINGERPRINT, parents=["e" * 40, SHA])
+        self.assertEqual("claude", merged["builder_lane"])
+        self.assertEqual(("claude", self.report), self.reviews.builder(702, SHA2))
+        self.reviews.submit(702, SHA2, "chatgpt", "pass", ["diff"], "Fine.")
+        self.assertTrue(self.reviews.check(702, SHA2, "high")["ok"])
+
+    def test_studio_224_a_changed_diff_needs_fresh_builder_evidence(self):
+        self.reviews.check(702, SHA, "high", diff_fingerprint=FINGERPRINT)
+        self.reviews.register_builder(702, SHA, "claude", "scheduled-claude", self.report, "anthropic")
+        self.reviews.check(702, SHA2, "high", diff_fingerprint="f" * 64, parents=["e" * 40, SHA])
+        self.assertEqual(("", None), self.reviews.builder(702, SHA2))
+        self.reviews.check(702, SHA3, "high", diff_fingerprint=FINGERPRINT, parents=[SHA])  # not a merge
+        self.assertEqual(("", None), self.reviews.builder(702, SHA3))
+
+
+    def test_studio_224_a_pr_written_by_two_companies_fails_closed(self):
+        # ChatGPT, review of 38ee6ba: #591 was opened by Codex, then Duet wrote its head
+        self.reviews.check(700, SHA, "high")  # builder: codex (openai)
+        with self.assertRaises(Refused):
+            self.reviews.submit(700, SHA, "duet", "pass", ["diff"], "Fine.", author_providers={"anthropic"})
+        with self.assertRaises(Refused):
+            self.reviews.submit(700, SHA, "chatgpt", "pass", ["diff"], "Fine.", author_providers={"anthropic"})
+        self.assertFalse(self.reviews.check(700, SHA, "high")["ok"])
+        self.reviews.submit(700, SHA, "duet", "pass", ["diff"], "Fine.", author_providers=set())  # Codex alone
+        self.assertTrue(self.reviews.check(700, SHA, "high")["ok"])
+
+    def test_studio_224_connector_refuses_a_review_when_authorship_cannot_be_read(self):
+        pr_review_connector._state["reviews"] = self.reviews
+        old_coord = dict(coord._state)
+        coord._state["db"] = self.db
+        app = connector_app.set("Claude")
+        try:
+            self.reviews.check(700, SHA, "high")
+            with mock.patch.object(pr_review_connector, "_author_providers", return_value=None):
+                with self.assertRaises(ToolError):
+                    pr_review_connector.submit({"role": "duet", "pr": 700, "head_sha": SHA, "verdict": "pass",
+                                                "checked": ["diff"], "notes": "Fine."})
+            with mock.patch.object(pr_review_connector, "_author_providers", return_value={"anthropic"}):
+                self.assertEqual([], pr_review_connector.queue({"role": "duet"})["waiting"])
+                with self.assertRaises(ToolError):
+                    pr_review_connector.submit({"role": "duet", "pr": 700, "head_sha": SHA, "verdict": "pass",
+                                                "checked": ["diff"], "notes": "Fine."})
+            self.assertEqual([], self.reviews.reviews(700, SHA))
+        finally:
+            connector_app.reset(app)
+            coord._state.clear()
+            coord._state.update(old_coord)
+            pr_review_connector._state["reviews"] = None
+
+    def test_studio_224_author_providers_reads_every_commit_on_the_exact_head(self):
+        class Client:
+            def __init__(self, head, logins):
+                self.head, self.logins = head, logins
+
+            def get(self, url, **kwargs):
+                if url.endswith("/commits"):
+                    return _Response([{"author": {"login": login}} for login in self.logins])
+                return _Response({"head": {"sha": self.head}})
+        with mock.patch.dict("os.environ", {"DIETER_GITHUB_TOKEN": "t"}):
+            mixed = Client(SHA, ["DrEaston", "claude", "DrEaston"])
+            self.assertEqual({"anthropic"}, pr_review_connector._author_providers(702, SHA, mixed))
+            self.assertEqual(set(), pr_review_connector._author_providers(702, SHA, Client(SHA, ["DrEaston"])))
+            self.assertIsNone(pr_review_connector._author_providers(702, SHA, Client(SHA2, ["claude"])))
+        with mock.patch.dict("os.environ", {"DIETER_GITHUB_TOKEN": ""}):
+            self.assertIsNone(pr_review_connector._author_providers(702, SHA, mixed))
 
 
 class Studio224ReviewLinkTests(_Setup):

@@ -14,6 +14,8 @@ from fastapi import APIRouter, Body, Header, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core import ui
+from core.coordination.pr_reviews import PRReviews
+from database import get_current_user_id
 
 from . import builds as chat_builds
 from .store import ChatStore, NotFound
@@ -346,6 +348,74 @@ def runner_probe(provider: str, x_dieter_build: str = Header("")):
     # dry_run_claim tells a new worker this Dieter understands X-Dieter-Dry-Run, so its preflight can try a claim
     # without taking a build; an older Dieter leaves it out and the worker skips that step.
     return {"ok": True, "slots_setting": builds().codex_slots_wanted(), "dry_run_claim": True}
+
+
+REVIEW_ROLES = {"openai": "codex", "codex": "codex", "anthropic": "claude"}
+REVIEW_SHARE_WINDOW = 7 * 24 * 3600  # the weekly allowance the 10% review share is measured against
+
+
+def _review_allowance(role):
+    """The provider's allowance readback for its review lane. Unknown for a provider without one, so it fails
+    closed; the review share is measured from what reviews actually used, never assumed to be 0."""
+    summary = builds().codex_allowance_summary(get_current_user_id()) if role == "codex" else {}
+    used = PRReviews(_setup["db"]).review_used_percent(role, time.time() - REVIEW_SHARE_WINDOW)
+    return {"availability": "current" if summary.get("current") else "unknown",
+            "remaining_percent": summary.get("remaining"),
+            "reserve_percent": summary.get("effective_reserve"),
+            "observed_at": summary.get("observed_at"),  # a review's usage counts only from a newer reading
+            "review_used_percent": used}
+
+
+def _review_role(provider, x_dieter_build):
+    if not chat_builds.token_ok(x_dieter_build):
+        return None, JSONResponse({"error": "Not allowed."}, status_code=401)
+    role = REVIEW_ROLES.get(provider)
+    if not role:
+        return None, JSONResponse({"error": "Unknown review provider."}, status_code=404)
+    return role, None
+
+
+@router.post("/chat/api/runners/{provider}/reviews/claim")
+def reviewer_claim(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """A provider's independent review lane; it is deliberately separate from runner_work and coding slots."""
+    role, refused = _review_role(provider, x_dieter_build)
+    if refused:
+        return refused
+    from core.coordination.pr_review_connector import _author_providers
+
+    return PRReviews(_setup["db"]).claim(role, body.get("worker_id"), _review_allowance(role),
+                                         authors=_author_providers)
+
+
+@router.post("/chat/api/runners/{provider}/reviews/renew")
+def reviewer_renew(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """Keep an owned review lease alive while the review agent runs (Studio #224, review 71)."""
+    role, refused = _review_role(provider, x_dieter_build)
+    if refused:
+        return refused
+    return {"renewed": PRReviews(_setup["db"]).renew(role, body.get("pr"), body.get("head_sha"),
+                                                     body.get("worker_id"), body.get("lease_token"))}
+
+
+@router.post("/chat/api/runners/{provider}/reviews/finish")
+def reviewer_finish(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """The review agent exited cleanly: it counts only if a review of that exact head was recorded."""
+    role, refused = _review_role(provider, x_dieter_build)
+    if refused:
+        return refused
+    return PRReviews(_setup["db"]).finish(role, body.get("pr"), body.get("head_sha"), body.get("worker_id"),
+                                          body.get("lease_token"), _review_allowance(role))
+
+
+@router.post("/chat/api/runners/{provider}/reviews/release")
+def reviewer_release(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
+    role, refused = _review_role(provider, x_dieter_build)
+    if refused:
+        return refused
+    released = PRReviews(_setup["db"]).release(role, body.get("pr"), body.get("head_sha"),
+                                                body.get("worker_id"), body.get("lease_token"),
+                                                body.get("error") or "", _review_allowance(role))
+    return {"released": released}
 
 
 @router.post("/chat/api/codex/probe")
