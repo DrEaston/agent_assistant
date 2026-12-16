@@ -52,6 +52,7 @@ REPO = os.environ.get("DIETER_REPO", "DrEaston/agent_assistant")
 HOME = Path(os.environ.get("DIETER_WORKER_HOME") or
             Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "Dieter")
 CLONE = HOME / "codex-clone"
+REVIEW_CLONE = HOME / "codex-review-clone"
 LOG = HOME / "codex-worker.log"
 INSTANCE_PORT = 47653  # localhost-only guard; a listening socket lives for the worker process's lifetime
 SCRIPT = ".github/scripts/dieter_chat.py"
@@ -172,6 +173,60 @@ def checkin(slot=None):
     note_slots_setting(got.get("slots_setting"))
     return (int(got["build"]) if got.get("build") else None), str(got.get("repo") or ""), \
         str(got.get("local_repo") or ""), str(got.get("attempt") or "")[:100]
+
+
+def review_api(action, body):
+    req = urllib.request.Request(f"{DIETER}/chat/api/runners/codex/reviews/{action}", method="POST",
+                                 data=json.dumps(body).encode(),
+                                 headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
+                                          "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as response:
+        return json.loads(response.read() or b"{}")
+
+
+def review_once(runner=None):
+    """Use the provider's independent review lease without occupying either coding slot."""
+    runner = runner or run
+    if not os.environ.get("DIETER_DEVICE_TOKEN"):
+        return False
+    claimed = review_api("claim", {"worker_id": worker_id() + "/review"})
+    task = claimed.get("task")
+    if not task:
+        return False
+    pr, head = int(task["pr"]), str(task["head_sha"])
+    prompt = f"""Independently review pull request #{pr} at exact head {head} in DrEaston/agent_assistant.
+Inspect the diff and relevant tests with gh. Do not edit, push, merge, or review another head. Use Dieter's
+pr_review_submit tool as role codex with worker_id {worker_id()}/review, verdict pass or fail, what you checked,
+and concise evidence-based notes. A pass means this exact head is safe and correct; report any finding as fail."""
+    try:
+        if not (REVIEW_CLONE / ".git").exists():
+            REVIEW_CLONE.parent.mkdir(parents=True, exist_ok=True)
+            cloned = runner(["git", "clone", f"https://github.com/{REPO}.git", str(REVIEW_CLONE)], HOME,
+                            timeout=10 * 60)
+            if cloned.returncode:
+                raise RuntimeError("review clone failed")
+        runner(["git", "fetch", "origin", "main"], REVIEW_CLONE, timeout=5 * 60)
+        result = runner(codex_command(REVIEW_CLONE), REVIEW_CLONE, input=prompt, timeout=14 * 60)
+        if result.returncode:
+            review_api("release", {"pr": pr, "head_sha": head, "worker_id": worker_id() + "/review",
+                                   "lease_token": task["lease_token"], "error": "review agent failed"})
+            log(f"review #{pr}: agent failed")
+        else:
+            log(f"review #{pr}: submitted")
+    except Exception as exc:
+        review_api("release", {"pr": pr, "head_sha": head, "worker_id": worker_id() + "/review",
+                               "lease_token": task["lease_token"], "error": type(exc).__name__})
+        log(f"review #{pr}: {type(exc).__name__}")
+    return True
+
+
+def review_loop(stop, pause=60):
+    while not stop.is_set():
+        try:
+            review_once()
+        except Exception as exc:
+            log(f"review check-in failed: {type(exc).__name__}")
+        stop.wait(pause)
 
 
 MODEL_LINE = re.compile(r"^\s*model:\s*([A-Za-z0-9][A-Za-z0-9._:/-]{0,59})\s*$", re.MULTILINE)
@@ -1053,6 +1108,8 @@ def main():
         log("worker already running; stopped duplicate")
         return
     slots = slot_count()
+    review_stop = threading.Event()
+    threading.Thread(target=review_loop, args=(review_stop,), daemon=True, name="codex-review").start()
     log("worker started" + (f" with {slots} slots" if slots > 1 else ""))
     last_alive = time.time()
     last_usage = 0.0

@@ -446,3 +446,25 @@ class CodexSlotWorkerTests(unittest.TestCase):
         self.assertIn("[int]$Slots = 1", text)
         self.assertIn("DIETER_CODEX_SLOTS", text)
         self.assertIn('"codex-worker-build-active*"', text)
+
+
+class Studio224ReviewWorkerTests(unittest.TestCase):
+    def test_studio_224_review_lane_runs_beside_coding_slots(self):
+        with tempfile.TemporaryDirectory() as folder:
+            clone = Path(folder) / "review"
+            calls = []
+
+            def runner(cmd, cwd, **kwargs):
+                calls.append((cmd, Path(cwd), kwargs))
+                if cmd[:2] == ["git", "clone"]:
+                    (clone / ".git").mkdir(parents=True)
+                return mock.Mock(returncode=0)
+
+            task = {"pr": 700, "head_sha": "a" * 40, "lease_token": "lease"}
+            with mock.patch.dict(os.environ, {"DIETER_DEVICE_TOKEN": "device"}), \
+                    mock.patch.object(worker, "REVIEW_CLONE", clone), \
+                    mock.patch.object(worker, "review_api", return_value={"task": task}), \
+                    mock.patch.object(worker, "active_build_exists", return_value=True):
+                self.assertTrue(worker.review_once(runner))
+            prompts = [entry[2].get("input", "") for entry in calls]
+            self.assertTrue(any("pull request #700" in prompt and "exact head" in prompt for prompt in prompts))

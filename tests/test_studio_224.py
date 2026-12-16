@@ -398,6 +398,59 @@ class Studio224FailedReviewRecoveryTests(unittest.TestCase):
         self.assertFalse(self.builds.report_eligible(self.report))
 
 
+class Studio224ReviewerCapacityTests(_Setup):
+    def allowance(self, **changes):
+        value = {"availability": "current", "remaining_percent": 70,
+                 "reserve_percent": 20, "review_used_percent": 0}
+        value.update(changes)
+        return value
+
+    def test_studio_224_review_claim_is_separate_atomic_and_provider_limited(self):
+        self.reviews.check(700, SHA, "high")
+        first = self.reviews.claim("duet", "reviewer-a", self.allowance())
+        self.assertEqual(700, first["task"]["pr"])
+        self.assertEqual("anthropic", first["task"]["provider"])
+        blocked = self.reviews.claim("claude", "reviewer-b", self.allowance())
+        self.assertIsNone(blocked["task"])
+        self.assertIn("already active", blocked["reason"])
+        self.assertFalse(self.reviews.claim("codex", "builder-provider", self.allowance())["task"])
+
+    def test_studio_224_review_claim_fails_closed_for_allowance_and_reserve(self):
+        self.reviews.check(700, SHA, "high")
+        cases = [
+            self.allowance(availability="stale"),
+            self.allowance(remaining_percent=20, reserve_percent=20),
+            self.allowance(review_used_percent=10),
+        ]
+        for number, allowance in enumerate(cases):
+            result = self.reviews.claim("duet", f"worker-{number}", allowance)
+            self.assertIsNone(result["task"])
+
+    def test_studio_224_review_lease_renews_recovers_and_expires_with_head(self):
+        now = [1000.0]
+        self.reviews.clock = lambda: now[0]
+        self.reviews.check(700, SHA, "high")
+        task = self.reviews.claim("duet", "reviewer-a", self.allowance())["task"]
+        self.assertTrue(self.reviews.renew("duet", 700, SHA, "reviewer-a", task["lease_token"]))
+        self.assertTrue(self.reviews.release("duet", 700, SHA, "reviewer-a", task["lease_token"], "runner failed"))
+        self.assertIn("backoff", self.reviews.claim("duet", "reviewer-b", self.allowance())["reason"])
+        now[0] += 61
+        recovered = self.reviews.claim("duet", "reviewer-b", self.allowance())["task"]
+        self.assertEqual(2, recovered["attempts"])
+        self.reviews.check(700, SHA2, "high")
+        now[0] += self.reviews.REVIEW_LEASE_SECONDS + 1
+        newest = self.reviews.claim("duet", "reviewer-c", self.allowance())["task"]
+        self.assertEqual(SHA2, newest["head_sha"])
+
+    def test_studio_224_capacity_is_visible_without_counting_coding_slots(self):
+        self.reviews.check(700, SHA, "high")
+        self.reviews.claim("duet", "reviewer-a", self.allowance())
+        visible = self.reviews.capacity("duet")
+        self.assertEqual(1, visible["waiting"])
+        self.assertEqual("reviewer-a", visible["active"]["worker_id"])
+        self.assertEqual(10, visible["share_percent"])
+
+
 class Studio224ReviewLinkTests(_Setup):
     """ChatGPT's review of PR #526 was filed on #217: a released #217 build's reason said "PR #526"."""
 

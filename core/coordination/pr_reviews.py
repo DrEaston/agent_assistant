@@ -8,6 +8,7 @@ workflow asks /chat/api/pr-merge-check (phase 3). Tables are made on first use a
 
 import json
 import re
+import secrets
 import sqlite3
 import time
 
@@ -59,6 +60,20 @@ CREATE TABLE IF NOT EXISTS dieter_pr_builder_heads (
     created_at REAL,
     PRIMARY KEY (pr, head_sha)
 );
+CREATE TABLE IF NOT EXISTS dieter_pr_review_tasks (
+    pr INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    worker_id TEXT DEFAULT '',
+    lease_token TEXT DEFAULT '',
+    lease_until REAL DEFAULT 0,
+    attempts INTEGER DEFAULT 0,
+    retry_after REAL DEFAULT 0,
+    last_error TEXT DEFAULT '',
+    created_at REAL,
+    updated_at REAL,
+    PRIMARY KEY (pr, head_sha, provider)
+);
 """
 
 
@@ -84,6 +99,10 @@ def _text(value, limit):
 
 
 class PRReviews:
+    REVIEW_LEASE_SECONDS = 15 * 60
+    REVIEW_SHARE_PERCENT = 10
+    REVIEW_MAX_ATTEMPTS = 3
+
     def __init__(self, db, clock=None):
         self.db = db
         self.clock = clock or (lambda: time.time())
@@ -261,6 +280,10 @@ class PRReviews:
             "builder_provider, verdict, checked, notes, report_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (pr, sha, reviewer_role, _text(reviewer_id, 100), reviewer_provider, builder_provider, verdict,
              json.dumps(checked), notes, report_id, self.clock()))
+        self._conn().execute(
+            "UPDATE dieter_pr_review_tasks SET lease_until=0,worker_id='',lease_token='',updated_at=? "
+            "WHERE pr=? AND head_sha=? AND provider=?",
+            (self.clock(), pr, sha, reviewer_provider))
         self.db._commit()
         review_id = cur.lastrowid
         if verdict == "fail":
@@ -343,3 +366,110 @@ class PRReviews:
             out.append(dict(item, eligible_reviewers=eligible,
                             recommended_reviewer=eligible[0] if eligible else None))
         return out
+
+    def claim(self, reviewer_role, worker_id, allowance):
+        """Atomically lease review work independently of coding slots.
+
+        The adapter supplies the provider allowance readback. Unknown/stale readings, personal-reserve room,
+        and a review share already at 10% all fail closed.
+        """
+        role = str(reviewer_role or "").strip().lower()
+        if role not in ROLES:
+            raise Invalid(f"reviewer_role must be one of: {', '.join(ROLES)}.")
+        worker_id = _text(worker_id, 100)
+        if not worker_id:
+            raise Invalid("Claim with worker_id so the review lease is auditable.")
+        allowance = allowance or {}
+        if allowance.get("availability") != "current":
+            return {"task": None, "reason": "review allowance is unknown or stale"}
+        try:
+            remaining = float(allowance["remaining_percent"])
+            reserve = float(allowance.get("reserve_percent") or 0)
+            used = float(allowance.get("review_used_percent") or 0)
+        except (KeyError, TypeError, ValueError):
+            return {"task": None, "reason": "review allowance is unknown or stale"}
+        if remaining <= reserve:
+            return {"task": None, "reason": "the personal allowance reserve is protected"}
+        if used >= self.REVIEW_SHARE_PERCENT:
+            return {"task": None, "reason": "the 10% review allowance share is in use"}
+        provider, now = PROVIDERS[role], self.clock()
+        conn = self._conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            active = conn.execute(
+                "SELECT * FROM dieter_pr_review_tasks WHERE provider=? AND lease_until>? LIMIT 1",
+                (provider, now)).fetchone()
+            if active:
+                conn.rollback()
+                if active["worker_id"] == worker_id:
+                    return {"task": dict(active), "reason": "existing review lease"}
+                return {"task": None, "reason": "one reviewer is already active for this provider"}
+            eligible = next((item for item in self.queue(100) if role in item["may_review"]), None)
+            if not eligible:
+                conn.rollback()
+                return {"task": None, "reason": "no eligible independent review is waiting"}
+            row = conn.execute(
+                "SELECT * FROM dieter_pr_review_tasks WHERE pr=? AND head_sha=? AND provider=?",
+                (eligible["pr"], eligible["head_sha"], provider)).fetchone()
+            if row and (row["attempts"] >= self.REVIEW_MAX_ATTEMPTS or row["retry_after"] > now):
+                conn.rollback()
+                reason = "review retry limit reached" if row["attempts"] >= self.REVIEW_MAX_ATTEMPTS else "review retry backoff"
+                return {"task": None, "reason": reason}
+            token = secrets.token_urlsafe(24)
+            attempts = int(row["attempts"] or 0) + 1 if row else 1
+            conn.execute(
+                "INSERT INTO dieter_pr_review_tasks (pr,head_sha,provider,worker_id,lease_token,lease_until,attempts,"
+                "retry_after,last_error,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(pr,head_sha,provider) DO UPDATE SET worker_id=excluded.worker_id,"
+                "lease_token=excluded.lease_token,lease_until=excluded.lease_until,attempts=excluded.attempts,"
+                "updated_at=excluded.updated_at",
+                (eligible["pr"], eligible["head_sha"], provider, worker_id, token,
+                 now + self.REVIEW_LEASE_SECONDS, attempts, 0, "", now, now))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        task = dict(conn.execute("SELECT * FROM dieter_pr_review_tasks WHERE pr=? AND head_sha=? AND provider=?",
+                                 (eligible["pr"], eligible["head_sha"], provider)).fetchone())
+        return {"task": dict(task, risk_reasons=eligible["reasons"], report_id=eligible["report_id"]),
+                "reason": "review leased"}
+
+    def renew(self, reviewer_role, pr, head_sha, worker_id, lease_token):
+        provider, now = PROVIDERS.get(str(reviewer_role or "").lower()), self.clock()
+        if not provider:
+            return False
+        changed = self._conn().execute(
+            "UPDATE dieter_pr_review_tasks SET lease_until=?,updated_at=? WHERE pr=? AND head_sha=? AND provider=? "
+            "AND worker_id=? AND lease_token=? AND lease_until>?",
+            (now + self.REVIEW_LEASE_SECONDS, now, _pr(pr), _sha(head_sha), provider,
+             _text(worker_id, 100), str(lease_token or ""), now)).rowcount
+        if changed:
+            self.db._commit()
+        return bool(changed)
+
+    def release(self, reviewer_role, pr, head_sha, worker_id, lease_token, error=""):
+        """Release an owned task with bounded exponential backoff; exact-head changes naturally leave the queue."""
+        provider, now = PROVIDERS.get(str(reviewer_role or "").lower()), self.clock()
+        row = self._conn().execute(
+            "SELECT * FROM dieter_pr_review_tasks WHERE pr=? AND head_sha=? AND provider=? AND worker_id=? "
+            "AND lease_token=?", (_pr(pr), _sha(head_sha), provider, _text(worker_id, 100),
+                                  str(lease_token or ""))).fetchone()
+        if not row:
+            return False
+        backoff = min(60 * (2 ** max(0, int(row["attempts"]) - 1)), 15 * 60)
+        self._conn().execute(
+            "UPDATE dieter_pr_review_tasks SET worker_id='',lease_token='',lease_until=0,retry_after=?,last_error=?,"
+            "updated_at=? WHERE pr=? AND head_sha=? AND provider=?",
+            (now + backoff, _text(error, 300), now, _pr(pr), _sha(head_sha), provider))
+        self.db._commit()
+        return True
+
+    def capacity(self, reviewer_role):
+        provider, now = PROVIDERS.get(str(reviewer_role or "").lower()), self.clock()
+        active = self._conn().execute(
+            "SELECT pr,head_sha,worker_id,lease_until,attempts FROM dieter_pr_review_tasks "
+            "WHERE provider=? AND lease_until>? LIMIT 1", (provider, now)).fetchone() if provider else None
+        waiting = sum(1 for item in self.queue(100) if str(reviewer_role or "").lower() in item["may_review"])
+        return {"provider": provider, "waiting": waiting, "active": dict(active) if active else None,
+                "lease_minutes": self.REVIEW_LEASE_SECONDS // 60,
+                "share_percent": self.REVIEW_SHARE_PERCENT}

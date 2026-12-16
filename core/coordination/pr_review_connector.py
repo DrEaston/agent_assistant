@@ -101,6 +101,34 @@ def submit(args):
     return coord._call(run)
 
 
+def claim(args):
+    def run():
+        role = coord._acting_role(args)
+        return _reviews().claim(role, args.get("worker_id"), args.get("allowance"))
+    return coord._call(run)
+
+
+def renew(args):
+    def run():
+        role = coord._acting_role(args)
+        return {"renewed": _reviews().renew(role, args.get("pr"), args.get("head_sha"),
+                                            args.get("worker_id"), args.get("lease_token"))}
+    return coord._call(run)
+
+
+def release(args):
+    def run():
+        role = coord._acting_role(args)
+        return {"released": _reviews().release(role, args.get("pr"), args.get("head_sha"),
+                                                args.get("worker_id"), args.get("lease_token"),
+                                                args.get("error") or "")}
+    return coord._call(run)
+
+
+def capacity(args):
+    return coord._call(lambda: _reviews().capacity(coord._acting_role(args)))
+
+
 def tools():
     return ToolSet("pr_review", [
         Tool("pr_review_register_builder", "Register a pull request's builder",
@@ -126,4 +154,24 @@ def tools():
               "verdict": {"type": "string", "enum": list(VERDICTS)}, "checked": STRINGS,
               "notes": {"type": "string"}, "worker_id": {"type": "string"}},
              ("pr", "head_sha", "verdict", "checked", "notes")),
+        Tool("pr_review_claim", "Claim independent review work",
+             "Lease one eligible cross-provider review for 15 minutes without consuming a coding slot. The caller "
+             "must provide its current allowance readback; unknown, stale, reserve-bound, or exhausted review-share "
+             "readings fail closed.", claim,
+             {"role": ROLE, "worker_id": {"type": "string"}, "allowance": {"type": "object"}},
+             ("worker_id", "allowance")),
+        Tool("pr_review_renew", "Renew a review lease",
+             "Renew only the exact review task, worker and lease token currently held.", renew,
+             {"role": ROLE, "pr": {"type": "integer"}, "head_sha": {"type": "string"},
+              "worker_id": {"type": "string"}, "lease_token": {"type": "string"}},
+             ("pr", "head_sha", "worker_id", "lease_token")),
+        Tool("pr_review_release", "Release failed review work",
+             "Return an owned review task to its bounded retry backoff without weakening provider or head checks.",
+             release, {"role": ROLE, "pr": {"type": "integer"}, "head_sha": {"type": "string"},
+                       "worker_id": {"type": "string"}, "lease_token": {"type": "string"},
+                       "error": {"type": "string"}},
+             ("pr", "head_sha", "worker_id", "lease_token")),
+        Tool("pr_review_capacity", "Review lane capacity",
+             "Show waiting work, the active provider lease, and the configured lease/share limits.", capacity,
+             {"role": ROLE}, read_only=True),
     ])

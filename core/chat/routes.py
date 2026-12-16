@@ -14,6 +14,8 @@ from fastapi import APIRouter, Body, Header, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core import ui
+from core.coordination.pr_reviews import PRReviews
+from database import get_current_user_id
 
 from . import builds as chat_builds
 from .store import ChatStore, NotFound
@@ -346,6 +348,35 @@ def runner_probe(provider: str, x_dieter_build: str = Header("")):
     # dry_run_claim tells a new worker this Dieter understands X-Dieter-Dry-Run, so its preflight can try a claim
     # without taking a build; an older Dieter leaves it out and the worker skips that step.
     return {"ok": True, "slots_setting": builds().codex_slots_wanted(), "dry_run_claim": True}
+
+
+@router.post("/chat/api/runners/{provider}/reviews/claim")
+def reviewer_claim(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """A provider's independent review lane; it is deliberately separate from runner_work and coding slots."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    role = {"openai": "codex", "codex": "codex", "anthropic": "claude"}.get(provider)
+    if not role:
+        return JSONResponse({"error": "Unknown review provider."}, status_code=404)
+    summary = builds().codex_allowance_summary(get_current_user_id()) if role == "codex" else {}
+    allowance = {"availability": "current" if summary.get("current") else "unknown",
+                 "remaining_percent": summary.get("remaining"),
+                 "reserve_percent": summary.get("effective_reserve"),
+                 "review_used_percent": 0}
+    return PRReviews(_setup["db"]).claim(role, body.get("worker_id"), allowance)
+
+
+@router.post("/chat/api/runners/{provider}/reviews/release")
+def reviewer_release(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    role = {"openai": "codex", "codex": "codex", "anthropic": "claude"}.get(provider)
+    if not role:
+        return JSONResponse({"error": "Unknown review provider."}, status_code=404)
+    released = PRReviews(_setup["db"]).release(role, body.get("pr"), body.get("head_sha"),
+                                                body.get("worker_id"), body.get("lease_token"),
+                                                body.get("error") or "")
+    return {"released": released}
 
 
 @router.post("/chat/api/codex/probe")
