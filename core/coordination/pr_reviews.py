@@ -8,6 +8,7 @@ workflow asks /chat/api/pr-merge-check (phase 3). Tables are made on first use a
 
 import json
 import re
+import secrets
 import sqlite3
 import time
 
@@ -59,6 +60,20 @@ CREATE TABLE IF NOT EXISTS dieter_pr_builder_heads (
     created_at REAL,
     PRIMARY KEY (pr, head_sha)
 );
+CREATE TABLE IF NOT EXISTS dieter_pr_review_tasks (
+    pr INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    worker_id TEXT DEFAULT '',
+    lease_token TEXT DEFAULT '',
+    lease_until REAL DEFAULT 0,
+    attempts INTEGER DEFAULT 0,
+    retry_after REAL DEFAULT 0,
+    last_error TEXT DEFAULT '',
+    created_at REAL,
+    updated_at REAL,
+    PRIMARY KEY (pr, head_sha, provider)
+);
 """
 
 
@@ -84,6 +99,13 @@ def _text(value, limit):
 
 
 class PRReviews:
+    REVIEW_LEASE_SECONDS = 15 * 60
+    REVIEW_SHARE_PERCENT = 10
+    REVIEW_MAX_ATTEMPTS = 3
+    # Held against the review share from claim until a newer allowance reading shows what the review really used
+    # (ChatGPT, review of 38ee6ba): a review that fails, times out or ends on the same cached reading keeps this charge.
+    REVIEW_ESTIMATE_PERCENT = 2.0
+
     def __init__(self, db, clock=None):
         self.db = db
         self.clock = clock or (lambda: time.time())
@@ -98,17 +120,30 @@ class PRReviews:
                 conn.execute("ALTER TABLE dieter_pr_risk ADD COLUMN diff_fingerprint TEXT DEFAULT ''")
             if "parents" not in columns:
                 conn.execute("ALTER TABLE dieter_pr_risk ADD COLUMN parents TEXT DEFAULT '[]'")
+            task_columns = {row[1] for row in conn.execute("PRAGMA table_info(dieter_pr_review_tasks)")}
+            if "start_remaining" not in task_columns:  # allowance reading at claim, for the review share
+                conn.execute("ALTER TABLE dieter_pr_review_tasks ADD COLUMN start_remaining REAL")
+            if "used_percent" not in task_columns:
+                conn.execute("ALTER TABLE dieter_pr_review_tasks ADD COLUMN used_percent REAL DEFAULT 0")
+            if "start_observed_at" not in task_columns:  # when the reading at claim was taken
+                conn.execute("ALTER TABLE dieter_pr_review_tasks ADD COLUMN start_observed_at REAL")
+            if "reserved_percent" not in task_columns:  # the estimate held while a review runs, until settled
+                conn.execute("ALTER TABLE dieter_pr_review_tasks ADD COLUMN reserved_percent REAL DEFAULT 0")
             conn.commit()
             self._ready_conn = conn
         return conn
 
     def builder(self, pr, head_sha=None):
-        """(builder_lane, report_id) of the latest build that opened this pull request, or ('', None). A build that
-        failed or was released only names the pull request when no other build does: PR #526's review landed on
-        #217 because a released #217 build's reason mentioned it."""
+        """(builder_lane, report_id) of the build that opened this pull request, or ('', None).
+
+        The earliest build that names the pull request wins, so a later build that only names it (Codex build 782
+        named #590 but pushed nothing) can't flip who built it (Studio #224). A build that failed or was released
+        only counts when no other build names the pull request: PR #526's review landed on #217 because a released
+        #217 build's reason mentioned it. Without a build, a registration for this exact head counts, or one
+        carried across conflict-free merges of main (#565 and #569 after Update branch)."""
         pr = _pr(pr)
         row = None
-        for order in ("status='failed', id DESC", "id DESC"):  # the second for a build table without a status
+        for order in ("status='failed', id", "id"):  # the second for a build table without a status
             try:
                 row = self._conn().execute(
                     f"SELECT builder_lane, report_id FROM dieter_chat_builds WHERE pull_request=? ORDER BY {order} "
@@ -117,11 +152,33 @@ class PRReviews:
             except sqlite3.OperationalError:  # build tables not made yet (a fresh database)
                 continue
         if not row:
-            registered = self._conn().execute(
-                "SELECT builder_lane, report_id FROM dieter_pr_builder_heads WHERE pr=? AND head_sha=?",
-                (pr, _sha(head_sha))).fetchone() if head_sha else None
+            registered = self._registration(pr, _sha(head_sha)) if head_sha else None
             return (str(registered["builder_lane"] or ""), registered["report_id"]) if registered else ("", None)
         return str(row["builder_lane"] or ""), row["report_id"]
+
+    def _registration(self, pr, head_sha, parents=None, fingerprint=None, depth=0):
+        """The registration for this exact head, or one carried from a parent when this head is a merge of main
+        that leaves the pull request's own diff unchanged (same diff fingerprint). Any other new head needs fresh
+        evidence."""
+        conn = self._conn()
+        exact = conn.execute("SELECT builder_lane, report_id FROM dieter_pr_builder_heads WHERE pr=? AND head_sha=?",
+                             (pr, head_sha)).fetchone()
+        if exact or depth >= 5:
+            return exact
+        if parents is None or fingerprint is None:
+            record = self.risk(pr, head_sha)
+            if not record:
+                return None
+            parents, fingerprint = record.get("parents") or [], record.get("diff_fingerprint") or ""
+        if not fingerprint or len(parents) < 2:
+            return None
+        for parent in parents:
+            record = self.risk(pr, parent)
+            if record and record.get("diff_fingerprint") == fingerprint:
+                carried = self._registration(pr, parent, record.get("parents") or [], fingerprint, depth + 1)
+                if carried:
+                    return carried
+        return None
 
     def register_builder(self, pr, head_sha, builder_role, builder_id, report_id=None, evidence_provider=""):
         """Link an out-of-band pull request to the authenticated agent that opened it.
@@ -207,6 +264,10 @@ class PRReviews:
             raise Invalid("diff_fingerprint must be a SHA-256 hex digest.")
         parents = [_sha(item) for item in (parents or [])[:3]]
         lane, report_id = self.builder(pr, sha)
+        if not lane:
+            carried = self._registration(pr, sha, parents, fingerprint)
+            if carried:
+                lane, report_id = str(carried["builder_lane"] or ""), carried["report_id"]
         before = self._conn().execute("SELECT risk FROM dieter_pr_risk WHERE pr=? ORDER BY created_at DESC LIMIT 1",
                                       (pr,)).fetchone()
         self._conn().execute(
@@ -227,8 +288,10 @@ class PRReviews:
         rows = self._conn().execute(sql + " ORDER BY id", args).fetchall()
         return [dict(row, checked=json.loads(row["checked"] or "[]")) for row in rows]
 
-    def submit(self, pr, sha, reviewer_role, verdict, checked, notes, reviewer_id=""):
-        """An independent review of one head commit. A reviewer from the builder's provider is refused. A failing
+    def submit(self, pr, sha, reviewer_role, verdict, checked, notes, reviewer_id="", author_providers=None):
+        """An independent review of one head commit. A reviewer from the builder's provider is refused, and so is
+        one from any provider whose GitHub account wrote a commit on the pull request (author_providers): a pull
+        request written by two companies has no independent reviewer among them, so it fails closed. A failing
         review writes why on the report and tells the builder's role."""
         pr, sha = _pr(pr), _sha(sha)
         reviewer_role = str(reviewer_role or "").strip().lower()
@@ -256,11 +319,18 @@ class PRReviews:
         if builder_provider and builder_provider == reviewer_provider:
             raise Refused(f"Pull request #{pr} was built by {lane} ({builder_provider}); a review must come from a "
                           f"different provider than {reviewer_provider}.")
+        if author_providers is not None and reviewer_provider in set(author_providers):
+            raise Refused(f"Pull request #{pr} has commits written by {reviewer_provider}, so a {reviewer_provider} "
+                          "review isn't independent. With commits from more than one company it needs a reviewer "
+                          "from a company that wrote none of it.")
         cur = self._conn().execute(
             "INSERT INTO dieter_pr_reviews (pr, head_sha, reviewer_role, reviewer_id, reviewer_provider, "
             "builder_provider, verdict, checked, notes, report_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (pr, sha, reviewer_role, _text(reviewer_id, 100), reviewer_provider, builder_provider, verdict,
              json.dumps(checked), notes, report_id, self.clock()))
+        self._conn().execute(
+            "UPDATE dieter_pr_review_tasks SET lease_until=0,updated_at=? WHERE pr=? AND head_sha=? AND provider=?",
+            (self.clock(), pr, sha, reviewer_provider))
         self.db._commit()
         review_id = cur.lastrowid
         if verdict == "fail":
@@ -343,3 +413,211 @@ class PRReviews:
             out.append(dict(item, eligible_reviewers=eligible,
                             recommended_reviewer=eligible[0] if eligible else None))
         return out
+
+    def claim(self, reviewer_role, worker_id, allowance, authors=None):
+        """Atomically lease review work independently of coding slots.
+
+        The adapter supplies the provider allowance readback. Unknown/stale readings, personal-reserve room,
+        and a review share already at 10% all fail closed, counting the estimate this review would hold. authors,
+        when given, reads which providers wrote a pull request's commits (pr_review_connector._author_providers): a
+        head whose authorship can't be read, or that this provider wrote part of, is skipped without counting an
+        attempt, since submit would refuse its review.
+        """
+        role = str(reviewer_role or "").strip().lower()
+        if role not in ROLES:
+            raise Invalid(f"reviewer_role must be one of: {', '.join(ROLES)}.")
+        worker_id = _text(worker_id, 100)
+        if not worker_id:
+            raise Invalid("Claim with worker_id so the review lease is auditable.")
+        allowance = allowance or {}
+        if allowance.get("availability") != "current":
+            return {"task": None, "reason": "review allowance is unknown or stale"}
+        try:
+            remaining = float(allowance["remaining_percent"])
+            reserve = float(allowance.get("reserve_percent") or 0)
+            used = float(allowance.get("review_used_percent") or 0)
+            observed_at = float(allowance.get("observed_at") or 0) or None
+        except (KeyError, TypeError, ValueError):
+            return {"task": None, "reason": "review allowance is unknown or stale"}
+        estimate = self.REVIEW_ESTIMATE_PERCENT
+        if remaining - estimate <= reserve:
+            return {"task": None, "reason": "the personal allowance reserve is protected"}
+        if used + estimate > self.REVIEW_SHARE_PERCENT:
+            return {"task": None, "reason": "the 10% review allowance share is in use"}
+        provider, now = PROVIDERS[role], self.clock()
+        candidates, skipped = [], []
+        busy = self._conn().execute("SELECT 1 FROM dieter_pr_review_tasks WHERE provider=? AND lease_until>? LIMIT 1",
+                                    (provider, now)).fetchone()
+        # GitHub is read here, before the write lock is taken, and only until the first head this role may take; the
+        # locked pass below checks the lease and backoff again.
+        for item in ([] if busy else self.queue(100)):
+            if role not in item["may_review"]:
+                continue
+            if authors is not None:
+                task = self._conn().execute(
+                    "SELECT attempts, retry_after FROM dieter_pr_review_tasks WHERE pr=? AND head_sha=? AND provider=?",
+                    (item["pr"], item["head_sha"], provider)).fetchone()
+                if task and (task["attempts"] >= self.REVIEW_MAX_ATTEMPTS or task["retry_after"] > now):
+                    candidates.append(item)  # the locked pass names why it's skipped
+                    continue
+                written_by = authors(item["pr"], item["head_sha"])
+                if written_by is None:
+                    skipped.append(f"#{item['pr']}: couldn't read who wrote its commits")
+                    continue
+                if provider in written_by:
+                    skipped.append(f"#{item['pr']}: {provider} wrote part of it")
+                    continue
+                candidates.append(item)
+                break
+            candidates.append(item)
+        conn = self._conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            active = conn.execute(
+                "SELECT * FROM dieter_pr_review_tasks WHERE provider=? AND lease_until>? LIMIT 1",
+                (provider, now)).fetchone()
+            if active:
+                conn.rollback()
+                if active["worker_id"] == worker_id:
+                    return {"task": dict(active), "reason": "existing review lease"}
+                return {"task": None, "reason": "one reviewer is already active for this provider"}
+            eligible, row = None, None
+            for item in candidates:  # skip a head in backoff or at its retry limit; offer the next one
+                task = conn.execute(
+                    "SELECT * FROM dieter_pr_review_tasks WHERE pr=? AND head_sha=? AND provider=?",
+                    (item["pr"], item["head_sha"], provider)).fetchone()
+                if task and task["attempts"] >= self.REVIEW_MAX_ATTEMPTS:
+                    skipped.append(f"#{item['pr']}: review retry limit reached")
+                elif task and task["retry_after"] > now:
+                    skipped.append(f"#{item['pr']}: review retry backoff")
+                else:
+                    eligible, row = item, task
+                    break
+            if not eligible:
+                conn.rollback()
+                if skipped:
+                    return {"task": None, "reason": "; ".join(skipped), "skipped": skipped}
+                return {"task": None, "reason": "no eligible independent review is waiting"}
+            token = secrets.token_urlsafe(24)
+            attempts = int(row["attempts"] or 0) + 1 if row else 1
+            conn.execute(
+                "INSERT INTO dieter_pr_review_tasks (pr,head_sha,provider,worker_id,lease_token,lease_until,attempts,"
+                "retry_after,last_error,created_at,updated_at,start_remaining,start_observed_at,reserved_percent) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(pr,head_sha,provider) DO UPDATE SET worker_id=excluded.worker_id,"
+                "lease_token=excluded.lease_token,lease_until=excluded.lease_until,attempts=excluded.attempts,"
+                "updated_at=excluded.updated_at,start_remaining=excluded.start_remaining,"
+                "start_observed_at=excluded.start_observed_at,"
+                # an earlier attempt that was never settled (its worker vanished) keeps its estimate as spent
+                "used_percent=COALESCE(dieter_pr_review_tasks.used_percent,0)"
+                "+COALESCE(dieter_pr_review_tasks.reserved_percent,0),reserved_percent=excluded.reserved_percent",
+                (eligible["pr"], eligible["head_sha"], provider, worker_id, token,
+                 now + self.REVIEW_LEASE_SECONDS, attempts, 0, "", now, now, remaining, observed_at,
+                 self.REVIEW_ESTIMATE_PERCENT))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        task = dict(conn.execute("SELECT * FROM dieter_pr_review_tasks WHERE pr=? AND head_sha=? AND provider=?",
+                                 (eligible["pr"], eligible["head_sha"], provider)).fetchone())
+        return {"task": dict(task, risk_reasons=eligible["reasons"], report_id=eligible["report_id"]),
+                "reason": "review leased"}
+
+    def renew(self, reviewer_role, pr, head_sha, worker_id, lease_token):
+        provider, now = PROVIDERS.get(str(reviewer_role or "").lower()), self.clock()
+        if not provider:
+            return False
+        changed = self._conn().execute(
+            "UPDATE dieter_pr_review_tasks SET lease_until=?,updated_at=? WHERE pr=? AND head_sha=? AND provider=? "
+            "AND worker_id=? AND lease_token=? AND lease_until>?",
+            (now + self.REVIEW_LEASE_SECONDS, now, _pr(pr), _sha(head_sha), provider,
+             _text(worker_id, 100), str(lease_token or ""), now)).rowcount
+        if changed:
+            self.db._commit()
+        return bool(changed)
+
+    def release(self, reviewer_role, pr, head_sha, worker_id, lease_token, error="", allowance=None):
+        """Release an owned task with bounded exponential backoff; exact-head changes naturally leave the queue. A
+        failed or timed-out review still used allowance, so it is settled against the share like a finished one."""
+        provider, now = PROVIDERS.get(str(reviewer_role or "").lower()), self.clock()
+        row = self._conn().execute(
+            "SELECT * FROM dieter_pr_review_tasks WHERE pr=? AND head_sha=? AND provider=? AND worker_id=? "
+            "AND lease_token=?", (_pr(pr), _sha(head_sha), provider, _text(worker_id, 100),
+                                  str(lease_token or ""))).fetchone()
+        if not row:
+            return False
+        self._settle(row, allowance)
+        backoff = min(60 * (2 ** max(0, int(row["attempts"]) - 1)), 15 * 60)
+        self._conn().execute(
+            "UPDATE dieter_pr_review_tasks SET worker_id='',lease_token='',lease_until=0,retry_after=?,last_error=?,"
+            "updated_at=? WHERE pr=? AND head_sha=? AND provider=?",
+            (now + backoff, _text(error, 300), now, _pr(pr), _sha(head_sha), provider))
+        self.db._commit()
+        return True
+
+    def finish(self, reviewer_role, pr, head_sha, worker_id, lease_token, allowance=None):
+        """A review agent exited cleanly. It counts only when a review of this exact head from this provider was
+        recorded; otherwise the task goes back with backoff, as a failure would. Either way its usage is settled
+        against the review share (_settle)."""
+        provider, now = PROVIDERS.get(str(reviewer_role or "").lower()), self.clock()
+        if not provider:
+            return {"recorded": False, "released": False}
+        pr, head_sha = _pr(pr), _sha(head_sha)
+        row = self._conn().execute(
+            "SELECT * FROM dieter_pr_review_tasks WHERE pr=? AND head_sha=? AND provider=? AND worker_id=? "
+            "AND lease_token=?", (pr, head_sha, provider, _text(worker_id, 100), str(lease_token or ""))).fetchone()
+        if not row:
+            return {"recorded": False, "released": False}
+        self._settle(row, allowance)
+        recorded = any(item["reviewer_provider"] == provider for item in self.reviews(pr, head_sha))
+        if recorded:
+            return {"recorded": True, "released": False}
+        released = self.release(reviewer_role, pr, head_sha, worker_id, lease_token,
+                                "review agent exited without recording a review")
+        return {"recorded": False, "released": released}
+
+    def _settle(self, row, allowance=None):
+        """Turn a running review's held estimate into what it used. Only an allowance reading taken after the claim's
+        reading can show that; the drop it shows counts (it also includes coding slots running alongside, so it errs
+        high). With no newer reading (the same cached reading, unknown or stale) the estimate stays as the charge, so
+        a review is never counted as free."""
+        if row["start_remaining"] is None and not (row["reserved_percent"] or 0):
+            return 0.0  # already settled
+        allowance = allowance or {}
+        charge = float(row["reserved_percent"] or 0) or self.REVIEW_ESTIMATE_PERCENT
+        try:
+            observed = float(allowance.get("observed_at") or 0)
+            fresher = (allowance.get("availability") == "current" and row["start_remaining"] is not None
+                       and row["start_observed_at"] is not None and observed > float(row["start_observed_at"]))
+            if fresher:
+                charge = max(0.0, float(row["start_remaining"]) - float(allowance["remaining_percent"]))
+        except (KeyError, TypeError, ValueError):
+            pass
+        self._conn().execute(
+            "UPDATE dieter_pr_review_tasks SET used_percent=COALESCE(used_percent,0)+?,reserved_percent=0,"
+            "start_remaining=NULL,start_observed_at=NULL,updated_at=? WHERE pr=? AND head_sha=? AND provider=?",
+            (charge, self.clock(), row["pr"], row["head_sha"], row["provider"]))
+        self.db._commit()
+        return charge
+
+    def review_used_percent(self, reviewer_role, since):
+        """Share of the provider's allowance spent on reviews since a time (the allowance window's start), counting
+        the estimate held by reviews that are running or were never settled."""
+        provider = PROVIDERS.get(str(reviewer_role or "").lower())
+        if not provider:
+            return 0.0
+        row = self._conn().execute(
+            "SELECT COALESCE(SUM(COALESCE(used_percent,0)+COALESCE(reserved_percent,0)),0) AS used "
+            "FROM dieter_pr_review_tasks WHERE provider=? AND updated_at>=?",
+            (provider, float(since or 0))).fetchone()
+        return float(row["used"] or 0)
+
+    def capacity(self, reviewer_role):
+        provider, now = PROVIDERS.get(str(reviewer_role or "").lower()), self.clock()
+        active = self._conn().execute(
+            "SELECT pr,head_sha,worker_id,lease_until,attempts FROM dieter_pr_review_tasks "
+            "WHERE provider=? AND lease_until>? LIMIT 1", (provider, now)).fetchone() if provider else None
+        waiting = sum(1 for item in self.queue(100) if str(reviewer_role or "").lower() in item["may_review"])
+        return {"provider": provider, "waiting": waiting, "active": dict(active) if active else None,
+                "lease_minutes": self.REVIEW_LEASE_SECONDS // 60,
+                "share_percent": self.REVIEW_SHARE_PERCENT}

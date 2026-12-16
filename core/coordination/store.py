@@ -55,6 +55,10 @@ CURTIS_ONLY = re.compile(
     r"\b(spend\w*|money|paid|pay\w*|cost\w*|budget|credit\w*|delet\w*|remov\w*|appearance|looks?|design|"
     r"direction\w*|approv\w*|secret\w*|cloud settings?)\b", re.IGNORECASE)
 
+def human_action_key(message_id):
+    return f"coord-human:{int(message_id)}"
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS coord_policies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -171,6 +175,9 @@ class CoordinationStore:
                 "last_delivered_at": "REAL",
                 "delivery_count": "INTEGER NOT NULL DEFAULT 0",
                 "curtis_notified_at": "REAL",
+                # Studio #250: an escalation only Curtis can clear says what he must do and why the agents can't.
+                "human_action": "TEXT DEFAULT ''",
+                "human_reason": "TEXT DEFAULT ''",
             }.items():
                 if name not in columns:
                     conn.execute(f"ALTER TABLE coord_messages ADD COLUMN {name} {declaration}")
@@ -263,10 +270,18 @@ class CoordinationStore:
                                         (int(message_id), user)).fetchone())
 
     def post(self, sender_role, recipient_role, kind, title, body="", severity="medium", evidence=None,
-             related_report_id=None, dedup_key="", sender_id=""):
+             related_report_id=None, dedup_key="", sender_id="", human_action="", human_reason=""):
         """Post a finding, message or escalation. Returns (message, created). Posting again with the same dedup key
         (per sender role) returns the first message and creates nothing; without a key, one is made from the
-        content so an identical retry is still a no-op."""
+        content so an identical retry is still a no-op. human_action and human_reason (Studio #250): an escalation
+        only Curtis can clear names exactly what he must do and why the agents can't; it goes on his To do until
+        it's verified recovered. Everything else stays the agents' to recover."""
+        human_action, human_reason = _clean(human_action, 300), _clean(human_reason, 500)
+        if human_action or human_reason:
+            if str(kind or "").strip().lower() != "escalation":
+                raise Invalid("Only an escalation can ask Curtis to act.")
+            if not (human_action and human_reason):
+                raise Invalid("Say both what Curtis must do and why the agents can't do it.")
         sender_role = _role(sender_role)
         recipient_role = _role(recipient_role, RECIPIENTS)
         kind = _role(kind, KINDS)
@@ -289,10 +304,11 @@ class CoordinationStore:
         backup = next(role for role in BACKUP_ORDER if role != owner)
         cur = conn.execute(
             "INSERT OR IGNORE INTO coord_messages (user_id,sender_role,sender_id,recipient_role,kind,severity,title,"
-            "body,evidence,related_report_id,dedup_key,status,owner_role,backup_role,created_at,updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "body,evidence,related_report_id,dedup_key,status,owner_role,backup_role,created_at,updated_at,"
+            "human_action,human_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (user, sender_role, sender_id, recipient_role, kind, severity, title, body, json.dumps(evidence),
-             int(related_report_id) if related_report_id else None, dedup_key, status, owner, backup, now, now))
+             int(related_report_id) if related_report_id else None, dedup_key, status, owner, backup, now, now,
+             human_action, human_reason))
         if not cur.rowcount:  # a concurrent retry won the race
             self.db._commit()
             return self._shape(conn.execute(
@@ -516,6 +532,37 @@ class CoordinationStore:
             "SELECT id FROM coord_messages WHERE user_id=? AND curtis_notified_at IS NOT NULL "
             "AND status NOT IN ('open','owner_named')", (self._user(),)).fetchall()
         return [f"coord-unanswered:{row['id']}" for row in rows]
+
+    def incidents(self, limit=20):
+        """Open system incidents for Studio's Now (Studio #250): escalations still being recovered, and messages
+        nobody answered after redelivery. Newest first, each with its latest event note."""
+        conn, user = self._conn(), self._user()
+        rows = conn.execute(
+            "SELECT * FROM coord_messages WHERE user_id=? AND ((kind='escalation' AND status IN "
+            "('detected','owner_named','acknowledged','recovering','blocked')) OR (curtis_notified_at IS NOT NULL "
+            "AND status IN ('open','owner_named'))) ORDER BY id DESC LIMIT ?", (user, int(limit))).fetchall()
+        out = []
+        for row in rows:
+            item = self._shape(row)
+            last = conn.execute("SELECT note FROM coord_message_events WHERE message_id=? AND note != '' "
+                                "ORDER BY id DESC LIMIT 1", (item["id"],)).fetchone()
+            item["latest_note"] = last["note"] if last else ""
+            out.append(item)
+        return out
+
+    def human_actions(self):
+        """Escalations that ask Curtis to act and aren't verified recovered yet (Studio #250)."""
+        rows = self._conn().execute(
+            "SELECT * FROM coord_messages WHERE user_id=? AND kind='escalation' AND human_action != '' "
+            "AND status NOT IN ('verified','closed') ORDER BY id", (self._user(),)).fetchall()
+        return [self._shape(row) for row in rows]
+
+    def recovered_human_action_keys(self):
+        """To-do keys of human-action escalations now verified or closed: they leave his list."""
+        rows = self._conn().execute(
+            "SELECT id FROM coord_messages WHERE user_id=? AND kind='escalation' AND human_action != '' "
+            "AND status IN ('verified','closed')", (self._user(),)).fetchall()
+        return [human_action_key(row["id"]) for row in rows]
 
     def mark_read(self, role, worker_id, up_to_id):
         """Move the cursor forward to up_to_id (never back)."""

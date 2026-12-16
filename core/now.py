@@ -118,7 +118,7 @@ def projected_work(reports, running, duration_estimates=None):
 
 
 def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away=(), sessions=(), completed=(),
-              reports=(), duration_estimates=None, duration_samples=None, now=None):
+              reports=(), duration_estimates=None, duration_samples=None, waits=None, now=None):
     """The three sections. builds: running Chat builds; for_you: For you items; questions: the Board's open
     questions ([{project_id, project, question, since}]); startables: add_startable items; away: projects whose
     work lives on his PC and have a next action ([{id, name, next, lives_label}]): Claude's builds can't reach them."""
@@ -162,7 +162,7 @@ def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away
 
     claude_running = sum(1 for r in running if r.get("runner") == "Claude")
     backlog = core_backlog.build(list(reports), running_reports, duration_samples,
-                                 {"claude": max(3 - claude_running, 0), "codex": 1 if not any(r.get("runner") == "Codex" for r in running) else 0})
+                                 {"claude": max(3 - claude_running, 0), "codex": 1 if not any(r.get("runner") == "Codex" for r in running) else 0}, waits)
     return {"running": running, "projection": projection, "backlog": backlog, "needs": needs, "needs_summary": _minutes_text(needs) if needs else "",
             "ready": ready, "runs": list(runs), "pulls": [dict(p) for p in pulls],
             "away": [dict(a) for a in away], "done": done}

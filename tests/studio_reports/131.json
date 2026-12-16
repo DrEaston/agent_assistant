@@ -5,6 +5,6 @@
     "tests.test_always_on.AlwaysOnTests.test_studio_131_warns_after_two_idle_hours_with_skip_reasons",
     "tests.test_runner_handoff.RunnerHandoffTests.test_studio_131_a_new_note_or_reopen_wakes_an_empty_report",
     "tests.test_runner_handoff.RunnerHandoffTests.test_studio_131_stale_stop_and_ready_next_phase_stay_eligible",
-    "tests.test_studio.StudioTests.test_studio_131_watching_reports_do_not_block_reports_after_them"
+    "tests.test_studio.StudioTests.test_studio_131_watching_reports_block_reports_after_them_until_done"
   ]
 }
