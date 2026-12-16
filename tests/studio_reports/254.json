@@ -4,6 +4,10 @@
   "tests": [
     "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_two_live_but_stale_slots_release_and_four_reviews_run",
     "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_expired_lease_releases_even_after_recent_progress",
-    "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_alerts_after_thirty_minutes"
+    "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_alerts_after_thirty_minutes",
+    "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_heartbeat_renews_the_lease_so_a_working_build_is_kept",
+    "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_closed_pull_request_leaves_the_review_line",
+    "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_overdue_review_escalates_without_a_push",
+    "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_report_after_unfinished_report_is_not_claimed"
   ]
 }
