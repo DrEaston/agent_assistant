@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import activity_history, analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, race_result, recovery, rides, runpage, sessions, shoes, speed, strava, zepp
+from . import activity_history, analysis, clock, coach, coach_reader, coros, guidance_store, injuries, invites, labels, legload, onboarding, plan, race_result, recovery, rides, runpage, sessions, shoes, speed, strava, zepp
 from .manifest import APP
 
 _state = {"db": None}
@@ -328,6 +328,7 @@ def overview(request: Request, week: str = "", checked: str = "", show: str = "r
                   coach_new=coach_new, tank=_speed_tank(numbers["speed"], c, model),
                   checked=checked if checked in ("saved", "skipped") else "",
                   guidance=analysis.week_guidance(view), o=numbers, getting=getting, after_run=[],
+                  trainer_guidance=guidance_store.current(_state["db"], user, s, clock.today()) if not _viewing.get() else None,
                   recovery=recovery.recent(_state["db"], get_current_user_id(), limit=3) if not _viewing.get() else [],
                   shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS,
                   today=[s for d in view["days"] if d["is_today"] for s in d["sessions"]])

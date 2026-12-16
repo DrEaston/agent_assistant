@@ -109,6 +109,20 @@
   </div>
   {% endcall %}
   {% endif %}
+  {% if trainer_guidance %}
+  {% call ui.section("Training guidance") %}
+  <div class="card stack">
+    <div class="spread"><strong>{{ trainer_guidance.decision | capitalize }}</strong>{{ ui.tag(trainer_guidance.confidence ~ " confidence", "warn" if trainer_guidance.confidence == "low" else "info") }}</div>
+    <p>{{ trainer_guidance.reasons | join(" ") }}</p>
+    {% if trainer_guidance.alternatives %}<div><div class="small muted">Conservative options</div><ul>{% for option in trainer_guidance.alternatives %}<li>{{ option }}</li>{% endfor %}</ul></div>{% endif %}
+    {% if trainer_guidance.missing %}<p class="small muted">Still missing: {{ trainer_guidance.missing | join(", ") | replace("_", " ") }}.</p>{% endif %}
+    <details><summary class="small">Evidence and decision history</summary><div class="stack gap-above">
+      <p class="small">{{ trainer_guidance.evidence | length }} permitted evidence item{{ "s" if trainer_guidance.evidence | length != 1 }}. No plan was changed.</p>
+      {% for item in trainer_guidance.history %}<div class="small"><strong>{{ item.decision | capitalize }}</strong> · {{ item.confidence }} confidence · {{ item.created_at }}</div>{% endfor %}
+    </div></details>
+  </div>
+  {% endcall %}
+  {% endif %}
   {% if recovery %}
   {% call ui.section("How you've felt", id="recovery") %}
   <div class="card flush">

@@ -10,6 +10,8 @@
     "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_restricted_source_is_separated_from_ai_evidence",
     "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_restricted_evidence_alone_never_supports_progress",
     "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_decision_id_is_stable_and_changes_with_the_decision",
-    "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_rejects_unknown_mode"
+    "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_rejects_unknown_mode",
+    "tests.test_studio_251_trainer_guidance.Studio251StoredGuidanceTest.test_stored_data_produces_and_remembers_read_only_guidance",
+    "tests.test_studio_251_trainer_guidance.Studio251StoredGuidanceTest.test_missing_recovery_and_stimulus_stays_conservative"
   ]
 }
