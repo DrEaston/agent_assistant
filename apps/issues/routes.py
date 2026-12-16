@@ -698,7 +698,19 @@ def studio_now(request: Request):
     return render("studio_now.html", request, title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
                   always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
                   health=health_data, codex_slots=_codex_slots(builds, user),
-                  usage_records=_usage_records(builds, user), audit=_audit(user))
+                  usage_records=_usage_records(builds, user), audit=_audit(user), incidents=_incidents(user))
+
+
+def _incidents(user):
+    """System incidents the agents own (Studio #250): on Now, never on his To do."""
+    try:
+        from core.coordination import incidents
+        from core.coordination.store import CoordinationStore
+        from core.notify import routes as notify_routes
+        return incidents.view(CoordinationStore(_state["db"]), notify_routes.store(), user)
+    except Exception as exc:  # never hides the rest of Now
+        print(f"Warning: the Now screen couldn't load system incidents: {exc!r}")
+        return []
 
 
 def _audit(user):
