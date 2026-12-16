@@ -493,15 +493,40 @@ class Builds:
         pending = [dict(row) for row in rows]
         return {"eligible": not pending, "pending_approval": pending}
 
+    def _lanes_table(self):
+        """studio_report_lanes, made on first use, with the additive `source` column (Studio #217)."""
+        conn = self._conn()
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS studio_report_lanes (report_id INTEGER PRIMARY KEY, "
+            "lane TEXT NOT NULL DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP, "
+            "source TEXT NOT NULL DEFAULT '')")
+        if "source" not in {r[1] for r in conn.execute("PRAGMA table_info(studio_report_lanes)")}:
+            conn.execute("ALTER TABLE studio_report_lanes ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+        return conn
+
     def report_lane(self, report_id):
+        """The lane on a report's record, whoever set it: start() routes its next build there."""
         if not report_id:
             return ""
-        self._conn().execute(
-            "CREATE TABLE IF NOT EXISTS studio_report_lanes (report_id INTEGER PRIMARY KEY, "
-            "lane TEXT NOT NULL DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
-        row = self._conn().execute(
+        row = self._lanes_table().execute(
             "SELECT lane FROM studio_report_lanes WHERE report_id = ?", (int(report_id),)).fetchone()
         return row[0] if row else ""
+
+    def pinned_lane(self, report_id):
+        """The lane Curtis chose for a report on its page, or "" (Studio #217). Dieter's own picks ("auto": Always on,
+        the Duet spill) are where a build started, not a rule, so another runner may still take its queued build when
+        that lane can't. Rows from before the source was kept count as his, except "codex": Always on wrote those
+        for every report it started from Dec 15 (PR #562), which held queued work on a silent laptop."""
+        if not report_id:
+            return ""
+        row = self._lanes_table().execute(
+            "SELECT lane, source FROM studio_report_lanes WHERE report_id = ?", (int(report_id),)).fetchone()
+        if not row or not row[0]:
+            return ""
+        lane, source = row[0], row[1] or ""
+        if source == "curtis" or (source == "" and lane != lanes.CODEX):
+            return lane
+        return ""
 
     DUET_LEASE_SECONDS = 15 * 60
     DUET_WAKE_MINUTE_UTC = 33
@@ -548,14 +573,12 @@ class Builds:
             (int(user_id), lanes.CLAUDE_DUET)).fetchone()
         return row is None
 
-    def _set_report_lane(self, report_id, lane):
-        self._conn().execute(
-            "CREATE TABLE IF NOT EXISTS studio_report_lanes (report_id INTEGER PRIMARY KEY, "
-            "lane TEXT NOT NULL DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP)")
-        self._conn().execute(
-            "INSERT INTO studio_report_lanes (report_id,lane,updated_at) VALUES (?,?,CURRENT_TIMESTAMP) "
-            "ON CONFLICT(report_id) DO UPDATE SET lane=excluded.lane,updated_at=CURRENT_TIMESTAMP",
-            (int(report_id), str(lane or "")))
+    def _set_report_lane(self, report_id, lane, source="auto"):
+        """Dieter's own lane pick for a report (Studio #217: marked "auto", so it never passes for Curtis's)."""
+        self._lanes_table().execute(
+            "INSERT INTO studio_report_lanes (report_id,lane,updated_at,source) VALUES (?,?,CURRENT_TIMESTAMP,?) "
+            "ON CONFLICT(report_id) DO UPDATE SET lane=excluded.lane,updated_at=CURRENT_TIMESTAMP,"
+            "source=excluded.source", (int(report_id), str(lane or ""), str(source or "")))
         self.db._commit()
 
     def recover_duet(self, user_id, checking_worker=None):
@@ -600,8 +623,9 @@ class Builds:
                      build["status"], build["lease_until"], reserved_until)).rowcount
                 if changed:
                     conn.execute(
-                        "INSERT INTO studio_report_lanes (report_id,lane,updated_at) VALUES (?,'',CURRENT_TIMESTAMP) "
-                        "ON CONFLICT(report_id) DO UPDATE SET lane='',updated_at=CURRENT_TIMESTAMP",
+                        "INSERT INTO studio_report_lanes (report_id,lane,updated_at,source) "
+                        "VALUES (?,'',CURRENT_TIMESTAMP,'auto') "
+                        "ON CONFLICT(report_id) DO UPDATE SET lane='',updated_at=CURRENT_TIMESTAMP,source='auto'",
                         (build["report_id"],))
                 conn.commit()
             except Exception:
@@ -670,9 +694,9 @@ class Builds:
                          now, candidate["id"], user_id, lanes.CODEX)).rowcount
                     if changed:
                         conn.execute(
-                            "INSERT INTO studio_report_lanes (report_id,lane,updated_at) "
-                            "VALUES (?,?,CURRENT_TIMESTAMP) ON CONFLICT(report_id) DO UPDATE SET "
-                            "lane=excluded.lane,updated_at=CURRENT_TIMESTAMP",
+                            "INSERT INTO studio_report_lanes (report_id,lane,updated_at,source) "
+                            "VALUES (?,?,CURRENT_TIMESTAMP,'auto') ON CONFLICT(report_id) DO UPDATE SET "
+                            "lane=excluded.lane,updated_at=CURRENT_TIMESTAMP,source='auto'",
                             (int(candidate["report_id"]), lanes.CLAUDE_DUET))
                         build_id, moved = candidate["id"], True
                         break
@@ -830,7 +854,7 @@ class Builds:
         out = []
         for raw in rows:
             build = dict(raw)
-            if (self.report_lane(build["report_id"])
+            if (self.pinned_lane(build["report_id"])
                     or not self.can_run(build, lanes.CLAUDE_DUET, user_id)
                     or not self._report_may_start(build, lanes.CLAUDE_DUET)
                     or self._blocked(build, going)):
@@ -851,7 +875,7 @@ class Builds:
         return True
 
     def _report_may_start(self, build, runner=""):
-        assigned = self.report_lane((build or {}).get("report_id"))
+        assigned = self.pinned_lane((build or {}).get("report_id"))
         if assigned and assigned != runner:
             return False
         return self.report_eligibility((build or {}).get("report_id"))["eligible"]
@@ -1138,7 +1162,7 @@ class Builds:
         dependencies = self._report_dependencies(build.get("report_id"))
         if dependencies:
             return f"{name} waits for report #{dependencies[0]} to finish"
-        assigned = self.report_lane(build.get("report_id"))
+        assigned = self.pinned_lane(build.get("report_id"))
         if assigned and assigned != lanes.CODEX:
             return f"{name} is assigned to {lanes.label(assigned)}"
         approval = self.report_eligibility(build.get("report_id"))
@@ -2805,9 +2829,12 @@ class Builds:
                         continue
                     choice = self.preferred_provider(work, user_id)
                     tried.add(key)
-                    self._set_report_lane(r["id"], choice)
+                    # Studio #217: Curtis's own pick stays as he set it; only Dieter's pick is written (and undone).
+                    mine = not self.pinned_lane(r["id"])
+                    if mine:
+                        self._set_report_lane(r["id"], choice)
                     began = bool(start_report(r["id"]))
-                    if not began:
+                    if not began and mine:
                         self._set_report_lane(r["id"], "")
                     if began:
                         self._log_pick("report", r["id"], reports, projects, tried, "next ready Studio report")
