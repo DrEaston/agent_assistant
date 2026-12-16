@@ -49,6 +49,12 @@ class Studio251TrainerGuidanceTest(unittest.TestCase):
         self.assertEqual(["fit"], [x["source"] for x in result["evidence"]])
         self.assertEqual(["strava"], [x["source"] for x in result["restricted_evidence"]])
 
+    def test_restricted_evidence_alone_never_supports_progress(self):
+        result = recommend(base(evidence=[{"source": "strava", "measure": "relative_effort"}]))
+        self.assertEqual(("maintain", "low"), (result["decision"], result["confidence"]))
+        self.assertIn("permitted_evidence", result["missing"])
+        self.assertEqual([], result["evidence"])
+
     def test_decision_id_is_stable_and_changes_with_the_decision(self):
         self.assertEqual(recommend(base())["decision_id"], recommend(base())["decision_id"])
         self.assertNotEqual(recommend(base())["decision_id"], recommend(base(recovery="poor"))["decision_id"])

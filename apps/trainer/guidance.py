@@ -78,7 +78,8 @@ def recommend(inputs):
         decision = "review"
         reasons.append("The suggestion conflicts with a coach plan and needs explicit athlete/coach acceptance.")
         alternatives = ["Keep the coach's current session", "Discuss and accept a change together"]
-    elif missing or recovery == "unknown":
+    elif missing or recovery == "unknown" or not evidence:
+        # No permitted evidence (for example only Strava-derived rows) counts as missing data: never progress on it.
         decision, confidence = "maintain", "low"
         reasons.append("There is not enough current evidence to justify progression.")
         alternatives = ["Repeat a familiar session", "Add recovery feedback before changing the plan"]
@@ -91,7 +92,8 @@ def recommend(inputs):
         alternatives = ["Maintain the planned session", "Repeat a familiar stimulus"]
 
     if not evidence:
-        confidence = "low" if confidence != "high" else confidence
+        if decision != "review":
+            confidence = "low"
         missing = sorted(set(missing + ["permitted_evidence"]))
     result = {
         "version": VERSION, "decision": decision, "confidence": confidence,
