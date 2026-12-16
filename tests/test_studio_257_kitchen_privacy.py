@@ -34,8 +34,9 @@ class Studio257KitchenPrivacyTests(unittest.TestCase):
     def test_studio_257_signed_out_pages_state_storage_ai_and_deletion_request(self):
         privacy = pages.privacy_page("privacy@example.com").body.decode()
         terms = pages.terms_page("privacy@example.com").body.decode()
-        for text in ("recipes", "recipe photos", "shopping lists", "meal plans", "Anthropic", "Nothing is deleted automatically"):
+        for text in ("recipes", "recipe photos", "shopping lists", "meal plans", "OpenAI", "Nothing is deleted automatically"):
             self.assertIn(text, privacy)
+        self.assertNotIn("Anthropic", privacy)
         self.assertIn("free, invite-only test", terms)
         self.assertIn("food-safety advice", terms)
         self.assertIn("privacy@example.com", privacy)
