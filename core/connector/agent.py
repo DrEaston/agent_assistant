@@ -9,6 +9,7 @@ import json
 import os
 import time
 
+from core import ai_usage
 from .tools import ToolError
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -49,6 +50,7 @@ def warm():
 
 def create(system, messages, tools, effort="low", max_tokens=16000):
     """One Messages API call. If a safety check declines, Anthropic re-runs it on its recommended fallback model."""
+    ai_usage.check()
     return _anthropic().beta.messages.create(
         model=model_name(), max_tokens=max_tokens, system=system, messages=messages, tools=tools,
         output_config={"effort": effort}, betas=[FALLBACK_BETA], fallbacks="default")
@@ -76,6 +78,8 @@ def _log_usage(what, response, started):
         "input": getattr(usage, "input_tokens", None), "cache_read": getattr(usage, "cache_read_input_tokens", None),
         "cache_write": getattr(usage, "cache_creation_input_tokens", None),
         "output": getattr(usage, "output_tokens", None)}))
+    ai_usage.record("anthropic", model_name(), getattr(usage, "input_tokens", None),
+                    getattr(usage, "output_tokens", None))
 
 
 def api_tools(schemas):
