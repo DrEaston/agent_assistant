@@ -4,6 +4,8 @@
   "tests": [
     "tests.test_studio_219.WaitingStateTests.test_studio_219_watching_prerequisite_still_blocks_and_is_recorded",
     "tests.test_studio_219.WaitingStateTests.test_studio_219_blocked_report_does_not_retry_just_because_an_hour_passed",
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_changed_request_wakes_blocked_report",
+    "tests.test_studio_219.WaitingStateTests.test_studio_219_answer_wakes_blocked_report",
     "tests.test_studio_219.WaitingStateTests.test_studio_219_next_phase_ready_is_immediately_eligible",
     "tests.test_studio_219.WaitingStateTests.test_studio_219_unchanged_project_wait_has_no_daily_retry",
     "tests.test_studio_219.WaitingStateTests.test_studio_219_duet_cannot_claim_pc_work"

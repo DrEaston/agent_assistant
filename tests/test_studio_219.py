@@ -74,6 +74,30 @@ class WaitingStateTests(unittest.TestCase):
         self.db._commit()
         self.assertFalse(self.builds.report_eligible(dependent))
 
+    def test_studio_219_changed_request_wakes_blocked_report(self):
+        prerequisite = self.report()
+        dependent = self.report()
+        build = self.start(dependent)
+        self.builds.update(build["id"], reply=f"Blocked on Studio #{prerequisite}.")
+        self.assertFalse(self.builds.report_eligible(dependent))
+
+        self.db.connect().execute(
+            "UPDATE app_feedback_reports SET raw_feedback = 'The request now has a different path.' WHERE id = ?",
+            (dependent,))
+        self.db._commit()
+        self.assertTrue(self.builds.report_eligible(dependent))
+
+    def test_studio_219_answer_wakes_blocked_report(self):
+        prerequisite = self.report()
+        dependent = self.report()
+        build = self.start(dependent)
+        self.builds.update(build["id"], reply=f"Blocked on Studio #{prerequisite}.")
+        self.assertFalse(self.builds.report_eligible(dependent))
+
+        question = self.studio.ask(dependent, "Which route should this use?")
+        self.studio.answer(question["id"], "Use the route that does not need the prerequisite.")
+        self.assertTrue(self.builds.report_eligible(dependent))
+
     def test_studio_219_next_phase_ready_is_immediately_eligible(self):
         report = self.report()
         build = self.start(report)

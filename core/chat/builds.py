@@ -2614,6 +2614,8 @@ class Builds:
         if self.recent_success_skip(report_id, last):
             return False
         if last.get("outcome") == "blocked_on_report":
+            if last.get("report_state") != self.report_state(report_id, last.get("user_id")):
+                return True  # his answer or a changed request can replace the old dependency
             waiting = [n for n in _ids(last.get("blocked_on")) if not self._report_done(n)]
             return not waiting
         if last.get("outcome") in EMPTY_OUTCOMES:
