@@ -26,6 +26,7 @@
     "tests.test_studio_217_share.Studio217WaitingOnReviewTests.test_studio_217_report_waiting_on_review_is_not_started_again",
     "tests.test_studio_217_share.Studio217WaitingOnReviewTests.test_studio_217_waiting_list_is_the_unreviewed_high_risk_heads",
     "tests.test_studio_217_share.Studio217WaitingOnReviewTests.test_studio_217_duet_claim_starts_only_a_report_the_picker_would_start",
-    "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_two_sweeps_at_once_start_only_one_claude_code_build"
+    "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_two_sweeps_at_once_start_only_one_claude_code_build",
+    "tests.test_studio_217_share.Studio217ShareTests.test_studio_217_laptop_claim_during_the_move_is_seen_before_moving"
   ]
 }

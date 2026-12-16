@@ -94,6 +94,22 @@ class Studio217ShareTests(unittest.TestCase):
         self.assertEqual(self.builds._row(second["id"])["status"], "queued")
         self.assertEqual(self.sent, [first["id"]])
 
+    def test_studio_217_laptop_claim_during_the_move_is_seen_before_moving(self):
+        self.busy_laptop()
+        _, candidate = self.waiting("Behind a full laptop")
+        _, rival = self.waiting("Same area, claimed meanwhile")
+
+        def laptop_claims_meanwhile(build, provider_key, user_id):
+            # The laptop takes a build in the same area after share_backlog has listed its candidates.
+            self.builds._set(rival["id"], status="working", claimed_by_worker="pc", lease_until=time.time() + 3600)
+            return True
+
+        with mock.patch.object(self.builds, "_may_take_backlog", side_effect=laptop_claims_meanwhile):
+            self.assertIsNone(self.builds.share_backlog(1))
+        row = self.builds._row(candidate["id"])
+        self.assertEqual((row["status"], row["builder_lane"]), ("queued", lanes.CODEX))
+        self.assertEqual(self.sent, [])
+
     def test_studio_217_claude_code_leaves_work_the_laptop_can_start_now(self):
         self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True})  # a free slot (Studio #213 holds)
         _, waiting = self.waiting("The laptop has room")
