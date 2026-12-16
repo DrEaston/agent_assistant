@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import activity_history, analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, race_result, recovery, rides, runpage, sessions, shoes, speed, strava, zepp
+from . import activity_history, analysis, clock, coach, coach_reader, coros, guidance_data, injuries, invites, labels, legload, onboarding, plan, race_result, recovery, rides, runpage, sessions, shoes, speed, strava, zepp
 from .manifest import APP
 
 _state = {"db": None}
@@ -533,12 +533,30 @@ def speed_week(monday: str):
                   current=BASE, page_url=f"{BASE}/speed/{start.isoformat()}")
 
 
+def _guidance(start):
+    """Read-only guidance for the current week (Studio #251). Never changes the plan; a failure hides the card."""
+    user_id = get_current_user_id()
+    if start != plan.week_start(clock.today()) or not user_id:
+        return {"guidance": None, "guidance_history": []}
+    try:
+        db = _state["db"]
+        try:
+            coached = bool(coach.CoachStore(db).my_coaches())
+        except Exception:
+            coached = False
+        result = guidance_data.current(db, user_id, store=store(), coached=coached)
+        guidance_data.record(db, user_id, result)
+        return {"guidance": result, "guidance_history": guidance_data.history(db, user_id)}
+    except Exception:
+        return {"guidance": None, "guidance_history": []}
+
+
 @router.get(BASE + "/week")
 def this_week(request: Request, week: str = ""):
     catch_up()
     start = _start(week)
     view = store().week_view(start)
-    return render("trainer_week.html", title="This week", view=view, current=BASE + "/week",
+    return render("trainer_week.html", title="This week", view=view, current=BASE + "/week", **_guidance(start),
                   page_url=f"{BASE}?week={view['start']}", this_monday=plan.week_start(clock.today()).isoformat())
 
 

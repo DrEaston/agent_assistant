@@ -21,8 +21,9 @@ passed to an AI explanation; Strava-derived activity evidence stays out.
 2. **guidance — read-only daily and weekly recommendations.** Connect planned/completed sessions, stimulus-v1 and
    recovery check-ins to the deterministic engine. Show evidence, uncertainty and missing fields through an existing
    Trainer surface and keep a decision history. Repeated familiar work is the default; progression is capped and
-   requires adequate consistent evidence. This report's first slice implements the pure engine and synthetic tests;
-   it does not read or save personal data and changes no page.
+   requires adequate consistent evidence. The engine and synthetic tests landed first (#589). `apps/trainer/guidance_data.py`
+   now feeds it from stored weeks, runs by source and recovery check-ins, shows the suggestion on This week and keeps
+   a decision history (`tr_guidance_decisions`). Load is miles for now, labelled provisional; stimulus-v1 stays beside it.
 3. **coached — suggestions beside the coach's plan.** Suggest maintain/modify options without overwriting the coach.
    Athlete and coach can accept or decline, conflicts are explicit, and every outcome is audited.
 4. **self_coached — multiweek drafts and adaptation.** Draft coherent blocks from familiar session templates, then

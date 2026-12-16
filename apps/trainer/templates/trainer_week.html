@@ -25,6 +25,26 @@
     {% endif %}
   </section>
 
+  {% if guidance %}
+  {% call ui.section("Suggestion for this week") %}
+  <div class="card stack" id="guidance">
+    <div class="spread">
+      <strong>{{ {"maintain": "Keep it as planned", "progress": "A small step up is reasonable", "modify": "Ease or adjust", "review": "Check with someone qualified"}[guidance.decision] }}</strong>
+      {{ ui.tag(guidance.confidence ~ " confidence", "info") }}
+    </div>
+    <ul>{% for r in guidance.reasons %}<li>{{ r }}</li>{% endfor %}</ul>
+    {% if guidance.alternatives %}<div class="small muted">Options: {{ guidance.alternatives | join(" · ") }}</div>{% endif %}
+    {% if guidance.missing %}<div class="small muted">Missing: {{ guidance.missing | join(", ") | replace("_", " ") }}</div>{% endif %}
+    <div class="small muted">Based on {{ guidance.inputs.completed_load }} of {{ guidance.inputs.planned_load }} planned, last week {{ guidance.inputs.prior_week_load }}, {{ guidance.inputs.consistent_weeks }} steady weeks, recovery {{ guidance.inputs.recovery }} ({{ guidance.unit }}). A suggestion only: nothing in your plan changes unless you change it. Not medical advice. Rules {{ guidance.version }}.</div>
+    {% if guidance_history %}
+    <details><summary class="small">Earlier suggestions</summary>
+      {% for h in guidance_history %}<div class="list-row small"><span class="grow">{{ h.day }}: {{ h.decision }} ({{ h.confidence }})</span><span class="muted">{{ h.reasons[0] if h.reasons }}</span></div>{% endfor %}
+    </details>
+    {% endif %}
+  </div>
+  {% endcall %}
+  {% endif %}
+
   {% if view.empty %}
   {% call ui.banner("info") %}
     Nothing planned this week yet.
