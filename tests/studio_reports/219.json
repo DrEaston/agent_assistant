@@ -1,6 +1,6 @@
 {
   "report": 219,
-  "disposition": "test",
+  "kind": "test",
   "tests": [
     "tests.test_studio_219.WaitingStateTests.test_studio_219_watching_prerequisite_still_blocks_and_is_recorded",
     "tests.test_studio_219.WaitingStateTests.test_studio_219_blocked_report_does_not_retry_just_because_an_hour_passed",

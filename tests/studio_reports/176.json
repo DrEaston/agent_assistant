@@ -6,7 +6,7 @@
     "tests.test_studio_176.Studio176BlockedReportTests.test_studio_176_blocked_reply_records_the_prerequisite",
     "tests.test_studio_176.Studio176BlockedReportTests.test_studio_176_existing_after_is_kept_and_unknown_reports_ignored",
     "tests.test_studio_176.Studio176BlockedReportTests.test_studio_176_replay_starts_the_blocked_report_once",
-    "tests.test_studio_176.Studio176BlockedReportTests.test_studio_176_eligible_again_once_the_blocker_is_done_or_after_an_hour",
+    "tests.test_studio_176.Studio176BlockedReportTests.test_studio_176_eligible_again_only_once_the_blocker_is_done",
     "tests.test_studio_176.Studio176BlockedReportTests.test_studio_176_an_older_running_build_keeps_the_report_out"
   ]
 }
