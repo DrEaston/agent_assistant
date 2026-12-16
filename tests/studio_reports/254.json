@@ -1,0 +1,9 @@
+{
+  "report": 254,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_two_live_but_stale_slots_release_and_four_reviews_run",
+    "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_expired_lease_releases_even_after_recent_progress",
+    "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_alerts_after_thirty_minutes"
+  ]
+}

@@ -465,7 +465,7 @@ def main_test_failure(payload: dict = Body(default={}), x_dieter_build: str = He
 def pr_merge_check(payload: dict = Body(default={}), x_dieter_build: str = Header("")):
     """May this pull request's head commit merge? (Studio #224, docs/merge_risk_plan.md). The automerge workflow sends
     the risk from .github/scripts/merge_risk.py; low and normal merge on green, high needs a passing independent
-    review of that exact commit. A high one waiting 4 hours for review goes to Curtis once."""
+    review of that exact commit. A high one waiting 30 minutes for review goes to Curtis once."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
     from core.coordination.pr_reviews import PRReviews
@@ -483,10 +483,10 @@ def pr_merge_check(payload: dict = Body(default={}), x_dieter_build: str = Heade
 
 
 def _review_overdue(result):
-    """One push to Curtis and one escalation per head commit when no independent review came in 4 hours."""
+    """One push to Curtis and one escalation per head commit when no independent review came in 30 minutes."""
     pr, sha = result["pr"], result["head_sha"]
     url = f"https://github.com/DrEaston/agent_assistant/pull/{pr}"
-    body = (f"Pull request #{pr} is high risk ({'; '.join(result['reasons'])[:300]}) and has waited 4 hours for an "
+    body = (f"Pull request #{pr} is high risk ({'; '.join(result['reasons'])[:300]}) and has waited 30 minutes for an "
             "independent review. It won't merge by itself.")
     conn = _setup["db"].connect()
     users = [row[0] for row in conn.execute("SELECT id FROM users WHERE role = 'admin'").fetchall()]
