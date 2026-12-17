@@ -36,7 +36,10 @@ CODE_SECONDS = 10 * 60
 CLAUDE_CALLBACKS = ("https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback")
 CHATGPT_CALLBACK = "https://chatgpt.com/connector_platform_oauth_redirect"
 CHATGPT_CONNECTOR_CALLBACK = re.compile(r"https://chatgpt\.com/connector/oauth/[A-Za-z0-9_-]{1,100}")
-ANTIGRAVITY_CALLBACK = "https://antigravity.google.com/oauth/callback"
+ANTIGRAVITY_CALLBACKS = (
+    "https://antigravity.google.com/oauth/callback",
+    "https://antigravity.google/oauth-callback",
+)
 OFFLINE = "offline_access"  # ChatGPT asks for it to stay signed in; Dieter always issues refresh tokens
 LOOPBACK = re.compile(r"http://(localhost|127\.0\.0\.1)(:\d{1,5})?(/[^?#]*)?")
 
@@ -90,7 +93,7 @@ def pkce_ok(verifier, challenge):
 
 
 def redirect_allowed(uri):
-    return (uri in CLAUDE_CALLBACKS or uri in (CHATGPT_CALLBACK, ANTIGRAVITY_CALLBACK)
+    return (uri in CLAUDE_CALLBACKS or uri == CHATGPT_CALLBACK or uri in ANTIGRAVITY_CALLBACKS
             or bool(CHATGPT_CONNECTOR_CALLBACK.fullmatch(uri or ""))
             or bool(LOOPBACK.fullmatch(uri or "")))
 
@@ -100,7 +103,7 @@ def app_name(redirect_uri):
     host = urlsplit(redirect_uri or "").hostname or ""
     if host == "chatgpt.com":
         return "ChatGPT"
-    if redirect_uri == ANTIGRAVITY_CALLBACK:
+    if redirect_uri in ANTIGRAVITY_CALLBACKS:
         return "Antigravity"
     return "Claude"
 

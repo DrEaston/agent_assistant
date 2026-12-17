@@ -352,6 +352,33 @@ class ConnectorFlowTests(unittest.TestCase):
         self.assertIn("Let Antigravity use your Deeter?", page.text)
         self.assertIn("antigravity.google.com", page.text)
 
+    def test_studio_268_antigravity_local_callback_is_exact(self):
+        callback = "https://antigravity.google/oauth-callback"
+        registered = self.client.post("/oauth/register", json={
+            "client_name": "Antigravity", "redirect_uris": [callback]
+        })
+        self.assertEqual(registered.status_code, 201)
+        self.assertEqual(registered.json()["redirect_uris"], [callback])
+        self.assertEqual(oauth.app_name(callback), "Antigravity")
+
+        for lookalike in (
+            "https://antigravity.google.evil.com/oauth-callback",
+            "https://antigravity.google/oauth/callback",
+            "https://antigravity.google/oauth-callback/",
+            "http://antigravity.google/oauth-callback",
+        ):
+            rejected = self.client.post("/oauth/register", json={"redirect_uris": [lookalike]})
+            self.assertEqual(rejected.status_code, 400, lookalike)
+            self.assertEqual(rejected.json()["error"], "invalid_redirect_uri", lookalike)
+
+        existing = self.client.post("/oauth/register", json={
+            "redirect_uris": ["https://antigravity.google.com/oauth/callback"]
+        })
+        self.assertEqual(existing.status_code, 201)
+
+        metadata = self.client.get("/.well-known/oauth-authorization-server").json()
+        self.assertEqual(metadata["code_challenge_methods_supported"], ["S256"])
+
     def test_app_on_his_computer_names_itself_on_the_allow_page(self):
         local = "http://127.0.0.1:5123/callback"
         client_id = self.client.post("/oauth/register", json={"client_name": "Codex",
