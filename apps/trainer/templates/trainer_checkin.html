@@ -27,7 +27,8 @@
     {% endcall %}
     {% call ui.section("Next week · " ~ coming.label) %}
     <div class="card stack">
-      {{ ui.field("Miles target", "miles_target", value=(coming.week.miles_target | round(1)), type="number") }}
+      {% call ui.banner("info") %}<strong>Suggested: {{ adaptation.suggested_target }} miles</strong> ({{ adaptation.decision }}). {{ adaptation.reason }} This changes nothing until you save the check-in; you can edit it first.{% endcall %}
+      {{ ui.field("Miles target", "miles_target", value=adaptation.suggested_target, type="number") }}
       {% set g = coming.week.goals %}
       {{ ui.field("Goal 1", "goal1", value=(g[0] if g|length > 0 else ""), placeholder="e.g. strides twice", maxlength=160) }}
       {{ ui.field("Goal 2", "goal2", value=(g[1] if g|length > 1 else ""), placeholder="e.g. fuel before Tuesday's workout", maxlength=160) }}
