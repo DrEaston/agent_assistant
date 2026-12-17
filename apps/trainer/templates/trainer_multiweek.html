@@ -35,8 +35,19 @@
       <div class="card flush">{% for session in week.sessions %}<div class="list-row"><span class="grow"><strong>{{ session.title }}</strong><br><span class="small muted">{{ session.day }} · {{ session.details }}</span></span>{% if session.miles %}<span>{{ session.miles }} mi</span>{% endif %}</div>{% endfor %}</div>
       {% endcall %}
     {% endfor %}
+    {% if draft.mode == "coached" %}
+      {% if conflicts %}{% call ui.banner("warning") %}This suggestion overlaps an existing plan in {{ conflicts | length }} week{% if conflicts | length != 1 %}s{% endif %}. Supporting it records the choice but does not replace any sessions.{% endcall %}
+      {% else %}{% call ui.banner("info") %}No existing plan conflicts were found. A review decision still does not add or replace sessions.{% endcall %}{% endif %}
+      {% if saved_decision %}<p class="card">Recorded: {{ saved_decision.actor | title }} {{ "supported" if saved_decision.outcome == "accept" else "declined" }} this suggestion.</p>{% endif %}
+      <form method="post" action="/apps/trainer/plan/review" class="cluster">
+        <input type="hidden" name="draft_json" value="{{ draft_json }}">
+        <button class="primary" type="submit" name="outcome" value="accept">Support suggestion</button>
+        <button class="quiet" type="submit" name="outcome" value="decline">Decline suggestion</button>
+      </form>
+      {% if decisions %}<section class="card stack"><h2>Decision history</h2>{% for item in decisions %}<p>{{ item.actor | title }} {{ "supported" if item.outcome == "accept" else "declined" }} · {{ item.created_at }}{% if item.conflicts %} · {{ item.conflicts | length }} plan conflict{% endif %}</p>{% endfor %}</section>{% endif %}
+    {% endif %}
     {% if draft.can_accept %}<form method="post" action="/apps/trainer/plan/accept"><input type="hidden" name="draft_json" value="{{ draft_json }}"><button class="primary" type="submit">Accept this draft</button></form>
-    {% else %}<p class="card">Coach-supported drafts stay read-only until a coach review is added.</p>{% endif %}
+    {% else %}<p class="card">Coach-supported drafts stay beside the coach's plan. Review choices are audited and never apply the draft automatically.</p>{% endif %}
     <p><a class="button quiet" href="/apps/trainer/plan">Start over</a></p>
   {% endif %}
 </main>
