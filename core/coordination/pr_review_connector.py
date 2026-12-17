@@ -98,6 +98,23 @@ def _author_providers(pr, head_sha, client=httpx):
         return None
 
 
+def _pr_open(pr, client=httpx):
+    """True while GitHub says the pull request is open; None when its state cannot be read."""
+    token = (os.getenv("DIETER_GITHUB_TOKEN") or "").strip()
+    if not token:
+        return None
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    try:
+        response = client.get(f"{REPO_API}/pulls/{int(pr)}", headers=headers, timeout=10)
+        if response.status_code != 200:
+            return None
+        data = response.json()
+        return data.get("state") == "open" and not data.get("merged")
+    except Exception:
+        return None
+
+
 def configure(db):
     _state["reviews"] = PRReviews(db)
 
@@ -111,7 +128,7 @@ def _reviews():
 def queue(args):
     def run():
         role = coord._acting_role(args)
-        items = _reviews().queue(args.get("limit") or 20)
+        items = _reviews().drop_closed(_reviews().queue(args.get("limit") or 20), _pr_open)
         provider = PROVIDERS.get(role, "")
         waiting, others = [], 0
         for item in items:
@@ -155,7 +172,8 @@ def submit(args):
 def claim(args):
     def run():
         role = coord._acting_role(args)
-        return _reviews().claim(role, args.get("worker_id"), args.get("allowance"), authors=_author_providers)
+        return _reviews().claim(role, args.get("worker_id"), args.get("allowance"), authors=_author_providers,
+                                is_open=_pr_open)
     return coord._call(run)
 
 
