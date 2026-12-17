@@ -5,6 +5,7 @@ commit. A reviewer from the builder's provider is refused. These tools never mer
 """
 
 import os
+import re
 
 import httpx
 
@@ -12,6 +13,7 @@ from core.connector.tools import STRINGS, Tool, ToolError, ToolSet
 
 from . import connector as coord
 from .pr_reviews import PROVIDERS, VERDICTS, PRReviews
+from .pr_provenance import resolve, verify_workflow_run
 from .store import ROLES
 
 _state = {"reviews": None}
@@ -62,6 +64,35 @@ def _head_provider(pr, head_sha, client=httpx):
         return ""
 
 
+def _github_json(path, client=httpx):
+    token = (os.getenv("DIETER_GITHUB_TOKEN") or "").strip()
+    if not token:
+        return None
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    response = client.get(f"{REPO_API}{path}", headers=headers, timeout=10)
+    return response.json() if response.status_code == 200 else None
+
+
+def _reconcile_chat_build(pr, head_sha, client=httpx):
+    """Idempotently turn an authenticated Chat build/run link into exact-head evidence."""
+    build = _reviews().chat_build(pr)
+    if not build or _reviews().provenance(pr, head_sha):
+        return
+    lane = str(build.get("builder_lane") or "")
+    provider = PROVIDERS.get(lane)
+    match = re.search(r"/actions/runs/(\d+)", str(build.get("run_url") or ""))
+    if not provider or not match:
+        return
+    run = _github_json(f"/actions/runs/{match.group(1)}", client)
+    if not run:
+        return
+    evidence, _ = verify_workflow_run(run, provider, head_sha, pr, authenticated_build=True)
+    if evidence:
+        _reviews().record_provenance(pr, head_sha, provider, lane, build.get("claimed_by_worker") or "",
+                                     evidence, build_id=build.get("id"))
+
+
 def _author_providers(pr, head_sha, client=httpx):
     """The providers whose GitHub accounts wrote commits on this pull request at this exact head, or None when that
     can't be read (no token, GitHub error, or the head moved). Only linked author accounts count, never commit text.
@@ -75,25 +106,22 @@ def _author_providers(pr, head_sha, client=httpx):
         pull = client.get(f"{REPO_API}/pulls/{int(pr)}", headers=headers, timeout=10)
         if pull.status_code != 200 or str(pull.json().get("head", {}).get("sha") or "").lower() != head_sha.lower():
             return None
-        providers = set()
+        commits = []
         for page in range(1, 4):  # GitHub lists at most 250 commits on a pull request
             response = client.get(f"{REPO_API}/pulls/{int(pr)}/commits", params={"per_page": 100, "page": page},
                                   headers=headers, timeout=10)
             if response.status_code != 200:
                 return None
-            commits = response.json()
-            for commit in commits:
-                login = str((commit.get("author") or {}).get("login") or "").lower()
-                # A bot may have pushed code for either provider.  Until an authenticated
-                # workflow record maps it to one, treating it like an unrelated human
-                # would let that provider review its own code.
-                if login.endswith("[bot]") and login not in GITHUB_AUTHOR_PROVIDERS:
-                    return None
-                if GITHUB_AUTHOR_PROVIDERS.get(login):
-                    providers.add(GITHUB_AUTHOR_PROVIDERS[login])
-            if len(commits) < 100:
-                return providers
-        return providers
+            page_commits = response.json()
+            commits.extend(page_commits)
+            if len(page_commits) < 100:
+                break
+        reviews = _state.get("reviews")
+        if reviews:
+            _reconcile_chat_build(pr, head_sha, client)
+        result = resolve(commits, reviews.provenance(pr, head_sha) if reviews else [], head_sha,
+                         (lambda sha: reviews.risk(pr, sha)) if reviews else (lambda sha: None))
+        return result.providers if result.ok else None
     except Exception:
         return None
 
@@ -136,7 +164,7 @@ def queue(args):
                 others += 1
                 continue
             authors = _author_providers(item["pr"], item["head_sha"])
-            if authors is not None and provider in authors:  # this company wrote part of it: not independent
+            if authors is None or provider in authors:  # unread/ambiguous evidence and same-provider both fail closed
                 others += 1
                 continue
             waiting.append(dict(item, authors_checked=authors is not None))
@@ -147,9 +175,22 @@ def queue(args):
 def register(args):
     def run():
         role = coord._acting_role(args)
-        provider = _head_provider(args.get("pr"), args.get("head_sha"))
+        expected_provider = PROVIDERS.get(role, "")
+        run_id = args.get("workflow_run_id")
+        if run_id:
+            run = _github_json(f"/actions/runs/{int(run_id)}")
+            evidence, refusal = verify_workflow_run(run or {}, expected_provider,
+                                                    str(args.get("head_sha") or ""), args.get("pr"))
+            if not evidence:
+                raise ToolError(f"Builder workflow evidence was refused: {refusal}.")
+            provider = expected_provider
+        else:
+            provider = _head_provider(args.get("pr"), args.get("head_sha"))
+            evidence = {"kind": "linked_author", "url": ""}
         builder = _reviews().register_builder(args.get("pr"), args.get("head_sha"), role,
                                               args.get("worker_id") or "", args.get("report_id"), provider)
+        _reviews().record_provenance(args.get("pr"), args.get("head_sha"), provider,
+                                     builder.get("builder_lane"), args.get("worker_id") or "", evidence)
         return {"registered": True, "builder": builder}
     return coord._call(run)
 
@@ -208,8 +249,9 @@ def tools():
              "registered separately. This never reviews or merges the pull request." + NOT_A_MERGE,
              register,
              {"role": ROLE, "pr": {"type": "integer"}, "head_sha": {"type": "string"},
-              "worker_id": {"type": "string"}, "report_id": {"type": "integer"}},
-             ("pr", "head_sha", "worker_id")),
+              "worker_id": {"type": "string"}, "report_id": {"type": "integer"},
+              "workflow_run_id": {"type": "integer"}},
+             ("pr", "head_sha", "worker_id", "workflow_run_id")),
         Tool("pr_review_queue", "Pull requests waiting for review",
              "High-risk pull requests (build and routing system, saved data, money) whose latest commit has no "
              "review yet, oldest first, limited to ones you may review: never one built by your own provider."
