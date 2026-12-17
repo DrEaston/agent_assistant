@@ -10,6 +10,7 @@
     "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_overdue_review_escalates_without_a_push",
     "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_idle_reason_summarizes_every_ineligible_build",
     "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_report_page_offers_stop_for_a_queued_build",
-    "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_alerts_after_thirty_minutes"
+    "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_alerts_after_thirty_minutes",
+    "tests.test_studio_254.Studio254DeadlockTests.test_studio_254_g_heartbeats_keep_the_slot_until_the_narration_ceiling"
   ]
 }
