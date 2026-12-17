@@ -1,5 +1,6 @@
 """Deterministic, conservative multiweek plan drafts for Trainer V2."""
 
+import hashlib
 import json
 from datetime import date, timedelta
 
@@ -91,3 +92,53 @@ def deserialize(value):
     if result.get("version") != VERSION or not result.get("requires_approval"):
         raise Invalid("That is not a current Trainer draft.")
     return result
+
+
+DECISION_SCHEMA = """CREATE TABLE IF NOT EXISTS tr_multiweek_decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    draft_id TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    conflicts_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+)"""
+
+
+def draft_id(draft_plan):
+    return hashlib.sha256(serialize(draft_plan).encode("utf-8")).hexdigest()[:20]
+
+
+def conflicts(draft_plan, plan_store):
+    found = []
+    for week in draft_plan.get("weeks", []):
+        start = week.get("start", "")
+        sessions = plan_store.sessions(start)
+        if sessions:
+            found.append({"start": start, "sessions": len(sessions)})
+    return found
+
+
+def record_decision(db, user_id, draft_plan, actor, outcome, plan_store):
+    """Append a review outcome without changing either the draft or current plan."""
+    if draft_plan.get("mode") != "coached":
+        raise Invalid("Only coach-supported drafts use review decisions.")
+    if actor not in ("athlete", "coach") or outcome not in ("accept", "decline"):
+        raise Invalid("Choose accept or decline as the athlete or coach.")
+    found = conflicts(draft_plan, plan_store)
+    conn = db.connect()
+    conn.execute(DECISION_SCHEMA)
+    conn.execute("INSERT INTO tr_multiweek_decisions (user_id, draft_id, actor, outcome, conflicts_json) VALUES (?, ?, ?, ?, ?)",
+                 (user_id, draft_id(draft_plan), actor, outcome, json.dumps(found, sort_keys=True)))
+    db._commit()
+    return {"actor": actor, "outcome": outcome, "conflicts": found}
+
+
+def decision_history(db, user_id, draft_plan):
+    conn = db.connect()
+    conn.execute(DECISION_SCHEMA)
+    rows = conn.execute("SELECT actor, outcome, conflicts_json, created_at FROM tr_multiweek_decisions WHERE user_id = ? AND draft_id = ? ORDER BY id",
+                        (user_id, draft_id(draft_plan))).fetchall()
+    return [{"actor": row["actor"], "outcome": row["outcome"],
+             "conflicts": json.loads(row["conflicts_json"]), "created_at": row["created_at"]}
+            for row in rows]
