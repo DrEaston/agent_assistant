@@ -6,6 +6,7 @@ api.py calls configure() with the main database (it still owns the project and t
 from datetime import date, datetime
 
 from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
+from core.cost_monitor import live_capability_report
 
 from . import board as board_module
 from . import clock
@@ -56,6 +57,11 @@ def codex_status(args):
     if user_id is None:
         raise ToolError("Sign in to Dieter first.")
     return chat_routes.builds().codex_status(user_id)
+
+
+def billing_capabilities(args):
+    """Redacted preflight using metadata reads, never exported billing rows."""
+    return live_capability_report().safe_dict()
 
 
 def codex_handoff(args):
@@ -533,6 +539,10 @@ def tools():
         Tool("assistant_codex_status", "Codex worker and builds",
              "Read when the PC worker last checked in, its paused state, and recent Codex builds with their "
              "status and pull request. A check-in does not mean it claimed a build.", codex_status, {}, read_only=True),
+        Tool("assistant_billing_capabilities", "Google Cloud billing capability gate",
+             "Check whether the existing billing export and budget resource are configured for Dieter. Returns "
+             "redacted aliases and precise blockers; it never reads costs or changes Google Cloud settings.",
+             billing_capabilities, {}, read_only=True, claude_only=True),
         Tool("assistant_report_usage_snapshot", "Report an AI usage reading",
              "Save one live usage reading exactly as the provider shows it. Keep each provider product separate. "
              "For Claude Duet credit use provider anthropic, product claude_duet, usage_kind credit_spend, "
