@@ -41,6 +41,8 @@ class Studio236KitchenIsolationProbe(unittest.TestCase):
             pending_meals=api.shopping_pending_meals,
             component_sources=api.shopping_component_sources,
         )
+        # Thanksgiving is archived and its planner store may belong to another test's closed database.
+        shopping._state["thanksgiving"] = lambda: (None, [])
         self.shopping = shopping
         self.connector = connector
         suffix = uuid.uuid4().hex[:8]
