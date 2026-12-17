@@ -11,12 +11,13 @@ import io
 from urllib.parse import urlsplit
 
 from core.connector.pages import Page
+from core.connector.identity import attributed_role
 from core.connector.tools import IMAGES, Tool, ToolError, ToolSet, site_url
 
 from . import fetch
 from .store import Invalid, MediaStore, WAIT_DAYS
 
-ASSISTANTS = ("chatgpt", "claude")
+ASSISTANTS = ("chatgpt", "claude", "gemini")
 _state = {"store": None}
 
 
@@ -41,9 +42,9 @@ def _brief(item):
 
 
 def save_image(args, download=fetch.download):
-    made_by = str(args.get("assistant") or "").strip().lower()
+    made_by = attributed_role(args)
     if made_by not in ASSISTANTS:
-        raise ToolError("assistant should be chatgpt or claude (who is sending this).")
+        raise ToolError("assistant should be chatgpt, claude or gemini (who is sending this).")
     raw = args.get("image")
     if isinstance(raw, str):
         raise ToolError("The image came as text, not a file, so Dieter can't download it. Attach the image itself "

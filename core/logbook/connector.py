@@ -5,13 +5,14 @@ owner; there is deliberately no tool for either.
 """
 
 from core.connector.pages import Page
+from core.connector.identity import attributed_role
 from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
 
 from . import report
 from .store import MAX_ROWS, LogbookStore
 from .types import TYPES, Invalid, check_columns, check_rows
 
-ASSISTANTS = ("chatgpt", "claude")
+ASSISTANTS = ("chatgpt", "claude", "gemini")
 _store = None
 
 
@@ -111,9 +112,9 @@ def summarize(args):
 
 
 def _assistant(args):
-    who = str(args.get("assistant") or "").strip().lower()
+    who = attributed_role(args)
     if who not in ASSISTANTS:
-        raise ToolError("assistant should be chatgpt or claude (who is proposing this).")
+        raise ToolError("assistant should be chatgpt, claude or gemini (who is proposing this).")
     reason = " ".join(str(args.get("reason") or "").split())
     if not reason:
         raise ToolError("reason is required: one line on why (e.g. \"Added Hunt's leg 11 time from the results "

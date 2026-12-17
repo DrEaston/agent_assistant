@@ -7,6 +7,7 @@ Step 1 of docs/dieter_memory_plan.md: notes are saved when he asks ("remember th
 import contextlib
 
 from core.connector import chat
+from core.connector.identity import attributed_role
 from core.connector.pages import Page
 from core.connector.tools import Tool, ToolError, ToolSet, site_url
 
@@ -14,7 +15,7 @@ from . import decisions, store as memory_store
 from .store import KINDS, LEVELS, Invalid, MemoryStore
 from .updates import CERTAINTIES, SOURCES as UPDATE_SOURCES, SPEAKERS, TYPES, UpdateStore
 
-ASSISTANTS = ("chatgpt", "claude", "duet")
+ASSISTANTS = ("chatgpt", "claude", "duet", "gemini")
 _state = {"store": None, "updates": None}
 
 
@@ -81,8 +82,9 @@ def _model(source, model):
 def remember(args):
     # In Ask Dieter the message being answered is set; anywhere else it's ChatGPT, Claude or Claude Duet through
     # the connector.
-    source = "chat" if chat.REQUEST.get() else (str(args.get("assistant") or "").lower() or "claude")
-    source = source if source in ASSISTANTS + ("chat",) else "claude"
+    source = "chat" if chat.REQUEST.get() else attributed_role(args, legacy_default="claude")
+    if source not in ASSISTANTS + ("chat",):
+        raise ToolError(f"assistant should be one of: {', '.join(ASSISTANTS)}.")
     with _model(source, args.get("model")):
         note = _run(lambda: store().remember(args.get("text"), args.get("kind") or "about", source,
                                              args.get("level") or "standard"))
@@ -112,7 +114,8 @@ def forget(args):
 
 def submit_update(args):
     store()._conn()  # Ensure the existing note table is ready for dedupe and conflict checks.
-    return _run(lambda: _state["updates"].submit(args.get("source"), args.get("date"), args.get("summary"),
+    source = attributed_role(args, name="source")
+    return _run(lambda: _state["updates"].submit(source, args.get("date"), args.get("summary"),
                                                   args.get("items"), args.get("model")))
 
 

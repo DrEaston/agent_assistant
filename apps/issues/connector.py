@@ -6,6 +6,7 @@ import os
 import re
 
 from core import conversations
+from core.connector.identity import attributed_role
 from core.reviews import Invalid as ReviewInvalid
 from core.connector.tools import (Tool, ToolError, ToolSet, connector_app, site_url, whole_minutes,
                                   whole_number)
@@ -105,9 +106,9 @@ def ask(args):
     """An assistant needs Curtis to decide something on a report: one question, saved on the report, with a push."""
     _admin()
     report = _report(args.get("report_id"))
-    who = str(args.get("assistant") or "").strip().lower()
+    who = attributed_role(args)
     if who not in ASSISTANTS:
-        raise ToolError("assistant should be chatgpt or claude (who is asking).")
+        raise ToolError("assistant should be chatgpt, claude or gemini (who is asking).")
     options = args.get("options") or []
     if not isinstance(options, list):
         raise ToolError("options is a list of short answers he can tap.")
@@ -132,9 +133,9 @@ def answer(args):
     """Relay an answer from a chat without treating the assistant as Curtis."""
     _admin()
     question_id = whole_number(args.get("question_id"), "question_id")
-    who = str(args.get("assistant") or "assistant").strip().lower()
-    if args.get("assistant") and who not in ASSISTANTS:
-        raise ToolError("assistant should be chatgpt or claude (who is relaying the answer).")
+    who = attributed_role(args, legacy_default="assistant")
+    if who != "assistant" and who not in ASSISTANTS:
+        raise ToolError("assistant should be chatgpt, claude or gemini (who is relaying the answer).")
     saved = _store_call(lambda: routes.answer_question(question_id, args.get("answer"), by=who))
     report = routes.store().report(saved["report_id"])
     return {"saved": True, "report": _brief(report), "questions_left_on_report": saved["left_on_report"],
@@ -365,7 +366,7 @@ def list_conversations(args):
                                                   page=(args.get("page") or "").strip())}
 
 
-ASSISTANTS = {"chatgpt": "ChatGPT", "claude": "Claude"}
+ASSISTANTS = {"chatgpt": "ChatGPT", "claude": "Claude", "gemini": "Antigravity (Gemini)"}
 
 
 def _text(args, name, limit, required=True):
@@ -389,9 +390,10 @@ def _guess_area(title, args):
 def request_change(args):
     """An assistant passes on something Curtis wants built: a Studio report Claude Code picks up like his own."""
     _admin()
-    who = ASSISTANTS.get(str(args.get("assistant") or "").strip().lower())
+    role = attributed_role(args)
+    who = ASSISTANTS.get(role)
     if not who:
-        raise ToolError("assistant should be chatgpt or claude (who is sending this).")
+        raise ToolError("assistant should be chatgpt, claude or gemini (who is sending this).")
     title = " ".join(_text(args, "title", 120).split())
     parts = [f"Sent by {who} for Curtis.", "", "## What he wants", _text(args, "what", 6000), "",
              "## How he'll know it works", _text(args, "done_when", 2000)]
@@ -416,7 +418,7 @@ def request_change(args):
                                           reporter_email="", raw_feedback=detail)
 
     result = _store_call(lambda: intake.file_request(
-        routes.store(), title=full_title, detail=detail, area=area, source=who.lower(), create=create,
+        routes.store(), title=full_title, detail=detail, area=area, source=role, create=create,
         add_to=args.get("add_to"), new_anyway=args.get("new_anyway", ""),
         parallel_ok=args.get("parallel_ok", ""), needs_ok=args.get("needs_ok") or [],
         expense_proposal=args.get("expense_proposal")))
@@ -460,7 +462,7 @@ def set_regression(args):
     report = _report(args.get("report_id"))
     if "regression" not in args:
         raise ToolError("regression is true or false.")
-    who = str(args.get("assistant") or "claude").strip().lower()
+    who = attributed_role(args, legacy_default="claude")
     saved = _store_call(lambda: routes.store().set_regression(
         report["id"], bool(args.get("regression")), args.get("caused_by_report"), args.get("caused_by_pr"),
         args.get("fixed_by_pr"), args.get("note"), by=who if who in ASSISTANTS else "claude"))

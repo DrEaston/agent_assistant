@@ -30,9 +30,9 @@ MAX_RESPONSE_SECONDS = 7 * 24 * 3600
 LEASE_SECONDS = 15 * 60
 MAX_LEASE_SECONDS = 3600
 MAX_FAILURES = 2  # a research task whose claim lapses or is released twice is parked with its reason (Studio #203)
-PREFERENCE = ("claude", "codex", "duet", "chatgpt")  # deterministic order for target "any"
+PREFERENCE = ("claude", "codex", "duet", "chatgpt", "gemini")  # deterministic order for target "any"
 AGENT_WAKE_SECONDS = {"claude": 2 * 60, "codex": 2 * 60, "duet": 65 * 60,
-                      "chatgpt": 3 * 60 * 60 + 15 * 60}
+                      "chatgpt": 3 * 60 * 60 + 15 * 60, "gemini": 3 * 60 * 60 + 15 * 60}
 
 
 def _answer_window(role):

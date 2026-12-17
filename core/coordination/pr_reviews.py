@@ -477,7 +477,7 @@ class PRReviews:
 
     def routed_queue(self, available_roles, limit=20):
         """Claimable judgment jobs, routed away from the builder; ChatGPT remains first choice when available."""
-        available = [role for role in ("chatgpt", "codex", "claude", "duet")
+        available = [role for role in ("chatgpt", "codex", "claude", "duet", "gemini")
                      if role in set(available_roles or ())]
         out = []
         for item in self.queue(limit):

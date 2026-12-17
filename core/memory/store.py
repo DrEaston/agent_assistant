@@ -39,6 +39,7 @@ from . import decisions
 KINDS = {"about": "About you", "ongoing": "Ongoing", "moment": "Things we did"}
 LEVELS = {"standard": "Standard", "private": "Private", "restricted": "Restricted"}
 SOURCES = {"you": "you", "chat": "Ask Dieter", "chatgpt": "ChatGPT", "claude": "Claude", "duet": "Claude Duet",
+           "gemini": "Antigravity (Gemini)",
            "import": "ChatGPT (imported)", "learned": "Dieter (learned from a chat)"}
 
 

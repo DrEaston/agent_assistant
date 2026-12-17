@@ -19,7 +19,8 @@ from .types import Invalid, check_columns, check_rows, fail, row_problems
 
 MAX_ROWS = 5000
 MAX_TABLES = 200
-WHO = {"curtis": "you", "site": "you", "chatgpt": "ChatGPT", "claude": "Claude"}
+WHO = {"curtis": "you", "site": "you", "chatgpt": "ChatGPT", "claude": "Claude",
+       "gemini": "Antigravity (Gemini)"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS logbook_tables (

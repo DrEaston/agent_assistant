@@ -13,7 +13,8 @@ from database import get_current_user_id
 from . import crypto, decisions
 from .store import Invalid, clean_level, clean_text
 
-SOURCES = {"chatgpt": "ChatGPT", "claude": "Claude", "duet": "Claude Duet"}
+SOURCES = {"chatgpt": "ChatGPT", "claude": "Claude", "duet": "Claude Duet",
+           "gemini": "Antigravity (Gemini)"}
 SPEAKERS = {"user", "assistant"}
 TYPES = {"goal", "decision", "preference", "plan_change", "constraint", "question"}
 CERTAINTIES = {"sure", "unsure"}

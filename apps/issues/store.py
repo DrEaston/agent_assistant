@@ -34,7 +34,7 @@ STATUS_LABELS = {
 ACTIVE = ("open", "triaged", "sent", "in_progress", "needs_session", "waiting", "watching", "ready_for_review")
 PRIORITIES = ("high", "normal", "low")
 PRIORITY_LABELS = {"high": "High", "normal": "Normal", "low": "Low"}
-WHO = {"claude": "Claude", "chatgpt": "ChatGPT", "curtis": "Curtis"}
+WHO = {"claude": "Claude", "chatgpt": "ChatGPT", "gemini": "Antigravity (Gemini)", "curtis": "Curtis"}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS studio_questions (

@@ -18,13 +18,14 @@ import time
 
 from database import get_current_user_id
 
-ROLES = ("chatgpt", "claude", "codex", "duet")
+ROLES = ("chatgpt", "claude", "codex", "duet", "gemini")
 RECIPIENTS = ROLES + ("all",)
 KINDS = ("finding", "message", "escalation")
 SEVERITIES = ("low", "medium", "high", "urgent")
 PROMOTER = "claude"  # the agreed promotion owner
-WAKE_SECONDS = {"claude": 5 * 60, "codex": 2 * 60, "duet": 65 * 60, "chatgpt": 3 * 60 * 60 + 15 * 60}
-BACKUP_ORDER = ("codex", "claude", "chatgpt", "duet")
+WAKE_SECONDS = {"claude": 5 * 60, "codex": 2 * 60, "duet": 65 * 60,
+                "chatgpt": 3 * 60 * 60 + 15 * 60, "gemini": 3 * 60 * 60 + 15 * 60}
+BACKUP_ORDER = ("codex", "claude", "chatgpt", "gemini", "duet")
 # When neither the owner nor (for an escalation) its backup can act, how long a message waits before Curtis hears.
 UNREACHABLE_GRACE = 6 * 60 * 60
 TEAM_POLICY_V1 = """Agent coordination is the primary operational channel; project #20 is historical evidence and fallback.
@@ -471,12 +472,13 @@ class CoordinationStore:
                "(id>? OR (status IN ('open','owner_named') AND COALESCE(last_delivered_at,0)<?)) "
                "AND (recipient_role IN (?, 'all') OR (kind='escalation' AND backup_role=? AND "
                "status='owner_named' AND created_at < ? - CASE owner_role "
-               "WHEN 'claude' THEN ? WHEN 'codex' THEN ? WHEN 'duet' THEN ? WHEN 'chatgpt' THEN ? END)) "
+               "WHEN 'claude' THEN ? WHEN 'codex' THEN ? WHEN 'duet' THEN ? WHEN 'chatgpt' THEN ? "
+               "WHEN 'gemini' THEN ? END)) "
                "AND sender_role<>? ORDER BY id")
         # A backup sees an untouched escalation after the owner's own wake window. This is deliberately based on
         # creation time: a paused owner never reads it, so last_delivered_at remains NULL.
         params = [user, after, redeliver_before, role, role, time.time(), WAKE_SECONDS["claude"],
-                  WAKE_SECONDS["codex"], WAKE_SECONDS["duet"], WAKE_SECONDS["chatgpt"], role]
+                  WAKE_SECONDS["codex"], WAKE_SECONDS["duet"], WAKE_SECONDS["chatgpt"], WAKE_SECONDS["gemini"], role]
         if limit:
             sql += " LIMIT ?"
             params.append(int(limit))

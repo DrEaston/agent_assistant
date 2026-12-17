@@ -222,7 +222,10 @@ class OAuth:
             uris = (client or {}).get("redirect_uris") or []
             user["connector_client"] = row["client_id"]
             names = {app_name(uri) for uri in uris}
-            user["connector_app"] = next((name for name in ("ChatGPT", "Antigravity") if name in names), "Claude")
+            # A real OAuth token always names a registered client. Tests and old maintenance code may issue a
+            # token directly; do not silently grant those unknown clients Claude's agent roles.
+            user["connector_app"] = (next((name for name in ("ChatGPT", "Antigravity") if name in names), "Claude")
+                                     if client else "")
         return user
 
     def authenticate(self, request):

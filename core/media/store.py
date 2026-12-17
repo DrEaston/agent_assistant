@@ -25,7 +25,7 @@ WAIT_DAYS = 7
 FORMATS = {"PNG": ("png", "image/png"), "WEBP": ("webp", "image/webp"), "JPEG": ("jpg", "image/jpeg"),
            "GIF": ("gif", "image/gif"), "MP4": ("mp4", "video/mp4"), "MOV": ("mov", "video/quicktime")}
 VIDEOS = ("MP4", "MOV")
-WHO = {"you": "you", "chatgpt": "ChatGPT", "claude": "Claude"}
+WHO = {"you": "you", "chatgpt": "ChatGPT", "claude": "Claude", "gemini": "Antigravity (Gemini)"}
 STATUSES = ("waiting", "kept", "discarded")
 
 SCHEMA = """

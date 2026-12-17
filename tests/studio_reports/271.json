@@ -1,0 +1,11 @@
+{
+  "report": 271,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_271.Studio271IdentityTests.test_studio_271_antigravity_resolves_only_to_google_gemini",
+    "tests.test_studio_271.Studio271IdentityTests.test_studio_271_unknown_client_cannot_claim_gemini",
+    "tests.test_studio_271.Studio271IdentityTests.test_studio_271_coordination_and_attribution_accept_gemini",
+    "tests.test_studio_271.Studio271ReviewBoundaryTests.test_studio_271_google_reviews_openai_exact_head_only",
+    "tests.test_studio_271.Studio271ReviewBoundaryTests.test_studio_271_google_cannot_review_google_builder"
+  ]
+}

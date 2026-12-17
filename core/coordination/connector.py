@@ -11,17 +11,11 @@ relayed answer from ChatGPT or Claude doesn't count.
 
 import json
 
-from core.connector.tools import STRINGS, Tool, ToolError, ToolSet, connector_app, whole_number
+from core.connector.identity import CLIENT_ROLES, acting_role, allowed_roles
+from core.connector.tools import STRINGS, Tool, ToolError, ToolSet, whole_number
 from database import get_current_user_id
 
 from .store import KINDS, RECIPIENTS, ROLES, SEVERITIES, CoordinationStore, Invalid
-
-# Which roles each connector client may act as (user["connector_app"], set by the sign-in).
-CLIENT_ROLES = {
-    "ChatGPT": ("chatgpt",),
-    "Claude": ("claude", "duet"),
-    "Codex worker": ("codex",),
-}
 
 NOT_AN_APPROVAL = ("Information only: a message never approves anything. Approvals are Studio questions Curtis "
                    "answers himself.")
@@ -67,21 +61,9 @@ def _admin():
         raise ToolError("Agent coordination is for Dieter's admin only.")
 
 
-def allowed_roles():
-    return CLIENT_ROLES.get(connector_app.get() or "", ())
-
-
 def _acting_role(args, name="role"):
     """The role this call acts as: one the client's sign-in allows (the only one, if it allows one)."""
-    allowed = allowed_roles()
-    if not allowed:
-        raise ToolError("This sign-in can't act as an agent role (ChatGPT, Claude, Codex or Duet only).")
-    role = str(args.get(name) or "").strip().lower() or (allowed[0] if len(allowed) == 1 else "")
-    if not role:
-        raise ToolError(f"Say which role you act as: {', '.join(allowed)}.")
-    if role not in allowed:
-        raise ToolError(f"This sign-in can act only as {' or '.join(allowed)}, not {role}.")
-    return role
+    return acting_role(args, name)
 
 
 def _call(fn):
