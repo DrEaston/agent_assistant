@@ -1093,9 +1093,16 @@ def checkin_page(request: Request, saved: int = 0):
     today = clock.today()
     coming = plan.next_week_start(today) if today.weekday() >= 4 else plan.week_start(today)  # Fri-Sun: plan next week
     last = coming - timedelta(days=7)
+    s = store()
+    last_view, coming_view = s.week_view(last), s.week_view(coming)
+    totals = last_view["totals"]
+    adaptation = multiweek.weekly_adaptation(
+        completed_miles=totals["miles_run"], planned_miles=totals["miles_target"],
+        current_target=coming_view["week"]["miles_target"], review=last_view["week"]["review"],
+        key_completed=bool(totals["workout"][1] and totals["workout"][0] >= totals["workout"][1]))
     return render("trainer_checkin.html", title="Sunday check-in", current=BASE + "/checkin",
-                  page_url=BASE + "/checkin", last=store().week_view(last), coming=store().week_view(coming),
-                  saved=saved)
+                  page_url=BASE + "/checkin", last=last_view, coming=coming_view,
+                  adaptation=adaptation, saved=saved)
 
 
 @router.post(BASE + "/checkin")
