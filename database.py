@@ -3427,7 +3427,7 @@ class Database:
         return items
 
     def mark_recipe_meal_plan_item_cooked(self, item_id):
-        """Move a meal plan item out of the pending list after cooking."""
+        """Move a meal plan item out of the pending list after cooking. Only the signed-in person's own item."""
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
@@ -3435,8 +3435,9 @@ class Database:
             UPDATE recipe_meal_plan_items
             SET status = 'cooked', cooked_at = CURRENT_TIMESTAMP
             WHERE id = ?
+              AND (? IS NULL OR user_id = ?)
             """,
-            (item_id,),
+            (item_id, self._active_user_id(), self._active_user_id()),
         )
         self._commit()
         self.close()
@@ -3459,7 +3460,8 @@ class Database:
         return feedback_id
 
     def remove_recipe_meal_plan_item(self, item_id):
-        """Move a meal plan item out of the pending list without marking it cooked."""
+        """Move a meal plan item out of the pending list without marking it cooked. Only the signed-in person's own
+        item (Studio #236: an invited cook could remove the owner's by number)."""
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
@@ -3467,8 +3469,9 @@ class Database:
             UPDATE recipe_meal_plan_items
             SET status = 'removed'
             WHERE id = ? AND status = 'pending'
+              AND (? IS NULL OR user_id = ?)
             """,
-            (item_id,),
+            (item_id, self._active_user_id(), self._active_user_id()),
         )
         removed = cursor.rowcount
         self._commit()

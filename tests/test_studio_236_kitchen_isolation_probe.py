@@ -238,6 +238,20 @@ class Studio236KitchenIsolationProbe(unittest.TestCase):
                 self.assert_no_leak(url, answer.text)
                 self.assert_owner_unchanged(url)
 
+    def test_studio_236_cook_cannot_remove_or_cook_the_owners_meal_plan_entry(self):
+        """Found by this probe on Dec 17: removing a meal-plan entry by number didn't check whose it was."""
+        from database import reset_current_user_id, set_current_user_id
+
+        token = set_current_user_id(self.cook)
+        try:
+            self.assertEqual(self.db.remove_recipe_meal_plan_item(self.plan_item_id), 0)
+            self.db.mark_recipe_meal_plan_item_cooked(self.plan_item_id)
+        finally:
+            reset_current_user_id(token)
+        self.assert_owner_unchanged("the cook removing or cooking the owner's meal-plan entry")
+        self.assertEqual(self.as_owner(lambda: self.db.remove_recipe_meal_plan_item(self.plan_item_id)), 1,
+                         "the owner can still remove their own entry")
+
     def test_studio_236_cook_shopping_preview_cannot_read_owner_meal_parts(self):
         client = self.cook_client()
         answer = client.post("/apps/recipes/grocery-lists/preview", json={"component_ids": [self.component_id]})

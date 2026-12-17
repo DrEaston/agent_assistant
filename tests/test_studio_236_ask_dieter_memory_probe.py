@@ -47,15 +47,24 @@ class Studio236AskDieterMemoryProbe(unittest.TestCase):
         key.start()
         self.addCleanup(key.stop)
 
+        from apps.kitchen.shopping import router as shopping
+
         self.api = api
         self.memory = memory_connector
+        self.shopping = shopping
         self.old_db = api.db
         self.old_memory = dict(memory_connector._state)
+        self.old_shopping = dict(shopping._state)
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db = Database(str(Path(self.tmp.name) / "studio236_chat.db"))
         self.db.init()
         api.db = self.db
         memory_connector.configure(self.db)
+        # Pages a Kitchen-only account can't open send it to the Kitchen home, which reads the shopping lists.
+        shopping.configure(self.db, meal_sources=api.shopping_meal_sources,
+                           pending_meals=api.shopping_pending_meals,
+                           component_sources=api.shopping_component_sources)
+        shopping._state["thanksgiving"] = lambda: (None, [])
 
         # Whoever is signed in, the chat's answer repeats the memory notes it would be handed, so a leak through
         # the chat's context shows in the answer. No model is called.
@@ -99,6 +108,7 @@ class Studio236AskDieterMemoryProbe(unittest.TestCase):
     def tearDown(self):
         self.api.db = self.old_db
         self.memory._state.update(self.old_memory)
+        self.shopping._state.update(self.old_shopping)
         if self.db.conn is not None:
             self.db.conn.close()
         self.tmp.cleanup()

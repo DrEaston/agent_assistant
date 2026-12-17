@@ -40,6 +40,14 @@ reason, so the 17 page and 29 form checks only proved that the terms step works.
 real (they don't go through sign-in). The probe now accepts the terms for the cook first, and a new control check
 fails if the cook is ever stopped at the terms step again, so the page and form checks reach Kitchen itself.
 
+**What the corrected probe found:** one hole. "Remove from meal plan" (`/apps/recipes/meal-plan/<n>/remove`) removed
+whichever entry had that number, so an invited cook could take the owner's planned meals off the owner's plan (it
+showed nothing of the owner's; it only changed it). "Mark cooked" had the same unchecked save, but its page looks the
+entry up for the signed-in person first, so it was refused. Both saves now touch only the signed-in person's own
+entry (`database.py`), with background jobs, which run with nobody signed in, working as before. Every other page
+and form passed once the probe really reached them. No cooks have been invited yet, so nothing on the live site was
+affected.
+
 ## Why it holds (from the code)
 
 - Every Kitchen read goes through the data layer's "whose request is this" (`database.set_current_user_id`), with
