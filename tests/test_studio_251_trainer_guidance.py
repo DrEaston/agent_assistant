@@ -1,6 +1,12 @@
 import unittest
+import tempfile
+from datetime import date
+from pathlib import Path
+from unittest import mock
 
 from apps.trainer.guidance import recommend
+from apps.trainer import guidance_store
+from database import Database
 
 
 def base(**changes):
@@ -62,6 +68,73 @@ class Studio251TrainerGuidanceTest(unittest.TestCase):
     def test_rejects_unknown_mode(self):
         with self.assertRaises(ValueError):
             recommend(base(mode="automatic"))
+
+
+class FakePlan:
+    def __init__(self, current_miles=38):
+        self.current_miles = current_miles
+        self.calls = []
+
+    def week_view(self, day, today=None):
+        self.calls.append(day)
+        current = len(self.calls) == 1
+        run = {"source": "coros", "title": "Easy run"}
+        return {
+            "week": {"goals": ["Build consistently"], "review": "Base"},
+            "days": [{"date": "2026-12-15", "is_today": True,
+                      "sessions": [{"title": "Easy run"}], "strava": [run] if current else []}],
+            "totals": {"miles_target": 40, "miles_planned": 40,
+                       "miles_run": self.current_miles if current else 40},
+        }
+
+
+class Studio251StoredGuidanceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "guidance.db"))
+        self.db.init()
+        self.user = self.db.create_user("runner@example.com", "Runner", "x", "member")
+
+    def tearDown(self):
+        if self.db.conn is not None:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    @mock.patch.object(guidance_store.stimulus, "stored_history")
+    @mock.patch.object(guidance_store.recovery, "recent")
+    def test_stored_data_produces_and_remembers_read_only_guidance(self, recent, stored):
+        recent.return_value = [{"day": "2026-12-15", "answer": "I feel good", "read": "good", "where": ""}]
+        stored.return_value = {"history": {"windows": {7: {"run": {"sessions": 2}}}}}
+        plan = FakePlan()
+        first = guidance_store.current(self.db, self.user, plan, date(2026, 12, 15))
+        second = guidance_store.current(self.db, self.user, FakePlan(), date(2026, 12, 15))
+        self.assertEqual("progress", first["decision"])
+        self.assertFalse(first["automatic_plan_change"])
+        self.assertEqual(first["decision_id"], second["decision_id"])
+        count = self.db.connect().execute("SELECT COUNT(*) FROM tr_guidance_history").fetchone()[0]
+        self.assertEqual(1, count)
+        self.assertEqual(4, len(plan.calls))
+
+    @mock.patch.object(guidance_store.stimulus, "stored_history", side_effect=RuntimeError("not ready"))
+    @mock.patch.object(guidance_store.recovery, "recent", return_value=[])
+    def test_missing_recovery_and_stimulus_stays_conservative(self, _recent, _stored):
+        result = guidance_store.build(self.db, self.user, FakePlan(), date(2026, 12, 15))
+        self.assertEqual(("maintain", "low"), (result["decision"], result["confidence"]))
+        self.assertIn("recovery_feedback", result["missing"])
+        self.assertIn("stimulus_v1", result["missing"])
+
+    def test_optional_guidance_failures_do_not_take_down_overview(self):
+        broken_plan = mock.Mock()
+        broken_plan.week_view.side_effect = RuntimeError("plan unavailable")
+        self.assertIsNone(guidance_store.safe_current(
+            self.db, self.user, broken_plan, date(2026, 12, 15)))
+
+        with mock.patch.object(guidance_store, "current", side_effect=RuntimeError("history unavailable")):
+            self.assertIsNone(guidance_store.safe_current(
+                self.db, self.user, FakePlan(), date(2026, 12, 15)))
+
+        with mock.patch.object(guidance_store.recovery, "recent", side_effect=RuntimeError("unavailable")):
+            self.assertEqual([], guidance_store.safe_recovery(self.db, self.user))
 
 
 if __name__ == "__main__":
