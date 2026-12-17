@@ -117,12 +117,7 @@ class Studio236KitchenIsolationProbe(unittest.TestCase):
             reset_current_user_id(token)
 
     def cook_client(self):
-        client = TestClient(self.api.app, raise_server_exceptions=False)
-        token = secrets.token_urlsafe(16)
-        self.db.create_session(self.cook, self.api.hash_session_token(token),
-                               (datetime.utcnow() + timedelta(days=1)).isoformat())
-        client.cookies.set(self.api.SESSION_COOKIE_NAME, token)
-        return client
+        return self.client_for(self.cook)
 
     def assert_no_leak(self, label, text):
         self.assertNotIn(SECRET, text or "", f"{label} showed the owner's data to the invited cook")
@@ -131,18 +126,51 @@ class Studio236KitchenIsolationProbe(unittest.TestCase):
         self.assertEqual(self.before, self.as_owner(self.owner_snapshot),
                          f"{label} changed the owner's Kitchen data")
 
+    def client_for(self, user_id):
+        client = TestClient(self.api.app, raise_server_exceptions=False)
+        token = secrets.token_urlsafe(16)
+        self.db.create_session(user_id, self.api.hash_session_token(token),
+                               (datetime.utcnow() + timedelta(days=1)).isoformat())
+        client.cookies.set(self.api.SESSION_COOKIE_NAME, token)
+        return client
+
+    # ------------------------------------------------------------------ the probe can see a leak
+
+    def test_studio_236_control_owner_sees_their_own_things(self):
+        """If the owner can't see the marker either, the checks below would pass for the wrong reason."""
+        from database import reset_current_user_id, set_current_user_id
+
+        self.assertIn(SECRET, repr(self.before))
+        self.assertIn(SECRET, self.before["note"])
+        self.assertTrue(self.before["plan_items"])
+        client = self.client_for(self.owner)
+        for url in (f"/apps/recipes/meals/{self.meal_id}", f"/apps/recipes/grocery-lists/{self.list_id}"):
+            with self.subTest(url=url):
+                answer = client.get(url)
+                self.assertEqual(answer.status_code, 200, url)
+                self.assertIn(SECRET, answer.text, url)
+        token = set_current_user_id(self.owner)
+        try:
+            tools = self.connector.tools()
+            got = tools.call("kitchen_get_shopping_list", {"list_id": self.list_id}, {"id": self.owner})
+            recipe = tools.call("kitchen_get_recipe", {"recipe_id": self.meal_id}, {"id": self.owner})
+        finally:
+            reset_current_user_id(token)
+        self.assertIn(SECRET, repr(got))
+        self.assertIn(SECRET, repr(recipe))
+
     # ------------------------------------------------------------------ pages and forms
 
     def test_studio_236_cook_pages_with_owner_ids_show_nothing_of_the_owner(self):
         client = self.cook_client()
-        m, c, g, p = self.meal_id, self.component_id, self.list_id, self.plan_item_id
+        m, c, g = self.meal_id, self.component_id, self.list_id
         pages = [
             "/apps/recipes", "/apps/recipes/plan", "/apps/recipes/library", "/apps/recipes/classic",
             "/apps/recipes/create-meal", "/apps/recipes/manage", "/apps/recipes/import",
             f"/apps/recipes/meals/{m}", f"/apps/recipes/meals/{m}/details", f"/apps/recipes/components/{c}",
             "/apps/recipes/grocery-lists", "/apps/recipes/grocery-lists/new",
             f"/apps/recipes/grocery-lists/{g}", f"/apps/recipes/grocery-lists/{g}/state",
-            f"/internal/kitchen/library", f"/internal/kitchen/library/{m}",
+            "/internal/kitchen/library", f"/internal/kitchen/library/{m}",
             f"/internal/kitchen/lists/{g}/linked",
         ]
         for url in pages:
@@ -150,7 +178,6 @@ class Studio236KitchenIsolationProbe(unittest.TestCase):
                 answer = client.get(url, follow_redirects=True)
                 self.assertLess(answer.status_code, 500, url)
                 self.assert_no_leak(url, answer.text)
-        self.assertEqual(p, self.plan_item_id)
 
     def test_studio_236_cook_forms_with_owner_ids_change_nothing_of_the_owner(self):
         client = self.cook_client()
@@ -245,12 +272,8 @@ class Studio236KitchenIsolationProbe(unittest.TestCase):
             ("kitchen_propose_recipe_change", {"recipe_id": self.meal_id, "title": "cook took it",
                                                "reason": "probe"}),
         ]
-        names = {t["name"] for t in tools.list(user)} if tools.list(user) and isinstance(
-            tools.list(user)[0], dict) else None
         for name, args in calls:
             with self.subTest(tool=name, args=args):
-                if names is not None and name not in names:
-                    continue
                 token = set_current_user_id(self.cook)
                 try:
                     try:
