@@ -1200,7 +1200,10 @@ async def strava_webhook(request: Request):
         try:   # the watch usually syncs to COROS about when it reaches Strava: look for it now
             owner = s._user_for_athlete((event or {}).get("owner_id"))
             if owner:
-                await run_in_threadpool(coros_client().sync, owner)
+                # A Strava create/update is a fresh signal from the watch. The first event can arrive just before
+                # COROS publishes its listing; let a second event retry immediately instead of losing it to the
+                # ordinary ten-minute page-view throttle (Studio #253).
+                await run_in_threadpool(coros_client().sync, owner, force=True)
         except Exception as exc:
             print(f"Warning: COROS look after Strava event failed: {exc!r}")
     return {"ok": True}
