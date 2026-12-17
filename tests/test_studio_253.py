@@ -2,11 +2,13 @@
 what waits, sync status says what's waiting and why, held Strava copies still come in, and each athlete's daily
 files are their own."""
 
+import asyncio
 import os
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
-from apps.trainer import coros, strava
+from apps.trainer import coros, routes, strava
 from tests.test_trainer_coros import CorosTests, fit_file
 
 
@@ -134,3 +136,15 @@ class Studio253CorosTests(CorosTests):
         self.assertEqual(self.coros_ids(first), set())            # the first is still waiting on their own files
         self.assertEqual(self.c.status(first)["waiting_new"], 1)
         self.assertEqual(self.c.status(second)["waiting_new"], 0)
+
+    def test_studio_253_each_strava_signal_retries_coros_without_the_page_throttle(self):
+        event = {"object_type": "activity", "object_id": 253, "aspect_type": "create", "owner_id": "athlete"}
+        request = SimpleNamespace(json=AsyncMock(return_value=event))
+        sync = SimpleNamespace(receive=lambda value: value == event, process=lambda limit: 1,
+                               _user_for_athlete=lambda athlete: self.user if athlete == "athlete" else None)
+        calls = []
+        client = SimpleNamespace(sync=lambda user, force=False: calls.append((user, force)))
+        with patch.object(routes, "sync", return_value=sync), patch.object(routes, "coros_client", return_value=client):
+            answer = asyncio.run(routes.strava_webhook(request))
+        self.assertEqual(answer, {"ok": True})
+        self.assertEqual(calls, [(self.user, True)])
