@@ -14,6 +14,8 @@ from fastapi import APIRouter, Body, Header, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core import ui
+from core.coordination.pr_reviews import PRReviews
+from database import get_current_user_id
 
 from . import builds as chat_builds
 from .store import ChatStore, NotFound
@@ -131,12 +133,17 @@ def chat_page(chat_id: int, request: Request):
     except NotFound:
         return RedirectResponse("/chat", status_code=303)
     try:
-        running = len(builds().active(chat_id))
-        stale = len(builds().stale(chat_id))
+        service = builds()
+        running = len(service.active(chat_id))
+        stale = len(service.stale(chat_id))
+        latest = service.latest(chat_id)
+        queued_build = latest["id"] if latest and latest.get("status") == "queued" else None
     except Exception as exc:
         _log("/chat (builds)", exc)
         running = stale = 0
+        queued_build = None
     return _render("chat.html", request, chat=chat, running=running, stale=stale, chat_compose=True, builds_ready=not chat_builds.ready(),
+                   queued_build=queued_build,
                    messages=[{"id": m["id"], "role": m["role"], "text": m["text"], "client_id": m["client_id"],
                               "do": m["actions"]} for m in messages])
 
@@ -305,7 +312,115 @@ def codex_checkin(capabilities: dict = Body(default={}), x_dieter_build: str = H
     """The Codex worker on his PC: "I'm alive; anything for me?" (docs/codex_fallback_plan.md)."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
-    return builds().codex_work(capabilities)
+    return builds().runner_work("codex", capabilities)
+
+
+@router.post("/chat/api/runners/{provider}/claim")
+def runner_claim(provider: str, capabilities: dict = Body(default={}), x_dieter_build: str = Header(""),
+                 x_dieter_dry_run: str = Header("")):
+    """One polling endpoint for current and future provider adapters (Studio #218). With `X-Dieter-Dry-Run: 1` it is
+    the updater's preflight (Studio #249): the same address, sign-in, token and body as a real claim, but it records
+    no check-in and hands out no build."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    if x_dieter_dry_run.strip() == "1":
+        if not isinstance(capabilities, dict):
+            return JSONResponse({"error": "Capabilities must be an object."}, status_code=422)
+        return {"ok": True, "dry_run": True, "build": None, "slots_setting": builds().codex_slots_wanted()}
+    return builds().runner_work(provider, capabilities)
+
+
+@router.post("/chat/api/runners/{provider}/finish/{build_id}")
+def runner_finish(provider: str, build_id: int, body: dict = Body(default={}),
+                  x_dieter_build: str = Header(""), x_dieter_worker: str = Header(""),
+                  x_dieter_attempt: str = Header("")):
+    """Shared completion entrance. It delegates to the one structured-reply implementation."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    row = builds()._row(build_id) or {}
+    lane = row.get("builder_lane") or ("codex" if row.get("model") == "codex" else "claude")
+    if lane != provider:
+        return JSONResponse({"error": "That provider does not own this build."}, status_code=409)
+    return build_update(build_id, body, x_dieter_build, x_dieter_worker, x_dieter_attempt)
+
+
+@router.post("/chat/api/runners/{provider}/probe")
+def runner_probe(provider: str, x_dieter_build: str = Header("")):
+    """The updater's preflight on the shared runner path (Studio #249): it proves a new worker's token reaches the same
+    route family its claims use, past sign-in, without recording a check-in or handing out a build."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    # dry_run_claim tells a new worker this Dieter understands X-Dieter-Dry-Run, so its preflight can try a claim
+    # without taking a build; an older Dieter leaves it out and the worker skips that step.
+    return {"ok": True, "slots_setting": builds().codex_slots_wanted(), "dry_run_claim": True}
+
+
+REVIEW_ROLES = {"openai": "codex", "codex": "codex", "anthropic": "claude"}
+REVIEW_SHARE_WINDOW = 7 * 24 * 3600  # the weekly allowance the 10% review share is measured against
+
+
+def _review_allowance(role):
+    """The provider's allowance readback for its review lane. Unknown for a provider without one, so it fails
+    closed; the review share is measured from what reviews actually used, never assumed to be 0."""
+    summary = builds().codex_allowance_summary(get_current_user_id()) if role == "codex" else {}
+    used = PRReviews(_setup["db"]).review_used_percent(role, time.time() - REVIEW_SHARE_WINDOW)
+    return {"availability": "current" if summary.get("current") else "unknown",
+            "remaining_percent": summary.get("remaining"),
+            "reserve_percent": summary.get("effective_reserve"),
+            "observed_at": summary.get("observed_at"),  # a review's usage counts only from a newer reading
+            "review_used_percent": used}
+
+
+def _review_role(provider, x_dieter_build):
+    if not chat_builds.token_ok(x_dieter_build):
+        return None, JSONResponse({"error": "Not allowed."}, status_code=401)
+    role = REVIEW_ROLES.get(provider)
+    if not role:
+        return None, JSONResponse({"error": "Unknown review provider."}, status_code=404)
+    return role, None
+
+
+@router.post("/chat/api/runners/{provider}/reviews/claim")
+def reviewer_claim(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """A provider's independent review lane; it is deliberately separate from runner_work and coding slots."""
+    role, refused = _review_role(provider, x_dieter_build)
+    if refused:
+        return refused
+    from core.coordination.pr_review_connector import _author_providers
+
+    return PRReviews(_setup["db"]).claim(role, body.get("worker_id"), _review_allowance(role),
+                                         authors=_author_providers)
+
+
+@router.post("/chat/api/runners/{provider}/reviews/renew")
+def reviewer_renew(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """Keep an owned review lease alive while the review agent runs (Studio #224, review 71)."""
+    role, refused = _review_role(provider, x_dieter_build)
+    if refused:
+        return refused
+    return {"renewed": PRReviews(_setup["db"]).renew(role, body.get("pr"), body.get("head_sha"),
+                                                     body.get("worker_id"), body.get("lease_token"))}
+
+
+@router.post("/chat/api/runners/{provider}/reviews/finish")
+def reviewer_finish(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """The review agent exited cleanly: it counts only if a review of that exact head was recorded."""
+    role, refused = _review_role(provider, x_dieter_build)
+    if refused:
+        return refused
+    return PRReviews(_setup["db"]).finish(role, body.get("pr"), body.get("head_sha"), body.get("worker_id"),
+                                          body.get("lease_token"), _review_allowance(role))
+
+
+@router.post("/chat/api/runners/{provider}/reviews/release")
+def reviewer_release(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
+    role, refused = _review_role(provider, x_dieter_build)
+    if refused:
+        return refused
+    released = PRReviews(_setup["db"]).release(role, body.get("pr"), body.get("head_sha"),
+                                                body.get("worker_id"), body.get("lease_token"),
+                                                body.get("error") or "", _review_allowance(role))
+    return {"released": released}
 
 
 @router.post("/chat/api/codex/probe")
@@ -349,6 +464,49 @@ def main_test_failure(payload: dict = Body(default={}), x_dieter_build: str = He
         finally:
             reset_current_user_id(token)
     return {"ok": True, "notified": len(users)}
+
+
+@router.post("/chat/api/pr-merge-check")
+def pr_merge_check(payload: dict = Body(default={}), x_dieter_build: str = Header("")):
+    """May this pull request's head commit merge? (Studio #224, docs/merge_risk_plan.md). The automerge workflow sends
+    the risk from .github/scripts/merge_risk.py; low and normal merge on green, high needs a passing independent
+    review of that exact commit. A high one waiting 30 minutes for review goes to Curtis once."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    from core.coordination.pr_reviews import PRReviews
+    from core.coordination.store import Invalid
+    reasons = payload.get("reasons") if isinstance(payload.get("reasons"), list) else []
+    try:
+        result = PRReviews(_setup["db"]).check(
+            payload.get("pr"), payload.get("head_sha"), payload.get("risk"), reasons,
+            payload.get("diff_fingerprint"), payload.get("parents"))
+    except Invalid as exc:
+        return JSONResponse({"error": str(exc)}, status_code=422)
+    if result["overdue"]:
+        _review_overdue(result)
+    return result
+
+
+def _review_overdue(result):
+    """One agent escalation per head commit after 30 minutes; missed reviews never become Curtis's task."""
+    pr, sha = result["pr"], result["head_sha"]
+    url = f"https://github.com/DrEaston/agent_assistant/pull/{pr}"
+    body = (f"Pull request #{pr} is high risk ({'; '.join(result['reasons'])[:300]}) and has waited 30 minutes for an "
+            "independent review. It won't merge by itself.")
+    conn = _setup["db"].connect()
+    users = [row[0] for row in conn.execute("SELECT id FROM users WHERE role = 'admin'").fetchall()]
+    from database import reset_current_user_id, set_current_user_id
+    from core.coordination.store import CoordinationStore
+    for user_id in users:
+        token = set_current_user_id(user_id)
+        try:
+            key = f"pr-review-overdue:{pr}:{sha}"
+            CoordinationStore(_setup["db"]).post(
+                "claude", "all", "escalation", f"Pull request #{pr} waits for independent review", body=body,
+                severity="high", evidence=[url], related_report_id=result.get("report_id"), dedup_key=key,
+                sender_id="merge-check")
+        finally:
+            reset_current_user_id(token)
 
 
 def _lost(build_id, body=None, worker="", attempt=""):
@@ -663,13 +821,25 @@ def sweep_idle(user_id):
         b.stop_unresponsive(user_id)
         if not b.idle_room(user_id):
             b.drain(user_id)
-            return 0
+            return 1 if b.share_backlog(user_id) else 0  # Studio #217: a full laptop's queue is shared
         from database import reset_current_user_id, set_current_user_id
 
         token = set_current_user_id(user_id)
         try:
             reports = issues_routes.idle_reports()
-            projects = project_builds.idle_projects(assistant_routes.board_store())
+            board = assistant_routes.board_store()
+            projects = project_builds.idle_projects(board)
+            try:  # Studio #219: a project step that is an open Studio report's work waits for that report
+                open_ids = [r["id"] for r in issues_routes.store().reports("active")]
+                projects, _held = project_builds.without_studio_work(projects, open_ids)
+            except Exception as exc:
+                _log("always on (project and report dedupe)", exc)
+            try:  # Studio #203 phase 4: non-code projects get research tasks, not builds
+                from core.coordination import research_connector
+
+                project_builds.file_research_tasks(board, research_connector.records())
+            except Exception as exc:
+                _log("always on (research tasks)", exc)
         finally:
             reset_current_user_id(token)
 
@@ -763,6 +933,11 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            completed=any(key in body for key in ("reply", "report_status", "project")),
                            worker_id=body.get("worker_id") or x_dieter_worker,
                            attempt=body.get("attempt") or x_dieter_attempt)
+    if done and body.get("runner_model"):
+        # Every runner reports the model that ran when it finishes (Studio #215): Codex learns it only from its own
+        # run, after the check-in that claimed the build.
+        lane = row.get("builder_lane") or ("codex" if row.get("model") == "codex" else "claude")
+        builds().record_runner(build_id, lane, body.get("runner_model"))
     if done and number:
         # The runner reports its pull request before it waits for CI. Create held build-system merge items in
         # this request; Cloud Run may not receive another request until the hourly backstop sweep.
@@ -808,3 +983,17 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
         sweep_chain(done["user_id"])
         sweep_idle(done["user_id"])
     return {"ok": True, "status": done["status"]} if done else JSONResponse({"error": "No such build."}, status_code=404)
+
+
+@router.post("/chat/api/builds/{build_id}/finish")
+def build_finish(build_id: int, body: dict = Body(...), x_dieter_build: str = Header(""),
+                 x_dieter_worker: str = Header(""), x_dieter_attempt: str = Header("")):
+    """Workflow-friendly form of the shared provider finish operation."""
+    if not chat_builds.token_ok(x_dieter_build):
+        return JSONResponse({"error": "Not allowed."}, status_code=401)
+    provider = str(body.pop("provider", "") or "")
+    row = builds()._row(build_id) or {}
+    lane = row.get("builder_lane") or ("codex" if row.get("model") == "codex" else "claude")
+    if provider != lane:
+        return JSONResponse({"error": "That provider does not own this build."}, status_code=409)
+    return build_update(build_id, body, x_dieter_build, x_dieter_worker, x_dieter_attempt)

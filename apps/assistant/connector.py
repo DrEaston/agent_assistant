@@ -5,7 +5,7 @@ api.py calls configure() with the main database (it still owns the project and t
 
 from datetime import date, datetime
 
-from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
+from core.connector.tools import Tool, ToolError, ToolSet, connector_app, site_url, whole_number
 from core.cost_monitor import live_capability_report
 
 from . import board as board_module
@@ -72,6 +72,28 @@ def codex_handoff(args):
         if args.get("build_id") in (None, "", 0):
             return chat_routes.builds().handoff_all(get_current_user_id(), args.get("reset_at"))
         return chat_routes.builds().handoff_after_limit(get_current_user_id(), whole_number(args.get("build_id"), "build_id"))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+
+
+def runner_pause(args):
+    """Inspect or explicitly change the local/manual pause for one build runner."""
+    from core.chat import routes as chat_routes
+    from database import get_current_user_id
+
+    user_id = get_current_user_id()
+    if user_id is None:
+        raise ToolError("Sign in to Dieter first.")
+    action = args.get("action") or "read"
+    try:
+        if action == "read":
+            return chat_routes.builds().runner_pause_status(user_id, args.get("runner"))
+        if args.get("authorized") is not True:
+            raise ToolError("Set authorized to true only after Curtis explicitly asks for this pause change.")
+        return chat_routes.builds().change_runner_pause(
+            user_id, args.get("runner"), action, args.get("pause_kind") or "manual",
+            connector_app.get() or "authenticated Dieter session", args.get("reason"),
+            args.get("source") or "connector", args.get("expires_at"))
     except ValueError as exc:
         raise ToolError(str(exc)) from None
 
@@ -543,6 +565,18 @@ def tools():
              "Check whether the existing billing export and budget resource are configured for Dieter. Returns "
              "redacted aliases and precise blockers; it never reads costs or changes Google Cloud settings.",
              billing_capabilities, {}, read_only=True, claude_only=True),
+        Tool("assistant_runner_pause", "Inspect or change a runner pause",
+             "Read Claude Code or Codex pause state and every remaining allowance gate. Set a time-limited manual "
+             "pause, or clear a manual pause or stale automatic local hold, only after Curtis explicitly authorizes "
+             "that exact change. Changes record the signed-in connector as actor plus reason, source and expiry. "
+             "This affects new claims only; it never stops active builds, changes reserves, buys credits, restarts "
+             "workers, or bypasses a provider allowance gate.", runner_pause,
+             {"runner": {"type": "string", "enum": ["claude", "codex"]},
+              "action": {"type": "string", "enum": ["read", "set", "clear"]},
+              "pause_kind": {"type": "string", "enum": ["manual", "local"]},
+              "expires_at": {"type": "number", "description": "Unix time; required for set."},
+              "reason": {"type": "string"}, "source": {"type": "string"},
+              "authorized": {"type": "boolean"}}, ("runner",)),
         Tool("assistant_report_usage_snapshot", "Report an AI usage reading",
              "Save one live usage reading exactly as the provider shows it. Keep each provider product separate. "
              "For Claude Duet credit use provider anthropic, product claude_duet, usage_kind credit_spend, "

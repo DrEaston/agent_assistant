@@ -1,0 +1,11 @@
+{
+  "report": 232,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_232.Studio232TimelineSlotsTests.test_studio_232_codex_builds_use_actual_machine_and_slot_rows",
+    "tests.test_studio_232.Studio232TimelineSlotsTests.test_studio_232_old_codex_builds_have_an_unknown_slot_row",
+    "tests.test_studio_232.Studio232TimelineSlotsTests.test_studio_232_bars_end_at_recorded_activity_and_leave_idle_gaps",
+    "tests.test_studio_232.Studio232TimelineSlotsTests.test_studio_232_expired_lease_ends_at_expiry_not_later_cleanup",
+    "tests.test_studio_232.Studio232TimelineSlotsTests.test_studio_232_mobile_timeline_keeps_short_default_range"
+  ]
+}

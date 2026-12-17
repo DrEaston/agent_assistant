@@ -6,6 +6,7 @@ forms are still in api.py; move them here when you touch them.
 
 import os
 import re
+import time
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Form, HTTPException, Request
@@ -48,6 +49,69 @@ def usage_monitor():
     from core.notify import routes as notify_routes
 
     return UsageMonitor(_db(), notifier=notify_routes.store())
+
+
+def usage_records():
+    from core.usage_monitor import UsageRecords
+
+    return UsageRecords(_db())
+
+
+def usage_records_view(user_id, monitor=None):
+    """Allowance and runner records with today's live settings (Studio #216). Never stops the page loading."""
+    try:
+        from core.chat import routes as chat_routes
+        builds = chat_routes.builds()
+    except Exception:
+        builds = None
+    try:
+        return usage_records().view(user_id, builds=builds, monitor=monitor)
+    except Exception as exc:
+        print(f"Warning: the allowance records couldn't load: {type(exc).__name__}")
+        return None
+
+
+def agents_away(user_id, builds=None):
+    """Which agents can't read their coordination inbox right now (Studio #220): {role: until} for a pause with a
+    known end, {role: True} when nobody knows when. Claude and Codex pause on their plan limits; Codex reads its
+    inbox only when a build starts, so with no PC online or every slot busy it can't answer yet. Any reading that
+    fails leaves that agent counted as on, which is today's behaviour."""
+    if builds is None:
+        try:
+            from core.chat import routes as chat_routes
+            builds = chat_routes.builds()
+        except Exception:
+            return {}
+    away, now = {}, time.time()
+    for role, call in (("claude", builds.paused_until), ("codex", builds.codex_paused_until)):
+        try:
+            until = float(call(user_id) or 0)
+        except Exception:
+            continue
+        if until > now:
+            away[role] = until
+    if "codex" not in away:
+        try:
+            if not builds.codex_alive(user_id) or not builds.codex_free_slots(user_id):
+                away["codex"] = True
+        except Exception:
+            pass
+    return away
+
+
+def usage_tick(user_id):
+    """Hourly usage and agent-delivery checks that surface on For you and Now."""
+    from core.coordination.store import CoordinationStore
+    from core.notify import routes as notify_routes
+
+    notifier = notify_routes.store()
+    usage_records().check_silent_meters(user_id, notifier)
+    from core.coordination import incidents
+
+    # Unanswered agent messages are system incidents the agents own (Studio #250): they show on Now and push only
+    # when critical. Only an escalation that names what Curtis must do reaches his To do. The coordination record is
+    # authoritative; an answered or recovered message leaves both.
+    incidents.sync(CoordinationStore(_db()), notifier, user_id, away=agents_away(user_id))
 
 
 def _usage_view(row):
@@ -254,6 +318,16 @@ def assistant_reading_page(request: Request, show: str = ""):
                               suggestions=store.suggestions())
 
 
+def _claude_code_notice(monitor, user_id):
+    """The Claude Code reading's age, or plainly why it is not current (Studio #213)."""
+    status = monitor.claude_code_status(user_id)
+    if status["fresh"]:
+        minutes = int(status["age_seconds"]) // 60
+        age = "just now" if minutes < 1 else f"{minutes} min ago" if minutes < 120 else f"{minutes // 60} h ago"
+        return {"fresh": True, "text": f"Claude Code reading is current (read {age})."}
+    return {"fresh": False, "text": f"Claude Code reading is not current. {status['reason']}"}
+
+
 @router.get("/apps/assistant/usage")
 def assistant_usage_page(request: Request):
     monitor = usage_monitor()
@@ -264,7 +338,7 @@ def assistant_usage_page(request: Request):
         readings = [row for row in monitor.current(user_id, provider)
                     if row["freshness"] == "current" and row["product"] != "claude_duet"]
         if provider == "anthropic":
-            # Claude chat and Claude Code consume the same plan. A source may report both, so keep only the
+            # Claude sources consume the same plan. A source may report both, so keep only the
             # newest reading for each shared plan window instead of showing two apparent allowances.
             shared = {}
             other = []
@@ -293,7 +367,9 @@ def assistant_usage_page(request: Request):
         groups.append({"label": "Claude Duet credit", "readings": [_usage_view(row) for row in duet]})
     else:
         missing.append("Claude Duet credit")
-    return pages.usage_page(providers=groups, capabilities={}, missing=missing)
+    return pages.usage_page(providers=groups, capabilities={}, missing=missing,
+                            claude_code=_claude_code_notice(monitor, user_id),
+                            records=usage_records_view(user_id, monitor))
 
 
 # The one number he usually knows (Studio #112): "% used this week", as the providers show it (Dec 9: he typed what
@@ -301,7 +377,7 @@ def assistant_usage_page(request: Request):
 # reading Claude's weekly pacing reads (core/chat/builds.py claude_on_weekly_pace); the pool labels match the
 # PC collector's (scripts/collect_ai_usage.py), so a typed reading and an automatic one land on the same card.
 QUICK_READINGS = {
-    "anthropic": {"label": "Claude", "product": "claude_code", "product_pool": "Claude Code",
+    "anthropic": {"label": "Claude", "product": "claude_code", "product_pool": "Claude plan",
                   "reset": (1, "13:00"),  # Tuesday 1:00 pm
                   "hint": "From Claude's Usage screen or Claude Code /usage: the weekly limit."},
     "openai": {"label": "Codex", "product": "shared_agent_pool", "product_pool": "Codex shared pool",
@@ -402,6 +478,10 @@ async def usage_snapshot_api(request: Request):
         return JSONResponse({"error": "Send JSON."}, status_code=400)
     user_token = set_current_user_id(user_id)
     try:
+        if isinstance(body, dict) and body.get("refresh_failed"):
+            usage_monitor().record_refresh_failure(user_id, body.get("provider"), body.get("source_kind"),
+                                                   body.get("reason"))
+            return {"saved": False, "recorded_failure": True}
         reading = usage_monitor().record_snapshot(user_id, body)
         return {"saved": True, "snapshot_id": reading["id"], "freshness": reading["freshness"]}
     except InvalidSnapshot as exc:

@@ -1,0 +1,10 @@
+{
+  "report": 256,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_256.Studio256SprintLoadClockTests.test_studio_256_a_new_watch_run_is_scored_once_and_only_when_new",
+    "tests.test_studio_256.Studio256SprintLoadClockTests.test_studio_256_the_coros_clock_scores_runs_it_just_took_in",
+    "tests.test_studio_256.Studio256SprintLoadClockTests.test_studio_256_the_hourly_trainer_clock_scores_new_runs",
+    "tests.test_studio_256.Studio256SprintLoadClockTests.test_studio_256_a_scoring_failure_never_stops_the_clock"
+  ]
+}

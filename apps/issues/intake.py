@@ -13,6 +13,7 @@ from difflib import SequenceMatcher
 from .store import Invalid
 
 APPROVAL_CLASSES = ("money", "delete", "looks")
+EXPENSE_FIELDS = ("purpose", "amount", "currency", "cadence", "alternatives", "necessity")
 
 # Words that say nothing about what a request is for: common English, and the words every request is written with.
 STOP_WORDS = frozenset("""
@@ -97,8 +98,21 @@ def candidates(store, title, detail):
     return matches
 
 
+def _expense_proposal(value):
+    """Validate an incremental expense before Studio can create an approval question."""
+    if not isinstance(value, dict):
+        raise Invalid("Incremental spending needs an expense_proposal.")
+    proposal = {name: str(value.get(name) or "").strip() for name in EXPENSE_FIELDS}
+    missing = [name for name, item in proposal.items() if not item]
+    if missing:
+        raise Invalid("expense_proposal is missing: " + ", ".join(missing) + ".")
+    if proposal["cadence"] not in {"one-time", "recurring"}:
+        raise Invalid("expense_proposal cadence is one-time or recurring.")
+    return proposal
+
+
 def file_request(store, *, title, detail, area, source, create, add_to=None, new_anyway="",
-                 parallel_ok="", needs_ok=()):
+                 parallel_ok="", needs_ok=(), expense_proposal=None):
     """Classify and atomically create, merge, or reject an assistant-filed request."""
     if isinstance(needs_ok, str):
         needs_ok = [needs_ok]
@@ -106,6 +120,7 @@ def file_request(store, *, title, detail, area, source, create, add_to=None, new
     unknown = [value for value in needs_ok if value not in APPROVAL_CLASSES]
     if unknown:
         raise Invalid("needs_ok is one or more of: money, delete, looks.")
+    expense_proposal = _expense_proposal(expense_proposal) if "money" in needs_ok else None
     if new_anyway and not str(new_anyway).strip():
         raise Invalid("new_anyway needs a one-line reason.")
     if parallel_ok is not None and parallel_ok != "" and not str(parallel_ok).strip():
@@ -117,7 +132,8 @@ def file_request(store, *, title, detail, area, source, create, add_to=None, new
         if int(add_to) not in match_ids:
             raise Invalid("add_to must name one of the active duplicate candidates.")
         store.db.append_app_feedback_report_action(int(add_to), "note", detail)
-        approvals = store.require_approvals(int(add_to), needs_ok, asked_by=source) if needs_ok else []
+        approvals = store.require_approvals(int(add_to), needs_ok, asked_by=source,
+                                            expense_proposal=expense_proposal) if needs_ok else []
         return {"created": False, "merged_into": int(add_to), "matches": matches,
                 "pending_approval": [a["approval_class"] for a in approvals],
                 "message": f"Added to Studio report #{int(add_to)}; no new report was created."}
@@ -135,7 +151,8 @@ def file_request(store, *, title, detail, area, source, create, add_to=None, new
 
     report_id = create()
     store.save_intake_metadata(report_id, source, str(new_anyway or "").strip(), str(parallel_ok or "").strip())
-    approvals = store.require_approvals(report_id, needs_ok, asked_by=source) if needs_ok else []
+    approvals = store.require_approvals(report_id, needs_ok, asked_by=source,
+                                        expense_proposal=expense_proposal) if needs_ok else []
     return {"created": True, "report_id": report_id, "matches": matches, "after": [],
             "same_area": sorted(same_area),
             "pending_approval": [a["approval_class"] for a in approvals],

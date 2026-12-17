@@ -29,6 +29,11 @@ class StudioIntakeTests(unittest.TestCase):
             self.store, title=title, detail=detail, area=area, source="chatgpt",
             create=lambda: self.add(title, detail, area), **options)
 
+    def expense(self):
+        return {"purpose": "Synthetic service", "amount": "10 maximum", "currency": "USD",
+                "cadence": "one-time", "alternatives": "Use the existing subscription",
+                "necessity": "The synthetic paid path is faster"}
+
     def test_studio_139_duplicate_requires_explicit_merge_or_reasoned_override(self):
         existing = self.add(
             "[Claude] Studio tools enforce the filing rules (duplicates, order, notes, phases) "
@@ -58,7 +63,7 @@ class StudioIntakeTests(unittest.TestCase):
 
     def test_studio_139_sensitive_work_creates_pending_curtis_questions(self):
         filed = self.file("Sensitive maintenance", "Needs explicit approval",
-                          needs_ok=["money", "delete", "looks"])
+                          needs_ok=["money", "delete", "looks"], expense_proposal=self.expense())
         self.assertCountEqual(filed["pending_approval"], ["money", "delete", "looks"])
         self.assertEqual(len(self.store.pending_approvals(filed["report_id"])), 3)
         questions = self.store.questions(filed["report_id"])

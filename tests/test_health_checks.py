@@ -187,6 +187,25 @@ class HealthCheckTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertIn("1 project", result.summary)
 
+    def test_studio_244_restart_loop_waits_for_the_third_attempt_to_finish(self):
+        builds, _ = self.build_stores(); now = time.time()
+        project = self.db.add_project("A project")
+        conn = self.db.connect()
+        for offset in range(2):
+            conn.execute("INSERT INTO dieter_chat_builds "
+                         "(chat_id,user_id,request,status,created_at,updated_at,project_id,idle) "
+                         "VALUES (1,1,'x','replied',?,?,?,1)", (now-offset, now-offset, project))
+        conn.execute("INSERT INTO dieter_chat_builds "
+                     "(chat_id,user_id,request,status,created_at,updated_at,project_id,idle) "
+                     "VALUES (1,1,'x','working',?,?,?,1)", (now, now, project))
+        self.db._commit()
+
+        self.assertTrue(health_builds.restart_loop(self.db, now).ok)
+        conn.execute("UPDATE dieter_chat_builds SET status='failed' WHERE project_id=? AND status='working'",
+                     (project,))
+        self.db._commit()
+        self.assertFalse(health_builds.restart_loop(self.db, now).ok)
+
     def test_studio_162_restart_loop_does_not_count_queued_reservations(self):
         self.build_stores(); now = time.time()
         conn = self.db.connect()
@@ -264,7 +283,7 @@ class HealthCheckTests(unittest.TestCase):
         self.db._commit()
         self.assertFalse(health_integrity.studio_deletion_audit(self.db, "2000-01-01").ok)
 
-    def test_new_error_class_compares_last_hour_with_seven_day_baseline(self):
+    def test_studio_259_new_error_class_names_safe_location_and_exception_type(self):
         conn = self.db.connect()
         conn.execute("CREATE TABLE IF NOT EXISTS dieter_errors (id INTEGER PRIMARY KEY, at REAL, place TEXT, kind TEXT, message TEXT, code TEXT)")
         now = time.time()
@@ -274,7 +293,9 @@ class HealthCheckTests(unittest.TestCase):
         self.assertTrue(health_integrity.new_error_class(self.db, now).ok)
         conn.execute("INSERT INTO dieter_errors (at,place,kind) VALUES (?,?,?)", (now - 5, "now", "KeyError"))
         self.db._commit()
-        self.assertFalse(health_integrity.new_error_class(self.db, now).ok)
+        result = health_integrity.new_error_class(self.db, now)
+        self.assertFalse(result.ok)
+        self.assertIn("now / KeyError", result.summary)
 
     def test_strava_canary_exercises_create_event_and_cleans_only_marked_rows(self):
         conn = self.db.connect()

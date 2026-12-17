@@ -168,6 +168,15 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(self.routes.builds()._row(b["id"])["status"], "stopped")
         self.assertEqual(self.client.post(f"/chat/api/builds/{b['id']}/stop").status_code, 404)
 
+    def test_studio_254_queued_build_page_has_a_stop_control(self):
+        b = self.routes.builds().start(self.chat_id, "build it")
+        self.routes.builds()._set(b["id"], status="queued")
+        page = self.client.get(f"/chat/{self.chat_id}").text
+        self.assertIn("Stop queued build", page)
+        self.assertIn(f"let polling = false, stopId = {b['id']};", page)
+        self.assertTrue(self.client.post(f"/chat/api/builds/{b['id']}/stop").json()["ok"])
+        self.assertEqual(self.routes.builds()._row(b["id"])["status"], "stopped")
+
 
 if __name__ == "__main__":
     unittest.main()

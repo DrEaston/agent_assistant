@@ -1,0 +1,7 @@
+{
+  "report": 234,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_234_security_evaluation_plan.TestStudio234SecurityEvaluationPlan.test_studio_234_plan_covers_required_safety_and_measurement_contract"
+  ]
+}

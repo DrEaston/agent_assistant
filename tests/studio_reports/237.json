@@ -1,0 +1,13 @@
+{
+  "report": 237,
+  "kind": "test",
+  "tests": [
+    "tests.test_social.SocialStoreTests.test_studio_237_manual_week_has_two_independent_sourced_drafts",
+    "tests.test_social.SocialStoreTests.test_studio_237_edits_and_review_transitions_are_durable",
+    "tests.test_social.SocialStoreTests.test_studio_237_rejects_restricted_external_or_unsourced_claims",
+    "tests.test_social.SocialStoreTests.test_studio_237_attached_assets_keep_alt_text_and_graphics_use_claims",
+    "tests.test_media.MediaStoreTests.test_studio_237_social_approval_is_explicit_and_revocable",
+    "tests.test_social.SocialStoreTests.test_studio_237_weekly_generation_is_idempotent_provider_neutral_and_notifies",
+    "tests.test_social.SocialStoreTests.test_studio_237_unsafe_generation_becomes_visible_skip_and_style_is_explicit"
+  ]
+}

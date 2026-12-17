@@ -1,5 +1,4 @@
-"""Every change reaches Cloud Storage (api.py _save_changes), even saves that commit the connection directly and
-skip db._commit's backup hook. Nov 29, 2026: the Ask Dieter log was empty after a deploy for that reason."""
+"""Every change queues a rate-limited Cloud Storage backup, including direct connection commits."""
 
 import unittest
 import warnings
@@ -19,8 +18,7 @@ class BackupTests(unittest.TestCase):
 
         api = self.api
         api._changes_saved["total"] = api.db.connect().total_changes
-        with mock.patch.object(api.cloud_persistence, "schedule_backup") as backup, \
-                mock.patch.object(api.cloud_persistence, "save_pending"):
+        with mock.patch.object(api.cloud_persistence, "schedule_backup") as backup:
             api._save_changes()
             backup.assert_not_called()   # nothing changed
             conversations.add(api.db, user_id=None, said="hi", reply="hello", answered_by="claude",

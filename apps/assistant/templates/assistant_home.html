@@ -2,8 +2,8 @@
 {% import "components.html" as ui %}
 {% block title %}To-dos{% endblock %}
 {% block content %}
-{{ ui.page_header("Assistant", crumbs=(("Dieter", "/"),), tabs=tabs, current=current,
-    sub="To-dos and reminders, projects, and your reading list. Tell Dieter “remind me to… on Friday”.") }}
+{{ ui.page_header("Assistant", crumbs=(("Deeter", "/"),), tabs=tabs, current=current,
+    sub="To-dos and reminders, projects, and your reading list. Tell Deeter “remind me to… on Friday”.") }}
 <main class="wrap">
   {% call ui.section("To-dos") %}
   <div class="card row spread" aria-label="Google Calendar connection">
@@ -12,11 +12,11 @@
     <form method="post" action="/apps/assistant/google-calendar/disconnect"><button class="secondary" type="submit">Disconnect</button></form>
     {% else %}<a class="button secondary" href="/apps/assistant/google-calendar/connect">Connect</a>{% endif %}
   </div>
-  {% if calendar_message == "connected" %}<p class="notice success">Connected. Dieter calendar is ready.</p>{% endif %}
+  {% if calendar_message == "connected" %}<p class="notice success">Connected. Deeter calendar is ready.</p>{% endif %}
   {% if calendar_message == "disconnected" %}<p class="notice">Calendar disconnected. Existing events were left alone.</p>{% endif %}
   {% if conflict %}
   <div class="notice warn" role="alert">
-    <strong>That time overlaps another calendar event.</strong> Dieter will not move either event. Save this block anyway?
+    <strong>That time overlaps another calendar event.</strong> Deeter will not move either event. Save this block anyway?
     <form method="post" action="/scheduler/create" class="row gap-above">
       <input type="hidden" name="title" value="{{ conflict.title }}">
       <input type="hidden" name="scheduled_for" value="{{ conflict.scheduled_for }}">
@@ -58,7 +58,7 @@
       {{ ui.remove_button("/scheduler/" ~ t.id ~ "/delete", "Delete " ~ t.title, {"next": "/apps/assistant"}) }}
     </div>
     {% else %}
-    {{ ui.empty("Nothing to do. Add one above, or tell Dieter.") }}
+    {{ ui.empty("Nothing to do. Add one above, or tell Deeter.") }}
     {% endfor %}
   </div>
   {% if done %}

@@ -201,6 +201,12 @@ def stale(db, user_id):
     return any(r["external_id"] not in have for r in eligible(db, user_id))
 
 
+def refresh(db, user_id):
+    """Score new watch runs as they arrive (Studio #256): rebuild only when a run has no current row. Returns the
+    rebuild's counts, or None when nothing was new."""
+    return rebuild(db, user_id) if stale(db, user_id) else None
+
+
 def main(argv):
     """python -m apps.trainer.sprint_load <database path> <user id>: rebuild every row and print the counts."""
     from database import Database

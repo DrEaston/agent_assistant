@@ -1,0 +1,9 @@
+{
+  "report": 264,
+  "kind": "test",
+  "tests": [
+    "tests.test_deeter_rebrand.DeeterNameTests.test_studio_264_app_titles_say_deeter",
+    "tests.test_deeter_rebrand.DeeterNameTests.test_studio_264_page_templates_have_no_visible_dieter",
+    "tests.test_deeter_rebrand.DeeterNameTests.test_studio_264_code_and_domain_names_unchanged"
+  ]
+}

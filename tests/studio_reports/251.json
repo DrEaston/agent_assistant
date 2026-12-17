@@ -1,0 +1,23 @@
+{
+  "report": 251,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_progress_is_small_explicit_and_never_automatic",
+    "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_injury_symptoms_override_progress_without_diagnosis",
+    "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_recovery_interruption_and_unusual_load_are_conservative",
+    "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_missing_data_maintains_with_low_confidence",
+    "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_coach_conflict_requires_review_and_never_overrides",
+    "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_restricted_source_is_separated_from_ai_evidence",
+    "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_restricted_evidence_alone_never_supports_progress",
+    "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_decision_id_is_stable_and_changes_with_the_decision",
+    "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_rejects_unknown_mode",
+    "tests.test_studio_251_trainer_guidance.Studio251StoredGuidanceTest.test_stored_data_produces_and_remembers_read_only_guidance",
+    "tests.test_studio_251_trainer_guidance.Studio251StoredGuidanceTest.test_missing_recovery_and_stimulus_stays_conservative",
+    "tests.test_studio_251_trainer_guidance.Studio251StoredGuidanceTest.test_optional_guidance_failures_do_not_take_down_overview",
+    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_progression_is_capped_and_requires_acceptance",
+    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_missing_history_and_health_constraint_do_not_progress",
+    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_coach_plan_cannot_be_accepted_or_silently_overridden",
+    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_availability_and_time_constrain_every_session",
+    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_serialized_draft_is_versioned"
+  ]
+}

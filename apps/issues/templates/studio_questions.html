@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Answer my questions · Studio{% endblock %}
 {% block content %}
-{% call ui.page_header("Answer my questions", crumbs=[("Dieter", "/"), ("Studio", "/apps/issues")],
+{% call ui.page_header("Answer my questions", crumbs=[("Deeter", "/"), ("Studio", "/apps/issues")],
     sub="What Claude and ChatGPT are waiting on you for, one at a time.") %}
 {% endcall %}
 <main class="wrap">
@@ -34,6 +34,12 @@
     <p class="title">{{ card.question }}</p>
     {% if card.context %}<p class="muted small">{{ card.context }}</p>{% endif %}
     {% if card.preview %}<p><a href="{{ card.preview }}">Open preview</a></p>{% endif %}
+    {% for number in card.merge_numbers %}
+    <form method="post" action="/apps/issues/merges/{{ number }}">
+      <button type="submit" class="primary">Merge #{{ number }} now</button>
+      <a class="button quiet" href="/apps/issues/merges/{{ number }}">See what it changes</a>
+    </form>
+    {% endfor %}
     <form method="post" action="/apps/issues/questions/{{ card.id }}/answer" class="stack">
       <input type="hidden" name="skip" value="{{ skip }}">
       <input type="hidden" name="answered" value="{{ answered }}">
