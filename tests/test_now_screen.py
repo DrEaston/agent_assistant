@@ -99,7 +99,8 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(by_id[shipped]["outcome"], "shipped")
         self.assertEqual(by_id[asked]["outcome"], "asked")
         self.assertTrue(by_id[running]["running"])
-        self.assertEqual(by_id[running]["end"], now_at)
+        self.assertEqual(by_id[running]["end"], by_id[running]["start"] + 1)
+        self.assertLess(by_id[running]["end"], now_at)
 
     def test_studio_136_timeline_sums_distinct_sessions_and_keeps_unknowns(self):
         from core.usage_monitor import UsageMonitor
@@ -396,8 +397,9 @@ class TimelineSwipeTests(unittest.TestCase):
     def test_studio_181_every_builder_has_one_named_row(self):
         from pathlib import Path
         js = (Path(__file__).resolve().parents[1] / "core/ui/static/dieter-timeline.js").read_text()
-        self.assertIn('[["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["codex", "Codex"]]', js)
-        self.assertIn("return { builder, name, builds: selected, rows: 1 }", js)
+        self.assertIn('[["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"]]', js)
+        self.assertIn("if (!groups.has(key)) groups.set(key", js)
+        self.assertIn('lane.key.startsWith("codex")', js)
         self.assertNotIn("build.stack", js)
 
     def test_studio_182_released_has_its_own_colour_and_key(self):
