@@ -141,6 +141,12 @@ CREATE TABLE IF NOT EXISTS dieter_codex_workers (
     worker_id TEXT PRIMARY KEY, seen_at REAL NOT NULL, capabilities_json TEXT DEFAULT '{}',
     machine_id TEXT DEFAULT '', slot INTEGER DEFAULT 1, slots INTEGER DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS dieter_build_executions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, build_id INTEGER NOT NULL, worker_id TEXT DEFAULT '',
+    provider TEXT DEFAULT '', attempt_token TEXT DEFAULT '', started_at REAL NOT NULL,
+    ended_at REAL, outcome TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS dieter_build_executions_build ON dieter_build_executions (build_id, id);
 CREATE TABLE IF NOT EXISTS dieter_build_provider_exclusions (
     build_id INTEGER NOT NULL, provider_key TEXT NOT NULL, reason TEXT DEFAULT '', created_at REAL NOT NULL,
     PRIMARY KEY (build_id, provider_key)
@@ -676,6 +682,7 @@ class Builds:
             going = self.running(user_id)
             spill = [build for build in spill if not self._blocked(build, going)]
         moved = False
+        claimed = False
         conn.execute("BEGIN IMMEDIATE")
         try:
             active = conn.execute(
@@ -696,6 +703,7 @@ class Builds:
                          now + self.DUET_LEASE_SECONDS, now, candidate["id"], lanes.CLAUDE_DUET, now)).rowcount
                     if changed:
                         build_id = candidate["id"]
+                        claimed = True
                         break
                 for candidate in spill if build_id is None else ():
                     # Only a build Codex hasn't reserved moves: a reservation sets status 'starting' (and a worker),
@@ -714,7 +722,7 @@ class Builds:
                             "VALUES (?,?,CURRENT_TIMESTAMP,'auto') ON CONFLICT(report_id) DO UPDATE SET "
                             "lane=excluded.lane,updated_at=CURRENT_TIMESTAMP,source='auto'",
                             (int(candidate["report_id"]), lanes.CLAUDE_DUET))
-                        build_id, moved = candidate["id"], True
+                        build_id, moved, claimed = candidate["id"], True, True
                         break
                 if build_id is None:
                     conn.rollback()
@@ -723,6 +731,8 @@ class Builds:
         except Exception:
             conn.rollback()
             raise
+        if claimed:
+            self._start_execution(build_id, lanes.CLAUDE_DUET, worker_id, token, now)
         self.record_runner(build_id, lanes.CLAUDE_DUET, model)
         if moved:
             self.add_progress(build_id, "Moved from Codex's queue to Claude Duet: Codex had no free slot for it.")
@@ -756,6 +766,7 @@ class Builds:
         capabilities = self._clean_capabilities(capabilities or {})
         now = time.time()
         conn = self._conn()
+        claimed_token = ""
         conn.execute("BEGIN IMMEDIATE")
         try:
             active = conn.execute(
@@ -782,6 +793,7 @@ class Builds:
                     ).rowcount
                     if changed:
                         build_id = row["id"]
+                        claimed_token = token
                         break
             if build_id is None:
                 conn.rollback()
@@ -790,6 +802,8 @@ class Builds:
         except Exception:
             conn.rollback()
             raise
+        if claimed_token:
+            self._start_execution(build_id, provider_key, worker_id, claimed_token, now)
         self.record_runner(build_id, provider_key, model)
         return self._row(build_id)
 
@@ -833,6 +847,7 @@ class Builds:
         self.add_progress(build_id, "Released: " + reason)
         self.claims.release(build_id)
         self._set(build_id, status="queued", claimed_by_worker="", lease_token="", lease_until=0)
+        self._finish_execution(build_id, "released")
         return True
 
     def _codex_cannot_start(self, user_id):
@@ -972,6 +987,7 @@ class Builds:
             self.add_progress(build_id, "Released: " + " ".join(str(reason).split())[:180])
         self.claims.release(build_id)
         self._set(build_id, status="failed", lease_token="", lease_until=0)
+        self._finish_execution(build_id, "released")
         return True
 
     def _report_may_start(self, build, runner=""):
@@ -1813,8 +1829,32 @@ class Builds:
                  now + self.DUET_LEASE_SECONDS if attempts else 0, now, now, build_id))
             self.db._commit()
             if cur.rowcount == 1:
+                self._start_execution(build_id, lanes.CODEX, worker_id, attempt, now)
                 self.record_runner(build_id, lanes.CODEX, capabilities.get("model"))
             return cur.rowcount == 1
+
+    def _start_execution(self, build_id, provider, worker_id="", attempt_token="", now=None):
+        """Record a runner's actual lease, separately from the time the work waited in the queue."""
+        now = float(now or time.time())
+        conn = self._conn()
+        conn.execute(
+            "UPDATE dieter_build_executions SET ended_at=?,outcome='reclaimed' "
+            "WHERE build_id=? AND ended_at IS NULL", (now, int(build_id)))
+        conn.execute(
+            "INSERT INTO dieter_build_executions "
+            "(build_id,worker_id,provider,attempt_token,started_at) VALUES (?,?,?,?,?)",
+            (int(build_id), str(worker_id or "")[:100], str(provider or "")[:60],
+             str(attempt_token or "")[:100], now))
+        self.db._commit()
+
+    def _finish_execution(self, build_id, outcome, now=None):
+        """Close only the live attempt; later cleanup cannot lengthen its bar."""
+        self._conn().execute(
+            "UPDATE dieter_build_executions SET ended_at=?,outcome=? "
+            "WHERE id=(SELECT id FROM dieter_build_executions WHERE build_id=? AND ended_at IS NULL "
+            "ORDER BY id DESC LIMIT 1)",
+            (float(now or time.time()), str(outcome or "")[:40], int(build_id)))
+        self.db._commit()
 
     def record_runner(self, build_id, lane, model=""):
         """The runner that actually took this build (Studio #215): the lane is fixed here, not when work was offered.
@@ -1923,6 +1963,10 @@ class Builds:
                     "OR COALESCE(NULLIF(narration_at,0),created_at) <= ?)",
                     (LEASE_LOST, now, row["id"], now, cutoff, narration_cutoff)).rowcount
                 if changed:
+                    conn.execute(
+                        "UPDATE dieter_build_executions SET ended_at=?,outcome=? WHERE id=(SELECT id FROM "
+                        "dieter_build_executions WHERE build_id=? AND ended_at IS NULL ORDER BY id DESC LIMIT 1)",
+                        (now, LEASE_LOST, row["id"]))
                     taken.append(dict(row, reason=reason))
             if taken:
                 self.db._commit()
@@ -3184,6 +3228,9 @@ class Builds:
         rows = self._conn().execute(
             "SELECT b.id, b.chat_id, b.model, b.builder_lane, b.claimed_by_worker, b.runner_model, "
             "b.status, b.created_at, b.updated_at, b.progress_at, b.lease_until, b.pull_request, "
+            "(SELECT started_at FROM dieter_build_executions e WHERE e.build_id=b.id ORDER BY e.id DESC LIMIT 1) execution_started_at, "
+            "(SELECT ended_at FROM dieter_build_executions e WHERE e.build_id=b.id ORDER BY e.id DESC LIMIT 1) execution_ended_at, "
+            "(SELECT worker_id FROM dieter_build_executions e WHERE e.build_id=b.id ORDER BY e.id DESC LIMIT 1) execution_worker_id, "
             "b.github_pr, b.github_pr_state, b.github_merge_sha, "
             "b.report_id, b.project_id, b.progress, b.question, b.nothing_built, b.outcome, b.report_state, "
             "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
@@ -3234,12 +3281,33 @@ class Builds:
                 return "checked"
             return "checked" if row["status"] == "replied" else "running"
 
-        builds = []
+        # One build can be reclaimed by another slot. Each durable lease becomes its own bar.
+        expanded_rows = []
         for raw in rows:
+            original = dict(raw)
+            attempts = self._conn().execute(
+                "SELECT id,worker_id,started_at,ended_at FROM dieter_build_executions "
+                "WHERE build_id=? ORDER BY id", (original["id"],)).fetchall()
+            if not attempts:
+                expanded_rows.append(original)
+                continue
+            for attempt_row in attempts:
+                item = dict(original)
+                item.update(execution_id=attempt_row["id"], execution_worker_id=attempt_row["worker_id"],
+                            execution_started_at=attempt_row["started_at"], execution_ended_at=attempt_row["ended_at"],
+                            execution_count=len(attempts))
+                expanded_rows.append(item)
+
+        builds = []
+        for raw in expanded_rows:
             row = dict(raw)
-            active = row["status"] in ("starting", "working")
             last_confirmed = row.get("progress_at") or row.get("updated_at") or row["created_at"]
-            end = min(now, last_confirmed) if active else (row.get("updated_at") or row["created_at"])
+            # New runs use the durable lease interval. Old rows have no provable start, so they remain an explicit
+            # one-second historical marker instead of filling queued, paused or review time as execution.
+            start = row.get("execution_started_at") or last_confirmed
+            end = row.get("execution_ended_at")
+            if end is None:
+                end = min(now, last_confirmed) if row.get("execution_started_at") else start
             if (row.get("outcome") == LEASE_LOST and row.get("lease_until")
                     and row["lease_until"] < end):
                 end = row["lease_until"]
@@ -3253,17 +3321,20 @@ class Builds:
             lane_key, lane_name = builder, {
                 "claude_duet": "Claude Duet", "claude_code": "Claude Code", "codex": "Codex (slot unknown)"
             }[builder]
-            worker_match = SLOT_ID.match(str(row.get("claimed_by_worker") or "")) if builder == "codex" else None
+            worker_match = SLOT_ID.match(str(row.get("execution_worker_id") or row.get("claimed_by_worker") or "")) if builder == "codex" else None
             if worker_match and int(worker_match.group(2)) >= 1:
                 machine, slot = worker_match.group(1), int(worker_match.group(2))
                 lane_key = f"codex:{machine}:slot-{slot}"
                 lane_name = f"Codex · {machine} · slot {slot}"
-            builds.append({"id": row["id"], "chat_id": row["chat_id"], "builder": builder,
+            builds.append({"id": (f"{row['id']}:{row['execution_id']}" if row.get("execution_count", 0) > 1
+                                  else row["id"]),
+                           "build_id": row["id"], "chat_id": row["chat_id"], "builder": builder,
                            "lane_key": lane_key, "lane_name": lane_name,
                            "runner": "codex" if builder == "codex" else "claude",
                            "runner_model": row.get("runner_model") or "not reported",
-                           "start": row["created_at"], "end": max(end, row["created_at"] + 1),
-                           "running": row["status"] in ("starting", "working"), "outcome": achieved(row),
+                           "start": start, "end": max(end, start + 1),
+                           "running": bool(row.get("execution_started_at") and not row.get("execution_ended_at")
+                                           and row["status"] in ("starting", "working")), "outcome": achieved(row),
                            "report_id": row["report_id"], "project_id": row["project_id"],
                            "pull_request": row["github_pr"] or row["pull_request"],
                            "pull_request_state": row["github_pr_state"] or "not checked",
@@ -3606,6 +3677,7 @@ class Builds:
                 except Exception:
                     problem = " GitHub didn't confirm the cancel, so the run may finish on its own; I'll ignore what it says."
         self._set(build_id, status="stopped")
+        self._finish_execution(build_id, "stopped")
         branch = ""
         try:
             branch = self.find_branch(build_id, build.get("repo") or None) or ""
@@ -3735,6 +3807,11 @@ class Builds:
         if build.get("model") == "codex" and build["status"] in ("starting", "working") and owner:
             if not self._touch_owned(build, worker_id, attempt, working=(status == "working")):
                 return None
+        if status == "working" and not self._conn().execute(
+                "SELECT 1 FROM dieter_build_executions WHERE build_id=? AND ended_at IS NULL", (int(build_id),)
+        ).fetchone():
+            self._start_execution(build_id, build.get("builder_lane") or build.get("model") or "claude",
+                                  owner or worker_id, attempt)
         if progress and build["status"] in ("starting", "working"):
             self.add_progress(build_id, progress)
             build = self._row(build_id) or build  # the line may have named its pull request (Studio #197)
@@ -3791,6 +3868,8 @@ class Builds:
                 self._set(build_id, **fields)
         elif fields:
             self._set(build_id, **fields)
+        if fields.get("status") in ("replied", "failed", "stopped"):
+            self._finish_execution(build_id, fields["status"])
         if reply and status != "failed":
             # The work row keeps the pull request the build ended with, also one the run merged itself or named
             # in a progress line, so the Now timeline gets its merge marker (Studio #197).
