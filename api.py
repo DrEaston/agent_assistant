@@ -8133,8 +8133,8 @@ app.include_router(studio_routes.router)
 # SERVER STARTUP
 # ============================================================================
 
-# Outermost (added last): the database is loaded before anything else, and each request's changes are uploaded before
-# its answer goes back, so the next request can safely land on another instance or a newer version.
+# Outermost (added last): the database is loaded before anything else. Changed databases are queued for a
+# rate-limited Cloud Storage backup; the persistence timer and shutdown hook flush the pending snapshot.
 @app.middleware("http")
 async def database_ready_and_saved(request: Request, call_next):
     try:
@@ -8162,7 +8162,6 @@ def _save_changes():
     if total is not None and total != _changes_saved["total"]:
         cloud_persistence.schedule_backup()
         _changes_saved["total"] = total
-    cloud_persistence.save_pending()
 
 
 if not cloud_persistence.enabled:

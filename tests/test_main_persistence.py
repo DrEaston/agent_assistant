@@ -1,5 +1,4 @@
-"""The main app on Cloud Run: load the database on the first request and save each change before answering, so a
-deploy never loses changes (the new version starts minutes before it takes over)."""
+"""The main app on Cloud Run: load on first request, batch backups, and flush pending changes at shutdown."""
 
 import os
 import unittest
@@ -29,6 +28,9 @@ class FakeStorage:
         if self.pending:
             self.pending = False
             self.events.append("save")
+
+    def run_if_due(self):
+        return False
 
     def seed_if_empty(self):
         return False
@@ -60,7 +62,7 @@ class MainDatabaseReadyTests(unittest.TestCase):
         self.api._db_ready["done"] = False  # as if this instance just started on Cloud Run
         return storage
 
-    def test_loads_on_the_first_request_and_saves_before_answering(self):
+    def test_loads_on_first_request_and_queues_changed_database(self):
         storage = self.cloud(FakeStorage())
         self.assertEqual(self.client.get("/login").status_code, 200)
         self.assertEqual(storage.events, ["restore"])
@@ -74,7 +76,8 @@ class MainDatabaseReadyTests(unittest.TestCase):
         r = self.client.post("/internal/kitchen/lists", headers={internal.HEADER: internal.sign({"id": user_id})},
                              json={"title": "Persist", "lines": ["milk"]})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(storage.events, ["save"])  # uploaded before the answer came back
+        self.assertEqual(storage.events, [])
+        self.assertTrue(storage.pending)  # queued for the rate-limited upload or shutdown flush
 
     def test_a_failed_load_answers_try_again_and_never_uploads(self):
         storage = self.cloud(FakeStorage(fail=True))
