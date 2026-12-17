@@ -1,7 +1,28 @@
+import sqlite3
 import unittest
 from datetime import date
 
 from apps.trainer import multiweek
+
+
+class FakeDB:
+    def __init__(self):
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row
+
+    def connect(self):
+        return self.conn
+
+    def _commit(self):
+        self.conn.commit()
+
+
+class FakePlanStore:
+    def __init__(self, occupied=()):
+        self.occupied = set(occupied)
+
+    def sessions(self, start):
+        return [{"title": "Coach workout"}] if str(start) in self.occupied else []
 
 
 class Studio251MultiweekPlanTest(unittest.TestCase):
@@ -38,3 +59,16 @@ class Studio251MultiweekPlanTest(unittest.TestCase):
         self.assertEqual(multiweek.deserialize(multiweek.serialize(draft))["version"], multiweek.VERSION)
         with self.assertRaises(multiweek.Invalid):
             multiweek.deserialize('{"version":"old"}')
+
+    def test_studio_251_coached_decisions_are_audited_without_changing_plan(self):
+        draft = multiweek.draft(start="2027-01-04", goal="Threshold", baseline_miles=30,
+                                available_days=multiweek.plan.DAYS, mode="coached")
+        store = FakePlanStore(("2027-01-04",))
+        db = FakeDB()
+        accepted = multiweek.record_decision(db, 7, draft, "athlete", "accept", store)
+        declined = multiweek.record_decision(db, 7, draft, "coach", "decline", store)
+        history = multiweek.decision_history(db, 7, draft)
+        self.assertEqual([item["outcome"] for item in history], ["accept", "decline"])
+        self.assertEqual(accepted["conflicts"], [{"start": "2027-01-04", "sessions": 1}])
+        self.assertEqual(declined["actor"], "coach")
+        self.assertEqual(store.sessions("2027-01-04"), [{"title": "Coach workout"}])
