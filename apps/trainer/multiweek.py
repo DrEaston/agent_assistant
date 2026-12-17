@@ -9,10 +9,40 @@ from . import plan
 VERSION = "multiweek-v1"
 BLOCKS = ("base", "threshold", "speed", "race")
 MODES = ("self_coached", "coached")
+RECOVERY_WORDS = ("pain", "sore", "injury", "injured", "sick", "ill", "exhausted", "fatigue")
 
 
 class Invalid(ValueError):
     pass
+
+
+def weekly_adaptation(*, completed_miles, planned_miles, current_target, review="", key_completed=False):
+    """Suggest next week's target; saving the check-in is the athlete's approval step."""
+    try:
+        completed = max(0.0, float(completed_miles or 0))
+        planned = max(0.0, float(planned_miles or 0))
+        target = max(0.0, min(float(current_target or 0), 200.0))
+    except (TypeError, ValueError):
+        raise Invalid("Weekly totals need to be valid training amounts.") from None
+    text = " ".join(str(review or "").split()).lower()
+    recovery_concern = any(word in text for word in RECOVERY_WORDS)
+    completion = completed / planned if planned else None
+    decision, suggested = "maintain", target
+    reason = "Keep the target steady while the evidence is incomplete."
+    if recovery_concern:
+        decision, suggested = "reduce", target * 0.90
+        reason = "Your recovery note suggests backing off; review pain or illness with a professional when appropriate."
+    elif completion is not None and completion < 0.75:
+        decision, suggested = "reduce", target * 0.90
+        reason = "Less than three quarters of the planned mileage was completed, so the conservative option is a smaller week."
+    elif completion is not None and completion >= 0.90 and key_completed:
+        decision, suggested = "progress", target * 1.05
+        reason = "At least 90% of the mileage and the key workout were completed; progression is capped at 5%."
+    elif completion is not None:
+        reason = "Keep the target steady until both mileage and the key workout show consistent completion."
+    return {"version": VERSION, "decision": decision, "current_target": round(target, 1),
+            "suggested_target": round(suggested * 2) / 2, "reason": reason,
+            "requires_approval": True, "completion": round(completion, 2) if completion is not None else None}
 
 
 def _days(value):
