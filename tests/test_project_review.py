@@ -111,7 +111,7 @@ class ProjectReviewTemplateTests(unittest.TestCase):
 
         self.assertIn("Regenerate Summary", template)
         self.assertIn('data-working-message="Codex is regenerating the summary..."', template)
-        self.assertIn("Ask Dieter About This Summary", template)
+        self.assertIn("Ask Deeter About This Summary", template)
         self.assertIn("Interview Questions", template)
         self.assertIn("Report History", template)
         self.assertIn("No research summary yet", template)

@@ -1,6 +1,6 @@
 APP = {
     "id": "kitchen",
-    "title": "Dieter Kitchen",
+    "title": "Deeter Kitchen",
     "nav_label": "Kitchen",
     "accent": "kitchen",
     "home_url": "/apps/recipes",
@@ -39,7 +39,7 @@ APP = {
     "launcher_card": {
         "class": "kitchen-launch-card",
         "kicker": "Kitchen",
-        "title": "Dieter Kitchen",
+        "title": "Deeter Kitchen",
         "url": "/apps/recipes",
         "description": "Meal plans, grocery lists, recipe cards, and cooking feedback.",
     },

@@ -151,7 +151,7 @@ class AppIssueMenuTests(unittest.TestCase):
     def test_planner_ask_dieter_button_uses_app_shell_action_style(self):
         html = self.render_path("/apps/assistant/planner")
 
-        self.assertIn('class="app-shell-chat-button" data-recipe-chat-open>Ask Dieter</button>', html)
+        self.assertIn('class="app-shell-chat-button" data-recipe-chat-open>Ask Deeter</button>', html)
         self.assertIn('class="app-menu"', html)
         self.assertIn("assistant-shell-actions", html)
         self.assertIn(".app-themed-page .app-shell-actions button", html)
@@ -170,7 +170,7 @@ class AppIssueMenuTests(unittest.TestCase):
         self.assertIn('class="app-shell app-shell-planner"', html)
         self.assertIn('aria-label="Open CCT roadmap navigation"', html)
         self.assertIn('class="app-menu"', html)
-        self.assertNotIn('data-recipe-chat-open>Ask Dieter</button>', html)
+        self.assertNotIn('data-recipe-chat-open>Ask Deeter</button>', html)
         self.assertNotIn('action="/logout"', html)
         self.assertIn({"href": "/cct-roadmap", "text": "Roadmap", "in_app_menu": True}, menu_links)
         self.assertIn({"href": "#cct-fit-agent", "text": "Fit Agent", "in_app_menu": True}, menu_links)

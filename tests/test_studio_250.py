@@ -126,6 +126,7 @@ class Studio250IncidentTests(unittest.TestCase):
         silent = type("Silent", (), {"check_silent_meters": lambda self, user, notifier: None})()
         try:
             with patch.object(assistant_routes, "usage_records", return_value=silent), \
+                    patch.object(assistant_routes, "agents_away", return_value=[]), \
                     patch("core.notify.routes.store", return_value=self.notify):
                 assistant_routes.usage_tick(1)
         finally:

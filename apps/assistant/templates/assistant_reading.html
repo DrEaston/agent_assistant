@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Reading{% endblock %}
 {% block content %}
-{% call ui.page_header("Reading", crumbs=(("Dieter", "/"), ("Assistant", "/apps/assistant")), tabs=tabs, current=current,
+{% call ui.page_header("Reading", crumbs=(("Deeter", "/"), ("Assistant", "/apps/assistant")), tabs=tabs, current=current,
     sub=counts.want ~ " to find · " ~ counts.owned ~ " owned · " ~ counts.reading ~ " reading · " ~ counts.read ~ " read") %}
   <a class="button primary" href="/apps/assistant/reading/bookstore">At the bookstore</a>
 {% endcall %}

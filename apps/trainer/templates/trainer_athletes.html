@@ -3,8 +3,8 @@
 {% block title %}Coach · Trainer{% endblock %}
 {% block content %}
 {% set solo = coach_home == "/coach" %}
-{% call ui.page_header("My athletes", crumbs=(() if solo else (("Dieter", "/"), ("Trainer", "/apps/trainer"))), tabs=(() if solo else tabs), current=current,
-    sub="Open an athlete's profile, or send a workout in plain terms. Dieter turns it into each athlete's own paces.") %}{% endcall %}
+{% call ui.page_header("My athletes", crumbs=(() if solo else (("Deeter", "/"), ("Trainer", "/apps/trainer"))), tabs=(() if solo else tabs), current=current,
+    sub="Open an athlete's profile, or send a workout in plain terms. Deeter turns it into each athlete's own paces.") %}{% endcall %}
 <main class="wrap">
   {% if not athletes %}
   {{ ui.empty("No one has shared Trainer with you yet. An athlete makes an invite link on their My coach page and sends it to you.") }}
@@ -43,7 +43,7 @@
     {% endfor %}
     {{ ui.field("Notes for them", "notes", placeholder="Warm up 2 miles with drills; cool down 1 mile", maxlength=500) }}
     <button type="submit" class="primary">Send</button>
-    <p class="small muted">It goes to their Trainer home. After you send it, their profile shows the paces Dieter picked.</p>
+    <p class="small muted">It goes to their Trainer home. After you send it, their profile shows the paces Deeter picked.</p>
   </form>
   {% endcall %}
   {% endif %}

@@ -13,6 +13,11 @@
     "tests.test_studio_251_trainer_guidance.Studio251TrainerGuidanceTest.test_rejects_unknown_mode",
     "tests.test_studio_251_trainer_guidance.Studio251StoredGuidanceTest.test_stored_data_produces_and_remembers_read_only_guidance",
     "tests.test_studio_251_trainer_guidance.Studio251StoredGuidanceTest.test_missing_recovery_and_stimulus_stays_conservative",
-    "tests.test_studio_251_trainer_guidance.Studio251StoredGuidanceTest.test_optional_guidance_failures_do_not_take_down_overview"
+    "tests.test_studio_251_trainer_guidance.Studio251StoredGuidanceTest.test_optional_guidance_failures_do_not_take_down_overview",
+    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_progression_is_capped_and_requires_acceptance",
+    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_missing_history_and_health_constraint_do_not_progress",
+    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_coach_plan_cannot_be_accepted_or_silently_overridden",
+    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_availability_and_time_constrain_every_session",
+    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_serialized_draft_is_versioned"
   ]
 }

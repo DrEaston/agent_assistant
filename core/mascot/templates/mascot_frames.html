@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Frame library · Media{% endblock %}
 {% block content %}
-{{ ui.page_header("Frame library", crumbs=(("Media", "/media"), ("Animation lab", "/media/lab")), sub="Single frames of Dieter, lined up on the master pose") }}
+{{ ui.page_header("Frame library", crumbs=(("Media", "/media"), ("Animation lab", "/media/lab")), sub="Single frames of Deeter, lined up on the master pose") }}
 <main class="wrap">
   {% if not library.count %}
   {{ ui.empty("No frames yet. Keep pictures in Media named like sit_eyes-half.png (pose, then what changed), and they show up here.") }}
@@ -34,6 +34,6 @@
   {% endcall %}
   {% endfor %}
   <p class="small"><a href="/media/lab/editor">Clip editor</a> <span class="muted">string these frames into a clip and watch it (nothing is saved)</span></p>
-  <p class="small muted">Each frame is lined up on its pose's master by Dieter's outline, bottom centre (the paws). Difference: under {{ library.limits.ok }} is the same pose, over {{ library.limits.look }} is more than one change.</p>
+  <p class="small muted">Each frame is lined up on its pose's master by Deeter's outline, bottom centre (the paws). Difference: under {{ library.limits.ok }} is the same pose, over {{ library.limits.look }} is more than one change.</p>
 </main>
 {% endblock %}
