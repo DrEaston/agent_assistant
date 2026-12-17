@@ -309,8 +309,12 @@ class StudioStore:
         return {r["report_id"]: r["n"] for r in self._conn().execute(
             "SELECT report_id, count(*) AS n FROM studio_questions WHERE answered_at IS NULL GROUP BY 1")}
 
-    def _done_ids(self):
-        return {r[0] for r in self._conn().execute("SELECT id FROM app_feedback_reports WHERE status IN ('done', 'watching') "
+    def _done_ids(self, include_watching=False):
+        """Reports that are finished. For ordering ("after", blocked_by) only Done counts, the same rule the build
+        picker uses (builds._report_done): a Watching report is still waiting on something, so what comes after it
+        waits too (Studio #219, review 65 of PR #584). Regression spotting still counts Watching as shipped."""
+        statuses = "('done', 'watching')" if include_watching else "('done')"
+        return {r[0] for r in self._conn().execute(f"SELECT id FROM app_feedback_reports WHERE status IN {statuses} "
             "AND id NOT IN (SELECT report_id FROM studio_deleted_reports)")}
 
     def counts(self):
@@ -711,7 +715,7 @@ class StudioStore:
                             (REGRESSIONS_SINCE,)).fetchall()
         fresh = [r for r in rows if r["id"] not in seen]
         if fresh:
-            done = self._done_ids()
+            done = self._done_ids(include_watching=True)
         logged = []
         for row in fresh:
             flag, why = looks_like_regression(f"{row['title'] or ''}\n{row['raw_feedback'] or ''}", done)

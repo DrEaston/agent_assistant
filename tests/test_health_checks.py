@@ -283,7 +283,7 @@ class HealthCheckTests(unittest.TestCase):
         self.db._commit()
         self.assertFalse(health_integrity.studio_deletion_audit(self.db, "2000-01-01").ok)
 
-    def test_new_error_class_compares_last_hour_with_seven_day_baseline(self):
+    def test_studio_259_new_error_class_names_safe_location_and_exception_type(self):
         conn = self.db.connect()
         conn.execute("CREATE TABLE IF NOT EXISTS dieter_errors (id INTEGER PRIMARY KEY, at REAL, place TEXT, kind TEXT, message TEXT, code TEXT)")
         now = time.time()
@@ -293,7 +293,9 @@ class HealthCheckTests(unittest.TestCase):
         self.assertTrue(health_integrity.new_error_class(self.db, now).ok)
         conn.execute("INSERT INTO dieter_errors (at,place,kind) VALUES (?,?,?)", (now - 5, "now", "KeyError"))
         self.db._commit()
-        self.assertFalse(health_integrity.new_error_class(self.db, now).ok)
+        result = health_integrity.new_error_class(self.db, now)
+        self.assertFalse(result.ok)
+        self.assertIn("now / KeyError", result.summary)
 
     def test_strava_canary_exercises_create_event_and_cleans_only_marked_rows(self):
         conn = self.db.connect()

@@ -80,8 +80,9 @@ class _Setup(unittest.TestCase):
         return self.builds.codex_work(caps)
 
     def go_quiet(self, build_id):
-        stale = time.time() - builds_module.STALE_SECONDS - 60
-        self.db.connect().execute("UPDATE dieter_chat_builds SET updated_at = ? WHERE id = ?", (stale, build_id))
+        stale = time.time() - builds_module.PROGRESS_STALE_SECONDS - 60
+        self.db.connect().execute("UPDATE dieter_chat_builds SET updated_at = ?, progress_at = ? WHERE id = ?",
+                                  (stale, stale, build_id))
         self.db._commit()
 
     def two_slots(self):

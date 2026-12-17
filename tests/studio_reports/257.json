@@ -1,0 +1,9 @@
+{
+  "report": 257,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_257_kitchen_privacy.Studio257KitchenPrivacyTests.test_studio_257_consent_is_required_once_and_versions_are_stored",
+    "tests.test_studio_257_kitchen_privacy.Studio257KitchenPrivacyTests.test_studio_257_signed_out_pages_state_storage_ai_and_deletion_request",
+    "tests.test_studio_257_kitchen_privacy.Studio257KitchenPrivacyTests.test_studio_257_signed_in_tester_can_open_notices_before_accepting"
+  ]
+}

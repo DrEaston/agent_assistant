@@ -71,6 +71,34 @@ def usage_records_view(user_id, monitor=None):
         return None
 
 
+def agents_away(user_id, builds=None):
+    """Which agents can't read their coordination inbox right now (Studio #220): {role: until} for a pause with a
+    known end, {role: True} when nobody knows when. Claude and Codex pause on their plan limits; Codex reads its
+    inbox only when a build starts, so with no PC online or every slot busy it can't answer yet. Any reading that
+    fails leaves that agent counted as on, which is today's behaviour."""
+    if builds is None:
+        try:
+            from core.chat import routes as chat_routes
+            builds = chat_routes.builds()
+        except Exception:
+            return {}
+    away, now = {}, time.time()
+    for role, call in (("claude", builds.paused_until), ("codex", builds.codex_paused_until)):
+        try:
+            until = float(call(user_id) or 0)
+        except Exception:
+            continue
+        if until > now:
+            away[role] = until
+    if "codex" not in away:
+        try:
+            if not builds.codex_alive(user_id) or not builds.codex_free_slots(user_id):
+                away["codex"] = True
+        except Exception:
+            pass
+    return away
+
+
 def usage_tick(user_id):
     """Hourly usage and agent-delivery checks that surface on For you and Now."""
     from core.coordination.store import CoordinationStore
@@ -78,22 +106,12 @@ def usage_tick(user_id):
 
     notifier = notify_routes.store()
     usage_records().check_silent_meters(user_id, notifier)
-    coordination = CoordinationStore(_db())
-    # Repair alerts created before the acknowledgement hook existed (and any status change made outside the
-    # connector). The coordination record is authoritative; an answered message is no longer waiting on Curtis.
-    for key in coordination.answered_notification_keys():
-        notifier.done(user_id, key)
-    for message in coordination.overdue():
-        if message["action"] != "notify_curtis":
-            continue
-        waited = int((time.time() - message["last_delivered_at"]) / 60)
-        notifier.post(
-            user_id, "studio", f"coord-unanswered:{message['id']}",
-            f"Agent message #{message['id']} has no answer",
-            url="/apps/issues/now",
-            body=(f"{message['owner_role']} and backup {message['backup_role']} did not acknowledge "
-                  f"{message['title']} after {waited} minutes and a redelivery."),
-            kind="coordination", push=True)
+    from core.coordination import incidents
+
+    # Unanswered agent messages are system incidents the agents own (Studio #250): they show on Now and push only
+    # when critical. Only an escalation that names what Curtis must do reaches his To do. The coordination record is
+    # authoritative; an answered or recovered message leaves both.
+    incidents.sync(CoordinationStore(_db()), notifier, user_id, away=agents_away(user_id))
 
 
 def _usage_view(row):

@@ -94,3 +94,19 @@ def current(db, user_id, plan_store, today):
     recommendation["history"] = [{**json.loads(row["recommendation_json"]), "created_at": row["created_at"]}
                                  for row in rows]
     return recommendation
+
+
+def safe_current(db, user_id, plan_store, today):
+    """Keep optional guidance failures from taking down Trainer Overview."""
+    try:
+        return current(db, user_id, plan_store, today)
+    except Exception:
+        return None
+
+
+def safe_recovery(db, user_id, limit=3):
+    """Return no check-ins when the optional recovery read is unavailable."""
+    try:
+        return recovery.recent(db, user_id, limit=limit)
+    except Exception:
+        return []

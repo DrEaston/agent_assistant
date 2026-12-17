@@ -46,14 +46,15 @@ from cloud_persistence import CloudStoragePersistence
 from approval_flow import is_confirmed, preview_response
 from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normalize_recipe_image
 from apps.kitchen import thanksgiving_archive
-from core import internal as core_internal, proxy as core_proxy, ui as core_ui, invitations as named_invitations
+from core import (internal as core_internal, proxy as core_proxy, ui as core_ui,
+                  invitations as named_invitations, ai_usage)
 from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, connector as trainer_connector, routes as trainer_routes
 from apps.trainer import invites as trainer_invites
 from apps.trainer import injuries as trainer_injuries
 from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
-from apps.kitchen import pages as kitchen_pages
+from apps.kitchen import onboarding as kitchen_onboarding, pages as kitchen_pages
 from apps.kitchen.planner import store as kitchen_planner
 from apps.kitchen.cookbooks import CookbookStore
 from apps.launcher import today as today_page
@@ -124,6 +125,7 @@ recipe_ocr_service = RecipeOCRService(uploads_dir)
 # write) at the first request means the new version starts from the old one's last save, and never uploads a stale
 # copy over it. Locally and in tests (no Cloud Storage) it's prepared right away, at the end of this file.
 db = Database(str(db_path))
+ai_usage.configure(db)
 meal_planner = kitchen_planner.PlannerStore(db)
 _db_ready = {"done": False}
 _db_ready_lock = threading.Lock()
@@ -778,7 +780,7 @@ def passcode_coach_allowed(request):
 RUNNER_PATHS = ("/apps/trainer", "/trainer", "/privacy", "/logout", "/login", "/join/", "/static/", "/favicon.ico")
 PILOT_COMMON_PATHS = ("/logout", "/login", "/join/", "/static/", "/favicon.ico")
 PILOT_APP_PATHS = {
-    "kitchen": ("/apps/recipes", "/api/recipes"),
+    "kitchen": ("/apps/recipes", "/api/recipes", "/kitchen/privacy", "/kitchen/terms"),
     "trainer": ("/apps/trainer", "/trainer"),
 }
 
@@ -850,6 +852,7 @@ async def load_authenticated_user(request: Request, call_next):
     public_exact_paths = {"/cct-roadmap", "/thanksgiving/menu",  # the shareable Thanksgiving menu
                           "/", "/trainer",  # signed out: Dieter Trainer's landing page
                           "/privacy",       # its privacy page (apps/trainer/templates/trainer_privacy.html)
+                          "/kitchen/privacy", "/kitchen/terms",
                           "/coach",  # coach sign-in with a passcode (apps/trainer/coach.py)
                           "/strava/webhook"}  # Strava pushes new activities here (apps/trainer/strava.py)
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
@@ -898,6 +901,14 @@ async def load_authenticated_user(request: Request, call_next):
                 if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
                     return JSONResponse({"detail": "This account does not have access to that app."}, status_code=403)
                 return RedirectResponse(url=landing, status_code=303)
+            if ("kitchen" in pilot_apps and path not in ("/kitchen/privacy", "/kitchen/terms")
+                    and not path.startswith(PILOT_COMMON_PATHS)
+                    and path != "/apps/recipes/welcome"
+                    and path != "/apps/recipes/welcome/consent"
+                    and not kitchen_onboarding.Consent(db).accepted_current(user["id"])):
+                if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
+                    return JSONResponse({"detail": "Accept Kitchen privacy and beta terms first."}, status_code=403)
+                return RedirectResponse(url="/apps/recipes/welcome", status_code=303)
         response = await call_next(request)
         return response
     finally:
@@ -4855,6 +4866,8 @@ def dieter_chat_reply(message):
                 return dieter_chat.answer(DIETER_CHAT, message.content, message.conversation_history or [],
                                           message.page_url, message.page_title)
         result = connector_run_as(user, answer)
+    except ai_usage.DailyAILimitReached as exc:
+        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude"}
     except Exception as exc:
         print(f"Warning: Dieter's chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I lost my train of thought. Try that again?", "changed_fields": [],
@@ -5710,6 +5723,40 @@ def login_page(request: Request):
     return render_auth_page(request, "login")
 
 
+def kitchen_contact():
+    return os.getenv("DIETER_CONTACT_EMAIL", "").strip() or "privacy@askdieter.ai"
+
+
+@app.get("/kitchen/privacy")
+def kitchen_privacy_page():
+    return kitchen_pages.privacy_page(kitchen_contact())
+
+
+@app.get("/kitchen/terms")
+def kitchen_terms_page():
+    return kitchen_pages.terms_page(kitchen_contact())
+
+
+@app.get("/apps/recipes/welcome")
+def kitchen_welcome_page(error: str = ""):
+    consent = kitchen_onboarding.Consent(db)
+    record = consent.ensure_invited(get_current_user_id())
+    if consent.accepted_current(get_current_user_id()):
+        return RedirectResponse(url="/apps/recipes", status_code=303)
+    return kitchen_pages.welcome_page(record, error)
+
+
+@app.post("/apps/recipes/welcome/consent")
+def kitchen_welcome_consent(privacy: str = Form(""), terms: str = Form("")):
+    try:
+        kitchen_onboarding.Consent(db).accept(
+            get_current_user_id(), privacy == "yes", terms == "yes"
+        )
+    except ValueError as exc:
+        return kitchen_welcome_page(str(exc))
+    return RedirectResponse(url="/apps/recipes", status_code=303)
+
+
 @app.post("/login")
 def login_form(
     request: Request,
@@ -5892,7 +5939,11 @@ def logout_form(request: Request):
 def _members_template_context(request, created_link=""):
     from core.launch_checklist import LaunchChecklist
 
-    return {"request": request, "members": dicts_from_rows(db.get_users_for_admin()),
+    members = dicts_from_rows(db.get_users_for_admin())
+    usage = ai_usage.admin_summary()
+    for member in members:
+        member["ai_usage"] = usage.get(member["id"], {"daily_limit": 20, "days": []})
+    return {"request": request, "members": members,
             "pilot": named_invitations.Invitations(db).list(),
             "launch_checks": LaunchChecklist(db).list(), "created_link": created_link}
 
@@ -5971,6 +6022,14 @@ def admin_update_member_status(
             safe_trainer_mode = member.get("requested_trainer_mode") if member else ""
         db.update_trainer_mode_for_user(user_id, safe_trainer_mode if safe_trainer_mode in {"athlete", "coach"} else "athlete")
         db.share_recipe_library_with_all_users()
+    return RedirectResponse(url="/admin/members", status_code=303)
+
+
+@app.post("/admin/members/{user_id}/ai-limit")
+def admin_update_member_ai_limit(request: Request, user_id: int, daily_limit: int = Form(...)):
+    """Change an invited Kitchen tester's daily provider-call allowance."""
+    require_admin(request)
+    ai_usage.set_limit(user_id, daily_limit)
     return RedirectResponse(url="/admin/members", status_code=303)
 
 

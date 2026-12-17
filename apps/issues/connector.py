@@ -281,8 +281,11 @@ def duet_claim(args):
     model = str(args.get("model") or "")
     build = _duet_builds().duet_claim(worker_id, model)
     if not build:
+        # The same test the always-on picker uses (report_eligible): a report whose pull request still waits to be
+        # decided, or that said it's blocked or has nothing to build, isn't started again just because Duet asked
+        # for work (Studio #217: four empty #217 runs on Dec 16).
         for report in routes.ready_reports():
-            if report.get("builder_lane") == "claude_duet":
+            if report.get("builder_lane") == "claude_duet" and _duet_builds().report_eligible(report["id"]):
                 routes.start_report(report["id"])
                 break
         build = _duet_builds().duet_claim(worker_id, model)

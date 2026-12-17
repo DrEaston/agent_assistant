@@ -92,4 +92,5 @@ def new_error_class(db, now=None):
     except Exception as exc:
         return _result(False, f"Recent error log unavailable: {type(exc).__name__}")
     return _result(not new, "No new error class appeared in the last hour" if not new
-                   else f"{len(new)} new error class(es) appeared in the last hour")
+                   else f"{len(new)} new error class(es) appeared in the last hour: "
+                   + "; ".join(f"{place} / {kind}" for place, kind in new[:5]))

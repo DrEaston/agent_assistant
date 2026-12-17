@@ -7,6 +7,8 @@ import os
 import re
 from pathlib import Path
 
+from core import ai_usage
+
 
 RECIPE_EXTRACTION_PROMPT = """You are extracting a recipe from uploaded images or PDF text: recipe
 cards, cookbook pages, handwritten family recipes, or saved web pages.
@@ -280,6 +282,15 @@ class RecipeOCRService:
     def available(self):
         return bool(self.api_key)
 
+    @staticmethod
+    def _complete(client, model, **kwargs):
+        ai_usage.check()
+        response = client.chat.completions.create(model=model, **kwargs)
+        usage = getattr(response, "usage", None)
+        ai_usage.record("openai", model, getattr(usage, "prompt_tokens", None),
+                        getattr(usage, "completion_tokens", None))
+        return response
+
     def extract_group(self, group):
         """Extract recipe text from a grouped set of uploaded images."""
         if not self.available:
@@ -326,8 +337,8 @@ class RecipeOCRService:
             from openai import OpenAI
 
             client = OpenAI(api_key=self.api_key)
-            response = client.chat.completions.create(
-                model=self.model,
+            response = self._complete(
+                client, self.model,
                 temperature=0,
                 response_format={"type": "json_object"},
                 messages=[
@@ -377,8 +388,8 @@ class RecipeOCRService:
         if not self.cleanup_model or self.cleanup_model.lower() in {"0", "false", "off", "none"}:
             return None
         try:
-            response = client.chat.completions.create(
-                model=self.cleanup_model,
+            response = self._complete(
+                client, self.cleanup_model,
                 temperature=0,
                 response_format={"type": "json_object"},
                 messages=[
@@ -406,8 +417,8 @@ class RecipeOCRService:
             from openai import OpenAI
 
             client = OpenAI(api_key=self.api_key)
-            response = client.chat.completions.create(
-                model=self.model,
+            response = self._complete(
+                client, self.model,
                 temperature=0,
                 response_format={"type": "json_object"},
                 messages=[
@@ -446,8 +457,8 @@ class RecipeOCRService:
             from openai import OpenAI
 
             client = OpenAI(api_key=self.api_key)
-            response = client.chat.completions.create(
-                model=self.model,
+            response = self._complete(
+                client, self.model,
                 temperature=0,
                 response_format={"type": "json_object"},
                 messages=[

@@ -123,6 +123,19 @@ class Studio251StoredGuidanceTest(unittest.TestCase):
         self.assertIn("recovery_feedback", result["missing"])
         self.assertIn("stimulus_v1", result["missing"])
 
+    def test_optional_guidance_failures_do_not_take_down_overview(self):
+        broken_plan = mock.Mock()
+        broken_plan.week_view.side_effect = RuntimeError("plan unavailable")
+        self.assertIsNone(guidance_store.safe_current(
+            self.db, self.user, broken_plan, date(2026, 12, 15)))
+
+        with mock.patch.object(guidance_store, "current", side_effect=RuntimeError("history unavailable")):
+            self.assertIsNone(guidance_store.safe_current(
+                self.db, self.user, FakePlan(), date(2026, 12, 15)))
+
+        with mock.patch.object(guidance_store.recovery, "recent", side_effect=RuntimeError("unavailable")):
+            self.assertEqual([], guidance_store.safe_recovery(self.db, self.user))
+
 
 if __name__ == "__main__":
     unittest.main()
