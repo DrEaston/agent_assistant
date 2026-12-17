@@ -8133,8 +8133,9 @@ app.include_router(studio_routes.router)
 # SERVER STARTUP
 # ============================================================================
 
-# Outermost (added last): the database is loaded before anything else. Changed databases are queued for a
-# rate-limited Cloud Storage backup; the persistence timer and shutdown hook flush the pending snapshot.
+# Outermost (added last): the database is loaded before anything else. Ordinary requests upload changed data before
+# answering so a replacement Cloud Run revision cannot restore a stale snapshot. Frequent runner polling is the one
+# exception: its bookkeeping is queued for the rate-limited backup and the shutdown hook flushes anything pending.
 @app.middleware("http")
 async def database_ready_and_saved(request: Request, call_next):
     try:
@@ -8146,11 +8147,17 @@ async def database_ready_and_saved(request: Request, call_next):
         return await call_next(request)
     finally:
         if cloud_persistence.enabled:
-            await run_in_threadpool(_save_changes)
+            await run_in_threadpool(_save_changes, _is_runner_checkin(request.url.path))
 
 
+def _is_runner_checkin(path):
+    """The worker's frequent polling routes may use the ten-minute backup batch."""
+    return path == "/chat/api/codex/checkin" or (
+        path.startswith("/chat/api/runners/") and path.endswith("/claim")
+    )
 
-def _save_changes():
+
+def _save_changes(defer_upload=False):
     """Upload the database if anything changed since the last look. Not every save goes through db._commit (which
     asks for a backup): app stores, the conversation log and background COROS/Strava catch-up commit the connection
     directly, and those changes were lost when Cloud Run restarted. SQLite's running count of changed rows catches
@@ -8162,6 +8169,8 @@ def _save_changes():
     if total is not None and total != _changes_saved["total"]:
         cloud_persistence.schedule_backup()
         _changes_saved["total"] = total
+    if not defer_upload:
+        cloud_persistence.save_pending()
 
 
 if not cloud_persistence.enabled:
