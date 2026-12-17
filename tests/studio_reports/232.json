@@ -1,0 +1,9 @@
+{
+  "report": 232,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_232.Studio232TimelineSlotsTests.test_studio_232_codex_builds_use_actual_machine_and_slot_rows",
+    "tests.test_studio_232.Studio232TimelineSlotsTests.test_studio_232_old_codex_builds_have_an_unknown_slot_row",
+    "tests.test_studio_232.Studio232TimelineSlotsTests.test_studio_232_mobile_timeline_keeps_short_default_range"
+  ]
+}

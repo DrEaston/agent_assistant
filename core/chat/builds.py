@@ -3172,7 +3172,8 @@ class Builds:
         since = float(since or now - 7 * 86400)
         self.chats._conn()
         rows = self._conn().execute(
-            "SELECT b.id, b.chat_id, b.model, b.builder_lane, b.status, b.created_at, b.updated_at, b.pull_request, "
+            "SELECT b.id, b.chat_id, b.model, b.builder_lane, b.claimed_by_worker, b.runner_model, "
+            "b.status, b.created_at, b.updated_at, b.pull_request, "
             "b.github_pr, b.github_pr_state, b.github_merge_sha, "
             "b.report_id, b.project_id, b.progress, b.question, b.nothing_built, b.outcome, b.report_state, "
             "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
@@ -3234,7 +3235,16 @@ class Builds:
             else:
                 builder = "claude_duet" if row.get("builder_lane") == "claude_duet" else (
                     "codex" if row["model"] == "codex" else "claude_code")
+            lane_key, lane_name = builder, {
+                "claude_duet": "Claude Duet", "claude_code": "Claude Code", "codex": "Codex (slot unknown)"
+            }[builder]
+            worker_match = SLOT_ID.match(str(row.get("claimed_by_worker") or "")) if builder == "codex" else None
+            if worker_match and int(worker_match.group(2)) >= 1:
+                machine, slot = worker_match.group(1), int(worker_match.group(2))
+                lane_key = f"codex:{machine}:slot-{slot}"
+                lane_name = f"Codex · {machine} · slot {slot}"
             builds.append({"id": row["id"], "chat_id": row["chat_id"], "builder": builder,
+                           "lane_key": lane_key, "lane_name": lane_name,
                            "runner": "codex" if builder == "codex" else "claude",
                            "runner_model": row.get("runner_model") or "not reported",
                            "start": row["created_at"], "end": max(end, row["created_at"] + 1),
