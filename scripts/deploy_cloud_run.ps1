@@ -150,27 +150,17 @@ $ErrorActionPreference = "Continue"
 $secretDescribeExitCode = $LASTEXITCODE
 $ErrorActionPreference = $previousErrorActionPreference
 
-if ($openAiApiKey) {
-    if ($secretDescribeExitCode -ne 0) {
-        $previousErrorActionPreference = $ErrorActionPreference
-        $ErrorActionPreference = "Continue"
-        & $gcloud secrets create $OpenAiSecretName --replication-policy automatic *> $null
-        $secretCreateExitCode = $LASTEXITCODE
-        $ErrorActionPreference = $previousErrorActionPreference
-        if ($secretCreateExitCode -ne 0) {
-            throw "Failed to create Secret Manager secret '$OpenAiSecretName'."
-        }
-    }
+if ($secretDescribeExitCode -ne 0 -and $openAiApiKey) {
     $secretFile = New-TemporaryFile
     try {
         Set-Content -Path $secretFile -Value $openAiApiKey -NoNewline
         $previousErrorActionPreference = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
-        & $gcloud secrets versions add $OpenAiSecretName --data-file $secretFile *> $null
-        $secretVersionExitCode = $LASTEXITCODE
+        & $gcloud secrets create $OpenAiSecretName --replication-policy automatic --data-file $secretFile *> $null
+        $secretCreateExitCode = $LASTEXITCODE
         $ErrorActionPreference = $previousErrorActionPreference
-        if ($secretVersionExitCode -ne 0) {
-            throw "Failed to add a Secret Manager version for '$OpenAiSecretName'."
+        if ($secretCreateExitCode -ne 0) {
+            throw "Failed to create Secret Manager secret '$OpenAiSecretName'."
         }
     } finally {
         Remove-Item -LiteralPath $secretFile -Force -ErrorAction SilentlyContinue
