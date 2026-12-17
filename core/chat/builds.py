@@ -74,6 +74,7 @@ def pr_in_text(text, last=False):
 REDIRECT_SECONDS = 180  # a message the running build hasn't picked up this long: stop it and start again with it
 STALE_SECONDS = 10 * 60  # a run that has not sent a heartbeat or progress update
 PROGRESS_STALE_SECONDS = 20 * 60  # a live worker cannot hold a slot forever without useful progress (#254)
+NARRATION_STALE_SECONDS = 90 * 60  # even a live worker must occasionally say what it is doing (#254 g)
 IDLE_PER_DAY = 100  # builds the picker starts by itself in a day, across everything (Studio #69; 100 from Dec 6, his call)
 IDLE_PER_PROJECT_DAY = 6  # doubled Dec 6, his call
 REPORT_PER_DAY = 12  # builds on one report in a day (chaining and the picker together; doubled Dec 6, his call)
@@ -366,7 +367,8 @@ class Builds:
                                  ("report_done_note", "TEXT DEFAULT ''"),
                                  ("outcome", "TEXT DEFAULT ''"), ("report_state", "TEXT DEFAULT ''"),
                                  ("blocked_on", "TEXT DEFAULT ''"),  # blocked_on: reports it said it waits for (#176)
-                                 ("progress_at", "REAL DEFAULT 0")):
+                                 ("progress_at", "REAL DEFAULT 0"),
+                                 ("narration_at", "REAL DEFAULT 0")):
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
             if "claimed_by_worker" not in have:
@@ -1804,10 +1806,11 @@ class Builds:
             attempt = secrets.token_urlsafe(24) if attempts else ""
             cur = self._conn().execute(
                 "UPDATE dieter_chat_builds SET work_id=?, status='starting', created_at=?, updated_at=?, "
-                "model='codex', builder_lane='codex', claimed_by_worker=?, lease_token=?, lease_until=?, progress_at=? "
+                "model='codex', builder_lane='codex', claimed_by_worker=?, lease_token=?, lease_until=?, "
+                "progress_at=?, narration_at=? "
                 "WHERE id=? AND status='queued'",
                 (work["id"] if work else None, now, now, worker_id, attempt,
-                 now + self.DUET_LEASE_SECONDS if attempts else 0, now, build_id))
+                 now + self.DUET_LEASE_SECONDS if attempts else 0, now, now, build_id))
             self.db._commit()
             if cur.rowcount == 1:
                 self.record_runner(build_id, lanes.CODEX, capabilities.get("model"))
@@ -1890,29 +1893,35 @@ class Builds:
         return None
 
     def revoke_stale_codex(self, user_id, now=None):
-        """Take back Codex builds with an expired lease or no useful progress for 20 minutes.
+        """Take back Codex builds with an expired lease, a silent worker, or no narration for 90 minutes.
 
-        Worker heartbeats deliberately do not refresh ``progress_at``. A healthy laptop therefore cannot keep a
-        silent attempt and its slot forever. Late calls from that attempt are refused by the fence.
+        A working heartbeat refreshes ``progress_at`` so an active laptop keeps its slot between narration lines.
+        ``narration_at`` is separate, so heartbeats alone cannot hold a slot beyond the hard ceiling.
         """
         now = now or time.time()
         cutoff = now - PROGRESS_STALE_SECONDS
+        narration_cutoff = now - NARRATION_STALE_SECONDS
         taken = []
         with self._reservation_lock:
             conn = self._conn()
             rows = conn.execute(
-                "SELECT id, chat_id, lease_until, progress_at FROM dieter_chat_builds WHERE user_id = ? "
+                "SELECT id, chat_id, lease_until, progress_at, narration_at FROM dieter_chat_builds WHERE user_id = ? "
                 "AND model = 'codex' AND status IN ('starting', 'working') AND claimed_by_worker != '' "
-                "AND ((lease_until > 0 AND lease_until <= ?) OR COALESCE(NULLIF(progress_at,0),updated_at,created_at) <= ?) "
-                "ORDER BY id", (int(user_id), now, cutoff)).fetchall()
+                "AND ((lease_until > 0 AND lease_until <= ?) "
+                "OR COALESCE(NULLIF(progress_at,0),updated_at,created_at) <= ? "
+                "OR COALESCE(NULLIF(narration_at,0),created_at) <= ?) "
+                "ORDER BY id", (int(user_id), now, cutoff, narration_cutoff)).fetchall()
             for row in rows:
                 reason = "lease expired" if row["lease_until"] and row["lease_until"] <= now else \
-                    "no progress for 20 minutes"
+                    ("no worker heartbeat for 20 minutes" if row["progress_at"] <= cutoff else
+                     "no progress update for 90 minutes")
                 changed = conn.execute(
                     "UPDATE dieter_chat_builds SET status='stopped', outcome=?, updated_at=? WHERE id=? "
                     "AND model='codex' AND status IN ('starting', 'working') "
-                    "AND ((lease_until > 0 AND lease_until <= ?) OR COALESCE(NULLIF(progress_at,0),updated_at,created_at) <= ?)",
-                    (LEASE_LOST, now, row["id"], now, cutoff)).rowcount
+                    "AND ((lease_until > 0 AND lease_until <= ?) "
+                    "OR COALESCE(NULLIF(progress_at,0),updated_at,created_at) <= ? "
+                    "OR COALESCE(NULLIF(narration_at,0),created_at) <= ?)",
+                    (LEASE_LOST, now, row["id"], now, cutoff, narration_cutoff)).rowcount
                 if changed:
                     taken.append(dict(row, reason=reason))
             if taken:
@@ -1947,7 +1956,7 @@ class Builds:
                 reset_current_user_id(token)
         return [row["id"] for row in taken]
 
-    def _touch_owned(self, build, worker_id="", attempt=""):
+    def _touch_owned(self, build, worker_id="", attempt="", working=False):
         """A live call from the owning attempt keeps its build fresh, checked and written under the reservation lock,
         so the build can't be taken back between the check and the write. False when the caller lost it."""
         with self._reservation_lock:
@@ -1956,9 +1965,10 @@ class Builds:
             now = time.time()
             self._conn().execute(
                 "UPDATE dieter_chat_builds SET updated_at=?, "
-                "lease_until=CASE WHEN lease_until > 0 THEN ? ELSE lease_until END "
+                "lease_until=CASE WHEN lease_until > 0 THEN ? ELSE lease_until END, "
+                "progress_at=CASE WHEN ? THEN ? ELSE progress_at END "
                 "WHERE id=? AND status IN ('starting', 'working')",
-                (now, now + self.DUET_LEASE_SECONDS, build["id"]))
+                (now, now + self.DUET_LEASE_SECONDS, 1 if working else 0, now, build["id"]))
             self._conn().execute("UPDATE dieter_codex_workers SET seen_at=? WHERE worker_id=?",
                                  (now, build["claimed_by_worker"]))
             self.db._commit()
@@ -3172,7 +3182,8 @@ class Builds:
         since = float(since or now - 7 * 86400)
         self.chats._conn()
         rows = self._conn().execute(
-            "SELECT b.id, b.chat_id, b.model, b.builder_lane, b.status, b.created_at, b.updated_at, b.pull_request, "
+            "SELECT b.id, b.chat_id, b.model, b.builder_lane, b.claimed_by_worker, b.runner_model, "
+            "b.status, b.created_at, b.updated_at, b.progress_at, b.lease_until, b.pull_request, "
             "b.github_pr, b.github_pr_state, b.github_merge_sha, "
             "b.report_id, b.project_id, b.progress, b.question, b.nothing_built, b.outcome, b.report_state, "
             "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
@@ -3226,7 +3237,12 @@ class Builds:
         builds = []
         for raw in rows:
             row = dict(raw)
-            end = now if row["status"] in ("starting", "working") else (row["updated_at"] or row["created_at"])
+            active = row["status"] in ("starting", "working")
+            last_confirmed = row.get("progress_at") or row.get("updated_at") or row["created_at"]
+            end = min(now, last_confirmed) if active else (row.get("updated_at") or row["created_at"])
+            if (row.get("outcome") == LEASE_LOST and row.get("lease_until")
+                    and row["lease_until"] < end):
+                end = row["lease_until"]
             sessions = usage_by_build.get(row["id"], [])
             claimed = bool(row.get("claimed_by_worker")) or row["status"] in ("working", "replied", "failed")
             if claimed and row["model"] == "codex":
@@ -3234,7 +3250,16 @@ class Builds:
             else:
                 builder = "claude_duet" if row.get("builder_lane") == "claude_duet" else (
                     "codex" if row["model"] == "codex" else "claude_code")
+            lane_key, lane_name = builder, {
+                "claude_duet": "Claude Duet", "claude_code": "Claude Code", "codex": "Codex (slot unknown)"
+            }[builder]
+            worker_match = SLOT_ID.match(str(row.get("claimed_by_worker") or "")) if builder == "codex" else None
+            if worker_match and int(worker_match.group(2)) >= 1:
+                machine, slot = worker_match.group(1), int(worker_match.group(2))
+                lane_key = f"codex:{machine}:slot-{slot}"
+                lane_name = f"Codex · {machine} · slot {slot}"
             builds.append({"id": row["id"], "chat_id": row["chat_id"], "builder": builder,
+                           "lane_key": lane_key, "lane_name": lane_name,
                            "runner": "codex" if builder == "codex" else "claude",
                            "runner_model": row.get("runner_model") or "not reported",
                            "start": row["created_at"], "end": max(end, row["created_at"] + 1),
@@ -3408,7 +3433,7 @@ class Builds:
         if lines and now - lines[-1]["at"] < PROGRESS_GAP:
             return False
         lines.append({"at": now, "line": line})
-        self._set(build_id, progress=json.dumps(lines[-PROGRESS_KEEP:]), progress_at=now)
+        self._set(build_id, progress=json.dumps(lines[-PROGRESS_KEEP:]), progress_at=now, narration_at=now)
         return True
 
     def _note_pull_request(self, build, number):
@@ -3684,7 +3709,7 @@ class Builds:
                 self._save_work(build, branch, pull_request or build.get("pull_request"), notes)
             return self._row(build_id)
         if build.get("model") == "codex" and build["status"] in ("starting", "working") and owner:
-            if not self._touch_owned(build, worker_id, attempt):
+            if not self._touch_owned(build, worker_id, attempt, working=(status == "working")):
                 return None
         if progress and build["status"] in ("starting", "working"):
             self.add_progress(build_id, progress)

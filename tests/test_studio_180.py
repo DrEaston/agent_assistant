@@ -271,8 +271,8 @@ class ClaimPauseFenceTests(_Setup):
         older, newer, attempt = self.two_running()
         real = self.builds._touch_owned
 
-        def touch_then_pause(build, worker_id="", attempt=""):
-            ok = real(build, worker_id, attempt)  # the heartbeat passes its check ...
+        def touch_then_pause(build, worker_id="", attempt="", **kw):
+            ok = real(build, worker_id, attempt, **kw)  # the heartbeat passes its check ...
             self.builds.declare_claims(older["id"], ["core/shared.py"])  # ... then the pause lands before its write
             return ok
 

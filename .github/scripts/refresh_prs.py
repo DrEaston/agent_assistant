@@ -32,7 +32,9 @@ def plan(pull):
     flagged = any(label.get("name") == LABEL for label in pull.get("labels", []))
     if state == "DIRTY":
         return "flag-conflict"
-    if state == "BEHIND":
+    # GitHub only says BEHIND when branch protection requires up-to-date branches. merge_gate.py always requires
+    # main to be merged in, so a CLEAN/BLOCKED/UNSTABLE branch that lacks main's head is behind too (PR #562, Dec 15).
+    if state == "BEHIND" or (pull.get("behindBy") or 0) > 0:
         return "update"
     if state in ("UNKNOWN", ""):
         return "skip"
@@ -71,12 +73,27 @@ def refresh(pulls, run=gh, can_run_ci=False):
     return done
 
 
+def behind_by(pull, run=gh):
+    """Commits on the base branch the pull request's head lacks (0 if unknown)."""
+    base, head = pull.get("baseRefName") or "main", pull.get("headRefOid")
+    if not head or pull.get("isCrossRepository"):
+        return 0
+    code, out = run("api", f"repos/{{owner}}/{{repo}}/compare/{base}...{head}", "--jq", ".behind_by")
+    try:
+        return int(out.strip()) if code == 0 else 0
+    except ValueError:
+        return 0
+
+
 def main():
     code, out = gh("pr", "list", "--state", "open", "--limit", "100",
-                   "--json", "number,headRefName,isCrossRepository,mergeStateStatus,labels")
+                   "--json", "number,headRefName,headRefOid,baseRefName,isCrossRepository,mergeStateStatus,labels")
     if code != 0:
         raise SystemExit("could not list pull requests")
-    done = refresh(json.loads(out or "[]"), can_run_ci=os.environ.get("REFRESH_CAN_RUN_CI") == "true")
+    pulls = json.loads(out or "[]")
+    for pull in pulls:
+        pull["behindBy"] = behind_by(pull)
+    done = refresh(pulls, can_run_ci=os.environ.get("REFRESH_CAN_RUN_CI") == "true")
     for number, action in sorted(done.items(), key=lambda item: int(item[0])):
         print(f"#{number}: {action}")
     if not done:
