@@ -1,0 +1,7 @@
+{
+  "report": 268,
+  "kind": "test",
+  "tests": [
+    "tests.test_connector.ConnectorFlowTests.test_studio_268_antigravity_local_callback_is_exact"
+  ]
+}
