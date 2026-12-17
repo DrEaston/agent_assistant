@@ -1,0 +1,11 @@
+{
+  "report": 270,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_270.Studio270StopBuildTests.test_studio_270_stops_queued_build_and_records_reason",
+    "tests.test_studio_270.Studio270StopBuildTests.test_studio_270_refuses_running_build_and_requires_reason",
+    "tests.test_studio_270.Studio270StopBuildTests.test_studio_270_refuses_another_users_build",
+    "tests.test_studio_270.Studio270StopBuildTests.test_studio_270_stopping_duplicate_leaves_original_queued",
+    "tests.test_studio_270.Studio270StopBuildTests.test_studio_270_tool_is_available_to_claude_and_chatgpt_only"
+  ]
+}

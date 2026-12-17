@@ -3622,6 +3622,30 @@ class Builds:
             pass
         return self._row(build_id), say
 
+    def stop_queued(self, build_id, reason, stopped_by):
+        """Stop only a queued build, atomically, for an authorized connector agent."""
+        build = self._row(build_id)
+        if not build or build["user_id"] != get_current_user_id():
+            return None, "That build isn't here."
+        if build["status"] != "queued":
+            return None, "Only a queued build can be stopped through the connector."
+        changed = self._conn().execute(
+            "UPDATE dieter_chat_builds SET status='stopped', updated_at=? "
+            "WHERE id=? AND user_id=? AND status='queued'",
+            (time.time(), int(build_id), get_current_user_id())).rowcount
+        if not changed:
+            return None, "That build is no longer queued."
+        self.db._commit()
+        who = " ".join(str(stopped_by or "Agent").split())[:40] or "Agent"
+        why = " ".join(str(reason or "").split())[:500]
+        say = f"Stopped by {who}: {why}"
+        self.chats.add(build["chat_id"], "assistant", say, actions=[{"type": "build"}])
+        try:
+            self.drain(build["user_id"])
+        except Exception:
+            pass
+        return self._row(build_id), say
+
     def add_message(self, build_id, text):
         """His message for a running build (a redirect, or an answer): the run fetches it between steps."""
         text = str(text or "").strip()[:2000]

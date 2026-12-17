@@ -7,7 +7,8 @@ import re
 
 from core import conversations
 from core.reviews import Invalid as ReviewInvalid
-from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_minutes, whole_number
+from core.connector.tools import (Tool, ToolError, ToolSet, connector_app, site_url, whole_minutes,
+                                  whole_number)
 from database import get_current_user_id
 
 from . import health, merges, routes
@@ -196,6 +197,22 @@ def start_now(args):
     if result.get("chat_id"):
         result["conversation"] = site_url(f"/chat/{result['chat_id']}")
     return dict(result, report=_brief(routes.store().report(report["id"])))
+
+
+def stop_build(args):
+    """Let Claude or ChatGPT remove one queued build, with a reason in its conversation."""
+    _admin()
+    agent = str(connector_app.get() or "").strip()
+    if agent.lower() not in ("claude", "chatgpt"):
+        raise ToolError("Only Claude or ChatGPT can stop queued builds through this tool.")
+    reason = " ".join(str(args.get("reason") or "").split())
+    if not reason:
+        raise ToolError("Give a reason for stopping this queued build.")
+    build, message = _duet_builds().stop_queued(
+        whole_number(args.get("build_id"), "build_id"), reason, agent)
+    if not build:
+        raise ToolError(message)
+    return {"stopped": True, "build_id": build["id"], "status": build["status"], "message": message}
 
 
 def set_codex_slots(args):
@@ -667,4 +684,9 @@ def tools():
              "Only when he asks to start something now: hands the report to Claude Code right away (Studio's Start "
              "now button) instead of waiting for the twice-a-day run. Claude replies in a conversation in Dieter's "
              "Chat. Works on reports that are New or In progress.", start_now, REPORT_ID, ("report_id",)),
+        Tool("studio_stop_build", "Stop a queued build",
+             "Claude or ChatGPT: stop one queued build that should not run. Give a specific reason; Dieter records "
+             "it in the build's conversation and frees the queue position. Running builds are refused.", stop_build,
+             {"build_id": {"type": "integer"}, "reason": {"type": "string"}},
+             ("build_id", "reason"), destructive=True),
     ])
