@@ -127,7 +127,8 @@ class Studio236KitchenIsolationProbe(unittest.TestCase):
                          f"{label} changed the owner's Kitchen data")
 
     def client_for(self, user_id):
-        client = TestClient(self.api.app, raise_server_exceptions=False)
+        # The owner's pages must work outright; the cook's may refuse, but never with a server error.
+        client = TestClient(self.api.app, raise_server_exceptions=user_id == self.owner)
         token = secrets.token_urlsafe(16)
         self.db.create_session(user_id, self.api.hash_session_token(token),
                                (datetime.utcnow() + timedelta(days=1)).isoformat())
