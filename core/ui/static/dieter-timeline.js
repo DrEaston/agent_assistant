@@ -24,10 +24,18 @@
     return `${counts}${sessions ? `. ${sessions}` : ". Usage: Not available"}`;
   };
   function arrange(builds) {
-    return [["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["codex", "Codex"]].map(([builder, name]) => {
-      const selected = builds.filter(build => (build.builder || (build.runner === "codex" ? "codex" : "claude_code")) === builder);
-      return { builder, name, builds: selected, rows: 1 };
+    const fixed = [["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"]];
+    const groups = new Map(fixed.map(([key, name]) => [key, { key, name, builds: [], rows: 1 }]));
+    builds.forEach(build => {
+      const fallback = build.builder || (build.runner === "codex" ? "codex" : "claude_code");
+      const key = build.lane_key || fallback;
+      const name = build.lane_name || ({ claude_duet: "Claude Duet", claude_code: "Claude Code", codex: "Codex (slot unknown)" }[key] || key);
+      if (!groups.has(key)) groups.set(key, { key, name, builds: [], rows: 1 });
+      groups.get(key).builds.push(build);
     });
+    const codex = [...groups.values()].filter(lane => lane.key.startsWith("codex"))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    return [...fixed.map(([key]) => groups.get(key)), ...codex];
   }
   function draw() {
     if (!data) return;
@@ -35,7 +43,7 @@
     const end = data.now - pan * 3600, span = hours * 3600 / zoom, start = end - span;
     const visible = data.builds.filter(build => build.end >= start && build.start <= end), lanes = arrange(visible);
     let y = TOP; const laneY = {};
-    lanes.forEach(lane => { laneY[lane.builder] = y; y += 20 + lane.rows * (ROW + GAP) + 12; });
+    lanes.forEach(lane => { laneY[lane.key] = y; y += 20 + lane.rows * (ROW + GAP) + 12; });
     const height = y + AXIS;
     svg.setAttribute("viewBox", `0 0 ${W} ${height}`);
     const x = when => LEFT + Math.max(0, Math.min(1, (when - start) / span)) * (W - LEFT - RIGHT);
@@ -47,7 +55,7 @@
     }
     const buildPositions = new Map();
     lanes.forEach(lane => {
-      const ly = laneY[lane.builder];
+      const ly = laneY[lane.key];
       svg.append(el("text", { x: LEFT, y: ly + 12, class: "timeline-lane-name" }, lane.name));
       svg.append(el("rect", { x: LEFT, y: ly + 18, width: W - LEFT - RIGHT, height: lane.rows * (ROW + GAP), rx: 6, class: "timeline-lane" }));
       lane.builds.forEach(build => {
