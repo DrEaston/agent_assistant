@@ -233,7 +233,7 @@ def parse_playlist_dictation(text):
             song = parse_playlist_song_line(piece)
             if song and len(song["title"]) > 1 and not re.match(r"^(make|create|new)\s+playlist$", song["title"], flags=re.IGNORECASE):
                 songs.append(song)
-    return {"title": title or "Dieter Music Playlist", "songs": songs}
+    return {"title": title or "Deeter Music Playlist", "songs": songs}
 
 
 def parse_playlist_target(page_url):
@@ -418,7 +418,7 @@ def create_playlist_collection(
 @router.post("/apps/music/playlists/create")
 @router.post("/apps/playlists/create")
 def create_playlist_draft(
-    title: str = Form("Dieter Music Playlist"),
+    title: str = Form("Deeter Music Playlist"),
     description: str = Form(""),
     is_public: str = Form(""),
     collection_id: int = Form(0),

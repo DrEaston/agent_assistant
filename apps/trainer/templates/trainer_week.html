@@ -3,7 +3,7 @@
 {% block title %}This week{% endblock %}
 {% block content %}
 {% set t = view.totals %}
-{% call ui.page_header("This week", crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
+{% call ui.page_header("This week", crumbs=(("Deeter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
     sub=view.label ~ " · " ~ t.miles_run ~ " of " ~ (t.miles_target | round(1)) ~ " mi run") %}
   <a class="button quiet" href="/apps/trainer?week={{ view.prev }}" aria-label="Previous week">‹</a>
   {% if view.start != this_monday %}<a class="button quiet" href="/apps/trainer/week">This week</a>{% endif %}

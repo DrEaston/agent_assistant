@@ -11,8 +11,8 @@
 </div>
 {%- endmacro %}
 {% block content %}
-{% call ui.page_header(report.title, crumbs=[("Dieter", "/"), ("Studio", "/apps/issues")],
-    sub=(report.area or "Dieter") ~ " · " ~ report.created ~ (" · " ~ report.reporter_name if report.reporter_name else "")) %}
+{% call ui.page_header(report.title, crumbs=[("Deeter", "/"), ("Studio", "/apps/issues")],
+    sub=(report.area or "Deeter") ~ " · " ~ report.created ~ (" · " ~ report.reporter_name if report.reporter_name else "")) %}
   {{ ui.tag(report.status_label, "ok" if report.status == "done" else "warn" if report.status == "waiting" else None) }}
   {% if report.priority != "normal" %}{{ ui.tag(report.priority_label ~ " priority", "warn" if report.priority == "high" else None) }}{% endif %}
 {% endcall %}
@@ -23,7 +23,7 @@
       <form method="post" action="/apps/issues/{{ report.id }}/lane"><input type="hidden" name="lane" value=""><button type="submit" class="{{ 'primary' if not report.builder_lane else 'quiet' }}"{% if not report.builder_lane %} aria-pressed="true"{% endif %}>Claude or Codex</button></form>
       <form method="post" action="/apps/issues/{{ report.id }}/lane"><input type="hidden" name="lane" value="claude_duet"><button type="submit" class="{{ 'primary' if report.builder_lane == 'claude_duet' else 'quiet' }}"{% if report.builder_lane == 'claude_duet' %} aria-pressed="true"{% endif %}>Claude Duet</button></form>
     </div>
-    {% if report.builder_lane == 'claude_duet' %}<p class="muted small">Reserved for Claude Duet. Claude and Codex will skip it.</p>{% else %}<p class="muted small">Dieter picks whichever builder is free. When the laptop is busy, Claude Code or Claude Duet takes the next build.</p>{% endif %}
+    {% if report.builder_lane == 'claude_duet' %}<p class="muted small">Reserved for Claude Duet. Claude and Codex will skip it.</p>{% else %}<p class="muted small">Deeter picks whichever builder is free. When the laptop is busy, Claude Code or Claude Duet takes the next build.</p>{% endif %}
     {% if claude %}
       {% if claude.build and claude.build.status == "queued" %}
         <div class="row">{{ ui.tag(claude.build.label) }}<a href="/chat/{{ claude.chat_id }}">Open the conversation</a>
@@ -51,7 +51,7 @@
         {% endif %}
       {% endif %}
     {% endif %}
-    <p class="muted">A builder can read this from any chat with Dieter connected. Ask "look at my Studio reports" or name
+    <p class="muted">A builder can read this from any chat with Deeter connected. Ask "look at my Studio reports" or name
       this one (report {{ report.id }}). Once the fix is live it marks the report "Ready to check", and it shows on
       Today until you confirm it works.</p>
     {% if report.github_issue_url %}

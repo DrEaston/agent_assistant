@@ -1,11 +1,11 @@
-{#- The app switcher and Ask Dieter. Phones: a bar along the bottom. Wide screens: a bar along the top.
-    Ask Dieter sends to /api/dieter/action with this page's address, so it knows what you're looking at. On pages
-    Dieter's chat handles (core/connector/chat.py; Kitchen so far) answers can carry "do" actions: open a page, show a
+{#- The app switcher and Ask Deeter. Phones: a bar along the bottom. Wide screens: a bar along the top.
+    Ask Deeter sends to /api/dieter/action with this page's address, so it knows what you're looking at. On pages
+    Deeter's chat handles (core/connector/chat.py; Kitchen so far) answers can carry "do" actions: open a page, show a
     review card, reload. core/ui/static/dieter-actions.js carries them out, and the conversation follows to the next
     page. -#}
 {% set here = app.id if app else "today" %}
 <div class="dock">
-  <a class="dock-brand" href="/">Dieter</a>
+  <a class="dock-brand" href="/">Deeter</a>
   <a class="dock-count" id="dock-count" href="/notifications" hidden aria-label="Waiting for you"></a>
   <nav class="dock-apps" aria-label="Apps">
     {% for id, label, url in nav_apps() %}
@@ -16,7 +16,7 @@
   <div class="dock-compose" id="dock-compose"></div>{# the Chat page puts its own box here: one box, not two #}
   {% else %}
   <button type="button" class="ask-open" id="ask-open" aria-haspopup="dialog">
-    <span class="ask-open-text">Ask Dieter…</span>
+    <span class="ask-open-text">Ask Deeter…</span>
     <span class="ask-open-mic" aria-hidden="true">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
     </span>
@@ -26,7 +26,7 @@
 
 <dialog class="ask-sheet" id="ask-sheet" aria-labelledby="ask-title">
   <div class="ask-head">
-    <h2 id="ask-title">Ask Dieter</h2>
+    <h2 id="ask-title">Ask Deeter</h2>
     <div class="row">
       {% if not runner_view %}<button type="button" class="quiet small" id="ask-to-chat">Open as a chat</button>{% endif %}
       <button type="button" class="quiet icon-button" id="ask-close" aria-label="Close">✕</button>
@@ -37,15 +37,15 @@
     <button type="button" class="quiet" id="ask-lock-button"></button>
   </div>
   <div class="ask-log" id="ask-log" aria-live="polite">
-    <p class="muted small" id="ask-hint">Ask a question or tell Dieter what to change. Dieter can see this page.</p>
+    <p class="muted small" id="ask-hint">Ask a question or tell Deeter what to change. Deeter can see this page.</p>
   </div>
   <div class="ask-confirm" id="ask-confirm" hidden>
     <button type="button" class="primary" id="ask-yes">Yes, do it</button>
     <button type="button" id="ask-no">No</button>
   </div>
   <form class="ask-form" id="ask-form">
-    <label class="visually-hidden" for="ask-input">Message to Dieter</label>
-    <textarea id="ask-input" rows="2" placeholder="Ask or tell Dieter…"></textarea>
+    <label class="visually-hidden" for="ask-input">Message to Deeter</label>
+    <textarea id="ask-input" rows="2" placeholder="Ask or tell Deeter…"></textarea>
     <div class="row spread">
       <button type="button" id="ask-mic" class="ask-mic" aria-pressed="false">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
@@ -62,9 +62,9 @@
   const $ = (id) => document.getElementById(id);
   const sheet = $("ask-sheet"), log = $("ask-log"), input = $("ask-input"), form = $("ask-form");
   const confirmBox = $("ask-confirm"), mic = $("ask-mic"), micLabel = $("ask-mic-label");
-  const KEEP_CHAT_ON = ["/apps/recipes", "/apps/assistant", "/projects"];  // pages with Dieter's chat: the conversation follows you there
+  const KEEP_CHAT_ON = ["/apps/recipes", "/apps/assistant", "/projects"];  // pages with Deeter's chat: the conversation follows you there
   const history = [];
-  // How many things are waiting for him (core/notify): a small count by the Dieter name, linking to For you.
+  // How many things are waiting for him (core/notify): a small count by the Deeter name, linking to For you.
   fetch("/notifications/api/count").then((r) => r.ok ? r.json() : null).then((data) => {
     const badge = $("dock-count");
     if (badge && data && data.count) {
@@ -91,7 +91,7 @@
       $("ask-lock-text").textContent = "Restricted memories unlocked for this chat.";
       $("ask-lock-button").textContent = "Lock";
     } else {
-      $("ask-lock-text").textContent = memory.restricted + " restricted " + (memory.restricted === 1 ? "memory" : "memories") + " hidden from Dieter.";
+      $("ask-lock-text").textContent = memory.restricted + " restricted " + (memory.restricted === 1 ? "memory" : "memories") + " hidden from Deeter.";
       $("ask-lock-button").textContent = "Unlock for " + memory.minutes + " min";
     }
   }
@@ -121,11 +121,11 @@
     showLock();
   }
   const shown = [];        // what's in the log, to bring back on the next page: {role, text} or {card}
-  let pending = null;      // {content, token, plan} while Dieter waits for a yes
+  let pending = null;      // {content, token, plan} while Deeter waits for a yes
   let recorder = null, chunks = [], stream = null;
 
   function open(startListening) {
-    if (!sheet.open) fetch("/api/dieter/warm", { method: "POST" }).catch(() => {});  // get Dieter ready
+    if (!sheet.open) fetch("/api/dieter/warm", { method: "POST" }).catch(() => {});  // get Deeter ready
     if (!sheet.open) sheet.showModal();
     checkMemory();
     if (startListening) toggleMic(); else input.focus();
@@ -276,8 +276,8 @@
     if (resumed.open) open(false);
   }
 
-  // Dieter starts the conversation (a recovery check-in from For you): ?dieter_asks=<question> opens the chat
-  // with Dieter's question already asked; he answers in his own words.
+  // Deeter starts the conversation (a recovery check-in from For you): ?dieter_asks=<question> opens the chat
+  // with Deeter's question already asked; he answers in his own words.
   function ask(question) {
     if (!question) return;
     open(false);

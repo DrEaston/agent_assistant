@@ -15,7 +15,7 @@
       at for a long time. <strong>D′</strong> (your speed advantage) is the intercept: a fixed amount of distance you can
       cover faster than CS before you're spent (Monod &amp; Scherrer 1965; in running, Hughson et al. 1984; review:
       Jones &amp; Vanhatalo 2017).</p>
-    <p>Dieter fits it from your hardest efforts in the last 26 weeks. It takes a long one <var>L</var> (10–40 min) and a
+    <p>Deeter fits it from your hardest efforts in the last 26 weeks. It takes a long one <var>L</var> (10–40 min) and a
       short one <var>S</var> (2–7 min), then solves the two equations:</p>
     <p><code>CS = (d<sub>L</sub> − d<sub>S</sub>) ÷ (t<sub>L</sub> − t<sub>S</sub>)</code> and
       <code>D′ = d<sub>S</sub> − CS × t<sub>S</sub></code></p>
@@ -34,7 +34,7 @@
     <p><code>load = Σ (v − CS) × Δt</code>, over all moments where <code>v &gt; CS</code></p>
     <p>It's measured in metres: the same units as D′. This is the distance version of the "W′ used above critical
       power" idea (Jones &amp; Vanhatalo 2017). It doesn't subtract recovery: it's the total running above threshold.
-      Dieter computes it from each run's second-by-second speeds, grouped into 0.05 m/s bands.</p>
+      Deeter computes it from each run's second-by-second speeds, grouped into 0.05 m/s bands.</p>
 
     <h3 class="group-title">4. Speed fitness and this week's status</h3>
     <p><code>speed fitness = average weekly speed load over the {{ e.chronic_weeks }} weeks before this one</code></p>
@@ -45,7 +45,7 @@
     <p><code>speed load limit = max({{ e.ratio }} × speed fitness, {{ e.floor }} × D′)</code></p>
     <p>This is the acute:chronic workload ratio: injury rates rose in team-sport data when a week's load went past
       about 1.5 times the recent average (Gabbett 2016). It's debated: the ratio has statistical problems and hasn't been
-      shown to cause injuries (Impellizzeri et al. 2020), so treat it as a guide, not a rule. Dieter uses {{ e.ratio }},
+      shown to cause injuries (Impellizzeri et al. 2020), so treat it as a guide, not a rule. Deeter uses {{ e.ratio }},
       the usual line. "Well over" starts at
       {{ e.well_over }} × the limit.</p>
     <p><code>near-sprint metres = Σ distance run at v ≥ 0.9 × v<sub>max</sub></code>, where v<sub>max</sub> is your

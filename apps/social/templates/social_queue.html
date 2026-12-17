@@ -2,12 +2,12 @@
 {% import "components.html" as ui %}
 {% block title %}Social Studio{% endblock %}
 {% block content %}
-  {% call ui.page_header("Social Studio", crumbs=[("Dieter", "/")], sub="Sourced drafts only. Approval never publishes anything.") %}
+  {% call ui.page_header("Social Studio", crumbs=[("Deeter", "/")], sub="Sourced drafts only. Approval never publishes anything.") %}
   <form method="post" action="/apps/social/draft-week"><button type="submit">Draft this week</button></form>
   {% endcall %}
 <main class="wrap">
   {% if saved %}{% call ui.banner("ok") %}Draft queue updated.{% endcall %}{% endif %}
-  {% for skip in skips %}{% call ui.banner("warn") %}<strong>{{ "Running progress" if skip.kind == "running" else "Science / engineering / Dieter" }} skipped for {{ skip.week }}.</strong> {{ skip.reason }}{% endcall %}{% endfor %}
+  {% for skip in skips %}{% call ui.banner("warn") %}<strong>{{ "Running progress" if skip.kind == "running" else "Science / engineering / Deeter" }} skipped for {{ skip.week }}.</strong> {{ skip.reason }}{% endcall %}{% endfor %}
   <article class="card stack"><strong>Voice preferences</strong><p class="small muted">Only preferences you explicitly save here influence later drafts.</p>{% for style in styles %}<div class="list-row">{{ style }}</div>{% endfor %}<form method="post" action="/apps/social/style" class="row"><input name="preference" maxlength="300" required placeholder="For example: Keep captions matter-of-fact"><button type="submit" class="quiet">Save preference</button></form></article>
   {% for draft in drafts %}
   <article class="card stack">

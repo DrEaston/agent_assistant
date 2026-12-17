@@ -12,7 +12,7 @@
     <button type="button" class="quiet" id="chat-lock-button"></button>
   </div>
   <div class="chat-log" id="chat-log" aria-live="polite">
-    <p class="muted small" id="chat-hint"{% if messages %} hidden{% endif %}>Ask anything, think out loud, or tell Dieter what to change. Dieter uses your apps and what it remembers about you.</p>
+    <p class="muted small" id="chat-hint"{% if messages %} hidden{% endif %}>Ask anything, think out loud, or tell Deeter what to change. Deeter uses your apps and what it remembers about you.</p>
   </div>
   <p class="small muted" id="chat-building" role="status" hidden></p>
   <ul class="small muted" id="chat-progress" hidden></ul>
@@ -20,8 +20,8 @@
     <button type="button" class="quiet" id="chat-stop">{{ "Stop queued build" if queued_build else "Stop build" }}</button>
   </div>
   <form class="chat-compose" id="chat-form">
-    <label class="visually-hidden" for="chat-input">Message to Dieter</label>
-    <textarea id="chat-input" rows="1" placeholder="Message Dieter…"></textarea>
+    <label class="visually-hidden" for="chat-input">Message to Deeter</label>
+    <textarea id="chat-input" rows="1" placeholder="Message Deeter…"></textarea>
     <div class="stack">
       <button type="submit" class="primary" id="chat-send">Send</button>
       <button type="button" id="chat-build" title="Send straight to Claude Code: build, fix, approve or merge">Build</button>
@@ -39,11 +39,11 @@
   let lastId = SAVED.reduce((n, m) => Math.max(n, m.id || 0), 0);
   const $ = (id) => document.getElementById(id);
   const log = $("chat-log"), input = $("chat-input"), form = $("chat-form"), send = $("chat-send");
-  // Phones: the box sits in the dock where Ask Dieter's bar usually is (wide screens keep it under the conversation).
+  // Phones: the box sits in the dock where Ask Deeter's bar usually is (wide screens keep it under the conversation).
   const slot = $("dock-compose");
   if (slot && !window.matchMedia("(min-width: 900px)").matches) { slot.appendChild(form); document.body.classList.add("chat-docked"); }
   const UNSENT = "dieter-chat-unsent-" + CHAT_ID;   // a message on its way: resent if the page reloads (a deploy)
-  const UNLOCK_KEY = "dieter-memory-unlock";        // the same grant as Ask Dieter's Unlock button
+  const UNLOCK_KEY = "dieter-memory-unlock";        // the same grant as Ask Deeter's Unlock button
 
   function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
   function inline(s) {
@@ -144,7 +144,7 @@
     const g = grant();
     $("chat-lock").hidden = !memory.restricted && !g;
     $("chat-lock-text").textContent = g ? "Restricted memories unlocked for this chat."
-      : memory.restricted + " restricted " + (memory.restricted === 1 ? "memory" : "memories") + " hidden from Dieter.";
+      : memory.restricted + " restricted " + (memory.restricted === 1 ? "memory" : "memories") + " hidden from Deeter.";
     $("chat-lock-button").textContent = g ? "Lock" : "Unlock for " + memory.minutes + " min";
   }
   $("chat-lock-button").addEventListener("click", async () => {
@@ -206,7 +206,7 @@
           $("chat-running-actions").hidden = !running && !stale.length;
           stopId = stale.length ? stale[stale.length - 1] : (running ? data.running[data.running.length - 1].id : null);
           input.placeholder = running === 1 ? "Message " + data.running[0].runner + " (working)…"
-            : running ? "Message the running build…" : "Message Dieter…";
+            : running ? "Message the running build…" : "Message Deeter…";
           if (!running) break;
         }
       } catch (e) {}
@@ -230,10 +230,10 @@
           break;
         }
         if (r.status < 500 && r.status !== 429) { waiting.classList.add("failed"); waiting.textContent = data.error || "That didn't go through."; break; }
-        if (attempt >= 2) { waiting.classList.add("failed"); waiting.textContent = (data.error || "Dieter didn't answer.") + " It's saved; send it again when you're ready."; break; }
-      } catch (e) {  // offline, or Dieter is restarting: wait and try again
-        waiting.textContent = attempt ? "Still trying… (Dieter may be updating)" : "Reconnecting…";
-        if (attempt >= 20) { waiting.classList.add("failed"); waiting.textContent = "Couldn't reach Dieter. Your message is kept and will send when you reload."; return finish(false); }
+        if (attempt >= 2) { waiting.classList.add("failed"); waiting.textContent = (data.error || "Deeter didn't answer.") + " It's saved; send it again when you're ready."; break; }
+      } catch (e) {  // offline, or Deeter is restarting: wait and try again
+        waiting.textContent = attempt ? "Still trying… (Deeter may be updating)" : "Reconnecting…";
+        if (attempt >= 20) { waiting.classList.add("failed"); waiting.textContent = "Couldn't reach Deeter. Your message is kept and will send when you reload."; return finish(false); }
       }
       await new Promise((ok) => setTimeout(ok, Math.min(2000 * (attempt + 1), 10000)));
     }

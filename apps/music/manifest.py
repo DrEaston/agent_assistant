@@ -1,6 +1,6 @@
 APP = {
     "id": "music",
-    "title": "Dieter Music",
+    "title": "Deeter Music",
     "nav_label": "Music",
     "home_url": "/apps/music/playlists",
     "route_prefixes": ("/apps/music/playlists", "/apps/playlists"),
@@ -33,7 +33,7 @@ APP = {
     "launcher_card": {
         "class": "playlists-launch-card",
         "kicker": "Music",
-        "title": "Dieter Music",
+        "title": "Deeter Music",
         "url": "/apps/music/playlists",
         "description": "Dictate playlists, edit songs, and submit them to Spotify.",
     },

@@ -3,7 +3,7 @@
 {% call ui.section("On your phone") %}
 <div class="card stack" id="push-card" data-devices="{{ push.devices | length }}">
   {% if push.available %}
-  <p id="push-state">{% if push.devices %}Notifications are on for {{ push.devices | length }} device{{ "s" if push.devices | length != 1 }}.{% else %}Get a notification on this phone when Dieter needs you: a recovery check-in, something ready to merge, a to-do due today. Quiet from 9 pm to 7 am.{% endif %}</p>
+  <p id="push-state">{% if push.devices %}Notifications are on for {{ push.devices | length }} device{{ "s" if push.devices | length != 1 }}.{% else %}Get a notification on this phone when Deeter needs you: a recovery check-in, something ready to merge, a to-do due today. Quiet from 9 pm to 7 am.{% endif %}</p>
   <div class="row">
     <button type="button" class="primary" id="push-on">Turn on for this phone</button>
     <button type="button" id="push-test"{% if not push.devices %} hidden{% endif %}>Send a test</button>
@@ -11,7 +11,7 @@
   </div>
   <p class="small muted" id="push-note"></p>
   {% else %}
-  <p class="small muted">Push to your phone isn't set up on this Dieter yet (it needs the push key; docs/cloud_run_deployment.md).</p>
+  <p class="small muted">Push to your phone isn't set up on this Deeter yet (it needs the push key; docs/cloud_run_deployment.md).</p>
   {% endif %}
 </div>
 {% endcall %}

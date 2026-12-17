@@ -401,7 +401,7 @@ def run_race_save(external_id: str, official: str = Form(""), certified: str = F
 
 def join_page(token, invite, error="", name="", email="", app="trainer", named=False):
     """A friend's invite link (api.py /join/<token> makes the account)."""
-    return render("trainer_join.html", title=f"Join Dieter {app.title()}", page_url="/join", token=token, invite=invite,
+    return render("trainer_join.html", title=f"Join Deeter {app.title()}", page_url="/join", token=token, invite=invite,
                   error=error, runner_name=name, email=email, invite_app=app, named_invite=named)
 
 
@@ -485,7 +485,7 @@ def ride_page(external_id: str):
 @router.get("/trainer")
 def landing_page(request: Request):
     """askdieter.ai/trainer: the public landing page (open to anyone; api.py lists it as public)."""
-    return render("trainer_landing.html", title="Dieter Trainer", page_url="/trainer",
+    return render("trainer_landing.html", title="Deeter Trainer", page_url="/trainer",
                   signed_in=bool(getattr(request.state, "current_user", None)))
 
 

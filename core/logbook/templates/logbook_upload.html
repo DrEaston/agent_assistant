@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Check the columns · Logbook{% endblock %}
 {% block content %}
-{{ ui.page_header("Check the columns", crumbs=(("Logbook", "/logbook"),), sub=total ~ " rows. Dieter guessed each column's type; change any that are wrong.") }}
+{{ ui.page_header("Check the columns", crumbs=(("Logbook", "/logbook"),), sub=total ~ " rows. Deeter guessed each column's type; change any that are wrong.") }}
 <main class="wrap">
   <form class="stack" method="post" action="/logbook/create">
     <input type="hidden" name="csv_text" value="{{ csv_text }}">
