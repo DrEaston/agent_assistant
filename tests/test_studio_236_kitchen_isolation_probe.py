@@ -52,6 +52,10 @@ class Studio236KitchenIsolationProbe(unittest.TestCase):
         invites = Invitations(self.db)
         made = invites.create("kitchen", self.cook_email, "Cook", self.owner)
         invites.accept(made["token"], self.cook_email, self.cook)
+        # Past Kitchen's privacy and terms step (#257), as a real tester would be. Without it every page below only
+        # reaches the "accept the terms first" redirect, and the probe proves nothing about Kitchen itself.
+        from apps.kitchen.onboarding import Consent
+        Consent(self.db).accept(self.cook, True, True)
 
         token = set_current_user_id(self.owner)
         try:
@@ -161,6 +165,16 @@ class Studio236KitchenIsolationProbe(unittest.TestCase):
             reset_current_user_id(token)
         self.assertIn(SECRET, repr(got))
         self.assertIn(SECRET, repr(recipe))
+
+    def test_studio_236_control_cook_reaches_kitchen_not_the_terms_step(self):
+        """The cook's pages and forms below reach Kitchen's own handlers, not the privacy and terms gate."""
+        client = self.cook_client()
+        page = client.get("/apps/recipes", follow_redirects=True)
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn("/welcome", str(page.url))
+        made = client.post("/apps/recipes/grocery-lists/create", data={"title": "cook's own list"},
+                           follow_redirects=False)
+        self.assertNotEqual(made.status_code, 403, "the cook's forms are still stopped at the terms step")
 
     # ------------------------------------------------------------------ pages and forms
 

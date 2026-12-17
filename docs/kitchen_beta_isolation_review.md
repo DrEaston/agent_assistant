@@ -34,6 +34,12 @@ because the marker never shows anywhere.
 
 Result: every check passes on current `main`.
 
+**Correction, Dec 17 (part 2):** the first version of this probe never accepted Kitchen's privacy and beta terms
+(#257) for the made-up cook. Every page then sent the cook to the terms step and every form was refused for the same
+reason, so the 17 page and 29 form checks only proved that the terms step works. The connector-tool checks were
+real (they don't go through sign-in). The probe now accepts the terms for the cook first, and a new control check
+fails if the cook is ever stopped at the terms step again, so the page and form checks reach Kitchen itself.
+
 ## Why it holds (from the code)
 
 - Every Kitchen read goes through the data layer's "whose request is this" (`database.set_current_user_id`), with
@@ -53,12 +59,48 @@ Result: every check passes on current `main`.
    person opens it, asking the service as that person. The service's own per-person rules weren't checked here (it
    is being retired). The shareable menu pages are public on purpose.
 3. **Not tested here:** a real phone browser signing up, in and out (the #262 walkthrough folded into #236), photo
-   imports and the AI steps (they need a model), media files and backups, and Ask Dieter's chat as a cook (covered
-   by the persona work in `docs/personal_ai_framework_plan.md`).
+   imports and the AI steps (they need a model), media files and backups. Ask Dieter's chat and memory as a cook
+   are part 2, below.
 4. **Per-person AI limits and deletion requests** are still phase 1 design work; nothing here builds them.
+
+## Part 2: Ask Dieter, the Chat page and Memory (Dec 17)
+
+Test: `tests/test_studio_236_ask_dieter_memory_probe.py`, on every pull request.
+
+The owner keeps two memory notes (one standard, one private), a Chat page conversation, an Ask Dieter exchange and a
+message in the older chat, each with a marker word. Signed in as the Kitchen-only cook (past the terms step), the
+test:
+
+- opens 8 pages: the Chat list, the owner's conversation and its "since" feed, Memory, Memory import, the memory
+  unlock status, the older chat history and Notifications;
+- sends Ask Dieter twice from Kitchen pages, warms it, uses the older chat, starts a chat, sends into the owner's
+  conversation, starts and deletes one (the owner's);
+- sends 10 Memory forms with the owner's note numbers: add, keep, edit (both notes), forget (both notes), export,
+  import, unlock, lock;
+- reads the memory notes Ask Dieter, the Memory page and the assistants would be handed, as the cook;
+- calls the four memory connector tools with the owner's note numbers (list, search with the marker, forget both,
+  remember).
+
+Ask Dieter's answer is replaced by one that repeats the memory notes it would get, so a leak through the chat's
+context would show without calling a model. A control check confirms the owner sees the marker in the same places.
+
+What it shows on current `main`: a Kitchen-only account is turned away from Ask Dieter, the Chat page, Memory and
+Notifications before anything runs (they aren't Kitchen addresses, `PILOT_APP_PATHS` in `api.py`). Kitchen pages
+show the cook the Kitchen app only. The memory notes, search and tools answer for the signed-in person alone, so
+the cook's own memory is empty of the owner's notes even where it is reached directly.
+
+Worth knowing for phase 1:
+
+1. **Ask Dieter is off for invited cooks today.** If the beta should let cooks ask Dieter about their recipes,
+   `/api/dieter/action` has to be opened to them on purpose, and this test then checks that it still shows them
+   nothing of the owner's. Its chat tools reach every app (Kitchen, Assistant, Trainer, Logbook, memory), so that
+   change needs its own review of which tools a cook's chat is offered.
+2. **The connector lists every app's tools to any signed-in account.** Owner-only tools (Studio, data look-ups,
+   Trainer's AI tools) refuse a non-admin when called, and the per-person stores answer with the caller's own data,
+   but the list itself isn't trimmed to the apps someone was invited into. Not a leak found here; a tidy-up for
+   phase 1 so a cook's ChatGPT or Claude sees only Kitchen.
 
 ## Next in phase 0
 
-The same probe for Ask Dieter's chat and memory as a Kitchen-only cook, then the written privacy, consent,
-deletion and per-person AI-limit design. Phase 1 (the Kitchen closed beta) follows Curtis's answers on #236:
+The written privacy, consent, deletion and per-person AI-limit design. Phase 1 (the Kitchen closed beta) follows Curtis's answers on #236:
 invite-only Kitchen beta, no store app yet, free first.
