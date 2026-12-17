@@ -60,6 +60,26 @@ CREATE TABLE IF NOT EXISTS dieter_pr_builder_heads (
     created_at REAL,
     PRIMARY KEY (pr, head_sha)
 );
+CREATE TABLE IF NOT EXISTS dieter_pr_head_provenance (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pr INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    builder_lane TEXT DEFAULT '',
+    builder_id TEXT DEFAULT '',
+    build_id INTEGER,
+    workflow_id INTEGER,
+    run_id INTEGER,
+    workflow_path TEXT DEFAULT '',
+    actor TEXT DEFAULT '',
+    evidence_kind TEXT NOT NULL,
+    evidence_url TEXT DEFAULT '',
+    rejection_code TEXT DEFAULT '',
+    verified_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS dieter_pr_head_provenance_unique
+ON dieter_pr_head_provenance
+   (pr, head_sha, provider, evidence_kind, COALESCE(run_id, 0), COALESCE(build_id, 0));
 CREATE TABLE IF NOT EXISTS dieter_pr_review_tasks (
     pr INTEGER NOT NULL,
     head_sha TEXT NOT NULL,
@@ -238,6 +258,39 @@ class PRReviews:
         self.db._commit()
         return dict(self._conn().execute(
             "SELECT * FROM dieter_pr_builder_heads WHERE pr=? AND head_sha=?", (pr, head_sha)).fetchone())
+
+    def record_provenance(self, pr, head_sha, provider, lane, builder_id, evidence, build_id=None):
+        """Append verified exact-head evidence. Conflicts are retained so resolution fails closed."""
+        pr, head_sha = _pr(pr), _sha(head_sha)
+        provider = str(provider or "").lower()
+        if provider not in set(PROVIDERS.values()):
+            raise Invalid("provider is not a known builder provider.")
+        values = (pr, head_sha, provider, _text(lane, 30), _text(builder_id, 100), build_id,
+                  evidence.get("workflow_id"), evidence.get("run_id"), _text(evidence.get("workflow_path"), 200),
+                  _text(evidence.get("actor"), 100), _text(evidence.get("kind"), 40),
+                  _text(evidence.get("url"), 300), _text(evidence.get("rejection_code"), 80), self.clock())
+        self._conn().execute(
+            "INSERT OR IGNORE INTO dieter_pr_head_provenance "
+            "(pr,head_sha,provider,builder_lane,builder_id,build_id,workflow_id,run_id,workflow_path,actor,"
+            "evidence_kind,evidence_url,rejection_code,verified_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", values)
+        self.db._commit()
+        return self.provenance(pr, head_sha)
+
+    def provenance(self, pr, head_sha):
+        rows = self._conn().execute(
+            "SELECT * FROM dieter_pr_head_provenance WHERE pr=? AND head_sha=? ORDER BY id",
+            (_pr(pr), _sha(head_sha))).fetchall()
+        return [dict(row) for row in rows]
+
+    def chat_build(self, pr):
+        """Authenticated Chat build metadata for a PR, if this database has one."""
+        try:
+            row = self._conn().execute(
+                "SELECT id,builder_lane,claimed_by_worker,run_url,report_id FROM dieter_chat_builds "
+                "WHERE pull_request=? ORDER BY status='failed',id LIMIT 1", (_pr(pr),)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        return dict(row) if row else None
 
     def risk(self, pr, sha):
         row = self._conn().execute("SELECT * FROM dieter_pr_risk WHERE pr=? AND head_sha=?",
