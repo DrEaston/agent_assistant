@@ -19,6 +19,8 @@
     "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_coach_plan_cannot_be_accepted_or_silently_overridden",
     "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_availability_and_time_constrain_every_session",
     "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_serialized_draft_is_versioned",
-    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_coached_decisions_are_audited_without_changing_plan"
+    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_coached_decisions_are_audited_without_changing_plan",
+    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_weekly_adaptation_is_capped_and_requires_approval",
+    "tests.test_studio_251_trainer_multiweek.Studio251MultiweekPlanTest.test_studio_251_weekly_adaptation_reduces_for_recovery_or_missed_work"
   ]
 }

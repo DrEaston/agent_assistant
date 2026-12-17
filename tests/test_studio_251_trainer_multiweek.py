@@ -72,3 +72,21 @@ class Studio251MultiweekPlanTest(unittest.TestCase):
         self.assertEqual(accepted["conflicts"], [{"start": "2027-01-04", "sessions": 1}])
         self.assertEqual(declined["actor"], "coach")
         self.assertEqual(store.sessions("2027-01-04"), [{"title": "Coach workout"}])
+
+    def test_studio_251_weekly_adaptation_is_capped_and_requires_approval(self):
+        suggestion = multiweek.weekly_adaptation(completed_miles=38, planned_miles=40,
+                                                  current_target=40, key_completed=True)
+        self.assertEqual(suggestion["decision"], "progress")
+        self.assertEqual(suggestion["suggested_target"], 42)
+        self.assertTrue(suggestion["requires_approval"])
+
+    def test_studio_251_weekly_adaptation_reduces_for_recovery_or_missed_work(self):
+        sore = multiweek.weekly_adaptation(completed_miles=40, planned_miles=40, current_target=40,
+                                           review="Sore after the long run", key_completed=True)
+        missed = multiweek.weekly_adaptation(completed_miles=20, planned_miles=40, current_target=40,
+                                             key_completed=False)
+        incomplete = multiweek.weekly_adaptation(completed_miles=38, planned_miles=40, current_target=40,
+                                                 key_completed=False)
+        self.assertEqual((sore["decision"], sore["suggested_target"]), ("reduce", 36))
+        self.assertEqual((missed["decision"], missed["suggested_target"]), ("reduce", 36))
+        self.assertEqual((incomplete["decision"], incomplete["suggested_target"]), ("maintain", 40))
