@@ -9,6 +9,7 @@
     "tests.test_studio_224.Studio224RiskTests.test_studio_224_docs_and_tests_only_are_low",
     "tests.test_studio_224.Studio224RiskTests.test_studio_224_ordinary_app_code_is_normal",
     "tests.test_studio_224.Studio224RiskTests.test_studio_224_build_data_and_money_changes_are_high",
+    "tests.test_studio_224.Studio224RiskTests.test_studio_224_every_independent_review_gate_file_is_high_risk",
     "tests.test_studio_224.Studio224RiskTests.test_studio_224_unreadable_diff_counts_as_high",
     "tests.test_studio_224.Studio224RiskTests.test_studio_224_parses_a_unified_diff",
     "tests.test_studio_224.Studio224ReviewTests.test_studio_224_low_and_normal_merge_on_green",

@@ -113,6 +113,12 @@ class Studio224RiskTests(unittest.TestCase):
         self.assertIn("database schema change", reasons[0])
         self.assertEqual(self.risk.classify(["apps/kitchen/border.py"])[0], "normal")
 
+    def test_studio_224_every_independent_review_gate_file_is_high_risk(self):
+        for path in ("core/coordination/pr_reviews.py", "core/coordination/pr_review_connector.py"):
+            level, reasons = self.risk.classify([path])
+            self.assertEqual(level, "high", path)
+            self.assertIn("independent review gate", reasons[0])
+
     def test_studio_224_unreadable_diff_counts_as_high(self):
         self.assertEqual(self.risk.classify([])[0], "high")
 
