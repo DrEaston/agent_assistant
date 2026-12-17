@@ -22,7 +22,7 @@ class Studio254DeadlockTests(_Setup):
         now = time.time()
         stale = now - builds_module.PROGRESS_STALE_SECONDS - 1
         for build in builds:
-            # The PC is still checking in (updated_at is fresh), but the build has made no actual progress.
+            # The PC stopped reporting work: no heartbeat or progress for over 20 minutes.
             self.db.connect().execute(
                 "UPDATE dieter_chat_builds SET updated_at=?,progress_at=?,lease_until=? WHERE id=?",
                 (now, stale, now + 600, build["id"]))
@@ -79,6 +79,21 @@ class Studio254DeadlockTests(_Setup):
         self.builds.update(build["id"], status="working", worker_id="pc", attempt=claimed["attempt"])
         self.assertGreater(self.builds._row(build["id"])["lease_until"], now + 600)
         self.assertEqual(self.builds.revoke_stale_codex(1, now + 60), [])
+
+    def test_studio_254_g_heartbeats_without_progress_lines_keep_the_slot(self):
+        self.assertIsNone(self.work("pc")["build"])
+        build = self.start()
+        claimed = self.work("pc")
+        start = time.time()
+        self.db.connect().execute("UPDATE dieter_chat_builds SET progress_at=? WHERE id=?", (start, build["id"]))
+        self.db._commit()
+        later = start + 25 * 60
+        with mock.patch("time.time", return_value=later - 60):
+            self.builds.update(build["id"], status="working", worker_id="pc", attempt=claimed["attempt"])
+        self.assertEqual(self.builds.revoke_stale_codex(1, later), [])
+        self.assertEqual(self.builds._row(build["id"])["status"], "working")
+        # With no heartbeat for 20 minutes the build is still taken back.
+        self.assertEqual(self.builds.revoke_stale_codex(1, later + 21 * 60), [build["id"]])
 
     def test_studio_254_closed_pull_request_leaves_the_review_line(self):
         reviews = PRReviews(self.db)

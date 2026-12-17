@@ -1892,8 +1892,9 @@ class Builds:
     def revoke_stale_codex(self, user_id, now=None):
         """Take back Codex builds with an expired lease or no useful progress for 20 minutes.
 
-        Worker heartbeats deliberately do not refresh ``progress_at``. A healthy laptop therefore cannot keep a
-        silent attempt and its slot forever. Late calls from that attempt are refused by the fence.
+        A heartbeat that reports the worker is still working refreshes ``progress_at`` (Studio #254 g), so a live
+        build isn't taken back for posting no progress line. A worker that stops checking in loses its lease, and
+        late calls from a taken-back attempt are refused by the fence.
         """
         now = now or time.time()
         cutoff = now - PROGRESS_STALE_SECONDS
@@ -1947,7 +1948,7 @@ class Builds:
                 reset_current_user_id(token)
         return [row["id"] for row in taken]
 
-    def _touch_owned(self, build, worker_id="", attempt=""):
+    def _touch_owned(self, build, worker_id="", attempt="", working=False):
         """A live call from the owning attempt keeps its build fresh, checked and written under the reservation lock,
         so the build can't be taken back between the check and the write. False when the caller lost it."""
         with self._reservation_lock:
@@ -1956,9 +1957,10 @@ class Builds:
             now = time.time()
             self._conn().execute(
                 "UPDATE dieter_chat_builds SET updated_at=?, "
-                "lease_until=CASE WHEN lease_until > 0 THEN ? ELSE lease_until END "
+                "lease_until=CASE WHEN lease_until > 0 THEN ? ELSE lease_until END, "
+                "progress_at=CASE WHEN ? THEN ? ELSE progress_at END "
                 "WHERE id=? AND status IN ('starting', 'working')",
-                (now, now + self.DUET_LEASE_SECONDS, build["id"]))
+                (now, now + self.DUET_LEASE_SECONDS, 1 if working else 0, now, build["id"]))
             self._conn().execute("UPDATE dieter_codex_workers SET seen_at=? WHERE worker_id=?",
                                  (now, build["claimed_by_worker"]))
             self.db._commit()
@@ -3684,7 +3686,8 @@ class Builds:
                 self._save_work(build, branch, pull_request or build.get("pull_request"), notes)
             return self._row(build_id)
         if build.get("model") == "codex" and build["status"] in ("starting", "working") and owner:
-            if not self._touch_owned(build, worker_id, attempt):
+            # A heartbeat saying the worker is still working counts as progress (Studio #254 g).
+            if not self._touch_owned(build, worker_id, attempt, working=(status == "working")):
                 return None
         if progress and build["status"] in ("starting", "working"):
             self.add_progress(build_id, progress)
