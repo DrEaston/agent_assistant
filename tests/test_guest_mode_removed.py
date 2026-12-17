@@ -69,7 +69,7 @@ class GuestModeRemovedTests(unittest.TestCase):
         self.assertEqual((303, "/trainer"), (home.status_code, home.headers["location"]))
         page = self.client().get("/trainer")
         self.assertEqual(200, page.status_code)
-        self.assertIn("Dieter Trainer", page.text)
+        self.assertIn("Deeter Trainer", page.text)
         self.assertIn('href="/login?next=/apps/trainer"', page.text)
         self.assertIn("New sign-ups aren't open right now.", page.text)
         self.assertNotIn('class="share-card"', page.text)       # no one's runs on a public page (Strava's terms)

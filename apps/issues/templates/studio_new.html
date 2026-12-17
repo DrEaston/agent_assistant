@@ -3,7 +3,7 @@
 {% block title %}New request · Studio{% endblock %}
 {% block report %}{% endblock %}
 {% block content %}
-{{ ui.page_header("New request", crumbs=[("Dieter", "/"), ("Studio", "/apps/issues")]) }}
+{{ ui.page_header("New request", crumbs=[("Deeter", "/"), ("Studio", "/apps/issues")]) }}
 <main class="wrap">
   {% call ui.section() %}
   <form method="post" action="/apps/issues/create" enctype="multipart/form-data" class="card stack">
@@ -14,7 +14,7 @@
     <div class="field">
       <label for="area">App</label>
       <select id="area" name="area">
-        <option value="">Let Dieter guess</option>
+        <option value="">Let Deeter guess</option>
         {% for a in areas %}<option value="{{ a }}"{% if a == area %} selected{% endif %}>{{ a }}</option>{% endfor %}
       </select>
     </div>

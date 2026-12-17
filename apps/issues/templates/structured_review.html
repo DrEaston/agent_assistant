@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}{{ review.title }}{% endblock %}
 {% block content %}
-{% call ui.page_header(review.title or "Review", crumbs=[("Dieter", "/"), ("For you", "/notifications")],
+{% call ui.page_header(review.title or "Review", crumbs=[("Deeter", "/"), ("For you", "/notifications")],
     sub=(review.decided|string) ~ " of " ~ (review.total|string) ~ " checked") %}{% endcall %}
 <main class="wrap narrow">
   {% call ui.section() %}

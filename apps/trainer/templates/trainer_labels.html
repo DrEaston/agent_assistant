@@ -3,12 +3,12 @@
 {% from "trainer_label_form.html" import label_form %}
 {% block title %}Label runs · Trainer{% endblock %}
 {% block content %}
-{% call ui.page_header("Label runs", crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
+{% call ui.page_header("Label runs", crumbs=(("Deeter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
     sub="For the capstone: what each run was, and how many strides or reps you ran. Go from memory, the title and your watch laps.") %}{% endcall %}
 <main class="wrap">
   {% if saved %}{% call ui.banner("ok") %}Saved.{% endcall %}{% endif %}
   {% if added %}{% call ui.banner("ok") %}Added {{ added }} run{{ "" if added == "1" else "s" }}.{% endcall %}{% endif %}
-  <p class="small muted">This page doesn't show what Dieter found on these runs, so your answers can check it fairly.
+  <p class="small muted">This page doesn't show what Deeter found on these runs, so your answers can check it fairly.
     {{ view.done|length }} of {{ view.total }} labelled.</p>
   {% if view.total %}{{ ui.meter(view.done|length, view.total) }}{% endif %}
 

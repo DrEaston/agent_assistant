@@ -2,13 +2,13 @@
 {% import "components.html" as ui %}
 {% block title %}Chat{% endblock %}
 {% block content %}
-{% call ui.page_header("Chat", sub="Talk things through with Dieter. Conversations are kept until you delete them.") %}
+{% call ui.page_header("Chat", sub="Talk things through with Deeter. Conversations are kept until you delete them.") %}
 <form method="post" action="/chat/new"><button class="primary" type="submit">New chat</button></form>
 {% endcall %}
 <main class="wrap">
   <form class="chat-compose" id="home-form">
-    <label class="visually-hidden" for="home-input">Message to Dieter</label>
-    <textarea id="home-input" rows="2" placeholder="Message Dieter…"></textarea>
+    <label class="visually-hidden" for="home-input">Message to Deeter</label>
+    <textarea id="home-input" rows="2" placeholder="Message Deeter…"></textarea>
     <div class="stack">
       <button type="submit" class="primary" id="home-send">Send</button>
       <button type="button" id="home-build" title="Send straight to Claude Code: build, fix, approve or merge">Build</button>
@@ -17,7 +17,7 @@
   {% if chats is none %}
   {% call ui.banner("warn") %}Your conversations couldn't load. It's logged for Claude to fix; nothing was lost.{% endcall %}
   {% elif not chats %}
-  {{ ui.empty("No conversations yet. Start one with New chat, or tap \"Open as a chat\" in Ask Dieter.") }}
+  {{ ui.empty("No conversations yet. Start one with New chat, or tap \"Open as a chat\" in Ask Deeter.") }}
   {% else %}
   <div class="card flush">
     {% for c in chats %}

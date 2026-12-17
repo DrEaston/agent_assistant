@@ -1,6 +1,6 @@
 APP = {
     "id": "trainer",
-    "title": "Dieter Trainer",
+    "title": "Deeter Trainer",
     "nav_label": "Trainer",
     "accent": "trainer",
     "home_url": "/apps/trainer",
@@ -41,7 +41,7 @@ APP = {
     "launcher_card": {
         "class": "trainer-launch-card",
         "kicker": "Training",
-        "title": "Dieter Trainer",
+        "title": "Deeter Trainer",
         "url": "/apps/trainer",
         "description": "This week's runs, strides, weights and Pilates, on your calendar.",
     },

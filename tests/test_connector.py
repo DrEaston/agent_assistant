@@ -225,7 +225,7 @@ class ConnectorFlowTests(unittest.TestCase):
                  "scope": "dieter offline_access", "resource": "http://testserver/mcp"}
         self.sign_in()
         page = self.client.get("/oauth/authorize", params=query)
-        self.assertIn("Let ChatGPT use your Dieter?", page.text)
+        self.assertIn("Let ChatGPT use your Deeter?", page.text)
         decision = self.client.post("/oauth/authorize", data=dict(query, decision="allow"), follow_redirects=False)
         location = decision.headers["location"]
         self.assertTrue(location.startswith(chatgpt + "?"))
@@ -331,7 +331,7 @@ class ConnectorFlowTests(unittest.TestCase):
         page = self.client.get("/oauth/authorize", params={
             "response_type": "code", "client_id": client_id, "redirect_uri": "http://127.0.0.1:6001/callback",
             "state": "s", "code_challenge": challenge, "code_challenge_method": "S256"})
-        self.assertIn("Let Codex use your Dieter?", page.text)
+        self.assertIn("Let Codex use your Deeter?", page.text)
 
     def test_sign_in_needs_dieter_login_then_allow(self):
         client_id = self.client.post("/oauth/register", json={"redirect_uris": [CALLBACK]}).json()["client_id"]
@@ -343,7 +343,7 @@ class ConnectorFlowTests(unittest.TestCase):
         self.assertTrue(r.headers["location"].startswith("/login?next=%2Foauth%2Fauthorize%3F"))
         self.sign_in()
         page = self.client.get("/oauth/authorize", params=query)
-        self.assertIn("Let Claude use your Dieter?", page.text)
+        self.assertIn("Let Claude use your Deeter?", page.text)
         self.assertIn("claude.ai", page.text)
         self.assertIn("Connector Cook", page.text)
         # Wrong redirect or no PKCE: a problem page, nothing sent anywhere

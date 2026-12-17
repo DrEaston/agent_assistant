@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
-{% call ui.page_header(title, crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer"), ("This week", "/apps/trainer?week=" ~ week)), tabs=tabs, current=current) %}{% endcall %}
+{% call ui.page_header(title, crumbs=(("Deeter", "/"), ("Trainer", "/apps/trainer"), ("This week", "/apps/trainer?week=" ~ week)), tabs=tabs, current=current) %}{% endcall %}
 <main class="wrap">
   <form method="post" action="/apps/trainer/sessions/{{ session.id }}" class="card stack">
     <div class="cols">

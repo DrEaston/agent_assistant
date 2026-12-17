@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}{% if mode == "register" %}Create Account{% elif mode == "pending" %}Approval Pending{% else %}Log In{% endif %} - Dieter{% endblock %}
+{% block title %}{% if mode == "register" %}Create Account{% elif mode == "pending" %}Approval Pending{% else %}Log In{% endif %} - Deeter{% endblock %}
 
 {% block content %}
 <section class="detail-section auth-panel">
@@ -11,9 +11,9 @@
                 {% if mode == "register" and not signups_open %}
                     New sign-ups aren't open right now.
                 {% elif mode == "register" and not has_users %}
-                    Create the first account to claim the existing Dieter data.
+                    Create the first account to claim the existing Deeter data.
                 {% elif mode == "register" %}
-                    Request access to Dieter. An admin must approve new member accounts before login.
+                    Request access to Deeter. An admin must approve new member accounts before login.
                 {% elif mode == "pending" %}
                     Your account request has been saved and is waiting for admin approval.
                 {% else %}

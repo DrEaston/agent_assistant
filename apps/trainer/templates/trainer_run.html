@@ -3,7 +3,7 @@
 {% import "trainer_after_run.html" as after %}
 {% block title %}{{ r.title }} · Trainer{% endblock %}
 {% block content %}
-{% call ui.page_header(r.title, crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
+{% call ui.page_header(r.title, crumbs=(("Deeter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
     sub=(r.day.strftime("%A, %b ") ~ r.day.day ~ (" · " ~ r.time if r.time else ""))) %}{% endcall %}
 <main class="wrap">
   {% if run_session and run_session.runs|length > 1 %}

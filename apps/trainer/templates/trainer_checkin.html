@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Sunday check-in{% endblock %}
 {% block content %}
-{% call ui.page_header("Sunday check-in", crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
+{% call ui.page_header("Sunday check-in", crumbs=(("Deeter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
     sub="Look back at " ~ last.label ~ ", then set " ~ coming.label ~ ".") %}{% endcall %}
 <main class="wrap">
   {% if saved %}{% call ui.banner("ok") %}Saved. <a href="/apps/trainer?week={{ coming.start }}">See the week</a>{% endcall %}{% endif %}

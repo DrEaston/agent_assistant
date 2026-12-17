@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}Dieter{% endblock %}</title>
+    <title>{% block title %}Deeter{% endblock %}</title>
     <style>
         * {
             margin: 0;
@@ -8122,12 +8122,12 @@
 {% if preview_label %}<p role="status" style="margin:0;padding:.6rem 1rem;background:#fef3c7;color:#78350f;font-weight:600;text-align:center;">Preview of {{ preview_label }}. This is a copy; nothing you do here reaches the live site.</p>{% endif %}
     {% if show_global_nav %}
         <nav>
-            <a href="/" style="font-size: 1.2rem; font-weight: bold;">Dieter</a>
+            <a href="/" style="font-size: 1.2rem; font-weight: bold;">Deeter</a>
             {% for nav_app in global_nav_apps() %}
                 <a href="{{ nav_app.url }}">{{ nav_app.label }}</a>
             {% endfor %}
             {% if show_dieter_chat %}
-                <button type="button" data-recipe-chat-open>Ask Dieter</button>
+                <button type="button" data-recipe-chat-open>Ask Deeter</button>
             {% endif %}
             {% if request is defined and request.state.current_user %}
                 {% if request.state.current_user.role == "admin" %}
@@ -8148,7 +8148,7 @@
                 </div>
                 <div class="app-shell-actions{% if app_shell.actions_class %} {{ app_shell.actions_class }}{% endif %}">
                     {% if app_shell.show_chat_button is not defined or app_shell.show_chat_button %}
-                        <button type="button" class="{{ app_shell.chat_button_class }}" data-recipe-chat-open>Ask Dieter</button>
+                        <button type="button" class="{{ app_shell.chat_button_class }}" data-recipe-chat-open>Ask Deeter</button>
                     {% endif %}
                     {% call app_hamburger_menu(app_shell.menu_summary, app_shell.menu_label, app_shell.menu_class, app_shell.icon_class, app_shell.issue_area, app_shell.show_issue_item is not defined or app_shell.show_issue_item) %}
                         {% for item in app_shell.nav_items %}
@@ -8161,7 +8161,7 @@
                 </div>
             </div>
             <div class="app-shell-band {% if show_launcher_shell %}app-nav{% else %}recipe-app-subnav{% endif %}" aria-label="{{ app_shell.band_label }}">
-                <a href="/">Dieter Home</a>
+                <a href="/">Deeter Home</a>
                 {% if show_launcher_shell and request is defined and request.state.current_user %}
                     <a class="studio-home-bubble" href="/apps/issues">Studio</a>
                 {% endif %}
@@ -8358,7 +8358,7 @@
             <div class="recipe-chat-panel" data-recipe-chat-panel>
                 <div class="recipe-chat-header">
                     <div>
-                        <strong>Ask Dieter</strong>
+                        <strong>Ask Deeter</strong>
                         <small>Ask a question, plan your work, or draft a recipe change.</small>
                     </div>
                     <button type="button" class="recipe-chat-close" data-recipe-chat-close aria-label="Close recipe chat">Close</button>
@@ -8373,13 +8373,13 @@
                                 <strong>Review action plan</strong>
                                 <div class="recipe-chat-plan-status" data-recipe-chat-plan-status>Edit the draft before approving it.</div>
                             </div>
-                            <span class="recipe-chat-plan-badge" data-recipe-chat-plan-badge>Dieter draft</span>
+                            <span class="recipe-chat-plan-badge" data-recipe-chat-plan-badge>Deeter draft</span>
                         </div>
                         <details class="recipe-chat-plan-context">
                             <summary data-recipe-chat-context-summary>Submitted context</summary>
                             <div class="recipe-chat-plan-context-body" data-recipe-chat-context-body>No prior submissions in this chat.</div>
                         </details>
-                        <textarea class="recipe-chat-plan-draft" data-recipe-chat-plan-draft aria-label="Editable Dieter action plan"></textarea>
+                        <textarea class="recipe-chat-plan-draft" data-recipe-chat-plan-draft aria-label="Editable Deeter action plan"></textarea>
                     </section>
                     <textarea data-recipe-chat-input placeholder="Example: Help me pick what to work on, or update this recipe note." required></textarea>
                     <button type="button" class="recipe-chat-voice-button" data-recipe-chat-voice aria-label="Dictate message" title="Dictate message">Mic</button>
@@ -8674,7 +8674,7 @@
                 }
                 const revised = planDraftChanged();
                 if (planBadge) {
-                    planBadge.textContent = revised ? "Revised draft" : "Dieter draft";
+                    planBadge.textContent = revised ? "Revised draft" : "Deeter draft";
                 }
                 if (planStatus) {
                     planStatus.textContent = revised
