@@ -514,7 +514,7 @@ class CoachPageTests(unittest.TestCase):
             self.assertEqual(bad.status_code, 400)
             sent_page = visitor.get(f"/coach?sent={athlete_count}").text
             self.assertIn(f"Sent to {athlete_count} athlete", sent_page)
-            self.assertIn("Dieter read it as: 6 × 1 mile at threshold, 90 s jog between", sent_page)
+            self.assertIn("Deeter read it as: 6 × 1 mile at threshold, 90 s jog between", sent_page)
             self.assertNotIn(speed.clock(round(1609 / 4.5)), sent_page)          # no paces on the coach page
             with mock.patch.object(coach_reader, "get_llm_provider", return_value=FakeAI("sorry, no idea")):
                 failed = visitor.post("/coach/send", data={"day": day, "workout": "something odd"})
