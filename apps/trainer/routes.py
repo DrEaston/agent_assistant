@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import activity_history, analysis, clock, coach, coach_reader, coros, guidance_store, injuries, invites, labels, legload, onboarding, plan, race_result, recovery, rides, runpage, sessions, shoes, speed, sprint_load, strava, zepp
+from . import activity_history, analysis, clock, coach, coach_reader, coros, guidance_store, injuries, invites, labels, legload, multiweek, onboarding, plan, race_result, recovery, rides, runpage, sessions, shoes, speed, sprint_load, strava, zepp
 from .manifest import APP
 
 _state = {"db": None}
@@ -35,6 +35,7 @@ REPORT_URL = BASE + "/feedback"
 TABS = (
     ("Overview", BASE),
     ("This week", BASE + "/week"),
+    ("Plan a block", BASE + "/plan"),
     ("My coach", BASE + "/my-coach"),
     ("Sunday check-in", BASE + "/checkin"),
     ("Usual week", BASE + "/usual"),
@@ -552,6 +553,47 @@ def this_week(request: Request, week: str = ""):
     view = store().week_view(start)
     return render("trainer_week.html", title="This week", view=view, current=BASE + "/week",
                   page_url=f"{BASE}?week={view['start']}", this_monday=plan.week_start(clock.today()).isoformat())
+
+
+@router.get(BASE + "/plan")
+def multiweek_page():
+    settings = store().settings()
+    return render("trainer_multiweek.html", title="Plan a training block", current=BASE + "/plan",
+                  page_url=BASE + "/plan", draft=None, draft_json="", settings=settings,
+                  start=plan.next_week_start().isoformat(), days=plan.DAYS, blocks=multiweek.BLOCKS)
+
+
+@router.post(BASE + "/plan")
+def multiweek_preview(goal: str = Form(...), start: str = Form(...), race_date: str = Form(""),
+                      baseline_miles: str = Form("0"), available_days: list[str] = Form(...),
+                      minutes_per_day: str = Form("60"), block: str = Form("base"),
+                      mode: str = Form("self_coached"), constraints: str = Form("")):
+    settings = store().settings()
+    draft = _guard(multiweek.draft, start=start, goal=goal, race_date=race_date,
+                   baseline_miles=baseline_miles, available_days=available_days,
+                   minutes_per_day=minutes_per_day, block=block, mode=mode,
+                   constraints=constraints, settings=settings)
+    return render("trainer_multiweek.html", title="Review training block", current=BASE + "/plan",
+                  page_url=BASE + "/plan", draft=draft, draft_json=multiweek.serialize(draft),
+                  settings=settings, start=start, days=plan.DAYS, blocks=multiweek.BLOCKS)
+
+
+@router.post(BASE + "/plan/accept")
+def multiweek_accept(draft_json: str = Form(...)):
+    draft = _guard(multiweek.deserialize, draft_json)
+    if not draft.get("can_accept"):
+        raise HTTPException(status_code=400, detail="A coach-supported draft needs coach review before acceptance.")
+    s = store()
+    for week in draft.get("weeks", []):
+        start = _start(week.get("start", ""))
+        if s.sessions(start):
+            raise HTTPException(status_code=409, detail="One of those weeks already has a plan. Nothing was changed.")
+    for week in draft["weeks"]:
+        s.save_week(week["start"], miles_target=week["target_miles"], goals=[draft["goal"]])
+        for session in week["sessions"]:
+            s.add_session(session["day"], session["kind"], session["title"], session.get("miles"),
+                          session.get("slot", ""), session.get("details", ""), session.get("strides", 0))
+    return back(f"{BASE}?week={draft['weeks'][0]['start']}")
 
 
 @router.post(BASE + "/week/fill")
