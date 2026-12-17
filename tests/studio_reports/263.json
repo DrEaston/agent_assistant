@@ -1,0 +1,10 @@
+{
+  "report": 263,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_263_kitchen_taste.Studio263KitchenTasteTests.test_studio_263_two_cooks_get_different_explainable_scores_from_own_data",
+    "tests.test_studio_263_kitchen_taste.Studio263KitchenTasteTests.test_studio_263_isolation_denied_access_and_revocation",
+    "tests.test_studio_263_kitchen_taste.Studio263KitchenTasteTests.test_studio_263_shrinkage_sparse_profile_and_forgetting",
+    "tests.test_studio_263_kitchen_taste.Studio263KitchenTasteTests.test_studio_263_adapted_variation_needs_confirmation_and_keeps_original"
+  ]
+}
