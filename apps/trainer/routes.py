@@ -575,7 +575,8 @@ def multiweek_preview(goal: str = Form(...), start: str = Form(...), race_date: 
                    constraints=constraints, settings=settings)
     return render("trainer_multiweek.html", title="Review training block", current=BASE + "/plan",
                   page_url=BASE + "/plan", draft=draft, draft_json=multiweek.serialize(draft),
-                  settings=settings, start=start, days=plan.DAYS, blocks=multiweek.BLOCKS)
+                  settings=settings, start=start, days=plan.DAYS, blocks=multiweek.BLOCKS,
+                  conflicts=multiweek.conflicts(draft, store()), decisions=[])
 
 
 @router.post(BASE + "/plan/accept")
@@ -594,6 +595,20 @@ def multiweek_accept(draft_json: str = Form(...)):
             s.add_session(session["day"], session["kind"], session["title"], session.get("miles"),
                           session.get("slot", ""), session.get("details", ""), session.get("strides", 0))
     return back(f"{BASE}?week={draft['weeks'][0]['start']}")
+
+
+@router.post(BASE + "/plan/review")
+def multiweek_review(draft_json: str = Form(...), outcome: str = Form(...)):
+    draft = _guard(multiweek.deserialize, draft_json)
+    actor = "coach" if _viewing.get() else "athlete"
+    decision = _guard(multiweek.record_decision, _state["db"], get_current_user_id(), draft,
+                      actor, outcome, store())
+    return render("trainer_multiweek.html", title="Review training block", current=BASE + "/plan",
+                  page_url=BASE + "/plan", draft=draft, draft_json=draft_json,
+                  settings=store().settings(), start=draft["weeks"][0]["start"],
+                  days=plan.DAYS, blocks=multiweek.BLOCKS, conflicts=decision["conflicts"],
+                  decisions=multiweek.decision_history(_state["db"], get_current_user_id(), draft),
+                  saved_decision=decision)
 
 
 @router.post(BASE + "/week/fill")
