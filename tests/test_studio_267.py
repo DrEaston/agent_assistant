@@ -6,6 +6,7 @@ from pathlib import Path
 
 import database
 from core.coordination.pr_provenance import resolve, verify_workflow_run
+from core.coordination.pr_review_connector import pr_commit_provider
 from core.coordination.pr_reviews import PRReviews
 
 
@@ -98,6 +99,39 @@ class Studio267ProvenanceTests(unittest.TestCase):
         self.assertEqual(risk_gate.diff_fingerprint("diff --git a/a b/a\n--- a/a\n+++ b/a\n-old\n+new\n"),
                          calls[0][4])
         self.assertEqual(["0" * 40], calls[0][5])
+        self.assertEqual("claude", calls[0][6])
+
+    def test_studio_267_historical_builder_needs_linked_author_on_pr_commit(self):
+        class Response:
+            status_code = 200
+
+            def __init__(self, data):
+                self.data = data
+
+            def json(self):
+                return self.data
+
+        class Client:
+            def __init__(self, commits):
+                self.commits = commits
+
+            def get(self, *_args, **kwargs):
+                return Response(self.commits if kwargs["params"]["page"] == 1 else [])
+
+        old = __import__("os").environ.get("DIETER_GITHUB_TOKEN")
+        __import__("os").environ["DIETER_GITHUB_TOKEN"] = "test"
+        try:
+            self.assertEqual("anthropic", pr_commit_provider(
+                612, PARENT, Client([commit(PARENT, "claude")])))
+            self.assertEqual("", pr_commit_provider(
+                612, PARENT, Client([commit(PARENT, "github-actions[bot]")])))
+            self.assertEqual("", pr_commit_provider(
+                612, PARENT, Client([commit(BASE, "claude")])))
+        finally:
+            if old is None:
+                __import__("os").environ.pop("DIETER_GITHUB_TOKEN", None)
+            else:
+                __import__("os").environ["DIETER_GITHUB_TOKEN"] = old
 
     def test_studio_267_refreshed_head_runs_exact_risk_check_before_ci(self):
         workflow = (ROOT / ".github" / "workflows" / "risk-label.yml").read_text(encoding="utf-8")

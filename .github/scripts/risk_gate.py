@@ -32,11 +32,13 @@ def gh(*args, stdin=None):
     return result.returncode, result.stdout
 
 
-def ask_dieter(pr, sha, risk, reasons, fingerprint="", parents=None, token=None, opener=urllib.request.urlopen):
+def ask_dieter(pr, sha, risk, reasons, fingerprint="", parents=None, builder_role="", token=None,
+               opener=urllib.request.urlopen):
     """Dieter's answer as a dict, or None when it can't be reached or refuses."""
     token = token if token is not None else os.environ.get("DIETER_BUILD_TOKEN", "")
     body = json.dumps({"pr": int(pr), "head_sha": sha, "risk": risk, "reasons": reasons,
-                       "diff_fingerprint": fingerprint, "parents": parents or []}).encode()
+                       "diff_fingerprint": fingerprint, "parents": parents or [],
+                       "builder_role": builder_role}).encode()
     request = urllib.request.Request(f"{DIETER}/chat/api/pr-merge-check", data=body, method="POST",
                                      headers={"X-Dieter-Build": token, "Content-Type": "application/json"})
     try:
@@ -99,8 +101,10 @@ def backfill_provider_anchors(pr, run=gh, ask=ask_dieter):
         fingerprint = diff_fingerprint(diff)
         if not fingerprint:
             continue
+        role = "claude" if provider_login == "claude" else "codex"
         answer = ask(pr, parents[0], "high", [], fingerprint,
-                     [str(parent.get("sha") or "").lower() for parent in provider_commit.get("parents") or []])
+                     [str(parent.get("sha") or "").lower() for parent in provider_commit.get("parents") or []],
+                     role)
         if answer is not None:
             recorded.append(parents[0])
     return recorded
