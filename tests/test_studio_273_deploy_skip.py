@@ -53,6 +53,29 @@ class Studio273DeploySkipTests(unittest.TestCase):
                 deploy, _ = should_deploy.deployment_decision(event, before, paths)
                 self.assertTrue(deploy)
 
+    def test_studio_273_automerge_dispatch_can_skip_but_manual_dispatch_cannot(self):
+        deploy, reason = should_deploy.deployment_decision(
+            "workflow_dispatch",
+            "a" * 40,
+            ["docs/deploy.md", "tests/test_deploy.py"],
+            skip_eligible=True,
+        )
+        self.assertFalse(deploy)
+        self.assertIn("only docs", reason)
+
+        deploy, reason = should_deploy.deployment_decision(
+            "workflow_dispatch",
+            "a" * 40,
+            ["docs/deploy.md"],
+            skip_eligible=False,
+        )
+        self.assertTrue(deploy)
+        self.assertIn("fail-safe", reason)
+
+    def test_studio_273_automerge_marks_its_dispatch_skip_eligible(self):
+        workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "automerge.yml").read_text()
+        self.assertIn("gh workflow run deploy.yml --ref main -f skip_eligible=true", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()

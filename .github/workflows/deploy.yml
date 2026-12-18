@@ -7,6 +7,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      skip_eligible:
+        description: Check whether only docs, tests, or Markdown changed
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -90,6 +96,7 @@ jobs:
         run: >-
           python .github/scripts/should_deploy.py
           --event "${{ github.event_name }}"
+          --skip-eligible "${{ github.event_name == 'push' || inputs.skip_eligible }}"
           --deployed-sha "${{ steps.live.outputs.sha }}"
           --sha "$GITHUB_SHA"
       - name: Explain skipped deployment

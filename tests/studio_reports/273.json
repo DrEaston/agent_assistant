@@ -6,6 +6,8 @@
     "tests.test_studio_273_deploy_skip.Studio273DeploySkipTests.test_studio_273_application_or_workflow_change_deploys",
     "tests.test_studio_273_deploy_skip.Studio273DeploySkipTests.test_studio_273_queued_run_keeps_earlier_undeployed_application_change",
     "tests.test_studio_273_deploy_skip.Studio273DeploySkipTests.test_studio_273_failed_run_keeps_earlier_undeployed_application_change",
-    "tests.test_studio_273_deploy_skip.Studio273DeploySkipTests.test_studio_273_manual_and_uncertain_runs_deploy_fail_safe"
+    "tests.test_studio_273_deploy_skip.Studio273DeploySkipTests.test_studio_273_manual_and_uncertain_runs_deploy_fail_safe",
+    "tests.test_studio_273_deploy_skip.Studio273DeploySkipTests.test_studio_273_automerge_dispatch_can_skip_but_manual_dispatch_cannot",
+    "tests.test_studio_273_deploy_skip.Studio273DeploySkipTests.test_studio_273_automerge_marks_its_dispatch_skip_eligible"
   ]
 }

@@ -20,8 +20,16 @@ def is_non_deploy_path(path: str) -> bool:
     )
 
 
-def deployment_decision(event_name: str, deployed_sha: str, changed_paths: list[str] | None) -> tuple[bool, str]:
-    if event_name != "push":
+def deployment_decision(
+    event_name: str,
+    deployed_sha: str,
+    changed_paths: list[str] | None,
+    *,
+    skip_eligible: bool | None = None,
+) -> tuple[bool, str]:
+    if skip_eligible is None:
+        skip_eligible = event_name == "push"
+    if not skip_eligible:
         return True, f"{event_name or 'unknown'} runs deploy fail-safe"
     if not deployed_sha or deployed_sha == ZERO_SHA or changed_paths is None:
         return True, "live commit could not be determined; deploying fail-safe"
@@ -52,16 +60,20 @@ def changed_paths(deployed_sha: str, sha: str) -> list[str] | None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--event", required=True)
+    parser.add_argument("--skip-eligible", choices=("true", "false"), default="false")
     parser.add_argument("--deployed-sha", default="")
     parser.add_argument("--sha", required=True)
     args = parser.parse_args()
 
+    skip_eligible = args.skip_eligible == "true"
     paths = (
         changed_paths(args.deployed_sha, args.sha)
-        if args.event == "push" and args.deployed_sha != ZERO_SHA
+        if skip_eligible and args.deployed_sha != ZERO_SHA
         else None
     )
-    deploy, reason = deployment_decision(args.event, args.deployed_sha, paths)
+    deploy, reason = deployment_decision(
+        args.event, args.deployed_sha, paths, skip_eligible=skip_eligible
+    )
     print(f"Cloud Run deploy: {'yes' if deploy else 'no'} — {reason}")
     output_path = os.environ.get("GITHUB_OUTPUT")
     if output_path:
