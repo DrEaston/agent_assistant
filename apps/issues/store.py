@@ -568,7 +568,9 @@ class StudioStore:
 
     def set_area(self, report_id, area, allowed=()):
         """Move a report to another app area (Studio #195): which builds it waits for follows its area."""
-        area = " ".join(str(area or "").split())
+        from core.studio_areas import canonical_area
+
+        area = canonical_area(area)
         if allowed and area not in allowed:
             raise Invalid("area is one of: " + ", ".join(allowed) + ".")
         row = self._conn().execute("SELECT area FROM app_feedback_reports WHERE id = ?", (report_id,)).fetchone()

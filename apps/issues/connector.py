@@ -321,7 +321,9 @@ def request_change(args):
     details = _text(args, "details", 20000, required=False)
     if details:
         parts += ["", "## Details (data, examples, constraints)", details]
-    area = " ".join(_text(args, "area", 60, required=False).split())
+    from core.studio_areas import canonical_area
+
+    area = canonical_area(_text(args, "area", 60, required=False))
     if not area or area.lower() == "not sure":
         area = _guess_area(title, args)
     db = routes._state["db"]
@@ -495,7 +497,8 @@ def tools():
               "done_when": {"type": "string", "description": "How he'll check it works."},
               "details": {"type": "string", "description": "Optional: data, examples, inputs/outputs you need."},
               "area": {"type": "string", "description": "Optional: Kitchen, Assistant, Trainer, Music, Logbook, "
-                                                        "Animation, Connector, Build system (Studio, builds, lanes, workers, usage, deploys), or Not sure."},
+                                                        "Animation, Connector, Build system, or Not sure. Build system "
+                                                        "includes Studio, builds, lanes, workers, usage, and deploys."},
               "assistant": {"type": "string", "enum": list(ASSISTANTS), "description": "Who is sending: you."},
               "priority": {"type": "string", "enum": list(PRIORITIES), "description": "Optional, if he said: high, "
                                                                                        "normal (default) or low."},
