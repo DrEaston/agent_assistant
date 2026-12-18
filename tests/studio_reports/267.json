@@ -6,6 +6,7 @@
     "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_workflow_verification_rejects_stale_spoofed_and_wrong_actor",
     "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_refresh_merge_is_neutral_only_when_diff_is_unchanged",
     "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_refreshed_head_runs_exact_risk_check_before_ci",
+    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_refresh_waits_past_eventually_consistent_old_head",
     "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_mixed_provider_changes_require_a_third_provider"
   ]
 }
