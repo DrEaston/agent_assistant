@@ -85,6 +85,14 @@ LOCAL_REPO_ALLOWLIST = {"dieter-research", "calcium-explorer", "residency-study"
 CODEX_SLOTS_MAX = 2  # Codex builds one PC may run at once (Studio #175, docs/pc_codex_slots_plan.md)
 SLOT_ID = re.compile(r"^(.+)/slot-(\d{1,2})$")
 LEASE_LOST = "lease_lost"  # a Codex build taken back after its worker went quiet (Studio #180): nothing it sends counts
+FAILURE_REASONS = {"worker_timeout", "lease_released", "lost_heartbeat", "hard_ceiling", "provider_quota",
+                   "nonzero_exit", "tests_or_ci", "dependency_blocked", "claim_blocked", "cancelled",
+                   "connector_or_network", "unknown"}
+RECOVERY_DISPOSITIONS = {"retry_scheduled", "waiting_dependency", "waiting_claim", "intervention_required",
+                         "completed_elsewhere", "none"}
+FAILURE_PHASES = {"setup", "fetch", "agent", "tests", "ci", "reply", "reconcile", "scheduler", "unknown"}
+_SECRET_EVIDENCE = re.compile(r"(?i)(?:authorization\s*:\s*(?:bearer\s+)?|(?:token|secret|password|api[_-]?key)\s*[=:]\s*)\S+|https?://\S*[?&](?:x-goog-signature|signature|sig|token|key)=[^\s&]+")
+_EXCEPTION_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,99}$")
 # Claude's limit doesn't always say so in words (Dec 6: ten builds failed in under a minute each, all read as ordinary
 # failures, so nothing went to Codex). This many Claude builds in a row failing this fast counts as the limit.
 QUICK_FAIL_SECONDS, LIMIT_STREAK, LIMIT_STREAK_WINDOW = 180, 3, 3600
@@ -168,6 +176,25 @@ def slot_identity(worker_id):
     if match and int(match.group(2)) >= 1:
         return match.group(1), int(match.group(2))
     return str(worker_id or ""), 1
+
+
+def sanitize_failure_evidence(payload):
+    """Return the bounded safe failure contract; arbitrary runner text is not retained."""
+    payload = payload if isinstance(payload, dict) else {}
+    reason, phase = str(payload.get("reason") or "unknown"), str(payload.get("phase") or "unknown")
+    disposition = str(payload.get("recovery_disposition") or "intervention_required")
+    try:
+        exit_code = int(payload["exit_code"]) if payload.get("exit_code") is not None else None
+    except (TypeError, ValueError):
+        exit_code = None
+    exception = str(payload.get("exception_type") or "")
+    excerpt = " ".join(str(payload.get("stderr_excerpt") or "").replace("\x00", " ").split())
+    return {"reason": reason if reason in FAILURE_REASONS else "unknown",
+            "phase": phase if phase in FAILURE_PHASES else "unknown",
+            "exit_code": exit_code if exit_code is not None and -255 <= exit_code <= 255 else None,
+            "exception_type": exception if _EXCEPTION_NAME.fullmatch(exception) else "",
+            "stderr_excerpt": _SECRET_EVIDENCE.sub("[redacted]", excerpt)[:500],
+            "recovery_disposition": disposition if disposition in RECOVERY_DISPOSITIONS else "intervention_required"}
 
 
 def build_label(build):
@@ -374,7 +401,13 @@ class Builds:
                                  ("outcome", "TEXT DEFAULT ''"), ("report_state", "TEXT DEFAULT ''"),
                                  ("blocked_on", "TEXT DEFAULT ''"),  # blocked_on: reports it said it waits for (#176)
                                  ("progress_at", "REAL DEFAULT 0"),
-                                 ("narration_at", "REAL DEFAULT 0")):
+                                 ("narration_at", "REAL DEFAULT 0"),
+                                 ("failure_reason", "TEXT DEFAULT ''"), ("failure_observed_at", "REAL DEFAULT 0"),
+                                 ("failure_phase", "TEXT DEFAULT ''"), ("failure_exit_code", "INTEGER"),
+                                 ("failure_exception_type", "TEXT DEFAULT ''"),
+                                 ("failure_evidence_excerpt", "TEXT DEFAULT ''"),
+                                 ("recovery_disposition", "TEXT DEFAULT 'none'"),
+                                 ("started_at", "REAL DEFAULT 0"), ("finished_at", "REAL DEFAULT 0")):
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
             if "claimed_by_worker" not in have:
@@ -1856,6 +1889,28 @@ class Builds:
             (float(now or time.time()), str(outcome or "")[:40], int(build_id)))
         self.db._commit()
 
+    def finalize_failure(self, build_id, payload=None, now=None):
+        """Write first-observed terminal evidence once; PR reconciliation remains independent."""
+        evidence, observed = sanitize_failure_evidence(payload), float(now or time.time())
+        build = self._row(build_id)
+        if not build:
+            return False
+        execution = self._conn().execute(
+            "SELECT started_at FROM dieter_build_executions WHERE build_id=? ORDER BY id DESC LIMIT 1",
+            (int(build_id),)).fetchone()
+        started = float(execution["started_at"] if execution else (build.get("created_at") or observed))
+        changed = self._conn().execute(
+            "UPDATE dieter_chat_builds SET failure_reason=?,failure_observed_at=?,failure_phase=?,"
+            "failure_exit_code=?,failure_exception_type=?,failure_evidence_excerpt=?,recovery_disposition=?,"
+            "started_at=CASE WHEN started_at=0 THEN ? ELSE started_at END,finished_at=? "
+            "WHERE id=? AND COALESCE(failure_reason,'')=''",
+            (evidence["reason"], observed, evidence["phase"], evidence["exit_code"],
+             evidence["exception_type"], evidence["stderr_excerpt"], evidence["recovery_disposition"],
+             started, observed, int(build_id))).rowcount
+        if changed:
+            self.db._commit()
+        return bool(changed)
+
     def record_runner(self, build_id, lane, model=""):
         """The runner that actually took this build (Studio #215): the lane is fixed here, not when work was offered.
         Records the model the runner reported, or "not reported", and fixes the decision log's executor to match."""
@@ -1973,6 +2028,10 @@ class Builds:
         from database import reset_current_user_id, set_current_user_id
 
         for row in taken:
+            normalized = "lease_released" if row["reason"] == "lease expired" else (
+                "lost_heartbeat" if "heartbeat" in row["reason"] else "hard_ceiling")
+            self.finalize_failure(row["id"], {"reason": normalized, "phase": "scheduler",
+                                                "recovery_disposition": "retry_scheduled"}, now)
             token = set_current_user_id(int(user_id))
             try:
                 build = self._row(row["id"])
@@ -3232,6 +3291,8 @@ class Builds:
             "(SELECT ended_at FROM dieter_build_executions e WHERE e.build_id=b.id ORDER BY e.id DESC LIMIT 1) execution_ended_at, "
             "(SELECT worker_id FROM dieter_build_executions e WHERE e.build_id=b.id ORDER BY e.id DESC LIMIT 1) execution_worker_id, "
             "b.github_pr, b.github_pr_state, b.github_merge_sha, "
+            "b.failure_reason, b.failure_phase, b.failure_evidence_excerpt, b.recovery_disposition, "
+            "b.started_at, b.finished_at, "
             "b.report_id, b.project_id, b.progress, b.question, b.nothing_built, b.outcome, b.report_state, "
             "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
             "LEFT JOIN dieter_chats c ON c.id = b.chat_id WHERE b.user_id = ? AND b.created_at >= ? "
@@ -3338,6 +3399,13 @@ class Builds:
                            "report_id": row["report_id"], "project_id": row["project_id"],
                            "pull_request": row["github_pr"] or row["pull_request"],
                            "pull_request_state": row["github_pr_state"] or "not checked",
+                           "failure_reason": row.get("failure_reason") or ("unknown" if row["status"] == "failed" else ""),
+                           "failure_phase": row.get("failure_phase") or "",
+                           "failure_evidence_excerpt": sanitize_failure_evidence(
+                               {"stderr_excerpt": row.get("failure_evidence_excerpt")})["stderr_excerpt"],
+                           "recovery_disposition": row.get("recovery_disposition") or "none",
+                           "duration_seconds": max(0, (row.get("finished_at") or end) -
+                                                   (row.get("started_at") or start)),
                            "merge_commit": row["github_merge_sha"] or "", "title": row["title"] or "Chat",
                            "url": f"/chat/{row['chat_id']}", "token_usage": token_summary(sessions),
                            "usage_sessions": [{name: session.get(name) for name in
@@ -3565,13 +3633,23 @@ class Builds:
                 continue
             number = int(pull["number"])
             conn.execute("UPDATE dieter_chat_builds SET github_pr = ?, github_pr_state = ?, github_merge_sha = ?, "
-                         "github_checked_at = ?, pull_request = ? WHERE id = ?",
-                         (number, pull.get("state") or "", pull.get("merge_sha") or "", now, number, row["id"]))
+                         "github_checked_at = ?, pull_request = ?, recovery_disposition = CASE "
+                         "WHEN ?='merged' AND status IN ('failed','stopped') THEN 'completed_elsewhere' "
+                         "ELSE recovery_disposition END WHERE id = ?",
+                         (number, pull.get("state") or "", pull.get("merge_sha") or "", now, number,
+                          pull.get("state") or "", row["id"]))
             if row["work_id"]:
                 conn.execute("UPDATE dieter_build_work SET pull_request = ? WHERE id = ? AND "
                              "COALESCE(pull_request, 0) != ?", (number, row["work_id"], number))
             changed += 1
         changed += self._close_ended_work(user_id, by_number)
+        changed += conn.execute(
+            "UPDATE dieter_chat_builds SET failure_reason='unknown',failure_observed_at=COALESCE(updated_at,created_at),"
+            "failure_phase='unknown',recovery_disposition=CASE WHEN github_pr_state='merged' "
+            "THEN 'completed_elsewhere' ELSE 'intervention_required' END,"
+            "started_at=COALESCE(created_at,0),finished_at=COALESCE(updated_at,created_at,0) "
+            "WHERE user_id=? AND status IN ('failed','stopped') AND COALESCE(failure_reason,'')=''",
+            (int(user_id),)).rowcount
         if changed:
             self.db._commit()
         return changed
@@ -3678,6 +3756,8 @@ class Builds:
                     problem = " GitHub didn't confirm the cancel, so the run may finish on its own; I'll ignore what it says."
         self._set(build_id, status="stopped")
         self._finish_execution(build_id, "stopped")
+        self.finalize_failure(build_id, {"reason": "cancelled", "phase": "scheduler",
+                                         "recovery_disposition": "none"})
         branch = ""
         try:
             branch = self.find_branch(build_id, build.get("repo") or None) or ""
@@ -3790,7 +3870,7 @@ class Builds:
 
     def update(self, build_id, status="", reply="", pull_request=None, run_url="", title="", what="",
                post_ready=None, branch="", notes="", progress="", plan_limit=False, limit_reset=None,
-               merged_pull_request=None, completed=False, worker_id="", attempt=""):
+               merged_pull_request=None, completed=False, worker_id="", attempt="", failure=None):
         """The workflow calling back: progress, or its reply (added to the conversation as Dieter's). A pull request
         whose tests passed goes in his For you list (post_ready(user_id, number, title, what))."""
         build = self._row(build_id)
@@ -3870,6 +3950,8 @@ class Builds:
             self._set(build_id, **fields)
         if fields.get("status") in ("replied", "failed", "stopped"):
             self._finish_execution(build_id, fields["status"])
+        if fields.get("status") == "failed" or status == "failed":
+            self.finalize_failure(build_id, failure or {"reason": "unknown", "phase": "unknown"})
         if reply and status != "failed":
             # The work row keeps the pull request the build ended with, also one the run merged itself or named
             # in a progress line, so the Now timeline gets its merge marker (Studio #197).

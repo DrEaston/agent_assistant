@@ -1,0 +1,10 @@
+{
+  "report": 276,
+  "tests": [
+    "tests.test_studio_276.Studio276FailureEvidenceTests.test_studio_276_every_reason_and_unknown_fallback_are_normalized",
+    "tests.test_studio_276.Studio276FailureEvidenceTests.test_studio_276_sanitizes_bounded_diagnostics",
+    "tests.test_studio_276.Studio276FailureEvidenceTests.test_studio_276_first_finalizer_wins_and_readback_has_slot_progress_duration",
+    "tests.test_studio_276.Studio276FailureEvidenceTests.test_studio_276_failed_attempt_stays_failed_when_linked_pr_merged",
+    "tests.test_studio_276.Studio276FailureEvidenceTests.test_studio_276_historical_failures_are_unknown_not_inferred_timeout"
+  ]
+}
