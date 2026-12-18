@@ -20,20 +20,20 @@ def is_non_deploy_path(path: str) -> bool:
     )
 
 
-def deployment_decision(event_name: str, before: str, changed_paths: list[str] | None) -> tuple[bool, str]:
+def deployment_decision(event_name: str, deployed_sha: str, changed_paths: list[str] | None) -> tuple[bool, str]:
     if event_name != "push":
         return True, f"{event_name or 'unknown'} runs deploy fail-safe"
-    if not before or before == ZERO_SHA or changed_paths is None:
-        return True, "prior commit could not be determined; deploying fail-safe"
+    if not deployed_sha or deployed_sha == ZERO_SHA or changed_paths is None:
+        return True, "live commit could not be determined; deploying fail-safe"
     deploy_paths = [path for path in changed_paths if not is_non_deploy_path(path)]
     if deploy_paths:
         return True, f"application or workflow files changed ({deploy_paths[0]})"
     return False, "only docs, tests, or Markdown files changed"
 
 
-def changed_paths(before: str, sha: str) -> list[str] | None:
+def changed_paths(deployed_sha: str, sha: str) -> list[str] | None:
     exists = subprocess.run(
-        ["git", "cat-file", "-e", f"{before}^{{commit}}"],
+        ["git", "cat-file", "-e", f"{deployed_sha}^{{commit}}"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
@@ -41,7 +41,7 @@ def changed_paths(before: str, sha: str) -> list[str] | None:
     if exists.returncode != 0:
         return None
     result = subprocess.run(
-        ["git", "diff", "--name-only", before, sha],
+        ["git", "diff", "--name-only", deployed_sha, sha],
         capture_output=True,
         text=True,
         check=True,
@@ -52,12 +52,16 @@ def changed_paths(before: str, sha: str) -> list[str] | None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--event", required=True)
-    parser.add_argument("--before", default="")
+    parser.add_argument("--deployed-sha", default="")
     parser.add_argument("--sha", required=True)
     args = parser.parse_args()
 
-    paths = changed_paths(args.before, args.sha) if args.event == "push" and args.before != ZERO_SHA else None
-    deploy, reason = deployment_decision(args.event, args.before, paths)
+    paths = (
+        changed_paths(args.deployed_sha, args.sha)
+        if args.event == "push" and args.deployed_sha != ZERO_SHA
+        else None
+    )
+    deploy, reason = deployment_decision(args.event, args.deployed_sha, paths)
     print(f"Cloud Run deploy: {'yes' if deploy else 'no'} — {reason}")
     output_path = os.environ.get("GITHUB_OUTPUT")
     if output_path:

@@ -25,6 +25,22 @@ class Studio273DeploySkipTests(unittest.TestCase):
                 deploy, _ = should_deploy.deployment_decision("push", "a" * 40, [path])
                 self.assertTrue(deploy)
 
+    def test_studio_273_queued_run_keeps_earlier_undeployed_application_change(self):
+        # A superseded pending run may never deploy api.py. Comparing the live
+        # revision through the current docs merge must still include that file.
+        deploy, _ = should_deploy.deployment_decision(
+            "push", "live123", ["api.py", "docs/later-merge.md"]
+        )
+        self.assertTrue(deploy)
+
+    def test_studio_273_failed_run_keeps_earlier_undeployed_application_change(self):
+        # A failed deploy leaves the old revision live, so its full range still
+        # contains the application change on the next otherwise skippable run.
+        deploy, _ = should_deploy.deployment_decision(
+            "push", "live123", ["core/feature.py", "tests/test_feature.py"]
+        )
+        self.assertTrue(deploy)
+
     def test_studio_273_manual_and_uncertain_runs_deploy_fail_safe(self):
         cases = [
             ("workflow_dispatch", "", None),
