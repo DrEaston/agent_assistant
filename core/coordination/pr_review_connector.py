@@ -74,6 +74,12 @@ def _github_json(path, client=httpx):
     return response.json() if response.status_code == 200 else None
 
 
+def _in_main_history(sha, client=httpx):
+    """Prove that a refresh merge's base parent is an ancestor of this repository's main branch."""
+    data = _github_json(f"/compare/{sha}...main", client)
+    return bool(data and data.get("status") in ("ahead", "identical"))
+
+
 def _reconcile_chat_build(pr, head_sha, client=httpx):
     """Idempotently turn an authenticated Chat build/run link into exact-head evidence."""
     build = _reviews().chat_build(pr)
@@ -120,7 +126,8 @@ def _author_providers(pr, head_sha, client=httpx):
         if reviews:
             _reconcile_chat_build(pr, head_sha, client)
         result = resolve(commits, reviews.provenance(pr, head_sha) if reviews else [], head_sha,
-                         (lambda sha: reviews.risk(pr, sha)) if reviews else (lambda sha: None))
+                         (lambda sha: reviews.risk(pr, sha)) if reviews else (lambda sha: None),
+                         lambda sha: _in_main_history(sha, client))
         return result.providers if result.ok else None
     except Exception:
         return None
