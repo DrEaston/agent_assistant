@@ -1,5 +1,6 @@
 {
   "report": 276,
+  "kind": "test",
   "tests": [
     "tests.test_studio_276.Studio276FailureEvidenceTests.test_studio_276_every_reason_and_unknown_fallback_are_normalized",
     "tests.test_studio_276.Studio276FailureEvidenceTests.test_studio_276_sanitizes_bounded_diagnostics",
