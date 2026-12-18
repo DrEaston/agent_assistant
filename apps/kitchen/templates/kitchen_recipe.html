@@ -5,7 +5,7 @@
 {{ ui.page_header(title, crumbs=(("Kitchen", "/apps/recipes"), ("Recipes", "/apps/recipes/library")), sub=(steps|length ~ " steps") if steps else None, wide=True) }}
 <main class="wrap wide">
   {% if cooked %}
-  {% call ui.banner("ok") %}Marked cooked. Anything to change next time? Tell Dieter: <button type="button" class="quiet" onclick="window.dieterAsk && dieterAsk.open()">Ask Dieter</button>{% endcall %}
+  {% call ui.banner("ok") %}Marked cooked. Anything to change next time? Tell Deeter: <button type="button" class="quiet" onclick="window.dieterAsk && dieterAsk.open()">Ask Deeter</button>{% endcall %}
   <div class="gap-above"></div>
   {% endif %}
 

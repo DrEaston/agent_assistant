@@ -514,13 +514,17 @@ class StudioTests(unittest.TestCase):
         listing = self.client.get("/apps/issues").text
         self.assertIn(f"after #{then}", listing)
 
-    def test_studio_131_watching_reports_do_not_block_reports_after_them(self):
+    def test_studio_131_watching_reports_block_reports_after_them_until_done(self):
+        # Studio #219 replaces #131's rule: a Watching report is still waiting on something, so the report after it
+        # waits too, on the report page and in the build picker alike (review 65 of PR #584).
         first, then = self.add_report(title="Observe"), self.add_report(title="Next")
         store = routes.store()
         store.set_order(then, after=[first])
         self.assertEqual(store.report(then)["blocked_by"], [first])
         store.set_status(first, "watching", "Only a day of observation remains.")
         self.assertEqual(store.report(first)["status_label"], "Watching")
+        self.assertEqual(store.report(then)["blocked_by"], [first])
+        store.set_status(first, "done", "Observed.")
         self.assertEqual(store.report(then)["blocked_by"], [])
 
     def test_assistants_set_priority_and_order(self):

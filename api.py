@@ -46,20 +46,23 @@ from cloud_persistence import CloudStoragePersistence
 from approval_flow import is_confirmed, preview_response
 from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normalize_recipe_image
 from apps.kitchen import thanksgiving_archive
-from core import internal as core_internal, proxy as core_proxy, ui as core_ui, invitations as named_invitations
+from core import (internal as core_internal, proxy as core_proxy, ui as core_ui,
+                  invitations as named_invitations, ai_usage)
 from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, connector as trainer_connector, routes as trainer_routes
 from apps.trainer import invites as trainer_invites
 from apps.trainer import injuries as trainer_injuries
 from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
-from apps.kitchen import pages as kitchen_pages
+from apps.kitchen import onboarding as kitchen_onboarding, pages as kitchen_pages
 from apps.kitchen.planner import store as kitchen_planner
 from apps.kitchen.cookbooks import CookbookStore
 from apps.launcher import today as today_page
 from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
 from apps.music import routes as music_routes
+from apps.academy import routes as academy_routes
 from apps.issues import routes as studio_routes
+from apps.social import routes as social_routes
 from apps.registry import app_shell_for_path, global_nav_apps, launcher_cards
 from apps.pipeline import (
     project_id_for_area,
@@ -122,6 +125,7 @@ recipe_ocr_service = RecipeOCRService(uploads_dir)
 # write) at the first request means the new version starts from the old one's last save, and never uploads a stale
 # copy over it. Locally and in tests (no Cloud Storage) it's prepared right away, at the end of this file.
 db = Database(str(db_path))
+ai_usage.configure(db)
 meal_planner = kitchen_planner.PlannerStore(db)
 _db_ready = {"done": False}
 _db_ready_lock = threading.Lock()
@@ -189,11 +193,16 @@ trainer_routes.configure(db)
 app.include_router(trainer_routes.router)  # Trainer's This week, Sunday check-in, usual week, calendar feed
 assistant_routes.configure(db)
 app.include_router(assistant_routes.router)  # the Assistant's pages and forms (apps/assistant/routes.py)
+social_routes.configure(db, lambda request: require_admin(request))
+app.include_router(social_routes.router)
+academy_routes.configure(db, jinja_env)
+app.include_router(academy_routes.router)
 
 # Claude's connector (core/connector): /mcp for the tools, /oauth/* and /.well-known/* for signing in. Each app
 # adds its ToolSet here; an app running as its own service is reached through RemoteToolSet.
 from apps.issues import connector as studio_connector  # noqa: E402
 from apps.assistant import connector as assistant_connector, nav as assistant_nav  # noqa: E402
+from apps.academy import connector as academy_connector  # noqa: E402
 from apps.kitchen import connector as kitchen_connector  # noqa: E402
 from core.connector import oauth as connector_oauth, server as connector_server  # noqa: E402
 from core.connector.pages import open_page_tool  # noqa: E402
@@ -392,7 +401,8 @@ def _tick_chain(user_id):
 
 for _app, _tick in (("chain", _tick_chain), ("trainer", trainer_routes.tick), ("assistant", _tick_todos),
                      ("kitchen", _tick_meal_plan), ("studio", _tick_merges),
-                     ("now", studio_routes.tick)):
+                     ("now", studio_routes.tick), ("usage", assistant_routes.usage_tick),
+                     ("social", social_routes.tick)):
     notify_store.add_tick(_app, _tick)
 notify_store.add_clock_tick("coros", trainer_routes.coros_clock_tick)
 # "Ready to merge" shows only while the change is still waiting: merged or closed ones leave before he sees the list
@@ -412,6 +422,11 @@ INFO_REQUEST_TOOLS = info_connector.tools()
 from core.coordination import research_connector  # noqa: E402  (research and review lanes, Studio #203)
 research_connector.configure(db, info_connector._state["store"])
 RESEARCH_TOOLS = research_connector.tools()
+academy_connector.configure(db, research_connector.records())
+ACADEMY_TOOLS = academy_connector.tools()
+from core.coordination import pr_review_connector  # noqa: E402  (independent pull request reviews, Studio #224)
+pr_review_connector.configure(db)
+PR_REVIEW_TOOLS = pr_review_connector.tools()
 MEDIA_TOOLS = media_connector.tools()
 from core.notify import connector as notify_connector  # noqa: E402  (notify_me: any assistant pings him, Studio #199)
 NOTIFY_TOOLS = notify_connector.tools()
@@ -428,6 +443,8 @@ CONNECTOR_TOOLSETS = [
     COORDINATION_TOOLS,  # agent coordination: team policy, findings, unread (Studio #164)
     INFO_REQUEST_TOOLS,  # shared information requests between agents, not builds (Studio #206)
     RESEARCH_TOOLS,  # research tasks, findings and independent reviews, not builds (Studio #203)
+    ACADEMY_TOOLS,  # reviewed project research becomes optional learning campaigns (Studio #204)
+    PR_REVIEW_TOOLS,  # independent reviews of high-risk pull requests (Studio #224)
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,
     MEDIA_TOOLS,
@@ -534,7 +551,8 @@ def _chat_page_logged(said, reply, page_url, private):
 def _chat_build_ready(user_id, number, title, what, repo="", project=""):
     """A build's pull request passed its tests: Ready to merge in his For you list (apps/issues/merges.py)."""
     from apps.issues import merges
-    merges.post(notify_routes.store(), user_id, number, title, what, repo=repo or merges.REPO, project=project)
+    merges.post_ready(notify_routes.store(), user_id, number, title, what,
+                      repo=repo or merges.REPO, project=project)
 
 
 chat_routes.configure(db, _chat_page_answer, allowed=_chat_page_allowed,
@@ -762,7 +780,7 @@ def passcode_coach_allowed(request):
 RUNNER_PATHS = ("/apps/trainer", "/trainer", "/privacy", "/logout", "/login", "/join/", "/static/", "/favicon.ico")
 PILOT_COMMON_PATHS = ("/logout", "/login", "/join/", "/static/", "/favicon.ico")
 PILOT_APP_PATHS = {
-    "kitchen": ("/apps/recipes", "/api/recipes"),
+    "kitchen": ("/apps/recipes", "/api/recipes", "/kitchen/privacy", "/kitchen/terms"),
     "trainer": ("/apps/trainer", "/trainer"),
 }
 
@@ -813,6 +831,9 @@ async def load_authenticated_user(request: Request, call_next):
         "/cron/",  # Cloud Scheduler's hourly clock: checks its own token (core/notify/routes.py)
         "/chat/api/builds/",  # the claude-chat workflow: checks DIETER_BUILD_TOKEN (core/chat/builds.py)
         "/chat/api/codex/",  # the Codex worker on his PC: checks DIETER_BUILD_TOKEN too (scripts/codex_build_worker.py)
+        "/chat/api/runners/",  # every runner's claim, renew and finish (Studio #218): checks DIETER_BUILD_TOKEN (#249)
+        "/chat/api/pr-merge-check",  # the automerge workflow's risk gate: checks DIETER_BUILD_TOKEN (Studio #224)
+        "/chat/api/main-test-failure",  # the deploy workflow's failed test gate: checks DIETER_BUILD_TOKEN (#223)
         "/sw.js",  # the service worker that shows push notifications
         "/manifest.webmanifest",
     )
@@ -831,6 +852,7 @@ async def load_authenticated_user(request: Request, call_next):
     public_exact_paths = {"/cct-roadmap", "/thanksgiving/menu",  # the shareable Thanksgiving menu
                           "/", "/trainer",  # signed out: Dieter Trainer's landing page
                           "/privacy",       # its privacy page (apps/trainer/templates/trainer_privacy.html)
+                          "/kitchen/privacy", "/kitchen/terms",
                           "/coach",  # coach sign-in with a passcode (apps/trainer/coach.py)
                           "/strava/webhook"}  # Strava pushes new activities here (apps/trainer/strava.py)
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
@@ -879,6 +901,14 @@ async def load_authenticated_user(request: Request, call_next):
                 if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
                     return JSONResponse({"detail": "This account does not have access to that app."}, status_code=403)
                 return RedirectResponse(url=landing, status_code=303)
+            if ("kitchen" in pilot_apps and path not in ("/kitchen/privacy", "/kitchen/terms")
+                    and not path.startswith(PILOT_COMMON_PATHS)
+                    and path != "/apps/recipes/welcome"
+                    and path != "/apps/recipes/welcome/consent"
+                    and not kitchen_onboarding.Consent(db).accepted_current(user["id"])):
+                if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
+                    return JSONResponse({"detail": "Accept Kitchen privacy and beta terms first."}, status_code=403)
+                return RedirectResponse(url="/apps/recipes/welcome", status_code=303)
         response = await call_next(request)
         return response
     finally:
@@ -4836,6 +4866,8 @@ def dieter_chat_reply(message):
                 return dieter_chat.answer(DIETER_CHAT, message.content, message.conversation_history or [],
                                           message.page_url, message.page_title)
         result = connector_run_as(user, answer)
+    except ai_usage.DailyAILimitReached as exc:
+        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude"}
     except Exception as exc:
         print(f"Warning: Dieter's chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I lost my train of thought. Try that again?", "changed_fields": [],
@@ -5691,6 +5723,40 @@ def login_page(request: Request):
     return render_auth_page(request, "login")
 
 
+def kitchen_contact():
+    return os.getenv("DIETER_CONTACT_EMAIL", "").strip() or "privacy@askdieter.ai"
+
+
+@app.get("/kitchen/privacy")
+def kitchen_privacy_page():
+    return kitchen_pages.privacy_page(kitchen_contact())
+
+
+@app.get("/kitchen/terms")
+def kitchen_terms_page():
+    return kitchen_pages.terms_page(kitchen_contact())
+
+
+@app.get("/apps/recipes/welcome")
+def kitchen_welcome_page(error: str = ""):
+    consent = kitchen_onboarding.Consent(db)
+    record = consent.ensure_invited(get_current_user_id())
+    if consent.accepted_current(get_current_user_id()):
+        return RedirectResponse(url="/apps/recipes", status_code=303)
+    return kitchen_pages.welcome_page(record, error)
+
+
+@app.post("/apps/recipes/welcome/consent")
+def kitchen_welcome_consent(privacy: str = Form(""), terms: str = Form("")):
+    try:
+        kitchen_onboarding.Consent(db).accept(
+            get_current_user_id(), privacy == "yes", terms == "yes"
+        )
+    except ValueError as exc:
+        return kitchen_welcome_page(str(exc))
+    return RedirectResponse(url="/apps/recipes", status_code=303)
+
+
 @app.post("/login")
 def login_form(
     request: Request,
@@ -5873,7 +5939,11 @@ def logout_form(request: Request):
 def _members_template_context(request, created_link=""):
     from core.launch_checklist import LaunchChecklist
 
-    return {"request": request, "members": dicts_from_rows(db.get_users_for_admin()),
+    members = dicts_from_rows(db.get_users_for_admin())
+    usage = ai_usage.admin_summary()
+    for member in members:
+        member["ai_usage"] = usage.get(member["id"], {"daily_limit": 20, "days": []})
+    return {"request": request, "members": members,
             "pilot": named_invitations.Invitations(db).list(),
             "launch_checks": LaunchChecklist(db).list(), "created_link": created_link}
 
@@ -5952,6 +6022,14 @@ def admin_update_member_status(
             safe_trainer_mode = member.get("requested_trainer_mode") if member else ""
         db.update_trainer_mode_for_user(user_id, safe_trainer_mode if safe_trainer_mode in {"athlete", "coach"} else "athlete")
         db.share_recipe_library_with_all_users()
+    return RedirectResponse(url="/admin/members", status_code=303)
+
+
+@app.post("/admin/members/{user_id}/ai-limit")
+def admin_update_member_ai_limit(request: Request, user_id: int, daily_limit: int = Form(...)):
+    """Change an invited Kitchen tester's daily provider-call allowance."""
+    require_admin(request)
+    ai_usage.set_limit(user_id, daily_limit)
     return RedirectResponse(url="/admin/members", status_code=303)
 
 
@@ -8055,8 +8133,9 @@ app.include_router(studio_routes.router)
 # SERVER STARTUP
 # ============================================================================
 
-# Outermost (added last): the database is loaded before anything else, and each request's changes are uploaded before
-# its answer goes back, so the next request can safely land on another instance or a newer version.
+# Outermost (added last): the database is loaded before anything else. Ordinary requests upload changed data before
+# answering so a replacement Cloud Run revision cannot restore a stale snapshot. Frequent runner polling is the one
+# exception: its bookkeeping is queued for the rate-limited backup and the shutdown hook flushes anything pending.
 @app.middleware("http")
 async def database_ready_and_saved(request: Request, call_next):
     try:
@@ -8068,11 +8147,17 @@ async def database_ready_and_saved(request: Request, call_next):
         return await call_next(request)
     finally:
         if cloud_persistence.enabled:
-            await run_in_threadpool(_save_changes)
+            await run_in_threadpool(_save_changes, _is_runner_checkin(request.url.path))
 
 
+def _is_runner_checkin(path):
+    """The worker's frequent polling routes may use the ten-minute backup batch."""
+    return path == "/chat/api/codex/checkin" or (
+        path.startswith("/chat/api/runners/") and path.endswith("/claim")
+    )
 
-def _save_changes():
+
+def _save_changes(defer_upload=False):
     """Upload the database if anything changed since the last look. Not every save goes through db._commit (which
     asks for a backup): app stores, the conversation log and background COROS/Strava catch-up commit the connection
     directly, and those changes were lost when Cloud Run restarted. SQLite's running count of changed rows catches
@@ -8084,7 +8169,8 @@ def _save_changes():
     if total is not None and total != _changes_saved["total"]:
         cloud_persistence.schedule_backup()
         _changes_saved["total"] = total
-    cloud_persistence.save_pending()
+    if not defer_upload:
+        cloud_persistence.save_pending()
 
 
 if not cloud_persistence.enabled:

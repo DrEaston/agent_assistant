@@ -24,10 +24,18 @@
     return `${counts}${sessions ? `. ${sessions}` : ". Usage: Not available"}`;
   };
   function arrange(builds) {
-    return [["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["codex", "Codex"]].map(([builder, name]) => {
-      const selected = builds.filter(build => (build.builder || (build.runner === "codex" ? "codex" : "claude_code")) === builder);
-      return { builder, name, builds: selected, rows: 1 };
+    const fixed = [["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"]];
+    const groups = new Map(fixed.map(([key, name]) => [key, { key, name, builds: [], rows: 1 }]));
+    builds.forEach(build => {
+      const fallback = build.builder || (build.runner === "codex" ? "codex" : "claude_code");
+      const key = build.lane_key || fallback;
+      const name = build.lane_name || ({ claude_duet: "Claude Duet", claude_code: "Claude Code", codex: "Codex (slot unknown)" }[key] || key);
+      if (!groups.has(key)) groups.set(key, { key, name, builds: [], rows: 1 });
+      groups.get(key).builds.push(build);
     });
+    const codex = [...groups.values()].filter(lane => lane.key.startsWith("codex"))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    return [...fixed.map(([key]) => groups.get(key)), ...codex];
   }
   function draw() {
     if (!data) return;
@@ -35,7 +43,7 @@
     const end = data.now - pan * 3600, span = hours * 3600 / zoom, start = end - span;
     const visible = data.builds.filter(build => build.end >= start && build.start <= end), lanes = arrange(visible);
     let y = TOP; const laneY = {};
-    lanes.forEach(lane => { laneY[lane.builder] = y; y += 20 + lane.rows * (ROW + GAP) + 12; });
+    lanes.forEach(lane => { laneY[lane.key] = y; y += 20 + lane.rows * (ROW + GAP) + 12; });
     const height = y + AXIS;
     svg.setAttribute("viewBox", `0 0 ${W} ${height}`);
     const x = when => LEFT + Math.max(0, Math.min(1, (when - start) / span)) * (W - LEFT - RIGHT);
@@ -47,7 +55,7 @@
     }
     const buildPositions = new Map();
     lanes.forEach(lane => {
-      const ly = laneY[lane.builder];
+      const ly = laneY[lane.key];
       svg.append(el("text", { x: LEFT, y: ly + 12, class: "timeline-lane-name" }, lane.name));
       svg.append(el("rect", { x: LEFT, y: ly + 18, width: W - LEFT - RIGHT, height: lane.rows * (ROW + GAP), rx: 6, class: "timeline-lane" }));
       lane.builds.forEach(build => {
@@ -55,9 +63,11 @@
         const by = ly + 20;
         buildPositions.set(build.id, { y: by, height: ROW });
         const link = el("a", { href: build.url, class: "timeline-build-link", "aria-label": `${label(build)}, ${build.outcome}` });
-        link.append(el("title", {}, `${label(build)} · ${usageText(build)}`));
+        const failure = build.failure_reason ? `Failure: ${build.failure_reason.replaceAll("_", " ")}; recovery: ${(build.recovery_disposition || "none").replaceAll("_", " ")}; PR: ${build.pull_request_state}. ` : "";
+        link.append(el("title", {}, `${label(build)} · ${failure}${usageText(build)}`));
         link.append(el("rect", { x: bx, y: by, width, height: ROW, class: `timeline-build timeline-build-${build.outcome}` }));
-        if (width > 42) link.append(el("text", { x: bx + 5, y: by + 19, class: "timeline-bar-label" }, label(build)));
+        const labelX = width > 42 ? bx + 5 : bx + width + 4;
+        link.append(el("text", { x: labelX, y: by + 19, class: "timeline-label timeline-bar-label" }, label(build)));
         svg.append(link);
       });
     });
@@ -79,7 +89,7 @@
       const node = el("g", { class: "timeline-marker-group", role: "button", tabindex: "0",
         "aria-label": group.markers.map(item => `pull request ${item.pull_request}`).join(", ") });
       node.append(el("line", { x1: gx, y1: first.y, x2: gx, y2: first.y + first.height, class: "timeline-marker" }));
-      if (group.markers.length > 1) node.append(el("text", { x: gx + 3, y: first.y + 10, class: "timeline-marker-label" }, `${group.markers.length} PRs`));
+      if (group.markers.length > 1) node.append(el("text", { x: gx + 3, y: first.y + 12, class: "timeline-label timeline-marker-label" }, `${group.markers.length} PRs`));
       node.append(el("title", {}, group.markers.map(item => `PR #${item.pull_request}`).join(", ")));
       const toggle = event => { event.preventDefault(); expandedMarkers = expandedMarkers === key ? "" : key; draw(); };
       node.addEventListener("click", toggle);
@@ -88,7 +98,7 @@
       if (group.markers.length === 1 || expandedMarkers === key) group.markers.forEach((marker, index) => {
         const link = el("a", { href: `https://github.com/DrEaston/agent_assistant/pull/${marker.pull_request}`,
           target: "_blank", rel: "noopener", class: "timeline-marker-link" });
-        link.append(el("text", { x: gx + 4, y: first.y + 20 + index * 11, class: "timeline-marker-label" }, `#${marker.pull_request}`));
+        link.append(el("text", { x: gx + 4, y: first.y + 20 + index * 13, class: "timeline-label timeline-marker-label" }, `#${marker.pull_request}`));
         svg.append(link);
       });
     });

@@ -616,7 +616,7 @@ def calendar(sessions, weeks=(), host="askdieter.ai", now=None):
                   f"DTSTART:{begin.strftime('%Y%m%dT%H%M%S')}",
                   f"DTEND:{(begin + timedelta(minutes=15)).strftime('%Y%m%dT%H%M%S')}",
                   _fold(f"URL:https://{host}/apps/trainer/checkin"),
-                  "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Set the week in Dieter Trainer", "TRIGGER:PT0M",
+                  "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Set the week in Deeter Trainer", "TRIGGER:PT0M",
                   "END:VALARM", "END:VEVENT"]
     lines.append("END:VCALENDAR")
     return "\r\n".join(lines) + "\r\n"

@@ -80,8 +80,9 @@ class _Setup(unittest.TestCase):
         return self.builds.codex_work(caps)
 
     def go_quiet(self, build_id):
-        stale = time.time() - builds_module.STALE_SECONDS - 60
-        self.db.connect().execute("UPDATE dieter_chat_builds SET updated_at = ? WHERE id = ?", (stale, build_id))
+        stale = time.time() - builds_module.PROGRESS_STALE_SECONDS - 60
+        self.db.connect().execute("UPDATE dieter_chat_builds SET updated_at = ?, progress_at = ? WHERE id = ?",
+                                  (stale, stale, build_id))
         self.db._commit()
 
     def two_slots(self):
@@ -270,8 +271,8 @@ class ClaimPauseFenceTests(_Setup):
         older, newer, attempt = self.two_running()
         real = self.builds._touch_owned
 
-        def touch_then_pause(build, worker_id="", attempt=""):
-            ok = real(build, worker_id, attempt)  # the heartbeat passes its check ...
+        def touch_then_pause(build, worker_id="", attempt="", **kw):
+            ok = real(build, worker_id, attempt, **kw)  # the heartbeat passes its check ...
             self.builds.declare_claims(older["id"], ["core/shared.py"])  # ... then the pause lands before its write
             return ok
 

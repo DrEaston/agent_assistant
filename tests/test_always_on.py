@@ -57,11 +57,13 @@ class AlwaysOnTests(unittest.TestCase):
         self.areas.update({r["id"]: r["area"] for r in reports})
         return self.builds.idle_pick(1, list(reports), self.start_report, list(projects), self.start_project)
 
-    def test_it_says_why_nothing_started(self):
+    def test_one_slot_stops_before_considering_another_report(self):
         self.builds.pr_state = lambda w: "open"
         self.assertEqual(self.pick(reports=[{"id": 5, "area": "Kitchen"}, {"id": 6, "area": "Kitchen"}]), 1)
         self.assertEqual(self.pick(reports=[{"id": 6, "area": "Kitchen"}]), 0)
-        self.assertIn("report 6: area kitchen already has a build", self.builds.why_not)
+        self.assertEqual(self.builds.why_not, [])
+        options = self.builds.provider_options({"report_id": 6, "user_id": 1}, 1)
+        self.assertIn("no free slot", next(o for o in options if o["provider"] == "claude")["reasons"])
 
     def test_studio_131_warns_after_two_idle_hours_with_skip_reasons(self):
         from core.chat import routes
@@ -77,8 +79,8 @@ class AlwaysOnTests(unittest.TestCase):
     def test_studio_069_reports_first_then_projects_with_three_slots(self):
         reports = [{"id": 5, "area": "A"}, {"id": 6, "area": "B"}]
         projects = [{"id": 1, "name": "P1"}, {"id": 2, "name": "P2"}]
-        self.assertEqual(self.pick(reports, projects), 3)
-        self.assertEqual(self.log, [("report", 5), ("report", 6), ("project", 1)])
+        self.assertEqual(self.pick(reports, projects), 1)
+        self.assertEqual(self.log, [("report", 5)])
         self.assertEqual(self.pick(reports, projects), 0)  # full
 
     def test_while_claude_is_paused_codex_gets_one_build_at_a_time(self):
@@ -104,17 +106,19 @@ class AlwaysOnTests(unittest.TestCase):
     def test_never_two_on_the_same_area(self):
         reports = [{"id": 5, "area": "Assistant"}, {"id": 6, "area": "assistant"}, {"id": 7, "area": "Kitchen"}]
         n = self.pick(reports)
-        self.assertEqual((n, self.log), (2, [("report", 5), ("report", 7)]))
+        self.assertEqual((n, self.log), (1, [("report", 5)]))
 
     def test_a_replied_report_is_picked_up_again_unless_its_pull_request_is_waiting(self):
         done = self.builds.start(self.chats.create("x")["id"], "w", report_id=5)
         self.builds.update(done["id"], reply="Did a step, nothing to decide.")
         self.assertEqual(self.pick([{"id": 5, "area": ""}]), 1)  # replied, no pull request: next thing
+        self.builds.update(self.builds._latest_for("report_id", 5)["id"], reply="Did the next step.")
         waiting = self.builds.start(self.chats.create("w")["id"], "w", report_id=8)
         self.builds.update(waiting["id"], reply="Opened it.", pull_request=90)
         self.assertEqual(self.pick([{"id": 8, "area": ""}]), 0)  # pull request still open
         self.builds.pr_state = lambda w: "merged"
         self.assertEqual(self.pick([{"id": 8, "area": ""}]), 1)  # merged: on to the next step
+        self.builds.update(self.builds._latest_for("report_id", 8)["id"], reply="Did the next step.")
         for _ in range(2):
             b = self.builds.start(self.chats.create("y")["id"], "w", report_id=6)
             self.builds.update(b["id"], status="failed", reply="Broke.")

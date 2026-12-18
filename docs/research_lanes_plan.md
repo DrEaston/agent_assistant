@@ -115,6 +115,11 @@ for (no purchase): a task that needs the vehicle, its VIN or a dealer stays with
    per finding, 150 calls or 120 minutes per project and 400 calls or 360 minutes for the lane per 24 hours.*
 4. **Separate from builds** (`separate`): Always on stops starting builds on projects marked non-code once the
    research lane exists; their research actions become research tasks instead.
+   *Done (Dec 13, 2026): `apps/assistant/project_builds.py` reads the project's own description ("Non-code ...",
+   "no Studio builds", "do not initiate software builds", "not Studio build work"). Always on skips those projects,
+   his answer on one starts no build, and each sweep files the project's next assistant action once as a research
+   task (`file_research_tasks`; same dedup key, so nothing is filed twice). Actions that need him (his car, a
+   dealer, a purchase, a call, a measurement) aren't filed.*
 5. **Pilot** (`pilot`): run one task end to end on the named project with the Duet lane researching and another
    worker reviewing; check the note, the events and the cost; report.
 

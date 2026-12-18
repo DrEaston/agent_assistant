@@ -87,6 +87,7 @@ class TimelineTests(unittest.TestCase):
             "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, model, created_at, updated_at) "
             "VALUES (?, 1, 'Test', 'working', ?, ?, ?)", (chat["id"], model, now_at - 60, now_at - 60))
         self.db._commit()
+        self.builds._start_execution(cursor.lastrowid, model, "workstation/slot-1")
         return cursor.lastrowid
 
     def test_studio_127_timeline_uses_achievement_and_keeps_running_bars_open(self):
@@ -99,7 +100,7 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(by_id[shipped]["outcome"], "shipped")
         self.assertEqual(by_id[asked]["outcome"], "asked")
         self.assertTrue(by_id[running]["running"])
-        self.assertEqual(by_id[running]["end"], now_at)
+        self.assertEqual(by_id[running]["end"], by_id[running]["start"] + 1)
 
     def test_studio_136_timeline_sums_distinct_sessions_and_keeps_unknowns(self):
         from core.usage_monitor import UsageMonitor
@@ -202,7 +203,10 @@ class PageTests(unittest.TestCase):
             for_you=[{"title": "Ready to merge: a change", "kind": "merge", "url": "/pr"}],
             questions=[{"project_id": 2, "project": "Alpha", "question": "Ship it?"}],
             startables=[{"id": 3, "title": "Studio #3: Other", "status": "New", "execution_requirements": ["dieter_connector"],
-                         "start_url": "/apps/issues/3/start?then=now"}])
+                         "start_url": "/apps/issues/3/start?then=now"}],
+            reports=[{"id": 3, "title": "Studio #3: Other", "status": "open", "status_label": "New",
+                      "priority": "normal", "blocked_by": [], "open_questions": 0,
+                      "execution_requirements": ["dieter_connector"], "area": "Studio"}])
         html = studio.render("studio_now.html", request, title="Now", now=data, builds_ready=True, current="/apps/issues/now",
                             stuck=["Studio #4: Broken"],
                             always_on={"on": True, "paused": "Paused: Claude plan limit, resumes ~14:30",
@@ -212,7 +216,7 @@ class PageTests(unittest.TestCase):
                                                            "effective_reserve": 15, "build_available": 35,
                                                            "rolling_remaining": 80, "typical_build": 20},
                                        "credits_reminder": True}).body.decode()
-        for text in ("Running now", "Next up", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Minimum kept for you",
+        for text in ("Running now", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Minimum kept for you",
                      "/apps/issues/now/claude-reserve", "15% kept for you", "35% available for builds", "Paused: Claude plan limit, resumes ~14:30",
                      "Usage credits are on: overnight builds may spend them.", "Skipped until you look", "Studio #4: Broken", "Ship it?", "Merge", "Studio #9", "Start next",
                      "/apps/issues/start-next", "/apps/issues/now/answer", "Codex on your PC", "Needs Dieter access"):
@@ -220,8 +224,9 @@ class PageTests(unittest.TestCase):
         for text in ("Build timeline", "Last 2 h", "Last 6 h", "Today", "7 days", "Shipped", "Checked/closed",
                      "Asked Curtis", "Empty", "Failed", "/static/ui/dieter-timeline.js"):
             self.assertIn(text, html)
-        for text in ("Projected work", "Order, not promised start times", "Blocked", "Runner availability"):
-            self.assertIn(text, html)
+        self.assertIn("Coming up", html)
+        self.assertNotIn("Next up", html)
+        self.assertNotIn("Projected work", html)
         self.assertNotIn("Queue all", html)  # only one thing is ready
         self.assertNotIn("Start now", html)
 
@@ -392,8 +397,9 @@ class TimelineSwipeTests(unittest.TestCase):
     def test_studio_181_every_builder_has_one_named_row(self):
         from pathlib import Path
         js = (Path(__file__).resolve().parents[1] / "core/ui/static/dieter-timeline.js").read_text()
-        self.assertIn('[["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["codex", "Codex"]]', js)
-        self.assertIn("return { builder, name, builds: selected, rows: 1 }", js)
+        self.assertIn('[["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"]]', js)
+        self.assertIn("if (!groups.has(key)) groups.set(key", js)
+        self.assertIn('lane.key.startsWith("codex")', js)
         self.assertNotIn("build.stack", js)
 
     def test_studio_182_released_has_its_own_colour_and_key(self):

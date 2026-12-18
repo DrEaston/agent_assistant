@@ -3,7 +3,7 @@
 {% block title %}Coach{% endblock %}
 {% block dock %}{% endblock %}
 {% block content %}
-{% call ui.page_header("Coach", sub="Look at an athlete's Trainer, or write a workout for all your athletes. Dieter turns it into each athlete's own paces.") %}{% endcall %}
+{% call ui.page_header("Coach", sub="Look at an athlete's Trainer, or write a workout for all your athletes. Deeter turns it into each athlete's own paces.") %}{% endcall %}
 <main class="wrap">
   <form method="post" action="/coach/logout" class="row spread small signed-in-as"><span class="muted">Signed in as <strong>{{ coach_name }}</strong> (coach)</span><button type="submit" class="quiet">Sign out</button></form>
   {% if not athletes %}
@@ -16,7 +16,7 @@
     <div class="field"><label for="athlete-pick">Athlete</label>
       <select id="athlete-pick" name="athlete_id">{% for a in athletes %}<option value="{{ a.athlete_id }}">{{ a.name }}</option>{% endfor %}</select></div>
     <button type="submit" class="primary">View athlete page</button>
-    <p class="small muted">Opens their Trainer, read-only: their week, runs, and the paces Dieter picked for your workouts.</p>
+    <p class="small muted">Opens their Trainer, read-only: their week, runs, and the paces Deeter picked for your workouts.</p>
   </form>
   {% endcall %}
 
@@ -38,7 +38,7 @@
           <button type="button" id="read-workout">Fill in the sets</button>
           <span class="small muted" id="talk-status" aria-live="polite"></span>
         </div>
-        <p class="small muted">Dieter fills in the sets below from what you say. Check them and adjust anything before sending.</p>
+        <p class="small muted">Deeter fills in the sets below from what you say. Check them and adjust anything before sending.</p>
       </div>
     </details>
 
@@ -83,28 +83,28 @@
       <p id="summary-notes" class="small muted"></p>
     </div>
     <details class="card stack how-paces">
-      <summary><strong>How Dieter sets the paces</strong></summary>
+      <summary><strong>How Deeter sets the paces</strong></summary>
       <ul class="stack small gap-above">
         <li><strong>Each athlete gets their own times.</strong> Efforts like threshold, 5K or mile pace come from that
           athlete's runs and races. You never see their times; they see theirs under each set.</li>
         <li><strong>Sprint depends on rep length.</strong> Reps up to 150 m (strides, flys) are near-max. Longer
           "sprint" reps are run at race pace for the set's total distance: 4 × 200 is run at 800 m race pace, 8 × 400
           at 3K pace. That's fast, but they can hold it for every rep.</li>
-        <li><strong>It's fitted to their week.</strong> Before an athlete takes a workout, Dieter adds up how much fast
+        <li><strong>It's fitted to their week.</strong> Before an athlete takes a workout, Deeter adds up how much fast
           running it is against their safe limit for that week (it rises with the speed work they've been doing). If it
-          won't fit, Dieter eases the fast reps, only as much as needed, and you'll see <em>Eased for their limits</em>
+          won't fit, Deeter eases the fast reps, only as much as needed, and you'll see <em>Eased for their limits</em>
           once they take it.</li>
         <li><strong>Reps and rounds are never cut.</strong> If easing the pace isn't enough, the athlete sees that the
           session is too much for their week, and it's up to the two of you.</li>
       </ul>
     </details>
-    <p class="small muted">Dieter works out each athlete's own paces for every set from their runs.</p>
+    <p class="small muted">Deeter works out each athlete's own paces for every set from their runs.</p>
     <button type="submit" class="primary">Send to all athletes ({{ athletes | length }})</button>
   </form>
   {% endcall %}
 
   {% call ui.section("Sent", id="sent") %}
-  {% if sent %}{% call ui.banner("ok") %}Sent to {{ sent }} athlete{{ "s" if sent > 1 }}. Open their athlete page to see the paces Dieter picked.{% endcall %}{% endif %}
+  {% if sent %}{% call ui.banner("ok") %}Sent to {{ sent }} athlete{{ "s" if sent > 1 }}. Open their athlete page to see the paces Deeter picked.{% endcall %}{% endif %}
   {% if not recent %}{{ ui.empty("Nothing sent yet.") }}{% else %}
   <div class="card">
     {% for w in recent %}
@@ -113,7 +113,7 @@
         <strong>{{ w.day }} · {{ w.title }}</strong>
         {% if w.status == "sent" %}{{ ui.tag("Waiting") }}{% elif w.status == "accepted" %}{{ ui.tag("On their plan", "info") }}{% if w.adjusted %} {{ ui.tag("Eased for their limits") }}{% endif %}{% elif w.status == "done" %}{{ ui.tag("Done", "ok") }}{% else %}{{ ui.tag("Declined", "warn") }}{% endif %}
       </div>
-      <span class="small">Dieter read it as: {{ w.summary }}</span>
+      <span class="small">Deeter read it as: {{ w.summary }}</span>
       {% if w.changes %}<span class="small"><strong>{{ w.changes }}</strong></span>{% endif %}
       {% if w.notes %}<span class="small muted">Notes: {{ w.notes }}</span>{% endif %}
       <span class="small muted">To {{ w.athlete }}</span>
@@ -212,7 +212,7 @@
       if (data.notes) el("notes").value = data.notes;
       layout();
       status.textContent = "Filled in below. Check the sets, then send.";
-    } catch (e) { status.textContent = "Couldn't reach Dieter. Try again?"; }
+    } catch (e) { status.textContent = "Couldn't reach Deeter. Try again?"; }
   }
   $("read-workout").addEventListener("click", readWords);
 

@@ -64,6 +64,16 @@ def log_decision(db, kind, subject_id, selected, candidates, why, state=None, ex
         return None
 
 
+def set_executor(db, build_id, executor):
+    """The runner that really took the build replaces the one it was offered to (Studio #215)."""
+    try:
+        conn = _conn(db)
+        conn.execute("UPDATE executive_decisions SET executor = ? WHERE build_id = ?", (str(executor)[:40], int(build_id)))
+        db._commit()
+    except Exception:
+        pass
+
+
 def _latest_open(conn, user, kind, subject_id):
     return conn.execute("SELECT id FROM executive_decisions WHERE user_id = ? AND kind = ? AND subject_id = ?"
                         " AND outcome = '' ORDER BY id DESC LIMIT 1", (user, kind, int(subject_id))).fetchone()

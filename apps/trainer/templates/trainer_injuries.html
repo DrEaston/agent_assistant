@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Injury history{% endblock %}
 {% block content %}
-{% call ui.page_header("Injury history", crumbs=(("Dieter", "/"),), tabs=tabs, current=current,
+{% call ui.page_header("Injury history", crumbs=(("Deeter", "/"),), tabs=tabs, current=current,
   sub="Your private symptom evidence beside your training") %}{% endcall %}
 <main class="wrap stack">
   {% if saved %}{% call ui.banner("ok") %}{% if saved == "episode" %}Episode added.{% elif saved == "grouped" %}Observation grouped.{% else %}Correction saved; the original remains in the audit trail.{% endif %}{% endcall %}{% endif %}
@@ -63,7 +63,7 @@
         </details>
       </article>
       {% endif %}
-    {% else %}{{ ui.empty("No injury observations yet. When you tell Dieter about a symptom, it will appear here with the training around it.") }}{% endfor %}
+    {% else %}{{ ui.empty("No injury observations yet. When you tell Deeter about a symptom, it will appear here with the training around it.") }}{% endfor %}
   </div>
   {% endcall %}
 </main>

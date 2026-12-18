@@ -12,6 +12,7 @@ Never modifies a fork's pull request.
 import json
 import os
 import subprocess
+import time
 
 LABEL = "needs-refresh"
 CONFLICT_NOTE = ("Main moved and this branch now conflicts with it. An agent should merge `origin/main` into the "
@@ -32,14 +33,28 @@ def plan(pull):
     flagged = any(label.get("name") == LABEL for label in pull.get("labels", []))
     if state == "DIRTY":
         return "flag-conflict"
-    if state == "BEHIND":
+    # GitHub only says BEHIND when branch protection requires up-to-date branches. merge_gate.py always requires
+    # main to be merged in, so a CLEAN/BLOCKED/UNSTABLE branch that lacks main's head is behind too (PR #562, Dec 15).
+    if state == "BEHIND" or (pull.get("behindBy") or 0) > 0:
         return "update"
     if state in ("UNKNOWN", ""):
         return "skip"
     return "clear" if flagged else "skip"
 
 
-def refresh(pulls, run=gh, can_run_ci=False):
+def refreshed_head(number, previous_head, run=gh, pause=time.sleep, attempts=30):
+    """Wait for GitHub's eventually consistent PR view to expose the update-branch head."""
+    for attempt in range(attempts):
+        code, head = run("pr", "view", str(number), "--json", "headRefOid", "--jq", ".headRefOid")
+        head = head.strip() if code == 0 else ""
+        if head and head != previous_head:
+            return head
+        if attempt + 1 < attempts:
+            pause(1)
+    return ""
+
+
+def refresh(pulls, run=gh, can_run_ci=False, pause=time.sleep):
     """Apply plan() to each pull request; returns {number: action taken}."""
     done = {}
     for pull in pulls:
@@ -52,8 +67,18 @@ def refresh(pulls, run=gh, can_run_ci=False):
             code, _ = run("api", "-X", "PUT", f"repos/{{owner}}/{{repo}}/pulls/{number}/update-branch")
             if code != 0:
                 action = "flag-conflict"  # GitHub could not merge cleanly after all
-            elif flagged:
-                run("pr", "edit", number, "--remove-label", LABEL)
+            else:
+                # update-branch done with GITHUB_TOKEN deliberately emits no pull_request event. Read the new
+                # exact head, then explicitly run the trusted-main risk check and ci for that head. Without the
+                # risk check, a refreshed high-risk pull never enters the independent-review queue.
+                branch = str(pull.get("headRefName") or "")
+                head = refreshed_head(number, str(pull.get("headRefOid") or ""), run, pause)
+                if branch and head:
+                    run("workflow", "run", "risk-label.yml", "--ref", "main",
+                        "-f", f"pr={number}", "-f", f"head_sha={head}")
+                    run("workflow", "run", "ci.yml", "--ref", branch)
+                if flagged:
+                    run("pr", "edit", number, "--remove-label", LABEL)
         if action in ("flag-conflict", "flag-behind") and not flagged:
             run("pr", "edit", number, "--add-label", LABEL)
             run("pr", "comment", number, "--body",
@@ -65,12 +90,27 @@ def refresh(pulls, run=gh, can_run_ci=False):
     return done
 
 
+def behind_by(pull, run=gh):
+    """Commits on the base branch the pull request's head lacks (0 if unknown)."""
+    base, head = pull.get("baseRefName") or "main", pull.get("headRefOid")
+    if not head or pull.get("isCrossRepository"):
+        return 0
+    code, out = run("api", f"repos/{{owner}}/{{repo}}/compare/{base}...{head}", "--jq", ".behind_by")
+    try:
+        return int(out.strip()) if code == 0 else 0
+    except ValueError:
+        return 0
+
+
 def main():
     code, out = gh("pr", "list", "--state", "open", "--limit", "100",
-                   "--json", "number,isCrossRepository,mergeStateStatus,labels")
+                   "--json", "number,headRefName,headRefOid,baseRefName,isCrossRepository,mergeStateStatus,labels")
     if code != 0:
         raise SystemExit("could not list pull requests")
-    done = refresh(json.loads(out or "[]"), can_run_ci=os.environ.get("REFRESH_CAN_RUN_CI") == "true")
+    pulls = json.loads(out or "[]")
+    for pull in pulls:
+        pull["behindBy"] = behind_by(pull)
+    done = refresh(pulls, can_run_ci=os.environ.get("REFRESH_CAN_RUN_CI") == "true")
     for number, action in sorted(done.items(), key=lambda item: int(item[0])):
         print(f"#{number}: {action}")
     if not done:

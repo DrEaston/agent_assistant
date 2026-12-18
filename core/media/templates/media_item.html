@@ -28,6 +28,7 @@
   <div class="card section">
     <dl class="media-facts">
       <dt>Status</dt><dd>{{ ui.tag(item.status | capitalize, tone(item.status)) }}</dd>
+      {% if item.status == "kept" and item.kind == "picture" %}<dt>Social Studio</dt><dd>{{ "Approved" if item.social_approved else "Not approved" }}</dd>{% endif %}
       <dt>Size</dt><dd>{% if item.width %}{{ item.width }} × {{ item.height }} {% endif %}{{ item.format }}{% if item.kind == "video" %} video{% endif %}, {{ (item.bytes / 1048576) | round(1) }} MB</dd>
       {% if item.kind != "video" %}<dt>Background</dt><dd>{{ "Transparent" if item.has_alpha else "Solid" }}</dd>{% endif %}
       {% if item.source %}<dt>Made from</dt><dd>{{ item.source }}</dd>{% endif %}
@@ -57,6 +58,9 @@
 
   {% if item.status == "kept" %}
   <div class="row section">
+    {% if item.kind == "picture" %}
+    <form method="post" action="/media/{{ item.id }}/social/{{ 'revoke' if item.social_approved else 'approve' }}"><button type="submit" class="quiet">{{ "Remove Social approval" if item.social_approved else "Approve for Social Studio" }}</button></form>
+    {% endif %}
     <a class="button" href="{{ item.file }}" download="{{ item.file_name or item.id }}">Download</a>
     {{ ui.delete_button("/media/" ~ item.id ~ "/discard", label="Discard", prompt="Delete this picture for good?", confirm_label="Discard") }}
   </div>

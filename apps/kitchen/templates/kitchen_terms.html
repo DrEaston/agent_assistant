@@ -1,0 +1,18 @@
+{% extends "layout.html" %}
+{% block title %}Beta terms · Deeter Kitchen{% endblock %}
+{% block dock %}{% endblock %}
+{% block report %}{% endblock %}
+{% block content %}
+<main class="landing">
+  <section class="landing-hero"><p class="landing-kicker">Deeter Kitchen</p><h1>Beta terms</h1><p class="landing-lead">Kitchen is a free, invite-only test. These short terms set expectations while it is still being improved.</p><p class="landing-note">Last updated {{ updated }}.</p></section>
+  <section class="landing-features"><h2>Using the beta</h2><ul>
+    <li><strong>Your invitation</strong><span>Access is personal. Do not share your account or invitation.</span></li>
+    <li><strong>A work in progress</strong><span>Features may change, break or be unavailable. Check recipes, allergens, quantities and food-safety advice yourself before relying on them.</span></li>
+    <li><strong>Your content</strong><span>You keep ownership of what you add and give Deeter permission to store and process it only to provide and improve Kitchen.</span></li>
+    <li><strong>Feedback</strong><span>You may send feedback, which can be used to improve Kitchen without identifying you publicly.</span></li>
+    <li><strong>Ending access</strong><span>You may stop at any time. Deeter's owner may also end the beta or an account's access.</span></li>
+  </ul></section>
+  <section class="landing-features"><h2>Questions</h2><p>Email <a href="mailto:{{ contact }}">{{ contact }}</a>. The <a href="/kitchen/privacy">Kitchen privacy notice</a> explains what is kept and how to request deletion.</p></section>
+  <footer class="landing-foot"><span>Deeter Kitchen · askdieter.ai</span><span><a href="/login?next=/apps/recipes">Log in</a> · <a href="/kitchen/privacy">Privacy</a></span></footer>
+</main>
+{% endblock %}

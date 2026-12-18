@@ -1,12 +1,12 @@
 {#- The one page frame for new-style pages.
     Context: app (manifest dict: id, title, accent), page_url, report_url, reported.
-    Blocks: title, head (page script), content, after (toasts, scripts at the end), dock (app switcher, Ask Dieter). -#}
+    Blocks: title, head (page script), content, after (toasts, scripts at the end), dock (app switcher, Ask Deeter). -#}
 <!doctype html>
 <html lang="en" data-accent="{{ app.accent if app else 'today' }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>{% block title %}{{ app.nav_label if app else "Dieter" }}{% endblock %} · Dieter</title>
+<title>{% block title %}{{ app.nav_label if app else "Deeter" }}{% endblock %} · Deeter</title>
 <link rel="stylesheet" href="{{ css_url }}">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/static/ui/dieter-icon.svg" type="image/svg+xml">
@@ -14,20 +14,20 @@
 </head>
 <body class="has-dock">
 {% block dock %}{% if not runner_view or ask_only %}{% include "dock.html" %}{% endif %}{% endblock %}
-{% if runner_view %}<div class="runner-bar row spread small"><a href="/apps/trainer">Dieter Trainer</a><form method="post" action="/logout"><button type="submit" class="quiet small">Log out</button></form></div>{% endif %}
+{% if runner_view %}<div class="runner-bar row spread small"><a href="/apps/trainer">Deeter Trainer</a><form method="post" action="/logout"><button type="submit" class="quiet small">Log out</button></form></div>{% endif %}
 {% if trainer_viewing %}<div class="banner warn row spread" role="status"><span>Viewing {{ trainer_viewing.name }}'s Trainer, read-only.</span><form method="post" action="/apps/trainer/view-as/stop"><button type="submit" class="quiet">Stop viewing</button></form></div>{% endif %}
 {% if preview_label %}<p class="banner warn" role="status">Preview of {{ preview_label }}. This is a copy; nothing you do here reaches the live site.</p>{% endif %}
 {% block content %}{% endblock %}
 {% block report %}
 {% if report_url %}
 <div class="report-wrap">
-  {% if reported %}<p class="banner ok report-thanks">Thanks. Your report went to Dieter Studio.</p>{% endif %}
+  {% if reported %}<p class="banner ok report-thanks">Thanks. Your report went to Deeter Studio.</p>{% endif %}
   <details class="report card" id="report">
     <summary>Something wrong or confusing? Report a problem</summary>
     <form method="post" action="{{ report_url }}" class="stack">
       <input type="hidden" name="page" value="{{ page_url or '' }}">
       <textarea class="short" name="text" required aria-label="What went wrong" placeholder="What happened, and what did you expect?"></textarea>
-      <button type="submit">Send to Dieter Studio</button>
+      <button type="submit">Send to Deeter Studio</button>
     </form>
   </details>
 </div>

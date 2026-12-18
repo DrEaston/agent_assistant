@@ -5,6 +5,11 @@
 # BUILD_SYSTEM) gets the `hold` label and a comment, so a bad change can never stop him rolling back. Everything else,
 # build system included, merges itself once ci passes (Curtis, Dec 8: turn off merge approvals; was Dec 6: hold all
 # build-system changes).
+# Risk (Studio #224, docs/merge_risk_plan.md): each pull request gets a risk-low/normal/high label from its diff
+# (.github/scripts/merge_risk.py). low and normal merge on green as before. high (build and routing system, saved
+# data, money) merges only after Dieter has a passing independent review of that exact commit from a different
+# provider than the builder (.github/scripts/risk_gate.py). Every 30 minutes, reviewed high-risk pull requests get
+# their ci re-run so this workflow merges them.
 # workflow_run always runs this file as it is on main, never a pull request's copy of it.
 name: automerge
 
@@ -12,10 +17,13 @@ on:
   workflow_run:
     workflows: [ci]
     types: [completed]
+  schedule:
+    - cron: '*/30 * * * *'
 
 permissions:
   contents: write
   pull-requests: write
+  issues: write
   actions: write
 
 concurrency:
@@ -25,7 +33,7 @@ concurrency:
 jobs:
   merge:
     if: >-
-      github.event.workflow_run.event == 'pull_request' &&
+      (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'workflow_dispatch') &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
@@ -35,6 +43,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       BRANCH: ${{ github.event.workflow_run.head_branch }}
       SHA: ${{ github.event.workflow_run.head_sha }}
+      DIETER_BUILD_TOKEN: ${{ secrets.DIETER_BUILD_TOKEN }}
       # The safety workflows only: deploying, undoing, and this merge step itself.
       BUILD_SYSTEM: '^\.github/workflows/(deploy|undo|automerge)\.yml$'
     steps:
@@ -63,9 +72,29 @@ jobs:
           if ! reason=$(python .github/scripts/merge_gate.py "$n" "$SHA"); then
             echo "#$n not merged: $reason"; exit 0
           fi
+          # Risk gate (Studio #224): labels the risk; high waits for a passing independent review of this commit.
+          if ! reason=$(python .github/scripts/risk_gate.py check "$n" "$SHA"); then
+            echo "#$n not merged: $reason"; exit 0
+          fi
+          echo "#$n: $reason"
           gh pr merge "$n" --squash --delete-branch --match-head-commit "$SHA"
           echo "merged=$n" >> "$GITHUB_OUTPUT"
       # A merge made with this workflow's token doesn't start the deploy on its own.
       - name: Start the deploy
         if: steps.merge.outputs.merged
-        run: gh workflow run deploy.yml --ref main
+        run: gh workflow run deploy.yml --ref main -f skip_eligible=true
+
+  recheck:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      DIETER_BUILD_TOKEN: ${{ secrets.DIETER_BUILD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Re-run ci for reviewed high-risk pull requests
+        run: python .github/scripts/risk_gate.py recheck

@@ -78,6 +78,15 @@ class MediaStoreTests(unittest.TestCase):
         with self.assertRaises(Invalid):
             self.store.keep(item["id"])
 
+    def test_studio_237_social_approval_is_explicit_and_revocable(self):
+        item = self.store.add(picture(), "Approved candidate", "you")
+        self.assertFalse(item["social_approved"])
+        self.assertEqual([], self.store.social_items())
+        self.store.set_social_approval(item["id"], True)
+        self.assertEqual([item["id"]], [candidate["id"] for candidate in self.store.social_items()])
+        self.store.set_social_approval(item["id"], False)
+        self.assertEqual([], self.store.social_items())
+
     def test_after_a_restart_the_file_comes_back_from_cloud_storage(self):
         item = self.store.add(picture(), "Dragon", "chatgpt")
         for f in self.folder.rglob("*"):

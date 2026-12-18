@@ -23,7 +23,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from core import ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import activity_history, analysis, clock, coach, coach_reader, coros, injuries, invites, labels, legload, onboarding, plan, race_result, recovery, rides, runpage, sessions, shoes, speed, strava, zepp
+from . import activity_history, analysis, clock, coach, coach_reader, coros, guidance_store, injuries, invites, labels, legload, multiweek, onboarding, plan, race_result, recovery, rides, runpage, sessions, shoes, speed, sprint_load, strava, zepp
 from .manifest import APP
 
 _state = {"db": None}
@@ -35,6 +35,7 @@ REPORT_URL = BASE + "/feedback"
 TABS = (
     ("Overview", BASE),
     ("This week", BASE + "/week"),
+    ("Plan a block", BASE + "/plan"),
     ("My coach", BASE + "/my-coach"),
     ("Sunday check-in", BASE + "/checkin"),
     ("Usual week", BASE + "/usual"),
@@ -118,7 +119,17 @@ def tick(user_id):
             s.process(10)
     except Exception as exc:
         print(f"Warning: Trainer tick couldn't requeue runs: {exc!r}")
+    score_sprint_load(user_id)
     check_in()
+
+
+def score_sprint_load(user_id):
+    """Studio #256: a new watch run gets its sprint load on the clock, not only when a tool asks for it."""
+    try:
+        return sprint_load.refresh(_state["db"], user_id)
+    except Exception as exc:
+        print(f"Warning: Trainer couldn't score sprint load for user {user_id}: {exc!r}")
+        return None
 
 
 def coros_clock_tick(budget_seconds=60, monotonic=time.monotonic):
@@ -134,6 +145,7 @@ def coros_clock_tick(budget_seconds=60, monotonic=time.monotonic):
             client.sync(user_id, force=True)
             sync().release_held(user_id)
             checked += 1
+            score_sprint_load(user_id)
         except Exception as exc:
             print(f"Warning: Trainer clock couldn't check COROS for user {user_id}: {exc!r}")
         finally:
@@ -328,7 +340,8 @@ def overview(request: Request, week: str = "", checked: str = "", show: str = "r
                   coach_new=coach_new, tank=_speed_tank(numbers["speed"], c, model),
                   checked=checked if checked in ("saved", "skipped") else "",
                   guidance=analysis.week_guidance(view), o=numbers, getting=getting, after_run=[],
-                  recovery=recovery.recent(_state["db"], get_current_user_id(), limit=3) if not _viewing.get() else [],
+                  trainer_guidance=guidance_store.safe_current(_state["db"], user, s, clock.today()) if not _viewing.get() else None,
+                  recovery=guidance_store.safe_recovery(_state["db"], user, limit=3) if not _viewing.get() else [],
                   shoe_list=sh.shoes(include_retired=False), feels=shoes.FEELS,
                   today=[s for d in view["days"] if d["is_today"] for s in d["sessions"]])
 
@@ -388,7 +401,7 @@ def run_race_save(external_id: str, official: str = Form(""), certified: str = F
 
 def join_page(token, invite, error="", name="", email="", app="trainer", named=False):
     """A friend's invite link (api.py /join/<token> makes the account)."""
-    return render("trainer_join.html", title=f"Join Dieter {app.title()}", page_url="/join", token=token, invite=invite,
+    return render("trainer_join.html", title=f"Join Deeter {app.title()}", page_url="/join", token=token, invite=invite,
                   error=error, runner_name=name, email=email, invite_app=app, named_invite=named)
 
 
@@ -472,7 +485,7 @@ def ride_page(external_id: str):
 @router.get("/trainer")
 def landing_page(request: Request):
     """askdieter.ai/trainer: the public landing page (open to anyone; api.py lists it as public)."""
-    return render("trainer_landing.html", title="Dieter Trainer", page_url="/trainer",
+    return render("trainer_landing.html", title="Deeter Trainer", page_url="/trainer",
                   signed_in=bool(getattr(request.state, "current_user", None)))
 
 
@@ -540,6 +553,62 @@ def this_week(request: Request, week: str = ""):
     view = store().week_view(start)
     return render("trainer_week.html", title="This week", view=view, current=BASE + "/week",
                   page_url=f"{BASE}?week={view['start']}", this_monday=plan.week_start(clock.today()).isoformat())
+
+
+@router.get(BASE + "/plan")
+def multiweek_page():
+    settings = store().settings()
+    return render("trainer_multiweek.html", title="Plan a training block", current=BASE + "/plan",
+                  page_url=BASE + "/plan", draft=None, draft_json="", settings=settings,
+                  start=plan.next_week_start().isoformat(), days=plan.DAYS, blocks=multiweek.BLOCKS)
+
+
+@router.post(BASE + "/plan")
+def multiweek_preview(goal: str = Form(...), start: str = Form(...), race_date: str = Form(""),
+                      baseline_miles: str = Form("0"), available_days: list[str] = Form(...),
+                      minutes_per_day: str = Form("60"), block: str = Form("base"),
+                      mode: str = Form("self_coached"), constraints: str = Form("")):
+    settings = store().settings()
+    draft = _guard(multiweek.draft, start=start, goal=goal, race_date=race_date,
+                   baseline_miles=baseline_miles, available_days=available_days,
+                   minutes_per_day=minutes_per_day, block=block, mode=mode,
+                   constraints=constraints, settings=settings)
+    return render("trainer_multiweek.html", title="Review training block", current=BASE + "/plan",
+                  page_url=BASE + "/plan", draft=draft, draft_json=multiweek.serialize(draft),
+                  settings=settings, start=start, days=plan.DAYS, blocks=multiweek.BLOCKS,
+                  conflicts=multiweek.conflicts(draft, store()), decisions=[])
+
+
+@router.post(BASE + "/plan/accept")
+def multiweek_accept(draft_json: str = Form(...)):
+    draft = _guard(multiweek.deserialize, draft_json)
+    if not draft.get("can_accept"):
+        raise HTTPException(status_code=400, detail="A coach-supported draft needs coach review before acceptance.")
+    s = store()
+    for week in draft.get("weeks", []):
+        start = _start(week.get("start", ""))
+        if s.sessions(start):
+            raise HTTPException(status_code=409, detail="One of those weeks already has a plan. Nothing was changed.")
+    for week in draft["weeks"]:
+        s.save_week(week["start"], miles_target=week["target_miles"], goals=[draft["goal"]])
+        for session in week["sessions"]:
+            s.add_session(session["day"], session["kind"], session["title"], session.get("miles"),
+                          session.get("slot", ""), session.get("details", ""), session.get("strides", 0))
+    return back(f"{BASE}?week={draft['weeks'][0]['start']}")
+
+
+@router.post(BASE + "/plan/review")
+def multiweek_review(draft_json: str = Form(...), outcome: str = Form(...)):
+    draft = _guard(multiweek.deserialize, draft_json)
+    actor = "coach" if _viewing.get() else "athlete"
+    decision = _guard(multiweek.record_decision, _state["db"], get_current_user_id(), draft,
+                      actor, outcome, store())
+    return render("trainer_multiweek.html", title="Review training block", current=BASE + "/plan",
+                  page_url=BASE + "/plan", draft=draft, draft_json=draft_json,
+                  settings=store().settings(), start=draft["weeks"][0]["start"],
+                  days=plan.DAYS, blocks=multiweek.BLOCKS, conflicts=decision["conflicts"],
+                  decisions=multiweek.decision_history(_state["db"], get_current_user_id(), draft),
+                  saved_decision=decision)
 
 
 @router.post(BASE + "/week/fill")
@@ -1024,9 +1093,16 @@ def checkin_page(request: Request, saved: int = 0):
     today = clock.today()
     coming = plan.next_week_start(today) if today.weekday() >= 4 else plan.week_start(today)  # Fri-Sun: plan next week
     last = coming - timedelta(days=7)
+    s = store()
+    last_view, coming_view = s.week_view(last), s.week_view(coming)
+    totals = last_view["totals"]
+    adaptation = multiweek.weekly_adaptation(
+        completed_miles=totals["miles_run"], planned_miles=totals["miles_target"],
+        current_target=coming_view["week"]["miles_target"], review=last_view["week"]["review"],
+        key_completed=bool(totals["workout"][1] and totals["workout"][0] >= totals["workout"][1]))
     return render("trainer_checkin.html", title="Sunday check-in", current=BASE + "/checkin",
-                  page_url=BASE + "/checkin", last=store().week_view(last), coming=store().week_view(coming),
-                  saved=saved)
+                  page_url=BASE + "/checkin", last=last_view, coming=coming_view,
+                  adaptation=adaptation, saved=saved)
 
 
 @router.post(BASE + "/checkin")
@@ -1124,7 +1200,10 @@ async def strava_webhook(request: Request):
         try:   # the watch usually syncs to COROS about when it reaches Strava: look for it now
             owner = s._user_for_athlete((event or {}).get("owner_id"))
             if owner:
-                await run_in_threadpool(coros_client().sync, owner)
+                # A Strava create/update is a fresh signal from the watch. The first event can arrive just before
+                # COROS publishes its listing; let a second event retry immediately instead of losing it to the
+                # ordinary ten-minute page-view throttle (Studio #253).
+                await run_in_threadpool(coros_client().sync, owner, force=True)
         except Exception as exc:
             print(f"Warning: COROS look after Strava event failed: {exc!r}")
     return {"ok": True}

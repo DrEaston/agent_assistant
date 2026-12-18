@@ -10,6 +10,8 @@ import os
 import time
 from dataclasses import dataclass
 
+from core import ai_usage
+
 
 @dataclass
 class Usage:
@@ -39,6 +41,7 @@ class AnthropicProvider(Provider):
     def structured(self, system, message, schema, name="answer", description="", max_tokens=4000):
         from core.connector import agent
 
+        ai_usage.check()
         started = time.time()
         tool = {"name": name, "description": description or name, "input_schema": schema}
         # Claude Sonnet 5.5 and Opus 5.5 reject a forced tool_choice ("tool"/"any") with a 400, so the tool is
@@ -67,6 +70,7 @@ class OpenAIProvider(Provider):
     def structured(self, system, message, schema, name="answer", description="", max_tokens=4000):
         from openai import OpenAI
 
+        ai_usage.check()
         started = time.time()
         response = OpenAI(api_key=(os.getenv("OPENAI_API_KEY") or "").strip()).chat.completions.create(
             model=self.model, max_completion_tokens=max_tokens,
@@ -77,6 +81,7 @@ class OpenAIProvider(Provider):
         usage = getattr(response, "usage", None)
         used = Usage(self.name, self.model, int((time.time() - started) * 1000),
                      getattr(usage, "prompt_tokens", None), getattr(usage, "completion_tokens", None))
+        ai_usage.record(self.name, self.model, used.input_tokens, used.output_tokens)
         calls = response.choices[0].message.tool_calls or []
         for call in calls:
             if call.function.name == name:

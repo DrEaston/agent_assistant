@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 
-{% block title %}Members - Dieter{% endblock %}
+{% block title %}Members - Deeter{% endblock %}
 
 {% block content %}
 <section class="launcher-hero">
     <span class="launcher-kicker">Administration</span>
     <h1>Members</h1>
-    <p>Approve new Dieter accounts before they can log in.</p>
+    <p>Approve new Deeter accounts before they can log in.</p>
 </section>
 
 <section class="detail-section">
@@ -27,6 +27,20 @@
                     <p class="section-subtitle">
                         Created {{ member.created_at or "unknown" }}.
                     </p>
+                    {% if member.role != "admin" %}
+                        <form method="post" action="/admin/members/{{ member.id }}/ai-limit" class="inline-form">
+                            <label>Daily AI requests <input type="number" name="daily_limit" min="0" max="1000" value="{{ member.ai_usage.daily_limit }}"></label>
+                            <button type="submit" class="secondary compact">Save limit</button>
+                        </form>
+                        {% if member.ai_usage.days %}
+                            <p class="section-subtitle">Recent AI use:</p>
+                            <ul>{% for day in member.ai_usage.days %}
+                                <li>{{ day.usage_date }}: {{ day.calls }} calls, {{ day.input_tokens + day.output_tokens }} tokens, ${{ "%.4f"|format(day.estimated_cost_usd) }}</li>
+                            {% endfor %}</ul>
+                        {% else %}<p class="section-subtitle">No AI use recorded yet.</p>{% endif %}
+                    {% else %}
+                        <p class="section-subtitle">AI requests are unlimited for administrators.</p>
+                    {% endif %}
                     <div class="feedback-card-actions">
                         {% if member.status != "active" %}
                             <form method="post" action="/admin/members/{{ member.id }}/status" class="inline-form">
@@ -89,7 +103,7 @@
 
 <section class="detail-section">
     <h2>Pilot invitations</h2>
-    <p>Create a private link to copy yourself. Dieter does not send it.</p>
+    <p>Create a private link to copy yourself. Deeter does not send it.</p>
     {% if created_link %}<p><label>New invitation link<input value="{{ created_link }}" readonly></label></p>{% endif %}
     <form method="post" action="/admin/invitations">
         <label>App<select name="app_name"><option value="kitchen">Kitchen</option><option value="trainer">Trainer</option></select></label>

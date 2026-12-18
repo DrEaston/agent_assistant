@@ -99,6 +99,13 @@ DIETER_PIPELINES = {
         check_command="python -m unittest tests.test_app_issue_menu",
         deploy_after=True,
     ),
+    "Social": AppPipeline(
+        area="Social",
+        label="Social",
+        owned_paths=("apps/social/", "core/sourced_drafts/"),
+        check_command="python -m unittest tests.test_social",
+        deploy_after=True,
+    ),
     "Studio": AppPipeline(
         area="Studio",
         label="Studio",

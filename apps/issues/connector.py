@@ -7,7 +7,8 @@ import re
 
 from core import conversations
 from core.reviews import Invalid as ReviewInvalid
-from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_minutes, whole_number
+from core.connector.tools import (Tool, ToolError, ToolSet, connector_app, site_url, whole_minutes,
+                                  whole_number)
 from database import get_current_user_id
 
 from . import health, merges, routes
@@ -198,6 +199,22 @@ def start_now(args):
     return dict(result, report=_brief(routes.store().report(report["id"])))
 
 
+def stop_build(args):
+    """Let Claude or ChatGPT remove one queued build, with a reason in its conversation."""
+    _admin()
+    agent = str(connector_app.get() or "").strip()
+    if agent.lower() not in ("claude", "chatgpt"):
+        raise ToolError("Only Claude or ChatGPT can stop queued builds through this tool.")
+    reason = " ".join(str(args.get("reason") or "").split())
+    if not reason:
+        raise ToolError("Give a reason for stopping this queued build.")
+    build, message = _duet_builds().stop_queued(
+        whole_number(args.get("build_id"), "build_id"), reason, agent)
+    if not build:
+        raise ToolError(message)
+    return {"stopped": True, "build_id": build["id"], "status": build["status"], "message": message}
+
+
 def set_codex_slots(args):
     """When he asks: how many Codex builds his PC runs at once (Studio #191)."""
     _admin()
@@ -219,16 +236,76 @@ def _duet_packet(build):
             "lease_until": build["lease_until"], "packet": _duet_builds().for_run(build["id"])}
 
 
+def runner_claim(args):
+    _admin()
+    provider = str(args.get("provider") or "").strip()
+    worker_id = str(args.get("worker_id") or "").strip()
+    build = _duet_builds().runner_claim(provider, worker_id, str(args.get("model") or ""),
+                                        args.get("capabilities") if isinstance(args.get("capabilities"), dict) else {})
+    return ({"claimed": True, "provider": provider, **_duet_packet(build)} if build else
+            {"claimed": False, "provider": provider, "message": "No eligible work is ready."})
+
+
+def runner_renew(args):
+    _admin()
+    build_id = whole_number(args.get("build_id"), "build_id")
+    if not _duet_builds().runner_renew(args.get("provider"), build_id, args.get("lease_token"),
+                                      args.get("worker_id"), args.get("progress") or ""):
+        raise ToolError("That runner lease is missing, expired, or no longer active.")
+    return _duet_packet(_duet_builds()._row(build_id))
+
+
+def runner_release(args):
+    _admin()
+    if not _duet_builds().runner_release(args.get("provider"), whole_number(args.get("build_id"), "build_id"),
+                                         args.get("lease_token"), args.get("worker_id"), args.get("reason") or "",
+                                         args.get("capability") is True):
+        raise ToolError("That runner lease is missing, expired, or no longer active.")
+    return {"released": True}
+
+
+def runner_finish(args):
+    _admin()
+    build_id = whole_number(args.get("build_id"), "build_id")
+    row = _duet_builds()._row(build_id)
+    if (row and row.get("user_id") == get_current_user_id()
+            and row.get("builder_lane") == str(args.get("provider") or "")
+            and row.get("claimed_by_worker") == str(args.get("worker_id") or "")[:100]
+            and row.get("lease_token") == str(args.get("lease_token") or "")
+            and row.get("status") in ("replied", "failed", "stopped")):
+        return {"completed": True, "status": row["status"]}
+    if not _duet_builds().runner_renew(args.get("provider"), build_id, args.get("lease_token"),
+                                      args.get("worker_id")):
+        raise ToolError("That runner lease is missing, expired, or no longer active.")
+    reply = args.get("result")
+    if not isinstance(reply, dict):
+        raise ToolError("result is the structured Dieter build reply object.")
+    from core.chat import routes as chat_routes
+    response = chat_routes.build_update(build_id, reply, os.environ.get("DIETER_BUILD_TOKEN", ""),
+                                        str(args.get("worker_id") or ""),
+                                        str(args.get("lease_token") or ""))
+    if getattr(response, "status_code", 200) >= 400:
+        raise ToolError("Dieter rejected the structured build reply.")
+    row = _duet_builds()._row(build_id)
+    if row and row.get("status") in ("replied", "failed", "stopped"):
+        _duet_builds()._set(build_id, lease_until=0)
+    return {"completed": True, "status": (row or {}).get("status")}
+
+
 def duet_claim(args):
     _admin()
     worker_id = str(args.get("worker_id") or "").strip()
-    build = _duet_builds().duet_claim(worker_id)
+    model = str(args.get("model") or "")
+    build = _duet_builds().duet_claim(worker_id, model)
     if not build:
+        # The same test the always-on picker uses (report_eligible): a report whose pull request still waits to be
+        # decided, or that said it's blocked or has nothing to build, isn't started again just because Duet asked
+        # for work (Studio #217: four empty #217 runs on Dec 16).
         for report in routes.ready_reports():
-            if report.get("builder_lane") == "claude_duet":
+            if report.get("builder_lane") == "claude_duet" and _duet_builds().report_eligible(report["id"]):
                 routes.start_report(report["id"])
                 break
-        build = _duet_builds().duet_claim(worker_id)
+        build = _duet_builds().duet_claim(worker_id, model)
     return ({"claimed": True, **_duet_packet(build)} if build else
             {"claimed": False, "message": "No eligible Claude Duet work is ready."})
 
@@ -343,7 +420,8 @@ def request_change(args):
     result = _store_call(lambda: intake.file_request(
         routes.store(), title=full_title, detail=detail, area=area, source=who.lower(), create=create,
         add_to=args.get("add_to"), new_anyway=args.get("new_anyway", ""),
-        parallel_ok=args.get("parallel_ok", ""), needs_ok=args.get("needs_ok") or []))
+        parallel_ok=args.get("parallel_ok", ""), needs_ok=args.get("needs_ok") or [],
+        expense_proposal=args.get("expense_proposal")))
     if not result.get("created"):
         return result
     report_id = result["report_id"]
@@ -368,8 +446,12 @@ def ready_to_merge(args):
     title = " ".join(str(args.get("title") or "").split())
     if not title:
         raise ToolError("Give the change a short title, as he'd say it.")
-    merges.post(notify_routes.store(), get_current_user_id(), number, title, args.get("what") or "",
-                whole_minutes(args.get("minutes")))
+    posted = merges.post_ready(notify_routes.store(), get_current_user_id(), number, title, args.get("what") or "",
+                               whole_minutes(args.get("minutes")))
+    if not posted:
+        return {"posted": False, "message": "Dieter did not ask Curtis to merge it. The pull request is closed, "
+                                             "still waiting for its risk label, or high risk and reserved for the "
+                                             "independent-review gate."}
     return {"posted": True, "message": "It's in For you, with a push to his phone (outside quiet hours). It goes "
                                        "away by itself once the pull request is merged or closed."}
 
@@ -408,10 +490,31 @@ def health_diagnostic(args):
 
 def tools():
     return ToolSet("studio", [
+        Tool("studio_runner_claim", "Claim runner work",
+             "Claim work through the shared provider-keyed runner path.", runner_claim,
+             {"provider": {"type": "string"}, "worker_id": {"type": "string"},
+              "model": {"type": "string"}, "capabilities": {"type": "object"}},
+             ("provider", "worker_id")),
+        Tool("studio_runner_renew", "Renew runner work",
+             "Renew an owned runner lease and optionally post progress.", runner_renew,
+             {"provider": {"type": "string"}, "build_id": {"type": "integer"},
+              "lease_token": {"type": "string"}, "worker_id": {"type": "string"},
+              "progress": {"type": "string"}}, ("provider", "build_id", "lease_token", "worker_id")),
+        Tool("studio_runner_finish", "Finish runner work",
+             "Submit the standard structured reply through the shared finish path.", runner_finish,
+             {"provider": {"type": "string"}, "build_id": {"type": "integer"},
+              "lease_token": {"type": "string"}, "worker_id": {"type": "string"},
+              "result": {"type": "object"}}, ("provider", "build_id", "lease_token", "worker_id", "result")),
+        Tool("studio_runner_release", "Release runner work",
+             "Release an attempt; capability=true prevents the same provider from receiving it again.", runner_release,
+             {"provider": {"type": "string"}, "build_id": {"type": "integer"},
+              "lease_token": {"type": "string"}, "worker_id": {"type": "string"},
+              "reason": {"type": "string"}, "capability": {"type": "boolean"}},
+             ("provider", "build_id", "lease_token", "worker_id", "reason")),
         Tool("studio_duet_claim", "Claim Claude Duet work",
              "Claude Duet only: atomically lease the next eligible assigned Studio report and return its normal "
              "build packet. Retrying returns that worker's active lease.", duet_claim,
-             {"worker_id": {"type": "string"}}, ("worker_id",)),
+             {"worker_id": {"type": "string"}, "model": {"type": "string"}}, ("worker_id",)),
         Tool("studio_duet_progress", "Renew Claude Duet work",
              "Claude Duet only: renew an active lease and optionally append one short progress line.", duet_progress,
              {"build_id": {"type": "integer"}, "lease_token": {"type": "string"},
@@ -510,7 +613,20 @@ def tools():
                                                                "their area automatically; use after for a real "
                                                                "prerequisite."},
               "needs_ok": {"type": "array", "items": {"type": "string", "enum": ["money", "delete", "looks"]},
-                           "description": "Sensitive effects Curtis must approve before a build starts."}},
+                           "description": "Sensitive effects Curtis must approve before a build starts. Use money "
+                                          "only for incremental cost; existing subscriptions and infrastructure "
+                                          "need no spending approval."},
+              "expense_proposal": {"type": "object", "description": "Required with needs_ok money. A specific "
+                                            "incremental expense; missing details cannot authorize spending.",
+                                   "properties": {
+                                       "purpose": {"type": "string"},
+                                       "amount": {"type": "string", "description": "Exact amount or maximum cap."},
+                                       "currency": {"type": "string"},
+                                       "cadence": {"type": "string", "enum": ["one-time", "recurring"]},
+                                       "alternatives": {"type": "string"},
+                                       "necessity": {"type": "string"}},
+                                   "required": ["purpose", "amount", "currency", "cadence", "alternatives",
+                                                "necessity"]}},
              ("title", "what", "done_when", "assistant")),
         Tool("studio_ask", "Ask Curtis a question on a Studio report",
              "When a report needs him to decide something (a plan's open decisions, a choice that changes how a page "
@@ -571,4 +687,9 @@ def tools():
              "Only when he asks to start something now: hands the report to Claude Code right away (Studio's Start "
              "now button) instead of waiting for the twice-a-day run. Claude replies in a conversation in Dieter's "
              "Chat. Works on reports that are New or In progress.", start_now, REPORT_ID, ("report_id",)),
+        Tool("studio_stop_build", "Stop a queued build",
+             "Claude or ChatGPT: stop one queued build that should not run. Give a specific reason; Dieter records "
+             "it in the build's conversation and frees the queue position. Running builds are refused.", stop_build,
+             {"build_id": {"type": "integer"}, "reason": {"type": "string"}},
+             ("build_id", "reason"), destructive=True),
     ])

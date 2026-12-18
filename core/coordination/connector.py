@@ -96,7 +96,9 @@ def _message(message):
     if not message:
         return None
     keep = ("id", "sender_role", "sender_id", "recipient_role", "kind", "severity", "title", "body", "evidence",
-            "related_report_id", "linked_report_id", "owner_role", "status", "dedup_key", "created_at", "updated_at")
+            "related_report_id", "linked_report_id", "owner_role", "backup_role", "status", "dedup_key",
+            "delivery_count", "last_delivered_at", "curtis_notified_at", "created_at", "updated_at",
+            "human_action", "human_reason")
     out = {key: message.get(key) for key in keep if key in message}
     out["note"] = NOT_AN_APPROVAL
     return out
@@ -106,6 +108,8 @@ def policy_get(args):
     def run():
         key = str(args.get("key") or "team").strip().lower()
         version = args.get("version")
+        if key == "team":
+            _store().ensure_team_policy()
         policy = _store().policy(key, whole_number(version, "version") if version not in (None, "") else None)
         if not policy:
             return {"key": key, "policy": None, "versions": []}
@@ -131,7 +135,15 @@ def post(args):
             role, args.get("recipient_role"), args.get("kind") or "finding", args.get("title"),
             body=args.get("body") or "", severity=args.get("severity") or "medium", evidence=args.get("evidence"),
             related_report_id=whole_number(report, "related_report_id") if report else None,
-            dedup_key=args.get("dedup_key") or "", sender_id=args.get("worker_id") or "")
+            dedup_key=args.get("dedup_key") or "", sender_id=args.get("worker_id") or "",
+            human_action=args.get("human_action") or "", human_reason=args.get("human_reason") or "")
+        if created and message.get("human_action"):
+            # Studio #250: an escalation only Curtis can clear goes on his To do now, not at the next hourly pass.
+            from core.coordination import incidents
+            from core.notify import routes as notify_routes
+            notifier = notify_routes.store()
+            if notifier is not None:
+                incidents.post_human_action(notifier, get_current_user_id(), message)
         return {"message": _message(message), "created": created}
     return _call(run)
 
@@ -161,6 +173,15 @@ def set_status(args):
             whole_number(args.get("message_id"), "message_id"), args.get("status"), role,
             by_id=args.get("worker_id") or "", note=args.get("note") or "", evidence=args.get("evidence"),
             owner_role=args.get("owner_role") or "")
+        if message["status"] not in ("open", "owner_named"):
+            # A late answer must also withdraw the earlier Today / For you alert.
+            from core.notify import routes as notify_routes
+            notifier = notify_routes.store()
+            if notifier is not None:  # The connector can be configured alone in tests and maintenance scripts.
+                notifier.done(get_current_user_id(), f"coord-unanswered:{message['id']}")
+                if message["status"] in ("verified", "closed"):  # Studio #250: verified recovery clears his action
+                    from core.coordination.store import human_action_key
+                    notifier.done(get_current_user_id(), human_action_key(message["id"]))
         return {"message": _message(message), "history": _store().events(message["id"])}
     return _call(run)
 
@@ -198,13 +219,18 @@ def tools():
               "approval_question_id": {"type": "integer"}}, ("text", "reason")),
         Tool("coord_post", "Post a finding or message",
              "Send a finding, message or escalation to a role (or all). Give a dedup_key so a retry never makes a "
-             "second copy. " + NOT_AN_APPROVAL, post,
+             "second copy. Agent-owned problems (outages, unanswered messages, blocked reviews) show on Studio's "
+             "Now as system incidents, never on Curtis's To do. Only when he alone can clear an escalation, give "
+             "human_action (exactly what he must do) and human_reason (why the agents can't); that goes on his To "
+             "do until the escalation is verified or closed. " + NOT_AN_APPROVAL, post,
              {"sender_role": _role_param("The role you post as (your sign-in decides which you may use)."),
               "recipient_role": {"type": "string", "enum": list(RECIPIENTS)},
               "kind": {"type": "string", "enum": list(KINDS)},
               "severity": {"type": "string", "enum": list(SEVERITIES)},
               "title": {"type": "string"}, "body": {"type": "string"}, "evidence": STRINGS,
-              "related_report_id": {"type": "integer"}, "dedup_key": {"type": "string"}, "worker_id": WORKER},
+              "related_report_id": {"type": "integer"}, "dedup_key": {"type": "string"}, "worker_id": WORKER,
+              "human_action": {"type": "string", "description": "Escalations only: what Curtis himself must do."},
+              "human_reason": {"type": "string", "description": "Escalations only: why the agents can't do it."}},
              ("recipient_role", "title")),
         Tool("coord_unread", "Count unread messages",
              "How many messages for your role (or all) arrived since this worker last read. No AI, one query: an "
