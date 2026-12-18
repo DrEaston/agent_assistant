@@ -911,8 +911,22 @@ def _save_empty(db, user_id, external_id, day):
 def _rows(db, user_id, since, until=None):
     ensure(db)
     until = until or date.max
-    rows = db.connect().execute("SELECT * FROM tr_run_speed WHERE user_id = ? AND day BETWEEN ? AND ? ORDER BY day",
-                                (user_id, since.isoformat(), until.isoformat())).fetchall()
+    conn = db.connect()
+    workout_columns = {r[1] for r in conn.execute("PRAGMA table_info(trainer_imported_workouts)").fetchall()}
+    if {"user_id", "external_id", "strava_deleted_at"} <= workout_columns:
+        # A watch activity can briefly arrive through Strava before its COROS copy. COROS keeps the old import row
+        # marked as replaced, and its already-computed speed row remains for provenance. It must not become a second
+        # performance here: otherwise one race's long effort and its replaced copy's short effort look independent.
+        rows = conn.execute(
+            """SELECT DISTINCT s.* FROM tr_run_speed s
+               LEFT JOIN trainer_imported_workouts w
+                 ON w.user_id = s.user_id AND w.external_id = s.external_id
+               WHERE s.user_id = ? AND s.day BETWEEN ? AND ?
+                 AND (w.external_id IS NULL OR COALESCE(w.strava_deleted_at, '') = '')
+               ORDER BY s.day""", (user_id, since.isoformat(), until.isoformat())).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM tr_run_speed WHERE user_id = ? AND day BETWEEN ? AND ? ORDER BY day",
+                            (user_id, since.isoformat(), until.isoformat())).fetchall()
     out = []
     for r in rows:
         out.append({"id": r["external_id"], "day": date.fromisoformat(r["day"]),
