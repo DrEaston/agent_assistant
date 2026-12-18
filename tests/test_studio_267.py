@@ -72,15 +72,19 @@ class Studio267ProvenanceTests(unittest.TestCase):
         calls = []
         commits = [commit(PARENT, "claude", ["0" * 40]),
                    commit(refresh, "github-actions[bot]", [PARENT, BASE])]
+        commit_calls = []
 
         def run(*args, **_kwargs):
             if args[:3] == ("api", "--paginate", "--slurp"):
-                return 0, json.dumps(commits)
+                commit_calls.append(args)
+                return 0, json.dumps([commits[:1], commits[1:]])
             if args[:2] == ("api", f"repos/{{owner}}/{{repo}}/compare/{BASE}...{PARENT}"):
                 return 0, "diff --git a/a b/a\n--- a/a\n+++ b/a\n-old\n+new\n"
             return 1, ""
 
         risk_gate.backfill_provider_anchors(612, run, lambda *args: calls.append(args) or {"ok": False})
+        self.assertEqual(("api", "--paginate", "--slurp",
+                          "repos/{owner}/{repo}/pulls/612/commits?per_page=100"), commit_calls[0])
         self.assertEqual(PARENT, calls[0][1])
         self.assertEqual(risk_gate.diff_fingerprint("diff --git a/a b/a\n--- a/a\n+++ b/a\n-old\n+new\n"),
                          calls[0][4])

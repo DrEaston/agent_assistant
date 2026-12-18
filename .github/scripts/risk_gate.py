@@ -73,11 +73,14 @@ def backfill_provider_anchors(pr, run=gh, ask=ask_dieter):
     verifies the second parent is in main before using the record.
     """
     code, out = run("api", "--paginate", "--slurp",
-                    f"repos/{{owner}}/{{repo}}/pulls/{pr}/commits?per_page=100", "--jq", "add")
+                    f"repos/{{owner}}/{{repo}}/pulls/{pr}/commits?per_page=100")
     try:
-        commits = json.loads(out) if code == 0 else []
+        pages = json.loads(out) if code == 0 else []
     except (TypeError, ValueError):
         return []
+    if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+        return []
+    commits = [item for page in pages for item in page if isinstance(item, dict)]
     by_sha = {str(item.get("sha") or "").lower(): item for item in commits}
     recorded = []
     for item in commits:
