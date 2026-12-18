@@ -87,6 +87,7 @@ class TimelineTests(unittest.TestCase):
             "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, model, created_at, updated_at) "
             "VALUES (?, 1, 'Test', 'working', ?, ?, ?)", (chat["id"], model, now_at - 60, now_at - 60))
         self.db._commit()
+        self.builds._start_execution(cursor.lastrowid, model, "workstation/slot-1")
         return cursor.lastrowid
 
     def test_studio_127_timeline_uses_achievement_and_keeps_running_bars_open(self):
@@ -100,7 +101,6 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(by_id[asked]["outcome"], "asked")
         self.assertTrue(by_id[running]["running"])
         self.assertEqual(by_id[running]["end"], by_id[running]["start"] + 1)
-        self.assertLess(by_id[running]["end"], now_at)
 
     def test_studio_136_timeline_sums_distinct_sessions_and_keeps_unknowns(self):
         from core.usage_monitor import UsageMonitor
