@@ -178,14 +178,18 @@ class PRReviews:
             return (str(registered["builder_lane"] or ""), registered["report_id"]) if registered else ("", None)
         return str(row["builder_lane"] or ""), row["report_id"]
 
-    def _registration(self, pr, head_sha, parents=None, fingerprint=None, depth=0):
+    def _registration(self, pr, head_sha, parents=None, fingerprint=None, seen=None):
         """The registration for this exact head, or one carried from a parent when this head is a merge of main
         that leaves the pull request's own diff unchanged (same diff fingerprint). Any other new head needs fresh
         evidence."""
+        seen = set(seen or ())
+        if head_sha in seen:
+            return None
+        seen.add(head_sha)
         conn = self._conn()
         exact = conn.execute("SELECT builder_lane, report_id FROM dieter_pr_builder_heads WHERE pr=? AND head_sha=?",
                              (pr, head_sha)).fetchone()
-        if exact or depth >= 5:
+        if exact:
             return exact
         if parents is None or fingerprint is None:
             record = self.risk(pr, head_sha)
@@ -197,7 +201,7 @@ class PRReviews:
         for parent in parents:
             record = self.risk(pr, parent)
             if record and record.get("diff_fingerprint") == fingerprint:
-                carried = self._registration(pr, parent, record.get("parents") or [], fingerprint, depth + 1)
+                carried = self._registration(pr, parent, record.get("parents") or [], fingerprint, seen)
                 if carried:
                     return carried
         return None
