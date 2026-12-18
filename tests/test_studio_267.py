@@ -67,6 +67,15 @@ class Studio267ProvenanceTests(unittest.TestCase):
         self.assertEqual(risk_gate.diff_fingerprint(diff), calls[0][4])
         self.assertEqual([PARENT], calls[0][5])
 
+    def test_studio_267_automerge_recheck_can_run_without_waiting_for_schedule(self):
+        workflow = (ROOT / ".github" / "workflows" / "automerge.yml").read_text(encoding="utf-8")
+        self.assertIn("  workflow_dispatch:\n", workflow)
+        self.assertIn(
+            "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
+            workflow,
+        )
+        self.assertIn("python .github/scripts/risk_gate.py recheck", workflow)
+
     def test_studio_267_recheck_backfills_pre_metadata_provider_anchor(self):
         refresh = "1" * 40
         calls = []
