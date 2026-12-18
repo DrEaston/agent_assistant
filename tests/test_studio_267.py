@@ -1,8 +1,11 @@
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 
+import database
 from core.coordination.pr_provenance import resolve, verify_workflow_run
+from core.coordination.pr_reviews import PRReviews
 
 
 SHA = "a" * 40
@@ -14,6 +17,10 @@ REFRESH_SPEC = importlib.util.spec_from_file_location(
     "studio_267_refresh_prs", ROOT / ".github" / "scripts" / "refresh_prs.py")
 refresh_prs = importlib.util.module_from_spec(REFRESH_SPEC)
 REFRESH_SPEC.loader.exec_module(refresh_prs)
+GATE_SPEC = importlib.util.spec_from_file_location(
+    "studio_267_risk_gate", ROOT / ".github" / "scripts" / "risk_gate.py")
+risk_gate = importlib.util.module_from_spec(GATE_SPEC)
+GATE_SPEC.loader.exec_module(risk_gate)
 
 
 def commit(sha, login, parents=None):
@@ -22,6 +29,43 @@ def commit(sha, login, parents=None):
 
 
 class Studio267ProvenanceTests(unittest.TestCase):
+    def test_studio_267_fingerprinted_check_repairs_incomplete_risk_record(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = database.Database(str(Path(folder) / "test.db"))
+            try:
+                reviews = PRReviews(db)
+                reviews.record_risk(612, SHA, "high")
+                record, created = reviews.record_risk(
+                    612, SHA, "high", ["coordination gate"], FP, [PARENT, BASE])
+                self.assertFalse(created)
+                self.assertEqual(FP, record["diff_fingerprint"])
+                self.assertEqual([PARENT, BASE], record["parents"])
+                self.assertEqual(["coordination gate"], record["reasons"])
+            finally:
+                if db.conn:
+                    db.conn.close()
+
+    def test_studio_267_recheck_sends_exact_head_metadata(self):
+        calls = []
+        diff = "diff --git a/a b/a\n--- a/a\n+++ b/a\n-old\n+new\n"
+
+        def run(*args, **_kwargs):
+            if args[:2] == ("pr", "list"):
+                return 0, '[{"number":612,"headRefOid":"' + SHA + '","isDraft":false,"labels":[]}]'
+            if args[:2] == ("pr", "diff"):
+                return 0, diff
+            if args[:2] == ("api", f"repos/{{owner}}/{{repo}}/commits/{SHA}"):
+                return 0, '["' + PARENT + '"]'
+            return 0, ""
+
+        def ask(*args):
+            calls.append(args)
+            return {"ok": False}
+
+        risk_gate.recheck(run=run, ask=ask)
+        self.assertEqual(risk_gate.diff_fingerprint(diff), calls[0][4])
+        self.assertEqual([PARENT], calls[0][5])
+
     def test_studio_267_refreshed_head_runs_exact_risk_check_before_ci(self):
         workflow = (ROOT / ".github" / "workflows" / "risk-label.yml").read_text(encoding="utf-8")
         refresh = (ROOT / ".github" / "scripts" / "refresh_prs.py").read_text(encoding="utf-8")
