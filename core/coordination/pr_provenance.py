@@ -38,7 +38,7 @@ def verify_workflow_run(run, provider, head_sha, pr, authenticated_build=False):
             "actor": actor, "kind": "authenticated_workflow", "url": run.get("html_url") or ""}, ""
 
 
-def resolve(commits, evidence_rows, head_sha, risk_lookup):
+def resolve(commits, evidence_rows, head_sha, risk_lookup, trusted_main_lookup=lambda _sha: False):
     """Resolve every commit once for queue, claim and submit; unknown/ambiguous bots fail closed."""
     exact = [row for row in evidence_rows if str(row.get("head_sha") or "").lower() == head_sha.lower()
              and not row.get("rejection_code")]
@@ -76,6 +76,7 @@ def resolve(commits, evidence_rows, head_sha, risk_lookup):
         # when GitHub's first-parent chain is intact and the authenticated final head has exactly the same PR diff as
         # the last provider-authored head. This reconciles old refresh history without trusting the bot globally.
         if (login == "github-actions[bot]" and len(parents) == 2 and parents[0] == previous_sha and
+                trusted_main_lookup(parents[1]) and
                 exact_fingerprint and provider_fingerprint and exact_fingerprint == provider_fingerprint):
             used.append({"kind": "historical_unchanged_refresh_merge", "sha": sha, "parent": parents[0]})
             previous_sha = sha
