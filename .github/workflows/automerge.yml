@@ -82,7 +82,7 @@ jobs:
       # A merge made with this workflow's token doesn't start the deploy on its own.
       - name: Start the deploy
         if: steps.merge.outputs.merged
-        run: gh workflow run deploy.yml --ref main
+        run: gh workflow run deploy.yml --ref main -f skip_eligible=true
 
   recheck:
     if: github.event_name == 'schedule'
