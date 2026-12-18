@@ -59,6 +59,8 @@ class Studio197Base(unittest.TestCase):
         build = self.builds.start(self.chats.create(title)["id"], "work")
         model = {lanes.CODEX: "codex", lanes.CLAUDE_DUET: lanes.CLAUDE_DUET}.get(lane, "claude")
         self.builds._set(build["id"], status="working", model=model, builder_lane=lane)
+        self.builds._start_execution(build["id"], lane,
+                                     "workstation/slot-1" if lane == lanes.CODEX else f"{lane}-worker")
         return self.builds._row(build["id"])
 
     def work(self, build_id):
