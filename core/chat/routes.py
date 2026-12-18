@@ -932,7 +932,8 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            limit_reset=body.get("limit_reset"), merged_pull_request=body.get("merged_pull_request"),
                            completed=any(key in body for key in ("reply", "report_status", "project")),
                            worker_id=body.get("worker_id") or x_dieter_worker,
-                           attempt=body.get("attempt") or x_dieter_attempt)
+                           attempt=body.get("attempt") or x_dieter_attempt,
+                           failure=body.get("failure"))
     if done and body.get("runner_model"):
         # Every runner reports the model that ran when it finishes (Studio #215): Codex learns it only from its own
         # run, after the check-in that claimed the build.
