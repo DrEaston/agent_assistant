@@ -55,17 +55,17 @@ class Studio232TimelineSlotsTests(unittest.TestCase):
             self.assertEqual(rows[build_id]["lane_key"], "codex")
             self.assertEqual(rows[build_id]["lane_name"], "Codex (slot unknown)")
 
-    def test_studio_232_bars_end_at_recorded_activity_and_leave_idle_gaps(self):
+    def test_studio_232_legacy_rows_are_markers_not_unproven_work_bars(self):
         start = time.time() - 300
         confirmed = start + 90
         build_id = self._build("workstation/slot-1", start=start, confirmed=confirmed)
 
         row = {row["id"]: row for row in self.builds.timeline(1, now=start + 300)["builds"]}[build_id]
 
-        self.assertEqual(row["start"], start)
-        self.assertEqual(row["end"], confirmed)
+        self.assertEqual(row["start"], confirmed)
+        self.assertEqual(row["end"], confirmed + 1)
 
-    def test_studio_232_expired_lease_ends_at_expiry_not_later_cleanup(self):
+    def test_studio_232_legacy_expired_lease_does_not_invent_an_execution_start(self):
         start = time.time() - 300
         build_id = self._build("workstation/slot-1", start=start, confirmed=start + 240)
         self.builds._set(build_id, status="stopped", outcome=LEASE_LOST,
@@ -73,7 +73,7 @@ class Studio232TimelineSlotsTests(unittest.TestCase):
 
         row = {row["id"]: row for row in self.builds.timeline(1)["builds"]}[build_id]
 
-        self.assertEqual(row["end"], start + 120)
+        self.assertEqual((row["start"], row["end"]), (start + 240, start + 241))
 
     def test_studio_232_mobile_timeline_keeps_short_default_range(self):
         script = Path("core/ui/static/dieter-timeline.js").read_text(encoding="utf-8")
