@@ -706,6 +706,10 @@ class Database:
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
             )
         """)
+        # Studio #274: repair the connector's former 60-character truncation when an old database opens.
+        cursor.execute("""UPDATE app_feedback_reports SET area = 'Build system'
+                          WHERE lower(trim(area)) LIKE
+                          'build system (studio, builds, lanes, workers, usage, deploys%'""")
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS app_feedback_codex_runs (
@@ -4942,6 +4946,8 @@ class Database:
         destination_action_id=None,
     ):
         """Store a problem report for Dieter Studio."""
+        from core.studio_areas import canonical_area
+
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
@@ -4953,7 +4959,7 @@ class Database:
             """,
             (
                 title,
-                area,
+                canonical_area(area),
                 page_url,
                 page_title,
                 reporter_name,

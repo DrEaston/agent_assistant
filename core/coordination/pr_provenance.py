@@ -46,6 +46,10 @@ def resolve(commits, evidence_rows, head_sha, risk_lookup):
     if len(exact_providers) > 1:
         return Resolution(refusal="conflicting_provider_evidence", evidence=exact)
     providers, used = set(exact_providers), list(exact)
+    exact_risk = risk_lookup(head_sha)
+    exact_fingerprint = (exact_risk or {}).get("diff_fingerprint") or ""
+    previous_sha = ""
+    provider_fingerprint = ""
     for commit in commits:
         sha = str(commit.get("sha") or "").lower()
         login = str((commit.get("author") or {}).get("login") or "").lower()
@@ -53,8 +57,11 @@ def resolve(commits, evidence_rows, head_sha, risk_lookup):
         if provider:
             providers.add(provider)
             used.append({"kind": "linked_author", "sha": sha, "provider": provider})
+            provider_fingerprint = ((risk_lookup(sha) or {}).get("diff_fingerprint") or "") if sha else ""
+            previous_sha = sha
             continue
         if not login.endswith("[bot]"):
+            previous_sha = sha
             continue
         parents = [str(p.get("sha") or "").lower() for p in commit.get("parents") or []]
         current = risk_lookup(sha)
@@ -63,8 +70,18 @@ def resolve(commits, evidence_rows, head_sha, risk_lookup):
                 current.get("diff_fingerprint") and
                 current.get("diff_fingerprint") == parent.get("diff_fingerprint")):
             used.append({"kind": "unchanged_refresh_merge", "sha": sha, "parent": parents[0]})
+            previous_sha = sha
+            continue
+        # Refreshes made before exact-head metadata was recorded have empty historical rows. They are still neutral
+        # when GitHub's first-parent chain is intact and the authenticated final head has exactly the same PR diff as
+        # the last provider-authored head. This reconciles old refresh history without trusting the bot globally.
+        if (login == "github-actions[bot]" and len(parents) == 2 and parents[0] == previous_sha and
+                exact_fingerprint and provider_fingerprint and exact_fingerprint == provider_fingerprint):
+            used.append({"kind": "historical_unchanged_refresh_merge", "sha": sha, "parent": parents[0]})
+            previous_sha = sha
             continue
         if sha == head_sha.lower() and exact_providers:
+            previous_sha = sha
             continue
         return Resolution(refusal="unknown_workflow_bot", evidence=used)
     return Resolution(providers=providers, evidence=used)

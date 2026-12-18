@@ -126,6 +126,33 @@ class Studio267ProvenanceTests(unittest.TestCase):
         risks[SHA] = {"diff_fingerprint": "e" * 64}
         self.assertEqual("unknown_workflow_bot", resolve(commits, [], SHA, risks.get).refusal)
 
+    def test_studio_267_historical_refreshes_carry_only_when_final_diff_matches_provider_head(self):
+        old_refresh = "1" * 40
+        head = "2" * 40
+        rows = [{"head_sha": head, "provider": "anthropic", "evidence_kind": "authenticated_workflow"}]
+        commits = [commit(PARENT, "claude"),
+                   commit(old_refresh, "github-actions[bot]", [PARENT, BASE]),
+                   commit(head, "github-actions[bot]", [old_refresh, BASE])]
+        risks = {PARENT: {"diff_fingerprint": FP}, head: {"diff_fingerprint": FP}}
+        result = resolve(commits, rows, head, risks.get)
+        self.assertTrue(result.ok)
+        self.assertEqual({"anthropic"}, result.providers)
+        self.assertIn("historical_unchanged_refresh_merge",
+                      [item.get("kind") for item in result.evidence])
+
+        risks[head] = {"diff_fingerprint": "e" * 64}
+        self.assertEqual("unknown_workflow_bot", resolve(commits, rows, head, risks.get).refusal)
+
+    def test_studio_267_historical_refresh_needs_an_intact_first_parent_chain(self):
+        old_refresh = "1" * 40
+        head = "2" * 40
+        rows = [{"head_sha": head, "provider": "anthropic", "evidence_kind": "authenticated_workflow"}]
+        risks = {PARENT: {"diff_fingerprint": FP}, head: {"diff_fingerprint": FP}}
+        commits = [commit(PARENT, "claude"),
+                   commit(old_refresh, "github-actions[bot]", [BASE, PARENT]),
+                   commit(head, "github-actions[bot]", [old_refresh, BASE])]
+        self.assertEqual("unknown_workflow_bot", resolve(commits, rows, head, risks.get).refusal)
+
     def test_studio_267_mixed_provider_changes_require_a_third_provider(self):
         commits = [commit(PARENT, "claude"), commit(SHA, "chatgpt-codex-connector[bot]")]
         result = resolve(commits, [], SHA, lambda sha: None)
