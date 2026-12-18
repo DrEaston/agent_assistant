@@ -4,6 +4,14 @@ name: risk-label
 on:
   pull_request:
     types: [opened, reopened, synchronize]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to check
+        required: true
+      head_sha:
+        description: Exact pull request head to check
+        required: true
 
 permissions:
   contents: read
@@ -12,13 +20,17 @@ permissions:
 
 jobs:
   label:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
       DIETER_BUILD_TOKEN: ${{ secrets.DIETER_BUILD_TOKEN }}
+      PR: ${{ inputs.pr || github.event.pull_request.number }}
+      HEAD_SHA: ${{ inputs.head_sha || github.event.pull_request.head.sha }}
     steps:
       # Run only for branches in this repository and check out trusted main,
       # never code from the pull request.
@@ -26,4 +38,4 @@ jobs:
         with:
           ref: main
       - name: Label risk and queue review
-        run: python .github/scripts/risk_gate.py check "${{ github.event.pull_request.number }}" "${{ github.event.pull_request.head.sha }}" || true
+        run: python .github/scripts/risk_gate.py check "$PR" "$HEAD_SHA" || true

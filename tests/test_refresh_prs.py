@@ -20,6 +20,8 @@ class Recorder:
 
     def __call__(self, *args):
         self.calls.append(args)
+        if args[:2] == ("pr", "view"):
+            return 0, "refreshed-head\n"
         return (1 if self.fail_update and args[0] == "api" else 0), ""
 
 
@@ -27,9 +29,12 @@ class RefreshTests(unittest.TestCase):
     def test_clean_behind_branch_is_updated_once(self):
         run = Recorder()
         self.assertEqual(refresh_prs.refresh([pull(5, "BEHIND")], run, can_run_ci=True), {"5": "update"})
-        self.assertEqual(len(run.calls), 2)
+        self.assertEqual(len(run.calls), 4)
         self.assertIn("pulls/5/update-branch", run.calls[0][-1])
-        self.assertEqual(run.calls[1], ("workflow", "run", "ci.yml", "--ref", "chat-5-work"))
+        self.assertEqual(run.calls[1], ("pr", "view", "5", "--json", "headRefOid", "--jq", ".headRefOid"))
+        self.assertEqual(run.calls[2], ("workflow", "run", "risk-label.yml", "--ref", "main",
+                                        "-f", "pr=5", "-f", "head_sha=refreshed-head"))
+        self.assertEqual(run.calls[3], ("workflow", "run", "ci.yml", "--ref", "chat-5-work"))
 
     def test_clean_state_but_missing_main_is_updated(self):
         run = Recorder()

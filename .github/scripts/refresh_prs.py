@@ -55,10 +55,15 @@ def refresh(pulls, run=gh, can_run_ci=False):
             if code != 0:
                 action = "flag-conflict"  # GitHub could not merge cleanly after all
             else:
-                # update-branch done with GITHUB_TOKEN deliberately emits no pull_request event. Start ci
-                # explicitly on the refreshed branch; automerge accepts that tested workflow_dispatch head.
+                # update-branch done with GITHUB_TOKEN deliberately emits no pull_request event. Read the new
+                # exact head, then explicitly run the trusted-main risk check and ci for that head. Without the
+                # risk check, a refreshed high-risk pull never enters the independent-review queue.
                 branch = str(pull.get("headRefName") or "")
-                if branch:
+                head_code, head = run("pr", "view", number, "--json", "headRefOid", "--jq", ".headRefOid")
+                head = head.strip() if head_code == 0 else ""
+                if branch and head:
+                    run("workflow", "run", "risk-label.yml", "--ref", "main",
+                        "-f", f"pr={number}", "-f", f"head_sha={head}")
                     run("workflow", "run", "ci.yml", "--ref", branch)
                 if flagged:
                     run("pr", "edit", number, "--remove-label", LABEL)
