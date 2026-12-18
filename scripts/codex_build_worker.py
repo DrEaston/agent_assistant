@@ -720,6 +720,9 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
                 tail = ((out.stdout or "") + (out.stderr or ""))[-3000:]
         except subprocess.TimeoutExpired:
             tail = ""
+            report_failure(number, tail, token, worker=me, attempt=attempt, reason="worker_timeout",
+                           exception_type="TimeoutExpired")
+            return "failed"
         except (OSError, RuntimeError):
             if lost.is_set():
                 return "lease-lost"
@@ -746,7 +749,8 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             Path(script).unlink(missing_ok=True)
 
 
-def report_failure(number, tail, token, post=None, worker=None, attempt="", runner_model=""):
+def report_failure(number, tail, token, post=None, worker=None, attempt="", runner_model="", reason="", exit_code=None,
+                   exception_type=""):
     """No reply file: tell Dieter. Codex's wording for a reached limit pauses only the Codex lane."""
     words = ("usage limit", "rate limit", "limit reached", "hit your limit", "plan limit")
     hit = any(w in tail.lower() for w in words)
@@ -756,6 +760,11 @@ def report_failure(number, tail, token, post=None, worker=None, attempt="", runn
                         else " (it ran out of time or hit an error)")
                      + ". Nothing was merged. Send it again, or say what to change.",
             "worker_id": worker or worker_id()}
+    body["failure"] = {"reason": reason or ("provider_quota" if hit else
+                                              ("nonzero_exit" if exit_code is not None else "unknown")),
+                       "phase": "agent", "exit_code": exit_code, "exception_type": exception_type,
+                       "stderr_excerpt": tail[-500:] if tail else "",
+                       "recovery_disposition": "retry_scheduled" if hit else "intervention_required"}
     if attempt:
         body["attempt"] = attempt
     if runner_model:
