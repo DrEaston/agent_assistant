@@ -63,7 +63,8 @@
         const by = ly + 20;
         buildPositions.set(build.id, { y: by, height: ROW });
         const link = el("a", { href: build.url, class: "timeline-build-link", "aria-label": `${label(build)}, ${build.outcome}` });
-        link.append(el("title", {}, `${label(build)} · ${usageText(build)}`));
+        const failure = build.failure_reason ? `Failure: ${build.failure_reason.replaceAll("_", " ")}; recovery: ${(build.recovery_disposition || "none").replaceAll("_", " ")}; PR: ${build.pull_request_state}. ` : "";
+        link.append(el("title", {}, `${label(build)} · ${failure}${usageText(build)}`));
         link.append(el("rect", { x: bx, y: by, width, height: ROW, class: `timeline-build timeline-build-${build.outcome}` }));
         const labelX = width > 42 ? bx + 5 : bx + width + 4;
         link.append(el("text", { x: labelX, y: by + 19, class: "timeline-label timeline-bar-label" }, label(build)));
