@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -65,6 +66,38 @@ class Studio267ProvenanceTests(unittest.TestCase):
         risk_gate.recheck(run=run, ask=ask)
         self.assertEqual(risk_gate.diff_fingerprint(diff), calls[0][4])
         self.assertEqual([PARENT], calls[0][5])
+
+    def test_studio_267_automerge_recheck_can_run_without_waiting_for_schedule(self):
+        workflow = (ROOT / ".github" / "workflows" / "automerge.yml").read_text(encoding="utf-8")
+        self.assertIn("  workflow_dispatch:\n", workflow)
+        self.assertIn(
+            "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
+            workflow,
+        )
+        self.assertIn("python .github/scripts/risk_gate.py recheck", workflow)
+
+    def test_studio_267_recheck_backfills_pre_metadata_provider_anchor(self):
+        refresh = "1" * 40
+        calls = []
+        commits = [commit(PARENT, "claude", ["0" * 40]),
+                   commit(refresh, "github-actions[bot]", [PARENT, BASE])]
+        commit_calls = []
+
+        def run(*args, **_kwargs):
+            if args[:3] == ("api", "--paginate", "--slurp"):
+                commit_calls.append(args)
+                return 0, json.dumps([commits[:1], commits[1:]])
+            if args[:2] == ("api", f"repos/{{owner}}/{{repo}}/compare/{BASE}...{PARENT}"):
+                return 0, "diff --git a/a b/a\n--- a/a\n+++ b/a\n-old\n+new\n"
+            return 1, ""
+
+        risk_gate.backfill_provider_anchors(612, run, lambda *args: calls.append(args) or {"ok": False})
+        self.assertEqual(("api", "--paginate", "--slurp",
+                          "repos/{owner}/{repo}/pulls/612/commits?per_page=100"), commit_calls[0])
+        self.assertEqual(PARENT, calls[0][1])
+        self.assertEqual(risk_gate.diff_fingerprint("diff --git a/a b/a\n--- a/a\n+++ b/a\n-old\n+new\n"),
+                         calls[0][4])
+        self.assertEqual(["0" * 40], calls[0][5])
 
     def test_studio_267_refreshed_head_runs_exact_risk_check_before_ci(self):
         workflow = (ROOT / ".github" / "workflows" / "risk-label.yml").read_text(encoding="utf-8")
