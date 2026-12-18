@@ -47,6 +47,30 @@ class Studio267ProvenanceTests(unittest.TestCase):
                 if db.conn:
                     db.conn.close()
 
+    def test_studio_267_recheck_repairs_head_written_before_historical_builder_anchor(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = database.Database(str(Path(folder) / "test.db"))
+            try:
+                reviews = PRReviews(db)
+                head = "e" * 40
+                reviews.record_risk(629, PARENT, "high", [], FP, [BASE])
+                before, _ = reviews.record_risk(629, head, "high", [], FP, [PARENT, BASE])
+                self.assertEqual("", before["builder_lane"])
+                reviews._conn().execute(
+                    "INSERT INTO dieter_pr_builder_heads "
+                    "(pr,head_sha,builder_lane,builder_id,report_id,created_at) VALUES (?,?,?,?,?,?)",
+                    (629, PARENT, "claude", "historical-github-author", 267, 1))
+                db._commit()
+
+                repaired, created = reviews.record_risk(629, head, "high", [], FP, [PARENT, BASE])
+
+                self.assertFalse(created)
+                self.assertEqual("claude", repaired["builder_lane"])
+                self.assertEqual(267, repaired["report_id"])
+            finally:
+                if db.conn:
+                    db.conn.close()
+
     def test_studio_267_recheck_sends_exact_head_metadata(self):
         calls = []
         diff = "diff --git a/a b/a\n--- a/a\n+++ b/a\n-old\n+new\n"

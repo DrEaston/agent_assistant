@@ -318,19 +318,32 @@ class PRReviews:
         existing = self.risk(pr, sha)
         if existing:
             # An older recheck can win the race with the exact-head check and leave an incomplete row. Enrich only
-            # missing provenance from a later fingerprinted check; recorded evidence is never replaced.
-            if existing["risk"] == risk and fingerprint and not existing.get("diff_fingerprint"):
+            # missing provenance from a later fingerprinted check; recorded evidence is never replaced. A historical
+            # builder anchor may also be registered after this complete risk row was written, so retry the carry when
+            # its builder is still unknown.
+            needs_metadata = fingerprint and not existing.get("diff_fingerprint")
+            needs_builder = not existing.get("builder_lane")
+            if existing["risk"] == risk and (needs_metadata or needs_builder):
+                saved_fingerprint = existing.get("diff_fingerprint") or fingerprint
+                saved_parents = existing.get("parents") or parents
                 lane, report_id = self.builder(pr, sha)
                 if not lane:
-                    carried = self._registration(pr, sha, parents, fingerprint)
+                    carried = self._registration(pr, sha, saved_parents, saved_fingerprint)
                     if carried:
                         lane, report_id = str(carried["builder_lane"] or ""), carried["report_id"]
-                self._conn().execute(
-                    "UPDATE dieter_pr_risk SET reasons=?,report_id=?,builder_lane=?,diff_fingerprint=?,parents=? "
-                    "WHERE pr=? AND head_sha=? AND diff_fingerprint=''",
-                    (json.dumps(reasons), report_id, lane, fingerprint, json.dumps(parents), pr, sha))
-                self.db._commit()
-                existing = self.risk(pr, sha)
+                if needs_metadata:
+                    self._conn().execute(
+                        "UPDATE dieter_pr_risk SET reasons=?,report_id=?,builder_lane=?,diff_fingerprint=?,parents=? "
+                        "WHERE pr=? AND head_sha=? AND diff_fingerprint=''",
+                        (json.dumps(reasons), report_id, lane, fingerprint, json.dumps(parents), pr, sha))
+                elif lane:
+                    self._conn().execute(
+                        "UPDATE dieter_pr_risk SET report_id=COALESCE(report_id, ?),builder_lane=? "
+                        "WHERE pr=? AND head_sha=? AND COALESCE(builder_lane, '')=''",
+                        (report_id, lane, pr, sha))
+                if needs_metadata or lane:
+                    self.db._commit()
+                    existing = self.risk(pr, sha)
             return existing, False
         lane, report_id = self.builder(pr, sha)
         if not lane:
