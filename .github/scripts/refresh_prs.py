@@ -12,6 +12,7 @@ Never modifies a fork's pull request.
 import json
 import os
 import subprocess
+import time
 
 LABEL = "needs-refresh"
 CONFLICT_NOTE = ("Main moved and this branch now conflicts with it. An agent should merge `origin/main` into the "
@@ -41,7 +42,19 @@ def plan(pull):
     return "clear" if flagged else "skip"
 
 
-def refresh(pulls, run=gh, can_run_ci=False):
+def refreshed_head(number, previous_head, run=gh, pause=time.sleep, attempts=30):
+    """Wait for GitHub's eventually consistent PR view to expose the update-branch head."""
+    for attempt in range(attempts):
+        code, head = run("pr", "view", str(number), "--json", "headRefOid", "--jq", ".headRefOid")
+        head = head.strip() if code == 0 else ""
+        if head and head != previous_head:
+            return head
+        if attempt + 1 < attempts:
+            pause(1)
+    return ""
+
+
+def refresh(pulls, run=gh, can_run_ci=False, pause=time.sleep):
     """Apply plan() to each pull request; returns {number: action taken}."""
     done = {}
     for pull in pulls:
@@ -59,8 +72,7 @@ def refresh(pulls, run=gh, can_run_ci=False):
                 # exact head, then explicitly run the trusted-main risk check and ci for that head. Without the
                 # risk check, a refreshed high-risk pull never enters the independent-review queue.
                 branch = str(pull.get("headRefName") or "")
-                head_code, head = run("pr", "view", number, "--json", "headRefOid", "--jq", ".headRefOid")
-                head = head.strip() if head_code == 0 else ""
+                head = refreshed_head(number, str(pull.get("headRefOid") or ""), run, pause)
                 if branch and head:
                     run("workflow", "run", "risk-label.yml", "--ref", "main",
                         "-f", f"pr={number}", "-f", f"head_sha={head}")
