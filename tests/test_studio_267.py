@@ -1,3 +1,4 @@
+import importlib.util
 import unittest
 from pathlib import Path
 
@@ -9,6 +10,10 @@ PARENT = "b" * 40
 BASE = "c" * 40
 FP = "d" * 64
 ROOT = Path(__file__).resolve().parent.parent
+REFRESH_SPEC = importlib.util.spec_from_file_location(
+    "studio_267_refresh_prs", ROOT / ".github" / "scripts" / "refresh_prs.py")
+refresh_prs = importlib.util.module_from_spec(REFRESH_SPEC)
+REFRESH_SPEC.loader.exec_module(refresh_prs)
 
 
 def commit(sha, login, parents=None):
@@ -25,6 +30,25 @@ class Studio267ProvenanceTests(unittest.TestCase):
         self.assertIn('HEAD_SHA: ${{ inputs.head_sha || github.event.pull_request.head.sha }}', workflow)
         self.assertIn('risk_gate.py check "$PR" "$HEAD_SHA"', workflow)
         self.assertLess(refresh.index('"risk-label.yml"'), refresh.index('"ci.yml"'))
+
+    def test_studio_267_refresh_waits_past_eventually_consistent_old_head(self):
+        class Run:
+            def __init__(self):
+                self.calls = []
+                self.heads = iter(("old-head", "new-head"))
+
+            def __call__(self, *args):
+                self.calls.append(args)
+                if args[:2] == ("pr", "view"):
+                    return 0, next(self.heads)
+                return 0, ""
+
+        run = Run()
+        pull = {"number": 612, "mergeStateStatus": "BEHIND", "isCrossRepository": False,
+                "headRefName": "chat-827-kitchen-taste", "headRefOid": "old-head", "labels": []}
+        refresh_prs.refresh([pull], run, can_run_ci=True, pause=lambda _: None)
+        risk = next(call for call in run.calls if "risk-label.yml" in call)
+        self.assertIn("head_sha=new-head", risk)
 
     def test_studio_267_workflow_bot_needs_exact_nonconflicting_evidence(self):
         rows = [{"head_sha": SHA, "provider": "anthropic", "evidence_kind": "authenticated_workflow"}]
