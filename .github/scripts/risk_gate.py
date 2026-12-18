@@ -124,7 +124,10 @@ def recheck(run=gh, ask=ask_dieter):
         names = [item.get("name") for item in pull.get("labels", [])]
         if pull.get("isDraft") or "hold" in names:
             continue
-        answer = ask(pull["number"], pull["headRefOid"], "high", [])
+        diff_code, diff = run("pr", "diff", str(pull["number"]))
+        fingerprint = diff_fingerprint(diff) if diff_code == 0 else ""
+        answer = ask(pull["number"], pull["headRefOid"], "high", [], fingerprint,
+                     commit_parents(pull["headRefOid"], run))
         if not (answer or {}).get("ok"):
             continue
         code, runs = run("api", f"repos/{{owner}}/{{repo}}/actions/workflows/ci.yml/runs?head_sha={pull['headRefOid']}"

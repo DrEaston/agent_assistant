@@ -310,14 +310,28 @@ class PRReviews:
         risk = str(risk or "").strip().lower()
         if risk not in LEVELS:
             raise Invalid(f"risk must be one of: {', '.join(LEVELS)}.")
-        existing = self.risk(pr, sha)
-        if existing:
-            return existing, False
         reasons = [_text(item, 300) for item in (reasons or [])[:20] if str(item or "").strip()]
         fingerprint = str(diff_fingerprint or "").strip().lower()
         if fingerprint and not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
             raise Invalid("diff_fingerprint must be a SHA-256 hex digest.")
         parents = [_sha(item) for item in (parents or [])[:3]]
+        existing = self.risk(pr, sha)
+        if existing:
+            # An older recheck can win the race with the exact-head check and leave an incomplete row. Enrich only
+            # missing provenance from a later fingerprinted check; recorded evidence is never replaced.
+            if existing["risk"] == risk and fingerprint and not existing.get("diff_fingerprint"):
+                lane, report_id = self.builder(pr, sha)
+                if not lane:
+                    carried = self._registration(pr, sha, parents, fingerprint)
+                    if carried:
+                        lane, report_id = str(carried["builder_lane"] or ""), carried["report_id"]
+                self._conn().execute(
+                    "UPDATE dieter_pr_risk SET reasons=?,report_id=?,builder_lane=?,diff_fingerprint=?,parents=? "
+                    "WHERE pr=? AND head_sha=? AND diff_fingerprint=''",
+                    (json.dumps(reasons), report_id, lane, fingerprint, json.dumps(parents), pr, sha))
+                self.db._commit()
+                existing = self.risk(pr, sha)
+            return existing, False
         lane, report_id = self.builder(pr, sha)
         if not lane:
             carried = self._registration(pr, sha, parents, fingerprint)
