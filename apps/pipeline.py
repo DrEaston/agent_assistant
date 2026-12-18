@@ -341,7 +341,9 @@ def studio_area_options() -> list[str]:
 
 
 def normalize_area(area: str) -> str:
-    return (area or "").strip() or "Dieter"
+    from core.studio_areas import canonical_area
+
+    return canonical_area(area, default="Dieter")
 
 
 def pipeline_for_area(area: str) -> AppPipeline | None:

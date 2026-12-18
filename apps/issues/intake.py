@@ -10,6 +10,8 @@ check and file claims), so that safety stays where it is enforced.
 import re
 from difflib import SequenceMatcher
 
+from core.studio_areas import area_lock_key
+
 from .store import Invalid
 
 APPROVAL_CLASSES = ("money", "delete", "looks")
@@ -147,7 +149,7 @@ def file_request(store, *, title, detail, area, source, create, add_to=None, new
     # new report wait for every unfinished one (including work blocked on a GPU or on Curtis). The filer passes
     # `after` (through the connector) when one report really needs another finished first.
     same_area = [r["id"] for r in store.reports("active")
-                 if str(r.get("area") or "").casefold() == str(area).casefold()]
+                 if area_lock_key(r.get("area")) == area_lock_key(area)]
 
     report_id = create()
     store.save_intake_metadata(report_id, source, str(new_anyway or "").strip(), str(parallel_ok or "").strip())
