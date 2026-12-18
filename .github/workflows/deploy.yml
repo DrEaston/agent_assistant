@@ -65,24 +65,42 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Decide whether Cloud Run needs a new revision
+        id: deploy-check
+        run: >-
+          python .github/scripts/should_deploy.py
+          --event "${{ github.event_name }}"
+          --before "${{ github.event.before }}"
+          --sha "$GITHUB_SHA"
+      - name: Explain skipped deployment
+        if: steps.deploy-check.outputs.deploy != 'true'
+        run: echo "Skipping Cloud Run deployment — ${{ steps.deploy-check.outputs.reason }}."
       - uses: google-github-actions/auth@v2
+        if: steps.deploy-check.outputs.deploy == 'true'
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.DEPLOYER }}
       - uses: google-github-actions/setup-gcloud@v2
+        if: steps.deploy-check.outputs.deploy == 'true'
       - name: Remember the live version (for undo)
+        if: steps.deploy-check.outputs.deploy == 'true'
         run: |
           gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" \
             --format "value(status.traffic[0].revisionName)" | tee previous_revision.txt
       - name: Deploy
+        if: steps.deploy-check.outputs.deploy == 'true'
         run: |
           gcloud run deploy "$SERVICE" --source . --region "$REGION" --project "$PROJECT_ID" --quiet \
             --update-labels "commit=${GITHUB_SHA::12}"
       - name: Put Dieter's clock on every 15 minutes
+        if: steps.deploy-check.outputs.deploy == 'true'
         run: |
           gcloud scheduler jobs update http dieter-notify-tick --project "$PROJECT_ID" --location "$REGION" \
             --schedule "*/15 * * * *" --time-zone "America/Phoenix"
       - name: Check it started
+        if: steps.deploy-check.outputs.deploy == 'true'
         run: |
           url=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format "value(status.url)")
           for i in 1 2 3 4 5 6; do

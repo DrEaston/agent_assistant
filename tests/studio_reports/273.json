@@ -1,0 +1,9 @@
+{
+  "report": 273,
+  "kind": "test",
+  "tests": [
+    "tests.test_studio_273_deploy_skip.Studio273DeploySkipTests.test_studio_273_docs_tests_and_markdown_only_skip_deploy",
+    "tests.test_studio_273_deploy_skip.Studio273DeploySkipTests.test_studio_273_application_or_workflow_change_deploys",
+    "tests.test_studio_273_deploy_skip.Studio273DeploySkipTests.test_studio_273_manual_and_uncertain_runs_deploy_fail_safe"
+  ]
+}
