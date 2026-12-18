@@ -14,6 +14,9 @@ import sys
 LEVELS = ("low", "normal", "high")
 
 HIGH_PATHS = (
+    (re.compile(r"^cloud_persistence\.py$"), "Cloud Storage persistence"),
+    (re.compile(r"^core/security/"), "security permissions"),
+    (re.compile(r"^approval_flow\.py$"), "approval flow"),
     (re.compile(r"^core/chat/"), "build and routing system (core/chat/)"),
     (re.compile(r"^core/connector/"), "connector authentication and authorization"),
     (re.compile(r"^core/coordination/pr_review(?:s|_connector)\.py$"), "independent review gate"),
@@ -66,10 +69,11 @@ def parse_diff(text):
     for line in str(text or "").splitlines():
         if line.startswith("diff --git "):
             match = re.match(r"diff --git a/(.+?) b/(.+)$", line)
-            current = match.group(2) if match else None
-            if current and current not in added:
-                paths.append(current)
-                added[current] = []
+            old_path, current = match.groups() if match else (None, None)
+            for path in (old_path, current):
+                if path and path not in added:
+                    paths.append(path)
+                    added[path] = []
         elif current and line.startswith("+") and not line.startswith("+++"):
             added[current].append(line[1:])
     return paths, added
