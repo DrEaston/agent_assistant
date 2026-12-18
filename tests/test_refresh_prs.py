@@ -10,18 +10,20 @@ spec.loader.exec_module(refresh_prs)
 
 def pull(number, state, labels=(), fork=False):
     return {"number": number, "mergeStateStatus": state, "isCrossRepository": fork,
-            "headRefName": f"chat-{number}-work", "labels": [{"name": name} for name in labels]}
+            "headRefName": f"chat-{number}-work", "headRefOid": "old-head",
+            "labels": [{"name": name} for name in labels]}
 
 
 class Recorder:
-    def __init__(self, fail_update=False):
+    def __init__(self, fail_update=False, heads=("refreshed-head",)):
         self.calls = []
         self.fail_update = fail_update
+        self.heads = iter(heads)
 
     def __call__(self, *args):
         self.calls.append(args)
         if args[:2] == ("pr", "view"):
-            return 0, "refreshed-head\n"
+            return 0, next(self.heads) + "\n"
         return (1 if self.fail_update and args[0] == "api" else 0), ""
 
 
@@ -35,6 +37,16 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(run.calls[2], ("workflow", "run", "risk-label.yml", "--ref", "main",
                                         "-f", "pr=5", "-f", "head_sha=refreshed-head"))
         self.assertEqual(run.calls[3], ("workflow", "run", "ci.yml", "--ref", "chat-5-work"))
+
+    def test_update_waits_until_pr_view_exposes_the_new_exact_head(self):
+        run = Recorder(heads=("old-head", "old-head", "new-head"))
+        pauses = []
+        self.assertEqual(refresh_prs.refresh([pull(5, "BEHIND")], run, can_run_ci=True,
+                                             pause=pauses.append), {"5": "update"})
+        views = [call for call in run.calls if call[:2] == ("pr", "view")]
+        self.assertEqual(len(views), 3)
+        self.assertEqual(pauses, [1, 1])
+        self.assertIn("head_sha=new-head", run.calls[-2])
 
     def test_clean_state_but_missing_main_is_updated(self):
         run = Recorder()
