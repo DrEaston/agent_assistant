@@ -3203,8 +3203,6 @@ class Builds:
                 builder = "codex"
             elif exec_provider == lanes.CLAUDE_DUET:
                 builder = "claude_duet"
-            elif exec_provider == lanes.CLAUDE:
-                builder = "claude_code"
             else:
                 builder = "claude_duet" if row.get("builder_lane") == "claude_duet" else (
                     "codex" if row["model"] == "codex" else "claude_code")
