@@ -14,6 +14,12 @@
     <a class="glance-pill" href="/apps/issues/now"><strong>Live</strong> Studio</a>
   </section>
 
+  {% if morning %}
+  <section aria-label="Morning review">
+    <a class="card list-row" href="/apps/issues/morning"><span class="grow"><span class="kicker">Morning review ready</span><span class="title">{{ morning.changes }} overnight change{{ "s" if morning.changes != 1 }}{% if morning.decisions %} · {{ morning.decisions }} decision{{ "s" if morning.decisions != 1 }}{% endif %}</span></span><span class="chev" aria-hidden="true">›</span></a>
+  </section>
+  {% endif %}
+
   <div class="cols">
     <div class="stack">
       {% if thanksgiving %}

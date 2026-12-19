@@ -165,6 +165,19 @@ def studio_home(request: Request, show: str = "active"):
                   questions=len(store().open_questions()))
 
 
+@router.get(BASE + "/morning")
+def studio_morning(request: Request):
+    admin(request)
+    return render("studio_morning.html", request, morning=store().morning_review(_user_id()))
+
+
+@router.post(BASE + "/morning/checked")
+def studio_morning_checked(request: Request, key: str = Form(...), version: str = Form(...)):
+    admin(request)
+    store().check_morning_prompt(_user_id(), key, version)
+    return RedirectResponse(url=BASE + "/morning", status_code=303)
+
+
 @router.get(BASE + "/new")
 def studio_new(request: Request, area: str = "", page: str = ""):
     admin(request)

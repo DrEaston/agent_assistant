@@ -5646,6 +5646,7 @@ def render_today_page(request: Request):
         last_workout=last[0] if last else None,
         playlist_drafts=_quietly("playlists", lambda: len(db.get_playlist_drafts()), 0),
         studio=_quietly("Studio", lambda: studio_routes.store().summary()) if current_user_is_admin(request) else None,
+        morning=_quietly("Morning review", lambda: studio_routes.store().morning_ready(get_current_user_id())) if current_user_is_admin(request) else None,
         logbook=_quietly("Logbook", lambda: logbook_connector.store().today()),
         media=_quietly("Media", lambda: media_connector.store().today()),
         training=_quietly("Trainer", lambda: (trainer_routes.catch_up(3), trainer_routes.today())[1]),

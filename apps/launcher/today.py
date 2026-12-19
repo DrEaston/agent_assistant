@@ -68,7 +68,7 @@ def short_date(value):
 
 def render(*, user_name, now, thanksgiving=None, planned_meals=(), shopping=None, todos=(), focus=None,
            last_workout=None, playlist_drafts=0, report_url=None, studio=None, logbook=None,
-           media=None, training=None, for_you=()):
+           media=None, training=None, for_you=(), morning=None):
     workout = None
     if last_workout:
         bits = [short_date(last_workout.get("started_at")), miles(last_workout.get("distance_meters"))]
@@ -94,6 +94,7 @@ def render(*, user_name, now, thanksgiving=None, planned_meals=(), shopping=None
         "media": media,
         # Everything waiting on him, from every app (core/notify): replaces the separate prompts that were here.
         "for_you": list(for_you or []),
+        "morning": morning if morning and morning.get("ready") else None,
         # Trainer (apps/trainer/plan.py): today's planned sessions, if any.
         "training": training if training and (training.get("lines") or training.get("coach_new")) else None,
         "page_url": "/",
