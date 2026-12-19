@@ -159,6 +159,13 @@ class ReplyTests(ProjectBuildTests):
         state = self.board.state(self.projects[0])
         self.assertEqual((state["waiting_on"], state["question"]), ("you", "Which one?"))
 
+    def test_studio_256_does_not_recreate_keep_action_wrappers(self):
+        pid = self.projects[0]
+        stable = self.db.add_recommended_action(pid, "Validate sprint-load warnings weekly")
+        self.answer(0)
+        self.finish({"add_actions": [f"Keep action #{stable} open until another warning day"]})
+        self.assertEqual([dict(a)["id"] for a in self.db.get_open_recommended_actions(pid)], [stable])
+
     def test_studio_093_reply_handoff_puts_action_in_for_you(self):
         self.answer(0)
         self.finish({"add_actions": ["Review the labels"], "waiting_on": "you"})

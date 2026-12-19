@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% from "ui.html" import page_header %}
+{% block title %}Capstone results · Dieter{% endblock %}
+{% block content %}
+{{ page_header("Capstone warning results", sub="Recovery warnings compared with answers recorded the next morning. Missing answers stay unknown.") }}
+{% if rows %}<div class="table-wrap"><table><thead><tr><th>Run</th><th>Warning</th><th>Next-day outcome</th></tr></thead><tbody>
+{% for row in rows %}<tr><td>{{ row.day }}</td><td>{{ row.reason }}</td><td>{{ row.outcome }}</td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p class="muted">No recovery warnings recorded yet.</p>{% endif %}
+{% endblock %}

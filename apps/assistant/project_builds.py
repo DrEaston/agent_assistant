@@ -39,6 +39,18 @@ def _clean(text, limit):
     return " ".join(str(text or "").split())[:limit]
 
 
+_KEEP_ACTION = re.compile(r"\bkeep\s+(?:recommended\s+)?action\s+#?(\d+)\s+open\b", re.IGNORECASE)
+
+
+def _is_action_wrapper(db, project_id, text):
+    """Do not turn a stable validation action into a fresh meta-action every run."""
+    match = _KEEP_ACTION.search(text)
+    if not match:
+        return False
+    row = db.get_recommended_action(int(match.group(1)))
+    return bool(row and int(dict(row).get("project_id") or 0) == int(project_id))
+
+
 def _log_outcome(db, project_id, reply, failed):
     """Close the decision log row for this project (core/executive). Never raises."""
     try:
@@ -74,7 +86,7 @@ def apply_reply(db, board, notify, project_id, reply, failed=False, source_build
             db.mark_recommended_action_complete(dict(found)["id"])
     for text in list(reply.get("add_actions") or [])[:10]:
         text = _clean(text, 300)
-        if text and not db.find_recommended_action(project_id, text):
+        if text and not _is_action_wrapper(db, project_id, text) and not db.find_recommended_action(project_id, text):
             db.add_recommended_action(project_id, text)
     question = _clean(reply.get("question"), 500)
     if question:

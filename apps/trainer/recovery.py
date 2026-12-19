@@ -17,7 +17,7 @@ import time
 from datetime import date, timedelta
 from urllib.parse import quote
 
-from . import clock, injuries, sessions, speed
+from . import clock, injuries, sessions, speed, sprint_load
 
 BIG_POINTS = 150
 BIG_WITHIN_DAYS = 2
@@ -83,6 +83,15 @@ def big_runs(db, user_id, today=None, races=None):
         if is_big(run.get("efforts") or [], run.get("points")):
             out.append(run)
     return out
+
+
+def warning_run_ids(db, user_id, today=None):
+    """Warning runs eligible for a next-morning question; never ask on the run day."""
+    today = today or clock.today()
+    since = today - timedelta(days=BIG_WITHIN_DAYS)
+    return {str(row["external_id"]) for row in sprint_load.rows(db, user_id, since=since.isoformat(),
+                                                                 until=(today - timedelta(days=1)).isoformat())
+            if row.get("recovery_warning")}
 
 
 def has_active_injury(db, user_id, today=None):
@@ -222,6 +231,21 @@ def check(db, notify, user_id, today=None, now=None, races=None):
     return None
 
 
+def warning_outcomes(db, user_id):
+    """Every warning and its next-day answer. Missing or late answers remain unknown."""
+    checkins = _checkins(ensure(db), user_id)
+    out = []
+    for row in sprint_load.rows(db, user_id):
+        if not row.get("recovery_warning"):
+            continue
+        run_id, run_day = str(row["external_id"]), date.fromisoformat(str(row["day"]))
+        answer = next((c for c in checkins if run_id in c["ids"] and c.get("answered_at") and
+                       date.fromtimestamp(c["answered_at"]) == run_day + timedelta(days=1)), None)
+        out.append({"day": run_day.isoformat(), "reason": row.get("warning_reason") or "Recovery warning",
+                    "outcome": (answer.get("read") or answer.get("answer") or "unknown") if answer else "unknown"})
+    return list(reversed(out))
+
+
 def _ask(db, conn, notify, user_id, trigger, run_ids, question, now):
     old = _open(conn, user_id)
     if old:  # a newer question replaces an unanswered older one
@@ -248,7 +272,7 @@ def save(db, notify, user_id, answer, read="", where=""):
     conn = ensure(db)
     now = time.time()
     row = _open(conn, user_id)
-    if row and now - row["asked_at"] < 4 * 86400:
+    if row:
         checkin_id = row["id"]
         conn.execute("UPDATE tr_recovery_checkins SET answered_at = ?, answer = ?, read = ?, sore_where = ? "
                      "WHERE id = ?", (now, answer, read, " ".join(str(where or "").split())[:200], checkin_id))
