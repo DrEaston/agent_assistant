@@ -112,7 +112,8 @@ jobs:
         if: steps.deploy-check.outputs.deploy == 'true'
         run: |
           for secret in dieter-codex-worker-token dieter-strava-client-secret dieter-spotify-client-secret; do
-            gcloud secrets versions describe latest --secret "$secret" --project "$PROJECT_ID" > /dev/null
+            gcloud secrets versions describe \
+              "projects/${PROJECT_ID}/secrets/${secret}/versions/latest" > /dev/null
           done
           gcloud run deploy "$SERVICE" --source . --region "$REGION" --project "$PROJECT_ID" --quiet \
             --service-account "$RUNTIME_SERVICE_ACCOUNT" \

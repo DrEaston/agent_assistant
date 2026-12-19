@@ -37,7 +37,14 @@ class DeployCloudRunTests(unittest.TestCase):
         removed = "DEMO_MODE,CODEX_WORKER_TOKEN,STRAVA_CLIENT_SECRET,SPOTIFY_CLIENT_SECRET"
         self.assertIn(f'--remove-env-vars "{removed}"', self.workflow)
         self.assertIn('"--set-env-vars", $envVars', self.script)
-        self.assertIn("secrets versions describe latest", self.workflow)
+        self.assertIn(
+            '"projects/${PROJECT_ID}/secrets/${secret}/versions/latest"',
+            self.workflow,
+        )
+        self.assertNotIn(
+            'secrets versions describe latest --secret "$secret"',
+            self.workflow,
+        )
         self.assertIn("secrets versions describe latest --secret $requiredSecret.Name", self.script)
 
     def test_production_never_inherits_demo_mode(self):
