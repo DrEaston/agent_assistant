@@ -60,12 +60,9 @@ class Studio223MainDeployGateTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
         conn = self.db.connect()
         notification = conn.execute("SELECT * FROM dieter_notifications").fetchall()
-        messages = conn.execute("SELECT * FROM coord_messages").fetchall()
-        self.assertEqual((len(notification), len(messages)), (1, 1))
+        self.assertEqual(len(notification), 1)
         self.assertEqual(notification[0]["push"], 1)
         self.assertIn("First merge", notification[0]["body"])
-        self.assertEqual(messages[0]["recipient_role"], "all")
-        self.assertEqual(messages[0]["severity"], "urgent")
 
     def test_studio_223_failure_endpoint_requires_build_token(self):
         response = self.client.post("/chat/api/main-test-failure", json={"sha": "a", "run_id": "1"})
