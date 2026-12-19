@@ -400,8 +400,7 @@ def _tick_chain(user_id):
 
 for _app, _tick in (("chain", _tick_chain), ("trainer", trainer_routes.tick), ("assistant", _tick_todos),
                      ("kitchen", _tick_meal_plan), ("studio", _tick_merges),
-                     ("now", studio_routes.tick), ("usage", assistant_routes.usage_tick),
-                     ("social", social_routes.tick)):
+                     ("now", studio_routes.tick), ("social", social_routes.tick)):
     notify_store.add_tick(_app, _tick)
 notify_store.add_clock_tick("coros", trainer_routes.coros_clock_tick)
 # "Ready to merge" shows only while the change is still waiting: merged or closed ones leave before he sees the list
@@ -805,7 +804,6 @@ async def load_authenticated_user(request: Request, call_next):
         "/dashboard",
         "/mcp",  # Claude's connector: checks its own bearer token
         "/api/projects/activity",  # the git hooks on his PC: a device token (apps/assistant/repos.py)
-        "/api/usage/snapshots",  # the PC usage helper: the same revocable device token
         "/media/api/",  # Claude Code's picture upload: checks its own bearer token too
         "/oauth/",  # its sign-in; /oauth/authorize sends people to /login itself
         "/.well-known/oauth-",

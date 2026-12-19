@@ -417,22 +417,15 @@ def build_read(build_id: int, x_dieter_build: str = Header(""), x_dieter_worker:
 @router.post("/chat/api/builds/{build_id}/token-usage")
 def build_token_usage(build_id: int, payload: dict = Body(default={}), x_dieter_build: str = Header(""),
                       x_dieter_worker: str = Header(""), x_dieter_attempt: str = Header("")):
-    """Narrow, authenticated ingestion of cumulative provider counters; never accepts logs or text."""
+    """Retired token-usage ingestion endpoint (kept as no-op for older worker scripts)."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
     lost = _lost(build_id, payload, x_dieter_worker, x_dieter_attempt)
     if lost:
         return lost
-    payload = {k: v for k, v in payload.items() if k not in ("worker_id", "attempt")} if isinstance(payload, dict) else payload
-    build = builds()._row(build_id)
-    if not build:
+    if not builds()._row(build_id):
         return JSONResponse({"error": "No such build."}, status_code=404)
-    from core.usage_monitor import InvalidSnapshot, UsageMonitor
-    try:
-        saved = UsageMonitor(_setup["db"]).record_build_usage(build["user_id"], build_id, payload)
-    except InvalidSnapshot as exc:
-        return JSONResponse({"error": str(exc)}, status_code=422)
-    return {"ok": True, "usage_id": saved["id"]}
+    return {"ok": True, "retired": True}
 
 
 def _apply_project_reply(build, project):

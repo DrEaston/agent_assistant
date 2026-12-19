@@ -43,14 +43,12 @@ class Studio243RunnerPauseTests(unittest.TestCase):
         self.builds.set_setting(1, "paused_until", time.time() + 300)
         manual = time.time() + 600
         self.builds.change_runner_pause(1, "claude", "set", "manual", "test", "reason", "test", manual)
-        with mock.patch.object(self.builds, "claude_capacity",
-                               return_value={"allowed": False, "reason": "personal reserve"}):
-            result = connector.runner_pause({"runner": "claude", "action": "clear", "pause_kind": "local",
-                                             "reason": "fresh quota contradicts stale hold", "source": "usage readback",
-                                             "authorized": True})
+        result = connector.runner_pause({"runner": "claude", "action": "clear", "pause_kind": "local",
+                                         "reason": "stale local hold", "source": "admin check",
+                                         "authorized": True})
         self.assertIsNone(result["local_hold_until"])
         self.assertAlmostEqual(manual, result["paused_until"], delta=1)
-        self.assertEqual("personal reserve", result["other_gates"][0]["reason"])
+        self.assertEqual([], result["other_gates"])
 
     def test_studio_243_mutation_requires_explicit_authorization(self):
         with self.assertRaisesRegex(ToolError, "explicitly asks"):

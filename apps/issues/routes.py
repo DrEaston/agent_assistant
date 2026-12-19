@@ -707,7 +707,7 @@ def studio_now(request: Request):
     return render("studio_now.html", request, title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
                   always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
                   codex_slots=_codex_slots(builds, user),
-                  usage_records=_usage_records(builds, user), incidents=_incidents(user))
+                  lanes=_lanes_status(builds, user), incidents=_incidents(user))
 
 
 def _incidents(user):
@@ -715,14 +715,55 @@ def _incidents(user):
     return []
 
 
-def _usage_records(builds, user):
-    """Allowances and runners (Studio #216), with the settings today's scheduler still reads."""
+def _lanes_status(builds, user):
+    """Clean multi-lane status for the Deeter Queue: active/paused state per lane."""
+    import time as _time
+    from core.chat import lanes as chat_lanes
+    now = _time.time()
+    running = builds.running(user)
+    out = []
+    for key in (chat_lanes.CODEX, chat_lanes.CLAUDE, chat_lanes.ANTIGRAVITY):
+        paused_until = builds.provider_paused_until(user, key)
+        active = sum(1 for b in running if (b.get("builder_lane") or b.get("model")) == key)
+        if key == chat_lanes.CODEX:
+            detail = "Online on PC" if builds.codex_alive(user) else "PC worker offline"
+            slots = builds.codex_slots_setting(user)
+        elif key == chat_lanes.ANTIGRAVITY:
+            detail = "Pulls assigned or unassigned queue items"
+            slots = 2
+        else:
+            detail = "Always on" if builds.always_on(user)["on"] else "Manual start"
+            slots = 1
+        out.append({
+            "key": key,
+            "label": chat_lanes.label(key),
+            "paused": bool(paused_until and paused_until > now),
+            "active": active,
+            "slots": slots,
+            "detail": detail,
+        })
+    return out
+
+
+@router.post(NOW + "/lane-pause")
+def studio_lane_pause(request: Request, runner: str = Form(...), action: str = Form("set"), hours: int = Form(12)):
+    """One-click pause or resume for any lane (claude, codex, antigravity)."""
+    import time as _time
+    admin(request)
+    from core.chat import routes as chat_routes
+    user = _user_id()
+    builds = chat_routes.builds()
     try:
-        from core.usage_monitor import UsageMonitor, UsageRecords
-        return UsageRecords(_state["db"]).view(user, builds=builds, monitor=UsageMonitor(_state["db"]))
-    except Exception as exc:  # never hides the rest of Now
-        print(f"Warning: the Now screen couldn't load allowances: {exc!r}")
-        return None
+        if action == "clear":
+            builds.change_runner_pause(user, runner, "clear", "manual", "curtis", "Resumed from Queue", "web")
+            builds.change_runner_pause(user, runner, "clear", "local", "curtis", "Resumed from Queue", "web")
+        else:
+            expires = _time.time() + max(1, min(int(hours or 12), 168)) * 3600
+            builds.change_runner_pause(user, runner, "set", "manual", "curtis", "Paused from Queue", "web",
+                                       expires_at=expires)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url=NOW, status_code=303)
 
 
 def _codex_slots(builds, user):

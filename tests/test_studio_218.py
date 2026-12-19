@@ -1,17 +1,17 @@
-"""Studio #218: one provider-keyed claim, renew, finish path for every runner."""
+"""Studio #218: one provider-keyed claim, renew, finish path for every runner (including Antigravity)."""
 
-import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from apps.issues import connector
+from core.chat import lanes
 from core.chat import routes as chat_routes
 from core.chat.builds import Builds
 from core.chat.store import ChatStore
-from core.usage_monitor.records import UsageRecords
 from database import Database, reset_current_user_id, set_current_user_id
 
 
@@ -25,14 +25,6 @@ class Studio218RunnerPathTests(unittest.TestCase):
         self.saved_routes_state = dict(chat_routes._setup)
         chat_routes._setup["db"] = self.db
         chat_routes._setup["dispatch"] = lambda *_: None
-        records = UsageRecords(self.db)
-        records.providers(1)
-        provider = {"key": "test", "label": "Test runner", "gets_work": "claims", "slots": 1,
-                    "capabilities": ["dieter_repo"], "draws_on": [], "switch": "on"}
-        self.db.connect().execute(
-            "INSERT OR REPLACE INTO usage_providers (user_id,key,label,record,updated_at) VALUES (1,?,?,?,1)",
-            ("test", "Test runner", json.dumps(provider)))
-        self.db._commit()
 
     def tearDown(self):
         chat_routes._setup.clear()
@@ -42,26 +34,37 @@ class Studio218RunnerPathTests(unittest.TestCase):
             self.db.conn.close()
         self.tmp.cleanup()
 
-    def queued(self):
+    def queued(self, lane=lanes.ANTIGRAVITY):
         build = self.builds.start(self.builds.chats.create("runner test")["id"], "work")
-        self.builds._set(build["id"], status="queued", builder_lane="test")
+        self.builds._set(build["id"], status="queued", builder_lane=lane)
         return self.builds._row(build["id"])
 
     def test_studio_218_any_configured_provider_claims_renews_and_is_fenced(self):
         build = self.queued()
-        claimed = self.builds.runner_claim("test", "worker-1", "test-model")
+        claimed = self.builds.runner_claim(lanes.ANTIGRAVITY, "worker-1", "gemini")
         self.assertEqual(claimed["id"], build["id"])
-        self.assertTrue(self.builds.runner_renew("test", build["id"], claimed["lease_token"], "worker-1"))
-        self.assertFalse(self.builds.runner_renew("test", build["id"], "wrong", "worker-1"))
-        self.assertFalse(self.builds.runner_renew("test", build["id"], claimed["lease_token"], "worker-2"))
+        self.assertTrue(self.builds.runner_renew(lanes.ANTIGRAVITY, build["id"], claimed["lease_token"], "worker-1"))
+        self.assertFalse(self.builds.runner_renew(lanes.ANTIGRAVITY, build["id"], "wrong", "worker-1"))
+        self.assertFalse(self.builds.runner_renew(lanes.ANTIGRAVITY, build["id"], claimed["lease_token"], "worker-2"))
+
+    def test_antigravity_claims_unassigned_queue_items_and_respects_pause(self):
+        build = self.queued(lane="")
+        self.builds.change_runner_pause(1, lanes.ANTIGRAVITY, "set", "manual", "curtis", "pause", "web",
+                                        expires_at=time.time() + 3600)
+        self.assertIsNone(self.builds.runner_claim(lanes.ANTIGRAVITY, "ag-1"))
+        self.builds.change_runner_pause(1, lanes.ANTIGRAVITY, "clear", "manual", "curtis", "resume", "web")
+        claimed = self.builds.runner_claim(lanes.ANTIGRAVITY, "ag-1", "antigravity")
+        self.assertEqual(claimed["id"], build["id"])
+        self.assertEqual(claimed["builder_lane"], lanes.ANTIGRAVITY)
 
     def test_studio_218_provider_slot_limit_is_rechecked_for_each_claim(self):
         first = self.queued()
         second = self.queued()
-        claimed = self.builds.runner_claim("test", "worker-1", "test-model")
-        self.assertEqual(claimed["id"], first["id"])
-        self.assertIsNone(self.builds.runner_claim("test", "worker-2", "test-model"))
-        self.assertEqual(self.builds._row(second["id"])["status"], "queued")
+        third = self.queued()
+        self.assertEqual(self.builds.runner_claim(lanes.ANTIGRAVITY, "worker-1")["id"], first["id"])
+        self.assertEqual(self.builds.runner_claim(lanes.ANTIGRAVITY, "worker-2")["id"], second["id"])
+        self.assertIsNone(self.builds.runner_claim(lanes.ANTIGRAVITY, "worker-3"))
+        self.assertEqual(self.builds._row(third["id"])["status"], "queued")
 
     def test_studio_218_collision_gate_blocks_overlapping_claim(self):
         first = self.queued()
@@ -70,11 +73,11 @@ class Studio218RunnerPathTests(unittest.TestCase):
                                     (first["chat_id"], second["id"]))
         self.builds._set(first["id"], status="working", claimed_by_worker="other",
                          lease_token="other-attempt", lease_until=10**12)
-        self.assertIsNone(self.builds.runner_claim("test", "worker-2"))
+        self.assertIsNone(self.builds.runner_claim(lanes.ANTIGRAVITY, "worker-2"))
         self.assertEqual(self.builds._row(second["id"])["status"], "queued")
 
     def test_studio_218_codex_attempt_renews_and_finishes_with_authentic_identity(self):
-        build = self.queued()
+        build = self.queued(lane=lanes.CODEX)
         self.builds._set(build["id"], builder_lane="codex", model="codex", status="working",
                          claimed_by_worker="slot-1", lease_token="attempt-1", lease_until=10**12)
         with mock.patch.object(connector, "_admin"), mock.patch.object(connector, "_duet_builds",
@@ -94,25 +97,24 @@ class Studio218RunnerPathTests(unittest.TestCase):
         build = self.queued()
         self.builds._set(build["id"], status="working", claimed_by_worker="worker-1",
                          lease_token="expired", lease_until=1)
-        self.assertFalse(self.builds.runner_renew("test", build["id"], "expired", "worker-1"))
+        self.assertFalse(self.builds.runner_renew(lanes.ANTIGRAVITY, build["id"], "expired", "worker-1"))
         with mock.patch.object(connector, "_admin"), mock.patch.object(connector, "_duet_builds",
                                                                       return_value=self.builds):
             with self.assertRaises(connector.ToolError):
-                connector.runner_finish({"provider": "test", "build_id": build["id"],
+                connector.runner_finish({"provider": lanes.ANTIGRAVITY, "build_id": build["id"],
                                          "lease_token": "expired", "worker_id": "worker-1", "result": {}})
 
     def test_studio_218_dispatched_provider_cannot_claim(self):
-        build = self.queued()
-        self.builds._set(build["id"], builder_lane="claude")
+        build = self.queued(lane="claude")
         self.assertIsNone(self.builds.runner_claim("claude", "worker-1"))
         self.assertEqual(self.builds._row(build["id"])["status"], "queued")
 
     def test_studio_218_capability_release_is_not_offered_to_same_provider(self):
         build = self.queued()
-        claimed = self.builds.runner_claim("test", "worker-1")
-        self.assertTrue(self.builds.runner_release("test", build["id"], claimed["lease_token"], "worker-1",
-                                                  "needs the laptop", capability=True))
-        self.assertIsNone(self.builds.runner_claim("test", "worker-2"))
+        claimed = self.builds.runner_claim(lanes.ANTIGRAVITY, "worker-1")
+        self.assertTrue(self.builds.runner_release(lanes.ANTIGRAVITY, build["id"], claimed["lease_token"], "worker-1",
+                                                   "needs the laptop", capability=True))
+        self.assertIsNone(self.builds.runner_claim(lanes.ANTIGRAVITY, "worker-2"))
 
     def test_studio_218_duet_tools_remain_aliases_to_shared_lease(self):
         with mock.patch.object(connector, "_admin"), mock.patch.object(connector, "_duet_builds",

@@ -12,7 +12,6 @@ from apps.issues.store import StudioStore
 from core.chat import lanes
 from core.chat.builds import Builds
 from core.chat.store import ChatStore
-from core.usage_monitor import UsageMonitor
 from database import Database, reset_current_user_id, set_current_user_id
 
 # A synthetic stand-in for the constraints paragraph an assistant repeated on every request in one batch.
@@ -168,18 +167,13 @@ class Studio167DuetReachTests(unittest.TestCase):
         return cur.lastrowid
 
     def test_studio_167_filed_request_beside_unfinished_area_work_reaches_duet(self):
-        now = time.time()
-        UsageMonitor(self.db).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "connector_agent", "product": "claude_duet",
-            "usage_kind": "credit_spend", "product_pool": "Claude Duet credit", "period_kind": "credits",
-            "spend_amount": 2, "currency": "USD", "availability": "current", "observed_at": now,
-            "reset_at": now + 86400})
         # Unfinished Assistant work that is not running (as when it waits on a GPU).
         self.add("Research roadmap waiting on a GPU", "Long-running research", "Assistant")
         title = "[ChatGPT] " + BATCH[2][0]
         detail = templated(*BATCH[2][1:])
         filed = intake.file_request(self.studio, title=title, detail=detail, area="Assistant", source="chatgpt",
                                     create=lambda: self.add(title, detail, "Assistant"))
+        self.studio.set_builder_lane(filed["report_id"], lanes.CLAUDE_DUET)
         ready = [{"id": r["id"], "area": r["area"]} for r in self.studio.reports("active")
                  if r["id"] == filed["report_id"] and not r["blocked_by"]]
         self.assertEqual([r["id"] for r in ready], [filed["report_id"]])

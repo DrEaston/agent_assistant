@@ -240,8 +240,20 @@ def runner_claim(args):
     _admin()
     provider = str(args.get("provider") or "").strip()
     worker_id = str(args.get("worker_id") or "").strip()
-    build = _duet_builds().runner_claim(provider, worker_id, str(args.get("model") or ""),
-                                        args.get("capabilities") if isinstance(args.get("capabilities"), dict) else {})
+    model = str(args.get("model") or "")
+    caps = args.get("capabilities") if isinstance(args.get("capabilities"), dict) else {}
+    builds = _duet_builds()
+    build = builds.runner_claim(provider, worker_id, model, caps)
+    if not build and provider and worker_id and builds.provider(get_current_user_id(), provider):
+        for report in routes.ready_reports():
+            pinned = builds.pinned_lane(report["id"])
+            if pinned and pinned != provider:
+                continue
+            if builds.report_eligible(report["id"]):
+                routes.start_report(report["id"])
+                build = builds.runner_claim(provider, worker_id, model, caps)
+                if build:
+                    break
     return ({"claimed": True, "provider": provider, **_duet_packet(build)} if build else
             {"claimed": False, "provider": provider, "message": "No eligible work is ready."})
 

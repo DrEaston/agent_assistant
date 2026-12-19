@@ -10,7 +10,6 @@ from unittest import mock
 
 from core.chat import builds as chat_builds
 from core.chat.store import ChatStore
-from core.usage_monitor import UsageMonitor
 from database import Database, reset_current_user_id, set_current_user_id
 
 
@@ -26,15 +25,6 @@ class AlwaysOnTests(unittest.TestCase):
         self.chats = ChatStore(self.db)
         self.dispatched = []
         self.builds = chat_builds.Builds(self.db, self.chats, dispatch=self.dispatched.append, pr_state=lambda w: "open")
-        now = time.time()
-        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
-            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
-            "remaining_percent": 100, "reset_at": now + 7 * 86400})
-        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
-            "usage_kind": "allowance", "period_kind": "rolling", "product_pool": "Claude Code",
-            "remaining_percent": 100, "reset_at": now + 5 * 3600})
         self.log, self.areas = [], {}
 
     def tearDown(self):
