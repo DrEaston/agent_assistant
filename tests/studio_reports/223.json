@@ -1,9 +1,0 @@
-{
-  "report": 223,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_223.Studio223MainDeployGateTests.test_studio_223_deploy_waits_for_main_tests",
-    "tests.test_studio_223.Studio223MainDeployGateTests.test_studio_223_failure_push_and_agent_escalation_are_deduplicated",
-    "tests.test_studio_223.Studio223MainDeployGateTests.test_studio_223_failure_endpoint_requires_build_token"
-  ]
-}

@@ -111,9 +111,11 @@ class WaitingStateTests(unittest.TestCase):
         self.assertTrue(self.builds._report_done(prerequisite))
 
     def _stopped_with_pr(self, report, outcome, verdict):
-        from core.coordination import pr_reviews
         conn = self.db.connect()
-        conn.executescript(pr_reviews.SCHEMA)
+        conn.executescript(
+            "CREATE TABLE IF NOT EXISTS dieter_pr_risk (pr INTEGER, head_sha TEXT, risk TEXT, created_at REAL);"
+            "CREATE TABLE IF NOT EXISTS dieter_pr_reviews (pr INTEGER, head_sha TEXT, reviewer_role TEXT, verdict TEXT, created_at REAL);"
+        )
         build = self.start(report)
         self.builds._set(build["id"], status="stopped", outcome=outcome, pull_request=584)
         conn.execute("INSERT INTO dieter_pr_risk (pr, head_sha, risk, created_at) VALUES (584, 'abc1234', 'high', ?)",

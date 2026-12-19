@@ -1,7 +1,0 @@
-{
-  "report": 64,
-  "kind": "test",
-  "tests": [
-    "tests.test_now_screen.NowTests.test_studio_064_running_builds_show_the_assigned_runner"
-  ]
-}

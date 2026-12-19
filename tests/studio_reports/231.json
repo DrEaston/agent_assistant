@@ -1,7 +1,0 @@
-{
-  "report": 231,
-  "kind": "test",
-  "tests": [
-    "tests.test_held_merges.HeldMergeTests.test_studio_231_sync_closes_merged_ordinary_ready_to_merge_item"
-  ]
-}

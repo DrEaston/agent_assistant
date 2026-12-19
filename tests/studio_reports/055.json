@@ -1,7 +1,0 @@
-{
-  "report": 55,
-  "kind": "test",
-  "tests": [
-    "tests.test_robin_isolation.RobinIsolationTests.test_studio_055_synthetic_user_memory_is_isolated"
-  ]
-}

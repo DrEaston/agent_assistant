@@ -1,7 +1,0 @@
-{
-  "report": 10,
-  "kind": "test",
-  "tests": [
-    "tests.test_trainer_coach.CoachStoreTests.test_studio_010_only_a_linked_coach_can_send_and_either_side_can_stop"
-  ]
-}

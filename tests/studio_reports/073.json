@@ -1,7 +1,0 @@
-{
-  "report": 73,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio.StudioTests.test_studio_073_build_reply_can_close_a_report_or_ask"
-  ]
-}

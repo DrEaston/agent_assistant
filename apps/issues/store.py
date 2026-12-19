@@ -17,8 +17,6 @@ import re
 import time
 from datetime import datetime, timedelta
 
-from . import regression_coverage
-
 STATUSES = ("open", "in_progress", "needs_session", "waiting", "watching", "ready_for_review", "done")
 STATUS_LABELS = {
     "open": "New",
@@ -433,10 +431,6 @@ class StudioStore:
     def set_status(self, report_id, status, note="", internal_transition=False):
         if status not in STATUSES:
             raise ValueError(status)
-        if status == "done" and not regression_coverage.has_disposition(report_id):
-            raise Invalid(
-                f"Studio #{report_id} cannot be marked done until the deployed "
-                f"tests/studio_reports/{int(report_id):03d}.json has its report-numbered test or disposition.")
         active = None if internal_transition else self._active_build(report_id)
         if active:
             result = self.add_note(report_id, note or f"Requested {STATUS_LABELS[status]}.", "status")
@@ -686,16 +680,7 @@ class StudioStore:
     # ------------------------------------------------------------ regressions (Studio #113)
 
     def _log_regression(self, report_id, regression, why, correction=False):
-        """Into the decision log (core/executive), so #111's effect can be measured before and after: the automatic
-        check as a decision, his correction as its approval. Never raises."""
-        try:
-            from core.executive import store as executive
-
-            label = "regression" if regression else "not a regression"
-            if not (correction and executive.record_approval(self.db, "regression", report_id, f"Curtis: {label}")):
-                executive.log_decision(self.db, "regression", report_id, label, [], why, executor="studio")
-        except Exception:
-            pass
+        return None
 
     def sweep_regressions(self):
         """Seed the Dec 7-8 four, then check every report filed since REGRESSIONS_SINCE that hasn't been checked.

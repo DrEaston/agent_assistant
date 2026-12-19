@@ -14,7 +14,6 @@ from fastapi import APIRouter, Body, Header, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from core import ui
-from core.coordination.pr_reviews import PRReviews
 from database import get_current_user_id
 
 from . import builds as chat_builds
@@ -355,74 +354,6 @@ def runner_probe(provider: str, x_dieter_build: str = Header("")):
     return {"ok": True, "slots_setting": builds().codex_slots_wanted(), "dry_run_claim": True}
 
 
-REVIEW_ROLES = {"openai": "codex", "codex": "codex", "anthropic": "claude"}
-REVIEW_SHARE_WINDOW = 7 * 24 * 3600  # the weekly allowance the 10% review share is measured against
-
-
-def _review_allowance(role):
-    """The provider's allowance readback for its review lane. Unknown for a provider without one, so it fails
-    closed; the review share is measured from what reviews actually used, never assumed to be 0."""
-    summary = builds().codex_allowance_summary(get_current_user_id()) if role == "codex" else {}
-    used = PRReviews(_setup["db"]).review_used_percent(role, time.time() - REVIEW_SHARE_WINDOW)
-    return {"availability": "current" if summary.get("current") else "unknown",
-            "remaining_percent": summary.get("remaining"),
-            "reserve_percent": summary.get("effective_reserve"),
-            "observed_at": summary.get("observed_at"),  # a review's usage counts only from a newer reading
-            "review_used_percent": used}
-
-
-def _review_role(provider, x_dieter_build):
-    if not chat_builds.token_ok(x_dieter_build):
-        return None, JSONResponse({"error": "Not allowed."}, status_code=401)
-    role = REVIEW_ROLES.get(provider)
-    if not role:
-        return None, JSONResponse({"error": "Unknown review provider."}, status_code=404)
-    return role, None
-
-
-@router.post("/chat/api/runners/{provider}/reviews/claim")
-def reviewer_claim(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
-    """A provider's independent review lane; it is deliberately separate from runner_work and coding slots."""
-    role, refused = _review_role(provider, x_dieter_build)
-    if refused:
-        return refused
-    from core.coordination.pr_review_connector import _author_providers
-
-    return PRReviews(_setup["db"]).claim(role, body.get("worker_id"), _review_allowance(role),
-                                         authors=_author_providers)
-
-
-@router.post("/chat/api/runners/{provider}/reviews/renew")
-def reviewer_renew(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
-    """Keep an owned review lease alive while the review agent runs (Studio #224, review 71)."""
-    role, refused = _review_role(provider, x_dieter_build)
-    if refused:
-        return refused
-    return {"renewed": PRReviews(_setup["db"]).renew(role, body.get("pr"), body.get("head_sha"),
-                                                     body.get("worker_id"), body.get("lease_token"))}
-
-
-@router.post("/chat/api/runners/{provider}/reviews/finish")
-def reviewer_finish(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
-    """The review agent exited cleanly: it counts only if a review of that exact head was recorded."""
-    role, refused = _review_role(provider, x_dieter_build)
-    if refused:
-        return refused
-    return PRReviews(_setup["db"]).finish(role, body.get("pr"), body.get("head_sha"), body.get("worker_id"),
-                                          body.get("lease_token"), _review_allowance(role))
-
-
-@router.post("/chat/api/runners/{provider}/reviews/release")
-def reviewer_release(provider: str, body: dict = Body(default={}), x_dieter_build: str = Header("")):
-    role, refused = _review_role(provider, x_dieter_build)
-    if refused:
-        return refused
-    released = PRReviews(_setup["db"]).release(role, body.get("pr"), body.get("head_sha"),
-                                                body.get("worker_id"), body.get("lease_token"),
-                                                body.get("error") or "", _review_allowance(role))
-    return {"released": released}
-
-
 @router.post("/chat/api/codex/probe")
 def codex_probe(x_dieter_build: str = Header("")):
     """A freshly installed PC worker checks it can reach Dieter before it replaces the old one (Studio #200). Unlike a
@@ -448,7 +379,6 @@ def main_test_failure(payload: dict = Body(default={}), x_dieter_build: str = He
     conn = _setup["db"].connect()
     users = [row[0] for row in conn.execute("SELECT id FROM users WHERE role = 'admin'").fetchall()]
     from database import reset_current_user_id, set_current_user_id
-    from core.coordination.store import CoordinationStore
     from core.notify import routes as notify_routes
     for user_id in users:
         token = set_current_user_id(user_id)
@@ -457,70 +387,9 @@ def main_test_failure(payload: dict = Body(default={}), x_dieter_build: str = He
             notify_routes.store().post(user_id, "studio", key, "Main tests failed; deploy held",
                                        url=f"https://github.com/DrEaston/agent_assistant/actions/runs/{run_id}",
                                        body=body, kind="build-failure", push=True)
-            CoordinationStore(_setup["db"]).post(
-                "codex", "all", "escalation", "Main tests failed; deploy held", body=body,
-                severity="urgent", evidence=[f"https://github.com/DrEaston/agent_assistant/actions/runs/{run_id}"],
-                related_report_id=223, dedup_key=key, sender_id="deploy-gate")
         finally:
             reset_current_user_id(token)
     return {"ok": True, "notified": len(users)}
-
-
-@router.post("/chat/api/pr-merge-check")
-def pr_merge_check(payload: dict = Body(default={}), x_dieter_build: str = Header("")):
-    """May this pull request's head commit merge? (Studio #224, docs/merge_risk_plan.md). The automerge workflow sends
-    the risk from .github/scripts/merge_risk.py; low and normal merge on green, high needs a passing independent
-    review of that exact commit. A high one waiting 30 minutes for review goes to Curtis once."""
-    if not chat_builds.token_ok(x_dieter_build):
-        return JSONResponse({"error": "Not allowed."}, status_code=401)
-    from core.coordination.pr_reviews import PRReviews, PROVIDERS
-    from core.coordination.pr_review_connector import pr_commit_provider
-    from core.coordination.store import Invalid
-    reasons = payload.get("reasons") if isinstance(payload.get("reasons"), list) else []
-    try:
-        reviews = PRReviews(_setup["db"])
-        result = reviews.check(
-            payload.get("pr"), payload.get("head_sha"), payload.get("risk"), reasons,
-            payload.get("diff_fingerprint"), payload.get("parents"))
-        role = str(payload.get("builder_role") or "").strip().lower()
-        if role in ("claude", "codex"):
-            provider = pr_commit_provider(payload.get("pr"), payload.get("head_sha"))
-            if provider == PROVIDERS[role]:
-                builder = reviews.register_builder(payload.get("pr"), payload.get("head_sha"), role,
-                                                   "risk-gate-linked-author", result.get("report_id"), provider)
-                reviews.record_provenance(payload.get("pr"), payload.get("head_sha"), provider,
-                                          builder["builder_lane"], "risk-gate-linked-author",
-                                          {"kind": "linked_author", "url": ""})
-                result = reviews.check(
-                    payload.get("pr"), payload.get("head_sha"), payload.get("risk"), reasons,
-                    payload.get("diff_fingerprint"), payload.get("parents"))
-    except Invalid as exc:
-        return JSONResponse({"error": str(exc)}, status_code=422)
-    if result["overdue"]:
-        _review_overdue(result)
-    return result
-
-
-def _review_overdue(result):
-    """One agent escalation per head commit after 30 minutes; missed reviews never become Curtis's task."""
-    pr, sha = result["pr"], result["head_sha"]
-    url = f"https://github.com/DrEaston/agent_assistant/pull/{pr}"
-    body = (f"Pull request #{pr} is high risk ({'; '.join(result['reasons'])[:300]}) and has waited 30 minutes for an "
-            "independent review. It won't merge by itself.")
-    conn = _setup["db"].connect()
-    users = [row[0] for row in conn.execute("SELECT id FROM users WHERE role = 'admin'").fetchall()]
-    from database import reset_current_user_id, set_current_user_id
-    from core.coordination.store import CoordinationStore
-    for user_id in users:
-        token = set_current_user_id(user_id)
-        try:
-            key = f"pr-review-overdue:{pr}:{sha}"
-            CoordinationStore(_setup["db"]).post(
-                "claude", "all", "escalation", f"Pull request #{pr} waits for independent review", body=body,
-                severity="high", evidence=[url], related_report_id=result.get("report_id"), dedup_key=key,
-                sender_id="merge-check")
-        finally:
-            reset_current_user_id(token)
 
 
 def _lost(build_id, body=None, worker="", attempt=""):
@@ -548,22 +417,15 @@ def build_read(build_id: int, x_dieter_build: str = Header(""), x_dieter_worker:
 @router.post("/chat/api/builds/{build_id}/token-usage")
 def build_token_usage(build_id: int, payload: dict = Body(default={}), x_dieter_build: str = Header(""),
                       x_dieter_worker: str = Header(""), x_dieter_attempt: str = Header("")):
-    """Narrow, authenticated ingestion of cumulative provider counters; never accepts logs or text."""
+    """Retired token-usage ingestion endpoint (kept as no-op for older worker scripts)."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
     lost = _lost(build_id, payload, x_dieter_worker, x_dieter_attempt)
     if lost:
         return lost
-    payload = {k: v for k, v in payload.items() if k not in ("worker_id", "attempt")} if isinstance(payload, dict) else payload
-    build = builds()._row(build_id)
-    if not build:
+    if not builds()._row(build_id):
         return JSONResponse({"error": "No such build."}, status_code=404)
-    from core.usage_monitor import InvalidSnapshot, UsageMonitor
-    try:
-        saved = UsageMonitor(_setup["db"]).record_build_usage(build["user_id"], build_id, payload)
-    except InvalidSnapshot as exc:
-        return JSONResponse({"error": str(exc)}, status_code=422)
-    return {"ok": True, "usage_id": saved["id"]}
+    return {"ok": True, "retired": True}
 
 
 def _apply_project_reply(build, project):
@@ -591,23 +453,6 @@ def _apply_project_reply(build, project):
         reset_current_user_id(token)
 
 
-def _log_report_outcome(build, failed, has_pr):
-    """Close the decision log row for this report's build (core/executive). Never raises."""
-    from database import reset_current_user_id, set_current_user_id
-
-    token = set_current_user_id(build["user_id"])
-    try:
-        from core.executive import store as executive
-
-        executive.record_outcome(_setup["db"], "report", build["report_id"],
-                                 "failed" if failed else ("pull_request" if has_pr else "finished"),
-                                 "build didn't finish" if failed else "", build["id"])
-    except Exception:
-        pass
-    finally:
-        reset_current_user_id(token)
-
-
 def _apply_report_reply(build, reply):
     """A build started from a Studio report replied: leave its result (pull request, what changed, next step) as a
     note on that report, so the report shows it without opening the chat. Never raises."""
@@ -616,7 +461,6 @@ def _apply_report_reply(build, reply):
 
         text = " ".join(str(reply or "").split())
         failed = build["status"] == "failed"
-        _log_report_outcome(build, failed, bool(build.get("pull_request")))
         if not text:
             return
         pr = build.get("pull_request")
@@ -664,7 +508,6 @@ def _merge_report(build, merge_into, text):
         store.merge_duplicate(source["id"], target_id, carried, build_id=build["id"])
         builds()._set(build["id"], nothing_built=1, outcome="merged_duplicate",
                       report_state=builds().report_state(source["id"], build["user_id"]))
-        _log_report_outcome(build, False, False)
         return True
     except Exception as exc:
         _log("merge duplicate report", exc)
@@ -848,12 +691,6 @@ def sweep_idle(user_id):
                 projects, _held = project_builds.without_studio_work(projects, open_ids)
             except Exception as exc:
                 _log("always on (project and report dedupe)", exc)
-            try:  # Studio #203 phase 4: non-code projects get research tasks, not builds
-                from core.coordination import research_connector
-
-                project_builds.file_research_tasks(board, research_connector.records())
-            except Exception as exc:
-                _log("always on (research tasks)", exc)
         finally:
             reset_current_user_id(token)
 

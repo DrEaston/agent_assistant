@@ -1,7 +1,0 @@
-{
-  "report": 244,
-  "kind": "test",
-  "tests": [
-    "tests.test_health_checks.HealthCheckTests.test_studio_244_restart_loop_waits_for_the_third_attempt_to_finish"
-  ]
-}

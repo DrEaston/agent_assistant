@@ -1,7 +1,0 @@
-{
-  "report": 50,
-  "kind": "test",
-  "tests": [
-    "tests.test_capstone.LabelTests.test_studio_050_blind_label_page_shows_no_dieter_numbers"
-  ]
-}

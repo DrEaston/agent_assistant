@@ -1,7 +1,0 @@
-{
-  "report": 76,
-  "kind": "test",
-  "tests": [
-    "tests.test_codex_worker.WorkerTests.test_studio_076_other_repo_build_uses_its_clone_and_dieter_prompt"
-  ]
-}

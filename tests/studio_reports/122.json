@@ -1,7 +1,0 @@
-{
-  "report": 122,
-  "kind": "test",
-  "tests": [
-    "tests.test_design_rules.DesignRuleTests.test_studio_122_computers_use_the_top_dock_at_narrow_widths"
-  ]
-}

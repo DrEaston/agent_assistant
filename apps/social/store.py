@@ -6,7 +6,7 @@ from datetime import date
 from core.sourced_drafts import Claim, DraftValidationError, validate_claims
 
 
-KINDS = {"running": "Running progress", "milestone": "Science / engineering / Dieter"}
+KINDS = {"running": "Running progress", "milestone": "Science / engineering / Deeter"}
 STATUSES = {"proposed", "editing", "approved", "copied", "rejected"}
 
 
@@ -70,7 +70,7 @@ class SocialStore:
         fixtures = (
             ("running", "A running-progress draft is ready for review.",
              Claim("A running-progress draft was created.", "fixture", "/apps/social", "Manual Social Studio draft")),
-            ("milestone", "A Dieter milestone draft is ready for review.",
+            ("milestone", "A Deeter milestone draft is ready for review.",
              Claim("A milestone draft was created.", "fixture", "/apps/social", "Manual Social Studio draft")),
         )
         return [self.create(user_id, week, kind, caption, [claim]) for kind, caption, claim in fixtures]

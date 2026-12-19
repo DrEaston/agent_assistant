@@ -6,7 +6,6 @@ api.py calls configure() with the main database (it still owns the project and t
 from datetime import date, datetime
 
 from core.connector.tools import Tool, ToolError, ToolSet, connector_app, site_url, whole_number
-from core.cost_monitor import live_capability_report
 
 from . import board as board_module
 from . import clock
@@ -57,11 +56,6 @@ def codex_status(args):
     if user_id is None:
         raise ToolError("Sign in to Dieter first.")
     return chat_routes.builds().codex_status(user_id)
-
-
-def billing_capabilities(args):
-    """Redacted preflight using metadata reads, never exported billing rows."""
-    return live_capability_report().safe_dict()
 
 
 def codex_handoff(args):
@@ -516,21 +510,6 @@ def _allowed_repos():
     return repo_files.allowed_repos(repos.Repos(db()), [dict(p) for p in db().get_all_projects()])
 
 
-def report_usage_snapshot(args):
-    """Save a provider reading observed by an authenticated assistant."""
-    from database import get_current_user_id
-    from core.usage_monitor import InvalidSnapshot, UsageMonitor
-
-    reading = dict(args)
-    reading["source_kind"] = "connector_agent"
-    try:
-        saved = UsageMonitor(db()).record_snapshot(get_current_user_id(), reading)
-    except InvalidSnapshot as exc:
-        raise ToolError(str(exc)) from None
-    return {"saved": True, "snapshot_id": saved["id"], "provider": saved["provider"],
-            "product": saved["product"], "observed_at": saved["observed_at"]}
-
-
 def repo_files_tool(args):
     try:
         return {"files": repo_files.list_folder(_allowed_repos(), args.get("repo"), args.get("path") or "")}
@@ -561,42 +540,17 @@ def tools():
         Tool("assistant_codex_status", "Codex worker and builds",
              "Read when the PC worker last checked in, its paused state, and recent Codex builds with their "
              "status and pull request. A check-in does not mean it claimed a build.", codex_status, {}, read_only=True),
-        Tool("assistant_billing_capabilities", "Google Cloud billing capability gate",
-             "Check whether the existing billing export and budget resource are configured for Dieter. Returns "
-             "redacted aliases and precise blockers; it never reads costs or changes Google Cloud settings.",
-             billing_capabilities, {}, read_only=True, claude_only=True),
         Tool("assistant_runner_pause", "Inspect or change a runner pause",
-             "Read Claude Code or Codex pause state and every remaining allowance gate. Set a time-limited manual "
-             "pause, or clear a manual pause or stale automatic local hold, only after Curtis explicitly authorizes "
-             "that exact change. Changes record the signed-in connector as actor plus reason, source and expiry. "
-             "This affects new claims only; it never stops active builds, changes reserves, buys credits, restarts "
-             "workers, or bypasses a provider allowance gate.", runner_pause,
-             {"runner": {"type": "string", "enum": ["claude", "codex"]},
+             "Read Claude, Codex, or Antigravity pause state. Set a time-limited manual pause, or clear a manual "
+             "pause or stale local hold, only after Curtis explicitly authorizes that exact change. Changes record "
+             "the signed-in connector as actor plus reason, source and expiry. This affects new claims only; it never "
+             "stops active builds.", runner_pause,
+             {"runner": {"type": "string", "enum": ["claude", "codex", "antigravity"]},
               "action": {"type": "string", "enum": ["read", "set", "clear"]},
               "pause_kind": {"type": "string", "enum": ["manual", "local"]},
               "expires_at": {"type": "number", "description": "Unix time; required for set."},
               "reason": {"type": "string"}, "source": {"type": "string"},
               "authorized": {"type": "boolean"}}, ("runner",)),
-        Tool("assistant_report_usage_snapshot", "Report an AI usage reading",
-             "Save one live usage reading exactly as the provider shows it. Keep each provider product separate. "
-             "For Claude Duet credit use provider anthropic, product claude_duet, usage_kind credit_spend, "
-             "period_kind credits, product_pool Claude Duet credit, spend_amount and currency; reset_at is when "
-             "the credit ends and weekly_reset_at is when its weekly allowance starts over. For Claude plan "
-             "windows use product claude_chat and usage_kind allowance.",
-             report_usage_snapshot,
-             {"provider": {"type": "string", "enum": ["anthropic", "openai", "google"]},
-              "product": {"type": "string"},
-              "usage_kind": {"type": "string", "enum": ["allowance", "purchased_credits", "credit_spend", "api_spend"]},
-              "product_pool": {"type": "string"},
-              "period_kind": {"type": "string", "enum": ["rolling", "daily", "weekly", "monthly", "credits"]},
-              "remaining_percent": {"type": "number"}, "reset_at": {"type": "number"},
-              "weekly_reset_at": {"type": "number"},
-              "credit_balance": {"type": "number"}, "credit_unit": {"type": "string"},
-              "spend_amount": {"type": "number"}, "currency": {"type": "string"},
-              "observed_at": {"type": "number"},
-              "availability": {"type": "string", "enum": ["current", "unavailable"]},
-              "unavailable_reason": {"type": "string"}},
-             ("provider", "product", "usage_kind", "product_pool", "period_kind"), claude_only=True),
         Tool("assistant_list_todos", "To-dos and everything waiting on him",
              "Open to-dos (date, notes), today's date, and waiting_on_him: his whole To do list, the same items as "
              "the number on the Ask bar (check-ins, questions for him, things to check, overdue to-dos). Use it "

@@ -10,7 +10,6 @@ from unittest import mock
 
 from core.chat import builds as chat_builds
 from core.chat.store import ChatStore
-from core.usage_monitor import UsageMonitor
 from database import Database, reset_current_user_id, set_current_user_id
 
 
@@ -26,15 +25,6 @@ class AlwaysOnTests(unittest.TestCase):
         self.chats = ChatStore(self.db)
         self.dispatched = []
         self.builds = chat_builds.Builds(self.db, self.chats, dispatch=self.dispatched.append, pr_state=lambda w: "open")
-        now = time.time()
-        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
-            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
-            "remaining_percent": 100, "reset_at": now + 7 * 86400})
-        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
-            "usage_kind": "allowance", "period_kind": "rolling", "product_pool": "Claude Code",
-            "remaining_percent": 100, "reset_at": now + 5 * 3600})
         self.log, self.areas = [], {}
 
     def tearDown(self):
@@ -133,6 +123,9 @@ class AlwaysOnTests(unittest.TestCase):
         b = self.builds.start(self.chats.create("x")["id"], "w", report_id=5)
         self.builds.update(b["id"], reply="Nothing new to build, needs a live check and marking done.")
         self.assertEqual(self.pick([{"id": 5, "area": ""}]), 0)
+        self.db.connect().execute("UPDATE dieter_chat_builds SET created_at = ? WHERE id = ?",
+                                  (time.time() - 90000, b["id"]))
+        self.db._commit()
         again = self.builds.start(self.chats.create("y")["id"], "w", report_id=5)  # he starts it himself
         self.builds.update(again["id"], reply="Did the next step, nothing to decide.")
         self.assertEqual(self.pick([{"id": 5, "area": ""}]), 1)

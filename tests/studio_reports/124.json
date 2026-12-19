@@ -1,8 +1,0 @@
-{
-  "report": 124,
-  "kind": "test",
-  "tests": [
-    "tests.test_trainer_injuries.InjuryEvidenceTests.test_studio_124_connector_requires_history_first_and_non_causal_wording",
-    "tests.test_trainer_plan.PageTests.test_studio_124_private_injury_timeline_groups_and_corrects_evidence"
-  ]
-}

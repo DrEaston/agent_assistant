@@ -89,7 +89,7 @@ def notifications_count(request: Request):
 @router.get("/notifications/api/push-key")
 def notifications_push_key():
     if not push_module.available():
-        return JSONResponse({"error": "Push isn't set up on this Dieter yet."}, status_code=404)
+        return JSONResponse({"error": "Push isn't set up on this Deeter yet."}, status_code=404)
     return {"public_key": push_module.public_key()}
 
 
@@ -110,7 +110,7 @@ def notifications_unsubscribe(payload: dict = Body(default={})):
 
 @router.post("/notifications/api/test")
 def notifications_test():
-    sent = push().send(get_current_user_id(), "Dieter", "Notifications are on. This is what they'll look like.",
+    sent = push().send(get_current_user_id(), "Deeter", "Notifications are on. This is what they'll look like.",
                        "/notifications", tag="test")
     return {"sent": sent}
 

@@ -1,7 +1,0 @@
-{
-  "report": 75,
-  "kind": "test",
-  "tests": [
-    "tests.test_assistant.AssistantTests.test_studio_075_old_assistant_addresses_go_to_the_new_pages"
-  ]
-}

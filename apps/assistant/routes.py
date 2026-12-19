@@ -13,7 +13,6 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from core import now as core_now
-from core.usage_monitor import InvalidSnapshot, UsageMonitor
 from database import get_current_user_id
 
 from . import board, calendar, clock, pages, project_builds, reading, repos
@@ -45,37 +44,8 @@ def _db():
     return _state["db"]
 
 
-def usage_monitor():
-    from core.notify import routes as notify_routes
-
-    return UsageMonitor(_db(), notifier=notify_routes.store())
-
-
-def usage_records():
-    from core.usage_monitor import UsageRecords
-
-    return UsageRecords(_db())
-
-
-def usage_records_view(user_id, monitor=None):
-    """Allowance and runner records with today's live settings (Studio #216). Never stops the page loading."""
-    try:
-        from core.chat import routes as chat_routes
-        builds = chat_routes.builds()
-    except Exception:
-        builds = None
-    try:
-        return usage_records().view(user_id, builds=builds, monitor=monitor)
-    except Exception as exc:
-        print(f"Warning: the allowance records couldn't load: {type(exc).__name__}")
-        return None
-
-
 def agents_away(user_id, builds=None):
-    """Which agents can't read their coordination inbox right now (Studio #220): {role: until} for a pause with a
-    known end, {role: True} when nobody knows when. Claude and Codex pause on their plan limits; Codex reads its
-    inbox only when a build starts, so with no PC online or every slot busy it can't answer yet. Any reading that
-    fails leaves that agent counted as on, which is today's behaviour."""
+    """Which agents are currently paused or offline: {role: until} or {role: True}."""
     if builds is None:
         try:
             from core.chat import routes as chat_routes
@@ -83,7 +53,8 @@ def agents_away(user_id, builds=None):
         except Exception:
             return {}
     away, now = {}, time.time()
-    for role, call in (("claude", builds.paused_until), ("codex", builds.codex_paused_until)):
+    for role, call in (("claude", builds.paused_until), ("codex", builds.codex_paused_until),
+                       ("antigravity", builds.antigravity_paused_until)):
         try:
             until = float(call(user_id) or 0)
         except Exception:
@@ -97,57 +68,6 @@ def agents_away(user_id, builds=None):
         except Exception:
             pass
     return away
-
-
-def usage_tick(user_id):
-    """Hourly usage and agent-delivery checks that surface on For you and Now."""
-    from core.coordination.store import CoordinationStore
-    from core.notify import routes as notify_routes
-
-    notifier = notify_routes.store()
-    usage_records().check_silent_meters(user_id, notifier)
-    from core.coordination import incidents
-
-    # Unanswered agent messages are system incidents the agents own (Studio #250): they show on Now and push only
-    # when critical. Only an escalation that names what Curtis must do reaches his To do. The coordination record is
-    # authoritative; an answered or recovered message leaves both.
-    incidents.sync(CoordinationStore(_db()), notifier, user_id, away=agents_away(user_id))
-
-
-def _usage_view(row):
-    item = dict(row)
-    def label(value):
-        stamp = datetime.fromtimestamp(value, clock.zone())
-        return f"{stamp.strftime('%a, %b')} {stamp.day}, {stamp.strftime('%I:%M %p').lstrip('0')}"
-    item["observed_label"] = label(item["observed_at"])
-    source = (item.get("payload") or {}).get("source_kind", "")
-    item["source_label"] = {"codex_session_log": "Automatic (Codex session log)",
-                            "claude_statusline": "Automatic (Claude Code status line)",
-                            "connector_agent": "Reported by connected agent"}.get(source, "Manual reading")
-    minutes = int(item.get("age_seconds") or 0) // 60
-    item["age_label"] = ("just now" if minutes < 1 else f"{minutes} min ago" if minutes < 120
-                         else f"{minutes // 60} h ago" if minutes < 2880 else f"{minutes // 1440} days ago")
-    item["reset_label"] = (label(item["reset_at"])
-                           if item.get("reset_at") else "")
-    item["weekly_reset_label"] = (label(item["weekly_reset_at"])
-                                  if item.get("weekly_reset_at") else "")
-    seconds = item.get("reset_seconds")
-    if seconds is not None:
-        minutes = int(seconds) // 60
-        if minutes < 60:
-            item["reset_countdown"] = f"in {minutes} min"
-        elif minutes < 48 * 60:
-            item["reset_countdown"] = f"in {minutes // 60} h {minutes % 60} min"
-        else:
-            item["reset_countdown"] = f"in {minutes // 1440} days {minutes % 1440 // 60} h"
-    if item.get("pace"):
-        difference = item["pace"]["difference"]
-        item["pace_label"] = (f"{abs(difference):.0f} points under elapsed pace" if difference < -0.5
-                              else f"{difference:.0f} points ahead of pace" if difference > 0.5
-                              else "On elapsed pace")
-    if item.get("projection"):
-        item["projection_label"] = label(item["projection"]["exhaustion_at"])
-    return item
 
 
 def dict_from_row(row):
@@ -174,12 +94,10 @@ def _assistant_home(request, conflict=None):
     done = [pages.todo_view(dict(r)) for r in _db().get_recent_completed_scheduler_items(limit=8)]
     books = reading.ReadingStore(_db()).books()
     counts = {s: sum(1 for b in books if b["status"] == s) for s in reading.STATUSES}
-    from core.executive import store as executive_store
     return pages.home_page(todos=items, done=done, projects=assistant_project_rows(), reading=counts,
                            calendar=calendar.Store(_db()).status(get_current_user_id()),
                            calendar_message=request.query_params.get("calendar", ""),
-                           conflict=conflict,
-                           decision_count=executive_store.count(_db()))
+                           conflict=conflict, decision_count=0)
 
 
 @router.post("/scheduler/create")
@@ -316,178 +234,6 @@ def assistant_reading_page(request: Request, show: str = ""):
     store = reading.ReadingStore(_db())
     return pages.reading_page(books=store.books(), show=show if show in reading.STATUSES else "",
                               suggestions=store.suggestions())
-
-
-def _claude_code_notice(monitor, user_id):
-    """The Claude Code reading's age, or plainly why it is not current (Studio #213)."""
-    status = monitor.claude_code_status(user_id)
-    if status["fresh"]:
-        minutes = int(status["age_seconds"]) // 60
-        age = "just now" if minutes < 1 else f"{minutes} min ago" if minutes < 120 else f"{minutes // 60} h ago"
-        return {"fresh": True, "text": f"Claude Code reading is current (read {age})."}
-    return {"fresh": False, "text": f"Claude Code reading is not current. {status['reason']}"}
-
-
-@router.get("/apps/assistant/usage")
-def assistant_usage_page(request: Request):
-    monitor = usage_monitor()
-    user_id = get_current_user_id()
-    groups = []
-    missing = []
-    for provider, label in (("anthropic", "Claude plan"), ("openai", "Codex")):
-        readings = [row for row in monitor.current(user_id, provider)
-                    if row["freshness"] == "current" and row["product"] != "claude_duet"]
-        if provider == "anthropic":
-            # Claude sources consume the same plan. A source may report both, so keep only the
-            # newest reading for each shared plan window instead of showing two apparent allowances.
-            shared = {}
-            other = []
-            for row in readings:
-                if row["product"] in {"claude_chat", "claude_code"} and row["usage_kind"] == "allowance":
-                    key = (row["usage_kind"], row["period_kind"])
-                    if key not in shared or row["observed_at"] > shared[key]["observed_at"]:
-                        shared[key] = row
-                else:
-                    other.append(row)
-            readings = list(shared.values()) + other
-        if readings:
-            groups.append({"label": label, "readings": [_usage_view(row) for row in readings]})
-        else:
-            missing.append(label)
-
-    duet = [row for row in monitor.current(user_id, "anthropic")
-            if row["freshness"] == "current" and row["product"] == "claude_duet"]
-    if duet:
-        now = datetime.now(clock.zone()).timestamp()
-        for row in duet:
-            weekly_reset = row.get("weekly_reset_at") or clock.next_weekday_timestamp(1, "13:00")
-            while weekly_reset <= now:
-                weekly_reset += 7 * 86400
-            row["weekly_reset_at"] = weekly_reset
-        groups.append({"label": "Claude Duet credit", "readings": [_usage_view(row) for row in duet]})
-    else:
-        missing.append("Claude Duet credit")
-    return pages.usage_page(providers=groups, capabilities={}, missing=missing,
-                            claude_code=_claude_code_notice(monitor, user_id),
-                            records=usage_records_view(user_id, monitor))
-
-
-# The one number he usually knows (Studio #112): "% used this week", as the providers show it (Dec 9: he typed what
-# he'd used into a "% left" box), saved as what's left. The reset is a weekday and a time, his time. Claude's is the
-# reading Claude's weekly pacing reads (core/chat/builds.py claude_on_weekly_pace); the pool labels match the
-# PC collector's (scripts/collect_ai_usage.py), so a typed reading and an automatic one land on the same card.
-QUICK_READINGS = {
-    "anthropic": {"label": "Claude", "product": "claude_code", "product_pool": "Claude plan",
-                  "reset": (1, "13:00"),  # Tuesday 1:00 pm
-                  "hint": "From Claude's Usage screen or Claude Code /usage: the weekly limit."},
-    "openai": {"label": "Codex", "product": "shared_agent_pool", "product_pool": "Codex shared pool",
-               "reset": None,
-               "hint": "From Codex /status: the weekly limit. If it shows what's left, take that from 100."},
-}
-
-
-def _quick_reset(monitor, user_id, provider):
-    """The weekday and time the quick form starts on: his last one (or an automatic reading's), else the default.
-
-    "manual_web" readings are skipped: before Dec 9 their typed times were saved in the wrong time zone."""
-    quick = QUICK_READINGS[provider]
-    for row in monitor.store.history(user_id, provider, quick["product_pool"], "weekly", limit=100):
-        if (row["product"] == quick["product"] and row["reset_at"]
-                and (row.get("payload") or {}).get("source_kind") != "manual_web"):
-            at = datetime.fromtimestamp(row["reset_at"], clock.zone())
-            return {"reset_day": at.weekday(), "reset_time": at.strftime("%H:%M")}
-    day, at = quick["reset"] or ("", "")
-    return {"reset_day": day, "reset_time": at}
-
-
-@router.post("/apps/assistant/usage/quick")
-def assistant_usage_quick(provider: str = Form(...), used_percent: str = Form(...), reset_day: str = Form(""),
-                          reset_time: str = Form("")):
-    quick = QUICK_READINGS.get(provider)
-    if not quick:
-        raise HTTPException(status_code=400, detail="Choose Claude or Codex.")
-    try:
-        used = float(used_percent)
-        if not 0 <= used <= 100:
-            raise ValueError("The percentage used must be between 0 and 100.")
-        if reset_day and not reset_time:
-            raise ValueError("Add the time it resets, or choose \"Not sure\" for the day.")
-        reset = clock.next_weekday_timestamp(reset_day, reset_time) if reset_day else None
-        usage_monitor().record_snapshot(get_current_user_id(), {
-            "provider": provider, "source_kind": "manual_quick", "product": quick["product"],
-            "usage_kind": "allowance", "product_pool": quick["product_pool"], "period_kind": "weekly",
-            "remaining_percent": round(100 - used, 4), "reset_at": reset, "availability": "current",
-        })
-    except (InvalidSnapshot, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return RedirectResponse(url="/apps/assistant/usage", status_code=303)
-
-
-@router.post("/apps/assistant/usage/snapshot")
-def assistant_usage_snapshot(provider: str = Form("openai"), product: str = Form("shared_agent_pool"),
-                             usage_kind: str = Form(""), period_kind: str = Form(...), product_pool: str = Form(...),
-                             remaining_percent: str = Form(""), reset_at: str = Form(""),
-                             credit_balance: str = Form(""), credit_unit: str = Form("credits"),
-                             spend_amount: str = Form(""), currency: str = Form("USD"),
-                             availability: str = Form("current"), unavailable_reason: str = Form("")):
-    try:
-        reset = clock.typed_timestamp(reset_at) if reset_at else None
-        usage_monitor().record_snapshot(get_current_user_id(), {
-            "provider": provider, "source_kind": "manual_web", "product": product,
-            "usage_kind": usage_kind or ("purchased_credits" if period_kind == "credits" else "allowance"),
-            "product_pool": product_pool,
-            "period_kind": period_kind, "remaining_percent": remaining_percent or None,
-            "reset_at": reset, "credit_balance": credit_balance or None,
-            "credit_unit": credit_unit if period_kind == "credits" and credit_balance else None,
-            "spend_amount": spend_amount or None, "currency": currency if spend_amount else None,
-            "availability": availability, "unavailable_reason": unavailable_reason,
-        })
-    except (InvalidSnapshot, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return RedirectResponse(url="/apps/assistant/usage", status_code=303)
-
-
-@router.post("/apps/assistant/usage/warnings")
-def assistant_usage_warnings(period_kind: str = Form(...), threshold_50: str = Form(""),
-                             threshold_25: str = Form(""), threshold_10: str = Form(""),
-                             provider: str = Form("openai"), product: str = Form("shared_agent_pool"),
-                             product_pool: str = Form("*")):
-    usage_monitor().configure_warnings(get_current_user_id(), provider, period_kind,
-                                       {50: bool(threshold_50), 25: bool(threshold_25), 10: bool(threshold_10)},
-                                       product=product, product_pool=product_pool)
-    return RedirectResponse(url="/apps/assistant/usage", status_code=303)
-
-
-@router.post("/api/usage/snapshots")
-async def usage_snapshot_api(request: Request):
-    """Accept one normalized, manually copied reading from the optional PC helper."""
-    from fastapi.responses import JSONResponse
-    from database import reset_current_user_id, set_current_user_id
-
-    auth = request.headers.get("authorization", "")
-    token_value = auth[7:] if auth.lower().startswith("bearer ") else ""
-    user_id, error = repo_store().authorize_request(token_value, "usage_snapshot")
-    if error == "rate_limited":
-        return JSONResponse({"error": "Wait a moment before sending another reading."}, status_code=429,
-                            headers={"Retry-After": "2"})
-    if not user_id:
-        return JSONResponse({"error": "Not allowed."}, status_code=401, headers={"WWW-Authenticate": "Bearer"})
-    try:
-        body = await request.json()
-    except ValueError:
-        return JSONResponse({"error": "Send JSON."}, status_code=400)
-    user_token = set_current_user_id(user_id)
-    try:
-        if isinstance(body, dict) and body.get("refresh_failed"):
-            usage_monitor().record_refresh_failure(user_id, body.get("provider"), body.get("source_kind"),
-                                                   body.get("reason"))
-            return {"saved": False, "recorded_failure": True}
-        reading = usage_monitor().record_snapshot(user_id, body)
-        return {"saved": True, "snapshot_id": reading["id"], "freshness": reading["freshness"]}
-    except InvalidSnapshot as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-    finally:
-        reset_current_user_id(user_token)
 
 
 @router.post("/apps/assistant/reading/suggestions/{suggestion_id}")

@@ -1,7 +1,0 @@
-{
-  "report": 23,
-  "kind": "test",
-  "tests": [
-    "tests.test_scheduler_notes.SchedulerNoteChecklistTests.test_studio_023_quick_add_appends_plain_list_item"
-  ]
-}

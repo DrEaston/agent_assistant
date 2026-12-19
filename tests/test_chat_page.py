@@ -189,9 +189,7 @@ class ChatPageTests(unittest.TestCase):
             "provider": "openai", "runner": "codex_local", "session_id": "thread-1",
             "source_kind": "codex_app_server", "input_tokens": 12, "output_tokens": 3})
         self.assertEqual(usage.status_code, 200)
-        self.assertEqual(anyone.post(usage_url, headers={"X-Dieter-Build": "build-secret"},
-                                     json={"provider": "openai", "runner": "codex_local",
-                                           "source_kind": "codex_app_server", "prompt": "no"}).status_code, 422)
+        self.assertTrue(usage.json().get("retired"))
 
         done = anyone.post(f"/chat/api/builds/{build_id}", headers={"X-Dieter-Build": "build-secret"},
                            json={"status": "replied", "reply": "Done: a toggle in Settings.", "pull_request": 120,

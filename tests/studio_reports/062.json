@@ -1,7 +1,0 @@
-{
-  "report": 62,
-  "kind": "test",
-  "tests": [
-    "tests.test_connector.ConnectorFlowTests.test_studio_062_claude_gets_the_log_session_tool_and_its_instruction"
-  ]
-}

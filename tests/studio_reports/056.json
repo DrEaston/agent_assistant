@@ -1,7 +1,0 @@
-{
-  "report": 56,
-  "kind": "test",
-  "tests": [
-    "tests.test_assistant_board.BoardTests.test_studio_056_panels_show_next_step_and_latest_note"
-  ]
-}

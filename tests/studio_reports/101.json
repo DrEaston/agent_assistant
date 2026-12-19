@@ -1,7 +1,0 @@
-{
-  "report": 101,
-  "kind": "test",
-  "tests": [
-    "tests.test_notify_push.PushPageTests.test_studio_101_notification_click_recovers_from_focus_rejection"
-  ]
-}

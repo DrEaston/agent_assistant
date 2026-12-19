@@ -1,5 +1,0 @@
-{
-  "report": 24,
-  "kind": "not_behavior",
-  "reason": "The old Issues progress indicator was removed with that page design and has no current shipped behavior to preserve."
-}

@@ -1,8 +1,0 @@
-{
-  "report": 226,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_226.Studio226Tests.test_studio_226_labels_share_one_high_contrast_style",
-    "tests.test_studio_226.Studio226Tests.test_studio_226_narrow_bars_put_the_label_beside_the_bar"
-  ]
-}

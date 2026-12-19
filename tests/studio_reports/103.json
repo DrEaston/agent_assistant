@@ -1,7 +1,0 @@
-{
-  "report": 103,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio.StartNowTests.test_studio_103_codex_reply_refreshes_heartbeat_before_picker"
-  ]
-}

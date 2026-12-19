@@ -1,8 +1,0 @@
-{
-  "report": 125,
-  "kind": "test",
-  "tests": [
-    "tests.test_trainer_injuries.InjuryEvidenceTests.test_studio_125_after_run_reflection_reaches_injury_history_once",
-    "tests.test_trainer_recovery.RecoveryTests.test_studio_125_existing_reflection_suppresses_recovery_prompt"
-  ]
-}

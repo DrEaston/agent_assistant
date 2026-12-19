@@ -1,9 +1,0 @@
-{
-  "report": 272,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_272.Studio272RiskTests.test_studio_272_persistence_security_and_approval_flow_are_high_risk",
-    "tests.test_studio_272.Studio272RiskTests.test_studio_272_rename_away_from_high_risk_path_stays_high_risk",
-    "tests.test_studio_272.Studio272RiskTests.test_studio_272_existing_destination_additions_are_preserved"
-  ]
-}
