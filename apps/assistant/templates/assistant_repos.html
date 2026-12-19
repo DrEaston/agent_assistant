@@ -3,7 +3,7 @@
 {% block title %}Tracked repos{% endblock %}
 {% block content %}
 {{ ui.page_header("Tracked repos", crumbs=(("Assistant", "/apps/assistant"), ("Projects", "/apps/assistant/projects")),
-    sub="Projects whose work lives in a repo on your PC: Dieter sees each commit's subject, never the files.") }}
+    sub="Projects whose work lives in a repo on your PC: Deeter sees each commit's subject, never the files.") }}
 <main class="wrap">
   {% if new_token %}
   <div class="card stack">
@@ -30,14 +30,14 @@
   {% call ui.section("Codex worker access") %}
   <div class="card stack">
     <p>Make a token named <strong>Codex worker</strong>, then run <code>scripts/install_codex_worker.ps1</code> on the laptop and paste it when asked.</p>
-    <p class="small muted">It is stored in Windows Credential Manager, belongs only to your Dieter account, logs each Dieter tool it uses, and stops working as soon as you revoke it here.</p>
+    <p class="small muted">It is stored in Windows Credential Manager, belongs only to your Deeter account, logs each Deeter tool it uses, and stops working as soon as you revoke it here.</p>
   </div>
   {% endcall %}
 
   {% call ui.section("How to track a repo") %}
   <div class="card stack">
     <p>1. Make a token above and save it to <code>.dieter/token</code> in your user folder.</p>
-    <p>2. In Dieter, open the project and set "Where this project's work lives" to <code>local:&lt;repo folder name&gt;</code>.</p>
+    <p>2. In Deeter, open the project and set "Where this project's work lives" to <code>local:&lt;repo folder name&gt;</code>.</p>
     <p>3. Run <code>scripts/track_repo.ps1 &lt;path to the repo&gt;</code> (Windows) or <code>scripts/track_repo.sh</code> once.</p>
   </div>
   {% endcall %}

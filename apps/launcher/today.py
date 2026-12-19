@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse
 
 from core import ui
 
-APP = {"id": "today", "title": "Dieter", "nav_label": "Today", "accent": "today"}
+APP = {"id": "today", "title": "Deeter", "nav_label": "Today", "accent": "today"}
 # core/notify/templates: the "For you" list (shared with /notifications).
 _templates = ui.templates(Path(__file__).parent / "templates", Path(__file__).parents[2] / "core" / "notify" / "templates")
 

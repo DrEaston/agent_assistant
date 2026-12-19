@@ -434,7 +434,7 @@ class StrideTests(SyncTests):
     def test_older_runs_are_read_a_few_at_a_time_and_the_weekly_measures(self):
         from datetime import date, timedelta
         from apps.trainer import analysis, speed
-        today = date.today()
+        today = clock.today()
         runs = [(84, stream([(600, 2.8), (318, 1609.344 / 318), (600, 2.8)])),          # a hard mile
                 (77, stream([(600, 2.8), (1059, 5000 / 1059), (600, 2.8)])),            # a hard 5K
                 (70, easy_run_with_strides(fast=4.9)), (63, easy_run_with_strides(fast=4.9)),
@@ -473,7 +473,7 @@ class StrideTests(SyncTests):
     def load_weeks(self, weekly_runs):
         """weekly_runs: {weeks_ago: [stream, ...]}, plus a hard mile and 5K 10 weeks ago for critical speed."""
         from datetime import date, timedelta
-        monday = date.today() - timedelta(days=date.today().weekday())
+        monday = clock.today() - timedelta(days=clock.today().weekday())
         weekly_runs = dict(weekly_runs)
         weekly_runs.setdefault(10, []).extend([stream([(600, 2.8), (318, 1609.344 / 318), (600, 2.8)]),
                                                stream([(600, 2.8), (1059, 5000 / 1059), (600, 2.8)])])
@@ -543,7 +543,7 @@ class StrideTests(SyncTests):
         races = plan.race_bests(store.settings())
         # Only this week's 400s are read (older runs still waiting): critical speed comes from the races, no line yet.
         from datetime import date, timedelta
-        monday = date.today() - timedelta(days=date.today().weekday())
+        monday = clock.today() - timedelta(days=clock.today().weekday())
         for n, (days_back, st) in enumerate(((0, session_of(18, 82, 400 / 82, jog=30)),
                                              (10, easy_run_with_strides()), (17, easy_run_with_strides()))):
             self.fake.activities[900 + n] = activity(900 + n, day=(monday - timedelta(days=days_back)).isoformat())
@@ -567,7 +567,7 @@ class StrideTests(SyncTests):
         race = stream([(5, 3.0), (1067, 4997.4 / 1067)])
         t, v, d = self.parts(race)
         self.assertAlmostEqual(speed.best_efforts(t, d, v)["5000"], 1073, delta=5)
-        monday = date.today() - timedelta(days=date.today().weekday())
+        monday = clock.today() - timedelta(days=clock.today().weekday())
         for n, (days_back, st) in enumerate(((30, race), (2, session_of(18, 82, 400 / 82, jog=30)))):
             self.fake.activities[950 + n] = activity(950 + n, day=(monday - timedelta(days=days_back)).isoformat())
             self.fake.streams[950 + n] = st
@@ -593,7 +593,7 @@ class StrideTests(SyncTests):
         from apps.trainer import analysis, speed
         t, v, d = self.parts(self.real_like_race())
         self.assertAlmostEqual(speed.best_efforts(t, d, v)["5000"], 1077, delta=6)   # the slow turn doesn't rule it out
-        monday = date.today() - timedelta(days=date.today().weekday())
+        monday = clock.today() - timedelta(days=clock.today().weekday())
         long_run = stream([(5400, 3.38)])                                               # Nov 15: a steady 7:56/mi run
         for n, (days_back, st) in enumerate(((10, long_run), (12, easy_run_with_strides()), (5, easy_run_with_strides()))):
             self.fake.activities[980 + n] = activity(980 + n, day=(monday - timedelta(days=days_back)).isoformat())
@@ -696,7 +696,7 @@ class StrideTests(SyncTests):
         self.assertEqual(share.status_code, 200, share.text[:300])
         self.assertIn('class="share-card"', share.text)
         self.assertIn("18 × 400 avg 1:22, 30 s rest", share.text)
-        self.assertIn("askdieter.ai/trainer", share.text)
+        self.assertIn("deeter.ai/trainer", share.text)
         self.assertNotIn("Report a problem", share.text)
         self.assertEqual(TestClient(app).get("/apps/trainer/run/999999/share").status_code, 404)
         # kept streams: a summary change is worked out again without asking Strava
@@ -747,7 +747,7 @@ class StrideTests(SyncTests):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
         from apps.trainer import routes
-        monday = date.today() - timedelta(days=date.today().weekday())
+        monday = clock.today() - timedelta(days=clock.today().weekday())
         self.load_weeks({1: [session_of(18, 82, 400 / 82, jog=30), easy_run_with_strides(fast=5.3)]})
         saved = routes._state.get("db")
         routes.configure(self.db)
@@ -824,7 +824,7 @@ class StrideTests(SyncTests):
     def test_studio_047_trainer_can_score_a_planned_workout_before_it_is_run(self):
         from datetime import date, timedelta
         from apps.trainer import connector, routes
-        monday = date.today() - timedelta(days=date.today().weekday())
+        monday = clock.today() - timedelta(days=clock.today().weekday())
         self.load_weeks({1: [session_of(18, 82, 400 / 82, jog=30), easy_run_with_strides(fast=5.3)]})
         saved = routes._state.get("db")
         routes.configure(self.db)

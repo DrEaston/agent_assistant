@@ -22,7 +22,10 @@ param(
     [switch]$DataReadOnly,
     # Fine-grained GitHub token Studio uses to open issues for Claude Code (main service only, if it exists).
     [string]$GitHubTokenSecretName = "dieter-github-token",
-    [string]$AnthropicSecretName = "dieter-anthropic-api-key"
+    [string]$AnthropicSecretName = "dieter-anthropic-api-key",
+    [string]$CodexWorkerTokenSecretName = "dieter-codex-worker-token",
+    [string]$StravaClientSecretName = "dieter-strava-client-secret",
+    [string]$SpotifyClientSecretName = "dieter-spotify-client-secret"
 )
 
 $ErrorActionPreference = "Stop"
@@ -77,7 +80,15 @@ if ($bucketDescribeExitCode -ne 0) {
 }
 
 $projectNumber = (& $gcloud projects describe $ProjectId --format "value(projectNumber)").Trim()
-$runtimeServiceAccount = if ($RuntimeServiceAccount) { $RuntimeServiceAccount } else { "$projectNumber-compute@developer.gserviceaccount.com" }
+$productionRuntimeServiceAccount = "dieter-prod-runtime@$ProjectId.iam.gserviceaccount.com"
+if ($ServiceName -eq "dieter") {
+    if ($RuntimeServiceAccount -and $RuntimeServiceAccount -ne $productionRuntimeServiceAccount) {
+        throw "Production must run as '$productionRuntimeServiceAccount'."
+    }
+    $runtimeServiceAccount = $productionRuntimeServiceAccount
+} else {
+    $runtimeServiceAccount = if ($RuntimeServiceAccount) { $RuntimeServiceAccount } else { "$projectNumber-compute@developer.gserviceaccount.com" }
+}
 $bucketRole = if ($DataReadOnly) { "roles/storage.objectViewer" } else { "roles/storage.objectAdmin" }
 $previous = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
@@ -150,27 +161,17 @@ $ErrorActionPreference = "Continue"
 $secretDescribeExitCode = $LASTEXITCODE
 $ErrorActionPreference = $previousErrorActionPreference
 
-if ($openAiApiKey) {
-    if ($secretDescribeExitCode -ne 0) {
-        $previousErrorActionPreference = $ErrorActionPreference
-        $ErrorActionPreference = "Continue"
-        & $gcloud secrets create $OpenAiSecretName --replication-policy automatic *> $null
-        $secretCreateExitCode = $LASTEXITCODE
-        $ErrorActionPreference = $previousErrorActionPreference
-        if ($secretCreateExitCode -ne 0) {
-            throw "Failed to create Secret Manager secret '$OpenAiSecretName'."
-        }
-    }
+if ($secretDescribeExitCode -ne 0 -and $openAiApiKey) {
     $secretFile = New-TemporaryFile
     try {
         Set-Content -Path $secretFile -Value $openAiApiKey -NoNewline
         $previousErrorActionPreference = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
-        & $gcloud secrets versions add $OpenAiSecretName --data-file $secretFile *> $null
-        $secretVersionExitCode = $LASTEXITCODE
+        & $gcloud secrets create $OpenAiSecretName --replication-policy automatic --data-file $secretFile *> $null
+        $secretCreateExitCode = $LASTEXITCODE
         $ErrorActionPreference = $previousErrorActionPreference
-        if ($secretVersionExitCode -ne 0) {
-            throw "Failed to add a Secret Manager version for '$OpenAiSecretName'."
+        if ($secretCreateExitCode -ne 0) {
+            throw "Failed to create Secret Manager secret '$OpenAiSecretName'."
         }
     } finally {
         Remove-Item -LiteralPath $secretFile -Force -ErrorAction SilentlyContinue
@@ -227,9 +228,6 @@ Ensure-RandomSecret $InternalKeySecretName
 Ensure-RandomSecret $AppSecretKeyName
 
 $envVars = "APP_MODULE=$AppModule,DB_PATH=/tmp/projects.db,UPLOADS_DIR=/tmp/uploads,GCS_BUCKET=$DataBucket,GCS_PREFIX=$DataPrefix,APP_TIMEZONE=America/Phoenix,LLM_PROVIDER=$llmProvider,OPENAI_MODEL=$openAiModel"
-if ($env:DEMO_MODE) {
-    $envVars = "$envVars,DEMO_MODE=$($env:DEMO_MODE)"
-}
 if ($openAiReviewModel) {
     $envVars = "$envVars,OPENAI_REVIEW_MODEL=$openAiReviewModel"
 }
@@ -291,15 +289,47 @@ if ($AnthropicSecretName) {
     }
 }
 
-& $gcloud run deploy $ServiceName `
-    --source . `
-    --region $Region `
-    --allow-unauthenticated `
-    --service-account $runtimeServiceAccount `
-    --min-instances $MinInstances `
-    --max-instances 1 `
-    --concurrency $Concurrency `
-    --memory 1Gi `
-    --cpu 1 `
-    --update-env-vars $envVars `
-    --set-secrets $secrets
+# Production credentials must already have an enabled Secret Manager version. This helper never
+# copies credential values out of the environment or creates a version from plaintext.
+if ($ServiceName -eq "dieter") {
+    $requiredSecrets = @(
+        @{ Env = "CODEX_WORKER_TOKEN"; Name = $CodexWorkerTokenSecretName },
+        @{ Env = "STRAVA_CLIENT_SECRET"; Name = $StravaClientSecretName },
+        @{ Env = "SPOTIFY_CLIENT_SECRET"; Name = $SpotifyClientSecretName }
+    )
+    foreach ($requiredSecret in $requiredSecrets) {
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & $gcloud secrets versions describe latest --secret $requiredSecret.Name *> $null
+        $hasEnabledVersion = ($LASTEXITCODE -eq 0)
+        $ErrorActionPreference = $previous
+        if (-not $hasEnabledVersion) {
+            throw "Secret Manager secret '$($requiredSecret.Name)' needs an enabled version before production deploy."
+        }
+
+        & $gcloud secrets add-iam-policy-binding $requiredSecret.Name `
+            --member "serviceAccount:$runtimeServiceAccount" `
+            --role "roles/secretmanager.secretAccessor" *> $null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to grant the production runtime access to '$($requiredSecret.Name)'."
+        }
+        $secrets = "$secrets,$($requiredSecret.Env)=$($requiredSecret.Name)`:latest"
+    }
+}
+
+$deployArgs = @(
+    "run", "deploy", $ServiceName,
+    "--source", ".",
+    "--region", $Region,
+    "--allow-unauthenticated",
+    "--service-account", $runtimeServiceAccount,
+    "--min-instances", $MinInstances,
+    "--max-instances", 1,
+    "--concurrency", $Concurrency,
+    "--memory", "1Gi",
+    "--cpu", 1,
+    # Replacing the plaintext list atomically drops DEMO_MODE and any old plaintext credential entries.
+    "--set-env-vars", $envVars,
+    "--set-secrets", $secrets
+)
+& $gcloud @deployArgs

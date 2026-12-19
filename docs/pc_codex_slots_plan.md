@@ -74,6 +74,9 @@ Treat a slot, not a machine, as the lane, and keep a bounded number of slots per
    copied file, so a merge alone doesn't update it), raise the slots setting to 2, and watch two independent
    eligible builds run together, with the slot list showing both. This needs a session on his PC; the cloud lanes
    can't install it.
+   Since Studio #200 the worker follows the slots setting itself: every check-in returns it, and between builds the
+   worker saves it and restarts with that many slots. A worker installed before #192's self-update needs one
+   reinstall to get this; after that, merges and slot changes reach the PC with no one there.
 
 ## Not in this
 

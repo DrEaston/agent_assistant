@@ -706,6 +706,10 @@ class Database:
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
             )
         """)
+        # Studio #274: repair the connector's former 60-character truncation when an old database opens.
+        cursor.execute("""UPDATE app_feedback_reports SET area = 'Build system'
+                          WHERE lower(trim(area)) LIKE
+                          'build system (studio, builds, lanes, workers, usage, deploys%'""")
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS app_feedback_codex_runs (
@@ -1550,7 +1554,7 @@ class Database:
                 ),
             )
 
-    def populate_sample_data(self):
+    def populate_sample_data(self, week_start=None):
         """Populate database with sample projects."""
         self.connect()
         cursor = self.conn.cursor()
@@ -1616,7 +1620,7 @@ class Database:
             # Add weekly goals
             cursor.execute(
                 "INSERT INTO weekly_goals (project_id, goal, week_start) VALUES (?, ?, ?)",
-                (proj_id, f"Make progress on {projects[idx][0]}", datetime.now().strftime("%Y-%m-%d")),
+                (proj_id, f"Make progress on {projects[idx][0]}", week_start or datetime.now().strftime("%Y-%m-%d")),
             )
 
         self._commit()
@@ -3427,7 +3431,7 @@ class Database:
         return items
 
     def mark_recipe_meal_plan_item_cooked(self, item_id):
-        """Move a meal plan item out of the pending list after cooking."""
+        """Move a meal plan item out of the pending list after cooking. Only the signed-in person's own item."""
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
@@ -3435,8 +3439,9 @@ class Database:
             UPDATE recipe_meal_plan_items
             SET status = 'cooked', cooked_at = CURRENT_TIMESTAMP
             WHERE id = ?
+              AND (? IS NULL OR user_id = ?)
             """,
-            (item_id,),
+            (item_id, self._active_user_id(), self._active_user_id()),
         )
         self._commit()
         self.close()
@@ -3459,7 +3464,8 @@ class Database:
         return feedback_id
 
     def remove_recipe_meal_plan_item(self, item_id):
-        """Move a meal plan item out of the pending list without marking it cooked."""
+        """Move a meal plan item out of the pending list without marking it cooked. Only the signed-in person's own
+        item (Studio #236: an invited cook could remove the owner's by number)."""
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
@@ -3467,8 +3473,9 @@ class Database:
             UPDATE recipe_meal_plan_items
             SET status = 'removed'
             WHERE id = ? AND status = 'pending'
+              AND (? IS NULL OR user_id = ?)
             """,
-            (item_id,),
+            (item_id, self._active_user_id(), self._active_user_id()),
         )
         removed = cursor.rowcount
         self._commit()
@@ -4942,6 +4949,8 @@ class Database:
         destination_action_id=None,
     ):
         """Store a problem report for Dieter Studio."""
+        from core.studio_areas import canonical_area
+
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
@@ -4953,7 +4962,7 @@ class Database:
             """,
             (
                 title,
-                area,
+                canonical_area(area),
                 page_url,
                 page_title,
                 reporter_name,

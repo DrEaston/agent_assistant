@@ -24,12 +24,11 @@ class BuildPromptTests(unittest.TestCase):
         self.assertIn("next_phase", text)
         self.assertIn("same branch and pull request", text)
 
-    def test_studio_fixes_require_report_numbered_regression_coverage(self):
+    def test_studio_fixes_require_automated_unit_tests(self):
         for path in (ROOT / "docs/build_prompt.md", ROOT / "docs/claude_runs.md"):
             text = path.read_text()
-            self.assertIn("test_studio_NNN_", text, path)
-            self.assertIn("tests/studio_regressions.json", text, path)
-            self.assertIn("not_testable", text, path)
+            self.assertIn("automated unit test", text, path)
+            self.assertNotIn("tests/studio_reports/NNN.json", text, path)
 
     def test_the_claude_workflow_follows_the_shared_prompt(self):
         workflow = (ROOT / ".github/workflows/claude-chat.yml").read_text()

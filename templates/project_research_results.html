@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}Research Summary - {{ project.name }} - Dieter{% endblock %}
+{% block title %}Research Summary - {{ project.name }} - Deeter{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <div class="breadcrumb">
     <a href="/">Home</a> / <a href="/apps/assistant/planner">Assistant</a> / <a href="/projects">Projects</a> /
     <a href="/projects/{{ project.id }}">{{ project.name }}</a> / Research Summary
@@ -14,13 +16,10 @@
         <p class="section-subtitle">Saved findings and recommendations for {{ project.name }}.</p>
     </div>
     <div class="app-shell-actions">
-        <button type="button" class="secondary compact" data-recipe-chat-open>Ask Dieter About This Summary</button>
+        <button type="button" class="secondary compact" data-recipe-chat-open>Ask Deeter About This Summary</button>
         <form method="post" action="/projects/{{ project.id }}/codex-review" class="inline-form" data-working-message="Codex is regenerating the summary...">
             <button type="submit">Regenerate Summary</button>
         </form>
-        {% if is_cct_project %}
-            <a class="button-link secondary-link" href="/projects/{{ project.id }}/interview-questions">Interview Questions</a>
-        {% endif %}
         <a class="button-link secondary-link" href="/projects/{{ project.id }}">Back to Project</a>
     </div>
 </div>
@@ -59,7 +58,7 @@
                                     <p class="section-subtitle">Modeling work and data challenges for this area.</p>
                                 </div>
                                 <details class="research-section-checkin">
-                                    <summary>Ask Dieter</summary>
+                                    <summary>Ask Deeter</summary>
                                     <form method="post" action="/projects/{{ project.id }}/research-results/improve" data-working-message="Codex is regenerating this section...">
                                         <input type="hidden" name="section_title" value="{{ domain.title }}">
                                         <label for="section-checkin-{{ domain.anchor }}">Change {{ domain.title }}</label>
@@ -104,7 +103,7 @@
         <div class="section-header">
             <div>
                 <h2>Improve This Summary</h2>
-                <p class="section-subtitle">Ask for a specific change, and Dieter will regenerate the deliverable from the project context.</p>
+                <p class="section-subtitle">Ask for a specific change, and Deeter will regenerate the deliverable from the project context.</p>
             </div>
         </div>
         <form method="post" action="/projects/{{ project.id }}/research-results/improve" data-working-message="Codex is regenerating the summary...">
@@ -140,4 +139,5 @@
         </div>
     </section>
 {% endif %}
+</main>
 {% endblock %}

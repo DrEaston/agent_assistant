@@ -10,7 +10,7 @@ import hmac
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from core import ui
@@ -49,6 +49,7 @@ def for_you(request):
     from .store import refresh
 
     refresh(get_current_user_id())
+    store().reconcile_open(get_current_user_id())
     return store().for_you(get_current_user_id(), admin=bool(_state["is_admin"](request)))
 
 
@@ -61,9 +62,22 @@ def notifications_page(request: Request):
     return HTMLResponse(_templates.get_template("notifications.html").render(**context))
 
 
+@router.get("/apps/assistant/for-you")
+def assistant_for_you_page():
+    """Keep the Assistant-shaped For you link usable in notifications and saved shortcuts."""
+    return RedirectResponse("/notifications", status_code=307)
+
+
 @router.post("/notifications/{item_id}/dismiss")
 def notifications_dismiss(item_id: int, request: Request):
     store().dismiss(get_current_user_id(), item_id)
+    back = request.headers.get("referer") or "/notifications"
+    return RedirectResponse(back if back.startswith(str(request.base_url)) else "/notifications", status_code=303)
+
+
+@router.post("/notifications/{item_id}/answer")
+def notifications_answer(item_id: int, request: Request, choice: str = Form("")):
+    store().answer(get_current_user_id(), item_id, choice)
     back = request.headers.get("referer") or "/notifications"
     return RedirectResponse(back if back.startswith(str(request.base_url)) else "/notifications", status_code=303)
 
@@ -76,7 +90,7 @@ def notifications_count(request: Request):
 @router.get("/notifications/api/push-key")
 def notifications_push_key():
     if not push_module.available():
-        return JSONResponse({"error": "Push isn't set up on this Dieter yet."}, status_code=404)
+        return JSONResponse({"error": "Push isn't set up on this Deeter yet."}, status_code=404)
     return {"public_key": push_module.public_key()}
 
 
@@ -97,7 +111,7 @@ def notifications_unsubscribe(payload: dict = Body(default={})):
 
 @router.post("/notifications/api/test")
 def notifications_test():
-    sent = push().send(get_current_user_id(), "Dieter", "Notifications are on. This is what they'll look like.",
+    sent = push().send(get_current_user_id(), "Deeter", "Notifications are on. This is what they'll look like.",
                        "/notifications", tag="test")
     return {"sent": sent}
 
@@ -113,6 +127,7 @@ def notify_tick(request: Request):
 
 def run_tick():
     """Every person with push on: the apps' ticks, then the pushes that are due."""
+    store().reconcile_open()
     for app, fn in clock_ticks():
         try:
             fn()

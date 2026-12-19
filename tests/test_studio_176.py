@@ -107,15 +107,12 @@ class Studio176BlockedReportTests(unittest.TestCase):
                 self.reply_blocked(started[-1])
         self.assertEqual(len(started), 1)
 
-    def test_studio_176_eligible_again_once_the_blocker_is_done_or_after_an_hour(self):
+    def test_studio_176_eligible_again_only_once_the_blocker_is_done(self):
         build = self.start(self.blocked)["id"]
         self.reply_blocked(build)
         self.assertFalse(self.b.report_eligible(self.blocked))
         self.db.connect().execute("UPDATE dieter_chat_builds SET updated_at = ? WHERE id = ?",
                                   (time.time() - 2 * 3600, build))
-        self.db._commit()
-        self.assertTrue(self.b.report_eligible(self.blocked))
-        self.db.connect().execute("UPDATE dieter_chat_builds SET updated_at = ? WHERE id = ?", (time.time(), build))
         self.db._commit()
         self.assertFalse(self.b.report_eligible(self.blocked))
         self.db.connect().execute("UPDATE app_feedback_reports SET status = 'done' WHERE id = ?", (self.blocker,))
@@ -127,6 +124,8 @@ class Studio176BlockedReportTests(unittest.TestCase):
         """Build 421 kept working while 422-430 replied: a newer reply doesn't make the report free to start."""
         first = self.start(self.blocked)["id"]
         self.b._set(first, status="working")
+        self.db.connect().execute("UPDATE dieter_chat_builds SET created_at = ? WHERE id = ?",
+                                  (time.time() - 90000, first))
         newer = self.chats.create("again")["id"]
         self.db.connect().execute(
             "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, report_id, created_at, updated_at) "

@@ -1,0 +1,38 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Social Studio{% endblock %}
+{% block content %}
+  {% call ui.page_header("Social Studio", crumbs=[("Deeter", "/")], sub="Sourced drafts only. Approval never publishes anything.") %}
+  <form method="post" action="/apps/social/draft-week"><button type="submit">Draft this week</button></form>
+  {% endcall %}
+<main class="wrap">
+  {% if saved %}{% call ui.banner("ok") %}Draft queue updated.{% endcall %}{% endif %}
+  {% for skip in skips %}{% call ui.banner("warn") %}<strong>{{ "Running progress" if skip.kind == "running" else "Science / engineering / Deeter" }} skipped for {{ skip.week }}.</strong> {{ skip.reason }}{% endcall %}{% endfor %}
+  <article class="card stack"><strong>Voice preferences</strong><p class="small muted">Only preferences you explicitly save here influence later drafts.</p>{% for style in styles %}<div class="list-row">{{ style }}</div>{% endfor %}<form method="post" action="/apps/social/style" class="row"><input name="preference" maxlength="300" required placeholder="For example: Keep captions matter-of-fact"><button type="submit" class="quiet">Save preference</button></form></article>
+  {% for draft in drafts %}
+  <article class="card stack">
+    <div class="row spread"><div><span class="tag">{{ draft.kind_label }}</span> <span class="muted">Week of {{ draft.week }}</span></div>{{ ui.tag(draft.status|title, "ok" if draft.status in ("approved", "copied") else "warn" if draft.status == "rejected" else none) }}</div>
+    <form method="post" action="/apps/social/{{ draft.id }}/save" class="stack">
+      <label for="caption-{{ draft.id }}">Caption</label>
+      <textarea id="caption-{{ draft.id }}" name="caption" maxlength="2200" rows="6" required>{{ draft.caption }}</textarea>
+      <div class="small muted">{{ draft.caption|length }} characters</div>
+      <button type="submit" class="quiet">Save edit</button>
+    </form>
+    <div><strong>Sources</strong>{% for claim in draft.claims %}<div class="list-row"><div class="grow"><div>{{ claim.claim_text }}</div><a href="{{ claim.source_url }}">{{ claim.source_label }}</a></div></div>{% endfor %}</div>
+    <div class="stack"><strong>Photos and graphics</strong>
+      {% for asset in draft.assets %}<div class="list-row"><a href="/media/{{ asset.media_id }}">{{ asset.asset_kind|title }}</a><span class="small muted">{{ asset.alt_text }}</span></div>{% endfor %}
+      {% if photos %}<form method="post" action="/apps/social/{{ draft.id }}/photo" class="stack"><label>Approved Media photo<select name="media_id" required>{% for photo in photos %}<option value="{{ photo.id }}">{{ photo.title }}</option>{% endfor %}</select></label><label>Alt text<input name="alt_text" required maxlength="300"></label><button type="submit" class="quiet">Attach photo</button></form>{% else %}<p class="small muted">Approve a kept picture on its Media page to suggest it here.</p>{% endif %}
+      <form method="post" action="/apps/social/{{ draft.id }}/graphic"><button type="submit" class="quiet">Make sourced graphic</button></form>
+    </div>
+    <div class="row">
+      {% if draft.status in ("proposed", "editing") %}<form method="post" action="/apps/social/{{ draft.id }}/review/approve"><button type="submit">Approve</button></form>{% endif %}
+      {% if draft.status != "rejected" %}<form method="post" action="/apps/social/{{ draft.id }}/review/reject"><button type="submit" class="quiet danger">Reject</button></form>{% endif %}
+      {% if draft.status in ("approved", "copied") %}<form method="post" action="/apps/social/{{ draft.id }}/review/copy"><button type="submit" class="quiet">Copy caption</button></form>{% endif %}
+      {% if draft.status == "rejected" %}<form method="post" action="/apps/social/{{ draft.id }}/review/edit"><button type="submit">Return to editing</button></form>{% endif %}
+    </div>
+  </article>
+  {% else %}
+  {{ ui.empty("No drafts yet. Draft this week creates two safe placeholders for the manual queue.") }}
+  {% endfor %}
+</main>
+{% endblock %}

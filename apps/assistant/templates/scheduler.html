@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}Scheduler - Dieter Assistant{% endblock %}
+{% block title %}Scheduler - Deeter Assistant{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <section class="detail-section">
     <div class="section-header">
         <div>
@@ -14,7 +16,7 @@
             <form method="post" action="/scheduler/create">
                 <div class="form-group">
                     <label for="scheduler-title">Item</label>
-                    <input type="text" id="scheduler-title" name="title" placeholder="What should Dieter remember?" required>
+                    <input type="text" id="scheduler-title" name="title" placeholder="What should Deeter remember?" required>
                 </div>
                 <div class="form-group">
                     <label for="scheduler-context">Context</label>
@@ -262,4 +264,5 @@
         });
     })();
 </script>
+</main>
 {% endblock %}

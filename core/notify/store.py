@@ -10,6 +10,8 @@ Two kinds of item, shown together ("For you" on Today, /notifications, the count
 Everything is per person (user_id); a source gets the person and whether they're an admin. Additive table only.
 """
 
+import json
+import re
 import time
 
 SCHEMA = """
@@ -29,6 +31,12 @@ CREATE TABLE IF NOT EXISTS dieter_notifications (
     done_at REAL,
     dismissed_at REAL,
     minutes INTEGER,
+    options TEXT DEFAULT '',
+    reply_to TEXT DEFAULT '',
+    answer TEXT,
+    answered_at REAL,
+    answer_read_at REAL,
+    owner TEXT DEFAULT '',
     UNIQUE (user_id, key)
 );
 CREATE INDEX IF NOT EXISTS dieter_notifications_open ON dieter_notifications (user_id, done_at, dismissed_at);
@@ -44,6 +52,20 @@ def complete_todo(database, notifications, user_id, item_id, done=True):
     else:
         database.reopen_scheduler_item(item_id)
         notifications.reopen_prefix(user_id, prefix)
+
+# Studio #250: system incidents that are the agents' to recover from (unanswered agent messages, a failed main test run,
+# a review that's overdue, a quiet usage meter). They're kept, pushed when critical and shown on Studio's Now under
+# System incidents, but they never fill his To do list or its count. An item posted with owner "curtis" is a real
+# action for him even when it's one of these kinds; owner "agents" marks any other kind as the agents' own.
+AGENT_OWNED_KINDS = frozenset({"coordination", "build-failure", "usage_silent"})
+
+
+def agent_owned(item):
+    owner = str((item or {}).get("owner") or "").strip()
+    if owner:
+        return owner == "agents"
+    return (item or {}).get("kind") in AGENT_OWNED_KINDS
+
 
 APPS = {"trainer": "Trainer", "studio": "Studio", "logbook": "Logbook", "media": "Media", "memory": "Memory",
         "assistant": "Assistant", "kitchen": "Kitchen"}
@@ -145,19 +167,28 @@ class NotifyStore:
         conn = self.db.connect()
         if not self._ready:
             conn.executescript(SCHEMA)
-            if "minutes" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_notifications)")}:
-                conn.execute("ALTER TABLE dieter_notifications ADD COLUMN minutes INTEGER")  # older tables
+            have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_notifications)")}
+            for column, kind in (("minutes", "INTEGER"), ("options", "TEXT DEFAULT ''"), ("reply_to", "TEXT DEFAULT ''"),
+                                 ("answer", "TEXT"), ("answered_at", "REAL"), ("answer_read_at", "REAL"),
+                                 ("owner", "TEXT DEFAULT ''")):
+                if column not in have:  # older tables
+                    conn.execute(f"ALTER TABLE dieter_notifications ADD COLUMN {column} {kind}")
             self.db._commit()
             self._ready = True
         return conn
 
-    def post(self, user_id, app, key, title, url="", body="", kind="", push=False, due_at=None, minutes=None):
+    def post(self, user_id, app, key, title, url="", body="", kind="", push=False, due_at=None, minutes=None,
+             options=None, reply_to="", owner=""):
         """Add an item, or refresh one still waiting with the same key. Returns its id, or None when he already
-        finished or dismissed that key."""
+        finished or dismissed that key. owner: "" (his, or the agents' when kind is in AGENT_OWNED_KINDS), "curtis"
+        or "agents" (Studio #250)."""
         if not user_id:
             return None
+        owner = owner if owner in ("curtis", "agents") else ""
         now = time.time()
         conn = self._conn()
+        if kind == "usage_warning":
+            self._supersede_usage_warnings(conn, user_id, key, title)
         row = conn.execute("SELECT id, done_at, dismissed_at FROM dieter_notifications WHERE user_id = ? AND key = ?",
                            (user_id, key)).fetchone()
         if row:
@@ -168,9 +199,10 @@ class NotifyStore:
             self.db._commit()
             return row["id"]
         cur = conn.execute(
-            "INSERT INTO dieter_notifications (user_id, app, kind, key, title, body, url, created_at, due_at, push, minutes) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (user_id, app, kind, key, title[:200], body[:500], url, now, due_at or now, 1 if push else 0, minutes))
+            "INSERT INTO dieter_notifications (user_id, app, kind, key, title, body, url, created_at, due_at, push, minutes, "
+            "options, reply_to, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (user_id, app, kind, key, title[:200], body[:500], url, now, due_at or now, 1 if push else 0, minutes,
+             json.dumps(list(options)) if options else "", reply_to or "", owner))
         self.db._commit()
         if push and self.after_post:
             try:
@@ -178,6 +210,73 @@ class NotifyStore:
             except Exception as exc:
                 print(f"Warning: push after posting failed: {exc!r}")
         return cur.lastrowid
+
+    @staticmethod
+    def _usage_warning_identity(key, title=""):
+        """Return the allowance window and threshold encoded by UsageMonitor._warn."""
+        match = re.search(r":(\d{1,3})$", str(key or ""))
+        if match:
+            return str(key)[:match.start()], int(match.group(1))
+        match = re.search(r"\bat\s+(\d{1,3}(?:\.\d+)?)%", str(title or ""), re.IGNORECASE)
+        return str(key or ""), int(float(match.group(1))) if match else None
+
+    def _supersede_usage_warnings(self, conn, user_id, key, title):
+        identity, threshold = self._usage_warning_identity(key, title)
+        if threshold is None:
+            return
+        rows = conn.execute(
+            "SELECT id, key, title FROM dieter_notifications WHERE user_id = ? AND kind = 'usage_warning' "
+            "AND done_at IS NULL AND dismissed_at IS NULL", (user_id,)).fetchall()
+        older = []
+        for row in rows:
+            old_identity, old_threshold = self._usage_warning_identity(row["key"], row["title"])
+            if old_identity == identity and old_threshold is not None and old_threshold > threshold:
+                older.append(row["id"])
+        if older:
+            conn.execute("UPDATE dieter_notifications SET dismissed_at = ? WHERE id IN (%s)"
+                         % ",".join("?" * len(older)), [time.time()] + older)
+
+    def reconcile_open(self, user_id=None):
+        """Idempotently clear open notifications whose underlying work changed or was retired."""
+        conn = self._conn()
+        args = [] if user_id is None else [int(user_id)]
+        user_filter = "" if user_id is None else " AND user_id = ?"
+        rows = conn.execute(
+            "SELECT id, user_id, kind, key, title FROM dieter_notifications WHERE done_at IS NULL "
+            "AND dismissed_at IS NULL" + user_filter, args).fetchall()
+        dismiss = set()
+        usage = {}
+        for row in rows:
+            if row["kind"] == "coordination" or (
+                    row["kind"] == "build-failure"
+                    and re.match(r"^Pull request #\d+ waits for review\b", row["title"] or "")):
+                dismiss.add(row["id"])
+            elif row["kind"] == "todo" and str(row["key"] or "").startswith("todo:"):
+                parts = row["key"].split(":", 2)
+                try:
+                    todo_id = int(parts[1])
+                except (IndexError, ValueError):
+                    continue
+                todo = conn.execute("SELECT status, scheduled_for, user_id FROM scheduler_items WHERE id = ?",
+                                    (todo_id,)).fetchone()
+                marker = parts[2] if len(parts) > 2 else ""
+                scheduled = str(todo["scheduled_for"] or "")[:10] if todo else ""
+                if (not todo or todo["status"] != "open" or todo["user_id"] != row["user_id"]
+                        or (marker[:10] and marker[:10] != scheduled)):
+                    dismiss.add(row["id"])
+            elif row["kind"] == "usage_warning":
+                identity, threshold = self._usage_warning_identity(row["key"], row["title"])
+                if threshold is not None:
+                    usage.setdefault((row["user_id"], identity), []).append((threshold, row["id"]))
+        for warnings in usage.values():
+            strictest = min(threshold for threshold, _ in warnings)
+            dismiss.update(item_id for threshold, item_id in warnings if threshold > strictest)
+        if dismiss:
+            ids = sorted(dismiss)
+            conn.execute("UPDATE dieter_notifications SET dismissed_at = ? WHERE id IN (%s)"
+                         % ",".join("?" * len(ids)), [time.time()] + ids)
+            self.db._commit()
+        return len(dismiss)
 
     def done(self, user_id, key):
         """He did the thing (answered, merged): it leaves the list."""
@@ -217,6 +316,44 @@ class NotifyStore:
         self.db._commit()
         return cur.rowcount == 1
 
+    def answer(self, user_id, item_id, choice):
+        """He tapped one of a question's buttons: save it and clear the note. False if it isn't a waiting question or
+        the choice isn't one of its options."""
+        conn = self._conn()
+        row = conn.execute("SELECT options FROM dieter_notifications WHERE id = ? AND user_id = ? AND done_at IS NULL "
+                           "AND dismissed_at IS NULL", (int(item_id), user_id)).fetchone()
+        try:
+            options = json.loads(row["options"]) if row and row["options"] else []
+        except ValueError:
+            options = []
+        if choice not in options:
+            return False
+        now = time.time()
+        conn.execute("UPDATE dieter_notifications SET answer = ?, answered_at = ?, done_at = ? WHERE id = ?",
+                     (choice, now, now, int(item_id)))
+        self.db._commit()
+        return True
+
+    def answers(self, user_id, sender="", reply_to="", unread=True, mark_read=True):
+        """His answers to questions an agent asked (keys note:<sender>:...), oldest first."""
+        conn = self._conn()
+        sql = "SELECT * FROM dieter_notifications WHERE user_id = ? AND answered_at IS NOT NULL"
+        args = [user_id]
+        if sender:
+            sql += " AND substr(key, 1, ?) = ?"
+            args += [len(f"note:{sender}:"), f"note:{sender}:"]
+        if reply_to:
+            sql += " AND reply_to = ?"
+            args.append(reply_to)
+        if unread:
+            sql += " AND answer_read_at IS NULL"
+        rows = [dict(r) for r in conn.execute(sql + " ORDER BY answered_at, id", args).fetchall()]
+        if mark_read and rows:
+            conn.execute("UPDATE dieter_notifications SET answer_read_at = ? WHERE id IN (%s)"
+                         % ",".join("?" * len(rows)), [time.time()] + [r["id"] for r in rows])
+            self.db._commit()
+        return rows
+
     def item(self, user_id, key):
         row = self._conn().execute("SELECT * FROM dieter_notifications WHERE user_id = ? AND key = ?",
                                         (user_id, key)).fetchone()
@@ -252,6 +389,10 @@ class NotifyStore:
     def _view(item):
         item["app_label"] = APPS.get(item["app"], item["app"].title())
         item["posted"] = True
+        try:
+            item["option_list"] = json.loads(item["options"]) if item.get("options") else []
+        except ValueError:
+            item["option_list"] = []
         if item.get("kind") == "todo" and str(item.get("key") or "").startswith("todo:"):
             try:
                 item["todo_id"] = int(item["key"].split(":", 2)[1])
@@ -259,11 +400,18 @@ class NotifyStore:
                 pass
         return item
 
-    def for_you(self, user_id, admin=False, now=None):
-        """Everything waiting on him: posted items first (newest first), then the live counts."""
+    def incidents(self, user_id, now=None):
+        """Waiting system incidents the agents own (Studio #250), newest first: on Studio's Now, not on his To do."""
         if not user_id:
             return []
-        items = self.posted(user_id, now=now)
+        return [item for item in self.posted(user_id, now=now) if agent_owned(item)]
+
+    def for_you(self, user_id, admin=False, now=None):
+        """Everything waiting on him: posted items first (newest first), then the live counts. System incidents the
+        agents own stay off it (Studio #250); incidents() lists them."""
+        if not user_id:
+            return []
+        items = [item for item in self.posted(user_id, now=now) if not agent_owned(item)]
         for app, fn in _sources:
             try:
                 for live in fn(user_id, admin) or []:

@@ -5,7 +5,7 @@
 {% block content %}
 {% call ui.page_header("Coach", sub="Enter the passcode to open the coach page.") %}{% endcall %}
 <main class="wrap">
-  <p class="small muted">Signing in here doesn't sign you out of your own Dieter account.</p>
+  <p class="small muted">Signing in here doesn't sign you out of your own Deeter account.</p>
   {% if error %}{% call ui.banner("warn") %}{{ error }}{% endcall %}{% endif %}
   <form method="post" action="/coach" class="card stack">
     <div class="field"><label for="passcode">Passcode</label>

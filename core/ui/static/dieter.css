@@ -76,6 +76,7 @@
 [data-accent="assistant"] { --accent: #4338ca; --accent-strong: #3730a3; --accent-soft: #eef2ff; }
 [data-accent="trainer"]   { --accent: #0369a1; --accent-strong: #075985; --accent-soft: #e0f2fe; }
 [data-accent="music"]     { --accent: #be185d; --accent-strong: #9d174d; --accent-soft: #fce7f3; }
+[data-accent="academy"]   { --accent: #0e7490; --accent-strong: #155e75; --accent-soft: #ecfeff; }
 [data-accent="studio"]    { --accent: #6d28d9; --accent-strong: #5b21b6; --accent-soft: #f3e8ff; }
 [data-accent="today"]     { --accent: #c2410c; --accent-strong: #9a3412; --accent-soft: #fff1e6; }
 
@@ -106,9 +107,18 @@
   [data-accent="assistant"] { --accent: #a5b4fc; --accent-strong: #c7d2fe; --accent-soft: #23264a; --on-accent: #141518; }
   [data-accent="trainer"]   { --accent: #7dd3fc; --accent-strong: #bae6fd; --accent-soft: #11283a; --on-accent: #141518; }
   [data-accent="music"]     { --accent: #f9a8d4; --accent-strong: #fbcfe8; --accent-soft: #3b1a2b; --on-accent: #141518; }
+  [data-accent="academy"]   { --accent: #67e8f9; --accent-strong: #a5f3fc; --accent-soft: #15333a; --on-accent: #141518; }
   [data-accent="studio"]    { --accent: #c4b5fd; --accent-strong: #ddd6fe; --accent-soft: #2a2145; --on-accent: #141518; }
   [data-accent="today"]     { --accent: #fdba74; --accent-strong: #fed7aa; --accent-soft: #3a2418; --on-accent: #141518; }
 }
+
+/* Recipe import states live here so the page stays inside the shared design system. */
+.import-upload-error { background: var(--warn-soft); border: 1px solid var(--warn); color: var(--warn-ink); padding: .75rem 1rem; border-radius: 8px; }
+.import-mode-options { border: 1px solid var(--line); border-radius: 8px; padding: .5rem .9rem .75rem; margin: 0 0 .75rem; }
+.import-mode-options label { display: block; padding: .3rem 0; font-weight: normal; }
+.scan-status.is-ok { color: var(--ok-ink); font-weight: 600; }
+.scan-status.is-error { color: var(--warn); font-weight: 600; }
+.scan-status.is-busy { color: var(--accent); font-weight: 600; }
 
 /* ---------- Base ---------- */
 *, *::before, *::after { box-sizing: border-box; }
@@ -804,6 +814,9 @@ body:has(.landing), body:has(.share-page) { background: #0b0d10; padding-bottom:
 @keyframes skeleton-shimmer { to { transform: translateX(100%); } }
 .timeline-frame { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--panel); touch-action: none; }
 .timeline-chart { display: block; width: 100%; min-height: 190px; user-select: none; }
+.forecast-chart { min-height: 0; }
+.forecast-now { stroke: var(--accent); stroke-width: 2; }
+.forecast-bar { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 3; }
 .timeline-lane { fill: var(--panel-sunk); }
 .timeline-lane-name, .timeline-axis, .timeline-bar-label { fill: var(--ink); font-family: inherit; }
 .timeline-lane-name { font-size: 12px; font-weight: 700; }
@@ -811,9 +824,19 @@ body:has(.landing), body:has(.share-page) { background: #0b0d10; padding-bottom:
 .timeline-grid { stroke: var(--line); stroke-width: 1; }
 .timeline-build { fill: var(--timeline-color); rx: 4px; }
 .timeline-build-link:focus .timeline-build { stroke: var(--ink); stroke-width: 2; }
-.timeline-bar-label { fill: #fff; font-size: 10px; font-weight: 700; pointer-events: none; }
+.timeline-label { fill: #fff; stroke: #111827; stroke-width: 2px; paint-order: stroke fill; font-size: 12px;
+  font-weight: 700; pointer-events: none; }
 .timeline-marker { stroke: var(--ok-ink); stroke-width: 2; }
-.timeline-marker-label { fill: var(--ok-ink); font-size: 9px; }
+.timeline-marker-label { pointer-events: auto; }
+.timeline-marker-group { cursor: pointer; }
+.timeline-marker-group:focus .timeline-marker { stroke-width: 4; }
+.timeline-marker-link:hover .timeline-marker-label, .timeline-marker-link:focus .timeline-marker-label { text-decoration: underline; }
+@media (max-width: 600px) {
+  .timeline-chart:not(.forecast-chart) { min-height: 360px; }
+  .timeline-lane-name { font-size: 14px; }
+  .timeline-axis { font-size: 12px; }
+  .timeline-label { font-size: 14px; }
+}
 .work-projection { display: grid; gap: var(--s3); }
 .projection-flow { display: grid; gap: var(--s2); margin: 0; padding: 0; list-style: none; }
 .projection-item { position: relative; padding: var(--s3); border-left: .35rem solid var(--line); border-radius: var(--r-card); background: var(--panel-sunk); }

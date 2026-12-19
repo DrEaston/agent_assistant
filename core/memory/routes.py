@@ -83,7 +83,7 @@ def memory_home(request: Request):
                       done=request.query_params.get("done"), error=request.query_params.get("error"))
     except Exception as exc:  # the page itself: say so plainly instead of a bare server error
         _log("the page", exc)
-        return HTMLResponse(f"<!doctype html><title>Memory · Dieter</title><main><h1>Memory</h1><p>This page "
+        return HTMLResponse(f"<!doctype html><title>Memory · Deeter</title><main><h1>Memory</h1><p>This page "
                             f"couldn't show ({type(exc).__name__}). It's logged for Claude to fix; your notes are "
                             f"safe. <a href=\"/\">Back to Today</a></p></main>", status_code=500)
 

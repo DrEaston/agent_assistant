@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}{{ project.name }} - Dieter{% endblock %}
+{% block title %}{{ project.name }} - Deeter{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <div class="breadcrumb">
     <a href="/">Home</a> / <a href="/apps/assistant/planner">Assistant</a> / <a href="/projects">Projects</a> / {{ project.name }}
 </div>
@@ -21,9 +23,6 @@
             <button type="submit">Create Research Summary</button>
         </form>
         <a class="button-link secondary-link" href="/projects/{{ project.id }}/research-results">Open Summary Page</a>
-        {% if is_cct_project %}
-            <a class="button-link secondary-link" href="/projects/{{ project.id }}/interview-questions">Interview Questions</a>
-        {% endif %}
         {% if open_actions %}
             <a class="button-link secondary-link" href="/projects/{{ project.id }}/actions/{{ open_actions[0].id }}">Open Next Task</a>
         {% endif %}
@@ -44,9 +43,6 @@
     <ol class="review-list">
         <li><strong>Create Research Summary</strong> to check the full brief, task list, risks, and missing decisions.</li>
         <li>Open <strong>Summary Page</strong> afterward to revisit the saved report or compare earlier runs.</li>
-        {% if is_cct_project %}
-            <li>Use <strong>Interview Questions</strong> before calls to pressure-test migration, platform, AI, and role expectations.</li>
-        {% endif %}
         <li><strong>Open Next Task</strong>, add concrete checklist steps, then use <strong>Create Codex Plan</strong> when implementation is ready.</li>
     </ol>
 </section>
@@ -81,7 +77,7 @@
         <div class="section-header">
             <div>
                 <h2>Share</h2>
-                <p class="section-subtitle">Give another Dieter user access to this project.</p>
+                <p class="section-subtitle">Give another Deeter user access to this project.</p>
             </div>
         </div>
         <form method="post" action="/projects/{{ project.id }}/share" class="inline-create">
@@ -346,4 +342,5 @@
         </section>
     </aside>
 </div>
+</main>
 {% endblock %}

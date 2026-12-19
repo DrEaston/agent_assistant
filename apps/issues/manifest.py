@@ -1,6 +1,6 @@
 APP = {
     "id": "issues",
-    "title": "Dieter Studio",
+    "title": "Deeter Studio",
     "nav_label": "Studio",
     "accent": "studio",
     "home_url": "/apps/issues",
@@ -37,7 +37,7 @@ APP = {
     "launcher_card": {
         "class": "issues-launch-card",
         "kicker": "Studio",
-        "title": "Dieter Studio",
+        "title": "Deeter Studio",
         "url": "/apps/issues",
         "description": "Report problems, ask for changes, and check previews before they go live.",
     },

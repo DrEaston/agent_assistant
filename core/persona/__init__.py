@@ -15,7 +15,7 @@ DEFAULT_ID = "curtis"
 
 @dataclass(frozen=True)
 class Persona:
-    name: str = "Dieter"
+    name: str = "Deeter"
     owner: str = ""
     personality: str = ""
     reply_rules: str = ""

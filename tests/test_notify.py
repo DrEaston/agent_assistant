@@ -66,6 +66,23 @@ class NotifyStoreTests(unittest.TestCase):
         self.store.done_kind(1, "recovery", keep_key="recovery:2")
         self.assertEqual([i["title"] for i in self.store.posted(1)], ["New"])
 
+    def test_stricter_usage_warning_supersedes_looser_warning_in_same_window(self):
+        base = "usage:anthropic:claude_code:Claude Code:allowance:weekly:reset:99"
+        self.store.post(1, "assistant", base + ":25", "Claude plan is at 25%", kind="usage_warning")
+        self.store.post(1, "assistant", base + ":10", "Claude plan is at 10%", kind="usage_warning")
+        self.store.post(1, "assistant", base.replace("99", "100") + ":25", "Next window is at 25%",
+                        kind="usage_warning")
+        self.assertEqual({i["title"] for i in self.store.posted(1)},
+                         {"Claude plan is at 10%", "Next window is at 25%"})
+
+    def test_reconcile_clears_retired_coordination_and_stale_review_alerts(self):
+        self.store.post(1, "studio", "coord:old", "Old coordination", kind="coordination")
+        self.store.post(1, "studio", "review:565", "Pull request #565 waits for review", kind="build-failure")
+        self.store.post(1, "studio", "build:current", "A current build failed", kind="build-failure")
+        self.assertEqual(2, self.store.reconcile_open(1))
+        self.assertEqual([i["title"] for i in self.store.posted(1)], ["A current build failed"])
+        self.assertEqual(0, self.store.reconcile_open(1))
+
     def test_todo_items_can_be_finished_and_reopened_by_prefix(self):
         self.store.post(1, "assistant", "todo:28:2026-12-07", "Today: first", kind="todo")
         self.store.post(1, "assistant", "todo:28:2026-12-08", "Today: first again", kind="todo")

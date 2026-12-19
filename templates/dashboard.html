@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}Planner - Dieter Assistant{% endblock %}
+{% block title %}Planner - Deeter Assistant{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <section class="detail-section planner-projects-panel" aria-labelledby="assistant-projects-heading">
     <div class="section-header">
         <div>
@@ -35,11 +37,6 @@
             <p class="section-subtitle">Choose a project type, edit the starter brief, then create the planner record.</p>
         </div>
     </div>
-    {% if created_starter_project_ids %}
-        <div class="starter-created-note">
-            Created the CCT research and technical starter projects for testing.
-        </div>
-    {% endif %}
     <div class="project-starter-grid">
         <details class="project-starter-card" open>
             <summary>
@@ -201,4 +198,5 @@
         {% endif %}
     </section>
 </div>
+</main>
 {% endblock %}

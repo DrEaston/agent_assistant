@@ -20,7 +20,6 @@ from core.chat import builds as builds_module
 from core.chat import routes as chat_routes
 from core.chat.builds import LEASE_LOST, Builds
 from core.chat.store import ChatStore
-from core.usage_monitor import UsageMonitor
 from database import Database, reset_current_user_id, set_current_user_id
 
 ROOT = Path(__file__).parent.parent
@@ -80,17 +79,13 @@ class _Setup(unittest.TestCase):
         return self.builds.codex_work(caps)
 
     def go_quiet(self, build_id):
-        stale = time.time() - builds_module.STALE_SECONDS - 60
-        self.db.connect().execute("UPDATE dieter_chat_builds SET updated_at = ? WHERE id = ?", (stale, build_id))
+        stale = time.time() - builds_module.PROGRESS_STALE_SECONDS - 60
+        self.db.connect().execute("UPDATE dieter_chat_builds SET updated_at = ?, progress_at = ? WHERE id = ?",
+                                  (stale, stale, build_id))
         self.db._commit()
 
     def two_slots(self):
         self.builds.set_setting(1, "codex_slots_per_machine", "2")
-        now = time.time()
-        UsageMonitor(self.db).record_snapshot(1, {
-            "provider": "openai", "source_kind": "codex_session_log", "product": "shared_agent_pool",
-            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Codex shared pool",
-            "availability": "current", "observed_at": now, "remaining_percent": 90.0, "reset_at": now + 3 * 86400})
 
 
 
@@ -270,8 +265,8 @@ class ClaimPauseFenceTests(_Setup):
         older, newer, attempt = self.two_running()
         real = self.builds._touch_owned
 
-        def touch_then_pause(build, worker_id="", attempt=""):
-            ok = real(build, worker_id, attempt)  # the heartbeat passes its check ...
+        def touch_then_pause(build, worker_id="", attempt="", **kw):
+            ok = real(build, worker_id, attempt, **kw)  # the heartbeat passes its check ...
             self.builds.declare_claims(older["id"], ["core/shared.py"])  # ... then the pause lands before its write
             return ok
 
@@ -355,12 +350,6 @@ class FenceRouteTests(_Setup):
         report = self.report()
         self.studio.set_builder_lane(report, "claude_duet")
         build = self.builds.start(self.chats.create("Duet work")["id"], "work", report_id=report)
-        now = time.time()
-        UsageMonitor(self.db).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "connector_agent", "product": "claude_duet",
-            "usage_kind": "credit_spend", "product_pool": "Claude Duet credit", "period_kind": "credits",
-            "spend_amount": 2, "currency": "USD", "availability": "current", "observed_at": now,
-            "reset_at": now + 86400})
         lease = self.builds.duet_claim("duet-a")
         self.assertIsNotNone(lease)
         self.builds._set(build["id"], status="working")

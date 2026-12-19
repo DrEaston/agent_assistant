@@ -1,13 +1,15 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}Dieter{% endblock %}
+{% block title %}Deeter{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <section class="launcher-hero">
     <h1>Choose an app</h1>
 </section>
 
-<section class="apps-launcher-grid launcher-app-grid" aria-label="Dieter apps">
+<section class="apps-launcher-grid launcher-app-grid" aria-label="Deeter apps">
     {% for launcher_app in launcher_apps %}
         {% if launcher_app.unavailable %}
             <div class="app-launch-card {{ launcher_app.class }} unavailable">
@@ -24,4 +26,5 @@
         {% endif %}
     {% endfor %}
 </section>
+</main>
 {% endblock %}

@@ -453,7 +453,7 @@ class CoachPageTests(unittest.TestCase):
         conn.execute("UPDATE users SET role = 'admin' WHERE id = ?", (athlete,))
         conn.commit()
         runner = self.client_for(athlete)
-        self.assertIn("sign you out of your own Dieter account", runner.get("/coach").text)
+        self.assertIn("sign you out of your own Deeter account", runner.get("/coach").text)
         self.api._coach_tries.clear()
         visitor = TestClient(self.api.app)
         with mock.patch.object(coach.CoachStore, "_owner", return_value=athlete), \
@@ -469,7 +469,7 @@ class CoachPageTests(unittest.TestCase):
             athlete_count = athlete_picker.count('<option value="')
             self.assertGreaterEqual(athlete_count, 1)
             self.assertIn(f"Send to all athletes ({athlete_count})", page)
-            self.assertIn("How Dieter sets the paces", page)
+            self.assertIn("How Deeter sets the paces", page)
             self.assertIn('id="talk"', page)                                   # voice for the workout box
             with mock.patch.object(self.api, "transcribe_upload", return_value={"text": "6 x mile at threshold"}):
                 said = visitor.post("/coach/transcribe", files={"audio": ("w.webm", b"audio", "audio/webm")})
@@ -514,7 +514,7 @@ class CoachPageTests(unittest.TestCase):
             self.assertEqual(bad.status_code, 400)
             sent_page = visitor.get(f"/coach?sent={athlete_count}").text
             self.assertIn(f"Sent to {athlete_count} athlete", sent_page)
-            self.assertIn("Dieter read it as: 6 × 1 mile at threshold, 90 s jog between", sent_page)
+            self.assertIn("Deeter read it as: 6 × 1 mile at threshold, 90 s jog between", sent_page)
             self.assertNotIn(speed.clock(round(1609 / 4.5)), sent_page)          # no paces on the coach page
             with mock.patch.object(coach_reader, "get_llm_provider", return_value=FakeAI("sorry, no idea")):
                 failed = visitor.post("/coach/send", data={"day": day, "workout": "something odd"})

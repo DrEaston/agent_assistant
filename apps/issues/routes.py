@@ -58,6 +58,15 @@ def store():
 def render(name, request, **context):
     context.setdefault("app", APP)
     context.setdefault("page_url", str(request.url.path))
+    if name == "studio_now.html":
+        always = context.get("always_on") or {}
+        always.setdefault("claude_capacity", {"current": False,
+                                               "minimum_reserve": always.get("claude_weekly_floor", 10)})
+        slots = context.get("codex_slots")
+        if slots:
+            slots.setdefault("allowance", {"current": False})
+            slots.setdefault("mode", "strict_pace")
+            slots.setdefault("reserve", 15)
     return HTMLResponse(_templates.get_template(name).render(**context))
 
 
@@ -115,6 +124,8 @@ def held_merge_action(number: int, request: Request):
     result = merges.merge(number, repo=repo)
     if result["ok"]:
         notify_routes.store().done(_user_id(), merges.key(number, repo))
+        if repo.lower() == merges.REPO.lower():
+            answer_merge_questions(number)
     message = quote(result["message"], safe="")
     return RedirectResponse(url=f"{BASE}/merges/{number}?repo={quote(repo, safe='')}&message={message}", status_code=303)
 
@@ -272,6 +283,36 @@ def _start_after_last_answer(saved):
         return {"started": False, "queued": False}
 
 
+def _held_merge_numbers(text, user_id=None):
+    """Pull request numbers in a question's words that are held for him (an open merge item in For you)."""
+    import re
+
+    notify, user_id = _notify(), user_id or _user_id()
+    if not notify or not user_id:
+        return []
+    mentioned = {int(n) for n in re.findall(r"#(\d+)", str(text or ""))}
+    found = []
+    try:
+        for item in notify.posted(user_id):
+            parts = str(item.get("key") or "").split(":")
+            if (item.get("kind") == "merge" and len(parts) == 2 and parts[1].isdigit()
+                    and str(item.get("url") or "").startswith(BASE + "/merges/") and int(parts[1]) in mentioned):
+                found.append(int(parts[1]))
+    except Exception:
+        return []
+    return found
+
+
+def answer_merge_questions(number, user_id=None):
+    """He tapped Merge and it merged: answer the open questions that asked him to merge that pull request."""
+    for q in store().open_questions():
+        if number in _held_merge_numbers(q["question"], user_id):
+            try:
+                answer_question(q["id"], f"Merged #{number}", user_id)
+            except Exception as exc:
+                print(f"Warning: could not close a merge question: {exc!r}")
+
+
 def _skipped(skip):
     return [int(n) for n in str(skip or "").split(",") if n.strip().isdigit()][:100]
 
@@ -310,7 +351,8 @@ def studio_questions(request: Request, skip: str = "", first: int = 0, answered:
     if card:
         from core.preview_links import question_preview
 
-        card = dict(card, preview=question_preview(card["question"]))
+        card = dict(card, preview=question_preview(card["question"]),
+                    merge_numbers=_held_merge_numbers(card["question"]))
     for_you = _for_you(request) if not card and not skipped else []
     return render("studio_questions.html", request, card=card, position=len(waiting) - len(fresh) + 1,
                   total=len(waiting), skip=",".join(str(n) for n in skipped), skipped=len(waiting) - len(fresh),
@@ -501,10 +543,16 @@ def chain_next(report_id):
     return bool(result.get("started") or result.get("queued"))
 
 
+def _prs_waiting_on_review():
+    return set()
+
+
 def ready_reports():
     """Reports Claude could start now, highest priority first, then oldest: New or In progress, not blocked, with no
-    build running or waiting for its turn."""
+    build running or waiting for its turn, and not waiting on an independent review of the pull request its last build
+    opened."""
     out = []
+    reviewing = None
     for r in store().reports("active"):
         if r["status"] not in STARTABLE or r["blocked_by"]:
             continue
@@ -514,6 +562,10 @@ def ready_reports():
         build = state["build"]
         if build and (build["running"] or build["status"] == "queued"):
             continue
+        if build and build.get("status") == "replied" and build.get("pull_request"):
+            reviewing = _prs_waiting_on_review() if reviewing is None else reviewing
+            if build["pull_request"] in reviewing:
+                continue
         out.append(r)
     return sorted(out, key=lambda r: (RANK.get(r.get("priority"), 1), r["id"]))
 
@@ -540,6 +592,19 @@ def start_ready(everything=False):
 # ---------------------------------------------------------------- Now (moved from Assistant, Studio #75)
 
 NOW = BASE + "/now"
+
+
+def _report_waits(builds_service, reports):
+    """{report id: why the picker won't start it now} for active reports with nothing else holding them (#219)."""
+    waits = {}
+    for report in reports:
+        if report.get("blocked_by") or report.get("open_questions") or \
+                report.get("status") in ("watching", "waiting", "ready_for_review"):
+            continue  # Now already says why these wait
+        reason = builds_service.report_wait_reason(report["id"], live=False)
+        if reason:
+            waits[int(report["id"])] = reason
+    return waits
 
 
 def _now_for(user, admin_user, for_you):
@@ -572,10 +637,26 @@ def _now_for(user, admin_user, for_you):
     try:
         parts["reports"] = store().reports("active")
         parts["duration_estimates"] = chat_routes.builds().duration_estimates(user)
+        parts["duration_samples"] = chat_routes.builds().duration_samples(user)
     except Exception as exc:
         print(f"Warning: the Now projection couldn't load: {exc!r}")
         parts["reports"], parts["duration_estimates"] = [], {}
-    return core_now.build_now(**parts)
+    try:  # why the picker is holding each report, from its own rule, so Now can't promise what won't start (#219)
+        parts["waits"] = _report_waits(chat_routes.builds(), parts.get("reports") or [])
+    except Exception as exc:
+        print(f"Warning: the Now screen couldn't load why reports wait: {exc!r}")
+        parts["waits"] = {}
+    result = core_now.build_now(**parts)
+    builds_service = chat_routes.builds()
+    for item in result.get("backlog", {}).get("items", []):
+        if item.get("id") and item.get("kind") in {"ready", "waiting"}:
+            item["provider_options"] = builds_service.provider_options(
+                {"report_id": item["id"], "user_id": user}, user)
+    options = {item["id"]: item.get("provider_options") for item in result.get("backlog", {}).get("items", [])
+               if item.get("provider_options")}
+    for item in result.get("backlog", {}).get("forecast", {}).get("order", []):
+        item["provider_options"] = options.get(item.get("id"), [])
+    return result
 
 
 def now_list(request):
@@ -592,12 +673,14 @@ def tick(user_id):
     from core.notify import push as push_module
     from core.notify import routes as notify_routes
 
-    from . import health
-
     try:
-        health.run_due_checks(store())
+        from core.chat import builds as chat_builds
+        from core.chat import routes as chat_routes
+
+        chat_routes.builds().sync_github_pulls(user_id, chat_builds.all_pull_requests())
     except Exception as exc:
-        print(f"Warning: health checks could not run: {type(exc).__name__}")
+        print(f"Warning: pull request state could not sync: {type(exc).__name__}")
+
     if not push_module.available() or not core_now.due_slot(time.time(), push_module.ZONE):
         return
     user = _state["db"].get_user_by_id(user_id)
@@ -621,15 +704,66 @@ def studio_now(request: Request):
     except Exception as exc:  # never hides the rest of Now
         print(f"Warning: the Now screen couldn't load regressions: {exc!r}")
         regressions = None
-    try:
-        from . import health
-        health_data = health.status(store())
-    except Exception as exc:
-        print(f"Warning: the Now screen couldn't load health checks: {exc!r}")
-        health_data = None
     return render("studio_now.html", request, title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
                   always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
-                  health=health_data, codex_slots=_codex_slots(builds, user))
+                  codex_slots=_codex_slots(builds, user),
+                  lanes=_lanes_status(builds, user), incidents=_incidents(user))
+
+
+def _incidents(user):
+    """Retired multi-agent system incidents list (kept empty for Now template compatibility)."""
+    return []
+
+
+def _lanes_status(builds, user):
+    """Clean multi-lane status for the Deeter Queue: active/paused state per lane."""
+    import time as _time
+    from core.chat import lanes as chat_lanes
+    now = _time.time()
+    running = builds.running(user)
+    out = []
+    for key in (chat_lanes.CODEX, chat_lanes.CLAUDE, chat_lanes.ANTIGRAVITY):
+        paused_until = builds.provider_paused_until(user, key)
+        active = sum(1 for b in running if (b.get("builder_lane") or b.get("model")) == key)
+        if key == chat_lanes.CODEX:
+            detail = "Online on PC" if builds.codex_alive(user) else "PC worker offline"
+            slots = builds.codex_slots_setting(user)
+        elif key == chat_lanes.ANTIGRAVITY:
+            detail = "Pulls assigned or unassigned queue items"
+            slots = 2
+        else:
+            detail = "Always on" if builds.always_on(user)["on"] else "Manual start"
+            slots = 1
+        out.append({
+            "key": key,
+            "label": chat_lanes.label(key),
+            "paused": bool(paused_until and paused_until > now),
+            "active": active,
+            "slots": slots,
+            "detail": detail,
+        })
+    return out
+
+
+@router.post(NOW + "/lane-pause")
+def studio_lane_pause(request: Request, runner: str = Form(...), action: str = Form("set"), hours: int = Form(12)):
+    """One-click pause or resume for any lane (claude, codex, antigravity)."""
+    import time as _time
+    admin(request)
+    from core.chat import routes as chat_routes
+    user = _user_id()
+    builds = chat_routes.builds()
+    try:
+        if action == "clear":
+            builds.change_runner_pause(user, runner, "clear", "manual", "curtis", "Resumed from Queue", "web")
+            builds.change_runner_pause(user, runner, "clear", "local", "curtis", "Resumed from Queue", "web")
+        else:
+            expires = _time.time() + max(1, min(int(hours or 12), 168)) * 3600
+            builds.change_runner_pause(user, runner, "set", "manual", "curtis", "Paused from Queue", "web",
+                                       expires_at=expires)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url=NOW, status_code=303)
 
 
 def _codex_slots(builds, user):
@@ -638,17 +772,6 @@ def _codex_slots(builds, user):
     except Exception as exc:  # never hides the rest of Now
         print(f"Warning: the Now screen couldn't load Codex slots: {exc!r}")
         return None
-
-
-@router.post(NOW + "/health/{check_key}")
-def studio_health_switch(check_key: str, request: Request, enabled: str = Form("")):
-    admin(request)
-    from . import health
-    try:
-        health.set_enabled(store(), check_key, enabled == "1")
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return RedirectResponse(url=NOW, status_code=303)
 
 
 @router.post(NOW + "/keep-working")
@@ -679,14 +802,39 @@ def studio_background_runner(request: Request, runner: str = Form("codex")):
 
 @router.post(NOW + "/claude-weekly-floor")
 def studio_claude_weekly_floor(request: Request, floor: int = Form(15)):
-    """Set the remaining weekly allowance where Claude stops claiming new work (Studio #187)."""
+    """Compatibility route: the old floor now saves the minimum personal reserve."""
     admin(request)
     from core.chat import routes as chat_routes
 
     user = _user_id()
-    chat_routes.builds().set_setting(user, "claude_weekly_floor", str(max(0, min(100, floor))))
+    chat_routes.builds().set_claude_minimum_reserve(user, floor)
     chat_routes.builds().drain(user)
     chat_routes.sweep_idle(user)
+    return RedirectResponse(url=NOW, status_code=303)
+
+
+@router.post(NOW + "/claude-reserve")
+def studio_claude_reserve(request: Request, reserve: int = Form(10)):
+    admin(request)
+    from core.chat import routes as chat_routes
+    user = _user_id()
+    chat_routes.builds().set_claude_minimum_reserve(user, reserve)
+    chat_routes.builds().drain(user)
+    chat_routes.sweep_idle(user)
+    return RedirectResponse(url=NOW, status_code=303)
+
+
+@router.post(NOW + "/codex-slot-policy")
+def studio_codex_slot_policy(request: Request, mode: str = Form("strict_pace"), reserve: int = Form(15)):
+    admin(request)
+    from core.chat import routes as chat_routes
+    builds = chat_routes.builds()
+    try:
+        builds.set_codex_allowance_policy(_user_id(), mode, reserve)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    builds.drain(_user_id())
+    return RedirectResponse(url=NOW, status_code=303)
 
 
 @router.post(NOW + "/codex-slots")
@@ -744,13 +892,33 @@ def studio_now_api(request: Request):
     return now_list(request)
 
 
+@router.get(NOW + "/backlog")
+def studio_now_backlog(request: Request):
+    """The shared backlog and its rolling forecast (Studio #209)."""
+    admin(request)
+    return now_list(request)["backlog"]
+
+
 @router.get(NOW + "/timeline")
 def studio_now_timeline(request: Request):
     """Seven days of build history; the phone chooses and zooms the visible range."""
     admin(request)
+    from core.chat import builds as chat_builds
     from core.chat import routes as chat_routes
 
-    return chat_routes.builds().timeline(_user_id())
+    user, store = _user_id(), chat_routes.builds()
+    try:  # every lane's running build shows its pull request while checks run, and older ones get theirs back (#197)
+        if user not in _PR_BACKFILLED:
+            store.backfill_pull_requests(user)
+            _PR_BACKFILLED.add(user)
+        store.match_open_pulls(user, chat_builds.open_pull_requests())
+        store.sync_github_pulls(user, chat_builds.all_pull_requests())  # GitHub's number and state win (#215)
+    except Exception as exc:  # the timeline still shows without them
+        print(f"Warning: the timeline couldn't fill pull requests: {exc!r}")
+    return store.timeline(user)
+
+
+_PR_BACKFILLED = set()  # users whose builds were backfilled since this process started (Studio #197)
 
 
 @router.post(NOW + "/answer")
@@ -791,6 +959,19 @@ def studio_start(request: Request, report_id: int, then: str = ""):
     start_report(report_id)  # the page says why when it didn't start (not set up, done, or already working)
     back = {"questions": f"{BASE}/questions", "now": "/apps/issues/now"}.get(then, f"{BASE}/{report_id}")
     return RedirectResponse(url=back, status_code=303)
+
+
+@router.post(BASE + "/{report_id}/stop-build")
+def studio_stop_build(request: Request, report_id: int):
+    """Let Curtis remove this report's queued build without opening its conversation."""
+    admin(request)
+    report = require_report(report_id)
+    state = claude_state(report)
+    build = state.get("build") or {}
+    if build.get("status") == "queued":
+        from core.chat import routes as chat_routes
+        chat_routes.builds().stop(build["id"])
+    return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
 
 
 @router.get(BASE + "/{report_id}")

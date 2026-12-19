@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}{{ meal.title or "Complete meal" }} - Dieter Kitchen{% endblock %}
+{% block title %}{{ meal.title or "Complete meal" }} - Deeter Kitchen{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <section class="detail-section recipe-detail">
     <div class="section-header">
         <div>
@@ -41,7 +43,7 @@
     {% if cooked_prompt %}
         <div class="meal-warning-panel cooked-feedback-panel">
             <strong>Meal marked cooked.</strong>
-            <p>Use Ask Dieter to note what worked, what needs changing, or any timing/seasoning tweaks for next time.</p>
+            <p>Use Ask Deeter to note what worked, what needs changing, or any timing/seasoning tweaks for next time.</p>
         </div>
     {% endif %}
 
@@ -187,7 +189,7 @@
 <section class="detail-section">
     <div class="section-header">
         <div>
-            <h2>Dieter Change Log</h2>
+            <h2>Deeter Change Log</h2>
             <p class="section-subtitle">Recipe edits and cooking feedback are kept here.</p>
         </div>
     </div>
@@ -204,7 +206,7 @@
             {% endfor %}
         </div>
     {% else %}
-        <p class="muted-text">No Dieter edits have been recorded for this meal yet.</p>
+        <p class="muted-text">No Deeter edits have been recorded for this meal yet.</p>
     {% endif %}
 </section>
 
@@ -363,4 +365,5 @@
         });
     })();
 </script>
+</main>
 {% endblock %}

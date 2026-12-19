@@ -1,9 +1,11 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}Dieter Kitchen - Dieter{% endblock %}
+{% block title %}Deeter Kitchen - Deeter{% endblock %}
 {% block recipe_app_subtitle %}{% if recipe_view == "create_meal" %}Build a meal from flexible recipe parts and send it to the plan.{% else %}Plan meals, build grocery lists, and improve recipes as you cook.{% endif %}{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 {% set favorite_meal_count = complete_meals|selectattr("is_favorite")|list|length %}
 {% if recipe_view != "create_meal" %}
 <section class="detail-section meal-plan-section" id="meal-plan">
@@ -750,4 +752,5 @@
 
     renderMealSelectionsList();
 </script>
+</main>
 {% endblock %}

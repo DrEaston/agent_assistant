@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}{{ component.title }} - Dieter Kitchen{% endblock %}
+{% block title %}{{ component.title }} - Deeter Kitchen{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <section class="detail-section recipe-detail">
     <div class="section-header">
         <div>
@@ -135,7 +137,7 @@
 <section class="detail-section">
     <div class="section-header">
         <div>
-            <h2>Dieter Change Log</h2>
+            <h2>Deeter Change Log</h2>
             <p class="section-subtitle">Component edits and cooking feedback are kept here.</p>
         </div>
     </div>
@@ -152,7 +154,7 @@
             {% endfor %}
         </div>
     {% else %}
-        <p class="muted-text">No Dieter edits have been recorded for this component yet.</p>
+        <p class="muted-text">No Deeter edits have been recorded for this component yet.</p>
     {% endif %}
 </section>
 
@@ -287,4 +289,5 @@
         });
     })();
 </script>
+</main>
 {% endblock %}

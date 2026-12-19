@@ -7,9 +7,16 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      skip_eligible:
+        description: Check whether only docs, tests, or Markdown changed
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
+  actions: read
   id-token: write
 
 env:
@@ -18,6 +25,7 @@ env:
   SERVICE: dieter
   WIF_PROVIDER: projects/406739570356/locations/global/workloadIdentityPools/github/providers/dieter-repo
   DEPLOYER: github-deployer@recipes-442702.iam.gserviceaccount.com
+  RUNTIME_SERVICE_ACCOUNT: dieter-prod-runtime@recipes-442702.iam.gserviceaccount.com
 
 concurrency:
   group: deploy-live
@@ -27,30 +35,97 @@ jobs:
   tests:
     uses: ./.github/workflows/ci.yml
 
+  report-test-failure:
+    needs: tests
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DIETER_BUILD_TOKEN: ${{ secrets.DIETER_BUILD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Name merges since the last green main and alert Dieter
+        run: |
+          last_green=$(gh run list --workflow ci.yml --branch main --event push --status success --limit 1 \
+            --json headSha --jq '.[0].headSha // empty')
+          if [ -n "$last_green" ] && git cat-file -e "$last_green^{commit}" 2>/dev/null; then
+            mapfile -t merges < <(git log --format='%h %s' "$last_green..$GITHUB_SHA")
+          else
+            mapfile -t merges < <(git log --format='%h %s' -20 "$GITHUB_SHA")
+          fi
+          jq -n --arg sha "$GITHUB_SHA" --arg run_id "$GITHUB_RUN_ID" \
+            --argjson merges "$(printf '%s\n' "${merges[@]}" | jq -R . | jq -s .)" \
+            '{sha: $sha, run_id: $run_id, merges: $merges}' > failure.json
+          curl --fail --silent --show-error --retry 3 \
+            -H "X-Dieter-Build: $DIETER_BUILD_TOKEN" -H "Content-Type: application/json" \
+            --data-binary @failure.json https://askdieter.ai/chat/api/main-test-failure
+
   deploy:
     needs: tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.DEPLOYER }}
       - uses: google-github-actions/setup-gcloud@v2
+      - name: Find the commit serving live traffic
+        id: live
+        shell: bash
+        run: |
+          service=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" \
+            --format json 2>/dev/null || true)
+          revision=$(jq -r '
+            [.status.traffic[]? | select((.percent // 0) > 0)] |
+            if length == 1 then .[0].revisionName else empty end
+          ' <<< "$service")
+          commit=$(gcloud run revisions describe "$revision" --region "$REGION" --project "$PROJECT_ID" \
+            --format "value(metadata.labels.commit)" 2>/dev/null || true)
+          echo "sha=$commit" >> "$GITHUB_OUTPUT"
+      - name: Decide whether Cloud Run needs a new revision
+        id: deploy-check
+        run: >-
+          python .github/scripts/should_deploy.py
+          --event "${{ github.event_name }}"
+          --skip-eligible "${{ github.event_name == 'push' || inputs.skip_eligible }}"
+          --deployed-sha "${{ steps.live.outputs.sha }}"
+          --sha "$GITHUB_SHA"
+      - name: Explain skipped deployment
+        if: steps.deploy-check.outputs.deploy != 'true'
+        run: echo "Skipping Cloud Run deployment — ${{ steps.deploy-check.outputs.reason }}."
       - name: Remember the live version (for undo)
+        if: steps.deploy-check.outputs.deploy == 'true'
         run: |
           gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" \
             --format "value(status.traffic[0].revisionName)" | tee previous_revision.txt
       - name: Deploy
+        if: steps.deploy-check.outputs.deploy == 'true'
         run: |
+          for secret in dieter-codex-worker-token dieter-strava-client-secret dieter-spotify-client-secret; do
+            gcloud secrets versions describe latest --secret "$secret" --project "$PROJECT_ID" > /dev/null
+          done
           gcloud run deploy "$SERVICE" --source . --region "$REGION" --project "$PROJECT_ID" --quiet \
+            --service-account "$RUNTIME_SERVICE_ACCOUNT" \
+            --remove-env-vars "DEMO_MODE,CODEX_WORKER_TOKEN,STRAVA_CLIENT_SECRET,SPOTIFY_CLIENT_SECRET" \
+            --update-secrets "CODEX_WORKER_TOKEN=dieter-codex-worker-token:latest,STRAVA_CLIENT_SECRET=dieter-strava-client-secret:latest,SPOTIFY_CLIENT_SECRET=dieter-spotify-client-secret:latest" \
             --update-labels "commit=${GITHUB_SHA::12}"
       - name: Put Dieter's clock on every 15 minutes
+        if: steps.deploy-check.outputs.deploy == 'true'
         run: |
           gcloud scheduler jobs update http dieter-notify-tick --project "$PROJECT_ID" --location "$REGION" \
             --schedule "*/15 * * * *" --time-zone "America/Phoenix"
       - name: Check it started
+        if: steps.deploy-check.outputs.deploy == 'true'
         run: |
           url=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" --format "value(status.url)")
           for i in 1 2 3 4 5 6; do

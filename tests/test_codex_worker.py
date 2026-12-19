@@ -1,10 +1,12 @@
 """The Codex build worker's command lines and clean-up, with Codex and Dieter faked (Studio #72, step 3)."""
 
+import contextlib
 import importlib.util
 import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -316,7 +318,27 @@ class WorkerTests(unittest.TestCase):
             def boom(*a, **k):
                 raise OSError("x")
             self.assertEqual(worker.collect_usage(boom), "failed")
-        self.assertEqual(calls[0][-1], "--codex")
+        self.assertEqual(calls[-1][-1], "--codex")
+
+
+    def test_studio_218_heartbeat_records_each_slot_receipt_and_error_time(self):
+        class Twice:
+            def __init__(self):
+                self.calls = 0
+
+            def wait(self, _seconds):
+                self.calls += 1
+                return self.calls > 1
+
+        for post, expected in ((lambda: {"ok": True}, "runner renewal received at"),
+                               (lambda: (_ for _ in ()).throw(OSError("offline")),
+                                "runner renewal error at")):
+            output = io.StringIO()
+            with contextlib.redirect_stderr(output):
+                worker.heartbeat(41, "t", Twice(), every=0, post=post,
+                                 worker="kitchen-pc/slot-2", lost=worker.threading.Event())
+            self.assertIn(expected, output.getvalue())
+            self.assertIn("kitchen-pc/slot-2", output.getvalue())
 
 
 class CodexSlotWorkerTests(unittest.TestCase):
@@ -425,3 +447,64 @@ class CodexSlotWorkerTests(unittest.TestCase):
         self.assertIn("[int]$Slots = 1", text)
         self.assertIn("DIETER_CODEX_SLOTS", text)
         self.assertIn('"codex-worker-build-active*"', text)
+
+
+class Studio224ReviewWorkerTests(unittest.TestCase):
+    def test_studio_224_review_lane_runs_beside_coding_slots(self):
+        with tempfile.TemporaryDirectory() as folder:
+            clone = Path(folder) / "review"
+            calls = []
+
+            def runner(cmd, cwd, **kwargs):
+                calls.append((cmd, Path(cwd), kwargs))
+                if cmd[:2] == ["git", "clone"]:
+                    (clone / ".git").mkdir(parents=True)
+                return mock.Mock(returncode=0)
+
+            task = {"pr": 700, "head_sha": "a" * 40, "lease_token": "lease"}
+            with mock.patch.dict(os.environ, {"DIETER_DEVICE_TOKEN": "device"}), \
+                    mock.patch.object(worker, "REVIEW_CLONE", clone), \
+                    mock.patch.object(worker, "review_api", return_value={"task": task}), \
+                    mock.patch.object(worker, "active_build_exists", return_value=True):
+                self.assertTrue(worker.review_once(runner))
+            prompts = [entry[2].get("input", "") for entry in calls]
+            self.assertTrue(any("pull request #700" in prompt and "exact head" in prompt for prompt in prompts))
+
+    def _review(self, folder, finish_reply, runner_sleep=0.0, renew_every=60):
+        clone = Path(folder) / "review"
+        (clone / ".git").mkdir(parents=True)
+        api = []
+        task = {"pr": 700, "head_sha": "a" * 40, "lease_token": "lease"}
+
+        def review_api(action, body):
+            api.append((action, body))
+            return {"claim": {"task": task}, "finish": finish_reply, "renew": {"renewed": True}}.get(action, {})
+
+        def runner(cmd, cwd, **kwargs):
+            if kwargs.get("input"):
+                time.sleep(runner_sleep)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.dict(os.environ, {"DIETER_DEVICE_TOKEN": "device"}), \
+                mock.patch.object(worker, "REVIEW_CLONE", clone), \
+                mock.patch.object(worker, "LOG", Path(folder) / "worker.log"), \
+                mock.patch.object(worker, "review_api", side_effect=review_api):
+            self.assertTrue(worker.review_once(runner, renew_every=renew_every))
+        return [action for action, _ in api], (Path(folder) / "worker.log").read_text()
+
+    def test_studio_224_clean_exit_only_counts_when_dieter_has_the_review(self):
+        # review 71: exit 0 without a recorded review must not be logged as submitted
+        with tempfile.TemporaryDirectory() as folder:
+            actions, log = self._review(folder, {"recorded": False, "released": True})
+        self.assertIn("finish", actions)
+        self.assertIn("without recording a review", log)
+        self.assertNotIn("submitted", log)
+        with tempfile.TemporaryDirectory() as folder:
+            _, log = self._review(folder, {"recorded": True})
+        self.assertIn("review #700: submitted", log)
+
+    def test_studio_224_review_lease_is_renewed_while_the_agent_runs(self):
+        # review 71: a 14-minute agent run on a 15-minute lease was never renewed
+        with tempfile.TemporaryDirectory() as folder:
+            actions, _ = self._review(folder, {"recorded": True}, runner_sleep=0.2, renew_every=0.02)
+        self.assertIn("renew", actions)
