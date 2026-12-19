@@ -90,3 +90,31 @@ class Studio204AcademyTests(unittest.TestCase):
                                      "worker_id": "codex", "summary": "Checked a synthetic trace."})
         after = self.store.campaign(user["id"], campaign["id"])["skills"][0]
         self.assertEqual((0, 0), (after["mastery"], after["xp"]))
+
+    def test_studio_204_connector_direct_quest_still_requires_other_reviewer(self):
+        self.db.create_user("academy-direct@example.test", "Academy", "test-hash", role="admin")
+        user = self.db.get_user_by_email("academy-direct@example.test")
+        self.user_token = set_current_user_id(user["id"])
+        project_id = self.db.add_project("Porsche")
+        connector.configure(self.db, None)
+        campaign = connector.create_campaign({"project_id": project_id, "title": "Porsche pilot"})["campaign"]
+        args = {"campaign_id": campaign["id"], "skill_key": "feedback", "title": "Feedback",
+                "goal": "Explain feedback", "lesson": "Read a synthetic trace.",
+                "challenge": "Explain the response.", "simulation": "Use the supplied synthetic trace.",
+                "sources": ["https://example.test/control"], "worker_id": "teacher"}
+        proposed = connector.propose_quest(args)
+        self.assertEqual("proposed", proposed["quest"]["disposition"])
+        self.assertIsNone(self.store.campaign(user["id"], campaign["id"])["skills"][0]["quest"])
+        with self.assertRaisesRegex(Exception, "different reviewer"):
+            connector.review_quest({"campaign_id": campaign["id"], "quest_id": proposed["quest"]["id"],
+                                    "worker_id": "teacher"})
+        connector.review_quest({"campaign_id": campaign["id"], "quest_id": proposed["quest"]["id"],
+                                "worker_id": "safety-reviewer"})
+        active = self.store.campaign(user["id"], campaign["id"])["skills"][0]["quest"]
+        self.assertEqual("accepted", active["disposition"])
+
+    def test_studio_204_direct_tool_schema_does_not_require_retired_research_task(self):
+        quest = connector.tools().tools["academy_quest_propose"]
+        self.assertNotIn("research_task_id", quest.required)
+        self.assertIn("sources", quest.params)
+        self.assertNotIn("independent research", quest.description.lower())

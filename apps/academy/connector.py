@@ -73,9 +73,6 @@ def propose_quest(args):
                 "sources": sources}
     try:
         quest = store.propose_quest(skill["id"], reviewed, args.get("worker_id") or "")
-        if _state["research"] is None:
-            store.activate_quest(quest["id"])
-            quest["disposition"] = "accepted"
     except (KeyError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
     return {"skill": skill, "quest": quest, "campaign_id": campaign["id"]}
@@ -119,16 +116,17 @@ def tools():
         Tool("academy_campaign_read", "Read an Academy campaign",
              "Read its prerequisite skills, accepted quests, mastery, XP and learner/agent boundary.",
              read_campaign, {"campaign_id": campaign_id}, ("campaign_id",), read_only=True),
-        Tool("academy_quest_propose", "Propose a quest from reviewed research",
-             "Add one versioned quest only when its research task passed independent review and belongs to the same project.",
+        Tool("academy_quest_propose", "Propose an Academy quest",
+             "Add one versioned quest directly to a campaign. A different worker must review it before learners see it.",
              propose_quest, {"campaign_id": campaign_id, "research_task_id": {"type": "integer"},
                              "skill_key": {"type": "string"}, "title": {"type": "string"},
                              "goal": {"type": "string"}, "prerequisites": {"type": "array", "items": {"type": "string"}},
                              "target_mastery": {"type": "integer", "minimum": 1, "maximum": 4},
                              "safety": {"type": "boolean"}, "rubric_version": {"type": "string"},
                              "lesson": {"type": "string"}, "challenge": {"type": "string"},
-                             "simulation": {"type": "string"}, "worker_id": worker},
-             ("campaign_id", "research_task_id", "skill_key", "title", "goal", "lesson", "challenge", "simulation", "worker_id")),
+                             "simulation": {"type": "string"},
+                             "sources": {"type": "array", "items": {"type": "string"}}, "worker_id": worker},
+             ("campaign_id", "skill_key", "title", "goal", "lesson", "challenge", "simulation", "worker_id")),
         Tool("academy_quest_review", "Review an Academy quest",
              "A different worker accepts or rejects a proposed quest after technical and safety review.", review_quest,
              {"campaign_id": campaign_id, "quest_id": {"type": "integer"}, "worker_id": worker,

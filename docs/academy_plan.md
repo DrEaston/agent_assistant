@@ -1,6 +1,6 @@
 # Deeter Academy: project-driven learning
 
-Studio report #204 (Dec 13, 2026). This plan turns accepted research from Assistant projects into optional,
+Studio report #204 (Dec 13, 2026). This plan turns project learning needs and source-backed lessons into optional,
 prerequisite-linked learning campaigns. The first campaign uses the Porsche project, but the system is not specific
 to cars. It must measure Curtis's demonstrated understanding separately from work an agent completed, and it must
 never make a purchase, vehicle change, firmware flash, or risky physical task a condition of learning.
@@ -17,8 +17,8 @@ goal and safety constraints.
 
 The required foundations now exist:
 
-- Studio #203 provides source-backed research tasks and independent review. Academy reads only accepted findings;
-  an unreviewed finding cannot become a lesson or assessment answer key.
+- Academy accepts direct, source-backed quest proposals from any connected teaching agent. A different worker must
+  independently review each quest before it becomes visible; the retired research-lane system is not a dependency.
 - Assistant already has durable projects, actions and notes. Academy links to them instead of copying their task
   lists or creating parallel project actions.
 - Dieter's normal app/store pattern can persist campaigns, prerequisites, attempts and evidence additively. No paid
@@ -122,8 +122,9 @@ procedure or safety limit must be re-reviewed before use; Academy does not infer
    provenance, deduplication, prior-knowledge skips, prerequisite gates and the learner/agent boundary.
 3. **Text-first app** (`app`): add the tile and the three approved views, plus depth, hint, simulation and assessment
    flows. This phase uses only synthetic campaign data in tests and begins only after the visual proposal is approved.
-4. **Research bridge** (`bridge`): allow accepted #203 findings to propose versioned quests and rubrics; require a
-   different worker's technical/safety review before activation. No duplicate project tasks and no automatic actions.
+4. **Teaching bridge** (`bridge`): allow agents to propose source-backed, versioned quests and rubrics directly;
+   require a different worker's technical/safety review before activation. No duplicate project tasks and no
+   automatic actions.
 5. **Porsche pilot** (`pilot`): create the pilot from accepted project research, exercise prior-knowledge assessment,
    one simulated challenge and one evidence review, then verify persistence, provenance, caps and safety boundaries.
 6. **Check live** (`live`): verify the campaign and learner/agent distinction on the live connector and pages, check
