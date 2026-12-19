@@ -1,4 +1,9 @@
 {% extends "layout.html" %}
-{% import "components.html" as ui %}{% block content %}
-<main class="wrap wide"><div class="container"><h1>Academy</h1><p>Verified learning campaigns linked to real projects.</p>{% for campaign in campaigns %}<article class="card"><h2><a href="/apps/academy/{{ campaign.id }}">{{ campaign.title }}</a></h2><p>Depth: {{ campaign.depth }}</p></article>{% else %}<p>No reviewed campaigns yet.</p>{% endfor %}</div></main>
+{% import "components.html" as ui %}
+{% block title %}Academy{% endblock %}
+{% block content %}
+{{ ui.page_header("Academy", sub="Verified learning campaigns linked to real projects.") }}
+<main class="wrap"><div class="card flush">
+{% for campaign in campaigns %}<a class="list-row" href="/apps/academy/{{ campaign.id }}"><span class="grow stack"><strong>{{ campaign.title }}</strong><span class="small muted">Depth: {{ campaign.depth }}</span></span><span class="chev" aria-hidden="true">›</span></a>{% else %}{{ ui.empty("No reviewed campaigns yet.") }}{% endfor %}
+</div></main>
 {% endblock %}

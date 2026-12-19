@@ -4,6 +4,7 @@
 {% block title %}Import Recipes - Deeter{% endblock %}
 
 {% block content %}
+{{ ui.page_header("Import recipe") }}
 <main class="wrap wide">
 {% set unscanned_groups = recipe_image_groups|rejectattr("extraction_status")|list %}
 {% set processing_groups = recipe_image_groups|selectattr("extraction_status", "equalto", "processing")|list %}
@@ -11,8 +12,8 @@
 {% set bad_uploads = recipe_image_groups|selectattr("extraction_status", "equalto", "error")|list %}
 {% set scanned_groups = recipe_image_groups|selectattr("extraction_status", "equalto", "extracted")|list %}
 
-<section class="detail-section import-cards-section">
-    <div class="section-header">
+<section class="section import-cards-section">
+    <div class="row spread">
         <div>
             <h2>Import Recipes</h2>
             <p class="section-subtitle">Upload recipe photos or PDFs, then scan unprocessed files into structured meals.</p>
@@ -45,7 +46,7 @@
     </div>
 
     <div class="import-subsection">
-        <div class="section-header import-subsection-header">
+        <div class="row spread import-subsection-header">
             <div>
                 <h3>Files Waiting To Scan</h3>
                 <p class="section-subtitle">Only uploaded files that have not been scanned show here.</p>

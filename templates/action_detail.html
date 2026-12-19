@@ -4,8 +4,9 @@
 {% block title %}{{ action.action }} - Deeter{% endblock %}
 
 {% block content %}
+{{ ui.page_header(action.action, crumbs=(("Projects", "/projects"), (project.name, "/projects/" ~ project.id))) }}
 <main class="wrap wide">
-<div class="breadcrumb">
+<div class="row small">
     <a href="/">Home</a> / <a href="/apps/assistant/planner">Assistant</a> / <a href="/projects">Projects</a> / <a href="/projects/{{ project.id }}">{{ project.name }}</a> / {{ action.action }}
 </div>
 
@@ -35,8 +36,8 @@
 
 <div class="task-detail-layout">
     <main>
-        <section class="detail-section">
-            <div class="section-header">
+        <section class="section">
+            <div class="row spread">
                 <div>
                     <h2>Steps</h2>
                     <p class="section-subtitle">Break this task into smaller things you can finish.</p>
@@ -101,7 +102,7 @@
     </main>
 
     <aside>
-        <section class="detail-section">
+        <section class="section">
             <h2>Task</h2>
             <p>{{ action.action }}</p>
             <form method="post" action="/projects/{{ project.id }}/actions/{{ action.id }}/complete" class="plain-form">

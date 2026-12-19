@@ -4,9 +4,10 @@
 {% block title %}Scheduler - Deeter Assistant{% endblock %}
 
 {% block content %}
+{{ ui.page_header("Scheduler") }}
 <main class="wrap wide">
-<section class="detail-section">
-    <div class="section-header">
+<section class="section">
+    <div class="row spread">
         <div>
             <h2>Scheduler</h2>
             <p class="section-subtitle">Agenda items, errands, and things to remember in context.</p>
@@ -117,8 +118,8 @@
 </section>
 
 {% if completed_scheduler_items %}
-    <section class="detail-section scheduler-completed-section">
-        <div class="section-header">
+    <section class="section scheduler-completed-section">
+        <div class="row spread">
             <div>
                 <h2>Completed Recently</h2>
                 <p class="section-subtitle">Finished scheduler items linger here so accidental clicks are easy to undo.</p>
