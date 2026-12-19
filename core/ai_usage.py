@@ -1,6 +1,7 @@
 """Per-person and global AI budgets, shared by every app's AI edge."""
 import contextvars
 import os
+import threading
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from database import get_current_user_id
@@ -12,6 +13,7 @@ GLOBAL_LIMIT_ENV = "DIETER_NON_OWNER_AI_DAILY_LIMIT"
 DIETER_TIME_ZONE = ZoneInfo("America/Phoenix")
 _db = None
 _admitted = contextvars.ContextVar("ai_usage_admitted", default=None)
+_admission_lock = threading.RLock()
 
 class DailyAILimitReached(RuntimeError): pass
 
@@ -64,21 +66,25 @@ def check():
     conn, user_id = _conn(), get_current_user_id()
     if conn is None or not _metered_user(conn, user_id): return
     day = _today()
-    conn.execute("BEGIN IMMEDIATE")
-    row = conn.execute(
-        "SELECT COALESCE(l.daily_limit,?), COALESCE(u.calls,0) FROM users x "
-        "LEFT JOIN ai_user_limits l ON l.user_id=x.id LEFT JOIN ai_daily_usage u "
-        "ON u.user_id=x.id AND u.usage_date=? WHERE x.id=?",
-        (DEFAULT_DAILY_LIMIT, day, user_id)).fetchone()
-    if row and row[1] >= row[0]: return _deny(conn, user_id, day, "user_limit", LIMIT_MESSAGE)
-    global_limit = _global_limit()
-    if global_limit is None: return _deny(conn, user_id, day, "global_limit_unconfigured", GLOBAL_LIMIT_MESSAGE)
-    used = conn.execute("SELECT COALESCE(SUM(u.calls),0) FROM ai_daily_usage u JOIN users x ON x.id=u.user_id "
-                        "WHERE u.usage_date=? AND x.role<>'admin'", (day,)).fetchone()[0]
-    if used >= global_limit: return _deny(conn, user_id, day, "global_limit", GLOBAL_LIMIT_MESSAGE)
-    conn.execute("INSERT INTO ai_daily_usage(user_id,usage_date,calls) VALUES (?,?,1) "
-                 "ON CONFLICT(user_id,usage_date) DO UPDATE SET calls=calls+1", (user_id, day))
-    _db._commit()
+    # Database uses one process-wide SQLite connection. Serialize the whole
+    # limit check and reservation so concurrent requests cannot both admit the
+    # last available call (or overlap BEGIN statements on that connection).
+    with _admission_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT COALESCE(l.daily_limit,?), COALESCE(u.calls,0) FROM users x "
+            "LEFT JOIN ai_user_limits l ON l.user_id=x.id LEFT JOIN ai_daily_usage u "
+            "ON u.user_id=x.id AND u.usage_date=? WHERE x.id=?",
+            (DEFAULT_DAILY_LIMIT, day, user_id)).fetchone()
+        if row and row[1] >= row[0]: return _deny(conn, user_id, day, "user_limit", LIMIT_MESSAGE)
+        global_limit = _global_limit()
+        if global_limit is None: return _deny(conn, user_id, day, "global_limit_unconfigured", GLOBAL_LIMIT_MESSAGE)
+        used = conn.execute("SELECT COALESCE(SUM(u.calls),0) FROM ai_daily_usage u JOIN users x ON x.id=u.user_id "
+                            "WHERE u.usage_date=? AND x.role<>'admin'", (day,)).fetchone()[0]
+        if used >= global_limit: return _deny(conn, user_id, day, "global_limit", GLOBAL_LIMIT_MESSAGE)
+        conn.execute("INSERT INTO ai_daily_usage(user_id,usage_date,calls) VALUES (?,?,1) "
+                     "ON CONFLICT(user_id,usage_date) DO UPDATE SET calls=calls+1", (user_id, day))
+        _db._commit()
     _admitted.set((user_id, day))
 
 def _cost(provider, model, input_tokens, output_tokens):
