@@ -104,6 +104,11 @@ Curtis decides the switch; nothing is removed from project #20 and it stays the 
 
 ## Working habits (from Curtis)
 
+- In GCP, `recipes-442702` has project number `406739570356`; a NOT_FOUND message using that number means the
+  resource does not exist, not that gcloud selected the wrong project.
+- Provision new GCP secrets, buckets, and service accounts before a workflow references them. Keep protected
+  workflow edits in standalone reports, separate from application code.
+
 - Build a feature as a shared piece other apps can reuse (`core/`, a helper, a per-app `connector.py` or `nav.py`),
   keep the app-specific part small, and say in one line how another app would use it.
 - Push a branch after committing; don't leave work only on one computer.
