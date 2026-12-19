@@ -3177,7 +3177,14 @@ class Builds:
             for name, value in build["token_usage"].items():
                 if value is not None:
                     summary[name] = (summary[name] or 0) + value
+        active_lanes = []
+        for machine in self.codex_slots(user_id):
+            for slot in machine["slots"]:
+                if slot["slot"] <= machine["capacity"]:
+                    active_lanes.append({"key": f"codex:{machine['machine']}:slot-{slot['slot']}",
+                                         "name": f"Codex · {machine['machine']} · slot {slot['slot']}"})
         return {"now": now, "since": since, "builds": builds, "markers": markers,
+                "active_lanes": active_lanes,
                 "report_token_usage": reports}
 
     def latest(self, chat_id):

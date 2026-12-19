@@ -787,6 +787,12 @@ body:has(.landing), body:has(.share-page) { background: #0b0d10; padding-bottom:
 .timeline-marker-group { cursor: pointer; }
 .timeline-marker-group:focus .timeline-marker { stroke-width: 4; }
 .timeline-marker-link:hover .timeline-marker-label, .timeline-marker-link:focus .timeline-marker-label { text-decoration: underline; }
+@media (max-width: 600px) {
+  .timeline-chart:not(.forecast-chart) { min-height: 360px; }
+  .timeline-lane-name { font-size: 14px; }
+  .timeline-axis { font-size: 12px; }
+  .timeline-label { font-size: 14px; }
+}
 .work-projection { display: grid; gap: var(--s3); }
 .projection-flow { display: grid; gap: var(--s2); margin: 0; padding: 0; list-style: none; }
 .projection-item { position: relative; padding: var(--s3); border-left: .35rem solid var(--line); border-radius: var(--r-card); background: var(--panel-sunk); }
