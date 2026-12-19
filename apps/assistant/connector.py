@@ -267,6 +267,9 @@ def update_todo(args):
                                notes=(str(args["notes"])[:2000] if "notes" in args else None),
                                url=(_todo_url(args["url"]) if "url" in args else None))
     saved = dict(db().get_scheduler_item(item["id"]))
+    if "date" in args and (item.get("scheduled_for") or "")[:10] != (saved.get("scheduled_for") or "")[:10]:
+        from database import get_current_user_id
+        _notify().done_prefix(get_current_user_id(), f"todo:{item['id']}:")
     from apps.assistant import calendar
     from database import get_current_user_id
     calendar.Sync(db()).sync(saved, get_current_user_id())

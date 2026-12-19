@@ -102,6 +102,16 @@ class AssistantTests(unittest.TestCase):
         self.assertIn("Call the mechanic", page)
         self.assertIn('action="/scheduler/create"', page)
 
+    def test_rescheduling_todo_clears_its_old_due_notification(self):
+        old_day = date.today().isoformat()
+        future_day = (date.today() + timedelta(days=10)).isoformat()
+        todo = connector.add_todo({"title": "Move this", "date": old_day})
+        key = f"todo:{todo['id']}:{old_day}"
+        self.api.notify_routes.store().post(self.user_id, "assistant", key, "Today: Move this", kind="todo")
+        connector.update_todo({"todo_id": todo["id"], "date": future_day})
+        self.assertEqual([], [item for item in self.api.notify_routes.store().posted(self.user_id)
+                              if item["key"] == key])
+
     def test_studio_100_todo_tool_uses_arizona_date_after_utc_midnight(self):
         from unittest import mock
         from zoneinfo import ZoneInfo

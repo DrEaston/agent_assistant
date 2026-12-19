@@ -11,6 +11,7 @@ Everything is per person (user_id); a source gets the person and whether they're
 """
 
 import json
+import re
 import time
 
 SCHEMA = """
@@ -186,6 +187,8 @@ class NotifyStore:
         owner = owner if owner in ("curtis", "agents") else ""
         now = time.time()
         conn = self._conn()
+        if kind == "usage_warning":
+            self._supersede_usage_warnings(conn, user_id, key, title)
         row = conn.execute("SELECT id, done_at, dismissed_at FROM dieter_notifications WHERE user_id = ? AND key = ?",
                            (user_id, key)).fetchone()
         if row:
@@ -207,6 +210,73 @@ class NotifyStore:
             except Exception as exc:
                 print(f"Warning: push after posting failed: {exc!r}")
         return cur.lastrowid
+
+    @staticmethod
+    def _usage_warning_identity(key, title=""):
+        """Return the allowance window and threshold encoded by UsageMonitor._warn."""
+        match = re.search(r":(\d{1,3})$", str(key or ""))
+        if match:
+            return str(key)[:match.start()], int(match.group(1))
+        match = re.search(r"\bat\s+(\d{1,3}(?:\.\d+)?)%", str(title or ""), re.IGNORECASE)
+        return str(key or ""), int(float(match.group(1))) if match else None
+
+    def _supersede_usage_warnings(self, conn, user_id, key, title):
+        identity, threshold = self._usage_warning_identity(key, title)
+        if threshold is None:
+            return
+        rows = conn.execute(
+            "SELECT id, key, title FROM dieter_notifications WHERE user_id = ? AND kind = 'usage_warning' "
+            "AND done_at IS NULL AND dismissed_at IS NULL", (user_id,)).fetchall()
+        older = []
+        for row in rows:
+            old_identity, old_threshold = self._usage_warning_identity(row["key"], row["title"])
+            if old_identity == identity and old_threshold is not None and old_threshold > threshold:
+                older.append(row["id"])
+        if older:
+            conn.execute("UPDATE dieter_notifications SET dismissed_at = ? WHERE id IN (%s)"
+                         % ",".join("?" * len(older)), [time.time()] + older)
+
+    def reconcile_open(self, user_id=None):
+        """Idempotently clear open notifications whose underlying work changed or was retired."""
+        conn = self._conn()
+        args = [] if user_id is None else [int(user_id)]
+        user_filter = "" if user_id is None else " AND user_id = ?"
+        rows = conn.execute(
+            "SELECT id, user_id, kind, key, title FROM dieter_notifications WHERE done_at IS NULL "
+            "AND dismissed_at IS NULL" + user_filter, args).fetchall()
+        dismiss = set()
+        usage = {}
+        for row in rows:
+            if row["kind"] == "coordination" or (
+                    row["kind"] == "build-failure"
+                    and re.match(r"^Pull request #\d+ waits for review\b", row["title"] or "")):
+                dismiss.add(row["id"])
+            elif row["kind"] == "todo" and str(row["key"] or "").startswith("todo:"):
+                parts = row["key"].split(":", 2)
+                try:
+                    todo_id = int(parts[1])
+                except (IndexError, ValueError):
+                    continue
+                todo = conn.execute("SELECT status, scheduled_for, user_id FROM scheduler_items WHERE id = ?",
+                                    (todo_id,)).fetchone()
+                marker = parts[2] if len(parts) > 2 else ""
+                scheduled = str(todo["scheduled_for"] or "")[:10] if todo else ""
+                if (not todo or todo["status"] != "open" or todo["user_id"] != row["user_id"]
+                        or (marker[:10] and marker[:10] != scheduled)):
+                    dismiss.add(row["id"])
+            elif row["kind"] == "usage_warning":
+                identity, threshold = self._usage_warning_identity(row["key"], row["title"])
+                if threshold is not None:
+                    usage.setdefault((row["user_id"], identity), []).append((threshold, row["id"]))
+        for warnings in usage.values():
+            strictest = min(threshold for threshold, _ in warnings)
+            dismiss.update(item_id for threshold, item_id in warnings if threshold > strictest)
+        if dismiss:
+            ids = sorted(dismiss)
+            conn.execute("UPDATE dieter_notifications SET dismissed_at = ? WHERE id IN (%s)"
+                         % ",".join("?" * len(ids)), [time.time()] + ids)
+            self.db._commit()
+        return len(dismiss)
 
     def done(self, user_id, key):
         """He did the thing (answered, merged): it leaves the list."""
