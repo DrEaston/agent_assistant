@@ -782,7 +782,8 @@ class Builds:
             result = self.codex_work({**(capabilities or {}), "worker_id": worker_id, "model": model,
                                       "attempts": True})
             return self._row(result["build"]) if result.get("build") else None
-        capabilities = self._clean_capabilities(capabilities or {})
+        raw_capabilities = capabilities if isinstance(capabilities, dict) else {}
+        capabilities = self._clean_capabilities(raw_capabilities, on_pc=raw_capabilities.get("on_pc") is True)
         now = time.time()
         conn = self._conn()
         claimed_token = ""
@@ -1107,7 +1108,8 @@ class Builds:
         paused = self.paused_until(me)
         approval = self.report_eligibility(report_id)
         approval_wait = not approval["eligible"]
-        assigned_lane = self.report_lane(report_id) or self.preferred_provider(
+        pinned_lane = self.report_lane(report_id)
+        assigned_lane = pinned_lane or self.preferred_provider(
             {"report_id": report_id, "user_id": me, "automatic": automatic}, me)
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
         wait = not missing and (approval_wait or assigned_lane in (lanes.CLAUDE_DUET, lanes.CODEX) or bool(paused)
@@ -1133,7 +1135,16 @@ class Builds:
         if codex or (needs_other and self.codex_alive(me)):
             self._set(build_id, model="codex")
         selected = assigned_lane or self._row(build_id)["model"]
-        self._set(build_id, model=selected, builder_lane=selected)
+        build = self._row(build_id)
+        requirements = self._requirements_for(build)
+        provider = self.provider(me, selected)
+        generic_pull_work = (wait and not pinned_lane and provider and provider.get("gets_work") == "claims"
+                             and requirements == (set(), ""))
+        # A provider preference chooses who gets first refusal, not an exclusive reservation. Generic repository
+        # work stays unassigned until a pull runner atomically claims it. Keep model=codex so the legacy Codex
+        # admission path still recognizes the queued row; the winning claim records the actual lane and model.
+        self._set(build_id, model=lanes.CODEX if generic_pull_work else selected,
+                  builder_lane="" if generic_pull_work else selected)
         if assigned_lane == lanes.CLAUDE_DUET:
             self._set(build_id, duet_reserved_until=self.duet_reservation_deadline(now))
         if missing:
@@ -1534,7 +1545,7 @@ class Builds:
                 return
 
     @staticmethod
-    def _clean_capabilities(capabilities):
+    def _clean_capabilities(capabilities, on_pc=True):
         """Accept capability names and approved repo slugs only; paths and unknown repos are discarded."""
         capabilities = capabilities if isinstance(capabilities, dict) else {}
         local = {str(r).strip().lower() for r in capabilities.get("local_repos", [])
@@ -1543,7 +1554,7 @@ class Builds:
                 "dieter_connector": bool(capabilities.get("dieter_connector")),
                 "gpu": bool(capabilities.get("gpu")),
                 "local_repos": sorted(local),
-                "on_pc": True}  # every worker runs on one of his machines; Claude in the cloud doesn't
+                "on_pc": bool(on_pc)}
 
     def _requirements_for(self, build):
         """Read current scheduling state at claim time, so stale builds cannot bypass a changed project home."""
@@ -2369,7 +2380,8 @@ class Builds:
         """Queued and active Codex work already fills every free live slot (Studio #175). Another lane's reservation
         doesn't consume one. With no live slot recorded, any queued or active Codex build counts as busy."""
         taken = self._conn().execute(
-            "SELECT count(*) FROM dieter_chat_builds WHERE user_id = ? AND builder_lane = ? AND "
+            "SELECT count(*) FROM dieter_chat_builds WHERE user_id = ? "
+            "AND builder_lane IN (?, '', 'any') AND "
             "(status = 'queued' OR (status IN ('starting', 'working') AND updated_at > ?))",
             (user_id, lanes.CODEX, time.time() - STALE_SECONDS)).fetchone()[0]
         capacity = sum(self.machine_capacity(user_id, m)["capacity"] for m in self._live_machines())
