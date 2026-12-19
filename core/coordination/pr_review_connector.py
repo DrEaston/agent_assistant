@@ -64,6 +64,32 @@ def _head_provider(pr, head_sha, client=httpx):
         return ""
 
 
+def pr_commit_provider(pr, head_sha, client=httpx):
+    """Provider from GitHub's linked author, only when the commit is actually in this pull request."""
+    token = (os.getenv("DIETER_GITHUB_TOKEN") or "").strip()
+    if not token:
+        return ""
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    try:
+        wanted = str(head_sha or "").lower()
+        for page in range(1, 11):
+            response = client.get(f"{REPO_API}/pulls/{int(pr)}/commits",
+                                  params={"per_page": 100, "page": page}, headers=headers, timeout=10)
+            if response.status_code != 200:
+                return ""
+            commits = response.json()
+            for commit in commits:
+                if str(commit.get("sha") or "").lower() == wanted:
+                    login = str((commit.get("author") or {}).get("login") or "").lower()
+                    return GITHUB_AUTHOR_PROVIDERS.get(login, "")
+            if len(commits) < 100:
+                break
+    except Exception:
+        return ""
+    return ""
+
+
 def _github_json(path, client=httpx):
     token = (os.getenv("DIETER_GITHUB_TOKEN") or "").strip()
     if not token:
@@ -72,6 +98,12 @@ def _github_json(path, client=httpx):
                "X-GitHub-Api-Version": "2022-11-28"}
     response = client.get(f"{REPO_API}{path}", headers=headers, timeout=10)
     return response.json() if response.status_code == 200 else None
+
+
+def _in_main_history(sha, client=httpx):
+    """Prove that a refresh merge's base parent is an ancestor of this repository's main branch."""
+    data = _github_json(f"/compare/{sha}...main", client)
+    return bool(data and data.get("status") in ("ahead", "identical"))
 
 
 def _reconcile_chat_build(pr, head_sha, client=httpx):
@@ -120,7 +152,8 @@ def _author_providers(pr, head_sha, client=httpx):
         if reviews:
             _reconcile_chat_build(pr, head_sha, client)
         result = resolve(commits, reviews.provenance(pr, head_sha) if reviews else [], head_sha,
-                         (lambda sha: reviews.risk(pr, sha)) if reviews else (lambda sha: None))
+                         (lambda sha: reviews.risk(pr, sha)) if reviews else (lambda sha: None),
+                         lambda sha: _in_main_history(sha, client))
         return result.providers if result.ok else None
     except Exception:
         return None

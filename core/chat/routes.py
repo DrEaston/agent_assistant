@@ -473,13 +473,27 @@ def pr_merge_check(payload: dict = Body(default={}), x_dieter_build: str = Heade
     review of that exact commit. A high one waiting 30 minutes for review goes to Curtis once."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
-    from core.coordination.pr_reviews import PRReviews
+    from core.coordination.pr_reviews import PRReviews, PROVIDERS
+    from core.coordination.pr_review_connector import pr_commit_provider
     from core.coordination.store import Invalid
     reasons = payload.get("reasons") if isinstance(payload.get("reasons"), list) else []
     try:
-        result = PRReviews(_setup["db"]).check(
+        reviews = PRReviews(_setup["db"])
+        result = reviews.check(
             payload.get("pr"), payload.get("head_sha"), payload.get("risk"), reasons,
             payload.get("diff_fingerprint"), payload.get("parents"))
+        role = str(payload.get("builder_role") or "").strip().lower()
+        if role in ("claude", "codex"):
+            provider = pr_commit_provider(payload.get("pr"), payload.get("head_sha"))
+            if provider == PROVIDERS[role]:
+                builder = reviews.register_builder(payload.get("pr"), payload.get("head_sha"), role,
+                                                   "risk-gate-linked-author", result.get("report_id"), provider)
+                reviews.record_provenance(payload.get("pr"), payload.get("head_sha"), provider,
+                                          builder["builder_lane"], "risk-gate-linked-author",
+                                          {"kind": "linked_author", "url": ""})
+                result = reviews.check(
+                    payload.get("pr"), payload.get("head_sha"), payload.get("risk"), reasons,
+                    payload.get("diff_fingerprint"), payload.get("parents"))
     except Invalid as exc:
         return JSONResponse({"error": str(exc)}, status_code=422)
     if result["overdue"]:

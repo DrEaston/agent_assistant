@@ -32,11 +32,13 @@ def gh(*args, stdin=None):
     return result.returncode, result.stdout
 
 
-def ask_dieter(pr, sha, risk, reasons, fingerprint="", parents=None, token=None, opener=urllib.request.urlopen):
+def ask_dieter(pr, sha, risk, reasons, fingerprint="", parents=None, builder_role="", token=None,
+               opener=urllib.request.urlopen):
     """Dieter's answer as a dict, or None when it can't be reached or refuses."""
     token = token if token is not None else os.environ.get("DIETER_BUILD_TOKEN", "")
     body = json.dumps({"pr": int(pr), "head_sha": sha, "risk": risk, "reasons": reasons,
-                       "diff_fingerprint": fingerprint, "parents": parents or []}).encode()
+                       "diff_fingerprint": fingerprint, "parents": parents or [],
+                       "builder_role": builder_role}).encode()
     request = urllib.request.Request(f"{DIETER}/chat/api/pr-merge-check", data=body, method="POST",
                                      headers={"X-Dieter-Build": token, "Content-Type": "application/json"})
     try:
@@ -63,6 +65,49 @@ def commit_parents(sha, run=gh):
         return json.loads(out) if code == 0 else []
     except (TypeError, ValueError):
         return []
+
+
+def backfill_provider_anchors(pr, run=gh, ask=ask_dieter):
+    """Record the missing PR-diff fingerprint immediately before an old bot refresh merge.
+
+    Refreshes created before Studio #267 did not save fingerprints for their provider-authored parent.  GitHub's
+    compare diff against the merge's trusted main parent reconstructs that exact PR diff; the live resolver still
+    verifies the second parent is in main before using the record.
+    """
+    code, out = run("api", "--paginate", "--slurp",
+                    f"repos/{{owner}}/{{repo}}/pulls/{pr}/commits?per_page=100")
+    try:
+        pages = json.loads(out) if code == 0 else []
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+        return []
+    commits = [item for page in pages for item in page if isinstance(item, dict)]
+    by_sha = {str(item.get("sha") or "").lower(): item for item in commits}
+    recorded = []
+    for item in commits:
+        login = str((item.get("author") or {}).get("login") or "").lower()
+        parents = [str(parent.get("sha") or "").lower() for parent in item.get("parents") or []]
+        if login != "github-actions[bot]" or len(parents) != 2:
+            continue
+        provider_commit = by_sha.get(parents[0]) or {}
+        provider_login = str((provider_commit.get("author") or {}).get("login") or "").lower()
+        if provider_login not in ("claude", "chatgpt-codex-connector[bot]"):
+            continue
+        diff_code, diff = run("api", f"repos/{{owner}}/{{repo}}/compare/{parents[1]}...{parents[0]}",
+                              "-H", "Accept: application/vnd.github.v3.diff")
+        if diff_code != 0:
+            continue
+        fingerprint = diff_fingerprint(diff)
+        if not fingerprint:
+            continue
+        role = "claude" if provider_login == "claude" else "codex"
+        answer = ask(pr, parents[0], "high", [], fingerprint,
+                     [str(parent.get("sha") or "").lower() for parent in provider_commit.get("parents") or []],
+                     role)
+        if answer is not None:
+            recorded.append(parents[0])
+    return recorded
 
 
 def decide(risk, answer):
@@ -124,7 +169,11 @@ def recheck(run=gh, ask=ask_dieter):
         names = [item.get("name") for item in pull.get("labels", [])]
         if pull.get("isDraft") or "hold" in names:
             continue
-        answer = ask(pull["number"], pull["headRefOid"], "high", [])
+        backfill_provider_anchors(pull["number"], run, ask)
+        diff_code, diff = run("pr", "diff", str(pull["number"]))
+        fingerprint = diff_fingerprint(diff) if diff_code == 0 else ""
+        answer = ask(pull["number"], pull["headRefOid"], "high", [], fingerprint,
+                     commit_parents(pull["headRefOid"], run))
         if not (answer or {}).get("ok"):
             continue
         code, runs = run("api", f"repos/{{owner}}/{{repo}}/actions/workflows/ci.yml/runs?head_sha={pull['headRefOid']}"

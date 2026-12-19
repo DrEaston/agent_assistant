@@ -24,6 +24,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from database import get_current_user_id
+from core.studio_areas import area_lock_key
 
 from . import claims as claims_module
 from . import lanes
@@ -1184,8 +1185,8 @@ class Builds:
             return True
         if self.claim_blockers(user_id, claims_module.area_claims(area)):
             return True
-        area = str(area or "").strip().lower()
-        return bool(area) and any(str(self._row(b["id"]).get("area") or "").strip().lower() == area
+        area = area_lock_key(area)
+        return bool(area) and any(area_lock_key(self._row(b["id"]).get("area")) == area
                                   for b in going if self._row(b["id"]).get("report_id"))
 
     # --- Project builds: his answer on a project starts Claude on it (docs/answer_restarts_plan.md, step 1) ---
@@ -1274,8 +1275,8 @@ class Builds:
             return True  # never two builds in one repo at once
         if self.claim_blockers(row["user_id"], self._claims_for(row), exclude=row["id"]):
             return True
-        area = str(row.get("area") or "").strip().lower()
-        return bool(row["report_id"] and area and any(str(b.get("area") or "").strip().lower() == area
+        area = area_lock_key(row.get("area"))
+        return bool(row["report_id"] and area and any(area_lock_key(b.get("area")) == area
                                                       for b in rows if b.get("report_id")))
 
     @staticmethod
@@ -3089,13 +3090,13 @@ class Builds:
                 started += 1  # Studio #217: queued work waiting behind a full laptop goes before anything new
             while self.idle_room(user_id):
                 going = [self._row(b["id"]) for b in self.running(user_id)]
-                areas = {str(b.get("area") or "").strip().lower() for b in going if b.get("report_id")} - {""}
+                areas = {area_lock_key(b.get("area")) for b in going if b.get("report_id")} - {""}
                 busy_projects = {b["project_id"] for b in going if b.get("project_id")}
                 busy_repos = {(b.get("repo") or "").lower() for b in going} - {""}
                 began = False
                 for r in reports:
                     key = ("report", r["id"])
-                    area = str(r.get("area") or "").strip().lower()
+                    area = area_lock_key(r.get("area"))
                     if key in tried:
                         continue
                     if area and area in areas:

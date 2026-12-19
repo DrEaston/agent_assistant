@@ -178,14 +178,18 @@ class PRReviews:
             return (str(registered["builder_lane"] or ""), registered["report_id"]) if registered else ("", None)
         return str(row["builder_lane"] or ""), row["report_id"]
 
-    def _registration(self, pr, head_sha, parents=None, fingerprint=None, depth=0):
+    def _registration(self, pr, head_sha, parents=None, fingerprint=None, seen=None):
         """The registration for this exact head, or one carried from a parent when this head is a merge of main
         that leaves the pull request's own diff unchanged (same diff fingerprint). Any other new head needs fresh
         evidence."""
+        seen = set(seen or ())
+        if head_sha in seen:
+            return None
+        seen.add(head_sha)
         conn = self._conn()
         exact = conn.execute("SELECT builder_lane, report_id FROM dieter_pr_builder_heads WHERE pr=? AND head_sha=?",
                              (pr, head_sha)).fetchone()
-        if exact or depth >= 5:
+        if exact:
             return exact
         if parents is None or fingerprint is None:
             record = self.risk(pr, head_sha)
@@ -197,7 +201,7 @@ class PRReviews:
         for parent in parents:
             record = self.risk(pr, parent)
             if record and record.get("diff_fingerprint") == fingerprint:
-                carried = self._registration(pr, parent, record.get("parents") or [], fingerprint, depth + 1)
+                carried = self._registration(pr, parent, record.get("parents") or [], fingerprint, seen)
                 if carried:
                     return carried
         return None
@@ -310,14 +314,41 @@ class PRReviews:
         risk = str(risk or "").strip().lower()
         if risk not in LEVELS:
             raise Invalid(f"risk must be one of: {', '.join(LEVELS)}.")
-        existing = self.risk(pr, sha)
-        if existing:
-            return existing, False
         reasons = [_text(item, 300) for item in (reasons or [])[:20] if str(item or "").strip()]
         fingerprint = str(diff_fingerprint or "").strip().lower()
         if fingerprint and not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
             raise Invalid("diff_fingerprint must be a SHA-256 hex digest.")
         parents = [_sha(item) for item in (parents or [])[:3]]
+        existing = self.risk(pr, sha)
+        if existing:
+            # An older recheck can win the race with the exact-head check and leave an incomplete row. Enrich only
+            # missing provenance from a later fingerprinted check; recorded evidence is never replaced. A historical
+            # builder anchor may also be registered after this complete risk row was written, so retry the carry when
+            # its builder is still unknown.
+            needs_metadata = fingerprint and not existing.get("diff_fingerprint")
+            needs_builder = not existing.get("builder_lane")
+            if existing["risk"] == risk and (needs_metadata or needs_builder):
+                saved_fingerprint = existing.get("diff_fingerprint") or fingerprint
+                saved_parents = existing.get("parents") or parents
+                lane, report_id = self.builder(pr, sha)
+                if not lane:
+                    carried = self._registration(pr, sha, saved_parents, saved_fingerprint)
+                    if carried:
+                        lane, report_id = str(carried["builder_lane"] or ""), carried["report_id"]
+                if needs_metadata:
+                    self._conn().execute(
+                        "UPDATE dieter_pr_risk SET reasons=?,report_id=?,builder_lane=?,diff_fingerprint=?,parents=? "
+                        "WHERE pr=? AND head_sha=? AND diff_fingerprint=''",
+                        (json.dumps(reasons), report_id, lane, fingerprint, json.dumps(parents), pr, sha))
+                elif lane:
+                    self._conn().execute(
+                        "UPDATE dieter_pr_risk SET report_id=COALESCE(report_id, ?),builder_lane=? "
+                        "WHERE pr=? AND head_sha=? AND COALESCE(builder_lane, '')=''",
+                        (report_id, lane, pr, sha))
+                if needs_metadata or lane:
+                    self.db._commit()
+                    existing = self.risk(pr, sha)
+            return existing, False
         lane, report_id = self.builder(pr, sha)
         if not lane:
             carried = self._registration(pr, sha, parents, fingerprint)
