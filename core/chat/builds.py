@@ -3169,7 +3169,7 @@ class Builds:
         for raw in rows:
             original = dict(raw)
             attempts = self._conn().execute(
-                "SELECT id,worker_id,started_at,ended_at FROM dieter_build_executions "
+                "SELECT id,worker_id,provider,started_at,ended_at FROM dieter_build_executions "
                 "WHERE build_id=? ORDER BY id", (original["id"],)).fetchall()
             if not attempts:
                 expanded_rows.append(original)
@@ -3177,6 +3177,7 @@ class Builds:
             for attempt_row in attempts:
                 item = dict(original)
                 item.update(execution_id=attempt_row["id"], execution_worker_id=attempt_row["worker_id"],
+                            execution_provider=attempt_row["provider"] or "",
                             execution_started_at=attempt_row["started_at"], execution_ended_at=attempt_row["ended_at"],
                             execution_count=len(attempts))
                 expanded_rows.append(item)
@@ -3195,10 +3196,15 @@ class Builds:
                     and row["lease_until"] < end):
                 end = row["lease_until"]
             claimed = bool(row.get("claimed_by_worker")) or row["status"] in ("working", "replied", "failed")
-            if row.get("builder_lane") == lanes.ANTIGRAVITY:
+            exec_provider = row.get("execution_provider") or ""
+            if exec_provider == lanes.ANTIGRAVITY or (not exec_provider and row.get("builder_lane") == lanes.ANTIGRAVITY):
                 builder = lanes.ANTIGRAVITY
-            elif claimed and row["model"] == "codex":
+            elif exec_provider == lanes.CODEX or (not exec_provider and claimed and row["model"] == "codex"):
                 builder = "codex"
+            elif exec_provider == lanes.CLAUDE_DUET:
+                builder = "claude_duet"
+            elif exec_provider == lanes.CLAUDE:
+                builder = "claude_code"
             else:
                 builder = "claude_duet" if row.get("builder_lane") == "claude_duet" else (
                     "codex" if row["model"] == "codex" else "claude_code")
