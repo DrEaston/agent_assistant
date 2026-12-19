@@ -1,7 +1,0 @@
-{
-  "report": 177,
-  "kind": "test",
-  "tests": [
-    "tests.test_health_checks.HealthCheckTests.test_studio_177_restart_loop_ignores_repeated_manual_starts"
-  ]
-}

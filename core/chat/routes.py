@@ -515,7 +515,6 @@ def _merge_report(build, merge_into, text):
         store.merge_duplicate(source["id"], target_id, carried, build_id=build["id"])
         builds()._set(build["id"], nothing_built=1, outcome="merged_duplicate",
                       report_state=builds().report_state(source["id"], build["user_id"]))
-        _log_report_outcome(build, False, False)
         return True
     except Exception as exc:
         _log("merge duplicate report", exc)

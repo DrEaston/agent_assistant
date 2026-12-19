@@ -1,5 +1,0 @@
-{
-  "report": 212,
-  "kind": "not_behavior",
-  "reason": "Staged-build pilot gate fixtures were never wired into live builds and were removed during dead-code cleanup."
-}

@@ -131,8 +131,6 @@ class StaleWorkClaimTests(unittest.TestCase):
         state = {"store": None, "reviews": None, "db": self.db, "require_admin": None,
                  "summarize": None, "areas": ()}
         with mock.patch.object(issues_routes, "_state", state), \
-             mock.patch("apps.issues.health.run_due_checks"), \
-             mock.patch("apps.issues.audit.run"), \
              mock.patch("core.chat.routes.builds", return_value=fake_builds), \
              mock.patch("core.chat.builds.all_pull_requests", return_value=pulls), \
              mock.patch("core.notify.push.available", return_value=False):

@@ -1,5 +1,0 @@
-{
-  "report": 49,
-  "kind": "not_behavior",
-  "reason": "The next-day legs prompt was explicitly cancelled before it was built when the fatigue hypothesis was removed."
-}

@@ -1,7 +1,0 @@
-{
-  "report": 86,
-  "kind": "test",
-  "tests": [
-    "tests.test_codex_lane.CodexLaneTests.test_studio_086_start_now_uses_claude_and_background_uses_codex"
-  ]
-}

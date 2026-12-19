@@ -1,9 +1,0 @@
-{
-  "report": 258,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_258_ai_limits.Studio258AILimitTests.test_studio_258_tester_is_stopped_at_limit_and_resets_next_day",
-    "tests.test_studio_258_ai_limits.Studio258AILimitTests.test_studio_258_admin_is_unlimited_and_tester_usage_has_tokens_and_cost",
-    "tests.test_studio_258_ai_limits.Studio258AILimitTests.test_studio_258_members_page_exposes_editable_limit_and_daily_usage"
-  ]
-}

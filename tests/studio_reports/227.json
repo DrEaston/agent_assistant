@@ -1,7 +1,0 @@
-{
-  "report": 227,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_227.Studio227Tests.test_studio_227_merged_completion_retries_after_deployment_race"
-  ]
-}

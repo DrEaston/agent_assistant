@@ -1,7 +1,0 @@
-{
-  "report": 72,
-  "kind": "test",
-  "tests": [
-    "tests.test_codex_lane.CodexLaneTests.test_studio_072_paused_claude_hands_builds_to_codex_one_at_a_time"
-  ]
-}

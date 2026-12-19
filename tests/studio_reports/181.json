@@ -1,8 +1,0 @@
-{
-  "report": 181,
-  "kind": "test",
-  "tests": [
-    "tests.test_now_screen.TimelineTests.test_studio_181_timeline_identifies_each_builder_once",
-    "tests.test_now_screen.TimelineSwipeTests.test_studio_181_every_builder_has_one_named_row"
-  ]
-}

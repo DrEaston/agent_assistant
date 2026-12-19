@@ -1,9 +1,0 @@
-{
-  "report": 169,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_169.Studio169DuetReservationTests.test_studio_169_deadline_tracks_next_utc_wake_with_five_minute_grace",
-    "tests.test_studio_169.Studio169DuetReservationTests.test_studio_169_duet_reservation_does_not_make_codex_busy",
-    "tests.test_studio_169.Studio169DuetReservationTests.test_studio_169_deadline_and_short_credit_fall_back_atomically"
-  ]
-}

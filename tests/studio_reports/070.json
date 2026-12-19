@@ -1,7 +1,0 @@
-{
-  "report": 70,
-  "kind": "test",
-  "tests": [
-    "tests.test_repo_tracking.RepoTrackingTests.test_studio_070_lives_in_is_checked_and_defaults_to_dieter"
-  ]
-}

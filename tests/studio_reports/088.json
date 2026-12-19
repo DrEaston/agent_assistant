@@ -1,7 +1,0 @@
-{
-  "report": 88,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio.StudioTests.test_studio_088_finished_reports_do_not_stay_in_progress"
-  ]
-}

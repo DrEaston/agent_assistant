@@ -1,5 +1,0 @@
-{
-  "report": 78,
-  "kind": "not_behavior",
-  "reason": "The per-run manual labelling prompt was deliberately removed and superseded by automatic Strava-derived labels in report 96."
-}

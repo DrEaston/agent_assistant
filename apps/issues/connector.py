@@ -11,7 +11,7 @@ from core.connector.tools import (Tool, ToolError, ToolSet, connector_app, site_
                                   whole_number)
 from database import get_current_user_id
 
-from . import health, merges, routes
+from . import merges, routes
 from .store import PRIORITIES, STATUSES, Invalid
 
 
@@ -479,15 +479,6 @@ def recent_errors(args):
     return {"errors": errors.recent(max(1, min(int(args.get("limit") or 30), 200)))}
 
 
-def health_diagnostic(args):
-    """Admin-only live validation for Studio's production health system."""
-    _admin()
-    try:
-        return health.run_diagnostic(routes.store(), args.get("action"))
-    except ValueError as exc:
-        raise ToolError(str(exc))
-
-
 def tools():
     return ToolSet("studio", [
         Tool("studio_runner_claim", "Claim runner work",
@@ -543,12 +534,6 @@ def tools():
              "Errors on the live site (pages and tools), newest first: when, where, the kind of error, a code-level "
              "message, and the lines of code it went through. Use it to find why something failed.", recent_errors,
              {"limit": {"type": "integer", "minimum": 1, "maximum": 200}}, read_only=True),
-        Tool("studio_health_diagnostic", "Run Studio health diagnostics",
-             "Claude Code only: validate the live health system after a deploy. run_all enables and runs all ten "
-             "production checks. Call fake_fail twice to prove one incident is reused, then fake_recover to prove "
-             "that incident closes. This never sends a phone push or uses real-user canary data.", health_diagnostic,
-             {"action": {"type": "string", "enum": ["run_all", "fake_fail", "fake_recover"]}},
-             ("action",)),
         Tool("studio_ready_to_merge", "Tell him a change is ready to merge",
              "Claude Code: after a pull request you opened passes its tests, tell Curtis it's ready to merge. It goes "
              "in For you with a push to his phone, and leaves by itself once merged or closed. pull_request: its "

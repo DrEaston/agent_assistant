@@ -673,8 +673,6 @@ def tick(user_id):
     from core.notify import push as push_module
     from core.notify import routes as notify_routes
 
-    from . import health
-
     try:
         from core.chat import builds as chat_builds
         from core.chat import routes as chat_routes
@@ -683,17 +681,6 @@ def tick(user_id):
     except Exception as exc:
         print(f"Warning: pull request state could not sync: {type(exc).__name__}")
 
-    try:
-        health.run_due_checks(store())
-    except Exception as exc:
-        print(f"Warning: health checks could not run: {type(exc).__name__}")
-    try:  # the live audit checklist (Studio #216), so it runs even when no agent has usage left
-        from core.chat import routes as chat_routes
-
-        from . import audit
-        audit.run(_state["db"], user_id, builds=chat_routes.builds())
-    except Exception as exc:
-        print(f"Warning: the live audit could not run: {type(exc).__name__}")
     if not push_module.available() or not core_now.due_slot(time.time(), push_module.ZONE):
         return
     user = _state["db"].get_user_by_id(user_id)
@@ -717,30 +704,15 @@ def studio_now(request: Request):
     except Exception as exc:  # never hides the rest of Now
         print(f"Warning: the Now screen couldn't load regressions: {exc!r}")
         regressions = None
-    try:
-        from . import health
-        health_data = health.status(store())
-    except Exception as exc:
-        print(f"Warning: the Now screen couldn't load health checks: {exc!r}")
-        health_data = None
     return render("studio_now.html", request, title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
                   always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
-                  health=health_data, codex_slots=_codex_slots(builds, user),
-                  usage_records=_usage_records(builds, user), audit=_audit(user), incidents=_incidents(user))
+                  codex_slots=_codex_slots(builds, user),
+                  usage_records=_usage_records(builds, user), incidents=_incidents(user))
 
 
 def _incidents(user):
     """Retired multi-agent system incidents list (kept empty for Now template compatibility)."""
     return []
-
-
-def _audit(user):
-    try:
-        from . import audit
-        return audit.latest(_state["db"], user)
-    except Exception as exc:  # never hides the rest of Now
-        print(f"Warning: the Now screen couldn't load the live audit: {exc!r}")
-        return None
 
 
 def _usage_records(builds, user):
@@ -759,17 +731,6 @@ def _codex_slots(builds, user):
     except Exception as exc:  # never hides the rest of Now
         print(f"Warning: the Now screen couldn't load Codex slots: {exc!r}")
         return None
-
-
-@router.post(NOW + "/health/{check_key}")
-def studio_health_switch(check_key: str, request: Request, enabled: str = Form("")):
-    admin(request)
-    from . import health
-    try:
-        health.set_enabled(store(), check_key, enabled == "1")
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return RedirectResponse(url=NOW, status_code=303)
 
 
 @router.post(NOW + "/keep-working")
