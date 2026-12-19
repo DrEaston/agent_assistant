@@ -1,5 +1,0 @@
-{
-  "report": 269,
-  "kind": "not_behavior",
-  "reason": "Google Cloud cost capability gate retired during codebase cleanup."
-}

@@ -1,7 +1,0 @@
-{
-  "report": 39,
-  "kind": "test",
-  "tests": [
-    "tests.test_connector.ConnectorFlowTests.test_studio_039_tools_added_after_connecting_are_still_reachable"
-  ]
-}

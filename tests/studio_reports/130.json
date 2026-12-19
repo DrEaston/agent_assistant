@@ -1,7 +1,0 @@
-{
-  "report": 130,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio.StartNowTests.test_studio_130_first_build_gets_open_reports_and_duplicate_is_folded"
-  ]
-}

@@ -1,7 +1,0 @@
-{
-  "report": 140,
-  "kind": "test",
-  "tests": [
-    "tests.test_project_builds.ProjectBuildTests.test_studio_140_explicit_eligibility_and_selected_action_reach_worker"
-  ]
-}

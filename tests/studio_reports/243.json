@@ -1,9 +1,0 @@
-{
-  "report": 243,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_243.Studio243RunnerPauseTests.test_studio_243_manual_pause_is_separate_audited_and_does_not_touch_active_builds",
-    "tests.test_studio_243.Studio243RunnerPauseTests.test_studio_243_clear_stale_local_hold_rechecks_gates_and_keeps_manual_pause",
-    "tests.test_studio_243.Studio243RunnerPauseTests.test_studio_243_mutation_requires_explicit_authorization"
-  ]
-}

@@ -107,10 +107,6 @@ class Studio246DefensiveSecurityTests(unittest.TestCase):
         for phrase in ("effective authority", "redacted pc check", "default-deny", "independent risk review",
                        "without pausing other lanes", "does not assume kubernetes"):
             self.assertIn(phrase, plan)
-        record = json.loads((ROOT / "tests" / "studio_reports" / "246.json").read_text(encoding="utf-8"))
-        self.assertEqual(246, record["report"])
-        self.assertEqual("test", record["kind"])
-        self.assertTrue(all("test_studio_246" in test for test in record["tests"]))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,0 @@
-{
-  "report": 38,
-  "kind": "test",
-  "tests": [
-    "tests.test_connector.ConnectorFlowTests.test_studio_038_file_tools_must_be_called_directly"
-  ]
-}

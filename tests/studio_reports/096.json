@@ -1,8 +1,0 @@
-{
-  "report": 96,
-  "kind": "test",
-  "tests": [
-    "tests.test_capstone.LabelTests.test_studio_096_new_runs_do_not_create_labelling_chore_or_push",
-    "tests.test_capstone.LabelTests.test_capstone_project_shows_automatic_strava_label_breakdown"
-  ]
-}

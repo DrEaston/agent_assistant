@@ -1,7 +1,0 @@
-{
-  "report": 178,
-  "kind": "test",
-  "tests": [
-    "tests.test_assistant.AssistantTests.test_studio_178_usage_page_shows_only_current_shared_allowances"
-  ]
-}

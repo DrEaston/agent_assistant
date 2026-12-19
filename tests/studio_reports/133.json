@@ -1,7 +1,0 @@
-{
-  "report": 133,
-  "kind": "test",
-  "tests": [
-    "tests.test_health_checks.HealthCheckTests.test_studio_133_diagnostic_reuses_one_incident_then_recovers"
-  ]
-}

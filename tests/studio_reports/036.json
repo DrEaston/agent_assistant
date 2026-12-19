@@ -1,7 +1,0 @@
-{
-  "report": 36,
-  "kind": "test",
-  "tests": [
-    "tests.test_trainer_strava.WebhookPageTests.test_studio_036_log_page_offers_manual_strava_refresh_and_export"
-  ]
-}

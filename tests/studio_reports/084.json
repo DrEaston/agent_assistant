@@ -1,7 +1,0 @@
-{
-  "report": 84,
-  "kind": "test",
-  "tests": [
-    "tests.test_memory_decisions.MemoryDecisionTests.test_studio_084_revision_links_to_the_decision_it_corrects"
-  ]
-}

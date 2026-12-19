@@ -1,7 +1,0 @@
-{
-  "report": 248,
-  "kind": "test",
-  "tests": [
-    "tests.test_regressions.RegressionTests.test_studio_248_overlapping_sweeps_keep_the_first_regression_result"
-  ]
-}

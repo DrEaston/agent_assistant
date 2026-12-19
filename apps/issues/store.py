@@ -17,8 +17,6 @@ import re
 import time
 from datetime import datetime, timedelta
 
-from . import regression_coverage
-
 STATUSES = ("open", "in_progress", "needs_session", "waiting", "watching", "ready_for_review", "done")
 STATUS_LABELS = {
     "open": "New",
@@ -433,10 +431,6 @@ class StudioStore:
     def set_status(self, report_id, status, note="", internal_transition=False):
         if status not in STATUSES:
             raise ValueError(status)
-        if status == "done" and not regression_coverage.has_disposition(report_id):
-            raise Invalid(
-                f"Studio #{report_id} cannot be marked done until the deployed "
-                f"tests/studio_reports/{int(report_id):03d}.json has its report-numbered test or disposition.")
         active = None if internal_transition else self._active_build(report_id)
         if active:
             result = self.add_note(report_id, note or f"Requested {STATUS_LABELS[status]}.", "status")

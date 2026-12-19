@@ -1,7 +1,0 @@
-{
-  "report": 230,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_230.Studio230ForecastTests.test_studio_230_incomplete_build_durations_are_ignored"
-  ]
-}

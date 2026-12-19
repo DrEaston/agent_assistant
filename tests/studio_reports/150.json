@@ -1,9 +1,0 @@
-{
-  "report": 150,
-  "kind": "test",
-  "tests": [
-    "tests.test_public_repo.PublicRepoTests.test_studio_150_tracked_files_hold_no_private_results",
-    "tests.test_public_repo.PublicRepoTests.test_studio_150_synthetic_private_results_are_caught",
-    "tests.test_public_repo.PublicRepoTests.test_studio_150_hook_stops_the_commit"
-  ]
-}

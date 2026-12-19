@@ -1,7 +1,0 @@
-{
-  "report": 259,
-  "kind": "test",
-  "tests": [
-    "tests.test_health_checks.HealthCheckTests.test_studio_259_new_error_class_names_safe_location_and_exception_type"
-  ]
-}

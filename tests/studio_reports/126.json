@@ -1,7 +1,0 @@
-{
-  "report": 126,
-  "kind": "test",
-  "tests": [
-    "tests.test_health_checks.HealthCheckTests.test_studio_126_hourly_runner_leases_skips_and_does_not_replay"
-  ]
-}

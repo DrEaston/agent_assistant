@@ -1,7 +1,0 @@
-{
-  "report": 110,
-  "kind": "test",
-  "tests": [
-    "tests.test_codex_lane.CodexLaneTests.test_studio_110_claude_waits_when_weekly_usage_is_ahead"
-  ]
-}

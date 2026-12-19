@@ -1,7 +1,0 @@
-{
-  "report": 118,
-  "kind": "test",
-  "tests": [
-    "tests.test_always_on.AlwaysOnTests.test_studio_118_nothing_to_build_reply_is_not_restarted"
-  ]
-}

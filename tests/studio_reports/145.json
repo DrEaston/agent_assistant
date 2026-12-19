@@ -1,7 +1,0 @@
-{
-  "report": 145,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_145_shared_evals.Studio145SharedEvaluationTests.test_studio_145_shared_harness_scores_all_dimensions_and_app_pilots"
-  ]
-}

@@ -1,7 +1,0 @@
-{
-  "report": 59,
-  "kind": "test",
-  "tests": [
-    "tests.test_trainer_answers.PaceScoringTests.test_studio_059_a_named_pace_is_scored_exactly"
-  ]
-}

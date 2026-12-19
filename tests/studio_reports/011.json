@@ -1,5 +1,0 @@
-{
-  "report": 11,
-  "kind": "not_behavior",
-  "reason": "The resubmit control belonged to the retired Codex-plan pipeline; Studio now builds through chat and pull requests."
-}

@@ -1,7 +1,0 @@
-{
-  "report": 113,
-  "kind": "test",
-  "tests": [
-    "tests.test_regressions.RegressionTests.test_studio_113_words_that_mean_it_used_to_work"
-  ]
-}

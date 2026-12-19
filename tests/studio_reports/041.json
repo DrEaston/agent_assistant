@@ -1,7 +1,0 @@
-{
-  "report": 41,
-  "kind": "test",
-  "tests": [
-    "tests.test_media.MediaStoreTests.test_studio_041_generated_picture_is_persisted_with_transparency"
-  ]
-}

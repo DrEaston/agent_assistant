@@ -1,8 +1,0 @@
-{
-  "report": 158,
-  "kind": "test",
-  "tests": [
-    "tests.test_usage_monitor.UsageMonitorTests.test_studio_158_duet_credit_spend_stays_separate_from_claude_plan",
-    "tests.test_assistant.AssistantTests.test_studio_158_duet_reports_credit_through_connector_and_gets_its_own_card"
-  ]
-}

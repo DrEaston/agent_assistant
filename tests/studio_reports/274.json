@@ -1,9 +1,0 @@
-{
-  "report": 274,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_274_area.Studio274AreaTests.test_studio_274_connector_offers_the_short_area_value",
-    "tests.test_studio_274_area.Studio274AreaTests.test_studio_274_long_and_clean_areas_share_one_lock",
-    "tests.test_studio_274_area.Studio274AreaTests.test_studio_274_writes_and_existing_rows_use_clean_area"
-  ]
-}

@@ -1,7 +1,0 @@
-{
-  "report": 47,
-  "kind": "test",
-  "tests": [
-    "tests.test_trainer_strava.StrideTests.test_studio_047_trainer_can_score_a_planned_workout_before_it_is_run"
-  ]
-}

@@ -1,8 +1,0 @@
-{
-  "report": 105,
-  "kind": "test",
-  "tests": [
-    "tests.test_assistant.AssistantTests.test_studio_105_usage_page_groups_providers_and_accepts_claude_readings",
-    "tests.test_usage_monitor.UsageMonitorTests.test_studio_105_keeps_products_and_api_spending_separate"
-  ]
-}

@@ -1,6 +1,0 @@
-{
-  "report": 46,
-  "kind": "not_testable",
-  "reason": "The promised result is an external Dropbox metadata inventory and depends on private account access not available in CI.",
-  "replacement_check": "Run the inventory utility against only the three approved Dropbox paths and confirm every pagination cursor is exhausted and the CSV/JSON summaries are produced."
-}

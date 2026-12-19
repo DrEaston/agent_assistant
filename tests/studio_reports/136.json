@@ -1,7 +1,0 @@
-{
-  "report": 136,
-  "kind": "test",
-  "tests": [
-    "tests.test_usage_monitor.UsageMonitorTests.test_studio_136_build_tokens_are_attributed_and_retries_replace_cumulative_values"
-  ]
-}

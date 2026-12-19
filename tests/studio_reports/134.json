@@ -1,7 +1,0 @@
-{
-  "report": 134,
-  "kind": "test",
-  "tests": [
-    "tests.test_notify_push.PushPageTests.test_studio_134_notification_click_times_out_stalled_focus"
-  ]
-}

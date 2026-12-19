@@ -1,5 +1,0 @@
-{
-  "report": 22,
-  "kind": "not_behavior",
-  "reason": "Plan revision belonged to the retired Codex-plan approval pipeline; current Studio decisions use questions and chat follow-ups instead."
-}

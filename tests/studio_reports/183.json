@@ -1,7 +1,0 @@
-{
-  "report": 183,
-  "kind": "test",
-  "tests": [
-    "tests.test_assistant.AssistantTests.test_studio_183_duet_shows_weekly_reset_separate_from_credit_end"
-  ]
-}

@@ -1,7 +1,0 @@
-{
-  "report": 44,
-  "kind": "test",
-  "tests": [
-    "tests.test_mascot.LabTests.test_studio_044_animation_lab_checks_clips_and_bad_joins"
-  ]
-}

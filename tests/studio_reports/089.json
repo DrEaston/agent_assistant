@@ -1,7 +1,0 @@
-{
-  "report": 89,
-  "kind": "test",
-  "tests": [
-    "tests.test_project_builds.OtherRepoBuildTests.test_studio_089_pull_request_state_asks_the_other_repo"
-  ]
-}

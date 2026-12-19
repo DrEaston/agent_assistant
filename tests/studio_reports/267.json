@@ -1,5 +1,0 @@
-{
-  "report": 267,
-  "kind": "not_behavior",
-  "reason": "Historical refresh provenance ledger retired alongside eager refresh-prs."
-}

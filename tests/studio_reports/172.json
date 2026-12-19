@@ -1,9 +1,0 @@
-{
-  "report": 172,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_172.Studio172LiveLeaseTests.test_studio_172_live_lease_survives_unknown_credit",
-    "tests.test_studio_172.Studio172LiveLeaseTests.test_studio_172_expired_lease_still_comes_back",
-    "tests.test_studio_172.Studio172LiveLeaseTests.test_studio_172_unknown_credit_refuses_new_claims_but_returns_held_lease"
-  ]
-}

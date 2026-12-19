@@ -1,7 +1,0 @@
-{
-  "report": 121,
-  "kind": "test",
-  "tests": [
-    "tests.test_codex_worker.WorkerTests.test_studio_121_codex_is_found_on_path_or_in_the_desktop_app"
-  ]
-}

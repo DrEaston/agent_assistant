@@ -1,7 +1,0 @@
-{
-  "report": 74,
-  "kind": "test",
-  "tests": [
-    "tests.test_media.MediaPageTests.test_studio_074_upload_several_pictures_at_once"
-  ]
-}

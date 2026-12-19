@@ -1,6 +1,0 @@
-{
-  "report": 68,
-  "kind": "not_testable",
-  "reason": "The shipped promise is a visual Trainer polish whose value and correctness depend on real-data phone rendering, not a stable machine-checkable behavior.",
-  "replacement_check": "Review the Trainer home and week pages in the authenticated phone-size preview, checking the sticky week column and compact stat layout against real runs."
-}

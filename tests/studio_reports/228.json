@@ -1,8 +1,0 @@
-{
-  "report": 228,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_228.Studio228Tests.test_studio_228_question_about_held_pull_request_gets_merge_button",
-    "tests.test_studio_228.Studio228Tests.test_studio_228_merging_answers_the_question"
-  ]
-}

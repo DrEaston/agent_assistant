@@ -1,7 +1,0 @@
-{
-  "report": 85,
-  "kind": "test",
-  "tests": [
-    "tests.test_held_merges.HeldMergeTests.test_studio_085_merge_is_available_only_after_tests_pass"
-  ]
-}

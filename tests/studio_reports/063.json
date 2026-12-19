@@ -1,7 +1,0 @@
-{
-  "report": 63,
-  "kind": "test",
-  "tests": [
-    "tests.test_chat_follow_ups.FollowUpTests.test_studio_063_follow_up_continues_the_same_work"
-  ]
-}

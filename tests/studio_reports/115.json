@@ -1,7 +1,0 @@
-{
-  "report": 115,
-  "kind": "test",
-  "tests": [
-    "tests.test_build_stop_redirect.RouteTests.test_studio_115_build_chat_has_no_ask_dieter_control"
-  ]
-}
