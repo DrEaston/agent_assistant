@@ -2,6 +2,9 @@ import json
 import os
 import tempfile
 import unittest
+import secrets
+from datetime import datetime, timedelta
+from unittest.mock import patch
 
 from apps.assistant.diligence import adapter
 from apps.assistant.diligence.store import DiligenceStore
@@ -92,6 +95,58 @@ class StoreTests(unittest.TestCase):
         finally:
             reset_current_user_id(token)
         self.assertTrue({"diligence_trials", "diligence_notes", "diligence_locks", "diligence_resolutions"} <= tables)
+
+    def test_overview_summary_and_rows_are_owner_scoped(self):
+        token = set_current_user_id(11)
+        try:
+            self.store.save_trial(adapter.normalize_trial(payload()))
+            conn = self.db.connect()
+            conn.execute("INSERT INTO diligence_notes (user_id,nct_id,biology,verdict,probability) VALUES (11,?,'note','Strong',70)", ("NCT12345678",))
+            conn.execute("INSERT INTO diligence_locks (user_id,nct_id,verdict,probability,protocol_hash) VALUES (11,?,'Strong',70,'hash')", ("NCT12345678",))
+            lock_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute("INSERT INTO diligence_resolutions (user_id,nct_id,lock_id,outcome,brier_score) VALUES (11,?,?,1,.09)", ("NCT12345678", lock_id))
+            self.db._commit()
+            trials, summary = self.store.overview()
+            self.assertEqual((summary["memos"], summary["locked"], summary["mean_brier"]), (1, 1, .09))
+            self.assertEqual(trials[0]["verdict"], "Strong")
+        finally:
+            reset_current_user_id(token)
+        token = set_current_user_id(12)
+        try:
+            self.assertEqual(self.store.overview(), ([], {"memos": 0, "locked": 0, "mean_brier": None}))
+        finally:
+            reset_current_user_id(token)
+
+
+class RouteTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import api
+        from fastapi.testclient import TestClient
+        cls.api, cls.client = api, TestClient(api.app)
+        cls.email = "cns-diligence-test@example.com"
+        api.db.connect().execute("DELETE FROM users WHERE email=?", (cls.email,))
+        cls.user_id = api.db.create_user(cls.email, "CNS Test", "x", "admin")
+        api.db.connect().execute("UPDATE users SET role='admin', status='active' WHERE email=?", (cls.email,))
+        api.db._commit()
+        session = secrets.token_urlsafe(16)
+        api.db.create_session(cls.user_id, api.hash_session_token(session),
+                              (datetime.utcnow() + timedelta(days=1)).isoformat())
+        cls.client.cookies.set(api.SESSION_COOKIE_NAME, session)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.api.db.connect().execute("DELETE FROM users WHERE email=?", (cls.email,))
+        cls.api.db._commit()
+
+    def test_watchlist_add_filter_and_offline_error(self):
+        with patch("apps.assistant.routes.diligence_adapter.fetch_trial", return_value=adapter.normalize_trial(payload())):
+            response = self.client.post("/apps/assistant/diligence/add", data={"nct_id": "NCT12345678"})
+        self.assertIn("Synthetic CNS study", response.text)
+        self.assertIn("Memos logged", response.text)
+        self.assertNotIn("Synthetic CNS study", self.client.get("/apps/assistant/diligence?q=missing").text)
+        with patch("apps.assistant.routes.diligence_adapter.fetch_trial", side_effect=adapter.TrialError("offline")):
+            self.assertIn("offline", self.client.post("/apps/assistant/diligence/add", data={"nct_id": "NCT87654321"}).text)
 
 
 if __name__ == "__main__":
