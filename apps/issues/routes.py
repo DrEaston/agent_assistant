@@ -723,6 +723,73 @@ def studio_now(request: Request):
                   lanes=_lanes_status(builds, user), incidents=_incidents(user))
 
 
+def _triage_reports():
+    """Reports outside the immediately runnable order; one shared source for both reviews."""
+    reports = store().reports("active")
+    return [r for r in reports if r.get("status") in ("watching", "waiting", "ready_for_review")
+            or r.get("blocked_by") or r.get("execution_requirements")]
+
+
+def _triage_page(request, proposals=None, message=""):
+    from . import triage
+    reports = _triage_reports()
+    lookup = {r["id"]: r for r in store().reports("all")}
+    proposals = proposals if proposals is not None else triage.deterministic(reports, lookup)
+    return render("studio_triage.html", request, title="Triage held items", proposals=proposals, message=message)
+
+
+@router.get(NOW + "/triage")
+def studio_triage(request: Request):
+    admin(request)
+    return _triage_page(request)
+
+
+@router.post(NOW + "/triage/ai")
+def studio_triage_ai(request: Request):
+    admin(request)
+    from core import ai
+    from . import triage
+    try:
+        proposals, usage = triage.ai_review(_triage_reports(), ai.get_provider("studio_triage"))
+        message = f"AI review finished with {usage.provider or 'the configured provider'}. Suggestions are unchecked."
+    except Exception as exc:
+        logging.warning("Studio triage AI review failed: %s", type(exc).__name__)
+        proposals, message = None, "AI review was unavailable. The $0 pre-checks are still shown."
+    return _triage_page(request, proposals=proposals, message=message)
+
+
+@router.post(NOW + "/triage/apply")
+async def studio_triage_apply(request: Request):
+    admin(request)
+    from . import triage
+    form = await request.form()
+    selected = {int(value) for value in form.getlist("selected") if str(value).isdigit()}
+    applied = []
+    for report_id in selected:
+        report = store().report(report_id)
+        action = str(form.get(f"action-{report_id}") or "")
+        if not report or action not in triage.ACTIONS or action == "keep":
+            continue
+        if action == "queue":
+            remaining = []
+            for dependency in report.get("after") or []:
+                blocked = store().report(dependency)
+                if not blocked or blocked.get("status") not in ("done", "watching"):
+                    remaining.append(dependency)
+            store().set_order(report_id, after=remaining)
+            if report.get("status") not in STARTABLE:
+                store().set_status(report_id, "in_progress", "Triage queued this report after clearing finished or Watching dependencies.")
+            else:
+                store().db.append_app_feedback_report_action(report_id, "triage", "Triage queued this report after clearing finished or Watching dependencies.")
+            start_report(report_id)  # existing approval, spending, pause, capacity and provider gates
+        elif action == "close":
+            store().set_status(report_id, "done", "Triage closed this after Curtis selected the reviewed proposal.")
+        elif action == "park":
+            store().set_status(report_id, "watching", "Triage parked this as Watching because its runner capabilities are unavailable.")
+        applied.append(report_id)
+    return _triage_page(request, message=f"Applied {len(applied)} selected proposal{'s' if len(applied) != 1 else ''}.")
+
+
 def _incidents(user):
     """Retired multi-agent system incidents list (kept empty for Now template compatibility)."""
     return []
