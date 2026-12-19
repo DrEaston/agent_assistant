@@ -808,11 +808,11 @@ class Builds:
                         continue
                     token = secrets.token_urlsafe(24)
                     changed = conn.execute(
-                        "UPDATE dieter_chat_builds SET status='working',builder_lane=?,claimed_by_worker=?,"
+                        "UPDATE dieter_chat_builds SET status='working',model=?,builder_lane=?,claimed_by_worker=?,"
                         "lease_token=?,lease_until=?,updated_at=? WHERE id=? "
                         "AND (builder_lane=? OR builder_lane IN ('', 'any')) "
                         "AND (status='queued' OR (status='working' AND lease_until<=?))",
-                        (provider_key, worker_id, token, now + self.DUET_LEASE_SECONDS, now, row["id"],
+                        (provider_key, provider_key, worker_id, token, now + self.DUET_LEASE_SECONDS, now, row["id"],
                          provider_key, now)
                     ).rowcount
                     if changed:
@@ -835,13 +835,16 @@ class Builds:
         """Apply lane pin, dependency, capability, collision, and pause gates before leasing work."""
         user_id = int((build or {}).get("user_id") or 0)
         lane = (build or {}).get("builder_lane") or ""
+        raw_caps = capabilities if isinstance(capabilities, dict) else {}
+        clean_caps = self._clean_capabilities(raw_caps, on_pc=raw_caps.get("on_pc") is True)
         if (not build or build.get("status") not in ("queued", "working")
                 or (lane not in (provider_key, "", "any"))
                 or not self._report_may_start(build, provider_key)
-                or not self._worker_can_run(build, self._clean_capabilities(capabilities or {}))
+                or not self._worker_can_run(build, clean_caps)
                 or self._blocked(build, self.running(user_id))):
             return False
-        option = next((item for item in self.provider_options(build, user_id, claiming=True)
+        option = next((item for item in self.provider_options(
+            build, user_id, claiming=True, claiming_capabilities=clean_caps)
                        if item["provider"] == provider_key), None)
         return bool(option and option["can_run"])
 
@@ -1108,7 +1111,7 @@ class Builds:
         paused = self.paused_until(me)
         approval = self.report_eligibility(report_id)
         approval_wait = not approval["eligible"]
-        pinned_lane = self.report_lane(report_id)
+        pinned_lane = self.pinned_lane(report_id) if report_id else ""
         assigned_lane = pinned_lane or self.preferred_provider(
             {"report_id": report_id, "user_id": me, "automatic": automatic}, me)
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
@@ -1138,13 +1141,14 @@ class Builds:
         build = self._row(build_id)
         requirements = self._requirements_for(build)
         provider = self.provider(me, selected)
-        generic_pull_work = (wait and not pinned_lane and provider and provider.get("gets_work") == "claims"
-                             and requirements == (set(), ""))
-        # A provider preference chooses who gets first refusal, not an exclusive reservation. Generic repository
-        # work stays unassigned until a pull runner atomically claims it. Keep model=codex so the legacy Codex
-        # admission path still recognizes the queued row; the winning claim records the actual lane and model.
-        self._set(build_id, model=lanes.CODEX if generic_pull_work else selected,
-                  builder_lane="" if generic_pull_work else selected)
+        pull_work = (wait and not pinned_lane and provider and provider.get("gets_work") == "claims"
+                     and selected != lanes.CLAUDE_DUET)
+        # A provider preference chooses who gets first refusal, not an exclusive reservation. Unpinned pull-lane
+        # work stays unassigned until a capable pull runner atomically claims it (capability checks still block
+        # runners without on_pc/local_repos/connector/gpu). Keep model=codex so the legacy Codex admission path
+        # still recognizes the queued row; the winning claim records the actual lane and model.
+        self._set(build_id, model=lanes.CODEX if pull_work else selected,
+                  builder_lane="" if pull_work else selected)
         if assigned_lane == lanes.CLAUDE_DUET:
             self._set(build_id, duet_reserved_until=self.duet_reservation_deadline(now))
         if missing:
@@ -1526,6 +1530,17 @@ class Builds:
         self.set_setting(user_id, "codex_paused_until", until)
         return until
 
+    def pause_antigravity(self, user_id, reset_at=None):
+        """Antigravity's own limit was reached: only the Antigravity lane waits (an hour when its reset isn't known)."""
+        now = time.time()
+        try:
+            reset_at = float(reset_at)
+        except (TypeError, ValueError):
+            reset_at = 0
+        until = reset_at if now < reset_at <= now + PAUSE_MAX else now + PAUSE_DEFAULT
+        self.set_setting(user_id, "antigravity_paused_until", until)
+        return until
+
     def _hand_to_codex(self, user_id):
         """Claude is paused: mark the next ready queued build for Codex (left queued; the worker's check-in takes it)
         when a worker is alive, Codex isn't paused, and none is going or already marked."""
@@ -1620,7 +1635,7 @@ class Builds:
     def _someone_can_run(self, build, user_id):
         return any(item["can_run"] for item in self.provider_options(build, user_id))
 
-    def provider_options(self, build, user_id, now=None, claiming=False):
+    def provider_options(self, build, user_id, now=None, claiming=False, claiming_capabilities=None):
         """Clean deterministic admission check per lane: pause state, free slots, capabilities."""
         now = float(now or time.time())
         requirements = self._requirements_for(build)
@@ -1668,13 +1683,27 @@ class Builds:
                     (int(user_id), key, now)).fetchone()[0]
                 free = max(0, int(record.get("slots") or 1) - int(active))
                 capabilities = set(record.get("capabilities") or ())
+                if claiming and isinstance(claiming_capabilities, dict):
+                    capabilities = set()
+                    if claiming_capabilities.get("dieter_repo"):
+                        capabilities.add("dieter_repo")
+                    if claiming_capabilities.get("on_pc") and claiming_capabilities.get("dieter_repo"):
+                        capabilities.update(("on_pc", "pc_repo"))
+                    if claiming_capabilities.get("dieter_connector"):
+                        capabilities.add("dieter_connector")
+                    if claiming_capabilities.get("gpu"):
+                        capabilities.add("needs_gpu")
             if free < 1:
                 reasons.append("no free slot")
             missing = sorted(required - capabilities)
             if missing:
                 reasons.append("missing " + ", ".join(missing))
-            if not reasons and not self.can_run(build, key, user_id):
-                reasons.append("work requirements are not available")
+            if not reasons:
+                can_run = (self._worker_can_run(build, claiming_capabilities)
+                           if (claiming and isinstance(claiming_capabilities, dict) and key == lanes.ANTIGRAVITY)
+                           else self.can_run(build, key, user_id))
+                if not can_run:
+                    reasons.append("work requirements are not available")
             rank = (0 if key == preference else 1, order.get(key, 9), key)
             results.append({"provider": key, "can_run": not reasons, "reasons": reasons, "rank": rank})
         return sorted(results, key=lambda item: (not item["can_run"], item["rank"]))
@@ -1895,27 +1924,58 @@ class Builds:
 
     def runner_work(self, provider_key, capabilities=None):
         """Token-authenticated claim adapter used by polling workers; selection still lives in runner methods."""
-        if str(provider_key or "") == lanes.CODEX:
+        provider_key = str(provider_key or "")
+        if provider_key == lanes.CODEX:
             return self.codex_work(capabilities)
+        if provider_key == lanes.ANTIGRAVITY:
+            from database import reset_current_user_id, set_current_user_id
+
+            reported = capabilities if isinstance(capabilities, dict) else {}
+            worker_id = str(reported.get("worker_id") or "antigravity/slot-1")[:100]
+            model = str(reported.get("model") or "")[:100]
+            users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
+            users.add(get_current_user_id())
+            users.discard(None)
+            for user_id in users:
+                token = set_current_user_id(user_id)
+                try:
+                    self.drain(user_id)
+                    build = self.runner_claim(lanes.ANTIGRAVITY, worker_id, model=model, capabilities=reported)
+                    if build:
+                        current = self._requirements_for(build)
+                        result = {"build": build["id"], "repo": build.get("repo") or ""}
+                        if current and current[1]:
+                            result["local_repo"] = current[1]
+                        if build.get("lease_token"):
+                            result["attempt"] = build["lease_token"]
+                        return result
+                finally:
+                    reset_current_user_id(token)
         return {"build": None, "repo": ""}
 
-    # --- Fencing: a Codex worker that lost its build can't keep going (Studio #180) ---
+    @staticmethod
+    def _is_pull_owned(build):
+        return bool(build and (build.get("model") == "codex" or build.get("builder_lane") == lanes.ANTIGRAVITY))
+
+    # --- Fencing: a PC pull worker that lost its build can't keep going (Studio #180) ---
 
     def fence(self, build_id, worker_id="", attempt=""):
-        """None while this caller still owns the build, else why it doesn't. Only Codex builds a worker reserved are
-        fenced; cloud runs and Duet's lease are unchanged. A worker without attempt tokens (an older install) passes
-        on its worker id alone until its build is taken back. A build paused for another build's files (queued again)
-        or moved to another lane is refused too, so the old attempt can't write it back to working."""
+        """None while this caller still owns the build, else why it doesn't. Pull-worker builds (Codex or
+        Antigravity) are fenced; cloud runs and Duet's lease are unchanged. A worker without attempt tokens (an older
+        install) passes on its worker id alone until its build is taken back. A build paused for another build's files
+        (queued again) or moved to another lane is refused too, so the old attempt can't write it back to working."""
         build = self._row(build_id)
         if not build:
             return None
         worker_id, attempt = str(worker_id or "")[:100], str(attempt or "")[:100]
-        if worker_id and build.get("model") != "codex" and build["status"] in ("queued", "starting", "working"):
+        pull_owned = self._is_pull_owned(build)
+        if worker_id and not pull_owned and build["status"] in ("queued", "starting", "working"):
             return "This build went to another lane; stop without changing anything."  # re-queued to Claude, say
-        if build.get("model") != "codex" or not build.get("claimed_by_worker"):
+        if not pull_owned or not build.get("claimed_by_worker"):
             return None
         if worker_id and worker_id != build["claimed_by_worker"]:
-            return "Another Codex slot has this build."
+            return ("Another Codex slot has this build." if build.get("model") == "codex"
+                    else "Another worker slot has this build.")
         token = str(build.get("lease_token") or "")
         if token and not hmac.compare_digest(attempt.encode(), token.encode()):
             return "This attempt no longer owns the build."
@@ -3135,10 +3195,10 @@ class Builds:
                     and row["lease_until"] < end):
                 end = row["lease_until"]
             claimed = bool(row.get("claimed_by_worker")) or row["status"] in ("working", "replied", "failed")
-            if claimed and row["model"] == "codex":
-                builder = "codex"
-            elif row.get("builder_lane") == lanes.ANTIGRAVITY:
+            if row.get("builder_lane") == lanes.ANTIGRAVITY:
                 builder = lanes.ANTIGRAVITY
+            elif claimed and row["model"] == "codex":
+                builder = "codex"
             else:
                 builder = "claude_duet" if row.get("builder_lane") == "claude_duet" else (
                     "codex" if row["model"] == "codex" else "claude_code")
@@ -3652,7 +3712,7 @@ class Builds:
             if reply and status != "failed":
                 self._save_work(build, branch, pull_request or build.get("pull_request"), notes)
             return self._row(build_id)
-        if build.get("model") == "codex" and build["status"] in ("starting", "working") and owner:
+        if self._is_pull_owned(build) and build["status"] in ("starting", "working") and owner:
             if not self._touch_owned(build, worker_id, attempt, working=(status == "working")):
                 return None
         if status == "working" and not self._conn().execute(
@@ -3695,13 +3755,19 @@ class Builds:
                 if build.get("report_id"):
                     fields["report_state"] = self.report_state(build["report_id"], build["user_id"])
         handoff_to_codex = False
-        if (not plan_limit and fields.get("status") == "failed" and build.get("model") != "codex"
+        is_antigravity = build.get("builder_lane") == lanes.ANTIGRAVITY
+        if (not plan_limit and fields.get("status") == "failed" and not self._is_pull_owned(build)
                 and GENERIC_FAIL in str(reply or "") and self._looks_like_limit(build)):
             plan_limit = True  # three quick failures in a row: Claude's limit, whatever the run's output said
             self.forgive_quick_failures(build["user_id"], within=LIMIT_STREAK_WINDOW)
         if plan_limit and fields.get("status") == "failed":
             fields["plan_limit"] = 1  # not the build's fault: it doesn't count towards "failed twice"
-            if build.get("model") == "codex":
+            if is_antigravity:
+                self.pause_antigravity(build["user_id"], limit_reset)  # only the Antigravity lane waits
+                fields.update(status="queued", model=lanes.CODEX, builder_lane="",
+                              claimed_by_worker="", lease_token="", lease_until=0)
+                handoff_to_codex = True
+            elif build.get("model") == "codex":
                 self.pause_codex(build["user_id"], limit_reset)  # only the Codex lane waits
             else:
                 self.pause_for_limit(build["user_id"], limit_reset)
@@ -3709,7 +3775,7 @@ class Builds:
                 # continues it, instead of losing it and hoping the picker happens to choose the same item again.
                 fields["status"] = "queued"
                 handoff_to_codex = True
-        if fields and build.get("model") == "codex" and owner:
+        if fields and self._is_pull_owned(build) and owner:
             with self._reservation_lock:  # rechecked with the write, so a pause or take-back in between wins (#180)
                 if self.fence(build_id, worker_id, attempt):
                     return None
@@ -3731,7 +3797,9 @@ class Builds:
             token = set_current_user_id(build["user_id"])
             try:
                 said = str(reply)[:8000]
-                if build.get("model") == "codex" and status != "failed":
+                if is_antigravity and status != "failed":
+                    said += "\n\n(Built by Antigravity.)"
+                elif build.get("model") == "codex" and status != "failed":
                     said += "\n\n(Built by Codex.)"
                 did = [l["line"][:200] for l in self.progress_lines(self._row(build_id))][-12:]  # folded under the reply
                 self.chats.add(build["chat_id"], "assistant", said,
