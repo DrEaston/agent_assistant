@@ -7,6 +7,7 @@ from core.connector.tools import STRINGS, Tool, ToolError, ToolSet, site_url, te
 from . import recipe_changes
 from .cookbooks import CookbookStore
 from .shopping import router as shopping
+from .taste import TasteStore
 
 
 class KitchenToolSet(ToolSet):
@@ -229,6 +230,63 @@ def recipe_history(args):
     return {"changes": [{k: c[k] for k in ("id", "when", "summary", "request", "before", "after")} for c in changes[:10]]}
 
 
+def _taste():
+    return TasteStore(shopping._state["db"])
+
+
+def _taste_call(fn, *a, **kw):
+    try:
+        return fn(*a, **kw)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+
+
+def taste_profile(args):
+    return _taste_call(_taste().profile)
+
+
+def set_taste(args):
+    store = _taste()
+    if args.get("household_size") is not None:
+        _taste_call(store.set_household, args["household_size"])
+    if args.get("category"):
+        if args.get("forget"):
+            store.forget_pref(args["category"], args.get("value"))
+        else:
+            _taste_call(store.set_pref, args["category"], args.get("value"), args.get("stance"))
+    return _taste_call(store.profile)
+
+
+def record_cook_feedback(args):
+    recipe_id = whole_number(args.get("recipe_id"), "recipe_id")
+    if _taste_call(_taste().record_feedback, recipe_id, args.get("rating"), bool(args.get("cooked")),
+                   args.get("change_note") or "") is None:
+        raise ToolError(f"There's no recipe {recipe_id} in this cook's library.")
+    return {"recipe_id": recipe_id, "saved": True}
+
+
+def recommend_recipes(args):
+    return _taste_call(_taste().recommend, args.get("max_minutes"), args.get("equipment"), args.get("servings"),
+                       args.get("limit") or 10)
+
+
+def adapt_preview(args):
+    recipe_id = whole_number(args.get("recipe_id"), "recipe_id")
+    preview = _taste_call(_taste().adapt_preview, recipe_id)
+    if not preview:
+        raise ToolError(f"There's no recipe {recipe_id} in this cook's library.")
+    return preview
+
+
+def save_adapted_variation(args):
+    recipe_id = whole_number(args.get("recipe_id"), "recipe_id")
+    copy_id = _taste_call(_taste().save_adapted, recipe_id, args.get("ingredients"), args.get("instructions"),
+                          args.get("title") or "", args.get("confirmed") is True)
+    if copy_id is None:
+        raise ToolError(f"There's no recipe {recipe_id} in this cook's library.")
+    return {"variation_id": copy_id, "source_recipe_id": recipe_id, "source_changed": False}
+
+
 # How Dieter's chat (core/connector/chat.py) should use these tools.
 CHAT_NOTES = """Kitchen: the person's recipe library, meal plan and everyday shopping lists (kitchen_ tools). Recipe ids
 are in recipe page addresses (/apps/recipes/meals/<id>). To change a library recipe, read it (kitchen_get_recipe), then
@@ -329,6 +387,36 @@ def tools():
              revoke_recipe_share,
              {"recipe_id": {"type": "integer"}, "recipient_email": {"type": "string"}},
              ("recipe_id", "recipient_email"), destructive=True),
+        Tool("kitchen_taste_profile", "My taste profile",
+             "This cook's own stated tastes (explicit) and guesses from their ratings (inferred), plus the ranking "
+             "model's version and weights. Never includes other cooks' data or private notes.", taste_profile, {},
+             read_only=True),
+        Tool("kitchen_set_taste", "Set or forget a taste",
+             "Record a preference the cook states: category ingredient (like, dislike, exclude = hard, e.g. allergy), "
+             "cuisine (like, dislike) or equipment (have); forget=true removes it. household_size sets servings. "
+             "Only what they say; never guess an exclusion.", set_taste,
+             {"category": {"type": "string"}, "value": {"type": "string"}, "stance": {"type": "string"},
+              "forget": {"type": "boolean"}, "household_size": {"type": "integer"}}),
+        Tool("kitchen_record_cook_feedback", "Record how a recipe went",
+             "Record that the cook made a recipe, rated it 1-5, or changed something (change_note). Used only for "
+             "their own recommendations.", record_cook_feedback,
+             {"recipe_id": {"type": "integer"}, "rating": {"type": "integer"}, "cooked": {"type": "boolean"},
+              "change_note": {"type": "string"}}, ("recipe_id",)),
+        Tool("kitchen_recommend_recipes", "Recommend recipes for me",
+             "Rank the recipes this cook can view with a transparent, reproducible score from only their own ratings, "
+             "favorites, cooks, recency, tastes and context (max_minutes, equipment, servings). Each result lists its "
+             "components and reasons; hard exclusions are removed and listed. No model judgment.", recommend_recipes,
+             {"max_minutes": {"type": "integer"}, "equipment": STRINGS, "servings": {"type": "integer"},
+              "limit": {"type": "integer"}}, read_only=True),
+        Tool("kitchen_adapt_recipe_preview", "Preview a recipe adapted to me",
+             "Show how a visible recipe could be adapted to this cook's exclusions, dislikes and household size. "
+             "Saves nothing and never changes the original.", adapt_preview, {"recipe_id": {"type": "integer"}},
+             ("recipe_id",), read_only=True),
+        Tool("kitchen_save_adapted_variation", "Save my adapted variation",
+             "Only after the cook confirms (confirmed=true): save their edited text as a private variation they own, "
+             "attributed to the original author. The source recipe is never changed.", save_adapted_variation,
+             {"recipe_id": {"type": "integer"}, "title": {"type": "string"}, "ingredients": {"type": "string"},
+              "instructions": {"type": "string"}, "confirmed": {"type": "boolean"}}, ("recipe_id", "confirmed")),
         Tool("kitchen_propose_recipe_change", "Propose a recipe change",
              "Suggest a change to a library recipe. Nothing is saved: the person gets a review card (old and new "
              "lines) and saves it themselves. Give the full new text of each part you change.", propose_recipe_change,
