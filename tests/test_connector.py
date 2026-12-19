@@ -271,7 +271,7 @@ class ConnectorFlowTests(unittest.TestCase):
         self.api.connector_auth.record_tools(client_id, [n for n in names if n != "assistant_list_projects"])
         used = self.rpc(token, "tools/call", {"name": "dieter_use_tool", "arguments": {
             "name": "assistant_list_projects", "arguments": {}}}).json()["result"]
-        self.assertIn("older than Dieter", used["content"][-1]["text"])
+        self.assertIn("older than Deeter", used["content"][-1]["text"])
         from core.notify import routes as notify_routes
         items = notify_routes.store().for_you(self.user_id)
         mine = [i for i in items if "Claude's Dieter tools are out of date" in i["title"]]
@@ -449,7 +449,7 @@ class ConnectorFlowTests(unittest.TestCase):
                                               "clientInfo": {"name": "test", "version": "1"}}).json()["result"]
         self.assertEqual(init["protocolVersion"], "2025-06-18")
         self.assertIn("tools", init["capabilities"])
-        self.assertIn("Dieter", init["instructions"])
+        self.assertIn("Deeter", init["instructions"])
         note = self.client.post("/mcp", headers={"Authorization": f"Bearer {token}"},
                                 json={"jsonrpc": "2.0", "method": "notifications/initialized"})
         self.assertEqual(note.status_code, 202)

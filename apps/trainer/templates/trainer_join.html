@@ -1,5 +1,5 @@
 {% extends "layout.html" %}
-{#- askdieter.ai/join/<token>: a friend's invite to Deeter Trainer (apps/trainer/invites.py; api.py makes the
+{#- deeter.ai/join/<token>: a friend's invite to Deeter Trainer (apps/trainer/invites.py; api.py makes the
     account). Public, dark like the landing page. -#}
 {% block title %}Join Deeter {{ invite_app|title }}{% endblock %}
 {% block dock %}{% endblock %}
@@ -7,7 +7,7 @@
 {% block content %}
 <main class="landing">
   <section class="landing-hero">
-    <p class="landing-kicker">askdieter.ai/{{ invite_app }}</p>
+    <p class="landing-kicker">deeter.ai/{{ invite_app }}</p>
     <h1>Join Deeter {{ invite_app|title }}</h1>
     {% if invite %}
     <p class="landing-lead">{% if named_invite %}{{ invite.inviter_name or "A Deeter administrator" }} invited
