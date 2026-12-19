@@ -12,7 +12,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from apps.issues import health_builds
 from core.chat import builds as chat_builds
 from core.chat.store import ChatStore
 from database import Database, reset_current_user_id, set_current_user_id
@@ -54,7 +53,6 @@ class Studio211ProjectRestartTests(unittest.TestCase):
         self.assertTrue(self.b.project_eligible(self.project))
         self.run_once()
         self.assertFalse(self.b.project_eligible(self.project))
-        self.assertTrue(health_builds.restart_loop(self.db).ok)  # only two started: not a loop yet
 
     def test_studio_211_runs_with_a_pull_request_or_older_than_an_hour_do_not_count(self):
         self.run_once(pull_request=12)

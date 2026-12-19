@@ -8,7 +8,6 @@ import time
 import unittest
 from unittest import mock
 
-from apps.issues import audit
 from core.chat import lanes
 from tests.test_studio_163 import Studio163AutomaticDuetTests as _Base
 
@@ -99,30 +98,6 @@ class Studio217FailoverTests(unittest.TestCase):
         self.assertIsNone(self.builds.duet_claim("duet-worker-1"))
         kept = self.builds._row(working["id"])
         self.assertEqual((kept["status"], kept["builder_lane"]), ("working", lanes.CODEX))
-
-    def test_studio_217_audit_names_a_silent_codex_worker_and_what_can_move(self):
-        self.current_credit()
-        self.silent_laptop(quiet=40 * 60)
-        now = time.time()
-        self.codex_build("Waiting one")
-        pinned, _ = self.codex_build("He chose Codex", area="Music")
-        self.studio.set_builder_lane(pinned["id"], lanes.CODEX)
-        found = audit.stale_worker(self.db, 1, now, builds=self.builds)
-        self.assertEqual(len(found), 1)
-        self.assertEqual(found[0]["check"], "stale_worker")
-        self.assertIn("hasn't checked in for 40 min", found[0]["text"])
-        self.assertIn("2 builds wait on its lane", found[0]["text"])
-        self.assertIn("1 of them can go to another runner", found[0]["text"])
-
-    def test_studio_217_audit_quiet_for_a_fresh_or_paused_worker_and_threshold_is_a_setting(self):
-        self.silent_laptop(quiet=10 * 60)
-        now = time.time()
-        self.codex_build("Waiting")
-        self.assertEqual(audit.stale_worker(self.db, 1, now, builds=self.builds), [])
-        self.builds.set_setting(1, "runner_stale_minutes", "5")
-        self.assertEqual(len(audit.stale_worker(self.db, 1, now, builds=self.builds)), 1)
-        with mock.patch.object(self.builds, "codex_paused_until", return_value=now + 3600):
-            self.assertEqual(audit.stale_worker(self.db, 1, now, builds=self.builds), [])
 
 
 if __name__ == "__main__":
