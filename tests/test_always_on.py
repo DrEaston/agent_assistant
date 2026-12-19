@@ -93,6 +93,34 @@ class AlwaysOnTests(unittest.TestCase):
         self.assertEqual(self.builds.codex_checkin(), self.builds._latest_for("report_id", 5)["id"])  # the worker takes it
         self.assertEqual(self.dispatched, [])  # Claude's workflow isn't started while paused
 
+    def test_a_held_build_does_not_starve_independent_codex_work(self):
+        held = self.builds.start(self.chats.create("Held")['id'], "security work", report_id=20,
+                                 area="Build system")
+        self.builds.declare_claims(held["id"], [".github/workflows/deploy.yml"])
+        self.builds.update(held["id"], reply="The safety change is held.", pull_request=670,
+                           branch="chat-held-safety")
+        self.builds.pause_for_limit(1)
+        for slot in (1, 2):
+            self.assertIsNone(self.builds.codex_checkin({
+                "worker_id": f"laptop/slot-{slot}", "slots": 2, "dieter_repo": True,
+            }))
+
+        reports = [{"id": 21, "area": "Build system"}, {"id": 22, "area": "Assistant"}]
+
+        def queue(report_id):
+            self.log.append(("report", report_id))
+            chat = self.chats.create(f"Report {report_id}")["id"]
+            result = self.builds.start(chat, "work", report_id=report_id,
+                                       area=self.areas[report_id], idle=True)
+            return result["status"] in ("starting", "queued")
+
+        self.areas.update({r["id"]: r["area"] for r in reports})
+        self.assertEqual(self.builds.idle_pick(1, reports, queue, [], self.start_project), 1)
+        self.assertEqual(self.log, [("report", 22)])
+        self.assertTrue(any("report 21: waiting for build" in reason for reason in self.builds.why_not))
+        queued = self.builds._latest_for("report_id", 22)
+        self.assertEqual((queued["status"], queued["builder_lane"]), ("queued", "codex"))
+
     def test_never_two_on_the_same_area(self):
         reports = [{"id": 5, "area": "Assistant"}, {"id": 6, "area": "assistant"}, {"id": 7, "area": "Kitchen"}]
         n = self.pick(reports)
