@@ -4,6 +4,7 @@ from pathlib import Path
 
 from apps.social.store import SocialStore
 from apps.social.generation import Candidate, WeeklyDraftService
+from apps.social.sources import WeeklyCandidates
 from core.ai import FakeProvider
 from core.notify.store import NotifyStore
 from core.sourced_drafts import Claim, DraftValidationError, validate_claims
@@ -89,6 +90,35 @@ class SocialStoreTests(unittest.TestCase):
         self.assertTrue(all(skip["reason"] for skip in skips))
         self.store.add_style_preference(1, "Keep captions matter-of-fact")
         self.assertEqual(["Keep captions matter-of-fact"], self.store.style_preferences(1))
+
+    def test_studio_237_weekly_candidates_use_owned_runs_and_completed_milestones_only(self):
+        conn = self.db.connect()
+        conn.execute(
+            """INSERT INTO trainer_imported_workouts
+               (source, external_id, user_id, activity_type, started_at, distance_meters, moving_time_seconds)
+               VALUES ('coros', 'owned-run', 1, 'Run', '2026-12-15T14:00:00Z', 5000, 1500),
+                      ('strava', 'restricted-run', 1, 'Run', '2026-12-16T14:00:00Z', 10000, 3000)""")
+        conn.execute(
+            """INSERT INTO app_feedback_reports
+               (title, raw_feedback, status, user_id, updated_at)
+               VALUES ('Shipped a Dieter improvement', 'test', 'done', 1, '2026-12-17 12:00:00'),
+                      ('Still being built', 'test', 'in_progress', 1, '2026-12-17 12:00:00')""")
+        self.db._commit()
+
+        candidates = WeeklyCandidates(self.db)(1, "2026-12-14")
+
+        self.assertEqual({"running", "milestone"}, {candidate.kind for candidate in candidates})
+        self.assertEqual(["coros", "studio"], [candidate.source_kind for candidate in candidates])
+        self.assertNotIn("restricted-run", " ".join(candidate.source_url for candidate in candidates))
+        self.assertTrue(all(candidate.source_url.startswith("/") for candidate in candidates))
+
+        provider = FakeProvider([
+            {"caption": "A sourced owned-run update.", "claim_indexes": [0]},
+            {"caption": "A sourced Dieter milestone.", "claim_indexes": [0]},
+        ])
+        drafts = WeeklyDraftService(self.store, provider, WeeklyCandidates(self.db)).run(1, "2026-12-14")
+        self.assertEqual({"running", "milestone"}, {draft["kind"] for draft in drafts})
+        self.assertEqual(2, len(provider.calls))
 
 
 if __name__ == "__main__":
