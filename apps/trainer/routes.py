@@ -1418,9 +1418,20 @@ def coros_callback(code: str = "", state: str = "", error: str = "", error_descr
 
 
 @router.post(BASE + "/coros/sync")
-def coros_sync_now():
-    coros_client().sync(get_current_user_id(), force=True)
-    return back(BASE + "/log#coros")
+def coros_sync_now(next: str = Form("")):
+    user = get_current_user_id()
+    coros_client().sync(user, force=True)
+    try:
+        s = sync()
+        s.process(10)
+        s.release_held(user)
+    except Exception:
+        pass
+    try:
+        score_sprint_load(user)
+    except Exception:
+        pass
+    return back(BASE if next == BASE else BASE + "/log#coros")
 
 
 @router.post(BASE + "/coros/test")

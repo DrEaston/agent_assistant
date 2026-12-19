@@ -52,6 +52,18 @@ NEW_RESERVE = 10          # of the 50, kept for new activities: the past never t
 PASS_EVERY = 10 * 60      # seconds between passes when Trainer or Today opens (COROS has no push)
 FIT_SPORTS = {1: "Run", 2: "Ride", 5: "Swim", 10: "WeightTraining", 11: "Walk", 17: "Hike"}  # FIT sport -> type
 NO_FIT = "COROS sent no FIT file for it."
+IN_PROGRESS_HINTS = ("still in progress", "available after it ends")
+
+
+def is_retryable_fit_error(message):
+    """True for transient COROS FIT errors emitted while an activity is still underway."""
+    text = str(message or "").strip()
+    if not text:
+        return False
+    if text == NO_FIT:
+        return True
+    low = text.lower()
+    return any(hint in low for hint in IN_PROGRESS_HINTS)
 
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS tr_coros_sync (key TEXT PRIMARY KEY, value TEXT DEFAULT '')",
@@ -647,6 +659,24 @@ class Coros:
         # stuck behind last year's (Dec 15 the past took all 50 by 18:15 UTC and that afternoon's run waited).
         history_room = min(room, FIT_PER_DAY - NEW_RESERVE - used)
         conn = self._conn()
+        # Clear any previously persisted "still in progress" / NO_FIT errors so runs discovered mid-activity
+        # recover automatically on the very next pass even if their COROS list date was stale.
+        retry_ids = set()
+        for err_row in conn.execute(
+            "SELECT label_id, fit_error FROM tr_coros_activities WHERE user_id = ? AND fit_error != ''",
+            (user_id,),
+        ).fetchall():
+            if is_retryable_fit_error(err_row["fit_error"]):
+                retry_ids.add(err_row["label_id"])
+        if retry_ids:
+            placeholders = ",".join("?" for _ in retry_ids)
+            conn.execute(
+                f"UPDATE tr_coros_activities SET fit_error = '', fit_at = '' "
+                f"WHERE user_id = ? AND label_id IN ({placeholders})",
+                (user_id, *retry_ids),
+            )
+            self.db._commit()
+            recent = set(recent) | retry_ids
         # unknown list dates are eligible: the FIT timestamp is authoritative. So are ones read before a bad local
         # offset was caught (started_at in 1989): reading the saved file again puts them on the right day.
         rows = conn.execute(
@@ -675,7 +705,7 @@ class Coros:
                 # COROS can list an activity while the watch is still recording it. There is no FIT file until
                 # the activity finishes, so leave it unread for the next clock or webhook pass instead of turning
                 # that expected early lookup into a permanent failure.
-                if message == NO_FIT:
+                if is_retryable_fit_error(message):
                     continue
                 conn.execute("UPDATE tr_coros_activities SET fit_error = ?, fit_at = ? WHERE user_id = ? AND "
                              "label_id = ?", (message[:300], datetime.utcnow().isoformat(timespec="seconds"),
