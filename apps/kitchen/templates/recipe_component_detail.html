@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
 {% block title %}{{ component.title }} - Deeter Kitchen{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <section class="detail-section recipe-detail">
     <div class="section-header">
         <div>
@@ -287,4 +289,5 @@
         });
     })();
 </script>
+</main>
 {% endblock %}

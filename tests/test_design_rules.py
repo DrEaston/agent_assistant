@@ -27,11 +27,27 @@ def new_style_templates():
             yield path, text
 
 
+def active_templates():
+    """Templates served by the main app; archived Thanksgiving has its own service."""
+    yield from APPS.rglob("templates/*.html")
+    yield from (ROOT / "templates").glob("*.html")
+
+
 def without_scripts(text):
     return re.sub(r"<script\b.*?</script>", "", text, flags=re.S | re.I)
 
 
 class DesignRuleTests(unittest.TestCase):
+    def test_studio_287_active_templates_use_the_shared_layout(self):
+        legacy = []
+        for path in active_templates():
+            if "thanksgiving" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8")
+            if '{% extends "base.html" %}' in text:
+                legacy.append(str(path.relative_to(ROOT)))
+        self.assertEqual([], legacy, "Active pages must extend layout.html, never legacy base.html.")
+
     def test_studio_122_computers_use_the_top_dock_at_narrow_widths(self):
         css = CSS.read_text(encoding="utf-8")
         computer_query = "@media (min-width: 900px), (hover: hover) and (pointer: fine)"

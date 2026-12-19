@@ -1,6 +1,9 @@
 {#- The one page frame for new-style pages.
     Context: app (manifest dict: id, title, accent), page_url, report_url, reported.
     Blocks: title, head (page script), content, after (toasts, scripts at the end), dock (app switcher, Ask Deeter). -#}
+{% set app = app if app is defined and app else (current_app_shell() if current_app_shell is defined else none) %}
+{% set page_url = page_url if page_url is defined else (request.url.path if request is defined else '') %}
+{% set report_url = report_url if report_url is defined else ('/apps/assistant/feedback' if request is defined and request.state.current_user else none) %}
 <!doctype html>
 <html lang="en" data-accent="{{ app.accent if app else 'today' }}">
 <head>
@@ -17,6 +20,29 @@
 {% if runner_view %}<div class="runner-bar row spread small"><a href="/apps/trainer">Deeter Trainer</a><form method="post" action="/logout"><button type="submit" class="quiet small">Log out</button></form></div>{% endif %}
 {% if trainer_viewing %}<div class="banner warn row spread" role="status"><span>Viewing {{ trainer_viewing.name }}'s Trainer, read-only.</span><form method="post" action="/apps/trainer/view-as/stop"><button type="submit" class="quiet">Stop viewing</button></form></div>{% endif %}
 {% if preview_label %}<p class="banner warn" role="status">Preview of {{ preview_label }}. This is a copy; nothing you do here reaches the live site.</p>{% endif %}
+{% if scheduler_due is defined and scheduler_due.upcoming_items %}
+<div class="wrap wide">
+  <details class="scheduler-upcoming-strip card" data-scheduler-upcoming-panel>
+    <summary>
+      <h2>Coming Up</h2>
+      <ul>{% for item in scheduler_due.upcoming_items %}<li>{{ item.title }}</li>{% endfor %}</ul>
+    </summary>
+    <div class="stack">
+      {% for item in scheduler_due.upcoming_items %}
+      <article class="card stack" data-scheduler-reminder-id="{{ item.id }}">
+        <div><strong>{{ item.title }}</strong><p class="small muted">{{ item.context_label or "General" }}{% if item.scheduled_for %} · {{ item.scheduled_for }}{% endif %}</p></div>
+        <form method="post" action="/scheduler/{{ item.id }}/notes/add" class="row">
+          <input type="hidden" name="next" value="{{ request.url.path }}">
+          <label class="visually-hidden" for="scheduler-upcoming-add-{{ item.id }}">Add item to {{ item.title }}</label>
+          <input type="text" id="scheduler-upcoming-add-{{ item.id }}" name="note_text" placeholder="Add item" autocomplete="off" required>
+          <button type="submit">Add</button>
+        </form>
+      </article>
+      {% endfor %}
+    </div>
+  </details>
+</div>
+{% endif %}
 {% block content %}{% endblock %}
 {% block report %}
 {% if report_url %}

@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
 {% block title %}Planner - Deeter Assistant{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <section class="detail-section planner-projects-panel" aria-labelledby="assistant-projects-heading">
     <div class="section-header">
         <div>
@@ -196,4 +198,5 @@
         {% endif %}
     </section>
 </div>
+</main>
 {% endblock %}

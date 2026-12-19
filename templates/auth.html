@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
 {% block title %}{% if mode == "register" %}Create Account{% elif mode == "pending" %}Approval Pending{% else %}Log In{% endif %} - Deeter{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <section class="detail-section auth-panel">
     <div class="section-header">
         <div>
@@ -79,4 +81,5 @@
         <p class="section-subtitle">New sign-ups aren't open right now.</p>
     {% endif %}
 </section>
+</main>
 {% endblock %}

@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
 {% block title %}Projects - Deeter{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <div class="section-header project-heading">
     <div>
         <h1>Projects</h1>
@@ -65,4 +67,5 @@
         <p>Create the first project from the menu above.</p>
     </section>
 {% endif %}
+</main>
 {% endblock %}

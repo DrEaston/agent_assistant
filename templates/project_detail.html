@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
 {% block title %}{{ project.name }} - Deeter{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <div class="breadcrumb">
     <a href="/">Home</a> / <a href="/apps/assistant/planner">Assistant</a> / <a href="/projects">Projects</a> / {{ project.name }}
 </div>
@@ -340,4 +342,5 @@
         </section>
     </aside>
 </div>
+</main>
 {% endblock %}

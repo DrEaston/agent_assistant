@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
 {% block title %}Manage Recipes - Deeter{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <section class="detail-section manage-recipes-section">
     <div class="section-header">
         <div>
@@ -98,4 +100,5 @@
         {% endif %}
     </div>
 </section>
+</main>
 {% endblock %}
