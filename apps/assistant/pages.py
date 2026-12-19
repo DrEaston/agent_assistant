@@ -106,6 +106,12 @@ def diligence_reader_page(*, trial, notes, runway, links, calibration, error="",
                   page_url=f"/apps/assistant/diligence/{trial['nct_id']}")
 
 
+def diligence_memo_page(*, trial, memo):
+    return render("assistant_diligence_memo.html", title=f"Memo {trial['nct_id']}", trial=trial, memo=memo,
+                  current="/apps/assistant/diligence",
+                  page_url=f"/apps/assistant/diligence/{trial['nct_id']}/memo")
+
+
 def diligence_page(*, trials, summary, starters, query="", error=""):
     return render("assistant_diligence.html", title="CNS Diligence", trials=trials, summary=summary,
                   starters=starters, query=query, error=error, current="/apps/assistant/diligence",

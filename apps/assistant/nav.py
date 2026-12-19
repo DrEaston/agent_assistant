@@ -8,6 +8,8 @@ PAGES = [
     Page("assistant.project", "Project", "One project: actions, goals, blockers, notes (ids from assistant_list_projects).",
          "/projects/{project_id}", {"project_id": "integer"}),
     Page("assistant.reading", "Reading list", "Books he wants, by author, with statuses.", "/apps/assistant/reading"),
+    Page("assistant.diligence", "CNS Diligence", "Clinical trial watchlist with notes, locked predictions and memos.",
+         "/apps/assistant/diligence"),
     Page("assistant.bookstore", "Bookstore checklist", "At the bookstore: authors A-Z with the books he's looking for.",
          "/apps/assistant/reading/bookstore"),
 ]

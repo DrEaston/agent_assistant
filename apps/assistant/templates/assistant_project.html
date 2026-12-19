@@ -7,6 +7,9 @@
   {% if project.description %}
   <div class="card stack">{% for line in project.description.splitlines() if line.strip() %}<p>{{ line }}</p>{% endfor %}</div>
   {% endif %}
+  {% if "cns" in project.name|lower or "diligence" in project.name|lower %}
+  <a class="card link-row" href="/apps/assistant/diligence"><span class="label-stack"><span class="title">CNS Diligence</span><span class="small muted">Trial watchlist, notes, locked predictions and memos</span></span><span class="chev" aria-hidden="true">›</span></a>
+  {% endif %}
 
   <div class="card row spread" aria-label="Project hours">
     <span><strong class="tabular-nums">{{ time.estimated_remaining|default(0) }}h</strong><span class="small muted"> estimated remaining</span></span>
