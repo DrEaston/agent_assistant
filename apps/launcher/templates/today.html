@@ -7,6 +7,13 @@
     <h1>{{ greeting }}{% if first_name %}, {{ first_name }}{% endif %}</h1>
   </div>
 
+  <section class="glance-strip num" aria-label="At a glance">
+    <span class="glance-label">At a glance</span>
+    <a class="glance-pill" href="/notifications"><strong>{{ for_you|length }}</strong> for you</a>
+    <a class="glance-pill" href="/apps/trainer"><strong>{% if training and training.lines %}{{ training.lines|length }}{% elif workout %}1{% else %}0{% endif %}</strong> training</a>
+    <a class="glance-pill" href="/apps/issues/now"><strong>Live</strong> Studio</a>
+  </section>
+
   <div class="cols">
     <div class="stack">
       {% if thanksgiving %}
