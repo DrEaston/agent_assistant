@@ -220,22 +220,6 @@ class Studio217WaitingOnReviewTests(unittest.TestCase):
             connector.duet_claim({"worker_id": "duet-worker-1"})
         self.assertEqual(started, [218])
 
-    def test_studio_217_waiting_list_is_the_unreviewed_high_risk_heads(self):
-        from apps.issues import routes
-        from core.chat import routes as chat_routes
-        from core.coordination.pr_reviews import PRReviews
-
-        with mock.patch.dict(chat_routes._setup, {"db": self.db}):
-            reviews = PRReviews(self.db)
-            reviews.record_risk(590, "a" * 40, "high")
-            reviews.record_risk(592, "b" * 40, "normal")
-            self.assertEqual(routes._prs_waiting_on_review(), {590})
-            self.db.connect().execute(
-                "INSERT INTO dieter_pr_reviews (pr, head_sha, reviewer_role, verdict, created_at) "
-                "VALUES (590, ?, 'chatgpt', 'fail', ?)", ("a" * 40, time.time()))
-            self.db._commit()
-            self.assertEqual(routes._prs_waiting_on_review(), set())  # a failed review lets the fix start
-
 
 if __name__ == "__main__":
     unittest.main()

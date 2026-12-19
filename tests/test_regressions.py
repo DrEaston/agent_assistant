@@ -152,11 +152,6 @@ class RegressionTests(unittest.TestCase):
             self.assertEqual(self.store.regression(report_id)["caused_by_pr"], 269)
             with self.assertRaises(ToolError):
                 connector.set_regression({"report_id": report_id})
-            from core.executive import store as executive
-
-            rows = executive._conn(self.db).execute(
-                "SELECT selected FROM executive_decisions WHERE kind = 'regression'").fetchall()
-            self.assertIn("regression", [r[0] for r in rows])
         finally:
             reset_current_user_id(token)
 

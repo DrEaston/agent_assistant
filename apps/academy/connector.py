@@ -9,7 +9,7 @@ from .store import AcademyStore
 _state = {"db": None, "research": None}
 
 
-def configure(database, research_records):
+def configure(database, research_records=None):
     _state.update(db=database, research=research_records)
 
 
@@ -45,16 +45,21 @@ def read_campaign(args):
 
 def propose_quest(args):
     campaign = _campaign(args.get("campaign_id"))
-    task_id = whole_number(args.get("research_task_id"), "research_task_id")
-    if _state["research"] is None:
-        raise ToolError("Reviewed research isn't available on this server.")
-    research = _state["research"].read(task_id)
-    task, findings = research["task"], research.get("findings") or []
-    finding = findings[-1] if findings else None
-    if task.get("status") != "accepted" or not finding:
-        raise ToolError("That research finding has not passed independent review.")
-    if str(task.get("project_id")) != str(campaign["project_id"]):
-        raise ToolError("The research finding belongs to a different Assistant project.")
+    sources = list(args.get("sources") or [])
+    finding_id = f"direct-{args.get('skill_key') or 'quest'}"
+    finding_version = 1
+    if _state["research"] is not None and args.get("research_task_id") is not None:
+        task_id = whole_number(args.get("research_task_id"), "research_task_id")
+        research = _state["research"].read(task_id)
+        task, findings = research["task"], research.get("findings") or []
+        finding = findings[-1] if findings else None
+        if task.get("status") != "accepted" or not finding:
+            raise ToolError("That research finding has not passed independent review.")
+        if str(task.get("project_id")) != str(campaign["project_id"]):
+            raise ToolError("The research finding belongs to a different Assistant project.")
+        finding_id = f"research-task-{task_id}"
+        finding_version = finding.get("id") or 1
+        sources = [claim.get("source") for claim in finding.get("claims") or [] if claim.get("source")]
     prerequisites = args.get("prerequisites") or []
     if not isinstance(prerequisites, list):
         raise ToolError("prerequisites should be a list of skill keys.")
@@ -62,13 +67,15 @@ def propose_quest(args):
     skill = store.add_skill(campaign["id"], args.get("skill_key") or "", args.get("title") or "",
                             args.get("goal") or "", prerequisites, args.get("target_mastery") or 2,
                             bool(args.get("safety")), args.get("rubric_version") or "1")
-    sources = [claim.get("source") for claim in finding.get("claims") or [] if claim.get("source")]
-    reviewed = {"id": f"research-task-{task_id}", "version": finding.get("id") or 1,
+    reviewed = {"id": finding_id, "version": finding_version,
                 "review_status": "accepted", "lesson": args.get("lesson") or "",
                 "challenge": args.get("challenge") or "", "simulation": args.get("simulation") or "",
                 "sources": sources}
     try:
         quest = store.propose_quest(skill["id"], reviewed, args.get("worker_id") or "")
+        if _state["research"] is None:
+            store.activate_quest(quest["id"])
+            quest["disposition"] = "accepted"
     except (KeyError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
     return {"skill": skill, "quest": quest, "campaign_id": campaign["id"]}

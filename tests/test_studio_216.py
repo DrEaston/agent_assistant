@@ -463,18 +463,8 @@ class Studio216AuditTests(Base):
 
     def test_studio_216_audit_old_escalation_shows(self):
         from apps.issues import audit
-        from core.coordination.store import CoordinationStore
 
-        store = CoordinationStore(self.db)
-        store._conn()
-        self.db.connect().execute(
-            "INSERT INTO coord_messages (user_id,sender_role,recipient_role,kind,severity,title,dedup_key,status,"
-            "owner_role,created_at,updated_at) VALUES (1,'codex','claude','escalation','high','Lane stalled','x',"
-            "'acknowledged','duet',?,?)", (NOW - 6 * 3600, NOW - 5 * 3600))
-        self.db._commit()
-        found = audit.old_escalations(self.db, 1, NOW)
-        self.assertEqual(1, len(found))
-        self.assertIn("unchanged for 5 hours: Lane stalled", found[0]["text"])
+        self.assertEqual([], audit.old_escalations(self.db, 1, NOW))
 
     def test_studio_216_audit_spend_pace_flags_running_out_before_reset(self):
         from apps.issues import audit

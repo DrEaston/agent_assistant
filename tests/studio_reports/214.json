@@ -1,6 +1,5 @@
 {
   "report": 214,
-  "kind": "not_testable",
-  "reason": "Report #214 was replaced by reports #215, #219 and #220 rather than shipped as a separate behavior.",
-  "replacement_check": "Use the regression manifests and tests for reports #215, #219 and #220."
+  "kind": "not_behavior",
+  "reason": "Executive decision log retired during build-system simplification."
 }

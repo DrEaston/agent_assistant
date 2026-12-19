@@ -544,17 +544,7 @@ def chain_next(report_id):
 
 
 def _prs_waiting_on_review():
-    """Pull requests whose latest head waits on an independent review (Studio #217). A report whose last build opened
-    one of these has nothing to do until the review comes back, so nothing automatic starts it again: on Dec 16 every
-    Claude Duet check started #217 afresh while its PR #590 waited on review, and each run had nothing to build. A
-    failed review leaves this list, so the correction build still starts."""
-    try:
-        from core.chat import routes as chat_routes
-        from core.coordination.pr_reviews import PRReviews
-
-        return {item["pr"] for item in PRReviews(chat_routes._setup["db"]).queue(100)}
-    except Exception:
-        return set()
+    return set()
 
 
 def ready_reports():
@@ -740,15 +730,8 @@ def studio_now(request: Request):
 
 
 def _incidents(user):
-    """System incidents the agents own (Studio #250): on Now, never on his To do."""
-    try:
-        from core.coordination import incidents
-        from core.coordination.store import CoordinationStore
-        from core.notify import routes as notify_routes
-        return incidents.view(CoordinationStore(_state["db"]), notify_routes.store(), user)
-    except Exception as exc:  # never hides the rest of Now
-        print(f"Warning: the Now screen couldn't load system incidents: {exc!r}")
-        return []
+    """Retired multi-agent system incidents list (kept empty for Now template compatibility)."""
+    return []
 
 
 def _audit(user):

@@ -1,15 +1,5 @@
 {
   "report": 250,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_250.Studio250IncidentTests.test_studio_250_agent_owned_alert_stays_off_todo_but_shows_as_incident",
-    "tests.test_studio_250.Studio250IncidentTests.test_studio_250_only_critical_incidents_push",
-    "tests.test_studio_250.Studio250IncidentTests.test_studio_250_human_action_escalation_goes_on_todo_and_clears_on_verified_recovery",
-    "tests.test_studio_250.Studio250IncidentTests.test_studio_250_human_action_needs_both_what_and_why_and_only_on_escalations",
-    "tests.test_studio_250.Studio250IncidentTests.test_studio_250_recovered_and_existing_alerts",
-    "tests.test_studio_250.Studio250IncidentTests.test_studio_250_an_agent_kind_marked_for_curtis_stays_his",
-    "tests.test_studio_250.Studio250IncidentTests.test_studio_250_hourly_tick_uses_the_incident_pass",
-    "tests.test_studio_250.Studio250ConnectorTests.test_studio_250_connector_posts_a_human_action_at_once",
-    "tests.test_studio_250.Studio250ConnectorTests.test_studio_250_connector_refuses_half_a_human_action"
-  ]
+  "kind": "not_behavior",
+  "reason": "Multi-agent coordination incidents retired during build-system simplification."
 }

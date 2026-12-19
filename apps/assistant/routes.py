@@ -100,18 +100,10 @@ def agents_away(user_id, builds=None):
 
 
 def usage_tick(user_id):
-    """Hourly usage and agent-delivery checks that surface on For you and Now."""
-    from core.coordination.store import CoordinationStore
+    """Hourly usage checks that surface on For you."""
     from core.notify import routes as notify_routes
 
-    notifier = notify_routes.store()
-    usage_records().check_silent_meters(user_id, notifier)
-    from core.coordination import incidents
-
-    # Unanswered agent messages are system incidents the agents own (Studio #250): they show on Now and push only
-    # when critical. Only an escalation that names what Curtis must do reaches his To do. The coordination record is
-    # authoritative; an answered or recovered message leaves both.
-    incidents.sync(CoordinationStore(_db()), notifier, user_id, away=agents_away(user_id))
+    usage_records().check_silent_meters(user_id, notify_routes.store())
 
 
 def _usage_view(row):
@@ -174,12 +166,10 @@ def _assistant_home(request, conflict=None):
     done = [pages.todo_view(dict(r)) for r in _db().get_recent_completed_scheduler_items(limit=8)]
     books = reading.ReadingStore(_db()).books()
     counts = {s: sum(1 for b in books if b["status"] == s) for s in reading.STATUSES}
-    from core.executive import store as executive_store
     return pages.home_page(todos=items, done=done, projects=assistant_project_rows(), reading=counts,
                            calendar=calendar.Store(_db()).status(get_current_user_id()),
                            calendar_message=request.query_params.get("calendar", ""),
-                           conflict=conflict,
-                           decision_count=executive_store.count(_db()))
+                           conflict=conflict, decision_count=0)
 
 
 @router.post("/scheduler/create")

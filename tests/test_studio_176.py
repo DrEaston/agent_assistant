@@ -124,6 +124,8 @@ class Studio176BlockedReportTests(unittest.TestCase):
         """Build 421 kept working while 422-430 replied: a newer reply doesn't make the report free to start."""
         first = self.start(self.blocked)["id"]
         self.b._set(first, status="working")
+        self.db.connect().execute("UPDATE dieter_chat_builds SET created_at = ? WHERE id = ?",
+                                  (time.time() - 90000, first))
         newer = self.chats.create("again")["id"]
         self.db.connect().execute(
             "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, report_id, created_at, updated_at) "

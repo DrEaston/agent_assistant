@@ -133,6 +133,9 @@ class AlwaysOnTests(unittest.TestCase):
         b = self.builds.start(self.chats.create("x")["id"], "w", report_id=5)
         self.builds.update(b["id"], reply="Nothing new to build, needs a live check and marking done.")
         self.assertEqual(self.pick([{"id": 5, "area": ""}]), 0)
+        self.db.connect().execute("UPDATE dieter_chat_builds SET created_at = ? WHERE id = ?",
+                                  (time.time() - 90000, b["id"]))
+        self.db._commit()
         again = self.builds.start(self.chats.create("y")["id"], "w", report_id=5)  # he starts it himself
         self.builds.update(again["id"], reply="Did the next step, nothing to decide.")
         self.assertEqual(self.pick([{"id": 5, "area": ""}]), 1)
