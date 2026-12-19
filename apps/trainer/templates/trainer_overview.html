@@ -190,7 +190,15 @@
     {% for run in sp.recent[1:4] %}{{ run_row(run) }}{% endfor %}
   </div>
   {% set latest = sp.recent[0] %}
-  <p class="small gap-above"><a href="/apps/trainer?reflection_workout_id={{ latest.workout_id }}&amp;dieter_asks=How%20did%20this%20run%20feel%3F%20A%20one-line%20or%20voice%20note%20is%20enough.">Reflect on your latest run</a></p>
+  <div class="row gap-above">
+    <a class="small" href="/apps/trainer?reflection_workout_id={{ latest.workout_id }}&amp;dieter_asks=How%20did%20this%20run%20feel%3F%20A%20one-line%20or%20voice%20note%20is%20enough.">Reflect on your latest run</a>
+    {% if not trainer_viewing %}
+    <form method="post" action="/apps/trainer/coros/sync" class="inline-form">
+      <input type="hidden" name="next" value="/apps/trainer">
+      <button type="submit" class="button quiet">Check for new run</button>
+    </form>
+    {% endif %}
+  </div>
   {% if sp.recent | length > 4 %}
   <details class="gap-above"><summary class="small">{{ sp.recent | length - 4 }} more run{{ "s" if sp.recent | length > 5 }}</summary>
     <div class="card flush">{% for run in sp.recent[4:] %}{{ run_row(run) }}{% endfor %}</div>

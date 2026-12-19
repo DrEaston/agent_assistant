@@ -187,3 +187,31 @@ class Studio253CorosTests(CorosTests):
 
         self.assertEqual(self.c.bring_in(self.user, today=start.date()), 1)
         self.assertEqual(self.coros_ids(self.user), {"FINISHED-LATER"})
+
+    def test_studio_253_in_progress_coros_error_is_retryable_and_repairs_stale_day_row(self):
+        from unittest import mock
+        self.connect()
+        start = self.now() - timedelta(hours=1)
+        self.add("LIVE-RUN", start, seconds=3600)
+        err_msg = 'COROS\'s downloadActivityFitFiles: "This activity is still in progress; the FIT file is available after it ends."'
+        self.assertTrue(coros.is_retryable_fit_error(err_msg))
+        self.c._conn().execute(
+            "INSERT INTO tr_coros_activities (user_id, label_id, sport_type, day, fit_at, fit_error) "
+            "VALUES (?, 'LIVE-RUN', 100, ?, ?, ?)",
+            (self.user, (start.date() - timedelta(days=14)).isoformat(),
+             datetime.utcnow().isoformat(timespec="seconds"), err_msg),
+        )
+        self.db._commit()
+
+        # Even if the first download attempt raises the exact COROS in-progress error, fit_error stays clear.
+        with mock.patch.object(self.c, "_download", side_effect=coros.CorosError(err_msg)):
+            self.assertEqual(self.c.bring_in(self.user, today=start.date()), 0)
+            row = self.c._conn().execute(
+                "SELECT fit_at, fit_error FROM tr_coros_activities WHERE user_id = ? AND label_id = 'LIVE-RUN'",
+                (self.user,),
+            ).fetchone()
+            self.assertEqual((row["fit_at"], row["fit_error"]), ("", ""))
+
+        # Once the activity finishes, bring_in downloads and ingests it automatically.
+        self.assertEqual(self.c.bring_in(self.user, today=start.date()), 1)
+        self.assertEqual(self.coros_ids(self.user), {"LIVE-RUN"})
