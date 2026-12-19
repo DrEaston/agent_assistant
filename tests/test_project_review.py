@@ -296,7 +296,6 @@ class ProjectReviewTemplateTests(unittest.TestCase):
         self.assertIn("Forecasting", api_source)
         self.assertIn("Data challenge:", api_source)
         self.assertIn("Model approach:", api_source)
-        self.assertIn("Do not invent specific CCT products", api_source)
         self.assertIn("Produce a usable summary document, not a plan", api_source)
         self.assertIn("build_project_research_summary_packet", api_source)
         self.assertIn("default_research_workspace_guidance", api_source)

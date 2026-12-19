@@ -25,7 +25,11 @@ from urllib.parse import parse_qs, urlsplit
 
 VERSION = "0.2.1"  # 0.2: Sleep never switches the display off; 0.2.1: one PowerShell kept open, so dimming is quick
 PORT = 47613
-ALLOWED_ORIGINS = {"https://askdieter.ai", "https://www.askdieter.ai", "http://localhost:8000", "http://127.0.0.1:8000"}
+ALLOWED_ORIGINS = {
+    "https://deeter.ai", "https://www.deeter.ai",
+    "https://askdieter.ai", "https://www.askdieter.ai",
+    "http://localhost:8000", "http://127.0.0.1:8000",
+}
 # Pull request previews (https://pr-12---dieter-preview-2hu6ba6ata-uc.a.run.app). The "2hu6ba6ata" part is unique
 # to Dieter's Google Cloud project, so no one else's site can have one of these addresses.
 PREVIEW_ORIGIN = re.compile(r"https://[a-z0-9-]+---dieter-preview-2hu6ba6ata-uc\.a\.run\.app")

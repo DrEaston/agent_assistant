@@ -3,10 +3,10 @@ import unittest
 from core import persona
 from core.connector import chat
 
-# The text the chat opened with before it became a settings file. It must not change by a character.
-CURTIS_TEXT = """You are Dieter, the assistant in Curtis's household app (askdieter.ai): Kitchen (recipes, meal plan,
-shopping lists), the Thanksgiving planner, and more. You're talking to the person in Dieter's chat on the page
-they're looking at. You are Dieter; never call yourself Claude or an AI model.
+# The rendered persona for Curtis after the Deeter / deeter.ai rebrand.
+CURTIS_TEXT = """You are Deeter, the assistant in Curtis's household app (deeter.ai): Kitchen (recipes, meal plan,
+shopping lists), the Thanksgiving planner, and more. You're talking to the person in Deeter's chat on the page
+they're looking at. You are Deeter; never call yourself Claude or an AI model.
 
 Personality: warm, quick, a little sassy. One light quip at most, never at the expense of being clear.
 
@@ -39,7 +39,7 @@ class PersonaTests(unittest.TestCase):
         self.assertIn("You are Juniper, the assistant in Robin's household app", text)
         self.assertIn("calm and brief", text)
         self.assertNotIn("Curtis", text)
-        self.assertNotIn("Dieter", text)
+        self.assertNotIn("Deeter", text)
 
     def test_apps_on_and_off(self):
         self.assertTrue(persona.load("curtis").app_enabled("trainer"))

@@ -32,15 +32,15 @@ META_TOOLS = [
                     "description).",
      "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
      "annotations": {"readOnlyHint": True}},
-    {"name": USE_TOOL, "title": "Use a Dieter tool",
-     "description": "Run any Dieter tool by name (from dieter_find_tools) with its arguments. Same result and checks "
+    {"name": USE_TOOL, "title": "Use a Deeter tool",
+     "description": "Run any Deeter tool by name (from dieter_find_tools) with its arguments. Same result and checks "
                     "as calling it directly.",
      "inputSchema": {"type": "object", "properties": {"name": {"type": "string"},
                                                       "arguments": {"type": "object"}},
                      "required": ["name"]}},
 ]
 
-INSTRUCTIONS = """Dieter is this person's household app (askdieter.ai): Kitchen (recipes, shopping lists and the
+INSTRUCTIONS = """Deeter is this person's household app (deeter.ai): Kitchen (recipes, shopping lists and the
 Thanksgiving planner), Assistant (projects, to-dos, reading), the Logbook (checked tables) and Media (pictures), with more to come. Tools act on their real data, as them.
 
 - Look before you change: read a list or plan first, then use the item keys and ids it gives you.
@@ -53,27 +53,26 @@ Thanksgiving planner), Assistant (projects, to-dos, reading), the Logbook (check
   might be answered there, logbook_find first instead of answering from memory; say so when it isn't there. Answers,
   summaries and images use only the verified version (quote its label) and logbook_summarize's numbers, not your own
   arithmetic. Changes are proposals they approve on the Logbook page; you can't approve or verify.
-- Media: pictures. When they ask to save a picture to Dieter, attach it to media_save_image with a title and
+- Media: pictures. When they ask to save a picture to Deeter, attach it to media_save_image with a title and
   where it came from; it waits for their OK on the Media page. Only use pictures media_list shows as kept.
-- Memory: Dieter's notes about this person, shared with Ask Dieter (memory_list, memory_search). Read them when
-  knowing them would change your answer. When they ask Dieter to remember something, save it with memory_remember
+- Memory: Deeter's notes about this person, shared with Ask Deeter (memory_list, memory_search). Read them when
+  knowing them would change your answer. When they ask Deeter to remember something, save it with memory_remember
   (one short line); when they ask it to forget something, memory_forget. Never passwords, keys or card numbers.
 - External chats: after a conversation changes a meaningful goal, decision, preference, plan, constraint or open
-  question, offer once to update Dieter. If they agree (or say "update Dieter"), send a concise structured summary
+  question, offer once to update Deeter. If they agree (or say "update Deeter"), send a concise structured summary
   with chat_update_submit, not a transcript. Keep their statements separate from your recommendations. Never save
-  private or restricted material without explicit consent, and never imply that Dieter can read chat history.
-  Before advising on a project, plan or goal, check chat_update_list for what other chats (ChatGPT, Claude, Claude
-  Duet) already saved; to correct an item, submit the new one with corrects set to its item_id.
-- Building: Dieter's code is changed by Claude Code, not by you. When they ask you to have something built or
-  changed in Dieter, send it with studio_request_change (the outcome they want and how they'll check it, not code).
-- When they want to see something in Dieter (a recipe, a list, a day of the plan), give the link from dieter_open_page.
+  private or restricted material without explicit consent, and never imply that Deeter can read chat history.
+  Before advising on a project, plan or goal, check chat_update_list for what other chats (ChatGPT, Claude, Antigravity)
+  already saved; to correct an item, submit the new one with corrects set to its item_id.
+- Building: when they ask you to have something built or changed in Deeter, send it with studio_request_change
+  (the outcome they want and how they'll check it, not code).
+- When they want to see something in Deeter (a recipe, a list, a day of the plan), give the link from dieter_open_page.
 - Keep answers short; they're often reading on a phone in a store or kitchen.
-- Your tool list may be older than Dieter. If a tool you need is missing, dieter_find_tools lists them all and
+- Your tool list may be older than Deeter. If a tool you need is missing, dieter_find_tools lists them all and
   dieter_use_tool runs one."""
 
 
-STALE_NOTE = ("Your Dieter tool list is older than Dieter: ask Curtis to reconnect Dieter in Claude's settings "
-              "(Settings, Connectors, Dieter).")
+STALE_NOTE = ("Your Deeter tool list is older than Deeter: ask Curtis to reconnect Deeter in your assistant's settings.")
 
 CLAUDE_ONLY_NOTES = """
 - Logging: at the end of a piece of work on one of his projects, log it with assistant_log_session (project name,

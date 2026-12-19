@@ -40,7 +40,6 @@ from jinja2 import Environment, FileSystemLoader, pass_context
 from llm_service import LLMService
 from llm_provider import get_llm_provider
 from agent_service import AgentService
-from priority_review_service import PriorityReviewService
 from recipe_ocr_service import RecipeOCRService
 from cloud_persistence import CloudStoragePersistence
 from approval_flow import is_confirmed, preview_response
@@ -623,7 +622,6 @@ agent_service = AgentService(db, llm_service)
 # Music lives in its own module (apps/music/routes.py), the first app moved out of this file.
 music_routes.configure(db, jinja_env, llm_service)
 app.include_router(music_routes.router)
-priority_review_service = PriorityReviewService(db, agent_service)
 recipe_context_lock = threading.RLock()
 recipe_maintenance_last_run = None
 RECIPE_MAINTENANCE_INTERVAL_SECONDS = 60
@@ -4259,106 +4257,6 @@ def build_step_review(action, steps):
         "reasons": reasons,
     }
 
-def build_action_codex_plan(project, action, selected_steps, blockers, notes, recipe_import_url):
-    """Format a task-level work packet for Codex from selected checklist steps."""
-    step_lines = "\n".join(
-        f"{index}. {step['step']}"
-        for index, step in enumerate(selected_steps, 1)
-    ) or "No specific steps selected. Clarify the next implementable step before editing code."
-
-    blocker_lines = "\n".join(f"- {blocker['description']} ({blocker['severity']})" for blocker in blockers) or "- None recorded"
-    note_lines = "\n".join(f"- {note['content']}" for note in notes[:5]) or "- None recorded"
-
-    recipe_context = ""
-    if "recipe" in project["name"].lower() or "recipe" in action["action"].lower():
-        recipe_context = f"""
-Recipe app boundary:
-- Planner task pages own task status, checklists, and Codex planning.
-- Recipe app pages own image upload/import workflow.
-- Recipe management page: {recipe_import_url}
-"""
-
-    return f"""# Codex Work Packet
-
-## Project
-{project['name']}
-
-## Task
-{action['action']}
-
-## Objective
-Implement or advance the selected task steps below. Keep the work scoped to this task unless a shared helper is clearly required.
-
-## Selected Steps
-{step_lines}
-
-## Current Status
-- Task priority: {action['priority']}
-- Task status: {action['status']}
-
-## Blockers
-{blocker_lines}
-
-## Recent Project Notes
-{note_lines}
-{recipe_context}
-## Implementation Guidance
-- Preserve the existing FastAPI + Jinja structure.
-- Keep planner concerns separate from embedded app surfaces.
-- Update the database layer through `database.py` rather than ad hoc SQL in route handlers.
-- Run a focused verification after changes and report anything not tested.
-"""
-
-def build_project_codex_review(project, actions, blockers, goals, notes):
-    """Build a project-wide review packet that Codex can evaluate in one pass."""
-    open_actions = [action for action in actions if action.get("status") == "open"]
-    action_lines = "\n".join(
-        f"{index}. [{action.get('priority', 'medium').upper()}] {action.get('action', '').strip()}"
-        for index, action in enumerate(open_actions, 1)
-    ) or "No open tasks are recorded. Recommend the smallest useful next tasks."
-    blocker_lines = "\n".join(
-        f"- {blocker.get('description', '').strip()} ({blocker.get('severity', 'medium')})"
-        for blocker in blockers
-    ) or "- None recorded"
-    goal_lines = "\n".join(
-        f"- [{'x' if goal.get('completed') else ' '}] {goal.get('goal', '').strip()}"
-        for goal in goals
-    ) or "- None recorded"
-    note_lines = "\n".join(f"- {note.get('content', '').strip()}" for note in notes[:10]) or "- None recorded"
-    return f"""# Codex Project Review
-
-## Project
-{project.get('name', 'Untitled project')}
-
-## Brief
-{project.get('description') or 'No project brief is recorded.'}
-
-## Open Tasks
-{action_lines}
-
-## Weekly Goals
-{goal_lines}
-
-## Blockers
-{blocker_lines}
-
-## Notes
-{note_lines}
-
-## Review Request
-Create a clean research summary for this project before implementation. Return:
-1. A short overview of what the project is trying to understand.
-2. A product-by-product map for CCT. For each known CCT product, product line, platform, or module, include bullets for:
-   - Data challenge: what data problem appears likely or already known.
-   - Problem: what business or workflow problem that data challenge creates.
-   - Model approach: what model class or AI approach should address the problem.
-3. Known gaps where the supplied project notes do not identify enough product or data detail.
-4. Recommended next steps to improve the research summary.
-5. Risks around product assumptions, data availability, integrations, and model fit.
-
-Do not implement anything during this review. Do not invent specific CCT products if they are not supplied in the brief, tasks, or notes. Keep recommendations specific to the project context above.
-"""
-
 def cct_machine_learning_strategy_guidance():
     """Return the required CCT summary structure for practical ML research."""
     return """Machine Learning Strategy Research
@@ -5040,89 +4938,6 @@ def dieter_action_route(message: DieterActionMessage):
         "changed_fields": result.get("updates", []),
         "model": result.get("model", ""),
     }
-
-
-@app.post("/api/priority-review")
-def api_create_priority_review():
-    """Ask the review model to produce a stored priority refactor plan."""
-    return priority_review_service.create_review()
-
-
-@app.get("/api/priority-review/latest")
-def api_get_latest_priority_review():
-    """Get the latest priority review plan."""
-    review = priority_review_service.get_latest_review()
-    if not review:
-        raise HTTPException(status_code=404, detail="No priority review found")
-    return review
-
-
-@app.get("/api/priority-review/{review_id}")
-def api_get_priority_review(review_id: int):
-    """Get a stored priority review plan."""
-    review = priority_review_service.get_review(review_id)
-    if not review:
-        raise HTTPException(status_code=404, detail="Priority review not found")
-    return review
-
-
-@app.post("/api/priority-review/{review_id}/apply")
-def api_apply_priority_review(review_id: int):
-    """Apply pending instructions from a priority review."""
-    result = priority_review_service.apply_review(review_id)
-    if not result:
-        raise HTTPException(status_code=404, detail="Priority review not found")
-    return result
-
-
-@app.get("/api/codex-work-packet")
-def api_codex_work_packet(review_id: Optional[int] = None):
-    """Build a Markdown work packet for Codex from current priorities."""
-    return priority_review_service.build_codex_work_packet(review_id)
-
-
-@app.post("/api/codex-work-packet/save")
-def api_save_codex_work_packet(review_id: Optional[int] = None):
-    """Save the current Codex work packet to codex_work_packet.md."""
-    return priority_review_service.save_codex_work_packet(review_id)
-
-
-def kitchen_observation_check(route):
-    """Run one non-destructive Kitchen page observation inside the app."""
-    path = route if str(route or "").startswith("/apps/recipes") else "/apps/recipes"
-    current_user = dict_from_row(db.get_user_by_id(get_current_user_id())) if get_current_user_id() else {"id": None, "role": "admin", "status": "active"}
-    request = SimpleNamespace(
-        url=SimpleNamespace(path=path),
-        query_params={},
-        state=SimpleNamespace(current_user=current_user),
-    )
-    routes = {
-        "/apps/recipes": recipe_home_page,
-        "/apps/recipes/create-meal": recipe_create_meal_page,
-        "/apps/recipes/manage": recipe_manage_page,
-        "/apps/recipes/grocery-lists": shopping.lists_page,
-        "/apps/recipes/import": recipe_import_page,
-    }
-    handler = routes.get(path, recipe_home_page)
-    try:
-        response = handler(request)
-        body = response.body.decode("utf-8", errors="replace") if hasattr(response, "body") else str(response)
-        return {
-            "status_code": getattr(response, "status_code", 200),
-            "body": body,
-            "summary": compact_html_summary(body),
-        }
-    except HTTPException as exc:
-        return {"status_code": exc.status_code, "body": exc.detail, "summary": str(exc.detail)}
-    except Exception as exc:
-        return {"status_code": 500, "body": str(exc), "summary": str(exc)}
-
-def compact_html_summary(html, limit=900):
-    """Turn rendered HTML into a compact observation snippet."""
-    text = re.sub(r"<(script|style)\b.*?</\1>", " ", html or "", flags=re.IGNORECASE | re.DOTALL)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text[:limit]
 
 
 # ============================================================================
@@ -6739,18 +6554,6 @@ def old_projects_page(request: Request):
     return HTMLResponse(html)
 
 
-@app.get("/chat")
-def chat_page(request: Request):
-    """Project agent chat page."""
-    context = {
-        "request": request,
-        "dashboard": api_dashboard(),
-    }
-    template = jinja_env.get_template("chat.html")
-    html = template.render(context)
-    return HTMLResponse(html)
-
-
 def old_project_detail(request: Request, project_id: int):
     """Project detail page (the old one, kept for reference until the Codex pieces are retired for good)."""
     cct_project_ids = ensure_cct_starter_projects(request)
@@ -6929,28 +6732,6 @@ def improve_project_research_summary(
     return RedirectResponse(url=f"/projects/{project_id}/research-results?run={quote(next_slug)}", status_code=303)
 
 
-@app.post("/projects/{project_id}/codex-review/save")
-def save_project_codex_review(request: Request, project_id: int):
-    """Save the current project-wide Codex review packet."""
-    project = dict_from_row(db.get_project_by_id(project_id))
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    markdown = build_project_codex_review(
-        project,
-        **project_review_inputs(project_id),
-    )
-    output_path = Path(f"codex_project_review_{project_id}.md").resolve()
-    output_path.write_text(markdown + "\n", encoding="utf-8")
-    template = jinja_env.get_template("project_codex_review.html")
-    return HTMLResponse(template.render({
-        "request": request,
-        "project": project,
-        "markdown": markdown,
-        "review_result": "",
-        "saved_path": str(output_path),
-    }))
-
-
 def old_action_detail(request: Request, project_id: int, action_id: int):
     """Task detail page with checklist and links to app-specific work surfaces."""
     project = dict_from_row(db.get_project_by_id(project_id))
@@ -7076,48 +6857,6 @@ def step_review_detail(request: Request, project_id: int, action_id: int, review
         "reasons": payload.get("reasons", []),
     }
     template = jinja_env.get_template("step_review.html")
-    html = template.render(context)
-    return HTMLResponse(html)
-
-
-@app.post("/projects/{project_id}/actions/{action_id}/codex-plan")
-def codex_plan_preview(
-    request: Request,
-    project_id: int,
-    action_id: int,
-    step_ids: Optional[List[int]] = Form(None),
-):
-    """Preview a Codex work packet for selected task steps."""
-    project = dict_from_row(db.get_project_by_id(project_id))
-    action = dict_from_row(db.get_recommended_action(action_id))
-    if not project or not action or action["project_id"] != project_id:
-        raise HTTPException(status_code=404, detail="Task not found")
-
-    all_steps = dicts_from_rows(db.get_task_steps(action_id))
-    selected_ids = set(step_ids or [])
-    selected_steps = [
-        step for step in all_steps
-        if step["status"] == "open" and (not selected_ids or step["id"] in selected_ids)
-    ]
-    recipe_import_url = "/apps/recipes/manage"
-    markdown = build_action_codex_plan(
-        project,
-        action,
-        selected_steps,
-        dicts_from_rows(db.get_blockers(project_id)),
-        dicts_from_rows(db.get_notes(project_id)),
-        recipe_import_url,
-    )
-    context = {
-        "request": request,
-        "project": project,
-        "action": action,
-        "selected_steps": selected_steps,
-        "selected_step_ids": [step["id"] for step in selected_steps],
-        "markdown": markdown,
-        "saved_path": "",
-    }
-    template = jinja_env.get_template("codex_plan.html")
     html = template.render(context)
     return HTMLResponse(html)
 
@@ -7812,49 +7551,6 @@ def apply_step_review_form(project_id: int, action_id: int, review_id: int):
     if not applied:
         raise HTTPException(status_code=400, detail="Step review has already been applied or is unavailable")
     return RedirectResponse(url=f"/projects/{project_id}/actions/{action_id}", status_code=303)
-
-@app.post("/projects/{project_id}/actions/{action_id}/codex-plan/save")
-def save_codex_plan_form(
-    request: Request,
-    project_id: int,
-    action_id: int,
-    step_ids: Optional[List[int]] = Form(None),
-):
-    """Save a task-level Codex work packet to codex_work_packet.md."""
-    project = dict_from_row(db.get_project_by_id(project_id))
-    action = dict_from_row(db.get_recommended_action(action_id))
-    if not project or not action or action["project_id"] != project_id:
-        raise HTTPException(status_code=404, detail="Task not found")
-
-    all_steps = dicts_from_rows(db.get_task_steps(action_id))
-    selected_ids = set(step_ids or [])
-    selected_steps = [
-        step for step in all_steps
-        if step["status"] == "open" and (not selected_ids or step["id"] in selected_ids)
-    ]
-    recipe_import_url = "/apps/recipes/manage"
-    markdown = build_action_codex_plan(
-        project,
-        action,
-        selected_steps,
-        dicts_from_rows(db.get_blockers(project_id)),
-        dicts_from_rows(db.get_notes(project_id)),
-        recipe_import_url,
-    )
-    output_path = Path("codex_work_packet.md").resolve()
-    output_path.write_text(markdown + "\n", encoding="utf-8")
-    context = {
-        "request": request,
-        "project": project,
-        "action": action,
-        "selected_steps": selected_steps,
-        "selected_step_ids": [step["id"] for step in selected_steps],
-        "markdown": markdown,
-        "saved_path": str(output_path),
-    }
-    template = jinja_env.get_template("codex_plan.html")
-    html = template.render(context)
-    return HTMLResponse(html)
 
 @app.post("/apps/recipes/import/upload")
 async def upload_recipe_images_form(
