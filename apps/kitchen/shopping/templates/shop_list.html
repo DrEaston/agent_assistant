@@ -39,7 +39,7 @@
 
   <section class="section" id="list">
     {% if sections %}
-    <div class="card">
+    <div class="card shopping-pill-list">
       {% for section in sections %}
       {% set pantry = section.name == pantry_name %}
       <div class="group{% if pantry %} sunk{% endif %}" data-aisle="{{ section.name }}">

@@ -4,6 +4,12 @@
 {% block content %}
 {{ ui.page_header(title, crumbs=(("Kitchen", "/apps/recipes"), ("Recipes", "/apps/recipes/library")), sub=(steps|length ~ " steps") if steps else None, wide=True) }}
 <main class="wrap wide">
+  <div class="recipe-hero{% if not image_url %} recipe-card-placeholder{% endif %}" aria-hidden="true">{% if image_url %}<img src="{{ image_url }}" alt="">{% endif %}</div>
+  {% if quick_stats %}
+  <dl class="recipe-quick-stats" aria-label="Recipe quick stats">
+    {% for stat in quick_stats %}<div><dt>{{ stat.label }}</dt><dd>{{ stat.value }}</dd></div>{% endfor %}
+  </dl>
+  {% endif %}
   {% if cooked %}
   {% call ui.banner("ok") %}Marked cooked. Anything to change next time? Tell Deeter: <button type="button" class="quiet" onclick="window.dieterAsk && dieterAsk.open()">Ask Deeter</button>{% endcall %}
   <div class="gap-above"></div>
@@ -48,7 +54,7 @@
       <div class="group ingredients">
         {% if group.heading %}<h3 class="group-title">{{ group.heading }}</h3>{% endif %}
         {% for row in group.rows %}
-        <label class="ing">
+        <label class="ing ingredient-pill">
           <input type="checkbox">
           <span class="name">{{ row.name }}</span>
           {% if row.two %}<span class="amount" data-two="{{ row.two }}" data-four="{{ row.four }}">{{ row.two }}</span>{% endif %}
