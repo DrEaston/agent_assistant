@@ -3,7 +3,7 @@
   if (!root) return;
   const svg = root.querySelector("svg"), status = root.querySelector(".timeline-status"), NS = "http://www.w3.org/2000/svg";
   const mobile = matchMedia("(max-width: 600px)").matches;
-  const W = mobile ? 390 : 720, LEFT = 12, RIGHT = 12, TOP = 20;
+  const LEFT = 12, RIGHT = 12, TOP = 20;
   const ROW = mobile ? 44 : 30, GAP = mobile ? 8 : 4, AXIS = mobile ? 34 : 28;
   let data, hours = matchMedia("(max-width: 600px)").matches ? 6 : 24, pan = 0, zoom = 1, expandedMarkers = "";
   const el = (name, attrs = {}, text = "") => {
@@ -44,14 +44,15 @@
   function draw() {
     if (!data) return;
     svg.replaceChildren();
+    const width = Math.max(280, Math.floor(root.getBoundingClientRect().width));
     const end = data.now - pan * 3600, span = hours * 3600 / zoom, start = end - span;
     const visible = data.builds.filter(build => build.end >= start && build.start <= end);
     const lanes = arrange(visible, data.active_lanes || []);
     let y = TOP; const laneY = {};
     lanes.forEach(lane => { laneY[lane.key] = y; y += 20 + lane.rows * (ROW + GAP) + 12; });
     const height = y + AXIS;
-    svg.setAttribute("viewBox", `0 0 ${W} ${height}`);
-    const x = when => LEFT + Math.max(0, Math.min(1, (when - start) / span)) * (W - LEFT - RIGHT);
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    const x = when => LEFT + Math.max(0, Math.min(1, (when - start) / span)) * (width - LEFT - RIGHT);
     const tick = span <= 3 * 3600 ? 1800 : span <= 12 * 3600 ? 3600 : span <= 2 * 86400 ? 3 * 3600 : 86400;
     for (let when = Math.ceil(start / tick) * tick; when <= end; when += tick) {
       const px = x(when), options = span > 2 * 86400 ? { weekday: "short" } : { hour: "numeric", minute: tick < 3600 ? "2-digit" : undefined };
@@ -62,7 +63,7 @@
     lanes.forEach(lane => {
       const ly = laneY[lane.key];
       svg.append(el("text", { x: LEFT, y: ly + 12, class: "timeline-lane-name" }, lane.name));
-      svg.append(el("rect", { x: LEFT, y: ly + 18, width: W - LEFT - RIGHT, height: lane.rows * (ROW + GAP), rx: 6, class: "timeline-lane" }));
+      svg.append(el("rect", { x: LEFT, y: ly + 18, width: width - LEFT - RIGHT, height: lane.rows * (ROW + GAP), rx: 6, class: "timeline-lane" }));
       lane.builds.forEach(build => {
         const bx = x(Math.max(build.start, start)), width = Math.max(x(Math.min(build.end, end)) - bx, 3);
         const by = ly + 20;
@@ -74,8 +75,9 @@
         const failure = build.failure_reason ? `Failure: ${build.failure_reason.replaceAll("_", " ")}; recovery: ${(build.recovery_disposition || "none").replaceAll("_", " ")}; PR: ${build.pull_request_state}. ` : "";
         link.append(el("title", {}, `${label(build)} · ${failure}${usageText(build)}`));
         link.append(el("rect", { x: bx, y: by, width, height: ROW, class: `timeline-build timeline-build-${build.outcome}` }));
-        const labelX = width > 42 ? bx + 5 : bx + width + 4;
-        link.append(el("text", { x: labelX, y: by + 19, class: "timeline-label timeline-bar-label" }, label(build)));
+        const buildLabel = label(build), labelWidth = buildLabel.length * (mobile ? 8 : 7) + 10;
+        if (width >= labelWidth) link.append(el("text", { x: bx + 5, y: by + 19,
+          class: "timeline-label timeline-bar-label" }, buildLabel));
         svg.append(link);
       });
     });
@@ -139,5 +141,6 @@
     try { const response = await fetch(root.dataset.source); if (!response.ok) throw Error(); data = await response.json(); draw(); }
     catch (_) { status.textContent = "Build history is unavailable right now."; }
   }
+  new ResizeObserver(() => draw()).observe(root);
   load(); setInterval(load, 15000);
 })();

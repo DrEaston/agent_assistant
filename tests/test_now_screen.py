@@ -425,8 +425,16 @@ class TimelineSwipeTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         js = (root / "core/ui/static/dieter-timeline.js").read_text()
         css = (root / "core/ui/static/dieter.css").read_text()
-        self.assertIn("W = mobile ? 390 : 720", js)
+        self.assertIn("root.getBoundingClientRect().width", js)
+        self.assertIn("new ResizeObserver(() => draw()).observe(root)", js)
         self.assertIn("ROW = mobile ? 44 : 30", js)
         self.assertIn("data.active_lanes || []", js)
         self.assertIn("key !== \"codex\"", js)
         self.assertIn(".timeline-chart:not(.forecast-chart) { min-height: 360px; }", css)
+
+    def test_studio_284_timeline_omits_labels_that_do_not_fit_their_bars(self):
+        from pathlib import Path
+        js = (Path(__file__).resolve().parents[1] / "core/ui/static/dieter-timeline.js").read_text()
+        self.assertIn("labelWidth = buildLabel.length", js)
+        self.assertIn("if (width >= labelWidth)", js)
+        self.assertNotIn("bx + width + 4", js)
