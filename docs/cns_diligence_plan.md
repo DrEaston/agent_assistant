@@ -67,7 +67,8 @@ changes notes, locks, or resolutions. Export and overview calculations read only
 2. The overview filters the owner's trials and accurately summarizes memo count, locked predictions, and the mean
    Brier score over resolved locks. A second user and a Kitchen-only user cannot read or mutate them.
 3. The reader normalizes title, conditions, interventions/arms, endpoints, enrollment, status, and completion date,
-   and generates only the four approved public research links.
+   and generates only the four approved public research links: the ClinicalTrials.gov record, PubMed by NCT ID,
+   PubMed by drug and condition, and SEC EDGAR search by sponsor.
 4. All four note fields and optional financial inputs persist. Runway is shown only for positive burn and uses
    `cash / quarterly burn * 3` months.
 5. A lock preserves the exact prediction and timestamp. Later draft edits cannot alter it. Resolution uses the

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from database import get_current_user_id
 
-from .adapter import normalize_nct_id
+from .adapter import TrialError, normalize_nct_id
 
 
 class DiligenceStore:
@@ -108,3 +109,65 @@ class DiligenceStore:
             (biology!='' OR design_stats!='' OR financial_context!='' OR falsification!='')""", (user_id,)).fetchone()[0]
         return trials, {"memos": memos, "locked": sum(bool(item.get("locked_at")) for item in trials),
                         "mean_brier": sum(resolved) / len(resolved) if resolved else None}
+
+    NOTE_FIELDS = ("biology", "design_stats", "financial_context", "falsification")
+    NOTE_LIMIT = 10000
+
+    def notes(self, nct_id):
+        """The saved working notes for one of the owner's trials (empty defaults when nothing is saved yet)."""
+        nct_id = normalize_nct_id(nct_id)
+        row = self._conn().execute("SELECT * FROM diligence_notes WHERE user_id = ? AND nct_id = ?",
+                                   (self._user(), nct_id)).fetchone()
+        saved = dict(row) if row else {}
+        result = {field: saved.get(field) or "" for field in self.NOTE_FIELDS}
+        result.update(cash_m=saved.get("cash_m"), quarterly_burn_m=saved.get("quarterly_burn_m"),
+                      updated_at=saved.get("updated_at"))
+        return result
+
+    @staticmethod
+    def _amount(value, label):
+        text = str(value if value is not None else "").strip().replace(",", "")
+        if not text:
+            return None
+        try:
+            number = float(text)
+        except ValueError as exc:
+            raise TrialError(f"{label} must be a number in millions.") from exc
+        if number != number or number in (float("inf"), float("-inf")) or number < 0:
+            raise TrialError(f"{label} must be zero or more.")
+        return number
+
+    def save_notes(self, nct_id, biology="", design_stats="", financial_context="", falsification="",
+                   cash_m=None, quarterly_burn_m=None):
+        """Save the four note pads and optional cash/burn. Draft verdict and lock events are never touched."""
+        user_id = self._user()
+        nct_id = normalize_nct_id(nct_id)
+        if not self.trial(nct_id):
+            raise TrialError("That trial is not on your watchlist.")
+        values = [str(v or "").replace("\r\n", "\n").strip()[:self.NOTE_LIMIT]
+                  for v in (biology, design_stats, financial_context, falsification)]
+        cash = self._amount(cash_m, "Cash")
+        burn = self._amount(quarterly_burn_m, "Quarterly burn")
+        self._conn().execute("""INSERT INTO diligence_notes (user_id, nct_id, biology, design_stats, financial_context,
+            falsification, cash_m, quarterly_burn_m) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, nct_id) DO UPDATE SET biology = excluded.biology, design_stats = excluded.design_stats,
+            financial_context = excluded.financial_context, falsification = excluded.falsification,
+            cash_m = excluded.cash_m, quarterly_burn_m = excluded.quarterly_burn_m, updated_at = CURRENT_TIMESTAMP""",
+            (user_id, nct_id, *values, cash, burn))
+        self.db._commit()
+        return self.notes(nct_id)
+
+    def save_labels(self, nct_id, ticker="", mechanism=""):
+        """Correct the ticker and mechanism, which ClinicalTrials.gov does not reliably supply."""
+        nct_id = normalize_nct_id(nct_id)
+        ticker = str(ticker or "").strip().upper()
+        if ticker and not re.fullmatch(r"[A-Z0-9.\-]{1,10}", ticker):
+            raise TrialError("A ticker is up to 10 letters, numbers, dots or dashes.")
+        mechanism = " ".join(str(mechanism or "").split())[:160]
+        cursor = self._conn().execute("""UPDATE diligence_trials SET ticker = ?, mechanism = ?,
+            updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND nct_id = ?""",
+            (ticker, mechanism, self._user(), nct_id))
+        self.db._commit()
+        if not cursor.rowcount:
+            raise TrialError("That trial is not on your watchlist.")
+        return self.trial(nct_id)

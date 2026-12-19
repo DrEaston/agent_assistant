@@ -258,6 +258,56 @@ def assistant_diligence_add(nct_id: str = Form(...)):
     return RedirectResponse(url="/apps/assistant/diligence", status_code=303)
 
 
+def _diligence_trial_or_404(nct_id):
+    try:
+        trial = diligence_store().trial(nct_id)
+    except diligence_adapter.TrialError as exc:
+        raise HTTPException(status_code=404, detail="Trial not found") from exc
+    if not trial:
+        raise HTTPException(status_code=404, detail="Trial not found")
+    return trial
+
+
+def _diligence_reader_redirect(nct_id, error="", saved=""):
+    from urllib.parse import urlencode
+    params = {key: value for key, value in (("error", error), ("saved", saved)) if value}
+    return RedirectResponse(url=f"/apps/assistant/diligence/{nct_id}" + ("?" + urlencode(params) if params else ""),
+                            status_code=303)
+
+
+@router.get("/apps/assistant/diligence/{nct_id}")
+def assistant_diligence_reader(nct_id: str, error: str = "", saved: str = ""):
+    trial = _diligence_trial_or_404(nct_id)
+    notes = diligence_store().notes(trial["nct_id"])
+    runway = diligence_adapter.runway_months(notes["cash_m"], notes["quarterly_burn_m"])
+    return pages.diligence_reader_page(trial=trial, notes=notes, runway=runway,
+                                       links=diligence_adapter.research_links(trial["protocol"]),
+                                       error=error[:200], saved=saved[:20])
+
+
+@router.post("/apps/assistant/diligence/{nct_id}/notes")
+def assistant_diligence_notes(nct_id: str, biology: str = Form(""), design_stats: str = Form(""),
+                              financial_context: str = Form(""), falsification: str = Form(""),
+                              cash_m: str = Form(""), quarterly_burn_m: str = Form("")):
+    trial = _diligence_trial_or_404(nct_id)
+    try:
+        diligence_store().save_notes(trial["nct_id"], biology, design_stats, financial_context, falsification,
+                                     cash_m, quarterly_burn_m)
+    except diligence_adapter.TrialError as exc:
+        return _diligence_reader_redirect(trial["nct_id"], error=str(exc))
+    return _diligence_reader_redirect(trial["nct_id"], saved="notes")
+
+
+@router.post("/apps/assistant/diligence/{nct_id}/labels")
+def assistant_diligence_labels(nct_id: str, ticker: str = Form(""), mechanism: str = Form("")):
+    trial = _diligence_trial_or_404(nct_id)
+    try:
+        diligence_store().save_labels(trial["nct_id"], ticker, mechanism)
+    except diligence_adapter.TrialError as exc:
+        return _diligence_reader_redirect(trial["nct_id"], error=str(exc))
+    return _diligence_reader_redirect(trial["nct_id"], saved="labels")
+
+
 @router.post("/apps/assistant/diligence/{nct_id}/time")
 def assistant_diligence_time(nct_id: str, hours: float = Form(...)):
     trial = diligence_store().trial(nct_id)
