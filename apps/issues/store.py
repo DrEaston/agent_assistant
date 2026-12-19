@@ -155,6 +155,13 @@ CREATE TABLE IF NOT EXISTS studio_health_runs (
     incident_report INTEGER
 );
 CREATE INDEX IF NOT EXISTS studio_health_runs_finished ON studio_health_runs(finished_at);
+CREATE TABLE IF NOT EXISTS studio_morning_checks (
+    user_id INTEGER NOT NULL,
+    prompt_key TEXT NOT NULL,
+    source_version TEXT NOT NULL,
+    checked_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, prompt_key)
+);
 """
 
 MAX_PICTURES = 10  # per send
@@ -333,6 +340,79 @@ class StudioStore:
                 "stale": sum(1 for r in waiting if r["stale"]),
                 "waiting_on_you": sum(1 for r in active if r["status"] == "waiting"),
                 "questions": len(self.open_questions())}
+
+    def morning_ready(self, user_id):
+        morning = self.morning_review(user_id)
+        return {"ready": bool(morning["decisions"] or morning["items"]),
+                "decisions": len(morning["decisions"]), "changes": len(morning["items"])}
+
+    def morning_review(self, user_id, now=None):
+        """Plain data for Studio's short morning review; rendering never makes network calls."""
+        now = float(now if now is not None else time.time())
+        conn = self._conn()
+        decisions = [{"title": q["report_title"], "detail": q["question"],
+                      "url": f"/apps/issues/questions#{q['id']}"} for q in self.open_questions()]
+        for report in self.reports("active"):
+            if report["status"] == "waiting" and not report["open_questions"]:
+                decisions.append({"title": report["title"], "detail": "This report is blocked and needs attention.",
+                                  "url": f"/apps/issues/{report['id']}"})
+        try:
+            rows = conn.execute(
+                "SELECT b.id,b.report_id,b.pull_request,b.status,b.outcome,b.updated_at,b.area,b.request,"
+                "f.title AS report_title,f.area AS report_area FROM dieter_chat_builds b "
+                "LEFT JOIN app_feedback_reports f ON f.id=b.report_id "
+                "WHERE b.user_id=? AND b.updated_at>=? AND b.status IN ('done','replied','merged','failed') ORDER BY b.updated_at DESC",
+                (int(user_id), now - 86400)).fetchall()
+        except Exception:
+            rows = []
+        items = [self._morning_item(dict(row)) for row in rows]
+        order = ("Kitchen", "Trainer", "Academy", "Assistant", "Studio / Security")
+        groups = [{"name": name, "items": [item for item in items if item["group"] == name]}
+                  for name in order if any(item["group"] == name for item in items)]
+        checked = {r["prompt_key"]: r["source_version"] for r in conn.execute(
+            "SELECT prompt_key,source_version FROM studio_morning_checks WHERE user_id=?", (int(user_id),))}
+        checkins = []
+        seen = set()
+        for item in items:
+            key = item["group"].lower().replace(" / ", "-").replace(" ", "-")
+            if key in seen or checked.get(key) == item["version"]:
+                continue
+            seen.add(key)
+            checkins.append({"key": key, "version": item["version"], "title": f"Check {item['group']}",
+                             "detail": item["title"], "url": item["live_url"] or item["url"]})
+        active_builds = conn.execute("SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND status IN ('queued','starting','working')", (int(user_id),)).fetchone()[0] if self._table(conn, "dieter_chat_builds") else 0
+        pulse = [{"value": "Clear" if not decisions else len(decisions), "label": "decisions"},
+                 {"value": len(items), "label": "overnight"},
+                 {"value": active_builds, "label": "build queue"},
+                 {"value": "Local", "label": "data pulse"}]
+        return {"decisions": decisions, "items": items, "groups": groups, "checkins": checkins, "pulse": pulse}
+
+    @staticmethod
+    def _table(conn, name):
+        return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+
+    @staticmethod
+    def _morning_item(row):
+        area = str(row.get("report_area") or row.get("area") or "")
+        low = area.lower()
+        group = "Kitchen" if "kitchen" in low or "recipe" in low else "Trainer" if "trainer" in low else "Academy" if "academy" in low else "Studio / Security" if any(x in low for x in ("studio", "build", "security", "connector")) else "Assistant"
+        title = row.get("report_title") or "Coding update"
+        detail = " ".join(str(row.get("outcome") or row.get("request") or "Build replied.").split())[:240]
+        pr = row.get("pull_request")
+        live = {"Kitchen": "/apps/recipes", "Trainer": "/apps/trainer", "Academy": "/apps/assistant/academy", "Studio / Security": "/apps/issues/now", "Assistant": "/apps/assistant"}[group]
+        return {"group": group, "title": title, "detail": detail,
+                "url": f"https://github.com/DrEaston/agent_assistant/pull/{pr}" if pr else f"/apps/issues/{row['report_id']}" if row.get("report_id") else "/apps/issues/now",
+                "live_url": live, "version": str(int(float(row.get("updated_at") or 0)))}
+
+    def check_morning_prompt(self, user_id, key, version):
+        key, version = _clean(key, 80), _clean(version, 80)
+        if not key or not version:
+            raise Invalid("That check-in is no longer available.")
+        self._conn().execute("INSERT INTO studio_morning_checks(user_id,prompt_key,source_version,checked_at) "
+                             "VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(user_id,prompt_key) DO UPDATE SET "
+                             "source_version=excluded.source_version,checked_at=CURRENT_TIMESTAMP",
+                             (int(user_id), key, version))
+        self._commit()
 
     def _shape(self, row, order=None, questions=None, done=()):
         report = dict(row)
