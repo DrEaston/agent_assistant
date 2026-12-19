@@ -6,6 +6,7 @@ from core.connector.tools import STRINGS, Tool, ToolError, ToolSet, site_url, te
 
 from . import recipe_changes
 from .cookbooks import CookbookStore
+from .planner.store import PlannerStore, rank_meals
 from .shopping import router as shopping
 from .taste import TasteStore
 
@@ -270,6 +271,26 @@ def recommend_recipes(args):
                        args.get("limit") or 10)
 
 
+def recommend_meal_plan(args):
+    """A contextual weekly suggestion; the cook still confirms it on Kitchen's plan page."""
+    count = max(1, min(int(args.get("count") or 7), 21))
+    ranking = _taste_call(_taste().recommend, args.get("max_minutes"), args.get("equipment"),
+                          args.get("servings"), 50)
+    scores = {row["recipe_id"]: row["score"] for row in ranking["recommendations"]}
+    hard_excluded = [row["recipe_id"] for row in ranking["excluded"]]
+    planner = PlannerStore(shopping._state["db"])
+    meals = [dict(row) for row in shopping._state["db"].get_recipe_complete_meals()]
+    picked = rank_meals(meals, planner.history(), planner.feedback(), count,
+                        personal_scores=scores, hard_excluded=hard_excluded)
+    by_id = {row["recipe_id"]: row for row in ranking["recommendations"]}
+    return {"model": ranking["model"],
+            "meals": [by_id[meal["id"]] for meal in picked if meal["id"] in by_id],
+            "context": ranking["context"], "excluded": ranking["excluded"],
+            "budget": {"scored": False,
+                       "reason": "Kitchen has no recipe price data, so Dieter will not guess whether this fits a budget."},
+            "next_step": "This is a suggestion only. Review and confirm the week in Kitchen before anything is added."}
+
+
 def adapt_preview(args):
     recipe_id = whole_number(args.get("recipe_id"), "recipe_id")
     preview = _taste_call(_taste().adapt_preview, recipe_id)
@@ -408,6 +429,12 @@ def tools():
              "components and reasons; hard exclusions are removed and listed. No model judgment.", recommend_recipes,
              {"max_minutes": {"type": "integer"}, "equipment": STRINGS, "servings": {"type": "integer"},
               "limit": {"type": "integer"}}, read_only=True),
+        Tool("kitchen_recommend_meal_plan", "Recommend my meal plan",
+             "Suggest a varied week from this cook's own ratings, feedback, tastes and context. Recent meals and hard "
+             "exclusions stay out. Budget is explicitly unscored until Kitchen has price data. This saves nothing; "
+             "the cook reviews and confirms the week in Kitchen.", recommend_meal_plan,
+             {"count": {"type": "integer"}, "max_minutes": {"type": "integer"}, "equipment": STRINGS,
+              "servings": {"type": "integer"}, "budget": {"type": "number"}}, read_only=True),
         Tool("kitchen_adapt_recipe_preview", "Preview a recipe adapted to me",
              "Show how a visible recipe could be adapted to this cook's exclusions, dislikes and household size. "
              "Saves nothing and never changes the original.", adapt_preview, {"recipe_id": {"type": "integer"}},

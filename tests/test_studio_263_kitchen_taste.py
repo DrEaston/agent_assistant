@@ -8,6 +8,7 @@ from apps.kitchen import connector as kitchen_connector
 from apps.kitchen.cookbooks import CookbookStore
 from apps.kitchen.shopping import router as shopping
 from apps.kitchen.taste import MODEL, TasteStore, shrink
+from apps.kitchen.planner.store import rank_meals
 from core.connector.tools import ToolError
 from database import Database, reset_current_user_id, set_current_user_id
 
@@ -145,6 +146,37 @@ class Studio263KitchenTasteTests(unittest.TestCase):
         with AsUser(self.ben):
             with self.assertRaises(ToolError):
                 kitchen_connector.record_cook_feedback({"recipe_id": self.plain, "rating": 5})
+
+    def test_studio_263_week_plan_uses_each_cooks_scores_and_never_hard_exclusions(self):
+        with AsUser(self.ann):
+            self.taste.record_feedback(self.shared, rating=5, cooked=True)
+            ann_rank = self.taste.recommend()
+            meals = [dict(row) for row in self.db.get_recipe_complete_meals()]
+            ann_plan = rank_meals(meals, count=1,
+                                  personal_scores={r["recipe_id"]: r["score"] for r in ann_rank["recommendations"]},
+                                  hard_excluded=[r["recipe_id"] for r in ann_rank["excluded"]])
+            self.db.share_recipe("meal", self.plain, self.ben, "view")
+        with AsUser(self.ben):
+            self.taste.set_pref("ingredient", "peanut butter", "exclude")
+            self.taste.record_feedback(self.plain, rating=5, cooked=True)
+            ben_rank = self.taste.recommend()
+            meals = [dict(row) for row in self.db.get_recipe_complete_meals()]
+            ben_plan = rank_meals(meals, count=1,
+                                  personal_scores={r["recipe_id"]: r["score"] for r in ben_rank["recommendations"]},
+                                  hard_excluded=[r["recipe_id"] for r in ben_rank["excluded"]])
+        self.assertEqual(self.shared, ann_plan[0]["id"])
+        self.assertEqual(self.plain, ben_plan[0]["id"])
+
+    def test_studio_263_contextual_plan_is_preview_only_and_does_not_guess_budget(self):
+        shopping._state["db"] = self.db
+        with AsUser(self.ann):
+            self.taste.record_feedback(self.shared, rating=5, cooked=True)
+            result = kitchen_connector.recommend_meal_plan(
+                {"count": 1, "max_minutes": 15, "servings": 4, "budget": 80})
+        self.assertEqual(self.shared, result["meals"][0]["recipe_id"])
+        self.assertEqual(15, result["context"]["max_minutes"])
+        self.assertFalse(result["budget"]["scored"])
+        self.assertIn("suggestion only", result["next_step"])
 
 
 if __name__ == "__main__":

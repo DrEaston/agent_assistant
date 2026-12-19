@@ -36,6 +36,16 @@ class Studio116MealPlanningTests(unittest.TestCase):
                 reset_current_user_id(token)
                 db.conn.close()
 
+    def test_personal_scores_rank_with_variety_and_hard_exclusions(self):
+        meals = [
+            {"id": 1, "title": "Chicken soup", "ingredients_text": "chicken"},
+            {"id": 2, "title": "Chicken tacos", "ingredients_text": "chicken"},
+            {"id": 3, "title": "Beef bowls", "ingredients_text": "beef"},
+            {"id": 4, "title": "Fish tacos", "ingredients_text": "fish"},
+        ]
+        picked = rank_meals(meals, count=3, personal_scores={1: .9, 2: .8, 3: .6, 4: 1.0}, hard_excluded=[4])
+        self.assertEqual([1, 3, 2], [meal["id"] for meal in picked])
+
     def test_studio_116_notification_window_is_saturday_morning(self):
         self.assertTrue(saturday_morning(datetime(2026, 12, 12, 8)))
         self.assertFalse(saturday_morning(datetime(2026, 12, 12, 13)))

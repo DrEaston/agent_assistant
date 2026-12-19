@@ -17,5 +17,10 @@ No model is called: every score is arithmetic over one cook's own data, so nothi
 - **Adaptation** (`kitchen_adapt_recipe_preview`, `kitchen_save_adapted_variation`): a preview changes nothing; saving
   needs `confirmed=true` and makes a private variation owned by the cook, attributed to the original author.
 
-Phase 2 (meal plans using time, budget, servings and equipment, with feedback loops) is not built; budget has no data yet.
+Phase 2 feeds the same personal scores into Kitchen's existing weekly proposal and swap flow. The plan still removes
+recent meals and spreads repeated proteins, but chooses among the remaining recipes using the cook's own ratings,
+successful cooks, favorites, ingredient/cuisine preferences, household servings and owned equipment. Hard exclusions
+cannot enter a proposal. "Use this plan" remains the explicit confirmation that creates plan and shopping-list items;
+cooking feedback changes later proposals. Budget is reported as unscored because Kitchen has no recipe-price data yet,
+rather than guessing a cost. The existing pages are unchanged.
 Rating weights are tuned by hand; change `MODEL` and bump its version to retune.
