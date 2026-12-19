@@ -12,6 +12,7 @@ from database import get_current_user_id
 from .manifest import APP
 from .store import SocialStore
 from .generation import WeeklyDraftService
+from .sources import WeeklyCandidates
 
 router = APIRouter()
 BASE = "/apps/social"
@@ -60,7 +61,9 @@ def style(request: Request, preference: str = Form(...)):
 def tick(user_id):
     """Hourly notification tick: idempotently make this week's safe slots."""
     from core.notify import routes as notify_routes
-    return WeeklyDraftService(_store(), notify=notify_routes.store()).run(user_id)
+    return WeeklyDraftService(
+        _store(), candidates=WeeklyCandidates(_store().db), notify=notify_routes.store()
+    ).run(user_id)
 
 
 @router.post(BASE + "/{draft_id}/save")
