@@ -35,6 +35,12 @@ class AcademyStore:
         CREATE TABLE IF NOT EXISTS academy_reviews (
           id INTEGER PRIMARY KEY, skill_id INTEGER NOT NULL, evidence_id INTEGER NOT NULL,
           suggested_on TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS academy_reward_events (
+          id INTEGER PRIMARY KEY, campaign_id INTEGER NOT NULL, event_key TEXT NOT NULL,
+          reward_type TEXT NOT NULL, title TEXT NOT NULL, message TEXT NOT NULL,
+          xp INTEGER NOT NULL DEFAULT 0, skill_key TEXT NOT NULL DEFAULT '',
+          payload TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(campaign_id, event_key));
         """)
         return conn
 
@@ -116,9 +122,51 @@ class AcademyStore:
           (skill_id,evidence_id,old_level,new_level,rubric_version,reason) VALUES(?,?,?,?,?,?)""",
           (skill["id"], evidence_id, old, level, skill["rubric_version"], reason))
         if review_on: conn.execute("INSERT INTO academy_reviews(skill_id,evidence_id,suggested_on) VALUES(?,?,?)", (skill["id"], evidence_id, review_on))
+        xp = xp_by_type.get(evidence["evidence_type"], 0)
+        if xp:
+            self._emit_reward(conn, skill["campaign_id"], f"evidence:{evidence_id}:xp", "xp",
+                              f"+{xp} XP", "Independent review recognized this evidence.",
+                              xp=xp, skill_key=skill["skill_key"], payload={"evidence_id": evidence_id})
+        if old < skill["target_mastery"] <= level:
+            self._emit_reward(conn, skill["campaign_id"], f"skill:{skill['id']}:mastered", "skill_mastered",
+                              f"{skill['title']} mastered", "This skill reached its target mastery.",
+                              skill_key=skill["skill_key"], payload={"mastery": level})
+            candidates = conn.execute("SELECT skill_key,title,prerequisites FROM academy_skills WHERE campaign_id=?",
+                                      (skill["campaign_id"],)).fetchall()
+            mastery = {row["skill_key"]: row["mastery"] for row in conn.execute(
+                "SELECT skill_key,mastery FROM academy_skills WHERE campaign_id=?", (skill["campaign_id"],)).fetchall()}
+            for candidate in candidates:
+                prerequisites = json.loads(candidate["prerequisites"])
+                if skill["skill_key"] in prerequisites and all(mastery.get(key, 0) >= 2 for key in prerequisites):
+                    self._emit_reward(conn, skill["campaign_id"], f"skill:{candidate['skill_key']}:unlocked",
+                                      "skill_unlocked", f"{candidate['title']} unlocked",
+                                      "A new quest is now available.", skill_key=candidate["skill_key"])
+            remaining = conn.execute(
+                "SELECT COUNT(*) FROM academy_skills WHERE campaign_id=? AND mastery < target_mastery",
+                (skill["campaign_id"],)).fetchone()[0]
+            if remaining == 0:
+                self._emit_reward(conn, skill["campaign_id"], "campaign:complete", "campaign_complete",
+                                  "Campaign mastered", "Every required skill reached its target mastery.")
         self.db._commit()
         updated = conn.execute("SELECT mastery,xp FROM academy_skills WHERE id=?", (skill["id"],)).fetchone()
         return dict(updated)
+
+    def _emit_reward(self, conn, campaign_id, event_key, reward_type, title, message,
+                     xp=0, skill_key="", payload=None):
+        conn.execute("""INSERT OR IGNORE INTO academy_reward_events
+          (campaign_id,event_key,reward_type,title,message,xp,skill_key,payload)
+          VALUES(?,?,?,?,?,?,?,?)""", (campaign_id, event_key, reward_type, title, message,
+          xp, skill_key, json.dumps(payload or {})))
+
+    def reward_events(self, campaign_id, after_id=0):
+        rows = self._conn().execute("""SELECT * FROM academy_reward_events
+          WHERE campaign_id=? AND id>? ORDER BY id""", (campaign_id, after_id)).fetchall()
+        result = []
+        for row in rows:
+            event = dict(row)
+            event["payload"] = json.loads(event["payload"])
+            result.append(event)
+        return result
 
     def evidence_review_queue(self, campaign_id):
         rows = self._conn().execute("""SELECT e.id AS evidence_id, e.evidence_type, e.answer, e.hints,
@@ -153,4 +201,5 @@ class AcademyStore:
                 skill["quest"]["sources"] = json.loads(skill["quest"]["sources"])
             result["skills"].append(skill)
         result["coverage"] = sum(s["mastery"] >= s["target_mastery"] for s in result["skills"])
+        result["rewards"] = self.reward_events(campaign_id)
         return result

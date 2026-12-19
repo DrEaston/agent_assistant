@@ -139,6 +139,12 @@ def assess_evidence(args):
     return {"campaign_id": campaign["id"], "evidence_id": evidence_id, **result}
 
 
+def read_rewards(args):
+    campaign = _campaign(args.get("campaign_id"))
+    after_id = whole_number(args.get("after_id") or 0, "after_id")
+    return {"campaign_id": campaign["id"], "rewards": _store().reward_events(campaign["id"], after_id)}
+
+
 def tools():
     campaign_id = {"type": "integer", "description": "From academy_campaign_create or academy_campaign_read."}
     worker = {"type": "string", "description": "The agent worker id, retained for provenance."}
@@ -181,6 +187,11 @@ def tools():
                                "misconceptions": {"type": "array", "items": {"type": "string"}},
                                "review_on": {"type": "string"}},
              ("campaign_id", "evidence_id", "worker_id", "mastery", "reason")),
+        Tool("academy_reward_events_read", "Read Academy reward events",
+             "Read persistent, deduplicated text rewards. A future celebration presenter can consume the same events.",
+             read_rewards, {"campaign_id": campaign_id,
+                            "after_id": {"type": "integer", "description": "Return events after this id."}},
+             ("campaign_id",), read_only=True),
         Tool("academy_agent_work_record", "Record related agent work",
              "Record agent-completed project work separately. It can never change learner mastery or earn learner XP.",
              record_agent_work, {"campaign_id": campaign_id, "skill_id": {"type": "integer"},
