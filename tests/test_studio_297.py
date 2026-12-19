@@ -156,6 +156,13 @@ class GenericRunnerClaimTests(unittest.TestCase):
         self.assertEqual(self.builds.paused_until(1), before_claude_pause)
         self.assertEqual(self.builds.codex_paused_until(1), 0)
 
+        # Codex reclaims the build; Studio Now timeline keeps attempt 1 in Antigravity and attempt 2 in Codex.
+        reclaimed = self.builds.runner_claim(lanes.CODEX, "laptop/slot-1", "gpt-test", {"dieter_repo": True, "slots": 1})
+        self.assertIsNotNone(reclaimed)
+        self.builds.update(build["id"], status="working", worker_id="laptop/slot-1", attempt=reclaimed["lease_token"])
+        bars = [item for item in self.builds.timeline(1)["builds"] if item["build_id"] == build["id"]]
+        self.assertEqual([bar["builder"] for bar in bars], [lanes.ANTIGRAVITY, lanes.CODEX])
+
     def test_two_pull_lanes_racing_have_exactly_one_winner(self):
         build = self.queued_report()
         barrier = threading.Barrier(2)

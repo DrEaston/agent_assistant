@@ -621,6 +621,9 @@ def ensure_clone(runner=run, repo="", slot=None):
         runner(["git", "clone", f"https://github.com/{repo or REPO}.git", str(clone)], clone.parent)
     if not repo:
         runner(["git", "fetch", "origin", "main"], clone)
+        # Keep the clone's local `main` aligned with `origin/main` so any agent running `git checkout -b ... main`
+        # never branches from a months-old local ref (e.g. PR #690).
+        runner(["git", "reset", "--hard", "origin/main"], clone)
         return clone, "main"
     runner(["git", "fetch", "origin"], clone)
     runner(["git", "remote", "set-head", "origin", "-a"], clone)

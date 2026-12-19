@@ -374,6 +374,8 @@ def ensure_clone(runner=run, repo=""):
         runner(["git", "clone", f"https://github.com/{repo or REPO}.git", str(clone)], clone.parent)
     if not repo:
         runner(["git", "fetch", "origin", "main"], clone)
+        # Keep local `main` aligned with `origin/main` so branching from `main` never starts from a stale ref.
+        runner(["git", "reset", "--hard", "origin/main"], clone)
         return clone, "main"
     runner(["git", "fetch", "origin"], clone)
     runner(["git", "remote", "set-head", "origin", "-a"], clone)
@@ -537,6 +539,7 @@ def build(number, model, pool="gemini", runner=run, token=None, repo="", local_r
         "GITHUB_REPOSITORY": repo or REPO,
         "DIETER_WORKER_ID": me,
         "DIETER_RUNNER_MODEL": model,
+        "DIETER_RUNNER_PROVIDER": "antigravity",
     }
     env.pop("DIETER_ATTEMPT", None)
     if attempt:
@@ -634,7 +637,11 @@ def build(number, model, pool="gemini", runner=run, token=None, repo="", local_r
 
         if reply_file.exists():
             env["DIETER_RUNNER_MODEL"] = model
+            env["DIETER_RUNNER_PROVIDER"] = "antigravity"
             reply = runner([sys.executable, script, "reply"], worktree, env)
+            if reply.returncode != 0:
+                time.sleep(5)
+                reply = runner([sys.executable, script, "reply"], worktree, env)
             return "replied" if reply.returncode == 0 else "reply-failed"
 
         report_failure(number, tail, token, worker=me, attempt=attempt, runner_model=model, exit_code=exit_code)
@@ -700,13 +707,19 @@ def self_test(runner=run):
     return f"ok (idle: {pool})"
 
 
+_LAST_QUOTA_NOTE = {"state": ""}
+
+
 def loop_once(usage_reader=read_usage):
     """Check quota, pick a model (Gemini or Claude/GPT 3P fallback), and claim/run at most one build."""
     usage = usage_reader()
     model, pool = select_model(usage)
     if not model:
-        log(f"quota guard: skipping claim ({pool})")
+        if _LAST_QUOTA_NOTE["state"] != pool:
+            log(f"quota guard: skipping claim ({pool})")
+            _LAST_QUOTA_NOTE["state"] = pool
         return None
+    _LAST_QUOTA_NOTE["state"] = ""
     try:
         number, repo, local_repo, attempt = checkin(model=model)
     except Exception as exc:
@@ -720,7 +733,7 @@ def loop_once(usage_reader=read_usage):
     except Exception as exc:
         outcome = f"error {type(exc).__name__}"
     log(f"build {number}: {outcome} ({model} [{pool}])")
-    return number
+    return number if outcome == "replied" else None
 
 
 def main():
