@@ -11,7 +11,7 @@ def report(i, **kw):
     return base
 
 
-SAMPLES = {"claude": [30, 40, 50], "codex": [20, 20, 20]}
+SAMPLES = {"claude": [30, 40, 50], "codex": [20, 20, 20], "antigravity": [25, 25, 25]}
 
 
 class Studio209BacklogTests(unittest.TestCase):
@@ -27,6 +27,15 @@ class Studio209BacklogTests(unittest.TestCase):
     def test_studio_209_lanes_follow_eligibility(self):
         self.assertEqual(["codex"], backlog.lanes_for(report(1, execution_requirements=["pc_repo"])))
         self.assertEqual(["claude", "codex"], backlog.lanes_for(report(1)))
+        self.assertEqual(["antigravity"], backlog.lanes_for(report(1, builder_lane="antigravity")))
+
+    def test_studio_281_antigravity_is_named_but_not_scheduled_without_known_availability(self):
+        data = backlog.build([report(1, builder_lane="antigravity")], [], SAMPLES,
+                             {"claude": 1, "codex": 1, "antigravity": None})
+        row = data["forecast"]["order"][0]
+        self.assertEqual(["Antigravity"], row["lanes"])
+        self.assertIsNone(row["lane"])
+        self.assertEqual("duration unknown", row["estimate"])
 
 
 class Studio209ForecastTests(unittest.TestCase):

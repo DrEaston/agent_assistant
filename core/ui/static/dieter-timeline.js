@@ -24,7 +24,7 @@
     return `${counts}${sessions ? `. ${sessions}` : ". Usage: Not available"}`;
   };
   function arrange(builds) {
-    const fixed = [["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"]];
+    const fixed = [["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["antigravity", "Antigravity"]];
     const groups = new Map(fixed.map(([key, name]) => [key, { key, name, builds: [], rows: 1 }]));
     builds.forEach(build => {
       const fallback = build.builder || (build.runner === "codex" ? "codex" : "claude_code");

@@ -11,7 +11,7 @@ from statistics import median
 PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
 MIN_SAMPLES = 3
 TYPICAL_MINUTES = 30
-LANE_NAMES = {"claude": "Claude", "codex": "Codex"}
+LANE_NAMES = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
 REQUIREMENT_LABELS = {"dieter_connector": "Dieter access", "pc_repo": "a repo on your PC"}
 KINDS = ("ready", "waiting", "blocked", "watching", "held")
 
@@ -36,6 +36,7 @@ def lanes_for(report):
     pinned = (report.get("builder_lane") or "").lower()
     if pinned in LANE_NAMES:
         return [pinned]
+    # Antigravity is pull-only: unassigned work is eligible at claim time, but is not promised to that lane.
     return ["claude", "codex"]
 
 
@@ -106,8 +107,12 @@ def forecast(backlog, samples=None, free_lanes=None):
         typical[runner] = round(median(observed)) if observed else TYPICAL_MINUTES
     slots = {}
     for runner in LANE_NAMES:
-        free = max(int((free_lanes or {}).get(runner, 0)), 0) if free_lanes is not None else 1
-        slots[runner] = [0.0] * free or [float(typical[runner])]
+        available = (free_lanes or {}).get(runner) if free_lanes is not None else 1
+        if available is None:
+            slots[runner] = []
+        else:
+            free = max(int(available), 0)
+            slots[runner] = [0.0] * free or [float(typical[runner])]
     area_free = {}
     while pending:
         # the next item whose dependencies (inside the queue) are already placed, best priority first
@@ -119,12 +124,15 @@ def forecast(backlog, samples=None, free_lanes=None):
         start = end = lane = None
         choices = [(max(min(slots[k]), after, area_free.get(pick["area"], 0.0) if pick["area"] else 0.0), k)
                    for k in pick["lane_keys"] if slots.get(k)]
-        start, lane = min(choices)
-        minutes = est[lane] or typical[lane]
-        end = start + minutes
-        slots[lane][slots[lane].index(min(slots[lane]))] = end
-        if pick["area"]:
-            area_free[pick["area"]] = end
+        if choices:
+            start, lane = min(choices)
+            minutes = est[lane] or typical[lane]
+            end = start + minutes
+            slots[lane][slots[lane].index(min(slots[lane]))] = end
+            if pick["area"]:
+                area_free[pick["area"]] = end
+        else:
+            minutes = None
         done[pick["id"]] = (start, end)
         order.append({"position": len(order) + 1, "id": pick["id"], "title": pick["title"], "url": pick["url"],
                       "priority": pick["priority"], "lanes": pick["lanes"], "status": pick["status"],
@@ -132,7 +140,7 @@ def forecast(backlog, samples=None, free_lanes=None):
                       "start_minutes": None if start is None else round(start),
                       "minutes": minutes,
                       "lane": LANE_NAMES.get(lane), "estimate": "duration unknown" if not lane else
-                      f"about {minutes} min (estimate)", "estimated": est[lane] is None,
+                      f"about {minutes} min (estimate)", "estimated": lane is None or est[lane] is None,
                       "critical": any(pick["id"] in i["depends_on"] for i in items)})
     return {"order": order, "label": "Forecast: a scenario that changes as work finishes, not a reservation.",
             "estimates_from": MIN_SAMPLES}
