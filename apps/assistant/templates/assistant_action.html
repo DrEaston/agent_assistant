@@ -4,6 +4,19 @@
 {% block content %}
 {{ ui.page_header(title, crumbs=(("Assistant", "/apps/assistant"), ("Projects", "/apps/assistant/projects"), (project.name, "/projects/" ~ project.id))) }}
 <main class="wrap">
+  <div class="card stack">
+    <div class="row spread"><strong>Time</strong><span class="small muted tabular-nums">{{ action.estimated_hours or 0 }}h estimated · {{ action.logged_hours }}h logged</span></div>
+    <div class="row"><span class="small muted">Estimate</span>
+      {% for h in (0.25, 0.5, 1, 2, 4) %}<form method="post" action="/projects/{{ project.id }}/actions/{{ action.id }}/estimate"><button name="hours" value="{{ h }}" class="quiet" type="submit">{{ h }}h</button></form>{% endfor %}
+      <form method="post" action="/projects/{{ project.id }}/actions/{{ action.id }}/estimate" class="row"><input name="hours" type="number" min="0.01" max="1000" step="0.25" placeholder="Hours" aria-label="Custom estimated hours" required><button type="submit">Set</button></form>
+    </div>
+    <div class="row"><span class="small muted">Log</span>
+      {% for h, label in ((0.25, '+15m'), (0.5, '+30m'), (1, '+1h')) %}
+      <form method="post" action="/projects/{{ project.id }}/time"><input type="hidden" name="action_id" value="{{ action.id }}"><input type="hidden" name="next" value="/projects/{{ project.id }}/actions/{{ action.id }}"><button class="quiet" name="hours" value="{{ h }}">{{ label }}</button></form>
+      {% endfor %}
+      <form method="post" action="/projects/{{ project.id }}/time" class="row"><input type="hidden" name="action_id" value="{{ action.id }}"><input type="hidden" name="next" value="/projects/{{ project.id }}/actions/{{ action.id }}"><input name="hours" type="number" min="0.01" max="1000" step="0.25" placeholder="Hours" aria-label="Custom logged hours" required><button type="submit">Log</button></form>
+    </div>
+  </div>
   {% call ui.section("Steps") %}
   <div class="card flush">
     {% for s in steps %}
