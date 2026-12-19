@@ -154,6 +154,9 @@ class AntigravityWorkerTests(unittest.TestCase):
         self.assertEqual(len(posted_usage), 1)
         self.assertEqual((posted_usage[0]["provider"], posted_usage[0]["input_tokens"],
                           posted_usage[0]["cached_input_tokens"]), ("anthropic", 500, 300))
+        reply_calls = [c for c in calls if len(c[0]) >= 3 and c[0][2] == "reply"]
+        self.assertEqual(len(reply_calls), 1)
+        self.assertEqual(reply_calls[0][2]["DIETER_RUNNER_PROVIDER"], "antigravity")
         self.assertFalse(worker.build_marker().exists())
 
     def test_loop_once_skips_checkin_when_quota_low(self):
