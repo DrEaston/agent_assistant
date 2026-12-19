@@ -78,6 +78,7 @@
   {% endcall %}
 
   {% else %}
+  {% set coach_section %}
   {% if coach_new %}
   {% call ui.section("Coming up from the coach" if trainer_viewing else "New from your coach") %}
   <div class="stack">
@@ -109,9 +110,12 @@
   </div>
   {% endcall %}
   {% endif %}
+  {% endset %}
+  {% set guidance_section %}
   {% if trainer_guidance %}
-  {% call ui.section("Training guidance") %}
-  <div class="card stack">
+  <details class="card stack">
+    <summary><strong>Training guidance</strong> · {{ trainer_guidance.decision | capitalize }} · {{ trainer_guidance.confidence }} confidence</summary>
+    <div class="stack gap-above">
     <div class="spread"><strong>{{ trainer_guidance.decision | capitalize }}</strong>{{ ui.tag(trainer_guidance.confidence ~ " confidence", "warn" if trainer_guidance.confidence == "low" else "info") }}</div>
     <p>{{ trainer_guidance.reasons | join(" ") }}</p>
     {% if trainer_guidance.alternatives %}<div><div class="small muted">Conservative options</div><ul>{% for option in trainer_guidance.alternatives %}<li>{{ option }}</li>{% endfor %}</ul></div>{% endif %}
@@ -120,12 +124,15 @@
       <p class="small">{{ trainer_guidance.evidence | length }} permitted evidence item{{ "s" if trainer_guidance.evidence | length != 1 }}. No plan was changed.</p>
       {% for item in trainer_guidance.history %}<div class="small"><strong>{{ item.decision | capitalize }}</strong> · {{ item.confidence }} confidence · {{ item.created_at }}</div>{% endfor %}
     </div></details>
-  </div>
-  {% endcall %}
+    </div>
+  </details>
   {% endif %}
+  {% endset %}
+  {% set recovery_section %}
   {% if recovery %}
-  {% call ui.section("How you've felt", id="recovery") %}
-  <div class="card flush">
+  <details class="card stack" id="recovery">
+    <summary><strong>How you've felt</strong> · {{ recovery | length }} check-in{{ "s" if recovery | length != 1 }}</summary>
+    <div class="flush gap-above">
     {% for r in recovery %}
     <div class="link-row">
       <span class="label-stack">
@@ -134,15 +141,12 @@
       </span>
     </div>
     {% endfor %}
-  </div>
-  <p class="small muted gap-above">Deeter asks after speed and threshold sessions, and every couple of days. Tell it any time in Ask Deeter.</p>
-  {% endcall %}
+    </div>
+    <p class="small muted gap-above">Deeter asks after speed and threshold sessions, and every couple of days. Tell it any time in Ask Deeter.</p>
+  </details>
   {% endif %}
-    {% if getting.on %}
-    <p class="banner info" id="getting" data-left="{{ getting.left }}" data-history="{{ 1 if getting.history_done else 0 }}" aria-live="polite">
-      {% if not getting.history_done %}Bringing in your Strava history…{% else %}Reading your runs from Strava: {{ getting.left }} left. Keep this page open; the numbers fill in as they're read.{% endif %}</p>
-    {% endif %}
-
+  {% endset %}
+  {% set this_week_section %}
   {% call ui.section("This week") %}
   <div class="card stack">
     <div class="spread"><span>Miles</span><strong class="num">{{ t.miles_run }} / {{ t.miles_target | round(1) }}</strong></div>
@@ -163,6 +167,7 @@
       {% if not view.week.checked_in_at %}<a class="button quiet" href="/apps/trainer/checkin">Set goals</a>{% endif %}</div>
   </div>
   {% endcall %}
+  {% endset %}
 
   {% set sp = o.speed %}
   {% set no_runs = not sp.recent and not getting.on %}
@@ -180,6 +185,7 @@
         <span class="chev" aria-hidden="true">›</span>
       </a>
   {% endmacro %}
+  {% set recent_runs_section %}
   {% call ui.section("Recent runs") %}
   <div class="card flush run-hero">
     {% set hero = sp.recent[0] %}
@@ -205,10 +211,12 @@
   </details>
   {% endif %}
   {% endcall %}
+  {% endset %}
   {% endif %}
 
   {% if not no_runs %}
   {% set f = o.fitness %}
+  {% set aerobic_fitness_section %}
   {% call ui.section("Aerobic fitness") %}
   <div class="card stack">
     {% if sp.weeks %}
@@ -241,6 +249,15 @@
     </details>
   </div>
   {% endcall %}
+  {% endset %}
+
+  {{ aerobic_fitness_section }}
+  {{ recent_runs_section if recent_runs_section is defined }}
+  {% if getting.on %}
+  <p class="banner info" id="getting" data-left="{{ getting.left }}" data-history="{{ 1 if getting.history_done else 0 }}" aria-live="polite">
+    {% if not getting.history_done %}Bringing in your Strava history…{% else %}Reading your runs from Strava: {{ getting.left }} left. Keep this page open; the numbers fill in as they're read.{% endif %}</p>
+  {% endif %}
+  {{ this_week_section }}
 
   {% call ui.section("Speed") %}
   {% set wk = sp.weeks[-1] if sp.weeks else {} %}
@@ -362,7 +379,12 @@
   </script>
   {% endcall %}
   {% endif %}
+  {% else %}
+  {{ this_week_section }}
   {% endif %}{# no_runs #}
+  {{ coach_section }}
+  {{ guidance_section }}
+  {{ recovery_section }}
   {% endif %}{# show #}
 
 </main>
