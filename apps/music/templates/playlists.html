@@ -4,9 +4,10 @@
 {% block title %}Deeter Music{% endblock %}
 
 {% block content %}
+{{ ui.page_header("Playlists") }}
 <main class="wrap wide">
-<section class="detail-section playlists-home">
-    <div class="section-header">
+<section class="section playlists-home">
+    <div class="row spread">
         <div>
             <h2>Deeter Music</h2>
             <p class="section-subtitle">Dictate playlists, organize visible repositories, edit songs, match them to Spotify, and submit when ready.</p>
@@ -26,7 +27,7 @@
                 </form>
             {% else %}
                 <p>Connect Spotify so Deeter can create playlists on this account.</p>
-                <a class="button-link" href="/apps/music/playlists/spotify/connect">Connect Spotify</a>
+                <a class="button" href="/apps/music/playlists/spotify/connect">Connect Spotify</a>
             {% endif %}
             {% if request.query_params.get("spotify_connected") %}
                 <p>Spotify connection saved.</p>

@@ -17,6 +17,23 @@ CSS = ROOT / "core" / "ui" / "static" / "dieter.css"
 HEX = re.compile(r"#[0-9a-fA-F]{3,8}\b")
 STYLE_BLOCK = re.compile(r"<style\b", re.I)
 STYLE_ATTR = re.compile(r"\sstyle\s*=", re.I)
+DEAD_LEGACY_CLASSES = {
+    "container", "breadcrumb", "section-header", "detail-section",
+    "button-link", "app-shell-actions", "badge-medium",
+}
+CLASS_ATTR = re.compile(r'class=["\']([^"\']*)["\']', re.I)
+
+# Deliberately minimal pages whose title is supplied by their focused composition rather than an app header.
+PAGE_HEADER_EXCEPTIONS = {
+    "templates/auth.html",  # signed-out form
+    "apps/kitchen/templates/kitchen_privacy.html",  # public policy
+    "apps/kitchen/templates/kitchen_terms.html",  # public policy
+    "apps/launcher/templates/today.html",  # launcher owns its hero
+    "apps/trainer/templates/trainer_join.html",  # invitation flow
+    "apps/trainer/templates/trainer_landing.html",  # public landing page
+    "apps/trainer/templates/trainer_privacy.html",  # public policy
+    "apps/trainer/templates/trainer_share.html",  # public share card
+}
 
 
 def new_style_templates():
@@ -38,6 +55,34 @@ def without_scripts(text):
 
 
 class DesignRuleTests(unittest.TestCase):
+    def test_active_full_pages_use_headers_and_no_dead_legacy_classes(self):
+        missing_headers = []
+        dead_classes = []
+        for path in active_templates():
+            if "thanksgiving" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8")
+            if '{% extends "layout.html" %}' not in text:
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            if "ui.page_header" not in text and rel not in PAGE_HEADER_EXCEPTIONS:
+                missing_headers.append(rel)
+            for match in CLASS_ATTR.finditer(without_scripts(text)):
+                found = DEAD_LEGACY_CLASSES.intersection(match.group(1).split())
+                if found:
+                    dead_classes.append(f"{rel}: {', '.join(sorted(found))}")
+        self.assertEqual([], missing_headers, "Full pages need ui.page_header or a documented minimal exception.")
+        self.assertEqual([], dead_classes, "Dead base.html classes must not return to active pages.")
+
+    def test_academy_skill_tree_has_four_segment_mastery_and_shared_tokens(self):
+        campaign = (APPS / "academy" / "templates" / "academy_campaign.html").read_text(encoding="utf-8")
+        css = CSS.read_text(encoding="utf-8")
+        self.assertIn('class="skill-tree"', campaign)
+        self.assertIn("range(4)", campaign)
+        self.assertIn('aria-label="Mastery {{ skill.mastery }} of 4"', campaign)
+        self.assertIn('[data-accent="academy"]', css)
+        self.assertIn('[data-accent="social"]', css)
+
     def test_studio_290_polish_stays_shared_and_reduced_motion_safe(self):
         css = CSS.read_text(encoding="utf-8")
         today = (APPS / "launcher" / "templates" / "today.html").read_text(encoding="utf-8")

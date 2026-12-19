@@ -1,4 +1,7 @@
 {% extends "layout.html" %}
-{% import "components.html" as ui %}{% block content %}
-<main class="wrap wide"><div class="container"><h1>{{ skill.title }}</h1><p>{{ skill.quest.lesson }}</p><h2>Challenge</h2><p>{% if simulation %}{{ skill.quest.simulation }}{% else %}{{ skill.quest.challenge }}{% endif %}</p><p><a href="?hint=1">Give me a hint</a> · <a href="?simulation=1">Use a simulation</a></p>{% if hint %}<p>Hint requested. Break the problem into observable inputs, expected outputs, and a safe stopping rule. No XP penalty.</p>{% endif %}<form method="post" action="/apps/academy/{{ campaign.id }}/quest/{{ skill.id }}/evidence"><input type="hidden" name="hints" value="{{ hint }}"><textarea name="answer" required></textarea><button>Submit evidence</button></form></div></main>
+{% import "components.html" as ui %}
+{% block title %}{{ skill.title }}{% endblock %}
+{% block content %}
+{{ ui.page_header(skill.title, crumbs=(("Academy", "/apps/academy"), (campaign.title, "/apps/academy/" ~ campaign.id))) }}
+<main class="wrap stack"><div class="card stack"><p>{{ skill.quest.lesson }}</p></div>{% call ui.section("Challenge") %}<div class="card stack"><p>{% if simulation %}{{ skill.quest.simulation }}{% else %}{{ skill.quest.challenge }}{% endif %}</p><div class="row"><a class="button quiet" href="?hint=1">Give me a hint</a><a class="button quiet" href="?simulation=1">Use a simulation</a></div>{% if hint %}{% call ui.banner("info") %}Hint requested. Break the problem into observable inputs, expected outputs, and a safe stopping rule. No XP penalty.{% endcall %}{% endif %}</div>{% endcall %}<form class="card stack" method="post" action="/apps/academy/{{ campaign.id }}/quest/{{ skill.id }}/evidence"><input type="hidden" name="hints" value="{{ hint }}"><label for="evidence">Your evidence</label><textarea id="evidence" name="answer" required></textarea><button>Submit evidence</button></form></main>
 {% endblock %}

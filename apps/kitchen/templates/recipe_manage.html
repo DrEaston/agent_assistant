@@ -4,9 +4,10 @@
 {% block title %}Manage Recipes - Deeter{% endblock %}
 
 {% block content %}
+{{ ui.page_header("Manage recipes") }}
 <main class="wrap wide">
-<section class="detail-section manage-recipes-section">
-    <div class="section-header">
+<section class="section manage-recipes-section">
+    <div class="row spread">
         <div>
             <h2>Manage Recipes</h2>
             <p class="section-subtitle">Imports, scans, and library health.</p>
@@ -37,20 +38,20 @@
     </div>
 </section>
 
-<section class="detail-section">
-    <div class="section-header">
+<section class="section">
+    <div class="row spread">
         <div>
             <h2>Card Import</h2>
             <p class="section-subtitle">Upload, pair, and review recipe card images.</p>
         </div>
         {% if recipe_app.import_url %}
-            <a class="button-link" href="{{ recipe_app.import_url }}">Import & Review Cards</a>
+            <a class="button" href="{{ recipe_app.import_url }}">Import & Review Cards</a>
         {% endif %}
     </div>
 </section>
 
-<section class="detail-section">
-    <div class="section-header">
+<section class="section">
+    <div class="row spread">
         <div>
             <h2>Needs Review</h2>
             <p class="section-subtitle">Imported meals that are not ready for the public recipe list.</p>
@@ -80,8 +81,8 @@
     {% endif %}
 </section>
 
-<section class="detail-section">
-    <div class="section-header">
+<section class="section">
+    <div class="row spread">
         <div>
             <h2>Extraction Tools</h2>
             <p class="section-subtitle">Refresh components and ingredient amounts after OCR changes.</p>

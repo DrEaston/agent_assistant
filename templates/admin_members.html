@@ -4,6 +4,7 @@
 {% block title %}Members - Deeter{% endblock %}
 
 {% block content %}
+{{ ui.page_header("Members", sub="Approve new Deeter accounts before they can log in.") }}
 <main class="wrap wide">
 <section class="launcher-hero">
     <span class="launcher-kicker">Administration</span>
@@ -11,7 +12,7 @@
     <p>Approve new Deeter accounts before they can log in.</p>
 </section>
 
-<section class="detail-section">
+<section class="section">
     {% if members %}
         <div class="feedback-card-list">
             {% for member in members %}
@@ -103,7 +104,7 @@
     {% endif %}
 </section>
 
-<section class="detail-section">
+<section class="section">
     <h2>Pilot invitations</h2>
     <p>Create a private link to copy yourself. Deeter does not send it.</p>
     {% if created_link %}<p><label>New invitation link<input value="{{ created_link }}" readonly></label></p>{% endif %}
@@ -127,7 +128,7 @@
     {% else %}<p>No active pilot access.</p>{% endfor %}
 </section>
 
-<section class="detail-section" id="launch-checklist">
+<section class="section" id="launch-checklist">
     <h2>Private launch checklist</h2>
     <p>Check these against the live provider settings before the first real invitation. Check times stay private.</p>
     <p><strong>COROS MCP:</strong> no application or approval is required. Each person authorizes one account; access is polling-only. Partner API support is not enabled and requires an established company, technical contact, privacy/security compliance, and an application.</p>

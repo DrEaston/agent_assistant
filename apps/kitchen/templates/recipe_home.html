@@ -5,20 +5,21 @@
 {% block recipe_app_subtitle %}{% if recipe_view == "create_meal" %}Build a meal from flexible recipe parts and send it to the plan.{% else %}Plan meals, build grocery lists, and improve recipes as you cook.{% endif %}{% endblock %}
 
 {% block content %}
+{{ ui.page_header("Recipes") }}
 <main class="wrap wide">
 {% set favorite_meal_count = complete_meals|selectattr("is_favorite")|list|length %}
 {% if recipe_view != "create_meal" %}
-<section class="detail-section meal-plan-section" id="meal-plan">
-    <div class="section-header">
+<section class="section meal-plan-section" id="meal-plan">
+    <div class="row spread">
         <div>
             <h2>Meal Plan</h2>
             <p class="section-subtitle">Meals waiting to be cooked, and your shopping lists.</p>
         </div>
         <div class="meal-plan-header-actions">
             {% if meal_plan_items %}
-                <a class="button-link compact-link" href="/apps/recipes/grocery-lists/new">Make Shopping List</a>
+                <a class="button compact-link" href="/apps/recipes/grocery-lists/new">Make Shopping List</a>
             {% endif %}
-            <a class="button-link secondary-link compact-link" href="/apps/recipes/grocery-lists">All Lists</a>
+            <a class="button quiet compact-link" href="/apps/recipes/grocery-lists">All Lists</a>
         </div>
     </div>
     {% if meal_plan_items %}
@@ -77,7 +78,7 @@
                             </small>
                         </div>
                         <div class="grocery-list-record-actions">
-                            <a class="button-link compact-link" href="/apps/recipes/grocery-lists/{{ grocery_list.id }}">Open</a>
+                            <a class="button compact-link" href="/apps/recipes/grocery-lists/{{ grocery_list.id }}">Open</a>
                         </div>
                     </article>
                 {% endfor %}
@@ -88,8 +89,8 @@
 {% endif %}
 
 {% if recipe_view != "create_meal" %}
-<section class="detail-section recipe-browser meal-ideas-section">
-    <div class="section-header">
+<section class="section recipe-browser meal-ideas-section">
+    <div class="row spread">
         <div>
             <h2>Add Meals to Plan</h2>
             <p class="section-subtitle">A few options first, with more meals available below.</p>
@@ -188,7 +189,7 @@
             <div class="empty-state">
                 <p>No complete meals are ready yet.</p>
                 {% if recipe_app.import_url %}
-                    <a class="button-link" href="{{ recipe_app.import_url }}">Open Import Queue</a>
+                    <a class="button" href="{{ recipe_app.import_url }}">Open Import Queue</a>
                 {% endif %}
             </div>
         {% endif %}
@@ -197,8 +198,8 @@
 {% endif %}
 
 {% if recipe_view == "create_meal" %}
-<section class="detail-section recipe-browser create-meal-section" id="meal-components">
-    <div class="section-header">
+<section class="section recipe-browser create-meal-section" id="meal-components">
+    <div class="row spread">
         <div>
             <h2>Create New Meal</h2>
             <p class="section-subtitle">Choose any combination of reusable components.</p>
@@ -265,7 +266,7 @@
             <div class="component-section-list">
                 {% for section in component_sections %}
                     <section class="component-library-section component-{{ section.type }}" data-component-section="{{ section.type }}">
-                        <div class="component-library-section-header">
+                        <div class="component-library-section-header row spread">
                             <h3>{{ section.label }}</h3>
                             <span>{{ section.components|length }}</span>
                         </div>

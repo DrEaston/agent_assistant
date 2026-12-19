@@ -4,8 +4,9 @@
 {% block title %}Projects - Deeter{% endblock %}
 
 {% block content %}
+{{ ui.page_header("Projects") }}
 <main class="wrap wide">
-<div class="section-header project-heading">
+<div class="row spread page-title-row">
     <div>
         <h1>Projects</h1>
         <p class="section-subtitle">Choose a major project to work on.</p>
@@ -62,7 +63,7 @@
         {% endfor %}
     </nav>
 {% else %}
-    <section class="detail-section empty-state">
+    <section class="section empty-state">
         <h2>No projects yet</h2>
         <p>Create the first project from the menu above.</p>
     </section>
