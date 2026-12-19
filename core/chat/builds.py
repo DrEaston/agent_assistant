@@ -1108,7 +1108,7 @@ class Builds:
         paused = self.paused_until(me)
         approval = self.report_eligibility(report_id)
         approval_wait = not approval["eligible"]
-        pinned_lane = self.report_lane(report_id)
+        pinned_lane = self.pinned_lane(report_id)
         assigned_lane = pinned_lane or self.preferred_provider(
             {"report_id": report_id, "user_id": me, "automatic": automatic}, me)
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")

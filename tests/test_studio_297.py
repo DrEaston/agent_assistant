@@ -59,6 +59,23 @@ class GenericRunnerClaimTests(unittest.TestCase):
         self.assertEqual((claimed["builder_lane"], claimed["runner_model"]),
                          (lanes.ANTIGRAVITY, "gemini-test"))
 
+    def test_automatic_codex_report_lane_does_not_pin_the_next_generic_build(self):
+        report = self.report()
+        self.builds._set_report_lane(report, lanes.CODEX, source="auto")
+        chat = self.builds.chats.create("runner claim")
+        self.builds.set_setting(1, "paused_until", str(10**12))
+
+        with mock.patch("core.chat.builds.ready", return_value=[]), \
+                mock.patch.object(self.builds, "codex_alive", return_value=True), \
+                mock.patch.object(self.builds, "preferred_provider", return_value=lanes.CODEX):
+            build = self.builds.start(
+                chat["id"], "work", report_id=report, area="builds", studio_start=True)
+
+        self.assertEqual(build["builder_lane"], "")
+        claimed = self.builds.runner_claim(lanes.ANTIGRAVITY, "antigravity/slot-1", "gemini-test")
+        self.assertEqual(claimed["id"], build["id"])
+        self.assertEqual(claimed["builder_lane"], lanes.ANTIGRAVITY)
+
     def test_codex_can_claim_the_same_unassigned_generic_queue(self):
         build = self.queued_report()
 
