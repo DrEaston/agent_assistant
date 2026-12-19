@@ -6,6 +6,7 @@ from pathlib import Path
 
 import database
 from core.coordination.pr_provenance import resolve, verify_workflow_run
+from core.coordination.pr_review_connector import pr_commit_provider
 from core.coordination.pr_reviews import PRReviews
 
 
@@ -42,6 +43,57 @@ class Studio267ProvenanceTests(unittest.TestCase):
                 self.assertEqual(FP, record["diff_fingerprint"])
                 self.assertEqual([PARENT, BASE], record["parents"])
                 self.assertEqual(["coordination gate"], record["reasons"])
+            finally:
+                if db.conn:
+                    db.conn.close()
+
+    def test_studio_267_recheck_repairs_head_written_before_historical_builder_anchor(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = database.Database(str(Path(folder) / "test.db"))
+            try:
+                reviews = PRReviews(db)
+                head = "e" * 40
+                reviews.record_risk(629, PARENT, "high", [], FP, [BASE])
+                before, _ = reviews.record_risk(629, head, "high", [], FP, [PARENT, BASE])
+                self.assertEqual("", before["builder_lane"])
+                reviews._conn().execute(
+                    "INSERT INTO dieter_pr_builder_heads "
+                    "(pr,head_sha,builder_lane,builder_id,report_id,created_at) VALUES (?,?,?,?,?,?)",
+                    (629, PARENT, "claude", "historical-github-author", 267, 1))
+                db._commit()
+
+                repaired, created = reviews.record_risk(629, head, "high", [], FP, [PARENT, BASE])
+
+                self.assertFalse(created)
+                self.assertEqual("claude", repaired["builder_lane"])
+                self.assertEqual(267, repaired["report_id"])
+            finally:
+                if db.conn:
+                    db.conn.close()
+
+    def test_studio_267_recheck_carries_builder_through_long_refresh_chain(self):
+        with tempfile.TemporaryDirectory() as folder:
+            db = database.Database(str(Path(folder) / "test.db"))
+            try:
+                reviews = PRReviews(db)
+                reviews.record_risk(629, PARENT, "high", [], FP, [BASE])
+                reviews._conn().execute(
+                    "INSERT INTO dieter_pr_builder_heads "
+                    "(pr,head_sha,builder_lane,builder_id,report_id,created_at) VALUES (?,?,?,?,?,?)",
+                    (629, PARENT, "claude", "historical-github-author", 267, 1))
+                db._commit()
+                parent = PARENT
+                for index in range(8):
+                    head = f"{index + 1:040x}"
+                    reviews.record_risk(629, head, "high", [], FP, [parent, f"{index + 20:040x}"])
+                    parent = head
+
+                repaired, created = reviews.record_risk(629, parent, "high", [], FP,
+                                                        [f"{8:040x}", f"{27:040x}"])
+
+                self.assertFalse(created)
+                self.assertEqual("claude", repaired["builder_lane"])
+                self.assertEqual(267, repaired["report_id"])
             finally:
                 if db.conn:
                     db.conn.close()
@@ -98,6 +150,39 @@ class Studio267ProvenanceTests(unittest.TestCase):
         self.assertEqual(risk_gate.diff_fingerprint("diff --git a/a b/a\n--- a/a\n+++ b/a\n-old\n+new\n"),
                          calls[0][4])
         self.assertEqual(["0" * 40], calls[0][5])
+        self.assertEqual("claude", calls[0][6])
+
+    def test_studio_267_historical_builder_needs_linked_author_on_pr_commit(self):
+        class Response:
+            status_code = 200
+
+            def __init__(self, data):
+                self.data = data
+
+            def json(self):
+                return self.data
+
+        class Client:
+            def __init__(self, commits):
+                self.commits = commits
+
+            def get(self, *_args, **kwargs):
+                return Response(self.commits if kwargs["params"]["page"] == 1 else [])
+
+        old = __import__("os").environ.get("DIETER_GITHUB_TOKEN")
+        __import__("os").environ["DIETER_GITHUB_TOKEN"] = "test"
+        try:
+            self.assertEqual("anthropic", pr_commit_provider(
+                612, PARENT, Client([commit(PARENT, "claude")])))
+            self.assertEqual("", pr_commit_provider(
+                612, PARENT, Client([commit(PARENT, "github-actions[bot]")])))
+            self.assertEqual("", pr_commit_provider(
+                612, PARENT, Client([commit(BASE, "claude")])))
+        finally:
+            if old is None:
+                __import__("os").environ.pop("DIETER_GITHUB_TOKEN", None)
+            else:
+                __import__("os").environ["DIETER_GITHUB_TOKEN"] = old
 
     def test_studio_267_refreshed_head_runs_exact_risk_check_before_ci(self):
         workflow = (ROOT / ".github" / "workflows" / "risk-label.yml").read_text(encoding="utf-8")
