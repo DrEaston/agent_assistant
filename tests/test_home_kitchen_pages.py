@@ -48,6 +48,30 @@ class PageRenderTests(unittest.TestCase):
         self.assertIn('/apps/recipes/meal-plan/meals/7/add', html)
         self.assertIn('class="dock"', html)
 
+    def test_recipe_page_shows_only_stats_present_in_recipe(self):
+        meal = {"id": 7, "display_title": "Soup", "display_ingredients_text": "Serves: 6",
+                "display_instructions_text": "Prep: 15 min\n1. Simmer gently"}
+        html = pages.recipe_page(meal=meal, sections=[]).body.decode()
+        self.assertIn("Recipe quick stats", html)
+        self.assertIn("<dt>Prep</dt>", html)
+        self.assertIn("15 min", html)
+        self.assertIn("<dt>Servings</dt>", html)
+        self.assertIn(">6<", html)
+        self.assertNotIn("<dt>Cook</dt>", html)
+
+    def test_recipe_cards_use_photo_or_css_placeholder(self):
+        meals = [{"id": 1, "display_title": "Photo", "thumbnail_filename": "dish.jpg"},
+                 {"id": 2, "display_title": "No photo", "thumbnail_filename": "scan.pdf"}]
+        html = pages.library_page(meals=meals).body.decode()
+        self.assertIn('src="/uploads/dish.jpg"', html)
+        self.assertIn("recipe-card-placeholder", html)
+        self.assertNotIn("/uploads/scan.pdf", html)
+
+    def test_recipe_touch_targets_use_pill_treatment(self):
+        meal = {"id": 7, "display_title": "Soup", "display_instructions_text": ""}
+        html = pages.recipe_page(meal=meal, sections=[(None, ["1 onion"])]).body.decode()
+        self.assertIn('class="ing ingredient-pill"', html)
+
     def test_recipe_on_the_plan_offers_mark_cooked(self):
         meal = {"id": 7, "display_title": "Butter chicken", "display_instructions_text": ""}
         html = pages.recipe_page(meal=meal, sections=[], plan_item={"id": 3}).body.decode()
