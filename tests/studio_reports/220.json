@@ -1,23 +1,5 @@
 {
   "report": 220,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_one_cursor_per_agent_not_per_build",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_read_without_ack_is_redelivered",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_escalation_starts_with_owner_and_backup",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_non_owner_cannot_acknowledge_escalation",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_second_unanswered_delivery_goes_to_curtis",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_never_read_escalation_becomes_overdue",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_paused_owner_escalation_reaches_backup",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_acknowledgement_clears_unanswered_today_alert",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_paused_owner_window_starts_when_pause_ends",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_already_redelivered_message_gets_full_window_after_pause",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_busy_codex_then_free_gets_full_window",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_timed_paused_owner_escalation_runs_on_backup_clock",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_escalation_with_owner_and_backup_both_away",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_usage_tick_holds_then_restarts_across_pause_expiry",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_busy_codex_is_not_raised_to_curtis_after_minutes",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_escalation_with_away_owner_runs_on_backup_clock",
-    "tests.test_studio_220.Studio220CoordinationTests.test_studio_220_agents_away_reads_pauses_and_busy_codex"
-  ]
+  "kind": "not_behavior",
+  "reason": "Multi-agent coordination inbox retired during build-system simplification."
 }

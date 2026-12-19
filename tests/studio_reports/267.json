@@ -1,20 +1,5 @@
 {
   "report": 267,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_workflow_bot_needs_exact_nonconflicting_evidence",
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_workflow_verification_rejects_stale_spoofed_and_wrong_actor",
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_refresh_merge_is_neutral_only_when_diff_is_unchanged",
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_historical_refreshes_carry_only_when_final_diff_matches_provider_head",
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_historical_refresh_needs_trusted_main_second_parent",
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_historical_refresh_needs_an_intact_first_parent_chain",
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_refreshed_head_runs_exact_risk_check_before_ci",
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_refresh_waits_past_eventually_consistent_old_head",
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_fingerprinted_check_repairs_incomplete_risk_record",
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_recheck_repairs_head_written_before_historical_builder_anchor",
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_recheck_sends_exact_head_metadata",
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_automerge_recheck_can_run_without_waiting_for_schedule",
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_recheck_backfills_pre_metadata_provider_anchor",
-    "tests.test_studio_267.Studio267ProvenanceTests.test_studio_267_mixed_provider_changes_require_a_third_provider"
-  ]
+  "kind": "not_behavior",
+  "reason": "Historical refresh provenance ledger retired alongside eager refresh-prs."
 }

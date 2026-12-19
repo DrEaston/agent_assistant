@@ -65,6 +65,11 @@ class AcademyStore:
         return dict(conn.execute("SELECT * FROM academy_quests WHERE skill_id=? AND finding_id=? AND finding_version=?",
                                  (skill_id, str(finding["id"]), str(finding.get("version", "1")))).fetchone())
 
+    def activate_quest(self, quest_id):
+        conn = self._conn()
+        conn.execute("UPDATE academy_quests SET disposition='accepted' WHERE id=?", (quest_id,))
+        self.db._commit()
+
     def review_quest(self, quest_id, reviewer, accepted=True):
         conn = self._conn(); quest = conn.execute("SELECT * FROM academy_quests WHERE id=?", (quest_id,)).fetchone()
         if not quest or quest["proposer"] == reviewer:

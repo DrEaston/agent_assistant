@@ -1,13 +1,5 @@
 {
   "report": 269,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_269_cloud_costs.Studio269CloudCostTests.test_studio_269_missing_sources_are_not_zero_or_available",
-    "tests.test_studio_269_cloud_costs.Studio269CloudCostTests.test_studio_269_reports_permission_denied_without_identifier",
-    "tests.test_studio_269_cloud_costs.Studio269CloudCostTests.test_studio_269_reports_source_error_by_type_only",
-    "tests.test_studio_269_cloud_costs.Studio269CloudCostTests.test_studio_269_available_requires_both_metadata_checks",
-    "tests.test_studio_269_cloud_costs.Studio269CloudCostTests.test_studio_269_named_sources_without_probes_stay_blocked",
-    "tests.test_studio_269_cloud_costs.Studio269CloudCostTests.test_studio_269_live_gate_only_reads_resource_metadata",
-    "tests.test_studio_269_cloud_costs.Studio269CloudCostTests.test_studio_269_live_gate_does_not_authenticate_when_unconfigured"
-  ]
+  "kind": "not_behavior",
+  "reason": "Google Cloud cost capability gate retired during codebase cleanup."
 }

@@ -41,6 +41,12 @@ def academy_evidence(campaign_id: int, skill_id: int, answer: str = Form(...), e
 
 @router.get("/apps/academy/{campaign_id}/review/{evidence_id}", response_class=HTMLResponse)
 def academy_review(request: Request, campaign_id: int, evidence_id: int):
-    row = store._conn().execute("SELECT * FROM academy_evidence WHERE id=?", (evidence_id,)).fetchone()
+    row = store._conn().execute(
+        "SELECT e.* FROM academy_evidence e "
+        "JOIN academy_skills s ON s.id = e.skill_id "
+        "JOIN academy_campaigns c ON c.id = s.campaign_id "
+        "WHERE e.id=? AND c.id=? AND c.user_id=?",
+        (evidence_id, campaign_id, get_current_user_id()),
+    ).fetchone()
     if not row: raise HTTPException(404)
     return render("academy_review.html", request=request, campaign_id=campaign_id, evidence=row)

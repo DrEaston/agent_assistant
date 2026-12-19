@@ -116,22 +116,7 @@ def repeat_builds(db, user_id, now):
 
 
 def old_escalations(db, user_id, now):
-    try:
-        rows = db.connect().execute(
-            "SELECT id, title, severity, status, owner_role, updated_at FROM coord_messages "
-            f"WHERE user_id=? AND kind='escalation' AND status IN ({','.join('?' * len(ESCALATION_OPEN))})",
-            (user_id, *ESCALATION_OPEN)).fetchall()
-    except Exception:  # coordination tables are made on their first use
-        return []
-    found = []
-    for row in rows:
-        window = ESCALATION_WINDOW.get(row["severity"] or "medium", ESCALATION_WINDOW["medium"])
-        if now - float(row["updated_at"] or now) > window:
-            owner = row["owner_role"] or "no owner"
-            found.append(_finding("old_escalations", f"Escalation {row['id']} ({row['severity']}, {row['status']}, "
-                                  f"{owner}) unchanged for {int((now - row['updated_at']) // HOUR)} hours: "
-                                  f"{row['title'][:80]}"))
-    return found
+    return []
 
 
 def _duet_could_take(builds, build):

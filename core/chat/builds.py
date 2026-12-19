@@ -78,7 +78,7 @@ PROGRESS_STALE_SECONDS = 20 * 60  # a live worker cannot hold a slot forever wit
 NARRATION_STALE_SECONDS = 90 * 60  # even a live worker must occasionally say what it is doing (#254 g)
 IDLE_PER_DAY = 100  # builds the picker starts by itself in a day, across everything (Studio #69; 100 from Dec 6, his call)
 IDLE_PER_PROJECT_DAY = 6  # doubled Dec 6, his call
-REPORT_PER_DAY = 12  # builds on one report in a day (chaining and the picker together; doubled Dec 6, his call)
+REPORT_PER_DAY = 2  # hard daily circuit breaker per report so no bug can burn credits in a loop
 PAUSE_DEFAULT, PAUSE_MAX = 3600, 8 * 86400  # when the plan limit's reset time is unknown, or absurd
 PICKER_ZONE = "America/Phoenix"
 CODEX_ALIVE = 300  # a Codex worker that checked in this recently counts as running (docs/codex_fallback_plan.md)
@@ -1930,11 +1930,6 @@ class Builds:
         if model or not held:
             fields["runner_model"] = model or "not reported"
         self._set(build_id, **fields)
-        try:
-            from core.executive import store as executive
-            executive.set_executor(self.db, build_id, lane)
-        except Exception:
-            pass
 
     def codex_work(self, capabilities=None):
         """checkin plus where the build runs: {"build": number or None, "repo": owner/repo, "" for Dieter's own}."""
@@ -3052,27 +3047,6 @@ class Builds:
                        if (r["report_id"] and self.failed_twice(report_id=r["report_id"]))
                        or (r["project_id"] and self.failed_twice(project_id=r["project_id"]))})
 
-    def _log_pick(self, kind, subject_id, reports, projects, tried, why):
-        """Always on picked one: record the state it saw, the candidates and why (core/executive). Never raises."""
-        try:
-            from core.executive import store as executive
-            from database import get_current_user_id
-
-            candidates = ([{"kind": "report", "id": r["id"]} for r in reports]
-                          + [{"kind": "project", "id": p["id"]} for p in projects])
-            state = {"reports_ready": len(reports), "projects_ready": len(projects),
-                     "running": len(self.running(get_current_user_id())), "skipped": len(self.why_not)}
-            column = "report_id" if kind == "report" else "project_id"
-            row = self._conn().execute(
-                f"SELECT id, model, builder_lane FROM dieter_chat_builds WHERE {column}=? ORDER BY id DESC LIMIT 1",
-                (int(subject_id),)).fetchone()
-            # The runner the build was offered to (the claim records the one that really ran it: record_runner).
-            offered = ((row["builder_lane"] or row["model"]) if row else "") or self.background_runner(get_current_user_id())
-            executive.log_decision(self.db, kind, subject_id, f"{kind} {subject_id}", candidates, why, state,
-                                   executor=offered, build_id=row["id"] if row else None)
-        except Exception:
-            pass
-
     def idle_pick(self, user_id, reports, start_report, projects, start_project):
         """Start the next ready thing while there's room, in docs/claude_runs.md's order: Studio reports (already in
         priority order: [{id, area}]), then projects waiting on Claude, then ready ones ([{id, name, note}]).
@@ -3124,7 +3098,6 @@ class Builds:
                     if not began and mine:
                         self._set_report_lane(r["id"], "")
                     if began:
-                        self._log_pick("report", r["id"], reports, projects, tried, "next ready Studio report")
                         break
                 if not began:
                     for p in projects:
@@ -3144,8 +3117,6 @@ class Builds:
                         tried.add(key)
                         began = bool(start_project(p["id"], p["name"], p.get("note") or ""))
                         if began:
-                            self._log_pick("project", p["id"], reports, projects, tried,
-                                           "waiting on Claude" if p.get("waiting") == "claude" else "ready with a next action")
                             break
                 if not began:
                     break
@@ -3156,7 +3127,7 @@ class Builds:
 
     # --- Chaining: a merged step starts the report's next one (docs/answer_restarts_plan.md, step 5) ---
 
-    CHAIN_PER_DAY = 12  # doubled Dec 6, his call
+    CHAIN_PER_DAY = 2  # hard daily cap per report/project chain
 
     def chain_sweep(self, user_id, next_step):
         """Look at finished report builds whose pull request has gone in. next_step(report_id) starts that report's

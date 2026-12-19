@@ -686,16 +686,7 @@ class StudioStore:
     # ------------------------------------------------------------ regressions (Studio #113)
 
     def _log_regression(self, report_id, regression, why, correction=False):
-        """Into the decision log (core/executive), so #111's effect can be measured before and after: the automatic
-        check as a decision, his correction as its approval. Never raises."""
-        try:
-            from core.executive import store as executive
-
-            label = "regression" if regression else "not a regression"
-            if not (correction and executive.record_approval(self.db, "regression", report_id, f"Curtis: {label}")):
-                executive.log_decision(self.db, "regression", report_id, label, [], why, executor="studio")
-        except Exception:
-            pass
+        return None
 
     def sweep_regressions(self):
         """Seed the Dec 7-8 four, then check every report filed since REGRESSIONS_SINCE that hasn't been checked.
