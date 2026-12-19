@@ -102,6 +102,9 @@ def current_app_shell(template_context):
 
 jinja_env.globals["current_app_shell"] = current_app_shell
 jinja_env.globals["global_nav_apps"] = global_nav_apps
+from core.preview_mode import validate_preview_environment
+
+synthetic_preview = validate_preview_environment()
 db_path = Path(os.getenv("DB_PATH", "projects.db"))
 bundled_db_path = Path(__file__).parent / "projects.db"
 uploads_dir = Path(os.getenv("UPLOADS_DIR", str(Path(__file__).parent / "uploads")))
@@ -156,7 +159,7 @@ def prepare_database():
             shutil.copyfile(bundled_db_path, db_path)
         db.init()
         if db.get_project_count() == 0:
-            db.populate_sample_data()
+            db.populate_sample_data(week_start="2026-01-05" if synthetic_preview else None)
         if cloud_persistence.enabled:
             db.after_commit = cloud_persistence.schedule_backup
             try:

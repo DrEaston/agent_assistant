@@ -1554,7 +1554,7 @@ class Database:
                 ),
             )
 
-    def populate_sample_data(self):
+    def populate_sample_data(self, week_start=None):
         """Populate database with sample projects."""
         self.connect()
         cursor = self.conn.cursor()
@@ -1620,7 +1620,7 @@ class Database:
             # Add weekly goals
             cursor.execute(
                 "INSERT INTO weekly_goals (project_id, goal, week_start) VALUES (?, ?, ?)",
-                (proj_id, f"Make progress on {projects[idx][0]}", datetime.now().strftime("%Y-%m-%d")),
+                (proj_id, f"Make progress on {projects[idx][0]}", week_start or datetime.now().strftime("%Y-%m-%d")),
             )
 
         self._commit()
