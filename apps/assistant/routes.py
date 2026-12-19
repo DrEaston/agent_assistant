@@ -281,6 +281,7 @@ def assistant_diligence_reader(nct_id: str, error: str = "", saved: str = ""):
     notes = diligence_store().notes(trial["nct_id"])
     runway = diligence_adapter.runway_months(notes["cash_m"], notes["quarterly_burn_m"])
     return pages.diligence_reader_page(trial=trial, notes=notes, runway=runway,
+                                       calibration=diligence_store().calibration(trial["nct_id"]),
                                        links=diligence_adapter.research_links(trial["protocol"]),
                                        error=error[:200], saved=saved[:20])
 
@@ -306,6 +307,42 @@ def assistant_diligence_labels(nct_id: str, ticker: str = Form(""), mechanism: s
     except diligence_adapter.TrialError as exc:
         return _diligence_reader_redirect(trial["nct_id"], error=str(exc))
     return _diligence_reader_redirect(trial["nct_id"], saved="labels")
+
+
+@router.post("/apps/assistant/diligence/{nct_id}/calibration")
+def assistant_diligence_calibration(nct_id: str, verdict: str = Form(""), probability: str = Form(""),
+                                    thesis: str = Form(""), paper_size: str = Form("")):
+    trial = _diligence_trial_or_404(nct_id)
+    try:
+        diligence_store().save_draft(trial["nct_id"], verdict, probability, thesis, paper_size)
+    except diligence_adapter.TrialError as exc:
+        return _diligence_reader_redirect(trial["nct_id"], error=str(exc))
+    return _diligence_reader_redirect(trial["nct_id"], saved="draft")
+
+
+@router.post("/apps/assistant/diligence/{nct_id}/lock")
+def assistant_diligence_lock(nct_id: str, confirm: str = Form("")):
+    trial = _diligence_trial_or_404(nct_id)
+    if confirm != "yes":
+        return _diligence_reader_redirect(trial["nct_id"], error="Confirm the lock to stamp your prediction.")
+    try:
+        diligence_store().lock(trial["nct_id"])
+    except diligence_adapter.TrialError as exc:
+        return _diligence_reader_redirect(trial["nct_id"], error=str(exc))
+    return _diligence_reader_redirect(trial["nct_id"], saved="lock")
+
+
+@router.post("/apps/assistant/diligence/{nct_id}/resolve")
+def assistant_diligence_resolve(nct_id: str, outcome: str = Form(""), source_note: str = Form(""),
+                                correction: str = Form(""), confirm: str = Form("")):
+    trial = _diligence_trial_or_404(nct_id)
+    if confirm != "yes":
+        return _diligence_reader_redirect(trial["nct_id"], error="Confirm the outcome to record it.")
+    try:
+        diligence_store().resolve(trial["nct_id"], outcome, source_note, correction=correction == "yes")
+    except diligence_adapter.TrialError as exc:
+        return _diligence_reader_redirect(trial["nct_id"], error=str(exc))
+    return _diligence_reader_redirect(trial["nct_id"], saved="resolution")
 
 
 @router.post("/apps/assistant/diligence/{nct_id}/time")

@@ -36,6 +36,62 @@
     <div class="small muted" id="runway">{% if runway is not none %}Runway: <strong class="tabular-nums">{{ "%.1f"|format(runway) }}</strong> months at the current burn.{% else %}Runway appears when quarterly burn is above zero.{% endif %}</div>
     <button type="submit" class="primary">Save notes</button>
   </form>{% endcall %}
+  {% call ui.section("Pre-readout calibration") %}
+  <form method="post" action="/apps/assistant/diligence/{{ trial.nct_id }}/calibration" class="card stack">
+    <div class="field"><label for="verdict">Verdict</label><select id="verdict" name="verdict">
+      <option value="">Unreviewed</option>{% for v in ("Strong", "Mixed", "Weak") %}<option value="{{ v }}"{% if cal.draft.verdict == v %} selected{% endif %}>{{ v }}</option>{% endfor %}
+    </select></div>
+    {{ ui.field("Probability the primary endpoint is met (0 to 100%)", "probability", value=(cal.draft.probability|round(1) if cal.draft.probability is not none else ""), type="text", maxlength=6) }}
+    <div class="field"><label for="thesis">Paper thesis (optional)</label><select id="thesis" name="thesis">
+      <option value="">None</option>{% for v in ("Long", "Short", "Pass") %}<option value="{{ v }}"{% if cal.draft.thesis == v %} selected{% endif %}>{{ v }}</option>{% endfor %}
+    </select></div>
+    {{ ui.field("Paper size (% of a paper book, 5 at most)", "paper_size", value=(cal.draft.paper_size|round(2) if cal.draft.paper_size is not none else ""), type="text", maxlength=5) }}
+    <button type="submit">Save draft</button>
+  </form>
+  <div class="card stack">
+    {% if cal.lock %}
+    <div><strong>Locked {{ cal.lock.locked_at }} UTC</strong></div>
+    <div class="small">{{ cal.lock.verdict }} · {{ "%.1f"|format(cal.lock.probability) }}%{% if cal.lock.thesis %} · {{ cal.lock.thesis }}{% if cal.lock.paper_size is not none %} {{ cal.lock.paper_size|round(2) }}%{% endif %}{% endif %}</div>
+    <div class="small muted">The locked record cannot be edited. Protocol fingerprint {{ cal.lock.protocol_hash[:12] }}.</div>
+    {% if cal.protocol_changed %}<div class="small muted">The public protocol has been refreshed since this lock.</div>{% endif %}
+    {% if cal.draft_changed %}<div class="small muted">The working draft above differs from the locked prediction.</div>{% endif %}
+    {% else %}
+    <div class="small muted">Nothing locked yet. Lock stamps the saved draft with a UTC time before the readout.</div>
+    {% endif %}
+    {% if not cal.resolution %}
+    {% call ui.confirm("Lock pre-readout stamp") %}
+    <form method="post" action="/apps/assistant/diligence/{{ trial.nct_id }}/lock" class="row">
+      <span class="muted">Locks the saved draft with the time now. It cannot be changed.</span>
+      <input type="hidden" name="confirm" value="yes">
+      <button type="submit" class="primary">Lock now</button>
+    </form>
+    {% endcall %}
+    {% endif %}
+    {% if cal.locks|length > 1 %}<div class="small muted">Earlier locks kept: {% for item in cal.locks[1:] %}{{ item.locked_at }} ({{ "%.0f"|format(item.probability) }}%){% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
+  </div>
+  {% endcall %}
+  {% if cal.lock %}
+  {% call ui.section("Resolution") %}
+  <div class="card stack">
+    {% if cal.resolution %}
+    <div><strong>{{ "Met" if cal.resolution.outcome == 1 else "Missed" }}</strong> · Brier score <span class="tabular-nums">{{ "%.3f"|format(cal.resolution.brier_score) }}</span></div>
+    <div class="small muted">Recorded {{ cal.resolution.resolved_at }} UTC{% if cal.resolution.correction_of %} (correction){% endif %}.{% if cal.resolution.source_note %} Source: {{ cal.resolution.source_note }}{% endif %}</div>
+    {% if cal.resolutions|length > 1 %}<div class="small muted">History: {% for item in cal.resolutions %}{{ "Met" if item.outcome == 1 else "Missed" }} {{ item.resolved_at }}{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
+    {% else %}
+    <div class="small muted">Brier score = (probability - outcome)^2, using the locked probability.</div>
+    {% endif %}
+    {% call ui.confirm("Record a correction" if cal.resolution else "Record the outcome") %}
+    <form method="post" action="/apps/assistant/diligence/{{ trial.nct_id }}/resolve" class="stack">
+      <div class="field"><label for="outcome">Primary endpoint</label><select id="outcome" name="outcome"><option value="1">Met (1)</option><option value="0">Missed (0)</option></select></div>
+      {{ ui.field("Public source (optional)", "source_note", maxlength=500, placeholder="For example, the press release date") }}
+      <input type="hidden" name="confirm" value="yes">
+      {% if cal.resolution %}<input type="hidden" name="correction" value="yes">{% endif %}
+      <button type="submit" class="primary">Save outcome</button>
+    </form>
+    {% endcall %}
+  </div>
+  {% endcall %}
+  {% endif %}
   <p class="small muted">Public information for a paper diligence exercise. Not investment advice.</p>
 </main>
 {% endblock %}

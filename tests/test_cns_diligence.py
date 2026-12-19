@@ -183,6 +183,43 @@ class RouteTests(unittest.TestCase):
         self.assertIn("A ticker is up to 10", bad.text)
 
 
+    def test_draft_lock_and_resolve_flow(self):
+        with patch("apps.assistant.routes.diligence_adapter.fetch_trial",
+                   return_value=adapter.normalize_trial(payload("NCT55556666"))):
+            self.client.post("/apps/assistant/diligence/add", data={"nct_id": "NCT55556666"})
+        base = "/apps/assistant/diligence/NCT55556666"
+        page = self.client.get(base).text
+        self.assertIn("Nothing locked yet", page)
+        self.assertNotIn("Record the outcome", page)
+        self.assertNotIn("style=", page)
+        self.assertIn("Probability must be between", self.client.post(
+            base + "/calibration", data={"verdict": "Strong", "probability": "150"}).text)
+        self.assertIn("Save a verdict and a probability", self.client.post(base + "/lock", data={"confirm": "yes"}).text)
+        saved = self.client.post(base + "/calibration", data={
+            "verdict": "Strong", "probability": "70", "thesis": "Pass", "paper_size": "1"})
+        self.assertIn("Saved.", saved.text)
+        self.assertIn("Confirm the lock", self.client.post(base + "/lock", data={}).text)
+        locked = self.client.post(base + "/lock", data={"confirm": "yes"}).text
+        self.assertIn("Locked 20", locked)
+        self.assertIn("cannot be edited", locked)
+        self.assertIn("70% locked", self.client.get("/apps/assistant/diligence").text)
+        self.assertIn("Confirm the outcome", self.client.post(base + "/resolve", data={"outcome": "1"}).text)
+        done = self.client.post(base + "/resolve", data={"outcome": "1", "confirm": "yes", "source_note": "Release"}).text
+        for text in ("Met", "0.090", "Source: Release", "Record a correction"):
+            self.assertIn(text, done)
+        self.assertNotIn("Lock pre-readout stamp", done)
+        again = self.client.post(base + "/resolve", data={"outcome": "0", "confirm": "yes"})
+        self.assertIn("Already resolved", again.text)
+        fixed = self.client.post(base + "/resolve", data={"outcome": "0", "confirm": "yes", "correction": "yes"}).text
+        self.assertIn("0.490", fixed)
+        self.assertIn("(correction)", fixed)
+        self.assertIn("Resolved", self.client.get("/apps/assistant/diligence").text)
+
+    def test_calibration_routes_404_for_unknown_trials(self):
+        for action in ("calibration", "lock", "resolve"):
+            self.assertEqual(self.client.post(f"/apps/assistant/diligence/NCT99990001/{action}", data={}).status_code, 404)
+
+
 class ReaderStoreTests(unittest.TestCase):
     def setUp(self):
         fd, self.path = tempfile.mkstemp(suffix=".db")
@@ -256,3 +293,108 @@ class ReaderStoreTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CalibrationStoreTests(unittest.TestCase):
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        self.db = Database(self.path)
+        self.store = DiligenceStore(self.db)
+        self.token = set_current_user_id(11)
+        self.store.save_trial(adapter.normalize_trial(payload()))
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        os.unlink(self.path)
+
+    def test_brier_boundary_and_midpoint_cases(self):
+        brier = DiligenceStore.brier
+        self.assertEqual((brier(100, 1), brier(0, 0), brier(100, 0), brier(0, 1)), (0, 0, 1, 1))
+        self.assertAlmostEqual(brier(50, 1), .25)
+        self.assertAlmostEqual(brier(70, 1), .09)
+        self.assertAlmostEqual(brier(70, 0), .49)
+
+    def test_draft_validation(self):
+        for bad in ({"verdict": "Great"}, {"probability": "101"}, {"probability": "-1"}, {"probability": "x"},
+                    {"thesis": "Buy"}, {"paper_size": "5.5"}):
+            with self.subTest(bad=bad), self.assertRaises(adapter.TrialError):
+                self.store.save_draft("NCT12345678", **bad)
+        with self.assertRaises(adapter.TrialError):
+            self.store.save_draft("NCT99999999", "Strong", 50)
+        draft = self.store.save_draft("NCT12345678", "strong", "62.5%", "long", "5")
+        self.assertEqual(draft, {"verdict": "Strong", "probability": 62.5, "thesis": "Long", "paper_size": 5.0})
+
+    def test_lock_needs_a_complete_draft_and_keeps_its_snapshot(self):
+        with self.assertRaises(adapter.TrialError):
+            self.store.lock("NCT12345678")
+        self.store.save_draft("NCT12345678", "Strong", 70, "Long", 2)
+        lock = self.store.lock("NCT12345678")
+        self.assertEqual((lock["verdict"], lock["probability"], lock["thesis"], lock["paper_size"]), ("Strong", 70, "Long", 2))
+        self.assertRegex(lock["locked_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(lock["protocol_hash"], self.store.protocol_hash("NCT12345678"))
+        self.store.save_draft("NCT12345678", "Weak", 10)
+        state = self.store.calibration("NCT12345678")
+        self.assertEqual((state["lock"]["verdict"], state["lock"]["probability"]), ("Strong", 70))
+        self.assertTrue(state["draft_changed"])
+        self.assertEqual(state["draft"]["verdict"], "Weak")
+
+    def test_lock_rows_cannot_be_updated(self):
+        self.store.save_draft("NCT12345678", "Mixed", 40)
+        self.store.lock("NCT12345678")
+        self.store.resolve("NCT12345678", "1")
+        conn = self.db.connect()
+        for table in ("diligence_locks", "diligence_resolutions"):
+            with self.subTest(table=table), self.assertRaises(Exception):
+                conn.execute(f"UPDATE {table} SET user_id = 11")
+
+    def test_resolution_scores_the_locked_probability_once_and_corrections_are_events(self):
+        with self.assertRaises(adapter.TrialError):
+            self.store.resolve("NCT12345678", "1")
+        self.store.save_draft("NCT12345678", "Strong", 70)
+        self.store.lock("NCT12345678")
+        self.store.save_draft("NCT12345678", "Strong", 99)
+        for bad in ("2", "", "yes"):
+            with self.subTest(bad=bad), self.assertRaises(adapter.TrialError):
+                self.store.resolve("NCT12345678", bad)
+        with self.assertRaises(adapter.TrialError):
+            self.store.resolve("NCT12345678", "1", correction=True)
+        first = self.store.resolve("NCT12345678", "1", " Press   release ")
+        self.assertAlmostEqual(first["brier_score"], .09)
+        self.assertEqual(first["source_note"], "Press release")
+        with self.assertRaises(adapter.TrialError):
+            self.store.resolve("NCT12345678", "0")
+        fixed = self.store.resolve("NCT12345678", "0", correction=True)
+        self.assertAlmostEqual(fixed["brier_score"], .49)
+        self.assertEqual((fixed["correction_of"], fixed["lock_id"]), (first["id"], first["lock_id"]))
+        state = self.store.calibration("NCT12345678")
+        self.assertEqual([r["outcome"] for r in state["resolutions"]], [0, 1])
+        trials, summary = self.store.overview()
+        self.assertAlmostEqual(summary["mean_brier"], .49)
+        self.assertEqual((summary["locked"], trials[0]["verdict"]), (1, "Strong"))
+        with self.assertRaises(adapter.TrialError):
+            self.store.lock("NCT12345678")
+
+    def test_relocking_before_resolution_keeps_every_lock(self):
+        self.store.save_draft("NCT12345678", "Mixed", 40)
+        self.store.lock("NCT12345678")
+        self.store.save_draft("NCT12345678", "Strong", 80)
+        self.store.lock("NCT12345678")
+        state = self.store.calibration("NCT12345678")
+        self.assertEqual([lock["probability"] for lock in state["locks"]], [80, 40])
+        self.assertFalse(state["draft_changed"])
+
+    def test_calibration_is_owner_scoped(self):
+        self.store.save_draft("NCT12345678", "Strong", 70)
+        self.store.lock("NCT12345678")
+        reset_current_user_id(self.token)
+        self.token = set_current_user_id(12)
+        with self.assertRaises(adapter.TrialError):
+            self.store.save_draft("NCT12345678", "Weak", 5)
+        with self.assertRaises(adapter.TrialError):
+            self.store.lock("NCT12345678")
+        with self.assertRaises(adapter.TrialError):
+            self.store.resolve("NCT12345678", "1")
+        self.assertIsNone(self.store.calibration("NCT12345678")["lock"])
