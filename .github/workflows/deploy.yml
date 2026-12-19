@@ -25,6 +25,7 @@ env:
   SERVICE: dieter
   WIF_PROVIDER: projects/406739570356/locations/global/workloadIdentityPools/github/providers/dieter-repo
   DEPLOYER: github-deployer@recipes-442702.iam.gserviceaccount.com
+  RUNTIME_SERVICE_ACCOUNT: dieter-prod-runtime@recipes-442702.iam.gserviceaccount.com
 
 concurrency:
   group: deploy-live
@@ -110,7 +111,13 @@ jobs:
       - name: Deploy
         if: steps.deploy-check.outputs.deploy == 'true'
         run: |
+          for secret in dieter-codex-worker-token dieter-strava-client-secret dieter-spotify-client-secret; do
+            gcloud secrets versions describe latest --secret "$secret" --project "$PROJECT_ID" > /dev/null
+          done
           gcloud run deploy "$SERVICE" --source . --region "$REGION" --project "$PROJECT_ID" --quiet \
+            --service-account "$RUNTIME_SERVICE_ACCOUNT" \
+            --remove-env-vars "DEMO_MODE,CODEX_WORKER_TOKEN,STRAVA_CLIENT_SECRET,SPOTIFY_CLIENT_SECRET" \
+            --update-secrets "CODEX_WORKER_TOKEN=dieter-codex-worker-token:latest,STRAVA_CLIENT_SECRET=dieter-strava-client-secret:latest,SPOTIFY_CLIENT_SECRET=dieter-spotify-client-secret:latest" \
             --update-labels "commit=${GITHUB_SHA::12}"
       - name: Put Dieter's clock on every 15 minutes
         if: steps.deploy-check.outputs.deploy == 'true'
