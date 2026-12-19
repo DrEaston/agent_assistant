@@ -7363,7 +7363,14 @@ def run_recipe_group_extraction(group):
         "",
         group.get("details_json", "{}") or "{}",
     )
-    result = recipe_ocr_service.extract_group(group)
+    try:
+        result = recipe_ocr_service.extract_group(group)
+    except ai_usage.DailyAILimitReached as exc:
+        result = {
+            "status": "error",
+            "error": str(exc),
+            "raw_response": "",
+        }
     db.upsert_recipe_extraction(
         group["id"],
         result["status"],
