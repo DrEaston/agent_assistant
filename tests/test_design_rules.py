@@ -38,6 +38,18 @@ def without_scripts(text):
 
 
 class DesignRuleTests(unittest.TestCase):
+    def test_studio_290_polish_stays_shared_and_reduced_motion_safe(self):
+        css = CSS.read_text(encoding="utf-8")
+        today = (APPS / "launcher" / "templates" / "today.html").read_text(encoding="utf-8")
+        trainer = (APPS / "trainer" / "templates" / "trainer_overview.html").read_text(encoding="utf-8")
+        studio = (APPS / "issues" / "templates" / "studio_now.html").read_text(encoding="utf-8")
+        for rule in ("backdrop-filter: blur(16px) saturate(160%)", "@media (prefers-reduced-motion: reduce)",
+                     ".glance-strip", ".effort-sparkbars", ".live-dot"):
+            self.assertIn(rule, css)
+        self.assertIn('aria-label="At a glance"', today)
+        self.assertIn('aria-label="Weekly running effort, oldest to newest"', trainer)
+        self.assertIn('class="live-dot"', studio)
+
     def test_studio_287_active_templates_use_the_shared_layout(self):
         legacy = []
         for path in active_templates():

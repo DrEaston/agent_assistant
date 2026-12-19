@@ -181,8 +181,13 @@
       </a>
   {% endmacro %}
   {% call ui.section("Recent runs") %}
-  <div class="card flush">
-    {% for run in sp.recent[:4] %}{{ run_row(run) }}{% endfor %}
+  <div class="card flush run-hero">
+    {% set hero = sp.recent[0] %}
+    <a class="run-hero-main" href="/apps/trainer/run/{{ hero.id }}">
+      <span><span class="kicker">Latest run</span><strong>{{ hero.title }}</strong><span class="small muted">{{ hero.day }}{% if hero.summary %} · {{ hero.summary }}{% endif %}</span></span>
+      <span class="stat-big">{{ hero.miles }} mi</span>
+    </a>
+    {% for run in sp.recent[1:4] %}{{ run_row(run) }}{% endfor %}
   </div>
   {% set latest = sp.recent[0] %}
   <p class="small gap-above"><a href="/apps/trainer?reflection_workout_id={{ latest.workout_id }}&amp;dieter_asks=How%20did%20this%20run%20feel%3F%20A%20one-line%20or%20voice%20note%20is%20enough.">Reflect on your latest run</a></p>
@@ -198,6 +203,11 @@
   {% set f = o.fitness %}
   {% call ui.section("Aerobic fitness") %}
   <div class="card stack">
+    {% if sp.weeks %}
+    <div class="effort-sparkbars" aria-label="Weekly running effort, oldest to newest">
+      {% for w in sp.weeks[-12:] %}<span class="effort-bar heat-{{ loop.index0 % 9 }}" title="{{ w.label }}"{% if w.miles %} data-level="{{ ([w.miles|round|int, 8]|min) }}"{% endif %}></span>{% endfor %}
+    </div>
+    {% endif %}
     <div class="spread"><span class="small muted">Threshold pace</span><strong class="stat-big">{{ sp.cs_pace ~ "/mi" if sp.cs_pace else "–" }}</strong></div>
     {% if sp.aerobic_spark %}{{ ui.sparkline(sp.aerobic_spark, "Threshold pace, last 16 weeks (up is faster)") }}{% endif %}
     <span class="small">{% if sp.cs_gain is not none %}{% if sp.cs_gain > 0 %}{{ sp.cs_gain }} s/mi faster{% elif sp.cs_gain < 0 %}{{ -sp.cs_gain }} s/mi slower{% else %}same{% endif %} than 12 weeks ago{% elif sp.cs_pace %}{{ sp.cs_how }}{% elif sp.waiting %}still looking through your runs for a race or hard 10–40 minute effort{% else %}needs a race or hard 10–40 minute effort in the last 6 months{% endif %}</span>
