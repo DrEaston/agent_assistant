@@ -82,7 +82,14 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 templates_dir = Path(__file__).parent / "templates"
 templates_dir.mkdir(exist_ok=True)
 app_template_dirs = sorted(Path(__file__).parent.glob("apps/*/templates"))
-jinja_env = Environment(loader=FileSystemLoader([str(templates_dir), *[str(path) for path in app_template_dirs]]))
+jinja_env = Environment(loader=FileSystemLoader([
+    str(templates_dir), *[str(path) for path in app_template_dirs],
+    str(core_ui.SHELL_DIR), str(core_ui.UI_DIR),
+]))
+jinja_env.globals["css_url"] = core_ui._css_url()
+jinja_env.globals["asset_url"] = core_ui.asset_url
+jinja_env.globals["preview_label"] = os.getenv("PREVIEW_LABEL", "")
+jinja_env.globals["nav_apps"] = core_ui.nav_apps
 
 
 @pass_context

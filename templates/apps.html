@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
 {% block title %}Deeter{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <section class="launcher-hero">
     <h1>Choose an app</h1>
 </section>
@@ -24,4 +26,5 @@
         {% endif %}
     {% endfor %}
 </section>
+</main>
 {% endblock %}

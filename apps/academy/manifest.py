@@ -1,5 +1,5 @@
 APP = {
-    "id": "academy", "title": "Deeter Academy", "nav_label": "Academy",
+    "id": "academy", "title": "Deeter Academy", "nav_label": "Academy", "accent": "academy",
     "home_url": "/apps/academy", "route_prefixes": ("/apps/academy",),
     "body_class": "planner-shell-page", "shell_class": "app-shell-planner",
     "actions_class": "assistant-shell-actions", "chat_button_class": "app-shell-chat-button",

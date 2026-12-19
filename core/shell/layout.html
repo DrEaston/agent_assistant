@@ -1,6 +1,9 @@
 {#- The one page frame for new-style pages.
     Context: app (manifest dict: id, title, accent), page_url, report_url, reported.
     Blocks: title, head (page script), content, after (toasts, scripts at the end), dock (app switcher, Ask Deeter). -#}
+{% set app = app if app is defined and app else (current_app_shell() if current_app_shell is defined else none) %}
+{% set page_url = page_url if page_url is defined else (request.url.path if request is defined else '') %}
+{% set report_url = report_url if report_url is defined else ('/apps/assistant/feedback' if request is defined and request.state.current_user else none) %}
 <!doctype html>
 <html lang="en" data-accent="{{ app.accent if app else 'today' }}">
 <head>

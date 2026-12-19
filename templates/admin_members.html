@@ -1,8 +1,10 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
 {% block title %}Members - Deeter{% endblock %}
 
 {% block content %}
+<main class="wrap wide">
 <section class="launcher-hero">
     <span class="launcher-kicker">Administration</span>
     <h1>Members</h1>
@@ -140,4 +142,5 @@
         {% endfor %}
     {% endfor %}
 </section>
+</main>
 {% endblock %}

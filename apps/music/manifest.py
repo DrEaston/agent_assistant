@@ -1,5 +1,6 @@
 APP = {
     "id": "music",
+    "accent": "music",
     "title": "Deeter Music",
     "nav_label": "Music",
     "home_url": "/apps/music/playlists",
