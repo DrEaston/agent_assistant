@@ -77,6 +77,19 @@ class AcademyStore:
         conn.execute("UPDATE academy_quests SET reviewer=?, disposition=? WHERE id=?",
                      (reviewer, "accepted" if accepted else "rejected", quest_id)); self.db._commit()
 
+    def proposed_quests(self, campaign_id):
+        rows = self._conn().execute("""SELECT q.*, s.skill_key, s.title AS skill_title, s.goal,
+          s.prerequisites, s.target_mastery, s.safety, s.rubric_version
+          FROM academy_quests q JOIN academy_skills s ON s.id=q.skill_id
+          WHERE s.campaign_id=? AND q.disposition='proposed' ORDER BY q.id""", (campaign_id,)).fetchall()
+        result = []
+        for row in rows:
+            quest = dict(row)
+            quest["sources"] = json.loads(quest["sources"])
+            quest["prerequisites"] = json.loads(quest["prerequisites"])
+            result.append(quest)
+        return result
+
     def record_evidence(self, skill_id, actor_type, actor_id, evidence_type, answer, hints=0):
         conn = self._conn(); cur = conn.execute("""INSERT INTO academy_evidence
           (skill_id,actor_type,actor_id,evidence_type,answer,hints) VALUES(?,?,?,?,?,?)""",

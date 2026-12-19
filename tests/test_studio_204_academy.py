@@ -105,6 +105,10 @@ class Studio204AcademyTests(unittest.TestCase):
         proposed = connector.propose_quest(args)
         self.assertEqual("proposed", proposed["quest"]["disposition"])
         self.assertIsNone(self.store.campaign(user["id"], campaign["id"])["skills"][0]["quest"])
+        queue = connector.read_review_queue({"campaign_id": campaign["id"]})
+        self.assertEqual([proposed["quest"]["id"]], [quest["id"] for quest in queue["quests"]])
+        self.assertEqual(["https://example.test/control"], queue["quests"][0]["sources"])
+        self.assertEqual("Use the supplied synthetic trace.", queue["quests"][0]["simulation"])
         with self.assertRaisesRegex(Exception, "different reviewer"):
             connector.review_quest({"campaign_id": campaign["id"], "quest_id": proposed["quest"]["id"],
                                     "worker_id": "teacher"})
@@ -112,9 +116,23 @@ class Studio204AcademyTests(unittest.TestCase):
                                 "worker_id": "safety-reviewer"})
         active = self.store.campaign(user["id"], campaign["id"])["skills"][0]["quest"]
         self.assertEqual("accepted", active["disposition"])
+        self.assertEqual([], connector.read_review_queue({"campaign_id": campaign["id"]})["quests"])
+
+    def test_studio_204_review_queue_is_read_only_and_campaign_scoped(self):
+        quest = self.store.propose_quest(self.first["id"], {"id": "one", "review_status": "accepted",
+            "lesson": "Lesson", "challenge": "Challenge", "simulation": "Simulation"}, "teacher")
+        other = self.store.create_campaign(1, "other", "Other")
+        other_skill = self.store.add_skill(other["id"], "other", "Other", "Other")
+        self.store.propose_quest(other_skill["id"], {"id": "two", "review_status": "accepted",
+            "lesson": "Private other lesson", "challenge": "Other", "simulation": "Other"}, "teacher")
+        rows = self.store.proposed_quests(self.campaign["id"])
+        self.assertEqual([quest["id"]], [row["id"] for row in rows])
+        self.assertEqual("proposed", rows[0]["disposition"])
 
     def test_studio_204_direct_tool_schema_does_not_require_retired_research_task(self):
         quest = connector.tools().tools["academy_quest_propose"]
         self.assertNotIn("research_task_id", quest.required)
         self.assertIn("sources", quest.params)
         self.assertNotIn("independent research", quest.description.lower())
+        review_queue = connector.tools().tools["academy_quest_review_queue"]
+        self.assertTrue(review_queue.read_only)
