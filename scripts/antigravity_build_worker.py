@@ -374,6 +374,8 @@ def ensure_clone(runner=run, repo=""):
         runner(["git", "clone", f"https://github.com/{repo or REPO}.git", str(clone)], clone.parent)
     if not repo:
         runner(["git", "fetch", "origin", "main"], clone)
+        # Keep local `main` aligned with `origin/main` so branching from `main` never starts from a stale ref.
+        runner(["git", "reset", "--hard", "origin/main"], clone)
         return clone, "main"
     runner(["git", "fetch", "origin"], clone)
     runner(["git", "remote", "set-head", "origin", "-a"], clone)
