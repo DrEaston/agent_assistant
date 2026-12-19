@@ -1,10 +1,5 @@
 {
   "report": 212,
-  "kind": "test",
-  "tests": [
-    "tests.test_studio_212_trial_gates.Studio212TrialGateTests.test_studio_212_missing_stage_usage_never_reports_a_complete_total",
-    "tests.test_studio_212_trial_gates.Studio212TrialGateTests.test_studio_212_assignment_cannot_change_after_it_is_recorded",
-    "tests.test_studio_212_trial_gates.Studio212TrialGateTests.test_studio_212_complete_stage_usage_reports_attributable_totals",
-    "tests.test_studio_212_trial_gates.Studio212TrialGateTests.test_studio_212_three_gate_fixtures_fail_closed_without_calls_or_writes"
-  ]
+  "kind": "not_behavior",
+  "reason": "Staged-build pilot gate fixtures were never wired into live builds and were removed during dead-code cleanup."
 }
