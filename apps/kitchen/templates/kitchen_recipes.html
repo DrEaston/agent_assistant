@@ -36,7 +36,7 @@
         </div>
       </article>
       {% else %}
-      <p class="empty">No recipes yet. <a href="/apps/recipes/import">Add some from photos</a>.</p>
+      {% include "kitchen_empty_cookbook.html" %}
       {% endfor %}
       <p class="empty" id="recipe-none" hidden>No recipes match.</p>
     </div>
