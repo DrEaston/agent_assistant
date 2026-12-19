@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from core import persona
+from core.model_markdown import sanitize
 
 from . import agent
 from .pages import open_page_tool
@@ -194,4 +195,4 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
         reply = agent.run(system, messages, tools, call_tool, effort="medium" if room else "low", model_call=model_call)
     finally:
         REQUEST.reset(token)
-    return {"reply": (reply or "Done.")[:reply_chars], "do": state["do"]}
+    return {"reply": sanitize(reply or "Done.")[:reply_chars], "do": state["do"]}

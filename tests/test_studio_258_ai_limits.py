@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from datetime import date as real_date
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +11,8 @@ from database import Database, reset_current_user_id, set_current_user_id
 
 class Studio258AILimitTests(unittest.TestCase):
     def setUp(self):
+        self.limit_env = patch.dict(os.environ, {ai_usage.GLOBAL_LIMIT_ENV: "1000"})
+        self.limit_env.start()
         self.tmp = tempfile.TemporaryDirectory()
         self.db = Database(str(Path(self.tmp.name) / "test.db"))
         self.db.init()
@@ -22,6 +24,7 @@ class Studio258AILimitTests(unittest.TestCase):
         ai_usage.configure(self.db)
 
     def tearDown(self):
+        self.limit_env.stop()
         ai_usage.configure(None)
         if self.db.conn:
             self.db.conn.close()
@@ -38,11 +41,7 @@ class Studio258AILimitTests(unittest.TestCase):
             with self.assertRaisesRegex(ai_usage.DailyAILimitReached, "tomorrow"):
                 ai_usage.check()
 
-            class Tomorrow(real_date):
-                @classmethod
-                def today(cls):
-                    return real_date(2099, 1, 2)
-            with patch.object(ai_usage, "date", Tomorrow):
+            with patch.object(ai_usage, "_today", return_value="2099-01-02"):
                 ai_usage.check()
         finally:
             reset_current_user_id(token)
