@@ -49,6 +49,7 @@ def for_you(request):
     from .store import refresh
 
     refresh(get_current_user_id())
+    store().reconcile_open(get_current_user_id())
     return store().for_you(get_current_user_id(), admin=bool(_state["is_admin"](request)))
 
 
@@ -126,6 +127,7 @@ def notify_tick(request: Request):
 
 def run_tick():
     """Every person with push on: the apps' ticks, then the pushes that are due."""
+    store().reconcile_open()
     for app, fn in clock_ticks():
         try:
             fn()
