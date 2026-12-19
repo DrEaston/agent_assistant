@@ -65,7 +65,7 @@ class Studio204AcademyTests(unittest.TestCase):
         campaign = connector.create_campaign({"project_id": project_id, "title": "Porsche pilot"})["campaign"]
         args = {"campaign_id": campaign["id"], "research_task_id": 7, "skill_key": "feedback",
                 "title": "Feedback", "goal": "Explain feedback", "lesson": "Read a synthetic trace.",
-                "challenge": "Explain the response.", "simulation": "Use the supplied synthetic trace.",
+                "challenge": "Explain the response.", "simulation": "Synthetic input: t=0 command=0 output=0; t=1 command=10 output=4. Explain the error, likely response, and next safe observation.",
                 "worker_id": "researcher"}
         with self.assertRaisesRegex(Exception, "has not passed independent review"):
             connector.propose_quest(args)
@@ -100,7 +100,7 @@ class Studio204AcademyTests(unittest.TestCase):
         campaign = connector.create_campaign({"project_id": project_id, "title": "Porsche pilot"})["campaign"]
         args = {"campaign_id": campaign["id"], "skill_key": "feedback", "title": "Feedback",
                 "goal": "Explain feedback", "lesson": "Read a synthetic trace.",
-                "challenge": "Explain the response.", "simulation": "Use the supplied synthetic trace.",
+                "challenge": "Explain the response.", "simulation": "Synthetic input: t=0 command=0 output=0; t=1 command=10 output=4. Explain the error, likely response, and next safe observation.",
                 "sources": ["https://example.test/control"], "worker_id": "teacher"}
         proposed = connector.propose_quest(args)
         self.assertEqual("proposed", proposed["quest"]["disposition"])
@@ -108,7 +108,7 @@ class Studio204AcademyTests(unittest.TestCase):
         queue = connector.read_review_queue({"campaign_id": campaign["id"]})
         self.assertEqual([proposed["quest"]["id"]], [quest["id"] for quest in queue["quests"]])
         self.assertEqual(["https://example.test/control"], queue["quests"][0]["sources"])
-        self.assertEqual("Use the supplied synthetic trace.", queue["quests"][0]["simulation"])
+        self.assertIn("t=1 command=10", queue["quests"][0]["simulation"])
         with self.assertRaisesRegex(Exception, "different reviewer"):
             connector.review_quest({"campaign_id": campaign["id"], "quest_id": proposed["quest"]["id"],
                                     "worker_id": "teacher"})
@@ -136,3 +136,58 @@ class Studio204AcademyTests(unittest.TestCase):
         self.assertNotIn("independent research", quest.description.lower())
         review_queue = connector.tools().tools["academy_quest_review_queue"]
         self.assertTrue(review_queue.read_only)
+
+    def test_studio_204_campaign_read_serializes_accepted_quest_content(self):
+        quest = self.store.propose_quest(self.first["id"], {
+            "id": "serialized", "review_status": "accepted", "lesson": "Lesson",
+            "challenge": "Challenge", "simulation": "Synthetic input: t=0, command=0, output=0.\n"
+            "At t=1, command=10 and output=4. Explain the error and the next safe observation.",
+            "sources": ["https://example.test/control"]}, "teacher")
+        self.store.review_quest(quest["id"], "reviewer")
+        skill = self.store.campaign(1, self.campaign["id"])["skills"][0]
+        self.assertIsInstance(skill["quest"], dict)
+        self.assertEqual("Lesson", skill["quest"]["lesson"])
+        self.assertEqual(["https://example.test/control"], skill["quest"]["sources"])
+        self.assertEqual([], skill["prerequisites"])
+
+    def test_studio_204_connector_rejects_instruction_only_simulation(self):
+        self.db.create_user("academy-simulation@example.test", "Academy", "test-hash", role="admin")
+        user = self.db.get_user_by_email("academy-simulation@example.test")
+        self.user_token = set_current_user_id(user["id"])
+        project_id = self.db.add_project("Porsche")
+        connector.configure(self.db, None)
+        campaign = connector.create_campaign({"project_id": project_id, "title": "Porsche pilot"})["campaign"]
+        args = {"campaign_id": campaign["id"], "skill_key": "feedback", "title": "Feedback",
+                "goal": "Explain feedback", "lesson": "Lesson", "challenge": "Challenge",
+                "simulation": "Use the supplied synthetic trace.", "worker_id": "teacher"}
+        with self.assertRaisesRegex(Exception, "complete synthetic exercise"):
+            connector.propose_quest(args)
+
+    def test_studio_204_independent_evidence_queue_and_assessment(self):
+        self.db.create_user("academy-review@example.test", "Academy", "test-hash", role="admin")
+        user = self.db.get_user_by_email("academy-review@example.test")
+        self.user_token = set_current_user_id(user["id"])
+        project_id = self.db.add_project("Porsche")
+        connector.configure(self.db, None)
+        campaign = connector.create_campaign({"project_id": project_id, "title": "Porsche pilot"})["campaign"]
+        skill = self.store.add_skill(campaign["id"], "feedback", "Feedback", "Explain feedback")
+        evidence_id = self.store.record_evidence(skill["id"], "learner", str(user["id"]),
+                                                 "challenge", "The output lags the command.")
+        queue = connector.read_evidence_queue({"campaign_id": campaign["id"]})
+        self.assertEqual([evidence_id], [item["evidence_id"] for item in queue["evidence"]])
+        result = connector.assess_evidence({
+            "campaign_id": campaign["id"], "evidence_id": evidence_id, "worker_id": "independent-reviewer",
+            "mastery": 2, "reason": "Explains the observed error independently.",
+            "rubric_results": {"observes_error": True}, "misconceptions": ["No stopping rule"],
+            "review_on": "2027-01-15"})
+        self.assertEqual((2, 10), (result["mastery"], result["xp"]))
+        self.assertEqual([], connector.read_evidence_queue({"campaign_id": campaign["id"]})["evidence"])
+        with self.assertRaisesRegex(Exception, "already been assessed"):
+            connector.assess_evidence({"campaign_id": campaign["id"], "evidence_id": evidence_id,
+                                       "worker_id": "another-reviewer", "mastery": 3, "reason": "Again"})
+
+    def test_studio_204_evidence_tools_are_scoped_and_review_only(self):
+        academy_tools = connector.tools().tools
+        self.assertTrue(academy_tools["academy_evidence_review_queue"].read_only)
+        self.assertIn("rubric_results", academy_tools["academy_evidence_assess"].params)
+        self.assertNotIn("answer", academy_tools["academy_evidence_assess"].params)

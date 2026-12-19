@@ -52,7 +52,7 @@ def propose_quest(args):
     campaign = _campaign(args.get("campaign_id"))
     sources = list(args.get("sources") or [])
     finding_id = f"direct-{args.get('skill_key') or 'quest'}"
-    finding_version = 1
+    finding_version = whole_number(args.get("quest_version") or 1, "quest_version")
     if _state["research"] is not None and args.get("research_task_id") is not None:
         task_id = whole_number(args.get("research_task_id"), "research_task_id")
         research = _state["research"].read(task_id)
@@ -68,13 +68,16 @@ def propose_quest(args):
     prerequisites = args.get("prerequisites") or []
     if not isinstance(prerequisites, list):
         raise ToolError("prerequisites should be a list of skill keys.")
+    simulation = (args.get("simulation") or "").strip()
+    if len(simulation) < 100:
+        raise ToolError("simulation must contain a complete synthetic exercise with its inputs and learner task, not only an instruction.")
     store = _store()
     skill = store.add_skill(campaign["id"], args.get("skill_key") or "", args.get("title") or "",
                             args.get("goal") or "", prerequisites, args.get("target_mastery") or 2,
                             bool(args.get("safety")), args.get("rubric_version") or "1")
     reviewed = {"id": finding_id, "version": finding_version,
                 "review_status": "accepted", "lesson": args.get("lesson") or "",
-                "challenge": args.get("challenge") or "", "simulation": args.get("simulation") or "",
+                "challenge": args.get("challenge") or "", "simulation": simulation,
                 "sources": sources}
     try:
         quest = store.propose_quest(skill["id"], reviewed, args.get("worker_id") or "")
@@ -109,6 +112,33 @@ def record_agent_work(args):
             "message": "Recorded as agent work; it cannot award learner mastery or XP."}
 
 
+def read_evidence_queue(args):
+    campaign = _campaign(args.get("campaign_id"))
+    return {"campaign_id": campaign["id"], "evidence": _store().evidence_review_queue(campaign["id"])}
+
+
+def assess_evidence(args):
+    campaign = _campaign(args.get("campaign_id"))
+    evidence_id = whole_number(args.get("evidence_id"), "evidence_id")
+    row = _store()._conn().execute(
+        "SELECT e.id FROM academy_evidence e JOIN academy_skills s ON s.id=e.skill_id "
+        "WHERE e.id=? AND s.campaign_id=?", (evidence_id, campaign["id"])).fetchone()
+    if not row:
+        raise ToolError("That learner evidence wasn't found in this campaign.")
+    rubric_results = args.get("rubric_results") or {}
+    misconceptions = args.get("misconceptions") or []
+    if not isinstance(rubric_results, dict) or not isinstance(misconceptions, list):
+        raise ToolError("rubric_results must be an object and misconceptions must be a list.")
+    try:
+        result = _store().assess(
+            evidence_id, args.get("worker_id") or "", whole_number(args.get("mastery"), "mastery"),
+            args.get("reason") or "", rubric_results=rubric_results, misconceptions=misconceptions,
+            review_on=args.get("review_on") or "")
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    return {"campaign_id": campaign["id"], "evidence_id": evidence_id, **result}
+
+
 def tools():
     campaign_id = {"type": "integer", "description": "From academy_campaign_create or academy_campaign_read."}
     worker = {"type": "string", "description": "The agent worker id, retained for provenance."}
@@ -131,6 +161,7 @@ def tools():
                              "goal": {"type": "string"}, "prerequisites": {"type": "array", "items": {"type": "string"}},
                              "target_mastery": {"type": "integer", "minimum": 1, "maximum": 4},
                              "safety": {"type": "boolean"}, "rubric_version": {"type": "string"},
+                             "quest_version": {"type": "integer", "minimum": 1},
                              "lesson": {"type": "string"}, "challenge": {"type": "string"},
                              "simulation": {"type": "string"},
                              "sources": {"type": "array", "items": {"type": "string"}}, "worker_id": worker},
@@ -139,6 +170,17 @@ def tools():
              "A different worker accepts or rejects a proposed quest after technical and safety review.", review_quest,
              {"campaign_id": campaign_id, "quest_id": {"type": "integer"}, "worker_id": worker,
               "accepted": {"type": "boolean"}}, ("campaign_id", "quest_id", "worker_id")),
+        Tool("academy_evidence_review_queue", "Read learner evidence awaiting review",
+             "Read submitted learner evidence with the accepted lesson, exercise, rubric version and sources for independent assessment.",
+             read_evidence_queue, {"campaign_id": campaign_id}, ("campaign_id",), read_only=True),
+        Tool("academy_evidence_assess", "Assess learner evidence",
+             "Independently assess existing learner-submitted evidence. This cannot submit or invent learner evidence.",
+             assess_evidence, {"campaign_id": campaign_id, "evidence_id": {"type": "integer"},
+                               "worker_id": worker, "mastery": {"type": "integer", "minimum": 0, "maximum": 4},
+                               "reason": {"type": "string"}, "rubric_results": {"type": "object"},
+                               "misconceptions": {"type": "array", "items": {"type": "string"}},
+                               "review_on": {"type": "string"}},
+             ("campaign_id", "evidence_id", "worker_id", "mastery", "reason")),
         Tool("academy_agent_work_record", "Record related agent work",
              "Record agent-completed project work separately. It can never change learner mastery or earn learner XP.",
              record_agent_work, {"campaign_id": campaign_id, "skill_id": {"type": "integer"},

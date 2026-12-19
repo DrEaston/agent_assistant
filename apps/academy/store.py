@@ -97,11 +97,15 @@ class AcademyStore:
 
     def assess(self, evidence_id, assessor, level, reason, rubric_results=None, misconceptions=(), review_on=""):
         conn = self._conn(); evidence = conn.execute("SELECT * FROM academy_evidence WHERE id=?", (evidence_id,)).fetchone()
+        if not evidence:
+            raise ValueError("That learner evidence was not found")
         skill = conn.execute("SELECT * FROM academy_skills WHERE id=?", (evidence["skill_id"],)).fetchone()
         if evidence["actor_type"] != "learner":
             raise ValueError("Agent work cannot award learner mastery or XP")
         if assessor == evidence["actor_id"]:
             raise ValueError("Mastery requires an independent assessor")
+        if evidence["assessor"]:
+            raise ValueError("That learner evidence has already been assessed")
         level = max(0, min(4, int(level))); old = skill["mastery"]
         xp_by_type = {"explanation": 5, "challenge": 10, "practical": 15, "review": 5}
         conn.execute("UPDATE academy_evidence SET assessor=?,rubric_results=?,misconceptions=? WHERE id=?",
@@ -113,6 +117,25 @@ class AcademyStore:
           (skill["id"], evidence_id, old, level, skill["rubric_version"], reason))
         if review_on: conn.execute("INSERT INTO academy_reviews(skill_id,evidence_id,suggested_on) VALUES(?,?,?)", (skill["id"], evidence_id, review_on))
         self.db._commit()
+        updated = conn.execute("SELECT mastery,xp FROM academy_skills WHERE id=?", (skill["id"],)).fetchone()
+        return dict(updated)
+
+    def evidence_review_queue(self, campaign_id):
+        rows = self._conn().execute("""SELECT e.id AS evidence_id, e.evidence_type, e.answer, e.hints,
+          e.created_at, s.id AS skill_id, s.skill_key, s.title AS skill_title, s.goal,
+          s.target_mastery, s.safety, s.rubric_version, q.lesson, q.challenge, q.simulation, q.sources
+          FROM academy_evidence e
+          JOIN academy_skills s ON s.id=e.skill_id
+          LEFT JOIN academy_quests q ON q.id=(SELECT aq.id FROM academy_quests aq
+            WHERE aq.skill_id=s.id AND aq.disposition='accepted' ORDER BY aq.id DESC LIMIT 1)
+          WHERE s.campaign_id=? AND e.actor_type='learner' AND e.assessor=''
+          ORDER BY e.id""", (campaign_id,)).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["sources"] = json.loads(item["sources"] or "[]")
+            result.append(item)
+        return result
 
     def campaign(self, user_id, campaign_id):
         conn = self._conn(); campaign = conn.execute("SELECT * FROM academy_campaigns WHERE id=? AND user_id=?", (campaign_id, user_id)).fetchone()
@@ -122,8 +145,12 @@ class AcademyStore:
         mastered = {row["skill_key"]: row["mastery"] for row in rows}
         for row in rows:
             skill = dict(row); prerequisites = json.loads(skill["prerequisites"])
+            skill["prerequisites"] = prerequisites
             skill["available"] = all(mastered.get(key, 0) >= 2 for key in prerequisites)
-            skill["quest"] = conn.execute("SELECT * FROM academy_quests WHERE skill_id=? AND disposition='accepted' ORDER BY id DESC LIMIT 1", (skill["id"],)).fetchone()
+            quest = conn.execute("SELECT * FROM academy_quests WHERE skill_id=? AND disposition='accepted' ORDER BY id DESC LIMIT 1", (skill["id"],)).fetchone()
+            skill["quest"] = dict(quest) if quest else None
+            if skill["quest"]:
+                skill["quest"]["sources"] = json.loads(skill["quest"]["sources"])
             result["skills"].append(skill)
         result["coverage"] = sum(s["mastery"] >= s["target_mastery"] for s in result["skills"])
         return result
