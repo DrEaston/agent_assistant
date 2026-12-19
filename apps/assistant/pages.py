@@ -99,6 +99,12 @@ def reading_page(*, books, show, suggestions=()):
                   current="/apps/assistant/reading", page_url="/apps/assistant/reading")
 
 
+def diligence_page(*, trials, summary, starters, query="", error=""):
+    return render("assistant_diligence.html", title="CNS Diligence", trials=trials, summary=summary,
+                  starters=starters, query=query, error=error, current="/apps/assistant/diligence",
+                  page_url="/apps/assistant/diligence")
+
+
 def bookstore_page(*, checklist):
     return render("assistant_bookstore.html", title="At the bookstore", checklist=checklist,
                   checked=sum(1 for g in checklist if g["checked"]), current="/apps/assistant/reading",

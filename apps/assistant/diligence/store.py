@@ -83,3 +83,28 @@ class DiligenceStore:
         row = self._conn().execute("SELECT protocol_json FROM diligence_trials WHERE user_id = ? AND nct_id = ?",
                                    (self._user(), normalize_nct_id(nct_id))).fetchone()
         return hashlib.sha256(row["protocol_json"].encode()).hexdigest() if row else None
+
+    def overview(self):
+        """Owner-only watchlist rows plus calibration totals for the overview page."""
+        user_id = self._user()
+        rows = self._conn().execute("""
+            SELECT t.*, n.verdict, n.probability, l.probability AS locked_probability, l.locked_at,
+                   r.brier_score, r.resolved_at
+            FROM diligence_trials t
+            LEFT JOIN diligence_notes n ON n.user_id=t.user_id AND n.nct_id=t.nct_id
+            LEFT JOIN diligence_locks l ON l.id=(SELECT id FROM diligence_locks WHERE user_id=t.user_id AND nct_id=t.nct_id ORDER BY id DESC LIMIT 1)
+            LEFT JOIN diligence_resolutions r ON r.id=(SELECT id FROM diligence_resolutions WHERE user_id=t.user_id AND nct_id=t.nct_id ORDER BY id DESC LIMIT 1)
+            WHERE t.user_id=? AND t.archived=0 ORDER BY t.nct_id
+        """, (user_id,)).fetchall()
+        trials = []
+        for row in rows:
+            item = self._trial(row)
+            protocol = item["protocol"]
+            item["search_text"] = " ".join(str(protocol.get(key) or "") for key in
+                                               ("nct_id", "title", "sponsor", "status", "phase")).lower()
+            trials.append(item)
+        resolved = [item["brier_score"] for item in trials if item.get("brier_score") is not None]
+        memos = self._conn().execute("""SELECT COUNT(*) FROM diligence_notes WHERE user_id=? AND
+            (biology!='' OR design_stats!='' OR financial_context!='' OR falsification!='')""", (user_id,)).fetchone()[0]
+        return trials, {"memos": memos, "locked": sum(bool(item.get("locked_at")) for item in trials),
+                        "mean_brier": sum(resolved) / len(resolved) if resolved else None}

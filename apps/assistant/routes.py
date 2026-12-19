@@ -16,6 +16,8 @@ from core import now as core_now
 from database import get_current_user_id
 
 from . import board, calendar, clock, pages, project_builds, reading, repos
+from .diligence import adapter as diligence_adapter
+from .diligence.store import DiligenceStore
 
 router = APIRouter()
 _state = {"db": None, "board": None}
@@ -42,6 +44,10 @@ def repo_store():
 
 def _db():
     return _state["db"]
+
+
+def diligence_store():
+    return DiligenceStore(_db())
 
 
 def agents_away(user_id, builds=None):
@@ -227,6 +233,27 @@ def assistant_now_moved(rest: str = ""):
 @router.get("/apps/assistant/projects")
 def assistant_projects_page(request: Request):
     return pages.projects_page(projects=assistant_project_rows())
+
+
+@router.get("/apps/assistant/diligence")
+def assistant_diligence_page(request: Request, q: str = "", error: str = ""):
+    trials, summary = diligence_store().overview()
+    query = " ".join((q or "").split()).lower()[:100]
+    if query:
+        trials = [trial for trial in trials if query in trial["search_text"]]
+    saved = {trial["nct_id"] for trial in diligence_store().trials()}
+    starters = [{"nct_id": nct_id, "saved": nct_id in saved} for nct_id in diligence_adapter.STARTER_NCT_IDS]
+    return pages.diligence_page(trials=trials, summary=summary, starters=starters, query=q[:100], error=error[:200])
+
+
+@router.post("/apps/assistant/diligence/add")
+def assistant_diligence_add(nct_id: str = Form(...)):
+    try:
+        diligence_store().save_trial(diligence_adapter.fetch_trial(nct_id))
+    except diligence_adapter.TrialError as exc:
+        from urllib.parse import urlencode
+        return RedirectResponse(url="/apps/assistant/diligence?" + urlencode({"error": str(exc)}), status_code=303)
+    return RedirectResponse(url="/apps/assistant/diligence", status_code=303)
 
 
 @router.get("/apps/assistant/reading")
