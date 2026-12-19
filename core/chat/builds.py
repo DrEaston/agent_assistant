@@ -2335,12 +2335,14 @@ class Builds:
     def duration_samples(self, user_id, days=14):
         """Observed build minutes per runner over the last days: the only ground a forecast bar may stand on (Studio #209)."""
         rows = self._conn().execute(
-            "SELECT model, updated_at - created_at AS seconds FROM dieter_chat_builds "
+            "SELECT model, builder_lane, updated_at - created_at AS seconds FROM dieter_chat_builds "
             "WHERE user_id = ? AND status = 'replied' AND updated_at > ? AND updated_at - created_at BETWEEN 60 AND 14400",
             (int(user_id), time.time() - days * 86400)).fetchall()
-        samples = {"claude": [], "codex": []}
+        samples = {"claude": [], "codex": [], "antigravity": []}
         for row in rows:
-            samples["codex" if row["model"] == "codex" else "claude"].append(float(row["seconds"]) / 60)
+            runner = "antigravity" if row["builder_lane"] == lanes.ANTIGRAVITY else (
+                "codex" if row["model"] == "codex" else "claude")
+            samples[runner].append(float(row["seconds"]) / 60)
         return samples
 
     def _count(self, where, params):

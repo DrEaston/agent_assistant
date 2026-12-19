@@ -108,6 +108,15 @@ class TimelineTests(unittest.TestCase):
         self.builds._set(build, status="replied", created_at=ended - 600, updated_at=ended)
         self.assertEqual(self.builds.duration_estimates(1)["codex"], 10)
 
+    def test_studio_281_duration_samples_keep_antigravity_separate(self):
+        ended = time.time()
+        build = self._build("codex")
+        self.builds._set(build, status="replied", builder_lane="antigravity",
+                         created_at=ended - 600, updated_at=ended)
+        samples = self.builds.duration_samples(1)
+        self.assertAlmostEqual(samples["antigravity"][0], 10.0, places=1)
+        self.assertEqual(samples["codex"], [])
+
     def test_studio_181_timeline_identifies_each_builder_once(self):
         duet = self._build("claude")
         code = self._build("claude")
@@ -372,10 +381,15 @@ class TimelineSwipeTests(unittest.TestCase):
     def test_studio_181_every_builder_has_one_named_row(self):
         from pathlib import Path
         js = (Path(__file__).resolve().parents[1] / "core/ui/static/dieter-timeline.js").read_text()
-        self.assertIn('[["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"]]', js)
+        self.assertIn('[["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["antigravity", "Antigravity"]]', js)
         self.assertIn("if (!groups.has(key)) groups.set(key", js)
         self.assertIn('lane.key.startsWith("codex")', js)
         self.assertNotIn("build.stack", js)
+
+    def test_studio_281_antigravity_has_a_named_history_lane(self):
+        from pathlib import Path
+        js = (Path(__file__).resolve().parents[1] / "core/ui/static/dieter-timeline.js").read_text()
+        self.assertIn('["antigravity", "Antigravity"]', js)
 
     def test_studio_182_released_has_its_own_colour_and_key(self):
         from pathlib import Path

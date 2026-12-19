@@ -162,7 +162,10 @@ def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away
 
     claude_running = sum(1 for r in running if r.get("runner") == "Claude")
     backlog = core_backlog.build(list(reports), running_reports, duration_samples,
-                                 {"claude": max(3 - claude_running, 0), "codex": 1 if not any(r.get("runner") == "Codex" for r in running) else 0}, waits)
+                                 {"claude": max(3 - claude_running, 0),
+                                  "codex": 1 if not any(r.get("runner") == "Codex" for r in running) else 0,
+                                  # Pull-only Antigravity has no worker-presence signal, so its forecast is unknown.
+                                  "antigravity": None}, waits)
     return {"running": running, "projection": projection, "backlog": backlog, "needs": needs, "needs_summary": _minutes_text(needs) if needs else "",
             "ready": ready, "runs": list(runs), "pulls": [dict(p) for p in pulls],
             "away": [dict(a) for a in away], "done": done}
