@@ -148,6 +148,111 @@ class RouteTests(unittest.TestCase):
         with patch("apps.assistant.routes.diligence_adapter.fetch_trial", side_effect=adapter.TrialError("offline")):
             self.assertIn("offline", self.client.post("/apps/assistant/diligence/add", data={"nct_id": "NCT87654321"}).text)
 
+    def test_reader_notes_labels_and_runway_persist(self):
+        with patch("apps.assistant.routes.diligence_adapter.fetch_trial",
+                   return_value=adapter.normalize_trial(payload("NCT11112222"))):
+            self.client.post("/apps/assistant/diligence/add", data={"nct_id": "NCT11112222"})
+        self.assertIn("/apps/assistant/diligence/NCT11112222", self.client.get("/apps/assistant/diligence").text)
+        page = self.client.get("/apps/assistant/diligence/nct11112222").text
+        for text in ("Full title", "Primary measure", "Example drug (DRUG)", "Runway appears when", "Not investment advice",
+                     "https://clinicaltrials.gov/study/NCT11112222", 'rel="noopener noreferrer"'):
+            self.assertIn(text, page)
+        self.assertNotIn("style=", page)
+        saved = self.client.post("/apps/assistant/diligence/NCT11112222/notes", data={
+            "biology": "Bio note", "design_stats": "Stats note", "financial_context": "Money note",
+            "falsification": "Kill criteria", "cash_m": "120", "quarterly_burn_m": "30"})
+        for text in ("Bio note", "Stats note", "Money note", "Kill criteria", "Saved.", "12.0"):
+            self.assertIn(text, saved.text)
+        labels = self.client.post("/apps/assistant/diligence/NCT11112222/labels",
+                                  data={"ticker": "abc", "mechanism": "  Test   mechanism "})
+        self.assertIn("ABC", labels.text)
+        self.assertIn("Test mechanism", labels.text)
+        self.assertIn("Test mechanism", self.client.get("/apps/assistant/diligence").text)
+        self.assertIn("1</strong><span class=\"small muted\">Memos logged", self.client.get("/apps/assistant/diligence").text)
+
+    def test_reader_rejects_bad_input_and_unknown_trials(self):
+        self.assertEqual(self.client.get("/apps/assistant/diligence/NCT99990000").status_code, 404)
+        self.assertEqual(self.client.get("/apps/assistant/diligence/not-an-id").status_code, 404)
+        self.assertEqual(self.client.post("/apps/assistant/diligence/NCT99990000/notes", data={}).status_code, 404)
+        with patch("apps.assistant.routes.diligence_adapter.fetch_trial",
+                   return_value=adapter.normalize_trial(payload("NCT33334444"))):
+            self.client.post("/apps/assistant/diligence/add", data={"nct_id": "NCT33334444"})
+        bad = self.client.post("/apps/assistant/diligence/NCT33334444/notes", data={"cash_m": "lots"})
+        self.assertIn("Cash must be a number", bad.text)
+        bad = self.client.post("/apps/assistant/diligence/NCT33334444/labels", data={"ticker": "<script>"})
+        self.assertIn("A ticker is up to 10", bad.text)
+
+
+class ReaderStoreTests(unittest.TestCase):
+    def setUp(self):
+        fd, self.path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        self.db = Database(self.path)
+        self.store = DiligenceStore(self.db)
+
+    def tearDown(self):
+        if self.db.conn:
+            self.db.conn.close()
+        os.unlink(self.path)
+
+    def test_runway_uses_cash_over_quarterly_burn_times_three(self):
+        self.assertEqual(adapter.runway_months(100, 50), 6)
+        self.assertEqual(adapter.runway_months(0, 10), 0)
+        for cash, burn in ((None, 10), (100, None), (100, 0), (100, -5)):
+            self.assertIsNone(adapter.runway_months(cash, burn))
+
+    def test_research_links_are_the_four_approved_encoded_links(self):
+        trial = adapter.normalize_trial(payload())
+        trial["sponsor"] = "A&B <Bio> Inc"
+        links = adapter.research_links(trial)
+        self.assertEqual(len(links), 4)
+        self.assertTrue(all(link["url"].startswith(("https://clinicaltrials.gov/", "https://pubmed.ncbi.nlm.nih.gov/",
+                                                    "https://www.sec.gov/")) for link in links))
+        self.assertIn("A%26B%20%3CBio%3E%20Inc", links[3]["url"])
+        self.assertIn("Example+drug+Condition+A", links[2]["url"])
+
+    def test_notes_save_per_owner_without_touching_draft_or_locks(self):
+        token = set_current_user_id(21)
+        try:
+            self.store.save_trial(adapter.normalize_trial(payload()))
+            self.db.connect().execute("INSERT INTO diligence_notes (user_id,nct_id,verdict,probability,thesis) "
+                                      "VALUES (21,'NCT12345678','Strong',65,'Draft thesis')")
+            self.db.connect().execute("INSERT INTO diligence_locks (user_id,nct_id,verdict,probability,protocol_hash) "
+                                      "VALUES (21,'NCT12345678','Strong',65,'hash')")
+            self.db._commit()
+            saved = self.store.save_notes("NCT12345678", biology=" Bio ", cash_m="1,200.5", quarterly_burn_m="")
+            self.assertEqual((saved["biology"], saved["cash_m"], saved["quarterly_burn_m"]), ("Bio", 1200.5, None))
+            row = self.db.connect().execute("SELECT verdict, probability, thesis FROM diligence_notes").fetchone()
+            self.assertEqual(tuple(row), ("Strong", 65, "Draft thesis"))
+            self.assertEqual(self.db.connect().execute("SELECT COUNT(*) FROM diligence_locks").fetchone()[0], 1)
+            self.assertEqual(len(self.store.save_notes("NCT12345678", biology="x" * 20000)["biology"]), 10000)
+            for bad in ("-1", "nan", "inf", "abc"):
+                with self.subTest(bad=bad), self.assertRaises(adapter.TrialError):
+                    self.store.save_notes("NCT12345678", cash_m=bad)
+        finally:
+            reset_current_user_id(token)
+        token = set_current_user_id(22)
+        try:
+            self.assertEqual(self.store.notes("NCT12345678")["biology"], "")
+            with self.assertRaises(adapter.TrialError):
+                self.store.save_notes("NCT12345678", biology="intrusion")
+            with self.assertRaises(adapter.TrialError):
+                self.store.save_labels("NCT12345678", ticker="XYZ")
+        finally:
+            reset_current_user_id(token)
+
+    def test_labels_are_normalized_and_validated(self):
+        token = set_current_user_id(21)
+        try:
+            self.store.save_trial(adapter.normalize_trial(payload()))
+            trial = self.store.save_labels("NCT12345678", " brk.b ", "  GLP-1   agonist ")
+            self.assertEqual((trial["ticker"], trial["mechanism"]), ("BRK.B", "GLP-1 agonist"))
+            self.assertEqual(self.store.save_labels("NCT12345678", "", "")["ticker"], "")
+            with self.assertRaises(adapter.TrialError):
+                self.store.save_labels("NCT12345678", "TOO-LONG-TICKER")
+        finally:
+            reset_current_user_id(token)
+
 
 if __name__ == "__main__":
     unittest.main()

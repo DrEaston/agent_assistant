@@ -99,6 +99,13 @@ def reading_page(*, books, show, suggestions=()):
                   current="/apps/assistant/reading", page_url="/apps/assistant/reading")
 
 
+def diligence_reader_page(*, trial, notes, runway, links, error="", saved=""):
+    return render("assistant_diligence_reader.html", title=trial["protocol"].get("title") or trial["nct_id"],
+                  trial=trial, p=trial["protocol"], notes=notes, runway=runway, links=links, error=error,
+                  saved=saved, current="/apps/assistant/diligence",
+                  page_url=f"/apps/assistant/diligence/{trial['nct_id']}")
+
+
 def diligence_page(*, trials, summary, starters, query="", error=""):
     return render("assistant_diligence.html", title="CNS Diligence", trials=trials, summary=summary,
                   starters=starters, query=query, error=error, current="/apps/assistant/diligence",

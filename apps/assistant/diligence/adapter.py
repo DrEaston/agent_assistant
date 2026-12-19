@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import quote, quote_plus
 
 from core import safe_fetch
 
@@ -97,3 +98,26 @@ def fetch_trial(nct_id, fetch=safe_fetch.fetch):
     if not isinstance(payload, dict):
         raise TrialError("ClinicalTrials.gov returned an incomplete study.")
     return normalize_trial(payload, nct_id)
+
+
+def research_links(trial):
+    """Four public research links built from a validated NCT ID or URL-encoded search terms; never fetched."""
+    nct_id = normalize_nct_id(trial.get("nct_id"))
+    drug = _text((trial.get("interventions") or [""])[0]).split(" (")[0]
+    condition = _text((trial.get("conditions") or [""])[0])
+    sponsor = _text(trial.get("sponsor"))
+    pubmed_terms = " ".join(part for part in (drug, condition) if part) or nct_id
+    return [
+        {"label": "ClinicalTrials.gov record", "url": f"https://clinicaltrials.gov/study/{nct_id}"},
+        {"label": "PubMed: this trial", "url": f"https://pubmed.ncbi.nlm.nih.gov/?term={quote_plus(nct_id)}"},
+        {"label": "PubMed: drug and condition",
+         "url": f"https://pubmed.ncbi.nlm.nih.gov/?term={quote_plus(pubmed_terms)}"},
+        {"label": "SEC filings: sponsor", "url": "https://www.sec.gov/edgar/search/#/q=" + quote(sponsor or nct_id, safe="")},
+    ]
+
+
+def runway_months(cash_m, quarterly_burn_m):
+    """Months of cash at the current burn: cash / quarterly burn * 3; None unless burn is positive."""
+    if cash_m is None or quarterly_burn_m is None or quarterly_burn_m <= 0 or cash_m < 0:
+        return None
+    return cash_m / quarterly_burn_m * 3

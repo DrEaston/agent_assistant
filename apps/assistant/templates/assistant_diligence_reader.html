@@ -1,0 +1,41 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}{{ p.title or trial.nct_id }}{% endblock %}
+{% block content %}
+{% call ui.page_header(trial.nct_id, crumbs=(("Assistant", "/apps/assistant"), ("CNS Diligence", "/apps/assistant/diligence")), sub=p.title or "Untitled study") %}{% endcall %}
+<main class="wrap">
+  {% if error %}<div class="notice warn" role="alert">{{ error }}</div>{% endif %}
+  {% if saved %}{% call ui.banner("ok") %}Saved.{% endcall %}{% endif %}
+  {% call ui.section("Protocol") %}
+  <div class="card stack">
+    <div><strong>{{ p.sponsor or "Sponsor not listed" }}</strong>{% if trial.ticker %} · {{ trial.ticker }}{% endif %}</div>
+    {% if p.official_title %}<div class="small muted">{{ p.official_title }}</div>{% endif %}
+    <div class="small muted">{{ p.status or "Status not listed" }} · {{ p.phase or "Phase not listed" }}{% if p.enrollment %} · N={{ p.enrollment }}{% endif %} · Primary completion {{ p.primary_completion or "not listed" }}</div>
+    {% for heading, items in (("Conditions", p.conditions), ("Interventions", p.interventions), ("Arms", p.arms), ("Primary endpoints", p.primary_endpoints), ("Secondary endpoints", p.secondary_endpoints)) %}
+    <div><div class="small muted">{{ heading }}</div>{% if items %}<ul>{% for item in items %}<li>{{ item }}</li>{% endfor %}</ul>{% else %}<div>Not listed</div>{% endif %}</div>
+    {% endfor %}
+    <div class="small muted">Public data from ClinicalTrials.gov{% if trial.source_updated %}, first posted {{ trial.source_updated }}{% endif %}; fetched {{ trial.fetched_at }}.</div>
+  </div>{% endcall %}
+  {% call ui.section("Research links") %}
+  <div class="card flush">{% for link in links %}<a class="link-row" href="{{ link.url }}" target="_blank" rel="noopener noreferrer">{{ link.label }}</a>{% endfor %}</div>
+  {% endcall %}
+  {% call ui.section("Ticker and mechanism") %}
+  <form method="post" action="/apps/assistant/diligence/{{ trial.nct_id }}/labels" class="card stack">
+    {{ ui.field("Ticker", "ticker", value=trial.ticker, maxlength=10, placeholder="Optional") }}
+    {{ ui.field("Mechanism", "mechanism", value=trial.mechanism, maxlength=160, placeholder="For example, an agonist or an antibody") }}
+    <button type="submit">Save ticker and mechanism</button>
+  </form>{% endcall %}
+  {% call ui.section("Notes and financial inputs") %}
+  <form method="post" action="/apps/assistant/diligence/{{ trial.nct_id }}/notes" class="card stack">
+    <div class="field"><label for="biology">Biology</label><textarea id="biology" name="biology" maxlength="10000">{{ notes.biology }}</textarea></div>
+    <div class="field"><label for="design_stats">Design and statistics</label><textarea id="design_stats" name="design_stats" maxlength="10000">{{ notes.design_stats }}</textarea></div>
+    <div class="field"><label for="financial_context">Financial context</label><textarea id="financial_context" name="financial_context" maxlength="10000">{{ notes.financial_context }}</textarea></div>
+    <div class="field"><label for="falsification">What would prove this wrong</label><textarea id="falsification" name="falsification" maxlength="10000">{{ notes.falsification }}</textarea></div>
+    {{ ui.field("Cash ($M, optional)", "cash_m", value=(notes.cash_m if notes.cash_m is not none else ""), type="text", maxlength=20) }}
+    {{ ui.field("Quarterly burn ($M, optional)", "quarterly_burn_m", value=(notes.quarterly_burn_m if notes.quarterly_burn_m is not none else ""), type="text", maxlength=20) }}
+    <div class="small muted" id="runway">{% if runway is not none %}Runway: <strong class="tabular-nums">{{ "%.1f"|format(runway) }}</strong> months at the current burn.{% else %}Runway appears when quarterly burn is above zero.{% endif %}</div>
+    <button type="submit" class="primary">Save notes</button>
+  </form>{% endcall %}
+  <p class="small muted">Public information for a paper diligence exercise. Not investment advice.</p>
+</main>
+{% endblock %}
