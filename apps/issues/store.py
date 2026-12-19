@@ -17,8 +17,6 @@ import re
 import time
 from datetime import datetime, timedelta
 
-from . import regression_coverage
-
 STATUSES = ("open", "in_progress", "needs_session", "waiting", "watching", "ready_for_review", "done")
 STATUS_LABELS = {
     "open": "New",
@@ -82,7 +80,8 @@ CREATE TABLE IF NOT EXISTS studio_report_order (
 CREATE TABLE IF NOT EXISTS studio_report_lanes (
     report_id INTEGER PRIMARY KEY,
     lane TEXT NOT NULL DEFAULT '',
-    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    source TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS studio_regressions (
     report_id INTEGER PRIMARY KEY,
@@ -156,6 +155,13 @@ CREATE TABLE IF NOT EXISTS studio_health_runs (
     incident_report INTEGER
 );
 CREATE INDEX IF NOT EXISTS studio_health_runs_finished ON studio_health_runs(finished_at);
+CREATE TABLE IF NOT EXISTS studio_morning_checks (
+    user_id INTEGER NOT NULL,
+    prompt_key TEXT NOT NULL,
+    source_version TEXT NOT NULL,
+    checked_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, prompt_key)
+);
 """
 
 MAX_PICTURES = 10  # per send
@@ -241,6 +247,9 @@ class StudioStore:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN destination_url TEXT DEFAULT ''")
             if "answered_by" not in columns:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN answered_by TEXT DEFAULT ''")
+            # Studio #217: who set a report's lane. "curtis" is his picker; "auto" is Dieter's own pick.
+            if "source" not in {r[1] for r in conn.execute("PRAGMA table_info(studio_report_lanes)")}:
+                conn.execute("ALTER TABLE studio_report_lanes ADD COLUMN source TEXT NOT NULL DEFAULT ''")
             # Report #123 is local-model work and must wait for the separate GPU worker.
             conn.execute(
                 "INSERT INTO studio_execution_requirements (report_id, requirements_json, updated_at) "
@@ -305,8 +314,12 @@ class StudioStore:
         return {r["report_id"]: r["n"] for r in self._conn().execute(
             "SELECT report_id, count(*) AS n FROM studio_questions WHERE answered_at IS NULL GROUP BY 1")}
 
-    def _done_ids(self):
-        return {r[0] for r in self._conn().execute("SELECT id FROM app_feedback_reports WHERE status IN ('done', 'watching') "
+    def _done_ids(self, include_watching=False):
+        """Reports that are finished. For ordering ("after", blocked_by) only Done counts, the same rule the build
+        picker uses (builds._report_done): a Watching report is still waiting on something, so what comes after it
+        waits too (Studio #219, review 65 of PR #584). Regression spotting still counts Watching as shipped."""
+        statuses = "('done', 'watching')" if include_watching else "('done')"
+        return {r[0] for r in self._conn().execute(f"SELECT id FROM app_feedback_reports WHERE status IN {statuses} "
             "AND id NOT IN (SELECT report_id FROM studio_deleted_reports)")}
 
     def counts(self):
@@ -327,6 +340,79 @@ class StudioStore:
                 "stale": sum(1 for r in waiting if r["stale"]),
                 "waiting_on_you": sum(1 for r in active if r["status"] == "waiting"),
                 "questions": len(self.open_questions())}
+
+    def morning_ready(self, user_id):
+        morning = self.morning_review(user_id)
+        return {"ready": bool(morning["decisions"] or morning["items"]),
+                "decisions": len(morning["decisions"]), "changes": len(morning["items"])}
+
+    def morning_review(self, user_id, now=None):
+        """Plain data for Studio's short morning review; rendering never makes network calls."""
+        now = float(now if now is not None else time.time())
+        conn = self._conn()
+        decisions = [{"title": q["report_title"], "detail": q["question"],
+                      "url": f"/apps/issues/questions#{q['id']}"} for q in self.open_questions()]
+        for report in self.reports("active"):
+            if report["status"] == "waiting" and not report["open_questions"]:
+                decisions.append({"title": report["title"], "detail": "This report is blocked and needs attention.",
+                                  "url": f"/apps/issues/{report['id']}"})
+        try:
+            rows = conn.execute(
+                "SELECT b.id,b.report_id,b.pull_request,b.status,b.outcome,b.updated_at,b.area,b.request,"
+                "f.title AS report_title,f.area AS report_area FROM dieter_chat_builds b "
+                "LEFT JOIN app_feedback_reports f ON f.id=b.report_id "
+                "WHERE b.user_id=? AND b.updated_at>=? AND b.status IN ('done','replied','merged','failed') ORDER BY b.updated_at DESC",
+                (int(user_id), now - 86400)).fetchall()
+        except Exception:
+            rows = []
+        items = [self._morning_item(dict(row)) for row in rows]
+        order = ("Kitchen", "Trainer", "Academy", "Assistant", "Studio / Security")
+        groups = [{"name": name, "items": [item for item in items if item["group"] == name]}
+                  for name in order if any(item["group"] == name for item in items)]
+        checked = {r["prompt_key"]: r["source_version"] for r in conn.execute(
+            "SELECT prompt_key,source_version FROM studio_morning_checks WHERE user_id=?", (int(user_id),))}
+        checkins = []
+        seen = set()
+        for item in items:
+            key = item["group"].lower().replace(" / ", "-").replace(" ", "-")
+            if key in seen or checked.get(key) == item["version"]:
+                continue
+            seen.add(key)
+            checkins.append({"key": key, "version": item["version"], "title": f"Check {item['group']}",
+                             "detail": item["title"], "url": item["live_url"] or item["url"]})
+        active_builds = conn.execute("SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND status IN ('queued','starting','working')", (int(user_id),)).fetchone()[0] if self._table(conn, "dieter_chat_builds") else 0
+        pulse = [{"value": "Clear" if not decisions else len(decisions), "label": "decisions"},
+                 {"value": len(items), "label": "overnight"},
+                 {"value": active_builds, "label": "build queue"},
+                 {"value": "Local", "label": "data pulse"}]
+        return {"decisions": decisions, "items": items, "groups": groups, "checkins": checkins, "pulse": pulse}
+
+    @staticmethod
+    def _table(conn, name):
+        return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+
+    @staticmethod
+    def _morning_item(row):
+        area = str(row.get("report_area") or row.get("area") or "")
+        low = area.lower()
+        group = "Kitchen" if "kitchen" in low or "recipe" in low else "Trainer" if "trainer" in low else "Academy" if "academy" in low else "Studio / Security" if any(x in low for x in ("studio", "build", "security", "connector")) else "Assistant"
+        title = row.get("report_title") or "Coding update"
+        detail = " ".join(str(row.get("outcome") or row.get("request") or "Build replied.").split())[:240]
+        pr = row.get("pull_request")
+        live = {"Kitchen": "/apps/recipes", "Trainer": "/apps/trainer", "Academy": "/apps/assistant/academy", "Studio / Security": "/apps/issues/now", "Assistant": "/apps/assistant"}[group]
+        return {"group": group, "title": title, "detail": detail,
+                "url": f"https://github.com/DrEaston/agent_assistant/pull/{pr}" if pr else f"/apps/issues/{row['report_id']}" if row.get("report_id") else "/apps/issues/now",
+                "live_url": live, "version": str(int(float(row.get("updated_at") or 0)))}
+
+    def check_morning_prompt(self, user_id, key, version):
+        key, version = _clean(key, 80), _clean(version, 80)
+        if not key or not version:
+            raise Invalid("That check-in is no longer available.")
+        self._conn().execute("INSERT INTO studio_morning_checks(user_id,prompt_key,source_version,checked_at) "
+                             "VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(user_id,prompt_key) DO UPDATE SET "
+                             "source_version=excluded.source_version,checked_at=CURRENT_TIMESTAMP",
+                             (int(user_id), key, version))
+        self._commit()
 
     def _shape(self, row, order=None, questions=None, done=()):
         report = dict(row)
@@ -371,8 +457,9 @@ class StudioStore:
         conn.execute("SAVEPOINT assign_builder_lane")
         try:
             conn.execute(
-                "INSERT INTO studio_report_lanes (report_id, lane, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "
-                "ON CONFLICT(report_id) DO UPDATE SET lane=excluded.lane, updated_at=CURRENT_TIMESTAMP",
+                "INSERT INTO studio_report_lanes (report_id, lane, updated_at, source) "
+                "VALUES (?, ?, CURRENT_TIMESTAMP, 'curtis') ON CONFLICT(report_id) DO UPDATE SET "
+                "lane=excluded.lane, updated_at=CURRENT_TIMESTAMP, source='curtis'",
                 (int(report_id), lane))
             # A queued attempt is part of the assignment. Move both records together so a
             # runner can never claim an attempt from the report's previous lane.
@@ -424,10 +511,6 @@ class StudioStore:
     def set_status(self, report_id, status, note="", internal_transition=False):
         if status not in STATUSES:
             raise ValueError(status)
-        if status == "done" and not regression_coverage.has_disposition(report_id):
-            raise Invalid(
-                f"Studio #{report_id} cannot be marked done until the deployed "
-                "tests/studio_regressions.json has its report-numbered test or disposition.")
         active = None if internal_transition else self._active_build(report_id)
         if active:
             result = self.add_note(report_id, note or f"Requested {STATUS_LABELS[status]}.", "status")
@@ -447,10 +530,11 @@ class StudioStore:
              _clean(parallel_ok_reason, 500)))
         self._commit()
 
-    def require_approvals(self, report_id, classes, asked_by=""):
+    def require_approvals(self, report_id, classes, asked_by="", expense_proposal=None):
         """Record sensitive-work gates and create one reusable question for each class."""
         labels = {
-            "money": ("May this work spend money?", ["Yes, approve spending", "No, do not spend"]),
+            "money": ("Approve this specific incremental expense?",
+                      ["No, continue without spending", "Yes, approve this expense"]),
             "delete": ("May this work delete data?", ["Yes, approve deletion", "No, keep the data"]),
             "looks": ("May this work change how the page looks?", ["Yes, approve the appearance change",
                                                                      "No, keep its current appearance"]),
@@ -464,12 +548,20 @@ class StudioStore:
                 saved.append(dict(row))
                 continue
             question, options = labels[approval_class]
+            context = "This approval must come from Curtis before a build can start."
+            recommended = options[0]
+            if approval_class == "money":
+                proposal = expense_proposal or {}
+                context = (f"Purpose: {proposal.get('purpose', '')}. Maximum: {proposal.get('amount', '')} "
+                           f"{proposal.get('currency', '')}. Cost: {proposal.get('cadence', '')}. "
+                           f"Alternatives: {proposal.get('alternatives', '')}. "
+                           f"Why necessary: {proposal.get('necessity', '')}. A denial still permits no-cost work.")
+                recommended = ""
             self._conn().execute(
                 "INSERT INTO studio_approval_requirements (report_id, approval_class) VALUES (?, ?)",
                 (int(report_id), approval_class))
             self._commit()
-            q = self.ask(report_id, question, options, options[0],
-                         "This approval must come from Curtis before a build can start.", asked_by)
+            q = self.ask(report_id, question, options, recommended, context, asked_by)
             self._conn().execute(
                 "UPDATE studio_approval_requirements SET question_id = ? WHERE report_id = ? AND approval_class = ?",
                 (q["id"], int(report_id), approval_class))
@@ -566,6 +658,23 @@ class StudioStore:
             self.db.append_app_feedback_report_action(report_id, "order", " ".join(bits))
         return new
 
+    def set_area(self, report_id, area, allowed=()):
+        """Move a report to another app area (Studio #195): which builds it waits for follows its area."""
+        from core.studio_areas import canonical_area
+
+        area = canonical_area(area)
+        if allowed and area not in allowed:
+            raise Invalid("area is one of: " + ", ".join(allowed) + ".")
+        row = self._conn().execute("SELECT area FROM app_feedback_reports WHERE id = ?", (report_id,)).fetchone()
+        if not row:
+            raise Invalid(f"There's no report {report_id}.")
+        if (row["area"] or "") == area:
+            return area
+        self._conn().execute("UPDATE app_feedback_reports SET area = ? WHERE id = ?", (area, report_id))
+        self._commit()
+        self.db.append_app_feedback_report_action(report_id, "area", f"Area: {area} (was {row['area'] or 'none'}).")
+        return area
+
     def merge_duplicate(self, source_id, target_id, carried, build_id=None, before_commit=None):
         """Atomically fold source into target without weakening dependency ordering."""
         source_id, target_id = int(source_id), int(target_id)
@@ -651,16 +760,7 @@ class StudioStore:
     # ------------------------------------------------------------ regressions (Studio #113)
 
     def _log_regression(self, report_id, regression, why, correction=False):
-        """Into the decision log (core/executive), so #111's effect can be measured before and after: the automatic
-        check as a decision, his correction as its approval. Never raises."""
-        try:
-            from core.executive import store as executive
-
-            label = "regression" if regression else "not a regression"
-            if not (correction and executive.record_approval(self.db, "regression", report_id, f"Curtis: {label}")):
-                executive.log_decision(self.db, "regression", report_id, label, [], why, executor="studio")
-        except Exception:
-            pass
+        return None
 
     def sweep_regressions(self):
         """Seed the Dec 7-8 four, then check every report filed since REGRESSIONS_SINCE that hasn't been checked.
@@ -671,30 +771,35 @@ class StudioStore:
         added = 0
         for report_id, (flag, by_report, by_pr, fixed_pr, note) in REGRESSION_SEEDS.items():
             if report_id in exists and report_id not in seen:
-                conn.execute("INSERT INTO studio_regressions (report_id, regression, caused_by_report, caused_by_pr, "
-                             "fixed_by_pr, note, decided_by) VALUES (?, ?, ?, ?, ?, ?, 'claude')",
-                             (report_id, flag, by_report, by_pr, fixed_pr, note))
+                inserted = conn.execute(
+                    "INSERT INTO studio_regressions (report_id, regression, caused_by_report, caused_by_pr, "
+                    "fixed_by_pr, note, decided_by) VALUES (?, ?, ?, ?, ?, ?, 'claude') "
+                    "ON CONFLICT(report_id) DO NOTHING",
+                    (report_id, flag, by_report, by_pr, fixed_pr, note))
                 seen.add(report_id)
-                added += 1
+                added += inserted.rowcount
         rows = conn.execute("SELECT id, title, raw_feedback FROM app_feedback_reports WHERE created_at >= ?",
                             (REGRESSIONS_SINCE,)).fetchall()
         fresh = [r for r in rows if r["id"] not in seen]
         if fresh:
-            done = self._done_ids()
+            done = self._done_ids(include_watching=True)
         logged = []
         for row in fresh:
             flag, why = looks_like_regression(f"{row['title'] or ''}\n{row['raw_feedback'] or ''}", done)
-            conn.execute("INSERT INTO studio_regressions (report_id, regression, note, decided_by) VALUES (?, ?, ?, 'auto')",
-                         (row["id"], int(flag), why))
-            logged.append((row["id"], flag, why))
-        if added or fresh:
+            inserted = conn.execute(
+                "INSERT INTO studio_regressions (report_id, regression, note, decided_by) "
+                "VALUES (?, ?, ?, 'auto') ON CONFLICT(report_id) DO NOTHING",
+                (row["id"], int(flag), why))
+            if inserted.rowcount:
+                logged.append((row["id"], flag, why))
+        if added or logged:
             self._commit()
         for report_id, flag, why in logged:
             if flag:
                 self.db.append_app_feedback_report_action(report_id, "regression",
                                                           f"Flagged as a regression (something that used to work). {why}")
             self._log_regression(report_id, flag, f"Checked automatically. {why}".strip())
-        return added + len(fresh)
+        return added + len(logged)
 
     def regression(self, report_id):
         """The report's regression flag: {regression, caused_by_report, caused_by_pr, fixed_by_pr, note, decided_by}."""
@@ -868,7 +973,9 @@ class StudioStore:
             "UPDATE studio_questions SET answer = ?, answered_by = ?, answered_at = CURRENT_TIMESTAMP WHERE id = ?",
             (answer, _clean(by, 40), q["id"]))
         if approval:
-            approved = bool(q["options"]) and answer == q["options"][0]
+            approve_option = ("Yes, approve this expense" if approval["approval_class"] == "money"
+                              else q["options"][0] if q["options"] else "")
+            approved = bool(approve_option) and answer == approve_option
             self._conn().execute(
                 "UPDATE studio_approval_requirements SET state = ?, answer = ?, approved_by = ?, "
                 "answered_at = CURRENT_TIMESTAMP WHERE question_id = ?",

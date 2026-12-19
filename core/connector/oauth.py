@@ -3,8 +3,8 @@
 How Claude connects (https://claude.com/docs/connectors/building/authentication):
 1. It calls /mcp, gets a 401 pointing at /.well-known/oauth-protected-resource, and from there finds this
    authorization server's metadata (/.well-known/oauth-authorization-server).
-2. It registers itself at /oauth/register (only Claude's and ChatGPT's callbacks and loopback addresses are
-   accepted). ChatGPT connects the same way (https://developers.openai.com/apps-sdk/build/auth); because Dieter
+2. It registers itself at /oauth/register (only callbacks for supported apps and loopback addresses are accepted).
+   ChatGPT connects the same way (https://developers.openai.com/apps-sdk/build/auth); because Dieter
    returns iss (RFC 9207) it uses its stable callback, and older ChatGPT setups use a per-connector one.
 3. It sends the person to /oauth/authorize. They sign in to Dieter as usual if needed, then see "Allow Claude
    to use your Dieter?". Allow sends a one-time code back to Claude.
@@ -36,6 +36,10 @@ CODE_SECONDS = 10 * 60
 CLAUDE_CALLBACKS = ("https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback")
 CHATGPT_CALLBACK = "https://chatgpt.com/connector_platform_oauth_redirect"
 CHATGPT_CONNECTOR_CALLBACK = re.compile(r"https://chatgpt\.com/connector/oauth/[A-Za-z0-9_-]{1,100}")
+ANTIGRAVITY_CALLBACKS = (
+    "https://antigravity.google.com/oauth/callback",
+    "https://antigravity.google/oauth-callback",
+)
 OFFLINE = "offline_access"  # ChatGPT asks for it to stay signed in; Dieter always issues refresh tokens
 LOOPBACK = re.compile(r"http://(localhost|127\.0\.0\.1)(:\d{1,5})?(/[^?#]*)?")
 
@@ -89,13 +93,19 @@ def pkce_ok(verifier, challenge):
 
 
 def redirect_allowed(uri):
-    return (uri in CLAUDE_CALLBACKS or uri == CHATGPT_CALLBACK or bool(CHATGPT_CONNECTOR_CALLBACK.fullmatch(uri or ""))
+    return (uri in CLAUDE_CALLBACKS or uri == CHATGPT_CALLBACK or uri in ANTIGRAVITY_CALLBACKS
+            or bool(CHATGPT_CONNECTOR_CALLBACK.fullmatch(uri or ""))
             or bool(LOOPBACK.fullmatch(uri or "")))
 
 
 def app_name(redirect_uri):
     """Who's asking, for the Allow page: the redirect says where the code goes."""
-    return "ChatGPT" if (urlsplit(redirect_uri or "").hostname or "") == "chatgpt.com" else "Claude"
+    host = urlsplit(redirect_uri or "").hostname or ""
+    if host == "chatgpt.com":
+        return "ChatGPT"
+    if redirect_uri in ANTIGRAVITY_CALLBACKS:
+        return "Antigravity"
+    return "Claude"
 
 
 def asker_name(client, redirect_uri):
@@ -211,7 +221,8 @@ class OAuth:
             client = self.client(row["client_id"])
             uris = (client or {}).get("redirect_uris") or []
             user["connector_client"] = row["client_id"]
-            user["connector_app"] = "ChatGPT" if any(app_name(u) == "ChatGPT" for u in uris) else "Claude"
+            names = {app_name(uri) for uri in uris}
+            user["connector_app"] = next((name for name in ("ChatGPT", "Antigravity") if name in names), "Claude")
         return user
 
     def authenticate(self, request):
@@ -257,7 +268,7 @@ class OAuth:
             if not isinstance(uris, list) or not uris or not all(isinstance(u, str) for u in uris):
                 return _oauth_error("invalid_redirect_uri", "redirect_uris is required.")
             if not all(redirect_allowed(u) for u in uris):
-                return _oauth_error("invalid_redirect_uri", "Dieter only connects to Claude and ChatGPT.")
+                return _oauth_error("invalid_redirect_uri", "Dieter only connects to supported apps.")
             name = str(data.get("client_name") or app_name(uris[0]))
             client_id = self.register_client(name, uris)
             return JSONResponse({"client_id": client_id, "client_id_issued_at": int(time.time()),

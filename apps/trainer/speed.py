@@ -911,8 +911,22 @@ def _save_empty(db, user_id, external_id, day):
 def _rows(db, user_id, since, until=None):
     ensure(db)
     until = until or date.max
-    rows = db.connect().execute("SELECT * FROM tr_run_speed WHERE user_id = ? AND day BETWEEN ? AND ? ORDER BY day",
-                                (user_id, since.isoformat(), until.isoformat())).fetchall()
+    conn = db.connect()
+    workout_columns = {r[1] for r in conn.execute("PRAGMA table_info(trainer_imported_workouts)").fetchall()}
+    if {"user_id", "external_id", "strava_deleted_at"} <= workout_columns:
+        # A watch activity can briefly arrive through Strava before its COROS copy. COROS keeps the old import row
+        # marked as replaced, and its already-computed speed row remains for provenance. It must not become a second
+        # performance here: otherwise one race's long effort and its replaced copy's short effort look independent.
+        rows = conn.execute(
+            """SELECT DISTINCT s.* FROM tr_run_speed s
+               LEFT JOIN trainer_imported_workouts w
+                 ON w.user_id = s.user_id AND w.external_id = s.external_id
+               WHERE s.user_id = ? AND s.day BETWEEN ? AND ?
+                 AND (w.external_id IS NULL OR COALESCE(w.strava_deleted_at, '') = '')
+               ORDER BY s.day""", (user_id, since.isoformat(), until.isoformat())).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM tr_run_speed WHERE user_id = ? AND day BETWEEN ? AND ? ORDER BY day",
+                            (user_id, since.isoformat(), until.isoformat())).fetchall()
     out = []
     for r in rows:
         out.append({"id": r["external_id"], "day": date.fromisoformat(r["day"]),
@@ -983,8 +997,15 @@ def estimate(efforts, typical=None):
     if longs:
         long = max(longs, key=lambda e: (e["m"] - typical) / e["t"])
         cs = (long["m"] - typical) / long["t"]
-        if shorts:
-            short = max(shorts, key=lambda e: e["m"] - cs * e["t"])
+        # A best short stretch nested inside the long effort is not independent
+        # evidence for the two-point fit. Pairing a race with its own quickest
+        # few minutes can make a worse race raise CS, because both points move
+        # together. Use a short effort from another activity, or keep the
+        # conservative long-effort estimate when there is none.
+        independent_shorts = [e for e in shorts if not e.get("activity_id") or
+                              e.get("activity_id") != long.get("activity_id")]
+        if independent_shorts:
+            short = max(independent_shorts, key=lambda e: e["m"] - cs * e["t"])
             cs2 = (long["m"] - short["m"]) / (long["t"] - short["t"])
             dp2 = short["m"] - cs2 * short["t"]
             if 80 <= dp2 <= 400 and 2.5 <= cs2 <= 7.5:
@@ -1001,7 +1022,8 @@ def model_at(runs, end, races=None):
     window = [r for r in runs if start < r["day"] <= end]
     races = dict(races or {})
     own = races.pop("advantage", None)   # his speed advantage from Usual week (plan.ADVANTAGE_KEY)
-    efforts = [{"m": float(d), "t": t, "day": end, "src": "race"} for d, t in races.items() if t]
+    efforts = [{"m": float(d), "t": t, "day": end, "src": "race", "activity_id": f"race:{d}"}
+               for d, t in races.items() if t]
     usual = sorted(r["usual"] for r in window if r.get("usual"))
     # His easy speed: the middle of the slower half of his runs (a race's own "usual" is race pace).
     easy = statistics.median(usual[:max(1, len(usual) // 2)]) if usual else None
@@ -1011,7 +1033,7 @@ def model_at(runs, end, races=None):
         for m, t in found:
             if easy and m / t < hard_speed(easy, t):
                 continue  # not a hard effort: an easy or steady stretch
-            efforts.append({"m": m, "t": t, "day": r["day"], "src": "run"})
+            efforts.append({"m": m, "t": t, "day": r["day"], "src": "run", "activity_id": r["id"]})
     cs, d_prime, how = estimate(efforts, typical=own)
     vmax = max((r["best5"] or 0 for r in window), default=0) or None
     # D' is only measured with a short hard effort (2-7 min) beside the long one. Otherwise it's his own number from

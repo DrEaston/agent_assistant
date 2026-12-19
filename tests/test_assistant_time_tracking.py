@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from apps.assistant.time_tracking import TimeStore
 from apps.assistant import connector
+from apps.assistant.diligence.store import DiligenceStore
 from database import Database, reset_current_user_id, set_current_user_id
 
 
@@ -67,3 +68,14 @@ class AssistantTimeTrackingTests(unittest.TestCase):
         self.assertEqual(1.5, action["estimated_hours"])
         self.assertEqual(.5, action["logged_hours"])
         self.assertEqual(.5, result["time"]["logged_total"])
+
+    def test_diligence_average_counts_only_completed_memos(self):
+        diligence = DiligenceStore(self.db)
+        conn = diligence._conn()
+        conn.execute("INSERT INTO diligence_notes (user_id,nct_id,biology) VALUES (1,'NCT12345678','memo')")
+        conn.execute("INSERT INTO diligence_notes (user_id,nct_id) VALUES (1,'NCT87654321')")
+        self.db._commit()
+        self.store.log(None, 2, diligence_nct_id="NCT12345678")
+        self.store.log(None, 1, diligence_nct_id="NCT12345678")
+        self.store.log(None, 9, diligence_nct_id="NCT87654321")
+        self.assertEqual({"average_hours_per_memo": 3.0, "timed_memos": 1}, self.store.diligence_average())

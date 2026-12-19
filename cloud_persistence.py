@@ -131,7 +131,7 @@ class CloudStoragePersistence:
             finally:
                 tmp_path.unlink(missing_ok=True)
 
-    def schedule_backup(self, delay=2.0):
+    def schedule_backup(self, delay=600.0):
         """Back up after a commit without uploading on every single one.
 
         The first change after a quiet spell uploads right away. Changes within `delay` of the
@@ -176,7 +176,7 @@ class CloudStoragePersistence:
         if self._take_pending():
             self._backup_now()
 
-    def run_if_due(self, delay=2.0):
+    def run_if_due(self, delay=600.0):
         """Called at the start of each request: run a trailing backup the paused timer missed."""
         with self._timer_lock:
             due = self._pending_since is not None and time.monotonic() - self._pending_since >= delay

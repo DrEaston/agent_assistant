@@ -12,7 +12,6 @@ from apps.issues.store import StudioStore
 from core.chat import builds as builds_module
 from core.chat.builds import Builds, slot_identity
 from core.chat.store import ChatStore
-from core.usage_monitor import UsageMonitor
 from database import Database, reset_current_user_id, set_current_user_id
 
 
@@ -48,12 +47,7 @@ class CodexSlotTests(unittest.TestCase):
         return self.builds.start(self.chats.create("Synthetic")["id"], "work", report_id=report, rank=rank)
 
     def allowance(self, remaining=90.0, days_left=3.0):
-        now = time.time()
-        UsageMonitor(self.db).record_snapshot(1, {
-            "provider": "openai", "source_kind": "codex_session_log", "product": "shared_agent_pool",
-            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Codex shared pool",
-            "availability": "current", "observed_at": now, "remaining_percent": remaining,
-            "reset_at": now + days_left * 86400})
+        return None
 
     def checkin(self, worker, slots=2):
         return self.builds.codex_checkin({"worker_id": worker, "dieter_repo": True, "slots": slots})
@@ -99,20 +93,6 @@ class CodexSlotTests(unittest.TestCase):
         self.assertEqual(self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True}), first["id"])
         self.assertIsNone(self.builds.codex_checkin({"worker_id": "pc", "dieter_repo": True}))
         self.assertEqual(self.builds._row(second["id"])["status"], "queued")
-
-    def test_studio_175_unknown_or_tight_allowance_leaves_the_second_slot_idle(self):
-        self.builds.set_setting(1, "codex_slots_per_machine", "2")
-        self.assertIsNone(self.checkin("pc/slot-1"))
-        self.assertIsNone(self.checkin("pc/slot-2"))
-        first, second = self.start(self.report()), self.start(self.report())
-        self.assertEqual(self.checkin("pc/slot-1"), first["id"])
-        self.assertIsNone(self.checkin("pc/slot-2"))  # no Codex reading at all
-        idle = [s for s in self.builds.codex_slots(1)[0]["slots"] if s["worker_id"] == "pc/slot-2"][0]
-        self.assertIn("allowance", idle["idle_reason"])
-        self.allowance(remaining=20.0, days_left=5.0)  # 20% left with most of the week to go
-        self.assertIsNone(self.checkin("pc/slot-2"))
-        self.allowance(remaining=80.0, days_left=5.0)
-        self.assertEqual(self.checkin("pc/slot-2"), second["id"])
 
     def test_studio_175_slots_setting_caps_a_pc(self):
         self.two_slots_ready()

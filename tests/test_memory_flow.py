@@ -153,7 +153,7 @@ class MemoryFlowTests(unittest.TestCase):
             "/mcp", headers={"Authorization": f"Bearer {self.tokens[0]}"},
             json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}
         ).json()["result"]
-        self.assertIn("offer once to update Dieter", initialized["instructions"])
+        self.assertIn("offer once to update Deeter", initialized["instructions"])
         tools = TestClient(self.api.app).post(
             "/mcp", headers={"Authorization": f"Bearer {self.tokens[0]}"},
             json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}

@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Animation lab · Media{% endblock %}
 {% block content %}
-{{ ui.page_header("Animation lab", crumbs=(("Media", "/media"),), sub="Dieter's clips, lined up and checked before he goes live") }}
+{{ ui.page_header("Animation lab", crumbs=(("Media", "/media"),), sub="Deeter's clips, lined up and checked before he goes live") }}
 <main class="wrap">
   {% if done %}{% call ui.banner("ok") %}{{ done }}{% endcall %}{% endif %}
   {% if problems %}
@@ -13,7 +13,7 @@
 
   {% call ui.section("Watch") %}
   <div class="card stack">
-    <canvas class="stage" id="stage" width="512" height="512" aria-label="Dieter"></canvas>
+    <canvas class="stage" id="stage" width="512" height="512" aria-label="Deeter"></canvas>
     <div class="spread"><strong id="now">Loading…</strong><span class="small muted num" id="frame"></span></div>
     <label class="field"><span>Clip or join</span>
       <select id="pick">
@@ -59,7 +59,7 @@
   <div class="card section"><strong>Not in the lab</strong>
     <ul>{% for m in lab.missing %}<li>{{ m.name }}: {{ m.why }}</li>{% endfor %}</ul></div>
   {% endif %}
-  <p class="section"><a href="/media/dieter">Dieter</a> <span class="small muted">his own page: watch your saved clips</span></p>
+  <p class="section"><a href="/media/dieter">Deeter</a> <span class="small muted">his own page: watch your saved clips</span></p>
   <p class="section"><a href="/media/lab/frames">Frame library</a> <span class="small muted">single frames, lined up on the master pose</span></p>
   <form method="post" action="/media/lab/rebuild" class="section"><button class="quiet" type="submit">Rebuild from Media</button>
     <span class="small muted">after you keep a new or fixed clip</span></form>

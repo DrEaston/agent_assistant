@@ -2,10 +2,10 @@
 {% import "components.html" as ui %}
 {% block title %}Now · Studio{% endblock %}
 {% block content %}
-{{ ui.page_header("Now", crumbs=(("Dieter", "/"), ("Studio", "/apps/issues")), sub="What's happening now, what comes next, and what needs your decision.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now")), current="/apps/issues/now") }}
+{{ ui.page_header("Now", crumbs=(("Deeter", "/"), ("Studio", "/apps/issues")), sub="What's happening now, what comes next, and what needs your decision.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now")), current="/apps/issues/now") }}
 <main class="wrap">
 {% call ui.section("Running now" ~ (" · " ~ now.running|length if now.running else "")) %}
-{% if now.running %}<div class="card flush">{% for r in now.running %}<div class="list-row"><div class="grow stack"><a href="{{ r.chat_url }}"><strong>{{ r.title }}</strong></a><div class="small muted">{{ r.runner or "Claude" }} · {{ r.status }}</div>{% if r.claims %}<div class="small muted">Working on: {{ r.claims }}</div>{% endif %}{% if r.progress %}<div class="small">Latest: {{ r.progress }}</div>{% endif %}</div><a class="button" href="{{ r.chat_url }}">Open</a></div>{% endfor %}</div>
+{% if now.running %}<div class="card flush">{% for r in now.running %}<div class="list-row"><div class="grow stack"><a href="{{ r.chat_url }}"><strong>{{ r.title }}</strong></a><div class="small muted"><span class="live-dot" aria-hidden="true"></span><span class="visually-hidden">Live: </span>{{ r.runner or "Claude" }} · {{ r.status }}</div>{% if r.claims %}<div class="small muted">Working on: {{ r.claims }}</div>{% endif %}{% if r.progress %}<div class="small">Latest: {{ r.progress }}</div>{% endif %}</div><a class="button" href="{{ r.chat_url }}">Open</a></div>{% endfor %}</div>
 {% elif always_on.paused %}{{ ui.empty("Nothing running. " ~ always_on.paused) }}{% elif not always_on.on %}{{ ui.empty("Nothing running. Always on is off.") }}{% elif now.needs and not now.ready %}{{ ui.empty("Nothing running. Everything ready is waiting on you.") }}{% elif not now.ready %}{{ ui.empty("Nothing running. There is nothing ready to start.") }}{% else %}{{ ui.empty("Nothing running. Always on will start the next item shortly.") }}{% endif %}
 {% endcall %}
 {% if always_on.idle_warning %}<div class="card stack"><strong>Always on needs attention</strong><div class="small">{{ always_on.idle_warning }}</div></div>{% endif %}
@@ -25,39 +25,45 @@
   </div>
   <p class="small muted timeline-help">Pinch to zoom or swipe sideways. Tap a build to see its live progress.</p>
   <div class="timeline-frame"><svg class="timeline-chart" role="img" aria-label="Builds by runner over time"></svg></div>
-  <p class="small muted timeline-status" role="status">Loading build history…</p>
+  <p class="small muted timeline-status skeleton-line" role="status">Loading build history…</p>
 </div>
 {% endcall %}
 
-{% set projection = now.projection|default({"projected": [], "blocked": [], "capacity": [], "known_runners": []}) %}
-{% call ui.section("Projected work") %}
-<div class="work-projection" aria-label="Projected work in dependency order">
-  <p class="small muted">Order, not promised start times. Durations are rough historical estimates where available.</p>
-  {% if projection.projected %}<ol class="projection-flow">{% for item in projection.projected %}
-    <li class="projection-item{% if item.running %} is-running{% endif %}"><a href="{{ item.url }}"><strong>#{{ item.id }} {{ item.title }}</strong></a><div class="small muted">{{ "Running" if item.running else item.runner }} · {{ item.estimate_text }}{% if item.critical %} · Unblocks other work{% endif %}</div></li>
-  {% endfor %}</ol>{% else %}{{ ui.empty("No work is ready to project.") }}{% endif %}
-  <div class="small muted projection-capacity">Runner availability: {% if projection.capacity %}{{ projection.capacity|join(" · ") }}{% else %}none known{% endif %}.</div>
+{% set backlog = now.backlog|default({"items": [], "counts": {}, "forecast": {"order": []}}) %}
+{% call ui.section("Coming up") %}
+<div class="work-backlog" aria-label="Coming up">
+  <div class="chips" aria-label="Backlog counts">{% for key, label in (("ready", "ready"), ("waiting", "waiting on another build"), ("blocked", "waiting on you"), ("running", "running")) %}{% if backlog.counts.get(key) %}<span class="chip">{{ backlog.counts[key] }} {{ label }}</span>{% endif %}{% endfor %}</div>
+  {% if backlog["items"] %}
+  <p class="small muted">Forecast, in dependency and priority order. Any eligible free lane may take a build.</p>
+  <div class="card flush">{% for f in backlog.forecast.order %}<div class="list-row"><div class="grow stack"><a href="{{ f.url }}"><strong>{{ f.position }}. #{{ f.id }} {{ f.title }}</strong></a><div class="small muted">{{ f.status }}{% if f.priority == 'high' %} · High priority{% endif %} · {{ f.runner }}{% if f.needs %} · Needs {{ f.needs }}{% endif %} · {{ f.estimate }}{% if f.start_minutes %} · starts in about {{ f.start_minutes }} min{% endif %}{% if f.critical %} · Unblocks other work{% endif %}</div>{% if f.provider_options %}<div class="small muted">{% for p in f.provider_options %}{{ p.provider }}: {% if p.can_run %}can take it{% else %}{{ p.reasons|join(", ") }}{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</div>{% endif %}</div></div>{% else %}<div class="list-row"><div class="small muted">Nothing is ready or waiting on another build.</div></div>{% endfor %}</div>
+  {% set held = backlog["items"]|rejectattr("kind", "in", ["ready", "waiting"])|rejectattr("kind", "equalto", "running")|list %}
+  {% if held %}<details class="gap-above"><summary>Not in the order: {{ held|length }}</summary><div class="card flush">{% for i in held %}<div class="list-row"><div class="grow stack"><a href="{{ i.url }}"><strong>#{{ i.id }} {{ i.title }}</strong></a><div class="small muted">{{ i.kind|capitalize }} · {{ i.reason }}</div></div></div>{% endfor %}</div></details>{% endif %}
+  {% set ch = backlog.forecast.chart %}
+  {% if ch %}<svg class="timeline-chart forecast-chart" viewBox="0 0 {{ ch.width }} {{ ch.height }}" role="img" aria-label="Forecast timeline, a scenario, about {{ ch.total_minutes }} minutes">
+    <line class="forecast-now" x1="{{ ch.label_w }}" x2="{{ ch.label_w }}" y1="0" y2="{{ ch.height }}"/>
+    {% for lane in ch.lanes %}<text class="timeline-lane-name" x="0" y="{{ lane.y + 17 }}">{{ lane.name }}</text>
+    {% for b in lane.bars %}<a href="{{ b.url }}"><rect class="forecast-bar{% if b.estimated %} is-estimated{% endif %}" x="{{ b.x }}" y="{{ b.y }}" width="{{ b.w }}" height="18" rx="4"><title>{{ b.title }}</title></rect></a>{% endfor %}{% endfor %}
+  </svg>{% endif %}
+  <p class="small muted">{{ backlog.forecast.label }} Dashed bars are estimates; a typical length is used until a runner has {{ backlog.forecast.estimates_from }} recent builds.</p>
+  {% else %}{{ ui.empty("The backlog is empty.") }}{% endif %}
 </div>
-<div class="stack gap-above" aria-label="Blocked work"><strong>Blocked{% if projection.blocked %} · {{ projection.blocked|length }}{% endif %}</strong>
-{% if projection.blocked %}<div class="card flush">{% for item in projection.blocked %}<div class="list-row"><div class="grow stack"><a href="{{ item.url }}"><strong>#{{ item.id }} {{ item.title }}</strong></a><div class="small muted">{{ item.reason }} · waiting {{ item.waiting_days }} day{{ "s" if item.waiting_days != 1 }}</div>{% if item.dependency_links %}<div class="small">Depends on {% for dependency in item.dependency_links %}<a href="{{ dependency.url }}">#{{ dependency.id }}</a>{{ ", " if not loop.last }}{% endfor %}</div>{% endif %}</div></div>{% endfor %}</div>{% else %}<div class="small muted">Nothing is blocked.</div>{% endif %}
-</div>
-{% endcall %}
-
-{% call ui.section("Next up") %}
-{% if now.ready %}<div class="card flush">{% for s in now.ready %}<div class="list-row"><div class="grow stack"><strong>{{ loop.index }}. {{ s.title }}</strong><div class="small muted">{{ s.status }}{% if s.priority == 'high' %} · High priority{% endif %} · {{ s.runner }}{% if s.needs %} · Needs {{ s.needs }}{% endif %}</div></div></div>{% endfor %}</div>{% else %}{{ ui.empty("Nothing is queued after the current work.") }}{% endif %}
 {% endcall %}
 
 {% call ui.section("Waiting on you" ~ (" · " ~ now.needs_summary if now.needs_summary else "")) %}
 {% if now.needs %}<div class="card flush">{% for n in now.needs %}<div class="list-row"><div class="grow stack"><a href="{{ n.url }}"><strong>{{ n.title }}</strong></a>{% if n.detail %}<div class="small muted">{{ n.detail }}</div>{% endif %}{% if n.preview %}<a href="{{ n.preview }}">Open preview</a>{% endif %}{% if n.minutes %}<div class="small muted">about {{ n.minutes }} min</div>{% endif %}{% if n.answer_project %}<form method="post" action="/apps/issues/now/answer" class="row"><input type="hidden" name="project_id" value="{{ n.answer_project }}"><label class="visually-hidden" for="answer-{{ n.answer_project }}">Your answer</label><input class="grow" type="text" id="answer-{{ n.answer_project }}" name="answer" required maxlength="2000" placeholder="Your answer"><button type="submit" class="primary">Answer</button></form>{% elif n.merge %}<a class="button" href="{{ n.url }}">Merge</a>{% endif %}</div></div>{% endfor %}</div>{% else %}{{ ui.empty("Nothing is waiting on you.") }}{% endif %}
 {% endcall %}
 
+{% if incidents %}{% call ui.section("System incidents · " ~ incidents|length, id="incidents") %}
+<div class="small muted">The agents recover these themselves; nothing here is a task for you unless it says so.</div>
+<div class="card flush" aria-label="System incidents">{% for i in incidents %}<div class="list-row"><div class="grow stack"><strong>{{ i.title }}</strong><div class="small muted">{{ i.status|capitalize }} · owner {{ i.owner }}{% if i.backup %} · backup {{ i.backup }}{% endif %}{% if i.report_id %} · <a href="/apps/issues/{{ i.report_id }}">report #{{ i.report_id }}</a>{% endif %}</div>{% if i.human_action %}<div class="small"><strong>Needed from you:</strong> {{ i.human_action }}</div>{% endif %}{% if i.next_step %}<div class="small">Next: {{ i.next_step }}</div>{% endif %}{% if i.latest_note %}<div class="small muted">Latest: {{ i.latest_note }}</div>{% endif %}{% for e in i.evidence %}<a class="small" href="{{ e }}">Evidence {{ loop.index }}</a>{% endfor %}</div>{{ ui.tag(i.severity|capitalize, "warn" if i.severity in ("high", "urgent") else "info") }}</div>{% endfor %}</div>
+{% endcall %}{% endif %}
+
 {% call ui.section("Done today") %}
 {% if now.done %}<div class="card flush">{% for d in now.done %}<a class="link-row" href="{{ d.chat_url }}"><span class="label-stack"><span class="title">{{ d.title }}</span><span class="small muted">Finished by {{ d.runner }}{% if d.pull_request %} · pull request #{{ d.pull_request }}{% endif %}</span></span><span class="chev" aria-hidden="true">›</span></a>{% endfor %}</div>{% else %}{{ ui.empty("Nothing has finished today yet.") }}{% endif %}
 {% endcall %}
 
-{% if health %}{% call ui.section("Health") %}
-<div class="card stack"><strong>{{ health.caught }} breakage{% if health.caught != 1 %}s{% endif %} caught in the last 7 days.</strong><div class="small muted">Live checks for paths that have broken before.</div></div>
-<div class="card flush">{% for h in health.checks %}<div class="list-row"><div class="grow stack"><div><strong>{{ h.name }}</strong> <span class="muted">Â· protects #{{ h.protected_report }}</span></div><div class="small muted">{% if not h.enabled %}Off{% elif h.state == 'ok' %}OK{% elif h.state == 'failing' %}Failing{% else %}Not run{% endif %}{% if h.last_run %} Â· last ran {{ h.last_run }} UTC{% endif %}{% if h.state == 'failing' and h.last_ok %} Â· last passed {{ h.last_ok }} UTC{% endif %}</div>{% if h.detail %}<div class="small">{{ h.detail }}</div>{% endif %}{% if h.incident_report %}<a href="/apps/issues/{{ h.incident_report }}">Open incident #{{ h.incident_report }}</a>{% endif %}</div><form method="post" action="/apps/issues/now/health/{{ h.check_key }}"><input type="hidden" name="enabled" value="{{ '0' if h.enabled else '1' }}"><button type="submit" class="quiet">Turn {{ 'off' if h.enabled else 'on' }}</button></form></div>{% endfor %}</div>
+{% if lanes %}{% call ui.section("Build lanes") %}
+<div class="card flush" aria-label="Build lanes">{% for l in lanes %}<div class="list-row"><div class="grow stack"><div><strong>{{ l.label }}</strong> <span class="small muted">· {{ l.active }}/{{ l.slots }} active</span></div><div class="small muted">{{ l.detail }}</div></div>{{ ui.tag("Paused" if l.paused else "Ready", "warn" if l.paused else "ok") }}<form method="post" action="/apps/issues/now/lane-pause"><input type="hidden" name="runner" value="{{ l.key }}"><input type="hidden" name="action" value="{{ 'clear' if l.paused else 'set' }}"><button type="submit" class="quiet">{{ "Resume" if l.paused else "Pause" }}</button></form></div>{% endfor %}</div>
 {% endcall %}{% endif %}
 
 {% if regressions %}{% call ui.section("Regressions") %}
@@ -67,9 +73,8 @@
 
 <details class="gap-above"><summary>Build controls and details</summary><div class="stack gap-above"><div class="card stack">
 <form method="post" action="/apps/issues/now/keep-working" class="row"><input type="hidden" name="on" value="{{ '0' if always_on.on else '1' }}"><div class="grow small muted">Keep Claude working: {{ "on" if always_on.on else "off" }}</div><button type="submit">{{ "Turn off" if always_on.on else "Turn on" }}</button></form>
-<form method="post" action="/apps/issues/now/claude-weekly-floor" class="row"><label class="grow small muted" for="claude-weekly-floor">Claude stops taking new work at</label><input id="claude-weekly-floor" name="floor" type="number" min="0" max="100" value="{{ always_on.claude_weekly_floor }}" aria-label="Claude weekly allowance floor"><span class="small muted">%</span><button type="submit">Save</button></form>
 {% if codex_slots %}<form method="post" action="/apps/issues/now/codex-slots" class="row"><input type="hidden" name="slots" value="{{ 1 if codex_slots.setting > 1 else codex_slots.max }}"><div class="grow stack"><div class="small muted">Codex slots per PC: {{ codex_slots.setting }}</div>{% for m in codex_slots.machines %}<div class="small muted">{{ m.machine }}: runs {{ m.capacity }}{% if m.limit_reason %} ({{ m.limit_reason }}){% endif %}{% for sl in m.slots %}{% if sl.build_id %} · slot {{ sl.slot }} building #{{ sl.build_id }}{% elif sl.idle_reason %} · slot {{ sl.slot }} idle: {{ sl.idle_reason }}{% endif %}{% endfor %}</div>{% else %}<div class="small muted">No PC has checked in lately.</div>{% endfor %}</div><button type="submit">Use {{ 1 if codex_slots.setting > 1 else codex_slots.max }}</button></form>{% endif %}
-{% if always_on.paused %}<div class="small">{{ always_on.paused }}</div>{% endif %}{% if stuck %}<form method="post" action="/apps/issues/now/unstick" class="row"><div class="grow small">Skipped until you look (failed twice): {{ stuck|join(", ") }}</div><button type="submit" class="quiet">Claude was out: try again</button></form>{% endif %}{% if always_on.on and always_on.credits_reminder %}<form method="post" action="/apps/issues/now/credits-reminder" class="row"><div class="grow small muted">Usage credits are on: overnight builds may spend them.</div><button type="submit">Done</button></form>{% endif %}</div>
+{% if always_on.paused %}<div class="small">{{ always_on.paused }}</div>{% endif %}{% if stuck %}<form method="post" action="/apps/issues/now/unstick" class="row"><div class="grow small">Skipped until you look (failed twice): {{ stuck|join(", ") }}</div><button type="submit" class="quiet">Try again</button></form>{% endif %}</div>
 <form method="post" action="/apps/issues/now/codex-handoff" class="row"><div class="grow small muted">Claude out of usage? Codex on your PC can carry on.</div><button type="submit">Hand everything to Codex</button></form>
 {% if builds_ready and now.ready %}<div class="row"><form method="post" action="/apps/issues/start-next"><button type="submit" class="primary">Start next</button></form>{% if now.ready|length > 1 %}<form method="post" action="/apps/issues/queue-all"><button type="submit">Queue all</button></form>{% endif %}</div>{% endif %}
 {% if now.pulls %}<div class="card flush">{% for p in now.pulls %}<div class="list-row"><a href="{{ p.url }}"><strong>#{{ p.number }} {{ p.title }}</strong></a></div>{% endfor %}</div>{% endif %}

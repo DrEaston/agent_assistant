@@ -5,7 +5,7 @@ api.py calls configure() with the main database (it still owns the project and t
 
 from datetime import date, datetime
 
-from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
+from core.connector.tools import Tool, ToolError, ToolSet, connector_app, site_url, whole_number
 
 from . import board as board_module
 from . import clock
@@ -69,8 +69,30 @@ def codex_handoff(args):
 
     try:
         if args.get("build_id") in (None, "", 0):
-            return chat_routes.builds().handoff_all(get_current_user_id())
+            return chat_routes.builds().handoff_all(get_current_user_id(), args.get("reset_at"))
         return chat_routes.builds().handoff_after_limit(get_current_user_id(), whole_number(args.get("build_id"), "build_id"))
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+
+
+def runner_pause(args):
+    """Inspect or explicitly change the local/manual pause for one build runner."""
+    from core.chat import routes as chat_routes
+    from database import get_current_user_id
+
+    user_id = get_current_user_id()
+    if user_id is None:
+        raise ToolError("Sign in to Dieter first.")
+    action = args.get("action") or "read"
+    try:
+        if action == "read":
+            return chat_routes.builds().runner_pause_status(user_id, args.get("runner"))
+        if args.get("authorized") is not True:
+            raise ToolError("Set authorized to true only after Curtis explicitly asks for this pause change.")
+        return chat_routes.builds().change_runner_pause(
+            user_id, args.get("runner"), action, args.get("pause_kind") or "manual",
+            connector_app.get() or "authenticated Dieter session", args.get("reason"),
+            args.get("source") or "connector", args.get("expires_at"))
     except ValueError as exc:
         raise ToolError(str(exc)) from None
 
@@ -250,6 +272,9 @@ def update_todo(args):
                                notes=(str(args["notes"])[:2000] if "notes" in args else None),
                                url=(_todo_url(args["url"]) if "url" in args else None))
     saved = dict(db().get_scheduler_item(item["id"]))
+    if "date" in args and (item.get("scheduled_for") or "")[:10] != (saved.get("scheduled_for") or "")[:10]:
+        from database import get_current_user_id
+        _notify().done_prefix(get_current_user_id(), f"todo:{item['id']}:")
     from apps.assistant import calendar
     from database import get_current_user_id
     calendar.Sync(db()).sync(saved, get_current_user_id())
@@ -503,21 +528,6 @@ def _allowed_repos():
     return repo_files.allowed_repos(repos.Repos(db()), [dict(p) for p in db().get_all_projects()])
 
 
-def report_usage_snapshot(args):
-    """Save a provider reading observed by an authenticated assistant."""
-    from database import get_current_user_id
-    from core.usage_monitor import InvalidSnapshot, UsageMonitor
-
-    reading = dict(args)
-    reading["source_kind"] = "connector_agent"
-    try:
-        saved = UsageMonitor(db()).record_snapshot(get_current_user_id(), reading)
-    except InvalidSnapshot as exc:
-        raise ToolError(str(exc)) from None
-    return {"saved": True, "snapshot_id": saved["id"], "provider": saved["provider"],
-            "product": saved["product"], "observed_at": saved["observed_at"]}
-
-
 def repo_files_tool(args):
     try:
         return {"files": repo_files.list_folder(_allowed_repos(), args.get("repo"), args.get("path") or "")}
@@ -542,31 +552,23 @@ def tools():
         Tool("assistant_codex_handoff", "Hand Claude's work to Codex",
              "Use only when Curtis says Claude is out of usage. Pauses Claude, stops its fast failures counting as "
              "'stuck', and queues the latest failed Claude build of each report, project or chat from the last day "
-             "for the Codex worker on his PC. build_id: just that one build.", codex_handoff,
-             {"build_id": {"type": "integer"}}),
+             "for the Codex worker on his PC. build_id: just that one build. reset_at: optional Unix time when "
+             "Claude usage resets.", codex_handoff,
+             {"build_id": {"type": "integer"}, "reset_at": {"type": "number"}}),
         Tool("assistant_codex_status", "Codex worker and builds",
              "Read when the PC worker last checked in, its paused state, and recent Codex builds with their "
              "status and pull request. A check-in does not mean it claimed a build.", codex_status, {}, read_only=True),
-        Tool("assistant_report_usage_snapshot", "Report an AI usage reading",
-             "Save one live usage reading exactly as the provider shows it. Keep each provider product separate. "
-             "For Claude Duet credit use provider anthropic, product claude_duet, usage_kind credit_spend, "
-             "period_kind credits, product_pool Claude Duet credit, spend_amount and currency; reset_at is when "
-             "the credit ends and weekly_reset_at is when its weekly allowance starts over. For Claude plan "
-             "windows use product claude_chat and usage_kind allowance.",
-             report_usage_snapshot,
-             {"provider": {"type": "string", "enum": ["anthropic", "openai", "google"]},
-              "product": {"type": "string"},
-              "usage_kind": {"type": "string", "enum": ["allowance", "purchased_credits", "credit_spend", "api_spend"]},
-              "product_pool": {"type": "string"},
-              "period_kind": {"type": "string", "enum": ["rolling", "daily", "weekly", "monthly", "credits"]},
-              "remaining_percent": {"type": "number"}, "reset_at": {"type": "number"},
-              "weekly_reset_at": {"type": "number"},
-              "credit_balance": {"type": "number"}, "credit_unit": {"type": "string"},
-              "spend_amount": {"type": "number"}, "currency": {"type": "string"},
-              "observed_at": {"type": "number"},
-              "availability": {"type": "string", "enum": ["current", "unavailable"]},
-              "unavailable_reason": {"type": "string"}},
-             ("provider", "product", "usage_kind", "product_pool", "period_kind"), claude_only=True),
+        Tool("assistant_runner_pause", "Inspect or change a runner pause",
+             "Read Claude, Codex, or Antigravity pause state. Set a time-limited manual pause, or clear a manual "
+             "pause or stale local hold, only after Curtis explicitly authorizes that exact change. Changes record "
+             "the signed-in connector as actor plus reason, source and expiry. This affects new claims only; it never "
+             "stops active builds.", runner_pause,
+             {"runner": {"type": "string", "enum": ["claude", "codex", "antigravity"]},
+              "action": {"type": "string", "enum": ["read", "set", "clear"]},
+              "pause_kind": {"type": "string", "enum": ["manual", "local"]},
+              "expires_at": {"type": "number", "description": "Unix time; required for set."},
+              "reason": {"type": "string"}, "source": {"type": "string"},
+              "authorized": {"type": "boolean"}}, ("runner",)),
         Tool("assistant_list_todos", "To-dos and everything waiting on him",
              "Open to-dos (date, notes), today's date, and waiting_on_him: his whole To do list, the same items as "
              "the number on the Ask bar (check-ins, questions for him, things to check, overdue to-dos). Use it "

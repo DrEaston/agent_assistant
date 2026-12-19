@@ -1,15 +1,18 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}Planner - Dieter Assistant{% endblock %}
+{% block title %}Planner - Deeter Assistant{% endblock %}
 
 {% block content %}
-<section class="detail-section planner-projects-panel" aria-labelledby="assistant-projects-heading">
-    <div class="section-header">
+{{ ui.page_header("Planner") }}
+<main class="wrap wide">
+<section class="section planner-projects-panel" aria-labelledby="assistant-projects-heading">
+    <div class="row spread">
         <div>
             <h2 id="assistant-projects-heading">Projects</h2>
             <p class="section-subtitle">Open a major project directly.</p>
         </div>
-        <a class="button-link secondary-link" href="/projects">All Projects</a>
+        <a class="button quiet" href="/projects">All Projects</a>
     </div>
     {% if projects %}
         <div class="quiet-list">
@@ -29,17 +32,12 @@
 
 <details class="project-starter-panel" aria-labelledby="project-starter-heading">
     <summary id="project-starter-heading">New Project</summary>
-    <div class="section-header">
+    <div class="row spread">
         <div>
             <h2>Start a Project</h2>
             <p class="section-subtitle">Choose a project type, edit the starter brief, then create the planner record.</p>
         </div>
     </div>
-    {% if created_starter_project_ids %}
-        <div class="starter-created-note">
-            Created the CCT research and technical starter projects for testing.
-        </div>
-    {% endif %}
     <div class="project-starter-grid">
         <details class="project-starter-card" open>
             <summary>
@@ -201,4 +199,5 @@
         {% endif %}
     </section>
 </div>
+</main>
 {% endblock %}

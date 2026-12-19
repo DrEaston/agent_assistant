@@ -12,6 +12,10 @@
       <input type="hidden" name="next" value="{{ page_url or '/notifications' }}">
       <button type="submit" class="quiet small" aria-label="Done: {{ n.title }}">Done</button>
     </form>
+    {% elif n.posted and n.option_list %}
+    <form method="post" action="/notifications/{{ n.id }}/answer" class="row">
+      {% for option in n.option_list %}<button type="submit" name="choice" value="{{ option }}" class="small">{{ option }}</button>{% endfor %}
+    </form>
     {% elif n.posted %}
     <form method="post" action="/notifications/{{ n.id }}/dismiss"><button type="submit" class="quiet small" aria-label="Dismiss: {{ n.title }}">Dismiss</button></form>
     {% else %}

@@ -7,6 +7,19 @@
     <h1>{{ greeting }}{% if first_name %}, {{ first_name }}{% endif %}</h1>
   </div>
 
+  <section class="glance-strip num" aria-label="At a glance">
+    <span class="glance-label">At a glance</span>
+    <a class="glance-pill" href="/notifications"><strong>{{ for_you|length }}</strong> for you</a>
+    <a class="glance-pill" href="/apps/trainer"><strong>{% if training and training.lines %}{{ training.lines|length }}{% elif workout %}1{% else %}0{% endif %}</strong> training</a>
+    <a class="glance-pill" href="/apps/issues/now"><strong>Live</strong> Studio</a>
+  </section>
+
+  {% if morning %}
+  <section aria-label="Morning review">
+    <a class="card list-row" href="/apps/issues/morning"><span class="grow"><span class="kicker">Morning review ready</span><span class="title">{{ morning.changes }} overnight change{{ "s" if morning.changes != 1 }}{% if morning.decisions %} · {{ morning.decisions }} decision{{ "s" if morning.decisions != 1 }}{% endif %}</span></span><span class="chev" aria-hidden="true">›</span></a>
+  </section>
+  {% endif %}
+
   <div class="cols">
     <div class="stack">
       {% if thanksgiving %}
@@ -92,7 +105,7 @@
       <div class="tiles">
         <a class="tile accent-today" href="/chat">
           <span class="kicker">Chat</span>
-          <span class="tile-title">Talk with Dieter</span>
+          <span class="tile-title">Talk with Deeter</span>
           <span class="small muted">Pick up a conversation or start one</span>
         </a>
         <a class="tile accent-trainer" href="/apps/trainer">
@@ -125,7 +138,7 @@
         </a>
       </div>
 
-      <p class="small muted center"><a href="/apps/issues">Dieter Studio</a> · <a href="/logbook">Logbook</a> · <a href="/media">Media</a> · <a href="/memory">Memory</a> · ask for a change or report a problem</p>
+      <p class="small muted center"><a href="/apps/issues">Deeter Studio</a> · <a href="/logbook">Logbook</a> · <a href="/media">Media</a> · <a href="/memory">Memory</a> · ask for a change or report a problem</p>
     </div>
   </div>
 </main>

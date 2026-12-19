@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -111,11 +112,31 @@ class GateTests(unittest.TestCase):
         self.builds.update(a, status="replied", reply="done", pull_request=5, branch="chat-1-x")
         self.assertFalse(self.builds.declare_claims(b, ["api.py"])["ok"])
 
+    def test_studio_224_continuation_does_not_deadlock_on_its_own_works_claim(self):
+        first, continuation = self.running_build(), self.running_build()
+        now = time.time()
+        work = self.builds._conn().execute(
+            "INSERT INTO dieter_build_work (user_id,origin,origin_id,branch,pull_request,state,created_at,updated_at) "
+            "VALUES (1,'report',224,'chat-1-x',547,'open',?,?)", (now, now)).lastrowid
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET work_id=? WHERE id IN (?,?)",
+                                    (work, first, continuation))
+        self.builds.declare_claims(first, ["core/chat/builds.py"])
+        self.builds.update(first, status="replied", reply="continue pull request 547")
+        result = self.builds.declare_claims(continuation, ["core/chat/builds.py"])
+        self.assertTrue(result["ok"])
+        self.assertEqual(self.builds._row(continuation)["status"], "working")
+
     def test_dispatch_checks_area_fallback_claims(self):
         a = self.running_build()
         self.builds.declare_claims(a, ["apps/trainer/"])
         self.assertTrue(self.builds._must_wait(1, 999, "Trainer"))
         self.assertFalse(self.builds._must_wait(1, 999, "Kitchen / Recipes"))
+
+    def test_studio_195_build_system_runs_beside_assistant_but_not_beside_itself(self):
+        a = self.running_build()
+        self.builds.declare_claims(a, ["core/chat/builds.py"])
+        self.assertTrue(self.builds._must_wait(1, 999, "Build system"))
+        self.assertFalse(self.builds._must_wait(1, 999, "Assistant / Planner"))
 
     def test_now_shows_claims(self):
         a = self.running_build()

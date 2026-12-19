@@ -18,7 +18,7 @@
     {% elif pull.ci in ("failed", "retrying") %}
     <p><strong>Tests haven’t passed{% if pull.ci == "retrying" %}: retrying{% endif %}.</strong></p>
     {% else %}
-    <p><strong>Tests are still running. Dieter won’t merge until they pass.</strong></p>
+    <p><strong>Tests are still running. Deeter won’t merge until they pass.</strong></p>
     {% endif %}
     <a href="{{ pull.html_url }}">See it on GitHub</a>
   </div>

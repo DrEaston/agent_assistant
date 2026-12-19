@@ -17,7 +17,7 @@ document.addEventListener("change", (event) => {
 </script>
 {% endblock %}
 {% block content %}
-{{ ui.page_header("New shopping list", crumbs=[("Dieter", "/"), ("Kitchen", "/apps/recipes#meal-plan"), ("Shopping lists", "/apps/recipes/grocery-lists")],
+{{ ui.page_header("New shopping list", crumbs=[("Deeter", "/"), ("Kitchen", "/apps/recipes#meal-plan"), ("Shopping lists", "/apps/recipes/grocery-lists")],
                   sub="Pick the meals you're shopping for. Amounts are added up for you.") }}
 <main class="wrap">
   <form method="post" action="/apps/recipes/grocery-lists/create" class="stack">

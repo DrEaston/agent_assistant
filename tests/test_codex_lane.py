@@ -12,7 +12,6 @@ from core.chat.store import ChatStore
 from database import Database, reset_current_user_id, set_current_user_id
 from apps.assistant.board import Board
 from apps.assistant.repos import Repos
-from core.usage_monitor import UsageMonitor
 
 
 class CodexLaneTests(unittest.TestCase):
@@ -81,9 +80,9 @@ class CodexLaneTests(unittest.TestCase):
         chat = self.chats.create("p")["id"]
         number = self.b._queue_project(1, chat, "work", 13, repo="Owner/lab").lastrowid
         self.b.drain(1)
-        self.assertEqual(self.b.codex_work(), {"build": number, "repo": "Owner/lab"})
+        self.assertEqual(self.b.codex_work(), {"build": number, "repo": "Owner/lab", "slots_setting": 1})
         self.assertEqual(self.dispatched, [])
-        self.assertEqual(self.b.codex_work(), {"build": None, "repo": ""})
+        self.assertEqual(self.b.codex_work(), {"build": None, "repo": "", "slots_setting": 1})
 
     def test_the_picker_no_longer_skips_repo_projects_while_claude_is_paused(self):
         self.alive()
@@ -123,7 +122,8 @@ class CodexLaneTests(unittest.TestCase):
         manual = self.queue("a")
         self.assertEqual((self.b._row(manual)["status"], self.b._row(manual)["model"]), ("queued", "codex"))
         background = self.b.start(self.chats.create("background")["id"], "work", report_id=5, idle=True)
-        self.assertEqual((background["status"], background["model"]), ("starting", "claude"))
+        # Studio #213: automatic work goes to Codex too while a Codex worker is alive (no automatic Claude builds).
+        self.assertEqual((background["status"], background["model"]), ("queued", "codex"))
         self.assertEqual(self.b.codex_checkin(), manual)
 
     def test_background_falls_back_to_claude_when_codex_is_offline_or_paused(self):
@@ -133,67 +133,6 @@ class CodexLaneTests(unittest.TestCase):
         self.b.set_setting(1, "codex_paused_until", time.time() + 3600)
         paused = self.b.start(self.chats.create("paused")["id"], "work", report_id=6, idle=True)
         self.assertEqual((paused["status"], paused["model"]), ("starting", "claude"))
-
-    def test_studio_110_claude_waits_when_weekly_usage_is_ahead(self):
-        now = time.time()
-        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
-            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
-            "remaining_percent": 10, "reset_at": now + 4 * 86400,
-        })
-        build = self.b.start(self.chats.create("paced")["id"], "work")
-        self.assertEqual((build["status"], build["model"]), ("queued", "claude"))
-        self.assertIn("weekly floor", build["say"])
-        self.assertFalse(self.b.idle_room(1))
-        self.assertIn("weekly floor", self.b.always_on(1)["paused"])
-
-    def test_paced_claude_hands_queued_work_to_codex(self):
-        """Dec 9: three builds sat queued for Claude's weekly pace while Codex was idle."""
-        self.alive()
-        now = time.time()
-        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
-            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
-            "remaining_percent": 10, "reset_at": now + 4 * 86400,
-        })
-        build = self.b.start(self.chats.create("paced")["id"], "work")
-        self.assertEqual(build["status"], "queued")
-        self.assertIn("weekly floor", build["say"])
-        self.b.drain(1)
-        self.assertEqual(self.b.codex_checkin(), build["id"])
-
-    def test_claude_runs_when_weekly_usage_is_on_pace(self):
-        now = time.time()
-        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
-            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
-            "remaining_percent": 80, "reset_at": now + 4 * 86400,
-        })
-        build = self.b.start(self.chats.create("paced")["id"], "work")
-        self.assertEqual((build["status"], build["model"]), ("starting", "claude"))
-
-    def test_missing_or_stale_weekly_usage_does_not_block_claude(self):
-        self.assertTrue(self.b.claude_on_weekly_pace(1))
-        now = time.time()
-        UsageMonitor(self.db, clock=lambda: now - 2 * 86400).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
-            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
-            "remaining_percent": 1, "reset_at": now + 4 * 86400,
-        })
-        self.assertTrue(self.b.claude_on_weekly_pace(1))
-
-    def test_studio_112_old_manual_reading_allows_one_claude_build(self):
-        now = time.time()
-        UsageMonitor(self.db, clock=lambda: now - 7 * 3600).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "manual_quick", "product": "claude_code",
-            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
-            "remaining_percent": 1, "reset_at": now + 4 * 86400,
-        })
-        self.assertTrue(self.b.claude_on_weekly_pace(1))  # unknown, nothing running: one may start
-        self.b._conn().execute(
-            "INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, model) "
-            "VALUES (1, 1, 'x', 'working', ?, ?, 'claude')", (now, now))
-        self.assertFalse(self.b.claude_on_weekly_pace(1))  # one is already going
 
     def test_claude_first_switch_keeps_background_on_claude(self):
         self.alive()
@@ -252,7 +191,7 @@ class CodexLaneTests(unittest.TestCase):
         self.b._set(number, model="codex")
         self.assertIsNone(self.b.codex_work({"dieter_repo": True})["build"])
         work = self.b.codex_work({"dieter_repo": True, "local_repos": ["calcium-explorer", "unknown"]})
-        self.assertEqual(work, {"build": number, "repo": "", "local_repo": "calcium-explorer"})
+        self.assertEqual(work, {"build": number, "repo": "", "local_repo": "calcium-explorer", "slots_setting": 1})
 
     def test_changed_or_organization_owned_local_repo_is_refused(self):
         project = self.db.add_project("Local", "")

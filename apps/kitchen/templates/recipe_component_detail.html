@@ -1,10 +1,13 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}{{ component.title }} - Dieter Kitchen{% endblock %}
+{% block title %}{{ component.title }} - Deeter Kitchen{% endblock %}
 
 {% block content %}
-<section class="detail-section recipe-detail">
-    <div class="section-header">
+{{ ui.page_header(component.display_title, crumbs=(("Recipes", "/apps/recipes"),)) }}
+<main class="wrap wide">
+<section class="section recipe-detail">
+    <div class="row spread">
         <div>
             <p class="priority-label">Meal Component</p>
             <h1>{{ component.display_title }}</h1>
@@ -17,10 +20,10 @@
             </p>
         </div>
         <div class="recipe-detail-actions">
-            <a class="button-link bake-mode-jump" href="#bake-mode">Bake Mode</a>
-            <a class="button-link secondary-link" href="/apps/recipes/create-meal">Back to Components</a>
+            <a class="button bake-mode-jump" href="#bake-mode">Bake Mode</a>
+            <a class="button quiet" href="/apps/recipes/create-meal">Back to Components</a>
             {% if component.source_meal_id %}
-                <a class="button-link" href="/apps/recipes/meals/{{ component.source_meal_id }}">Open Source Meal</a>
+                <a class="button" href="/apps/recipes/meals/{{ component.source_meal_id }}">Open Source Meal</a>
             {% endif %}
         </div>
     </div>
@@ -132,10 +135,10 @@
     </div>
 </section>
 
-<section class="detail-section">
-    <div class="section-header">
+<section class="section">
+    <div class="row spread">
         <div>
-            <h2>Dieter Change Log</h2>
+            <h2>Deeter Change Log</h2>
             <p class="section-subtitle">Component edits and cooking feedback are kept here.</p>
         </div>
     </div>
@@ -152,7 +155,7 @@
             {% endfor %}
         </div>
     {% else %}
-        <p class="muted-text">No Dieter edits have been recorded for this component yet.</p>
+        <p class="muted-text">No Deeter edits have been recorded for this component yet.</p>
     {% endif %}
 </section>
 
@@ -287,4 +290,5 @@
         });
     })();
 </script>
+</main>
 {% endblock %}

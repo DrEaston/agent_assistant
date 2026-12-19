@@ -1,16 +1,19 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}Review Steps - Dieter{% endblock %}
+{% block title %}Review Steps - Deeter{% endblock %}
 
 {% block content %}
-<div class="breadcrumb">
+{{ ui.page_header("Review step") }}
+<main class="wrap wide">
+<div class="row small">
     <a href="/">Home</a> / <a href="/apps/assistant/planner">Assistant</a> / <a href="/projects">Projects</a> / <a href="/projects/{{ project.id }}">{{ project.name }}</a> / <a href="/projects/{{ project.id }}/actions/{{ action.id }}">{{ action.action }}</a> / Step Review
 </div>
 
 <h1>Review Steps</h1>
 
-<section class="detail-section">
-    <div class="section-header">
+<section class="section">
+    <div class="row spread">
         <div>
             <h2>{{ review.summary }}</h2>
             <p class="section-subtitle">Preview the cleanup before changing the task checklist.</p>
@@ -58,7 +61,7 @@
     </div>
 
     <div class="actions-row">
-        <a class="button-link secondary-link" href="/projects/{{ project.id }}/actions/{{ action.id }}">Cancel</a>
+        <a class="button quiet" href="/projects/{{ project.id }}/actions/{{ action.id }}">Cancel</a>
         {% if review.status == 'pending' and proposed_steps %}
             <form method="post" action="/projects/{{ project.id }}/actions/{{ action.id }}/steps/reviews/{{ review.id }}/apply" class="inline-form">
                 <button type="submit">Apply Cleanup</button>
@@ -66,4 +69,5 @@
         {% endif %}
     </div>
 </section>
+</main>
 {% endblock %}

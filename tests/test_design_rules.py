@@ -17,6 +17,23 @@ CSS = ROOT / "core" / "ui" / "static" / "dieter.css"
 HEX = re.compile(r"#[0-9a-fA-F]{3,8}\b")
 STYLE_BLOCK = re.compile(r"<style\b", re.I)
 STYLE_ATTR = re.compile(r"\sstyle\s*=", re.I)
+DEAD_LEGACY_CLASSES = {
+    "container", "breadcrumb", "section-header", "detail-section",
+    "button-link", "app-shell-actions", "badge-medium",
+}
+CLASS_ATTR = re.compile(r'class=["\']([^"\']*)["\']', re.I)
+
+# Deliberately minimal pages whose title is supplied by their focused composition rather than an app header.
+PAGE_HEADER_EXCEPTIONS = {
+    "templates/auth.html",  # signed-out form
+    "apps/kitchen/templates/kitchen_privacy.html",  # public policy
+    "apps/kitchen/templates/kitchen_terms.html",  # public policy
+    "apps/launcher/templates/today.html",  # launcher owns its hero
+    "apps/trainer/templates/trainer_join.html",  # invitation flow
+    "apps/trainer/templates/trainer_landing.html",  # public landing page
+    "apps/trainer/templates/trainer_privacy.html",  # public policy
+    "apps/trainer/templates/trainer_share.html",  # public share card
+}
 
 
 def new_style_templates():
@@ -27,11 +44,67 @@ def new_style_templates():
             yield path, text
 
 
+def active_templates():
+    """Templates served by the main app; archived Thanksgiving has its own service."""
+    yield from APPS.rglob("templates/*.html")
+    yield from (ROOT / "templates").glob("*.html")
+
+
 def without_scripts(text):
     return re.sub(r"<script\b.*?</script>", "", text, flags=re.S | re.I)
 
 
 class DesignRuleTests(unittest.TestCase):
+    def test_active_full_pages_use_headers_and_no_dead_legacy_classes(self):
+        missing_headers = []
+        dead_classes = []
+        for path in active_templates():
+            if "thanksgiving" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8")
+            if '{% extends "layout.html" %}' not in text:
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            if "ui.page_header" not in text and rel not in PAGE_HEADER_EXCEPTIONS:
+                missing_headers.append(rel)
+            for match in CLASS_ATTR.finditer(without_scripts(text)):
+                found = DEAD_LEGACY_CLASSES.intersection(match.group(1).split())
+                if found:
+                    dead_classes.append(f"{rel}: {', '.join(sorted(found))}")
+        self.assertEqual([], missing_headers, "Full pages need ui.page_header or a documented minimal exception.")
+        self.assertEqual([], dead_classes, "Dead base.html classes must not return to active pages.")
+
+    def test_academy_skill_tree_has_four_segment_mastery_and_shared_tokens(self):
+        campaign = (APPS / "academy" / "templates" / "academy_campaign.html").read_text(encoding="utf-8")
+        css = CSS.read_text(encoding="utf-8")
+        self.assertIn('class="skill-tree"', campaign)
+        self.assertIn("range(4)", campaign)
+        self.assertIn('aria-label="Mastery {{ skill.mastery }} of 4"', campaign)
+        self.assertIn('[data-accent="academy"]', css)
+        self.assertIn('[data-accent="social"]', css)
+
+    def test_studio_290_polish_stays_shared_and_reduced_motion_safe(self):
+        css = CSS.read_text(encoding="utf-8")
+        today = (APPS / "launcher" / "templates" / "today.html").read_text(encoding="utf-8")
+        trainer = (APPS / "trainer" / "templates" / "trainer_overview.html").read_text(encoding="utf-8")
+        studio = (APPS / "issues" / "templates" / "studio_now.html").read_text(encoding="utf-8")
+        for rule in ("backdrop-filter: blur(16px) saturate(160%)", "@media (prefers-reduced-motion: reduce)",
+                     ".glance-strip", ".effort-sparkbars", ".live-dot"):
+            self.assertIn(rule, css)
+        self.assertIn('aria-label="At a glance"', today)
+        self.assertIn('aria-label="Weekly running effort, oldest to newest"', trainer)
+        self.assertIn('class="live-dot"', studio)
+
+    def test_studio_287_active_templates_use_the_shared_layout(self):
+        legacy = []
+        for path in active_templates():
+            if "thanksgiving" in path.parts:
+                continue
+            text = path.read_text(encoding="utf-8")
+            if '{% extends "base.html" %}' in text:
+                legacy.append(str(path.relative_to(ROOT)))
+        self.assertEqual([], legacy, "Active pages must extend layout.html, never legacy base.html.")
+
     def test_studio_122_computers_use_the_top_dock_at_narrow_widths(self):
         css = CSS.read_text(encoding="utf-8")
         computer_query = "@media (min-width: 900px), (hover: hover) and (pointer: fine)"

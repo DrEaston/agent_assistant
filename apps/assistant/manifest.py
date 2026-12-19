@@ -1,6 +1,6 @@
 APP = {
     "id": "assistant",
-    "title": "Dieter Assistant",
+    "title": "Deeter Assistant",
     "nav_label": "Assistant",
     "accent": "assistant",
     "home_url": "/apps/assistant",
@@ -22,7 +22,6 @@ APP = {
         {"label": "To-dos", "url": "/apps/assistant"},
         {"label": "Projects", "url": "/apps/assistant/projects"},
         {"label": "Reading", "url": "/apps/assistant/reading"},
-        {"label": "AI usage", "url": "/apps/assistant/usage"},
     ),
     "theme": {
         "header": "#083344",
@@ -37,7 +36,7 @@ APP = {
     "launcher_card": {
         "class": "planner-launch-card",
         "kicker": "Assistant",
-        "title": "Dieter Assistant",
+        "title": "Deeter Assistant",
         "url": "/apps/assistant/planner",
         "description": "Planner, Scheduler, priorities, blockers, and task steps.",
     },

@@ -1,0 +1,33 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}CNS Diligence{% endblock %}
+{% block content %}
+{% call ui.page_header("CNS Diligence", crumbs=(("Deeter", "/"), ("Assistant", "/apps/assistant")), sub="Public trial reading and paper-only calibration") %}{% endcall %}
+<main class="wrap">
+  {% if error %}<div class="notice warn" role="alert">{{ error }}</div>{% endif %}
+  {% call ui.section("Calibration") %}<div class="card"><div class="stats">
+    <div><strong>{{ summary.memos }}</strong><span class="small muted">Memos logged</span></div>
+    <div><strong>{{ summary.locked }}</strong><span class="small muted">Locked pre-readouts</span></div>
+    <div><strong>{% if summary.mean_brier is not none %}{{ "%.3f"|format(summary.mean_brier) }}{% else %}—{% endif %}</strong><span class="small muted">Mean Brier score</span></div>
+    <div><strong class="tabular-nums">{% if summary.average_hours_per_memo is not none %}{{ summary.average_hours_per_memo }}h{% else %}—{% endif %}</strong><span class="small muted">Average per timed memo</span></div>
+  </div></div>{% endcall %}
+  {% call ui.section("Add a trial") %}
+  <form method="post" action="/apps/assistant/diligence/add" class="card stack">
+    {{ ui.field("ClinicalTrials.gov NCT ID", "nct_id", required=True, maxlength=11, placeholder="NCT12345678") }}
+    <button type="submit" class="primary">Add trial</button>
+    <div class="row small"><span class="muted">Starter trials:</span>{% for starter in starters %}{% if starter.saved %}<span>{{ starter.nct_id }} ✓</span>{% else %}<button type="submit" name="nct_id" value="{{ starter.nct_id }}" class="quiet">{{ starter.nct_id }}</button>{% endif %}{% endfor %}</div>
+  </form>{% endcall %}
+  {% call ui.section("Watchlist") %}
+  <form method="get" action="/apps/assistant/diligence" class="row">
+    <label class="visually-hidden" for="diligence-filter">Filter watchlist</label><input id="diligence-filter" name="q" value="{{ query }}" placeholder="Filter sponsor, drug, phase, status, or NCT ID">
+    <button type="submit">Filter</button>{% if query %}<a class="button quiet" href="/apps/assistant/diligence">Clear</a>{% endif %}
+  </form>
+  {% if trials %}<div class="card flush gap-above">{% for trial in trials %}{% set p = trial.protocol %}
+    <div class="list-row"><div class="grow"><div><strong>{{ p.sponsor or "Sponsor not listed" }}</strong> · {{ trial.ticker or trial.nct_id }}</div><div>{{ p.title or "Untitled study" }}</div>
+      <div class="small muted">{{ trial.mechanism or (p.interventions|join(", ")) or "Mechanism not added" }} · {{ p.phase or "Phase not listed" }}{% if p.enrollment %} · N={{ p.enrollment }}{% endif %}</div>
+      <div class="small muted">{{ p.status or "Status not listed" }} · Primary completion {{ p.primary_completion or "not listed" }}</div></div>
+      <div class="stack small"><span class="badge">{{ trial.verdict or "Unreviewed" }}</span><span>{% if trial.locked_probability is not none %}{{ trial.locked_probability|round|int }}% locked{% else %}Open{% endif %}</span>{% if trial.brier_score is not none %}<span>Resolved · {{ "%.3f"|format(trial.brier_score) }}</span>{% endif %}<div class="row">{% for h, label in ((0.25, "+15m"), (0.5, "+30m"), (1, "+1h")) %}<form method="post" action="/apps/assistant/diligence/{{ trial.nct_id }}/time"><button class="quiet" name="hours" value="{{ h }}">{{ label }}</button></form>{% endfor %}</div></div>
+    </div>{% endfor %}</div>{% else %}{{ ui.empty("No trials match this watchlist yet.") }}{% endif %}
+  {% endcall %}
+</main>
+{% endblock %}

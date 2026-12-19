@@ -1,0 +1,7 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Evidence review{% endblock %}
+{% block content %}
+{{ ui.page_header("Evidence review", crumbs=(("Academy", "/apps/academy"),)) }}
+<main class="wrap stack">{% call ui.banner("info") %}Your evidence is saved and waiting for an independent rubric review.{% endcall %}<blockquote class="card">{{ evidence.answer }}</blockquote><p class="small muted">Mastery and XP change only after review. Agent-completed project work cannot count as learner evidence.</p><a class="button" href="/apps/academy/{{ campaign_id }}">Back to campaign</a></main>
+{% endblock %}

@@ -99,11 +99,31 @@ DIETER_PIPELINES = {
         check_command="python -m unittest tests.test_app_issue_menu",
         deploy_after=True,
     ),
+    "Social": AppPipeline(
+        area="Social",
+        label="Social",
+        owned_paths=("apps/social/", "core/sourced_drafts/"),
+        check_command="python -m unittest tests.test_social",
+        deploy_after=True,
+    ),
     "Studio": AppPipeline(
         area="Studio",
         label="Studio",
         owned_paths=(
             "apps/issues/",
+        ),
+        check_command="python -m unittest tests.test_studio",
+        deploy_after=True,
+    ),
+    "Build system": AppPipeline(
+        area="Build system",
+        label="Build system",
+        owned_paths=(
+            "core/chat/",
+            ".github/",
+            "apps/pipeline.py",
+            "docs/claude_runs.md",
+            "docs/build_prompt.md",
         ),
         check_command="python -m unittest tests.test_studio",
         deploy_after=True,
@@ -321,7 +341,9 @@ def studio_area_options() -> list[str]:
 
 
 def normalize_area(area: str) -> str:
-    return (area or "").strip() or "Dieter"
+    from core.studio_areas import canonical_area
+
+    return canonical_area(area, default="Dieter")
 
 
 def pipeline_for_area(area: str) -> AppPipeline | None:

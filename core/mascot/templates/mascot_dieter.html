@@ -1,8 +1,8 @@
 {% extends "layout.html" %}
 {% import "components.html" as ui %}
-{% block title %}Dieter · Media{% endblock %}
+{% block title %}Deeter · Media{% endblock %}
 {% block content %}
-{{ ui.page_header("Dieter", crumbs=(("Media", "/media"), ("Animation lab", "/media/lab")), sub="Dieter's own page: watch the clips you've saved, as they get made.") }}
+{{ ui.page_header("Deeter", crumbs=(("Media", "/media"), ("Animation lab", "/media/lab")), sub="Deeter's own page: watch the clips you've saved, as they get made.") }}
 <main class="wrap">
   {% if not saved %}
   {{ ui.empty("No clips yet. Save one in the Clip editor and it shows up here.") }}
@@ -10,7 +10,7 @@
   {% else %}
   {% call ui.section("Watch") %}
   <div class="card stack">
-    <canvas class="stage" id="stage" width="512" height="512" aria-label="Dieter"></canvas>
+    <canvas class="stage" id="stage" width="512" height="512" aria-label="Deeter"></canvas>
     <div class="spread"><strong id="now">Pick a clip</strong><span class="small muted" id="status"></span></div>
     <div class="row">
       <button type="button" class="primary" id="play">Play</button>

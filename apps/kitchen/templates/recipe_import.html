@@ -1,16 +1,19 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}Import Recipes - Dieter{% endblock %}
+{% block title %}Import Recipes - Deeter{% endblock %}
 
 {% block content %}
+{{ ui.page_header("Import recipe") }}
+<main class="wrap wide">
 {% set unscanned_groups = recipe_image_groups|rejectattr("extraction_status")|list %}
 {% set processing_groups = recipe_image_groups|selectattr("extraction_status", "equalto", "processing")|list %}
 {% set waiting_groups = unscanned_groups + processing_groups %}
 {% set bad_uploads = recipe_image_groups|selectattr("extraction_status", "equalto", "error")|list %}
 {% set scanned_groups = recipe_image_groups|selectattr("extraction_status", "equalto", "extracted")|list %}
 
-<section class="detail-section import-cards-section">
-    <div class="section-header">
+<section class="section import-cards-section">
+    <div class="row spread">
         <div>
             <h2>Import Recipes</h2>
             <p class="section-subtitle">Upload recipe photos or PDFs, then scan unprocessed files into structured meals.</p>
@@ -43,7 +46,7 @@
     </div>
 
     <div class="import-subsection">
-        <div class="section-header import-subsection-header">
+        <div class="row spread import-subsection-header">
             <div>
                 <h3>Files Waiting To Scan</h3>
                 <p class="section-subtitle">Only uploaded files that have not been scanned show here.</p>
@@ -69,7 +72,7 @@
                     <span>{{ extraction_stats.progress_percent }}%</span>
                 </div>
                 <div class="task-progress focus-progress" aria-label="{{ extraction_stats.processed }} of {{ extraction_stats.total }} files scanned">
-                    <div class="task-progress-fill" id="scrape-progress-fill" style="width: {{ extraction_stats.progress_percent }}%;"></div>
+                    <progress class="task-progress-fill" id="scrape-progress-fill" value="{{ extraction_stats.progress_percent }}" max="100">{{ extraction_stats.progress_percent }}%</progress>
                 </div>
                 <p class="section-subtitle" id="scrape-helper-text">
                     {% if waiting_groups %}
@@ -180,14 +183,6 @@
     </div>
 </section>
 
-<style>
-    .import-upload-error { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; padding: 0.75rem 1rem; border-radius: 8px; }
-    .import-mode-options { border: 1px solid #e5e7eb; border-radius: 8px; padding: 0.5rem 0.9rem 0.75rem; margin: 0 0 0.75rem; }
-    .import-mode-options label { display: block; padding: 0.3rem 0; font-weight: normal; }
-    .scan-status.is-ok { color: #166534; font-weight: 600; }
-    .scan-status.is-error { color: #b91c1c; font-weight: 600; }
-    .scan-status.is-busy { color: #6d28d9; font-weight: 600; }
-</style>
 <script>
     (function () {
         const scrapeForm = document.getElementById("scrape-form");
@@ -242,7 +237,7 @@
                 const ok = await scanOne(id);
                 ok ? done++ : failed++;
                 const pct = total ? Math.round(((already + done) / total) * 100) : 100;
-                fill.style.width = `${pct}%`;
+                fill.value = pct;
             }
             fill.classList.remove("progress-fill-active");
             statusText.textContent = `Finished: ${done} scanned` + (failed ? `, ${failed} failed` : "");
@@ -263,4 +258,5 @@
         });
     })();
 </script>
+</main>
 {% endblock %}

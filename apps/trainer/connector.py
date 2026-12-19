@@ -8,7 +8,7 @@ from datetime import date, datetime, timedelta
 from core.connector.tools import Tool, ToolError, ToolSet, site_url
 from database import get_current_user_id
 
-from . import activity_history, clock, coach, injuries, labels, plan, race_result, recovery, routes, runpage, sessions, shoes, source_policy, speed, sprint_load, stimulus, strava
+from . import activity_history, aerobic_history, clock, coach, injuries, labels, plan, race_result, recovery, routes, runpage, sessions, shoes, source_policy, speed, sprint_load, stimulus, strava
 
 CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools). Recovery check-ins: when you've asked how he's recovering
 (your first message in the conversation) and he answers, reply like a training partner: brief, warm, and ask one
@@ -102,7 +102,17 @@ def sync_status(args):
     recent = conn.execute("SELECT received_at, aspect_type, status, error FROM tr_strava_events ORDER BY id DESC "
                           "LIMIT 5").fetchall()
     newest = strava.log(routes._state["db"], user, limit=1, allowed_use="ai")
+    # Studio #253: what COROS hasn't brought in yet, and Strava copies waiting for it, so a missing run is explained
+    coros_state = routes.coros_client().status(user)
+    held = [{"started_at_local": r["started_at_local"], "activity_type": r["activity_type"],
+             "held_until": r["strava_held_until"]} for r in routes.sync().held(user)]
     return {"strava_connected": bool(profile.get("strava_refresh_token")),
+            "coros": {"connected": coros_state["connected"], "error": coros_state["error"],
+                      "new_activities_waiting": coros_state["waiting_new"],
+                      "files_used_today": coros_state["used_today"], "files_per_day": coros_state["per_day"],
+                      "daily_limit_frees_at_utc": coros_state["limit_frees_at"],
+                      "history_left": coros_state["history_left"], "last_file_problem": coros_state["last_error"]},
+            "strava_copies_waiting_for_coros": held,
             "live_sync": status["live"], "events_waiting": status["pending"],
             "recent_events": [dict(r) for r in recent],
             "history_import": {"activities_imported": status["history_count"], "finished": status["history_done"]},
@@ -576,6 +586,24 @@ def stimulus_evaluation(args):
     return stimulus.stored_evaluation(db, user, today=through, races=_races())
 
 
+def aerobic_history_report(args):
+    """Coverage-labelled weekly aerobic history from eligible stored streams."""
+    user = _user()
+    through = args.get("through") or clock.today()
+    try:
+        through = through if isinstance(through, date) else date.fromisoformat(str(through))
+    except ValueError:
+        raise ToolError("through must look like 2026-12-12") from None
+    weeks = int(args.get("weeks") or 12)
+    db = source_policy.filtered_db(routes._state["db"], user, "ai")
+    stored = stimulus.stored_history(db, user, today=through, races=_races(), windows=(weeks * 7,))
+    rows = []
+    for item in stored["sessions"]:
+        rows.append({**item, "source": "dieter", "device_activity_id": item["session_id"],
+                     "duration_seconds": item.get("duration_seconds", 0)})
+    return aerobic_history.report(rows, through, weeks=weeks, use="ai")
+
+
 def sprint_load_outputs(args):
     """Sprint / Intensity Load Score v1 rows for his stored watch runs (Studio #189), refreshed when stale."""
     user = _user()
@@ -694,6 +722,13 @@ def tools():
              "through: optional history end date.", stimulus_history,
              {"through": {"type": "string", "description": "A date like 2026-12-12; default today."}},
              read_only=True),
+        Tool("trainer_aerobic_history", "Weekly aerobic history with data quality",
+             "Read-only aerobic-history-v1 report. Returns separate weekly running and cycling duration, stream "
+             "coverage, uncertainty, and stimulus-v1 steady aerobic minutes only for complete weeks with at least "
+             "80% coverage. Restricted source data is excluded; no recommendations or saved data change. "
+             "through defaults to today; weeks defaults to 12.", aerobic_history_report,
+             {"through": {"type": "string", "description": "A date like 2026-12-12; default today."},
+              "weeks": {"type": "integer", "minimum": 1, "maximum": 52}}, read_only=True),
         Tool("trainer_sprint_load", "Sprint / intensity load v1 for his watch runs",
              "Capstone Sprint / Intensity Load Score v1 outputs, one row per stored watch run (COROS or FIT; Strava "
              "copies are left out): the hard efforts the frozen v13 detector found, sprint count, peak effort length "

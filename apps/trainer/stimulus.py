@@ -188,7 +188,10 @@ def stored_history(db, user_id, today=None, races=None, windows=(7, 42)):
                    "sources": {"critical_speed": "speed.model_at", "top_speed": "speed.model_at",
                                "max_hr": hr_evidence["source"]}}
         result = session("run", series.get("t"), speeds=series.get("v"), hrs=series.get("hr"), anchors=anchors)
-        sessions.append(dict(result, day=day.isoformat(), session_id=str(row["external_id"])))
+        times = series.get("t") or []
+        duration = max(times) - min(times) if len(times) > 1 else 0
+        sessions.append(dict(result, day=day.isoformat(), session_id=str(row["external_id"]),
+                             duration_seconds=round(duration, 1)))
 
     for day, external_id, series in ride_series:
         if day < first:
@@ -200,7 +203,10 @@ def stored_history(db, user_id, today=None, races=None, windows=(7, 42)):
                    "sources": {"critical_power": "rides.best_20_minute_power",
                                "peak_power": "rides.best_5_second_power", "max_hr": hr_evidence["source"]}}
         result = session("ride", series.get("t"), watts=series.get("w"), hrs=series.get("hr"), anchors=anchors)
-        sessions.append(dict(result, day=day.isoformat(), session_id=external_id))
+        times = series.get("t") or []
+        duration = max(times) - min(times) if len(times) > 1 else 0
+        sessions.append(dict(result, day=day.isoformat(), session_id=external_id,
+                             duration_seconds=round(duration, 1)))
 
     sessions.sort(key=lambda row: (row["day"], row["modality"]))
     return {"version": VERSION, "through": today.isoformat(), "sessions": sessions,

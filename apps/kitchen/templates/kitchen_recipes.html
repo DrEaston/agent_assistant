@@ -19,10 +19,12 @@
     </div>
     {% endif %}
     <p class="small muted" id="recipe-count">{{ meals|length }} recipes</p>
-    <div class="card flush" id="recipe-list">
+    <div class="recipe-card-grid" id="recipe-list">
       {% for meal in meals %}
-      <div class="link-row" id="recipe-{{ meal.id }}" data-search="{{ meal.search }}">
-        <a class="title grow" href="{{ meal.url }}">{{ meal.title }}</a>
+      <article class="recipe-card" id="recipe-{{ meal.id }}" data-search="{{ meal.search }}">
+        <a class="recipe-card-cover{% if not meal.image_url %} recipe-card-placeholder{% endif %}" href="{{ meal.url }}" aria-label="Open {{ meal.title }}">{% if meal.image_url %}<img src="{{ meal.image_url }}" alt="">{% endif %}</a>
+        <div class="recipe-card-body">
+          <a class="recipe-card-title grow" href="{{ meal.url }}">{{ meal.title }}</a>
           {% if meal.id in planned_ids %}
           <span class="tag accent">On the plan</span>
           {% else %}
@@ -31,9 +33,10 @@
             <button type="submit" class="pill-button" aria-label="Add {{ meal.title }} to the plan">+ Plan</button>
           </form>
           {% endif %}
-      </div>
+        </div>
+      </article>
       {% else %}
-      <p class="empty">No recipes yet. <a href="/apps/recipes/import">Add some from photos</a>.</p>
+      {% include "kitchen_empty_cookbook.html" %}
       {% endfor %}
       <p class="empty" id="recipe-none" hidden>No recipes match.</p>
     </div>

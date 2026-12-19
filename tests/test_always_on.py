@@ -10,7 +10,6 @@ from unittest import mock
 
 from core.chat import builds as chat_builds
 from core.chat.store import ChatStore
-from core.usage_monitor import UsageMonitor
 from database import Database, reset_current_user_id, set_current_user_id
 
 
@@ -26,11 +25,6 @@ class AlwaysOnTests(unittest.TestCase):
         self.chats = ChatStore(self.db)
         self.dispatched = []
         self.builds = chat_builds.Builds(self.db, self.chats, dispatch=self.dispatched.append, pr_state=lambda w: "open")
-        now = time.time()
-        UsageMonitor(self.db, clock=lambda: now).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "claude_statusline", "product": "claude_code",
-            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Claude Code",
-            "remaining_percent": 100, "reset_at": now + 7 * 86400})
         self.log, self.areas = [], {}
 
     def tearDown(self):
@@ -53,11 +47,13 @@ class AlwaysOnTests(unittest.TestCase):
         self.areas.update({r["id"]: r["area"] for r in reports})
         return self.builds.idle_pick(1, list(reports), self.start_report, list(projects), self.start_project)
 
-    def test_it_says_why_nothing_started(self):
+    def test_one_slot_stops_before_considering_another_report(self):
         self.builds.pr_state = lambda w: "open"
         self.assertEqual(self.pick(reports=[{"id": 5, "area": "Kitchen"}, {"id": 6, "area": "Kitchen"}]), 1)
         self.assertEqual(self.pick(reports=[{"id": 6, "area": "Kitchen"}]), 0)
-        self.assertIn("report 6: area kitchen already has a build", self.builds.why_not)
+        self.assertEqual(self.builds.why_not, [])
+        options = self.builds.provider_options({"report_id": 6, "user_id": 1}, 1)
+        self.assertIn("no free slot", next(o for o in options if o["provider"] == "claude")["reasons"])
 
     def test_studio_131_warns_after_two_idle_hours_with_skip_reasons(self):
         from core.chat import routes
@@ -73,8 +69,8 @@ class AlwaysOnTests(unittest.TestCase):
     def test_studio_069_reports_first_then_projects_with_three_slots(self):
         reports = [{"id": 5, "area": "A"}, {"id": 6, "area": "B"}]
         projects = [{"id": 1, "name": "P1"}, {"id": 2, "name": "P2"}]
-        self.assertEqual(self.pick(reports, projects), 3)
-        self.assertEqual(self.log, [("report", 5), ("report", 6), ("project", 1)])
+        self.assertEqual(self.pick(reports, projects), 1)
+        self.assertEqual(self.log, [("report", 5)])
         self.assertEqual(self.pick(reports, projects), 0)  # full
 
     def test_while_claude_is_paused_codex_gets_one_build_at_a_time(self):
@@ -97,20 +93,50 @@ class AlwaysOnTests(unittest.TestCase):
         self.assertEqual(self.builds.codex_checkin(), self.builds._latest_for("report_id", 5)["id"])  # the worker takes it
         self.assertEqual(self.dispatched, [])  # Claude's workflow isn't started while paused
 
+    def test_a_held_build_does_not_starve_independent_codex_work(self):
+        held = self.builds.start(self.chats.create("Held")['id'], "security work", report_id=20,
+                                 area="Build system")
+        self.builds.declare_claims(held["id"], [".github/workflows/deploy.yml"])
+        self.builds.update(held["id"], reply="The safety change is held.", pull_request=670,
+                           branch="chat-held-safety")
+        self.builds.pause_for_limit(1)
+        for slot in (1, 2):
+            self.assertIsNone(self.builds.codex_checkin({
+                "worker_id": f"laptop/slot-{slot}", "slots": 2, "dieter_repo": True,
+            }))
+
+        reports = [{"id": 21, "area": "Build system"}, {"id": 22, "area": "Assistant"}]
+
+        def queue(report_id):
+            self.log.append(("report", report_id))
+            chat = self.chats.create(f"Report {report_id}")["id"]
+            result = self.builds.start(chat, "work", report_id=report_id,
+                                       area=self.areas[report_id], idle=True)
+            return result["status"] in ("starting", "queued")
+
+        self.areas.update({r["id"]: r["area"] for r in reports})
+        self.assertEqual(self.builds.idle_pick(1, reports, queue, [], self.start_project), 1)
+        self.assertEqual(self.log, [("report", 22)])
+        self.assertTrue(any("report 21: waiting for build" in reason for reason in self.builds.why_not))
+        queued = self.builds._latest_for("report_id", 22)
+        self.assertEqual((queued["status"], queued["builder_lane"]), ("queued", "codex"))
+
     def test_never_two_on_the_same_area(self):
         reports = [{"id": 5, "area": "Assistant"}, {"id": 6, "area": "assistant"}, {"id": 7, "area": "Kitchen"}]
         n = self.pick(reports)
-        self.assertEqual((n, self.log), (2, [("report", 5), ("report", 7)]))
+        self.assertEqual((n, self.log), (1, [("report", 5)]))
 
     def test_a_replied_report_is_picked_up_again_unless_its_pull_request_is_waiting(self):
         done = self.builds.start(self.chats.create("x")["id"], "w", report_id=5)
         self.builds.update(done["id"], reply="Did a step, nothing to decide.")
         self.assertEqual(self.pick([{"id": 5, "area": ""}]), 1)  # replied, no pull request: next thing
+        self.builds.update(self.builds._latest_for("report_id", 5)["id"], reply="Did the next step.")
         waiting = self.builds.start(self.chats.create("w")["id"], "w", report_id=8)
         self.builds.update(waiting["id"], reply="Opened it.", pull_request=90)
         self.assertEqual(self.pick([{"id": 8, "area": ""}]), 0)  # pull request still open
         self.builds.pr_state = lambda w: "merged"
         self.assertEqual(self.pick([{"id": 8, "area": ""}]), 1)  # merged: on to the next step
+        self.builds.update(self.builds._latest_for("report_id", 8)["id"], reply="Did the next step.")
         for _ in range(2):
             b = self.builds.start(self.chats.create("y")["id"], "w", report_id=6)
             self.builds.update(b["id"], status="failed", reply="Broke.")
@@ -125,6 +151,9 @@ class AlwaysOnTests(unittest.TestCase):
         b = self.builds.start(self.chats.create("x")["id"], "w", report_id=5)
         self.builds.update(b["id"], reply="Nothing new to build, needs a live check and marking done.")
         self.assertEqual(self.pick([{"id": 5, "area": ""}]), 0)
+        self.db.connect().execute("UPDATE dieter_chat_builds SET created_at = ? WHERE id = ?",
+                                  (time.time() - 90000, b["id"]))
+        self.db._commit()
         again = self.builds.start(self.chats.create("y")["id"], "w", report_id=5)  # he starts it himself
         self.builds.update(again["id"], reply="Did the next step, nothing to decide.")
         self.assertEqual(self.pick([{"id": 5, "area": ""}]), 1)
@@ -170,6 +199,8 @@ class AlwaysOnTests(unittest.TestCase):
                 self.pick(projects=[{"id": 1, "name": "P"}])
                 for b in list(self.builds.running(1)):
                     self.builds.update(b["id"], reply="Done.")
+                    # earlier today, not this hour: Studio #211's hourly stop isn't what this tests
+                    self.builds._set(b["id"], created_at=time.time() - 3700)
         self.assertEqual(self.log.count(("project", 1)), chat_builds.IDLE_PER_PROJECT_DAY)
 
     def test_credits_reminder_can_be_dismissed(self):

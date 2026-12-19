@@ -39,9 +39,15 @@ def _protein(meal):
     return next((word for word in PROTEINS if re.search(rf"\b{word}\b", text)), "")
 
 
-def rank_meals(meals, recent_ids=(), feedback=(), count=7, exclude=()):
-    """Best varied choices first; recently used and explicitly disliked recipes are ineligible."""
-    recent, excluded = {int(i) for i in recent_ids if i}, {int(i) for i in exclude if i}
+def rank_meals(meals, recent_ids=(), feedback=(), count=7, exclude=(), personal_scores=None,
+               hard_excluded=()):
+    """Best varied choices first, optionally using taste-v1 scores for this cook.
+
+    ``personal_scores`` is deliberately supplied by the caller: this pure planner never reads another
+    person's profile. Hard exclusions remain ineligible regardless of every other score.
+    """
+    recent = {int(i) for i in recent_ids if i}
+    excluded = {int(i) for i in exclude if i} | {int(i) for i in hard_excluded if i}
     notes = {}
     for row in feedback:
         if row.get("source_id"):
@@ -52,7 +58,10 @@ def rank_meals(meals, recent_ids=(), feedback=(), count=7, exclude=()):
         joined = " ".join(notes.get(meal_id, ()))
         if meal_id in recent or meal_id in excluded or any(word in joined for word in NEGATIVE):
             continue
-        score = (20 if meal.get("is_favorite") else 0) + (5 if any(word in joined for word in POSITIVE) else 0)
+        if personal_scores is not None:
+            score = float(personal_scores.get(meal_id, 0.0))
+        else:
+            score = (20 if meal.get("is_favorite") else 0) + (5 if any(word in joined for word in POSITIVE) else 0)
         candidates.append((score, (meal.get("display_title") or meal.get("title") or "").lower(), meal))
     candidates.sort(key=lambda item: (-item[0], item[1], int(item[2]["id"])))
     chosen, protein_counts = [], {}

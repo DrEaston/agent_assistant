@@ -1,0 +1,9 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Academy{% endblock %}
+{% block content %}
+{{ ui.page_header("Academy", sub="Verified learning campaigns linked to real projects.") }}
+<main class="wrap"><div class="card flush">
+{% for campaign in campaigns %}<a class="list-row" href="/apps/academy/{{ campaign.id }}"><span class="grow stack"><strong>{{ campaign.title }}</strong><span class="small muted">Depth: {{ campaign.depth }}</span></span><span class="chev" aria-hidden="true">›</span></a>{% else %}{{ ui.empty("No reviewed campaigns yet.") }}{% endfor %}
+</div></main>
+{% endblock %}

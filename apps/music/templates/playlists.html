@@ -1,12 +1,15 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}Dieter Music{% endblock %}
+{% block title %}Deeter Music{% endblock %}
 
 {% block content %}
-<section class="detail-section playlists-home">
-    <div class="section-header">
+{{ ui.page_header("Playlists") }}
+<main class="wrap wide">
+<section class="section playlists-home">
+    <div class="row spread">
         <div>
-            <h2>Dieter Music</h2>
+            <h2>Deeter Music</h2>
             <p class="section-subtitle">Dictate playlists, organize visible repositories, edit songs, match them to Spotify, and submit when ready.</p>
         </div>
     </div>
@@ -23,8 +26,8 @@
                     <button type="submit" class="secondary compact danger-button">Disconnect Spotify</button>
                 </form>
             {% else %}
-                <p>Connect Spotify so Dieter can create playlists on this account.</p>
-                <a class="button-link" href="/apps/music/playlists/spotify/connect">Connect Spotify</a>
+                <p>Connect Spotify so Deeter can create playlists on this account.</p>
+                <a class="button" href="/apps/music/playlists/spotify/connect">Connect Spotify</a>
             {% endif %}
             {% if request.query_params.get("spotify_connected") %}
                 <p>Spotify connection saved.</p>
@@ -35,10 +38,10 @@
         </aside>
 
         <article class="playlist-card">
-            <span class="playlist-meta">Ask Dieter</span>
+            <span class="playlist-meta">Ask Deeter</span>
             <h3>Two Voice Options</h3>
             <p>For playlists, say: make a playlist called Kitchen Dance; Cruel Summer by Taylor Swift; Levitating by Dua Lipa.</p>
-            <p>For app problems, say: make an issue for Dieter Music: Spotify will not connect.</p>
+            <p>For app problems, say: make an issue for Deeter Music: Spotify will not connect.</p>
             <form method="post" action="/apps/music/playlists/create">
                 <input type="hidden" name="collection_id" value="{{ selected_collection.id if selected_collection else '' }}">
                 <input type="text" name="title" placeholder="New playlist title" required>
@@ -154,9 +157,10 @@
             </article>
         {% else %}
             <article class="playlist-card">
-                <p>Create a playlist draft or dictate one through Ask Dieter.</p>
+                <p>Create a playlist draft or dictate one through Ask Deeter.</p>
             </article>
         {% endif %}
     </div>
 </section>
+</main>
 {% endblock %}

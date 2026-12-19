@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Import Zepp history{% endblock %}
 {% block content %}
-{% call ui.page_header("Import Zepp history", crumbs=(("Dieter", "/"), ("Trainer", "/apps/trainer"), ("Log", "/apps/trainer/log")), tabs=tabs, current=current,
+{% call ui.page_header("Import Zepp history", crumbs=(("Deeter", "/"), ("Trainer", "/apps/trainer"), ("Log", "/apps/trainer/log")), tabs=tabs, current=current,
     sub="Add runs from your own Zepp or Amazfit export without changing anything from Strava.") %}{% endcall %}
 <main class="wrap stack">
   {% if error %}{% call ui.banner("warn") %}{{ error }}{% endcall %}{% endif %}

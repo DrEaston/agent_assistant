@@ -4,7 +4,7 @@
 {% block title %}Trainer{% endblock %}
 {% block content %}
 {% set t = view.totals %}
-{% call ui.page_header("Trainer", crumbs=(("Dieter", "/"),), tabs=tabs, current=current, sub=view.label) %}{% endcall %}
+{% call ui.page_header("Trainer", crumbs=(("Deeter", "/"),), tabs=tabs, current=current, sub=view.label) %}{% endcall %}
 <main class="wrap">
   <nav class="seg overview-switch" aria-label="Show">
     <a href="/apps/trainer"{% if show == "run" %} aria-current="page"{% endif %}>Run</a>
@@ -109,6 +109,20 @@
   </div>
   {% endcall %}
   {% endif %}
+  {% if trainer_guidance %}
+  {% call ui.section("Training guidance") %}
+  <div class="card stack">
+    <div class="spread"><strong>{{ trainer_guidance.decision | capitalize }}</strong>{{ ui.tag(trainer_guidance.confidence ~ " confidence", "warn" if trainer_guidance.confidence == "low" else "info") }}</div>
+    <p>{{ trainer_guidance.reasons | join(" ") }}</p>
+    {% if trainer_guidance.alternatives %}<div><div class="small muted">Conservative options</div><ul>{% for option in trainer_guidance.alternatives %}<li>{{ option }}</li>{% endfor %}</ul></div>{% endif %}
+    {% if trainer_guidance.missing %}<p class="small muted">Still missing: {{ trainer_guidance.missing | join(", ") | replace("_", " ") }}.</p>{% endif %}
+    <details><summary class="small">Evidence and decision history</summary><div class="stack gap-above">
+      <p class="small">{{ trainer_guidance.evidence | length }} permitted evidence item{{ "s" if trainer_guidance.evidence | length != 1 }}. No plan was changed.</p>
+      {% for item in trainer_guidance.history %}<div class="small"><strong>{{ item.decision | capitalize }}</strong> · {{ item.confidence }} confidence · {{ item.created_at }}</div>{% endfor %}
+    </div></details>
+  </div>
+  {% endcall %}
+  {% endif %}
   {% if recovery %}
   {% call ui.section("How you've felt", id="recovery") %}
   <div class="card flush">
@@ -121,7 +135,7 @@
     </div>
     {% endfor %}
   </div>
-  <p class="small muted gap-above">Dieter asks after speed and threshold sessions, and every couple of days. Tell it any time in Ask Dieter.</p>
+  <p class="small muted gap-above">Deeter asks after speed and threshold sessions, and every couple of days. Tell it any time in Ask Deeter.</p>
   {% endcall %}
   {% endif %}
     {% if getting.on %}
@@ -167,8 +181,13 @@
       </a>
   {% endmacro %}
   {% call ui.section("Recent runs") %}
-  <div class="card flush">
-    {% for run in sp.recent[:4] %}{{ run_row(run) }}{% endfor %}
+  <div class="card flush run-hero">
+    {% set hero = sp.recent[0] %}
+    <a class="run-hero-main" href="/apps/trainer/run/{{ hero.id }}">
+      <span><span class="kicker">Latest run</span><strong>{{ hero.title }}</strong><span class="small muted">{{ hero.day }}{% if hero.summary %} · {{ hero.summary }}{% endif %}</span></span>
+      <span class="stat-big">{{ hero.miles }} mi</span>
+    </a>
+    {% for run in sp.recent[1:4] %}{{ run_row(run) }}{% endfor %}
   </div>
   {% set latest = sp.recent[0] %}
   <p class="small gap-above"><a href="/apps/trainer?reflection_workout_id={{ latest.workout_id }}&amp;dieter_asks=How%20did%20this%20run%20feel%3F%20A%20one-line%20or%20voice%20note%20is%20enough.">Reflect on your latest run</a></p>
@@ -184,6 +203,11 @@
   {% set f = o.fitness %}
   {% call ui.section("Aerobic fitness") %}
   <div class="card stack">
+    {% if sp.weeks %}
+    <div class="effort-sparkbars" aria-label="Weekly running effort, oldest to newest">
+      {% for w in sp.weeks[-12:] %}<span class="effort-bar heat-{{ loop.index0 % 9 }}" title="{{ w.label }}"{% if w.miles %} data-level="{{ ([w.miles|round|int, 8]|min) }}"{% endif %}></span>{% endfor %}
+    </div>
+    {% endif %}
     <div class="spread"><span class="small muted">Threshold pace</span><strong class="stat-big">{{ sp.cs_pace ~ "/mi" if sp.cs_pace else "–" }}</strong></div>
     {% if sp.aerobic_spark %}{{ ui.sparkline(sp.aerobic_spark, "Threshold pace, last 16 weeks (up is faster)") }}{% endif %}
     <span class="small">{% if sp.cs_gain is not none %}{% if sp.cs_gain > 0 %}{{ sp.cs_gain }} s/mi faster{% elif sp.cs_gain < 0 %}{{ -sp.cs_gain }} s/mi slower{% else %}same{% endif %} than 12 weeks ago{% elif sp.cs_pace %}{{ sp.cs_how }}{% elif sp.waiting %}still looking through your runs for a race or hard 10–40 minute effort{% else %}needs a race or hard 10–40 minute effort in the last 6 months{% endif %}</span>
@@ -261,10 +285,10 @@
       <div class="spread"><h3 class="group-title">Speed advantage</h3><strong class="stat-big">{{ "{:,}".format(sp.advantage_m) ~ " m" if sp.advantage_m else "–" }}</strong></div>
       {% if sp.advantage_source == "yours" %}
       <span>{{ ui.tag("Your number, from Usual week") }}</span>
-      <span class="small">Dieter uses the speed advantage you entered until it measures yours from an all-out 2–7 minute effort. <a href="/apps/trainer/usual">Change it</a></span>
+      <span class="small">Deeter uses the speed advantage you entered until it measures yours from an all-out 2–7 minute effort. <a href="/apps/trainer/usual">Change it</a></span>
       {% elif sp.advantage_typical %}
       <span>{{ ui.tag("Typical value, not yours yet") }}</span>
-      <span class="small">Dieter hasn't measured yours: it needs a hard, all-out effort of 2–7 minutes (a mile race, a hard 800–1600 m time trial) as well as a longer race. Until then it uses a typical trained runner's {{ sp.advantage_m }} m, so the mile and 800 predictions are rough. If you know yours, <a href="/apps/trainer/usual">set it on Usual week</a>.</span>
+      <span class="small">Deeter hasn't measured yours: it needs a hard, all-out effort of 2–7 minutes (a mile race, a hard 800–1600 m time trial) as well as a longer race. Until then it uses a typical trained runner's {{ sp.advantage_m }} m, so the mile and 800 predictions are rough. If you know yours, <a href="/apps/trainer/usual">set it on Usual week</a>.</span>
       {% else %}
       <span class="small">The ground you can gain on your threshold pace in one all-out effort{% if sp.advantage_gain is not none %} · {{ "+" if sp.advantage_gain >= 0 }}{{ sp.advantage_gain }} m vs 12 weeks ago{% endif %}.</span>
       {% endif %}

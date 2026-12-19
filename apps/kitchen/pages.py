@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse
 from markupsafe import Markup, escape
 
 from apps.kitchen.manifest import APP as KITCHEN_APP
+from apps.kitchen import onboarding
 from core import ui
 
 _templates = ui.templates(Path(__file__).parent / "templates")
@@ -46,6 +47,22 @@ def render(name, **context):
     return HTMLResponse(_templates.get_template(name).render(**context))
 
 
+def privacy_page(contact):
+    return render("kitchen_privacy.html", title="Kitchen privacy", page_url="/kitchen/privacy",
+                  updated="December 16, 2026", contact=contact)
+
+
+def terms_page(contact):
+    return render("kitchen_terms.html", title="Kitchen beta terms", page_url="/kitchen/terms",
+                  updated="December 16, 2026", contact=contact)
+
+
+def welcome_page(consent=None, error=""):
+    return render("kitchen_welcome.html", title="Welcome to Kitchen", page_url="/apps/recipes/welcome",
+                  current="/apps/recipes", consent=consent, consent_error=error,
+                  privacy_version=onboarding.PRIVACY_VERSION, terms_version=onboarding.TERMS_VERSION)
+
+
 def chips_for(meals):
     chips = []
     for label, words in CHIPS:
@@ -64,6 +81,7 @@ def library_rows(meals):
             "id": meal["id"], "title": title, "url": f"/apps/recipes/meals/{meal['id']}",
             "search": (title + " " + (meal.get("display_ingredients_text") or "")).lower(),
             "is_favorite": bool(meal.get("is_favorite")),
+            "image_url": recipe_image_url(meal),
         })
     return rows
 
@@ -72,7 +90,36 @@ def library_rows(meals):
 
 TWO_FOUR = re.compile(r"^(?P<name>.*?)\s*\((?P<two>[^|()]+)\|(?P<four>[^|()]+)\)\s*$")
 STEP_NUMBER = re.compile(r"^\s*(?:step\s*)?\d+\s*[.):-]\s*", re.I)
+STAT = re.compile(r"\b(prep|cook(?:ing)?)\s*(?:time)?\s*[:-]\s*(\d+(?:\s*(?:-|to)\s*\d+)?\s*(?:min(?:ute)?s?|hours?|hrs?))\b", re.I)
+SERVES = re.compile(r"\b(?:serves|servings?|yield|makes)\s*:?\s*(\d+(?:\s*-\s*\d+)?)\b", re.I)
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif")
 TIME = re.compile(r"\b(\d+(?:\s*(?:-|–|to)\s*\d+)?\s*(?:min(?:ute)?s?|hours?|hrs?|sec(?:ond)?s?))\b", re.I)
+
+
+def recipe_image_url(meal):
+    """Use an imported recipe photo when the source is an image, never a PDF preview."""
+    filename = (meal.get("thumbnail_filename") or "").strip()
+    return f"/uploads/{filename}" if filename.lower().endswith(IMAGE_EXTENSIONS) else ""
+
+
+def recipe_stats(meal, has_scaled_servings=False):
+    """Return only quick facts explicitly present in recipe text."""
+    text = "\n".join((meal.get("display_ingredients_text") or "", meal.get("display_instructions_text") or ""))
+    found = {}
+    for match in STAT.finditer(text):
+        key = "cook" if match.group(1).lower().startswith("cook") else "prep"
+        found.setdefault(key, match.group(2).strip())
+    serves = SERVES.search(text)
+    stats = []
+    if found.get("prep"):
+        stats.append({"label": "Prep", "value": found["prep"]})
+    if found.get("cook"):
+        stats.append({"label": "Cook", "value": found["cook"]})
+    if serves:
+        stats.append({"label": "Servings", "value": serves.group(1)})
+    elif has_scaled_servings:
+        stats.append({"label": "Servings", "value": "2 or 4"})
+    return stats
 
 
 def ingredient_rows(lines):
@@ -126,6 +173,8 @@ def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pen
         groups=groups,
         pantry=pantry,
         has_servings=has_servings,
+        image_url=recipe_image_url(meal),
+        quick_stats=recipe_stats(meal, has_servings),
         steps=step_list,
         plan_item=plan_item,
         cooked=cooked,

@@ -1,33 +1,33 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}Research Summary - {{ project.name }} - Dieter{% endblock %}
+{% block title %}Research Summary - {{ project.name }} - Deeter{% endblock %}
 
 {% block content %}
-<div class="breadcrumb">
+{{ ui.page_header("Research results", crumbs=(("Projects", "/projects"), (project.name, "/projects/" ~ project.id))) }}
+<main class="wrap wide">
+<div class="row small">
     <a href="/">Home</a> / <a href="/apps/assistant/planner">Assistant</a> / <a href="/projects">Projects</a> /
     <a href="/projects/{{ project.id }}">{{ project.name }}</a> / Research Summary
 </div>
 
-<div class="section-header project-heading">
+<div class="row spread page-title-row">
     <div>
         <h1>Research Summary</h1>
         <p class="section-subtitle">Saved findings and recommendations for {{ project.name }}.</p>
     </div>
-    <div class="app-shell-actions">
-        <button type="button" class="secondary compact" data-recipe-chat-open>Ask Dieter About This Summary</button>
+    <div class="row">
+        <button type="button" class="secondary compact" data-recipe-chat-open>Ask Deeter About This Summary</button>
         <form method="post" action="/projects/{{ project.id }}/codex-review" class="inline-form" data-working-message="Codex is regenerating the summary...">
             <button type="submit">Regenerate Summary</button>
         </form>
-        {% if is_cct_project %}
-            <a class="button-link secondary-link" href="/projects/{{ project.id }}/interview-questions">Interview Questions</a>
-        {% endif %}
-        <a class="button-link secondary-link" href="/projects/{{ project.id }}">Back to Project</a>
+        <a class="button quiet" href="/projects/{{ project.id }}">Back to Project</a>
     </div>
 </div>
 
 {% if active_review %}
-    <section class="detail-section research-deliverable-panel">
-        <div class="section-header">
+    <section class="section research-deliverable-panel">
+        <div class="row spread">
             <div>
                 <h2>{{ active_review.title }}</h2>
                 <p class="section-subtitle">Generated {{ active_review.updated_at }} from the current brief, tasks, goals, blockers, and notes.</p>
@@ -53,13 +53,13 @@
                 <div class="research-domain-list">
                     {% for domain in research_summary.domains %}
                         <section id="{{ domain.anchor }}" class="research-domain-section">
-                            <div class="section-header">
+                            <div class="row spread">
                                 <div>
                                     <h3>{{ domain.title }}</h3>
                                     <p class="section-subtitle">Modeling work and data challenges for this area.</p>
                                 </div>
                                 <details class="research-section-checkin">
-                                    <summary>Ask Dieter</summary>
+                                    <summary>Ask Deeter</summary>
                                     <form method="post" action="/projects/{{ project.id }}/research-results/improve" data-working-message="Codex is regenerating this section...">
                                         <input type="hidden" name="section_title" value="{{ domain.title }}">
                                         <label for="section-checkin-{{ domain.anchor }}">Change {{ domain.title }}</label>
@@ -100,11 +100,11 @@
             {% endif %}
         </div>
     </section>
-    <section class="detail-section">
-        <div class="section-header">
+    <section class="section">
+        <div class="row spread">
             <div>
                 <h2>Improve This Summary</h2>
-                <p class="section-subtitle">Ask for a specific change, and Dieter will regenerate the deliverable from the project context.</p>
+                <p class="section-subtitle">Ask for a specific change, and Deeter will regenerate the deliverable from the project context.</p>
             </div>
         </div>
         <form method="post" action="/projects/{{ project.id }}/research-results/improve" data-working-message="Codex is regenerating the summary...">
@@ -116,7 +116,7 @@
         </form>
     </section>
 {% else %}
-    <section class="detail-section empty-state">
+    <section class="section empty-state">
         <h2>No research summary yet</h2>
         <p>Create the first summary from the current brief, tasks, goals, blockers, and notes.</p>
         <form method="post" action="/projects/{{ project.id }}/codex-review" data-working-message="Codex is creating the research summary...">
@@ -126,7 +126,7 @@
 {% endif %}
 
 {% if reviews|length > 1 %}
-    <section class="detail-section">
+    <section class="section">
         <h2>Report History</h2>
         <div class="task-list">
             {% for review in reviews %}
@@ -140,4 +140,5 @@
         </div>
     </section>
 {% endif %}
+</main>
 {% endblock %}

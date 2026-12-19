@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Media{% endblock %}
 {% block content %}
-{{ ui.page_header("Media", sub="Pictures and Firefly videos sent to Dieter. ChatGPT and Claude only use the ones you keep.") }}
+{{ ui.page_header("Media", sub="Pictures and Firefly videos sent to Deeter. ChatGPT and Claude only use the ones you keep.") }}
 <div class="wrap row"><a class="button quiet" href="/media/lab">Animation lab</a></div>
 <main class="wrap">
   {% if done %}{% call ui.banner("ok") %}{{ done }}{% endcall %}{% endif %}
@@ -45,13 +45,13 @@
     {% endfor %}
   </div>
   {% else %}
-  {{ ui.empty("Nothing kept yet. Ask ChatGPT to save a picture to Dieter, or upload one below.") }}
+  {{ ui.empty("Nothing kept yet. Ask ChatGPT to save a picture to Deeter, or upload one below.") }}
   {% endif %}
   {% endcall %}
 
   {% call ui.section("Upload pictures or videos") %}
   <form class="card stack" method="post" action="/media/upload" enctype="multipart/form-data">
-    {{ ui.field("Title", "title", placeholder="Dieter, eyes half closed") }}
+    {{ ui.field("Title", "title", placeholder="Deeter, eyes half closed") }}
     {{ ui.field("Where it came from (optional)", "source", placeholder="ChatGPT, from the sitting pose") }}
     <div class="field">
       <label for="file">Pictures or videos (up to 10 at once)</label>

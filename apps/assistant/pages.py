@@ -23,7 +23,6 @@ TABS = (
     ("Board", "/apps/assistant/board"),
     ("Projects", "/apps/assistant/projects"),
     ("Reading", "/apps/assistant/reading"),
-    ("AI usage", "/apps/assistant/usage"),
 )
 
 
@@ -100,6 +99,12 @@ def reading_page(*, books, show, suggestions=()):
                   current="/apps/assistant/reading", page_url="/apps/assistant/reading")
 
 
+def diligence_page(*, trials, summary, starters, query="", error=""):
+    return render("assistant_diligence.html", title="CNS Diligence", trials=trials, summary=summary,
+                  starters=starters, query=query, error=error, current="/apps/assistant/diligence",
+                  page_url="/apps/assistant/diligence")
+
+
 def bookstore_page(*, checklist):
     return render("assistant_bookstore.html", title="At the bookstore", checklist=checklist,
                   checked=sum(1 for g in checklist if g["checked"]), current="/apps/assistant/reading",
@@ -109,9 +114,3 @@ def bookstore_page(*, checklist):
 def repos_page(*, tokens, new_token="", error=""):
     return render("assistant_repos.html", title="Tracked repos", tokens=tokens, new_token=new_token, error=error,
                   current="/apps/assistant/projects", page_url="/apps/assistant/repos")
-
-
-def usage_page(*, providers, capabilities, quick=(), weekdays=(), missing=(), error=""):
-    return render("assistant_usage.html", title="AI usage", providers=providers, capabilities=capabilities,
-                  quick=quick, weekdays=weekdays, missing=missing, error=error, current="/apps/assistant/usage",
-                  page_url="/apps/assistant/usage")

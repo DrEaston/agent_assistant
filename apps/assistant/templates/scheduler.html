@@ -1,10 +1,13 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}Scheduler - Dieter Assistant{% endblock %}
+{% block title %}Scheduler - Deeter Assistant{% endblock %}
 
 {% block content %}
-<section class="detail-section">
-    <div class="section-header">
+{{ ui.page_header("Scheduler") }}
+<main class="wrap wide">
+<section class="section">
+    <div class="row spread">
         <div>
             <h2>Scheduler</h2>
             <p class="section-subtitle">Agenda items, errands, and things to remember in context.</p>
@@ -14,7 +17,7 @@
             <form method="post" action="/scheduler/create">
                 <div class="form-group">
                     <label for="scheduler-title">Item</label>
-                    <input type="text" id="scheduler-title" name="title" placeholder="What should Dieter remember?" required>
+                    <input type="text" id="scheduler-title" name="title" placeholder="What should Deeter remember?" required>
                 </div>
                 <div class="form-group">
                     <label for="scheduler-context">Context</label>
@@ -115,8 +118,8 @@
 </section>
 
 {% if completed_scheduler_items %}
-    <section class="detail-section scheduler-completed-section">
-        <div class="section-header">
+    <section class="section scheduler-completed-section">
+        <div class="row spread">
             <div>
                 <h2>Completed Recently</h2>
                 <p class="section-subtitle">Finished scheduler items linger here so accidental clicks are easy to undo.</p>
@@ -262,4 +265,5 @@
         });
     })();
 </script>
+</main>
 {% endblock %}

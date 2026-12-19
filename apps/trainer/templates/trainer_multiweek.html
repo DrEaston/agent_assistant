@@ -1,0 +1,54 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Plan a training block{% endblock %}
+{% block content %}
+{% call ui.page_header("Plan a training block", crumbs=(("Deeter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
+  sub="A conservative draft to review before anything changes") %}{% endcall %}
+<main class="wrap">
+  {% if not draft %}
+  <form method="post" action="/apps/trainer/plan" class="card stack">
+    {{ ui.field("Goal", "goal", maxlength=160, placeholder="Build toward a spring 10K", required=True) }}
+    <div class="cols">
+      {{ ui.field("Plan starts", "start", value=start, type="date", required=True) }}
+      {{ ui.field("Race date (optional)", "race_date", type="date") }}
+    </div>
+    <div class="cols">
+      {{ ui.field("Recent weekly miles", "baseline_miles", value=settings.miles, type="number", required=True) }}
+      {{ ui.field("Minutes available each day", "minutes_per_day", value=60, type="number", required=True) }}
+    </div>
+    <div class="field"><label>Available days</label><div class="chips">
+      {% for day in days %}<label class="chip"><input type="checkbox" name="available_days" value="{{ day }}" checked> {{ day | upper }}</label>{% endfor %}
+    </div></div>
+    <div class="cols">
+      <div class="field"><label for="block">Block purpose</label><select id="block" name="block">{% for item in blocks %}<option value="{{ item }}">{{ item | replace('_', ' ') | title }}</option>{% endfor %}</select></div>
+      <div class="field"><label for="mode">Planning mode</label><select id="mode" name="mode"><option value="self_coached">Self-coached</option><option value="coached">Coach-supported</option></select></div>
+    </div>
+    <div class="field"><label for="constraints">Constraints or recovery concerns</label><textarea id="constraints" name="constraints" maxlength="300" placeholder="Travel, return from time off, pain or other limits"></textarea></div>
+    <button type="submit" class="primary">Draft four weeks</button>
+  </form>
+  {% else %}
+    {% call ui.banner("info") %}This is a draft. Nothing in your current plan has changed.{% endcall %}
+    <section class="card stack"><h2>{{ draft.goal }}</h2><p>{{ draft.block | title }} block · {{ draft.mode | replace('_', '-') }}</p>
+      {% for note in draft.notes %}<p class="small muted">{{ note }}</p>{% endfor %}</section>
+    {% for week in draft.weeks %}
+      {% call ui.section("Week of " ~ week.start ~ " · " ~ week.target_miles ~ " mi") %}
+      <div class="card flush">{% for session in week.sessions %}<div class="list-row"><span class="grow"><strong>{{ session.title }}</strong><br><span class="small muted">{{ session.day }} · {{ session.details }}</span></span>{% if session.miles %}<span>{{ session.miles }} mi</span>{% endif %}</div>{% endfor %}</div>
+      {% endcall %}
+    {% endfor %}
+    {% if draft.mode == "coached" %}
+      {% if conflicts %}{% call ui.banner("warning") %}This suggestion overlaps an existing plan in {{ conflicts | length }} week{% if conflicts | length != 1 %}s{% endif %}. Supporting it records the choice but does not replace any sessions.{% endcall %}
+      {% else %}{% call ui.banner("info") %}No existing plan conflicts were found. A review decision still does not add or replace sessions.{% endcall %}{% endif %}
+      {% if saved_decision %}<p class="card">Recorded: {{ saved_decision.actor | title }} {{ "supported" if saved_decision.outcome == "accept" else "declined" }} this suggestion.</p>{% endif %}
+      <form method="post" action="/apps/trainer/plan/review" class="cluster">
+        <input type="hidden" name="draft_json" value="{{ draft_json }}">
+        <button class="primary" type="submit" name="outcome" value="accept">Support suggestion</button>
+        <button class="quiet" type="submit" name="outcome" value="decline">Decline suggestion</button>
+      </form>
+      {% if decisions %}<section class="card stack"><h2>Decision history</h2>{% for item in decisions %}<p>{{ item.actor | title }} {{ "supported" if item.outcome == "accept" else "declined" }} · {{ item.created_at }}{% if item.conflicts %} · {{ item.conflicts | length }} plan conflict{% endif %}</p>{% endfor %}</section>{% endif %}
+    {% endif %}
+    {% if draft.can_accept %}<form method="post" action="/apps/trainer/plan/accept"><input type="hidden" name="draft_json" value="{{ draft_json }}"><button class="primary" type="submit">Accept this draft</button></form>
+    {% else %}<p class="card">Coach-supported drafts stay beside the coach's plan. Review choices are audited and never apply the draft automatically.</p>{% endif %}
+    <p><a class="button quiet" href="/apps/trainer/plan">Start over</a></p>
+  {% endif %}
+</main>
+{% endblock %}

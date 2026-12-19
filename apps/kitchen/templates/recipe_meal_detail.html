@@ -1,10 +1,13 @@
-{% extends "base.html" %}
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
 
-{% block title %}{{ meal.title or "Complete meal" }} - Dieter Kitchen{% endblock %}
+{% block title %}{{ meal.title or "Complete meal" }} - Deeter Kitchen{% endblock %}
 
 {% block content %}
-<section class="detail-section recipe-detail">
-    <div class="section-header">
+{{ ui.page_header(meal.display_title or meal.source_label or "Complete meal", crumbs=(("Recipes", "/apps/recipes"),)) }}
+<main class="wrap wide">
+<section class="section recipe-detail">
+    <div class="row spread">
         <div>
             <p class="priority-label">Complete Meal</p>
             <h1>{{ meal.display_title or meal.source_label or "Complete meal" }}</h1>
@@ -33,7 +36,7 @@
                     <button type="submit">Add to Meal Plan</button>
                 </form>
             {% if recipe_app.import_url %}
-                <a class="button-link secondary-link" href="{{ recipe_app.import_url }}#pair-{{ meal.source_group_id }}">Review Source</a>
+                <a class="button quiet" href="{{ recipe_app.import_url }}#pair-{{ meal.source_group_id }}">Review Source</a>
             {% endif %}
         </div>
     </div>
@@ -41,7 +44,7 @@
     {% if cooked_prompt %}
         <div class="meal-warning-panel cooked-feedback-panel">
             <strong>Meal marked cooked.</strong>
-            <p>Use Ask Dieter to note what worked, what needs changing, or any timing/seasoning tweaks for next time.</p>
+            <p>Use Ask Deeter to note what worked, what needs changing, or any timing/seasoning tweaks for next time.</p>
         </div>
     {% endif %}
 
@@ -105,7 +108,7 @@
 
     {% if meal.show_bake_mode %}
     <div class="baking-intake-panel">
-        <div class="section-header">
+        <div class="row spread">
             <div>
                 <h2>Ingredients</h2>
                 <p class="section-subtitle">Separated for this bake.</p>
@@ -149,8 +152,8 @@
             </details>
     </div>
     {% else %}
-    <section class="detail-section">
-        <div class="section-header">
+    <section class="section">
+        <div class="row spread">
             <div>
                 <h2>Ingredients</h2>
                 <p class="section-subtitle">Recipe ingredients.</p>
@@ -184,10 +187,10 @@
     </div>
 </section>
 
-<section class="detail-section">
-    <div class="section-header">
+<section class="section">
+    <div class="row spread">
         <div>
-            <h2>Dieter Change Log</h2>
+            <h2>Deeter Change Log</h2>
             <p class="section-subtitle">Recipe edits and cooking feedback are kept here.</p>
         </div>
     </div>
@@ -204,13 +207,13 @@
             {% endfor %}
         </div>
     {% else %}
-        <p class="muted-text">No Dieter edits have been recorded for this meal yet.</p>
+        <p class="muted-text">No Deeter edits have been recorded for this meal yet.</p>
     {% endif %}
 </section>
 
 {% if request.state.current_user and meal.user_id == request.state.current_user.id %}
-    <section class="detail-section share-meal-panel">
-        <div class="section-header">
+    <section class="section share-meal-panel">
+        <div class="row spread">
             <div>
                 <h2>Share Meal</h2>
                 <p class="section-subtitle">Give an existing Kitchen cook view access. Your recipe stays yours.</p>
@@ -363,4 +366,5 @@
         });
     })();
 </script>
+</main>
 {% endblock %}

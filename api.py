@@ -40,26 +40,29 @@ from jinja2 import Environment, FileSystemLoader, pass_context
 from llm_service import LLMService
 from llm_provider import get_llm_provider
 from agent_service import AgentService
-from priority_review_service import PriorityReviewService
 from recipe_ocr_service import RecipeOCRService
 from cloud_persistence import CloudStoragePersistence
 from approval_flow import is_confirmed, preview_response
 from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normalize_recipe_image
 from apps.kitchen import thanksgiving_archive
-from core import internal as core_internal, proxy as core_proxy, ui as core_ui, invitations as named_invitations
+from core import (internal as core_internal, proxy as core_proxy, ui as core_ui,
+                  invitations as named_invitations, ai_usage)
 from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, connector as trainer_connector, routes as trainer_routes
 from apps.trainer import invites as trainer_invites
 from apps.trainer import injuries as trainer_injuries
 from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
-from apps.kitchen import pages as kitchen_pages
+from apps.kitchen import onboarding as kitchen_onboarding, pages as kitchen_pages
 from apps.kitchen.planner import store as kitchen_planner
 from apps.kitchen.cookbooks import CookbookStore
+from apps.kitchen.taste import TasteStore
 from apps.launcher import today as today_page
 from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
 from apps.music import routes as music_routes
+from apps.academy import routes as academy_routes
 from apps.issues import routes as studio_routes
+from apps.social import routes as social_routes
 from apps.registry import app_shell_for_path, global_nav_apps, launcher_cards
 from apps.pipeline import (
     project_id_for_area,
@@ -79,7 +82,14 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 templates_dir = Path(__file__).parent / "templates"
 templates_dir.mkdir(exist_ok=True)
 app_template_dirs = sorted(Path(__file__).parent.glob("apps/*/templates"))
-jinja_env = Environment(loader=FileSystemLoader([str(templates_dir), *[str(path) for path in app_template_dirs]]))
+jinja_env = Environment(loader=FileSystemLoader([
+    str(templates_dir), *[str(path) for path in app_template_dirs],
+    str(core_ui.SHELL_DIR), str(core_ui.UI_DIR),
+]))
+jinja_env.globals["css_url"] = core_ui._css_url()
+jinja_env.globals["asset_url"] = core_ui.asset_url
+jinja_env.globals["preview_label"] = os.getenv("PREVIEW_LABEL", "")
+jinja_env.globals["nav_apps"] = core_ui.nav_apps
 
 
 @pass_context
@@ -92,6 +102,9 @@ def current_app_shell(template_context):
 
 jinja_env.globals["current_app_shell"] = current_app_shell
 jinja_env.globals["global_nav_apps"] = global_nav_apps
+from core.preview_mode import validate_preview_environment
+
+synthetic_preview = validate_preview_environment()
 db_path = Path(os.getenv("DB_PATH", "projects.db"))
 bundled_db_path = Path(__file__).parent / "projects.db"
 uploads_dir = Path(os.getenv("UPLOADS_DIR", str(Path(__file__).parent / "uploads")))
@@ -122,6 +135,7 @@ recipe_ocr_service = RecipeOCRService(uploads_dir)
 # write) at the first request means the new version starts from the old one's last save, and never uploads a stale
 # copy over it. Locally and in tests (no Cloud Storage) it's prepared right away, at the end of this file.
 db = Database(str(db_path))
+ai_usage.configure(db)
 meal_planner = kitchen_planner.PlannerStore(db)
 _db_ready = {"done": False}
 _db_ready_lock = threading.Lock()
@@ -145,7 +159,7 @@ def prepare_database():
             shutil.copyfile(bundled_db_path, db_path)
         db.init()
         if db.get_project_count() == 0:
-            db.populate_sample_data()
+            db.populate_sample_data(week_start="2026-01-05" if synthetic_preview else None)
         if cloud_persistence.enabled:
             db.after_commit = cloud_persistence.schedule_backup
             try:
@@ -189,11 +203,16 @@ trainer_routes.configure(db)
 app.include_router(trainer_routes.router)  # Trainer's This week, Sunday check-in, usual week, calendar feed
 assistant_routes.configure(db)
 app.include_router(assistant_routes.router)  # the Assistant's pages and forms (apps/assistant/routes.py)
+social_routes.configure(db, lambda request: require_admin(request))
+app.include_router(social_routes.router)
+academy_routes.configure(db, jinja_env)
+app.include_router(academy_routes.router)
 
 # Claude's connector (core/connector): /mcp for the tools, /oauth/* and /.well-known/* for signing in. Each app
 # adds its ToolSet here; an app running as its own service is reached through RemoteToolSet.
 from apps.issues import connector as studio_connector  # noqa: E402
 from apps.assistant import connector as assistant_connector, nav as assistant_nav  # noqa: E402
+from apps.academy import connector as academy_connector  # noqa: E402
 from apps.kitchen import connector as kitchen_connector  # noqa: E402
 from core.connector import oauth as connector_oauth, server as connector_server  # noqa: E402
 from core.connector.pages import open_page_tool  # noqa: E402
@@ -392,7 +411,7 @@ def _tick_chain(user_id):
 
 for _app, _tick in (("chain", _tick_chain), ("trainer", trainer_routes.tick), ("assistant", _tick_todos),
                      ("kitchen", _tick_meal_plan), ("studio", _tick_merges),
-                     ("now", studio_routes.tick)):
+                     ("now", studio_routes.tick), ("social", social_routes.tick)):
     notify_store.add_tick(_app, _tick)
 notify_store.add_clock_tick("coros", trainer_routes.coros_clock_tick)
 # "Ready to merge" shows only while the change is still waiting: merged or closed ones leave before he sees the list
@@ -402,11 +421,15 @@ from core.connector import lookup as data_lookup  # noqa: E402  (read-only look-
 data_lookup.configure(db)
 DATA_TOOLS = data_lookup.tools()
 STUDIO_TOOLS = studio_connector.tools()
-from core.coordination import connector as coordination_connector  # noqa: E402  (agent coordination, Studio #164)
 from core.connector.tools import connector_app  # noqa: E402
-coordination_connector.configure(db)
-COORDINATION_TOOLS = coordination_connector.tools()
+academy_connector.configure(db)
+ACADEMY_TOOLS = academy_connector.tools()
 MEDIA_TOOLS = media_connector.tools()
+from core.notify import connector as notify_connector  # noqa: E402  (notify_me: any assistant pings him, Studio #199)
+NOTIFY_TOOLS = notify_connector.tools()
+from core import invitations_connector  # noqa: E402  (Members invites from a chat, Studio #198)
+invitations_connector.configure(db)
+MEMBERS_TOOLS = invitations_connector.tools()
 CONNECTOR_TOOLSETS = [
     KITCHEN_TOOLS,
     # Every app's pages (apps/<app>/nav.py): links Claude can hand over. Dieter's own chat opens them instead.
@@ -414,7 +437,7 @@ CONNECTOR_TOOLSETS = [
                                        logbook_connector.PAGES, media_connector.PAGES, trainer_nav.PAGES,
                                        memory_connector.PAGES])]),
     STUDIO_TOOLS,  # Studio reports, for the admin
-    COORDINATION_TOOLS,  # agent coordination: team policy, findings, unread (Studio #164)
+    ACADEMY_TOOLS,  # gamified learning campaigns and quests
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,
     MEDIA_TOOLS,
@@ -422,6 +445,8 @@ CONNECTOR_TOOLSETS = [
     DATA_TOOLS,
     MEMORY_TOOLS,
     CHAT_UPDATE_TOOLS,
+    NOTIFY_TOOLS,
+    MEMBERS_TOOLS,  # Members invites, for the admin (Studio #198)
 ]
 
 
@@ -519,7 +544,8 @@ def _chat_page_logged(said, reply, page_url, private):
 def _chat_build_ready(user_id, number, title, what, repo="", project=""):
     """A build's pull request passed its tests: Ready to merge in his For you list (apps/issues/merges.py)."""
     from apps.issues import merges
-    merges.post(notify_routes.store(), user_id, number, title, what, repo=repo or merges.REPO, project=project)
+    merges.post_ready(notify_routes.store(), user_id, number, title, what,
+                      repo=repo or merges.REPO, project=project)
 
 
 chat_routes.configure(db, _chat_page_answer, allowed=_chat_page_allowed,
@@ -590,7 +616,6 @@ agent_service = AgentService(db, llm_service)
 # Music lives in its own module (apps/music/routes.py), the first app moved out of this file.
 music_routes.configure(db, jinja_env, llm_service)
 app.include_router(music_routes.router)
-priority_review_service = PriorityReviewService(db, agent_service)
 recipe_context_lock = threading.RLock()
 recipe_maintenance_last_run = None
 RECIPE_MAINTENANCE_INTERVAL_SECONDS = 60
@@ -747,7 +772,7 @@ def passcode_coach_allowed(request):
 RUNNER_PATHS = ("/apps/trainer", "/trainer", "/privacy", "/logout", "/login", "/join/", "/static/", "/favicon.ico")
 PILOT_COMMON_PATHS = ("/logout", "/login", "/join/", "/static/", "/favicon.ico")
 PILOT_APP_PATHS = {
-    "kitchen": ("/apps/recipes", "/api/recipes"),
+    "kitchen": ("/apps/recipes", "/api/recipes", "/kitchen/privacy", "/kitchen/terms"),
     "trainer": ("/apps/trainer", "/trainer"),
 }
 
@@ -788,16 +813,17 @@ async def load_authenticated_user(request: Request, call_next):
         "/public",
         "/apps/planner",
         "/dashboard",
-        "/api/cct-roadmap",
         "/mcp",  # Claude's connector: checks its own bearer token
         "/api/projects/activity",  # the git hooks on his PC: a device token (apps/assistant/repos.py)
-        "/api/usage/snapshots",  # the PC usage helper: the same revocable device token
         "/media/api/",  # Claude Code's picture upload: checks its own bearer token too
         "/oauth/",  # its sign-in; /oauth/authorize sends people to /login itself
         "/.well-known/oauth-",
         "/cron/",  # Cloud Scheduler's hourly clock: checks its own token (core/notify/routes.py)
         "/chat/api/builds/",  # the claude-chat workflow: checks DIETER_BUILD_TOKEN (core/chat/builds.py)
         "/chat/api/codex/",  # the Codex worker on his PC: checks DIETER_BUILD_TOKEN too (scripts/codex_build_worker.py)
+        "/chat/api/runners/",  # every runner's claim, renew and finish (Studio #218): checks DIETER_BUILD_TOKEN (#249)
+        "/chat/api/pr-merge-check",  # the automerge workflow's risk gate: checks DIETER_BUILD_TOKEN (Studio #224)
+        "/chat/api/main-test-failure",  # the deploy workflow's failed test gate: checks DIETER_BUILD_TOKEN (#223)
         "/sw.js",  # the service worker that shows push notifications
         "/manifest.webmanifest",
     )
@@ -813,9 +839,10 @@ async def load_authenticated_user(request: Request, call_next):
             return await call_next(request)
         finally:
             reset_current_user_id(user_token)
-    public_exact_paths = {"/cct-roadmap", "/thanksgiving/menu",  # the shareable Thanksgiving menu
+    public_exact_paths = {"/thanksgiving/menu",  # the shareable Thanksgiving menu
                           "/", "/trainer",  # signed out: Dieter Trainer's landing page
                           "/privacy",       # its privacy page (apps/trainer/templates/trainer_privacy.html)
+                          "/kitchen/privacy", "/kitchen/terms",
                           "/coach",  # coach sign-in with a passcode (apps/trainer/coach.py)
                           "/strava/webhook"}  # Strava pushes new activities here (apps/trainer/strava.py)
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
@@ -864,6 +891,14 @@ async def load_authenticated_user(request: Request, call_next):
                 if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
                     return JSONResponse({"detail": "This account does not have access to that app."}, status_code=403)
                 return RedirectResponse(url=landing, status_code=303)
+            if ("kitchen" in pilot_apps and path not in ("/kitchen/privacy", "/kitchen/terms")
+                    and not path.startswith(PILOT_COMMON_PATHS)
+                    and path != "/apps/recipes/welcome"
+                    and path != "/apps/recipes/welcome/consent"
+                    and not kitchen_onboarding.Consent(db).accepted_current(user["id"])):
+                if path.startswith("/api/") or request.method not in READ_ONLY_METHODS:
+                    return JSONResponse({"detail": "Accept Kitchen privacy and beta terms first."}, status_code=403)
+                return RedirectResponse(url="/apps/recipes/welcome", status_code=303)
         response = await call_next(request)
         return response
     finally:
@@ -995,17 +1030,6 @@ class DieterActionMessage(BaseModel):
     previous_action_plan: str = ""
     conversation_history: Optional[List[dict]] = None
     memory_unlock: str = ""  # Ask Dieter's unlock grant for restricted memories (core/memory), from his browser only
-
-class CctRoadmapUpdateMessage(BaseModel):
-    author_name: str = ""
-    section: str = ""
-    content: str
-
-class CctFitQuestionMessage(BaseModel):
-    question: str
-
-class CctRoadmapQuestionMessage(BaseModel):
-    question: str
 
 
 # ============================================================================
@@ -3682,6 +3706,10 @@ Rules:
 """
 
 
+BUILD_SYSTEM_WORDS = re.compile(r"\b(build system|build queue|lanes|codex workers?|pc workers?|usage readings?|"
+                                r"claude usage|deploys?|duet|automerge)\b")  # Studio #195: whole words only
+
+
 def app_area_from_url(page_url):
     """Infer the app area for a feedback report."""
     if page_url.startswith("/apps/recipes"):
@@ -3713,6 +3741,8 @@ def app_area_from_feedback_text(text):
         return "Scheduler"
     if any(token in normalized for token in ["planner app", "assistant app", "dieter assistant"]):
         return "Assistant / Planner"
+    if BUILD_SYSTEM_WORDS.search(normalized):
+        return "Build system"
     if any(token in normalized for token in ["studio", "issues app", "dieter issues", "issue inbox", "codex worker"]):
         return "Studio"
     if any(token in normalized for token in ["login", "guest account", "guest login", "auth"]):
@@ -3755,6 +3785,8 @@ def normalize_app_feedback_area(area, page_url=""):
         return "Music"
     if "auth" in lower or "login" in lower or "guest" in lower:
         return "Auth"
+    if BUILD_SYSTEM_WORDS.search(lower):
+        return "Build system"
     if "issue" in lower or "codex worker" in lower:
         return "Studio"
     if "assistant" in lower or "planner" in lower:
@@ -4206,147 +4238,6 @@ def build_step_review(action, steps):
         "reasons": reasons,
     }
 
-def build_action_codex_plan(project, action, selected_steps, blockers, notes, recipe_import_url):
-    """Format a task-level work packet for Codex from selected checklist steps."""
-    step_lines = "\n".join(
-        f"{index}. {step['step']}"
-        for index, step in enumerate(selected_steps, 1)
-    ) or "No specific steps selected. Clarify the next implementable step before editing code."
-
-    blocker_lines = "\n".join(f"- {blocker['description']} ({blocker['severity']})" for blocker in blockers) or "- None recorded"
-    note_lines = "\n".join(f"- {note['content']}" for note in notes[:5]) or "- None recorded"
-
-    recipe_context = ""
-    if "recipe" in project["name"].lower() or "recipe" in action["action"].lower():
-        recipe_context = f"""
-Recipe app boundary:
-- Planner task pages own task status, checklists, and Codex planning.
-- Recipe app pages own image upload/import workflow.
-- Recipe management page: {recipe_import_url}
-"""
-
-    return f"""# Codex Work Packet
-
-## Project
-{project['name']}
-
-## Task
-{action['action']}
-
-## Objective
-Implement or advance the selected task steps below. Keep the work scoped to this task unless a shared helper is clearly required.
-
-## Selected Steps
-{step_lines}
-
-## Current Status
-- Task priority: {action['priority']}
-- Task status: {action['status']}
-
-## Blockers
-{blocker_lines}
-
-## Recent Project Notes
-{note_lines}
-{recipe_context}
-## Implementation Guidance
-- Preserve the existing FastAPI + Jinja structure.
-- Keep planner concerns separate from embedded app surfaces.
-- Update the database layer through `database.py` rather than ad hoc SQL in route handlers.
-- Run a focused verification after changes and report anything not tested.
-"""
-
-def build_project_codex_review(project, actions, blockers, goals, notes):
-    """Build a project-wide review packet that Codex can evaluate in one pass."""
-    open_actions = [action for action in actions if action.get("status") == "open"]
-    action_lines = "\n".join(
-        f"{index}. [{action.get('priority', 'medium').upper()}] {action.get('action', '').strip()}"
-        for index, action in enumerate(open_actions, 1)
-    ) or "No open tasks are recorded. Recommend the smallest useful next tasks."
-    blocker_lines = "\n".join(
-        f"- {blocker.get('description', '').strip()} ({blocker.get('severity', 'medium')})"
-        for blocker in blockers
-    ) or "- None recorded"
-    goal_lines = "\n".join(
-        f"- [{'x' if goal.get('completed') else ' '}] {goal.get('goal', '').strip()}"
-        for goal in goals
-    ) or "- None recorded"
-    note_lines = "\n".join(f"- {note.get('content', '').strip()}" for note in notes[:10]) or "- None recorded"
-    return f"""# Codex Project Review
-
-## Project
-{project.get('name', 'Untitled project')}
-
-## Brief
-{project.get('description') or 'No project brief is recorded.'}
-
-## Open Tasks
-{action_lines}
-
-## Weekly Goals
-{goal_lines}
-
-## Blockers
-{blocker_lines}
-
-## Notes
-{note_lines}
-
-## Review Request
-Create a clean research summary for this project before implementation. Return:
-1. A short overview of what the project is trying to understand.
-2. A product-by-product map for CCT. For each known CCT product, product line, platform, or module, include bullets for:
-   - Data challenge: what data problem appears likely or already known.
-   - Problem: what business or workflow problem that data challenge creates.
-   - Model approach: what model class or AI approach should address the problem.
-3. Known gaps where the supplied project notes do not identify enough product or data detail.
-4. Recommended next steps to improve the research summary.
-5. Risks around product assumptions, data availability, integrations, and model fit.
-
-Do not implement anything during this review. Do not invent specific CCT products if they are not supplied in the brief, tasks, or notes. Keep recommendations specific to the project context above.
-"""
-
-def cct_machine_learning_strategy_guidance():
-    """Return the required CCT summary structure for practical ML research."""
-    return """Machine Learning Strategy Research
-
-For every proposed model, identify the simplest production-ready approach before considering more complex methods.
-
-Customer Analytics
-
-Customer Return Prediction
-- Research and compare binary classification for whether a player returns within 30, 60, or 90 days.
-- Use one row per player at a given scoring date.
-- Recommended baseline: logistic regression.
-- Recommended production model: LightGBM or XGBoost classifier.
-- Return Frequency: predict expected visits over the next 30 or 90 days; compare count regression versus gradient-boosted regression.
-- Time Until Next Visit: predict expected days until a player returns; compare regression against survival-analysis approaches.
-- Survival Analysis: research Cox models, Random Survival Forests, LightGBM Survival, and XGBoost Survival.
-- Determine when survival analysis has advantages over multiple binary classifiers.
-- Evaluate handling of right-censored players who have not yet returned.
-
-Player Lifetime Value
-- Compare direct value regression versus two-stage models: probability of return and expected value conditional on returning.
-
-Promotion Optimization
-- Compare response prediction versus uplift modeling.
-- Determine when causal models are preferable.
-
-Machine Analytics
-- Research practical implementations for daily machine revenue forecasting.
-- Research expected versus actual machine performance.
-- Research underperforming machine detection using model residuals.
-- Research machine failure prediction.
-- Research machine replacement prioritization.
-- Research game conversion recommendations.
-- Research machine placement optimization using historical floor layouts.
-
-Forecasting
-- Compare practical forecasting approaches for kiosk cash demand, casino revenue, staffing requirements, and denomination demand.
-- Evaluate seasonal baselines, LightGBM regression, XGBoost regression, Prophet, ARIMA, and hierarchical forecasting.
-
-General Guidance
-- For every modeling problem, document target variable, observation grain, prediction horizon, feature engineering ideas, missing-data handling, temporal leakage controls, evaluation metrics, explainability, deployment cadence, and why the recommended model is preferred over alternatives."""
 
 def default_research_workspace_guidance(project_name="this project"):
     """Return the default reusable structure for generated research summaries."""
@@ -4390,11 +4281,7 @@ def build_project_research_summary_packet(project, actions, blockers, goals, not
     ) or "- None recorded"
     note_lines = "\n".join(f"- {note.get('content', '').strip()}" for note in notes[:20]) or "- None recorded"
     workspace_guidance = default_research_workspace_guidance(project.get("name", "this project"))
-    cct_guidance = cct_machine_learning_strategy_guidance() if (project.get("name") or "").strip().lower() == "cct" else ""
-    cct_section = f"""
-## Required CCT ML Strategy Section
-{cct_guidance}
-""" if cct_guidance else ""
+
     return f"""# Project Research Summary Packet
 
 ## Project
@@ -4419,7 +4306,7 @@ def build_project_research_summary_packet(project, actions, blockers, goals, not
 
 ## Default Research Workspace Template
 {workspace_guidance}
-{cct_section}
+
 ## Required Deliverable
 Create the research summary document itself. Do not summarize these instructions and do not produce a plan for writing the summary.
 
@@ -4813,6 +4700,8 @@ def dieter_chat_reply(message):
                 return dieter_chat.answer(DIETER_CHAT, message.content, message.conversation_history or [],
                                           message.page_url, message.page_title)
         result = connector_run_as(user, answer)
+    except ai_usage.DailyAILimitReached as exc:
+        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude"}
     except Exception as exc:
         print(f"Warning: Dieter's chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I lost my train of thought. Try that again?", "changed_fields": [],
@@ -4985,89 +4874,6 @@ def dieter_action_route(message: DieterActionMessage):
         "changed_fields": result.get("updates", []),
         "model": result.get("model", ""),
     }
-
-
-@app.post("/api/priority-review")
-def api_create_priority_review():
-    """Ask the review model to produce a stored priority refactor plan."""
-    return priority_review_service.create_review()
-
-
-@app.get("/api/priority-review/latest")
-def api_get_latest_priority_review():
-    """Get the latest priority review plan."""
-    review = priority_review_service.get_latest_review()
-    if not review:
-        raise HTTPException(status_code=404, detail="No priority review found")
-    return review
-
-
-@app.get("/api/priority-review/{review_id}")
-def api_get_priority_review(review_id: int):
-    """Get a stored priority review plan."""
-    review = priority_review_service.get_review(review_id)
-    if not review:
-        raise HTTPException(status_code=404, detail="Priority review not found")
-    return review
-
-
-@app.post("/api/priority-review/{review_id}/apply")
-def api_apply_priority_review(review_id: int):
-    """Apply pending instructions from a priority review."""
-    result = priority_review_service.apply_review(review_id)
-    if not result:
-        raise HTTPException(status_code=404, detail="Priority review not found")
-    return result
-
-
-@app.get("/api/codex-work-packet")
-def api_codex_work_packet(review_id: Optional[int] = None):
-    """Build a Markdown work packet for Codex from current priorities."""
-    return priority_review_service.build_codex_work_packet(review_id)
-
-
-@app.post("/api/codex-work-packet/save")
-def api_save_codex_work_packet(review_id: Optional[int] = None):
-    """Save the current Codex work packet to codex_work_packet.md."""
-    return priority_review_service.save_codex_work_packet(review_id)
-
-
-def kitchen_observation_check(route):
-    """Run one non-destructive Kitchen page observation inside the app."""
-    path = route if str(route or "").startswith("/apps/recipes") else "/apps/recipes"
-    current_user = dict_from_row(db.get_user_by_id(get_current_user_id())) if get_current_user_id() else {"id": None, "role": "admin", "status": "active"}
-    request = SimpleNamespace(
-        url=SimpleNamespace(path=path),
-        query_params={},
-        state=SimpleNamespace(current_user=current_user),
-    )
-    routes = {
-        "/apps/recipes": recipe_home_page,
-        "/apps/recipes/create-meal": recipe_create_meal_page,
-        "/apps/recipes/manage": recipe_manage_page,
-        "/apps/recipes/grocery-lists": shopping.lists_page,
-        "/apps/recipes/import": recipe_import_page,
-    }
-    handler = routes.get(path, recipe_home_page)
-    try:
-        response = handler(request)
-        body = response.body.decode("utf-8", errors="replace") if hasattr(response, "body") else str(response)
-        return {
-            "status_code": getattr(response, "status_code", 200),
-            "body": body,
-            "summary": compact_html_summary(body),
-        }
-    except HTTPException as exc:
-        return {"status_code": exc.status_code, "body": exc.detail, "summary": str(exc.detail)}
-    except Exception as exc:
-        return {"status_code": 500, "body": str(exc), "summary": str(exc)}
-
-def compact_html_summary(html, limit=900):
-    """Turn rendered HTML into a compact observation snippet."""
-    text = re.sub(r"<(script|style)\b.*?</\1>", " ", html or "", flags=re.IGNORECASE | re.DOTALL)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text[:limit]
 
 
 # ============================================================================
@@ -5339,178 +5145,6 @@ RESEARCH_PROJECT_ACTIONS = (
     "Turn findings into prioritized recommendations and next steps",
 )
 
-CCT_PROJECT_NAME = "CCT"
-CCT_PROJECT_DESCRIPTION = (
-    "Research CCT's Casino Insight platform and define the likely product, data, integration, "
-    "AWS, and practical ML work needed to support it."
-)
-CCT_PROJECT_ACTIONS = (
-    "Confirm CCT and its casino business context",
-    "Summarize CCT's products, customers, and offerings",
-    "Map Casino Insight user workflows and operational needs",
-    "Outline technical requirements, integrations, data flows, and risks",
-    "Prioritize data engineering and practical ML opportunities",
-)
-CCT_SUMMARY_GUIDANCE_NOTE_PREFIX = "Required CCT research summary structure:"
-CCT_INTERVIEW_QUESTION_SECTIONS = (
-    {
-        "title": "Cloud migration status",
-        "focus": "Clarify whether the role is mostly platform migration, pipeline delivery, or analytics enablement.",
-        "questions": (
-            "Where is CCT in the AWS migration today?",
-            "Have most customer on-prem SQL databases already been migrated, or is a significant portion of the work still focused on building the ingestion/infrastructure?",
-            "What percentage of my time would be spent on infrastructure versus building data pipelines, transformation layers, conformed models, and analytics?",
-        ),
-    },
-    {
-        "title": "Data platform architecture",
-        "focus": "Map the current-state stack and the target technical architecture.",
-        "questions": (
-            "What does the current data platform look like?",
-            "Is there a raw landing zone, such as S3?",
-            "How are you thinking about AWS Glue, Lambda, dbt, DuckDB, or other transformation/orchestration choices?",
-            "Are you using a data lake or table format such as Apache Iceberg?",
-            "Is there a warehouse layer?",
-            "Is there a star schema, semantic layer, or governed business metric layer?",
-            "What are the biggest remaining technical challenges?",
-        ),
-    },
-    {
-        "title": "AI strategy",
-        "focus": "Understand how centralized data may turn into AI, ML, or customer-facing product capabilities.",
-        "questions": (
-            "How is CCT thinking about AI over the next few years?",
-            "Are you planning customer-facing AI or machine learning capabilities on top of the centralized data platform?",
-            "Are engineers encouraged to use tools like GitHub Copilot or other LLM coding assistants for development?",
-        ),
-    },
-    {
-        "title": "Role expectations",
-        "focus": "Get a concrete picture of ownership, ramp-up, and what success means.",
-        "questions": (
-            "What would success look like for this role after the first 6–12 months?",
-            "What projects would you expect me to own first?",
-            "Which engineering practices are most important to establish early: testing, versioning, lineage, deployment standards, or code review?",
-        ),
-    },
-)
-CURTIS_CCT_FIT_BACKGROUND = """
-Curtis Easton is a data engineer, scientist, and lifelong learner whose work centers on understanding complex systems and building better ways to work with them.
-
-He holds a Ph.D. in Neurobiology and Behavior and an M.S. in Computer Science focused on data science. His scientific background trained him to design experiments, troubleshoot sensitive systems, interpret noisy measurements, question unexpected results, and develop new analytical approaches when existing methods were inadequate.
-
-In current data engineering work, Curtis designs and optimizes large-scale cloud data pipelines using Python, PySpark, SQL, and AWS technologies. He has built reusable engineering APIs, metadata-driven transformation frameworks, automated modeling workflows, and systems for tracking data history and lineage.
-
-One production workflow was substantially redesigned to reduce compute time, make the process more error-proof, and lower the likelihood of costly reruns through computational improvements, better data handling, validation, and parallel execution.
-
-Curtis is well suited to environments undergoing technical transformation because he is comfortable learning unfamiliar domains, understanding the business process behind the data, and translating that understanding into reliable software.
-
-The CCT Cloud Data Engineer role appears to emphasize greenfield AWS data-platform buildout: Python, SQL, AWS Glue, AWS Lambda, S3, cloud-native data pipelines, data lake/lakehouse patterns, conversion of SQL-heavy or stored-procedure logic into Python/cloud workflows, and establishing practices such as testing, versioning, lineage, and modern transformation standards.
-
-For CCT, the relevant strengths are cloud data engineering, Python and SQL pipeline work, AWS-oriented engineering, pipeline optimization, metadata and lineage, reproducibility, domain learning, casino reconciliation and exception-detection curiosity, practical AI/ML interest, and a platform-oriented mindset focused on reusable systems rather than one-off ETL.
-
-Answer accurately and confidently without exaggeration. Distinguish direct production experience in Python, PySpark, SQL, AWS data engineering, metadata-driven systems, workflow automation, and pipeline optimization from role-specific tools or areas he may need to ramp into, such as AWS Glue, AWS Lambda, dbt, DuckDB, specific casino vendors, and regulatory processes.
-"""
-CCT_ROADMAP_APP_CONTEXT = """
-This CCT roadmap page is a public Dieter page for a technical discussion brief. It summarizes working assumptions about CCT's AWS migration, data platform, analytics opportunities, likely technical problems, and questions for CCT leadership.
-
-The roadmap is organized around CCT's public product language: Casino Insight as the platform, Insight Cash for cage/vault/audit/reconciliation workflows, Insight Analytics for reporting and KPIs across gaming and non-gaming operations, and Insight Intelligence for predictive forecasting and operational intelligence. CCT's public function map includes Executives & Finance, Cage & Vault, Audit & Compliance, Slots & Tables, Marketing & Players, and Hotel & F&B.
-
-The role description emphasizes a greenfield Cloud Data Engineer opportunity: building AWS-native data pipelines and a modern data foundation using Python, SQL, AWS Glue, AWS Lambda, S3, data lake/lakehouse patterns, testing, versioning, lineage, and cloud-native transformation practices.
-
-The page was built as part of a custom Dieter web app. At a high level, the app uses Python/FastAPI routes, Jinja HTML templates, CSS styling in the shared base template, JavaScript fetch calls for interactive forms, and Cloud Run deployment. The public route is /cct-roadmap.
-
-The interactive check-ins do not rewrite the public page automatically. They draft suggested updates from new information or interview answers. The fit agent answers questions from Curtis's background. This general roadmap assistant can explain the page, the app, or how the interaction model works.
-
-Keep answers brief, transparent, and non-sensitive. Do not mention secrets, infrastructure credentials, private repository internals, or anything that would imply public visitors can edit the live site.
-"""
-
-def cct_roadmap_update_response(section, content):
-    """Draft a suggested roadmap update from saved conversation notes."""
-    clean_section = re.sub(r"\s+", " ", (section or "Roadmap").strip())[:80]
-    clean_content = re.sub(r"\s+", " ", (content or "").strip())
-    if not clean_content:
-        return "Add a note first, then I can draft a suggested update."
-    if planner_llm_provider:
-        messages = [{
-            "role": "user",
-            "content": (
-                f"Roadmap section: {clean_section}\n"
-                f"New information or interview response:\n{clean_content}\n\n"
-                "Draft a concise suggested update for the CCT roadmap page. Use 2-4 bullets. "
-                "Call out whether this confirms, changes, or raises a question about the current assumption."
-            ),
-        }]
-        return planner_llm_provider.chat(messages, "You update a public CCT technical roadmap brief. Be concise, cautious, and practical.")
-    return (
-        f"Suggested update for {clean_section}:\n"
-        f"- New information to incorporate: {clean_content[:360]}{'...' if len(clean_content) > 360 else ''}\n"
-        "- Re-check whether the current assumption should be marked confirmed, revised, or still uncertain.\n"
-        "- If this came from an interview answer, connect it to migration status, platform architecture, AI strategy, or role expectations."
-    )
-
-def cct_fit_agent_response(question):
-    """Answer a Curtis/CCT fit question from the embedded background."""
-    clean_question = re.sub(r"\s+", " ", (question or "").strip())
-    if not clean_question:
-        return "Ask a fit question first, such as: Why would Curtis be a good fit for this job?"
-    if planner_llm_provider:
-        messages = [{
-            "role": "user",
-            "content": (
-                f"[Curtis background]\n{CURTIS_CCT_FIT_BACKGROUND}\n\n"
-                f"Question: {clean_question}\n\n"
-                "Answer from the background only. Keep it under 90 words or 3 short bullets. "
-                "Be specific, confident, and accurate. Do not call Curtis a senior engineer. "
-                "Do not overstate casino-domain experience; explain how his demonstrated strengths would transfer. "
-                "End with one short follow-up question the user could ask next."
-            ),
-        }]
-        return planner_llm_provider.chat(messages, "You are a concise career-fit agent for the CCT roadmap page. Use plain text. Prefer 2-3 bullets and one follow-up prompt.")
-    return (
-        "Curtis is a good fit because:\n"
-        "- He has direct Python, PySpark, SQL, AWS pipeline, metadata, lineage, and workflow-optimization experience.\n"
-        "- He brings scientific debugging habits: tracing noisy systems, validating assumptions, and finding root causes.\n"
-        "- He is still learning casino-specific systems, but his record shows he can ramp into complex domains quickly.\n\n"
-        "Want to ask how that maps to CCT's AWS migration or AI roadmap?"
-    )
-
-def cct_roadmap_page_answer(question):
-    """Answer general questions about the public CCT roadmap page and app."""
-    clean_question = re.sub(r"\s+", " ", (question or "").strip())
-    if not clean_question:
-        return "Ask a question about the roadmap, the interactive check-ins, or how this page was built."
-    if planner_llm_provider:
-        messages = [{
-            "role": "user",
-            "content": (
-                f"[Roadmap/app context]\n{CCT_ROADMAP_APP_CONTEXT}\n\n"
-                f"Question: {clean_question}\n\n"
-                "Answer from the context only. Keep it short, practical, and safe for a public visitor."
-            ),
-        }]
-        return planner_llm_provider.chat(messages, "You are a concise public explainer for the CCT roadmap page. Do not expose private implementation details.")
-    lowered = clean_question.lower()
-    if any(token in lowered for token in ["built", "made", "created", "stack", "app"]):
-        return (
-            "This page is part of Dieter, a custom web app built with Python/FastAPI, Jinja templates, shared CSS, "
-            "and small JavaScript forms. The interactive controls call scoped public endpoints that draft answers or updates, "
-            "then the app is deployed on Cloud Run."
-        )
-    if any(token in lowered for token in ["edit", "update", "change", "save"]):
-        return (
-            "The public controls draft suggested updates; they do not directly edit the live roadmap. "
-            "That keeps the page useful for collecting new information without letting public visitors overwrite the brief."
-        )
-    return (
-        "This roadmap is a public technical brief for discussing CCT's likely AWS migration, data-platform needs, "
-        "analytics opportunities, role expectations, and follow-up questions."
-    )
-
-def is_cct_project(project):
-    """Return whether a project should expose CCT-specific prep pages."""
-    return (project or {}).get("name") == CCT_PROJECT_NAME
-
 def safe_project_type(project_type):
     """Normalize project type for the first planner project-start flow."""
     return project_type if project_type in PROJECT_STARTER_TYPES else "general"
@@ -5526,54 +5160,6 @@ def available_project_name(name):
             return candidate
     return f"{base_name} {uuid.uuid4().hex[:6]}"
 
-def ensure_cct_starter_projects(request):
-    """Create one concise CCT project and merge the older split starter projects."""
-    current_user = getattr(getattr(request, "state", None), "current_user", None)
-    user_role = current_user.get("role") if isinstance(current_user, dict) else getattr(current_user, "role", "")
-    if not current_user:
-        return []
-    unified_id = merge_existing_cct_projects()
-    if unified_id:
-        return [unified_id]
-    project_id = db.add_project(CCT_PROJECT_NAME, CCT_PROJECT_DESCRIPTION, 3, "technical")
-    db.add_note(project_id, CCT_PROJECT_DESCRIPTION)
-    ensure_cct_summary_guidance_note(project_id)
-    for action in CCT_PROJECT_ACTIONS:
-        db.add_recommended_action(project_id, action, "medium")
-    return [project_id]
-
-def ensure_cct_summary_guidance_note(project_id):
-    """Persist the required CCT summary structure once per CCT project."""
-    if not project_id:
-        return
-    notes = dicts_from_rows(db.get_notes(project_id))
-    if any((note.get("content") or "").startswith(CCT_SUMMARY_GUIDANCE_NOTE_PREFIX) for note in notes):
-        return
-    db.add_note(project_id, f"{CCT_SUMMARY_GUIDANCE_NOTE_PREFIX}\n{cct_machine_learning_strategy_guidance()}")
-
-def merge_existing_cct_projects():
-    """Idempotently combine the two legacy CCT starters into the concise project."""
-    research = dict_from_row(db.get_any_project_by_name("CCT Research"))
-    technical = dict_from_row(db.get_any_project_by_name("CCT Technical Scope"))
-    unified = dict_from_row(db.get_any_project_by_name(CCT_PROJECT_NAME))
-    if not unified and technical:
-        db.update_project_details(technical["id"], name=CCT_PROJECT_NAME, description=CCT_PROJECT_DESCRIPTION)
-        unified = dict_from_row(db.get_any_project_by_name(CCT_PROJECT_NAME))
-    if not unified and research:
-        db.update_project_details(research["id"], name=CCT_PROJECT_NAME, description=CCT_PROJECT_DESCRIPTION)
-        unified = dict_from_row(db.get_any_project_by_name(CCT_PROJECT_NAME))
-        research = None
-    if (
-        unified
-        and research
-        and research["id"] != unified["id"]
-        and research.get("user_id") == unified.get("user_id")
-    ):
-        db.merge_projects(research["id"], unified["id"], CCT_PROJECT_NAME, CCT_PROJECT_DESCRIPTION)
-    if unified:
-        ensure_cct_summary_guidance_note(unified["id"])
-    return unified["id"] if unified else None
-
 @app.on_event("shutdown")
 def flush_cloud_backup_on_shutdown():
     """Cloud Run sends SIGTERM before stopping an instance; upload any pending database backup."""
@@ -5583,14 +5169,6 @@ def flush_cloud_backup_on_shutdown():
         cloud_persistence.flush()
     except Exception as exc:
         print(f"Warning: final database backup failed: {exc}")
-
-def merge_legacy_cct_projects_on_startup():
-    """Apply the approved CCT project merge when each app revision starts (once its database is loaded)."""
-    merge_existing_cct_projects()
-
-
-_after_db_ready.append(merge_legacy_cct_projects_on_startup)
-
 
 def assistant_cleanup_once():
     """Approved 11/23/2026: drop the duplicate and test projects, and move the reading list (written as text in the
@@ -5666,6 +5244,40 @@ def login_page(request: Request):
     if request.state.current_user:
         return RedirectResponse(url="/", status_code=303)
     return render_auth_page(request, "login")
+
+
+def kitchen_contact():
+    return os.getenv("DIETER_CONTACT_EMAIL", "").strip() or "privacy@askdieter.ai"
+
+
+@app.get("/kitchen/privacy")
+def kitchen_privacy_page():
+    return kitchen_pages.privacy_page(kitchen_contact())
+
+
+@app.get("/kitchen/terms")
+def kitchen_terms_page():
+    return kitchen_pages.terms_page(kitchen_contact())
+
+
+@app.get("/apps/recipes/welcome")
+def kitchen_welcome_page(error: str = ""):
+    consent = kitchen_onboarding.Consent(db)
+    record = consent.ensure_invited(get_current_user_id())
+    if consent.accepted_current(get_current_user_id()):
+        return RedirectResponse(url="/apps/recipes", status_code=303)
+    return kitchen_pages.welcome_page(record, error)
+
+
+@app.post("/apps/recipes/welcome/consent")
+def kitchen_welcome_consent(privacy: str = Form(""), terms: str = Form("")):
+    try:
+        kitchen_onboarding.Consent(db).accept(
+            get_current_user_id(), privacy == "yes", terms == "yes"
+        )
+    except ValueError as exc:
+        return kitchen_welcome_page(str(exc))
+    return RedirectResponse(url="/apps/recipes", status_code=303)
 
 
 @app.post("/login")
@@ -5850,7 +5462,11 @@ def logout_form(request: Request):
 def _members_template_context(request, created_link=""):
     from core.launch_checklist import LaunchChecklist
 
-    return {"request": request, "members": dicts_from_rows(db.get_users_for_admin()),
+    members = dicts_from_rows(db.get_users_for_admin())
+    usage = ai_usage.admin_summary()
+    for member in members:
+        member["ai_usage"] = usage.get(member["id"], {"daily_limit": 20, "days": []})
+    return {"request": request, "members": members,
             "pilot": named_invitations.Invitations(db).list(),
             "launch_checks": LaunchChecklist(db).list(), "created_link": created_link}
 
@@ -5929,6 +5545,14 @@ def admin_update_member_status(
             safe_trainer_mode = member.get("requested_trainer_mode") if member else ""
         db.update_trainer_mode_for_user(user_id, safe_trainer_mode if safe_trainer_mode in {"athlete", "coach"} else "athlete")
         db.share_recipe_library_with_all_users()
+    return RedirectResponse(url="/admin/members", status_code=303)
+
+
+@app.post("/admin/members/{user_id}/ai-limit")
+def admin_update_member_ai_limit(request: Request, user_id: int, daily_limit: int = Form(...)):
+    """Change an invited Kitchen tester's daily provider-call allowance."""
+    require_admin(request)
+    ai_usage.set_limit(user_id, daily_limit)
     return RedirectResponse(url="/admin/members", status_code=303)
 
 
@@ -6022,6 +5646,7 @@ def render_today_page(request: Request):
         last_workout=last[0] if last else None,
         playlist_drafts=_quietly("playlists", lambda: len(db.get_playlist_drafts()), 0),
         studio=_quietly("Studio", lambda: studio_routes.store().summary()) if current_user_is_admin(request) else None,
+        morning=_quietly("Morning review", lambda: studio_routes.store().morning_ready(get_current_user_id())) if current_user_is_admin(request) else None,
         logbook=_quietly("Logbook", lambda: logbook_connector.store().today()),
         media=_quietly("Media", lambda: media_connector.store().today()),
         training=_quietly("Trainer", lambda: (trainer_routes.catch_up(3), trainer_routes.today())[1]),
@@ -6061,7 +5686,6 @@ def old_assistant_scheduler_app(request: Request):
 def render_planner_app(request: Request):
     """Main dashboard view - renders HTML."""
     split_mixed_priority_scheduler_notes()
-    created_starter_project_ids = ensure_cct_starter_projects(request)
     data = api_dashboard()
     # Convert to JSON and back to ensure all dicts are pure Python dicts
     data_json = json.dumps(data, default=str)
@@ -6083,7 +5707,6 @@ def render_planner_app(request: Request):
         "recipe_app_url": "/apps/recipes" if recipe_app["project"] else "",
         "recipe_app": recipe_app,
         "project_starter_types": PROJECT_STARTER_TYPES,
-        "created_starter_project_ids": created_starter_project_ids,
     }
     template = jinja_env.get_template("dashboard.html")
     html = template.render(context)
@@ -6626,7 +6249,6 @@ def projects_page(request: Request):
 
 def old_projects_page(request: Request):
     """Projects list page."""
-    ensure_cct_starter_projects(request)
     projects = dicts_from_rows(db.get_all_projects())
     context = {
         "request": request,
@@ -6638,31 +6260,15 @@ def old_projects_page(request: Request):
     return HTMLResponse(html)
 
 
-@app.get("/chat")
-def chat_page(request: Request):
-    """Project agent chat page."""
-    context = {
-        "request": request,
-        "dashboard": api_dashboard(),
-    }
-    template = jinja_env.get_template("chat.html")
-    html = template.render(context)
-    return HTMLResponse(html)
-
-
 def old_project_detail(request: Request, project_id: int):
     """Project detail page (the old one, kept for reference until the Codex pieces are retired for good)."""
-    cct_project_ids = ensure_cct_starter_projects(request)
     project = dict_from_row(db.get_project_by_id(project_id))
-    if not project and project_id in {15, 16} and cct_project_ids:
-        return RedirectResponse(url=f"/projects/{cct_project_ids[0]}", status_code=303)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     
     context = {
         "request": request,
         "project": project,
-        "is_cct_project": is_cct_project(project),
         "notes": dicts_from_rows(db.get_notes(project_id)),
         "actions": dicts_from_rows(db.get_recommended_actions(project_id)),
         "blockers": dicts_from_rows(db.get_blockers(project_id)),
@@ -6705,79 +6311,10 @@ def project_research_results(request: Request, project_id: int, run: str = ""):
     return HTMLResponse(template.render({
         "request": request,
         "project": project,
-        "is_cct_project": is_cct_project(project),
         "reviews": reviews,
         "active_review": active_review,
         "research_summary": research_summary,
     }))
-
-
-@app.get("/projects/{project_id}/interview-questions")
-def project_interview_questions(request: Request, project_id: int):
-    """Display interview-prep questions for the CCT project."""
-    project = dict_from_row(db.get_project_by_id(project_id))
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    if not is_cct_project(project):
-        raise HTTPException(status_code=404, detail="Interview questions are only configured for the CCT project")
-    template = jinja_env.get_template("project_interview_questions.html")
-    return HTMLResponse(template.render({
-        "request": request,
-        "project": project,
-        "question_sections": CCT_INTERVIEW_QUESTION_SECTIONS,
-    }))
-
-
-@app.get("/cct-roadmap")
-@app.get("/public/cct-interview-questions")
-def public_cct_interview_questions(request: Request):
-    """Display a polished public CCT technical discussion agenda."""
-    template = jinja_env.get_template("public_cct_interview_questions.html")
-    return HTMLResponse(template.render({
-        "request": request,
-        "question_sections": CCT_INTERVIEW_QUESTION_SECTIONS,
-    }))
-
-
-@app.post("/api/cct-roadmap/summary-update")
-def api_cct_roadmap_summary_update(message: CctRoadmapUpdateMessage):
-    """Save CCT conversation notes and draft a suggested roadmap update."""
-    author_name = message.author_name.strip()
-    if not author_name:
-        raise HTTPException(status_code=400, detail="Add your name so Curtis knows who wrote the note.")
-    assistant_message = cct_roadmap_update_response(message.section, message.content)
-    note_id = db.add_cct_roadmap_note(
-        message.section,
-        message.content,
-        assistant_message,
-        source="public-cct-roadmap-conversation-note",
-        author_name=author_name,
-    )
-    return {
-        "assistant_message": assistant_message,
-        "author_name": author_name,
-        "section": message.section,
-        "saved": True,
-        "note_id": note_id,
-    }
-
-
-@app.post("/api/cct-roadmap/fit-answer")
-def api_cct_fit_answer(message: CctFitQuestionMessage):
-    """Answer CCT fit questions from Curtis's embedded background."""
-    return {
-        "assistant_message": cct_fit_agent_response(message.question),
-        "grounded_context": "curtis_cct_fit_background",
-    }
-
-
-@app.post("/api/cct-roadmap/page-answer")
-def api_cct_roadmap_page_answer(message: CctRoadmapQuestionMessage):
-    """Answer general public questions about the CCT roadmap page."""
-    return {
-        "assistant_message": cct_roadmap_page_answer(message.question),
-        "grounded_context": "cct_roadmap_app_context",
-    }
 
 
 @app.post("/projects/{project_id}/research-results/{slug}/answer")
@@ -6826,28 +6363,6 @@ def improve_project_research_summary(
     review_result = run_project_codex_review(markdown)
     next_slug = save_project_research_review(project_id, review_result)
     return RedirectResponse(url=f"/projects/{project_id}/research-results?run={quote(next_slug)}", status_code=303)
-
-
-@app.post("/projects/{project_id}/codex-review/save")
-def save_project_codex_review(request: Request, project_id: int):
-    """Save the current project-wide Codex review packet."""
-    project = dict_from_row(db.get_project_by_id(project_id))
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    markdown = build_project_codex_review(
-        project,
-        **project_review_inputs(project_id),
-    )
-    output_path = Path(f"codex_project_review_{project_id}.md").resolve()
-    output_path.write_text(markdown + "\n", encoding="utf-8")
-    template = jinja_env.get_template("project_codex_review.html")
-    return HTMLResponse(template.render({
-        "request": request,
-        "project": project,
-        "markdown": markdown,
-        "review_result": "",
-        "saved_path": str(output_path),
-    }))
 
 
 def old_action_detail(request: Request, project_id: int, action_id: int):
@@ -6979,48 +6494,6 @@ def step_review_detail(request: Request, project_id: int, action_id: int, review
     return HTMLResponse(html)
 
 
-@app.post("/projects/{project_id}/actions/{action_id}/codex-plan")
-def codex_plan_preview(
-    request: Request,
-    project_id: int,
-    action_id: int,
-    step_ids: Optional[List[int]] = Form(None),
-):
-    """Preview a Codex work packet for selected task steps."""
-    project = dict_from_row(db.get_project_by_id(project_id))
-    action = dict_from_row(db.get_recommended_action(action_id))
-    if not project or not action or action["project_id"] != project_id:
-        raise HTTPException(status_code=404, detail="Task not found")
-
-    all_steps = dicts_from_rows(db.get_task_steps(action_id))
-    selected_ids = set(step_ids or [])
-    selected_steps = [
-        step for step in all_steps
-        if step["status"] == "open" and (not selected_ids or step["id"] in selected_ids)
-    ]
-    recipe_import_url = "/apps/recipes/manage"
-    markdown = build_action_codex_plan(
-        project,
-        action,
-        selected_steps,
-        dicts_from_rows(db.get_blockers(project_id)),
-        dicts_from_rows(db.get_notes(project_id)),
-        recipe_import_url,
-    )
-    context = {
-        "request": request,
-        "project": project,
-        "action": action,
-        "selected_steps": selected_steps,
-        "selected_step_ids": [step["id"] for step in selected_steps],
-        "markdown": markdown,
-        "saved_path": "",
-    }
-    template = jinja_env.get_template("codex_plan.html")
-    html = template.render(context)
-    return HTMLResponse(html)
-
-
 def recipe_app_page_context(request: Request, recipe_app, extra_context=None):
     """Build shared context for Kitchen pages rendered inside the app shell."""
     context = {
@@ -7067,7 +6540,11 @@ def _proposal_meals(proposal, user_id=None):
 def _generate_proposal(count, exclude=(), user_id=None):
     week = kitchen_planner.next_week()
     meals = kitchen_library_meals(get_recipe_app_context(), user_id)
-    picked = kitchen_planner.rank_meals(meals, meal_planner.history(), meal_planner.feedback(), count, exclude)
+    ranking = TasteStore(db).recommend(user_id=user_id)
+    scores = {row["recipe_id"]: row["score"] for row in ranking["recommendations"]}
+    hard_excluded = [row["recipe_id"] for row in ranking["excluded"]]
+    picked = kitchen_planner.rank_meals(meals, meal_planner.history(), meal_planner.feedback(), count, exclude,
+                                        personal_scores=scores, hard_excluded=hard_excluded)
     return meal_planner.save(week, [meal["id"] for meal in picked])
 
 
@@ -7094,9 +6571,12 @@ def kitchen_swap_week_meal(request: Request, position: int):
     ids = list((proposal or {}).get("meal_ids", []))
     if position < 0 or position >= len(ids):
         raise HTTPException(status_code=404, detail="Suggested meal not found")
+    ranking = TasteStore(db).recommend(user_id=request.state.current_user["id"])
     replacement = kitchen_planner.rank_meals(
         kitchen_library_meals(get_recipe_app_context(), request.state.current_user["id"]), meal_planner.history(),
-                                             meal_planner.feedback(), 1, exclude=ids)
+        meal_planner.feedback(), 1, exclude=ids,
+        personal_scores={row["recipe_id"]: row["score"] for row in ranking["recommendations"]},
+        hard_excluded=[row["recipe_id"] for row in ranking["excluded"]])
     if replacement:
         ids[position] = replacement[0]["id"]
         meal_planner.save(week, ids)
@@ -7712,49 +7192,6 @@ def apply_step_review_form(project_id: int, action_id: int, review_id: int):
         raise HTTPException(status_code=400, detail="Step review has already been applied or is unavailable")
     return RedirectResponse(url=f"/projects/{project_id}/actions/{action_id}", status_code=303)
 
-@app.post("/projects/{project_id}/actions/{action_id}/codex-plan/save")
-def save_codex_plan_form(
-    request: Request,
-    project_id: int,
-    action_id: int,
-    step_ids: Optional[List[int]] = Form(None),
-):
-    """Save a task-level Codex work packet to codex_work_packet.md."""
-    project = dict_from_row(db.get_project_by_id(project_id))
-    action = dict_from_row(db.get_recommended_action(action_id))
-    if not project or not action or action["project_id"] != project_id:
-        raise HTTPException(status_code=404, detail="Task not found")
-
-    all_steps = dicts_from_rows(db.get_task_steps(action_id))
-    selected_ids = set(step_ids or [])
-    selected_steps = [
-        step for step in all_steps
-        if step["status"] == "open" and (not selected_ids or step["id"] in selected_ids)
-    ]
-    recipe_import_url = "/apps/recipes/manage"
-    markdown = build_action_codex_plan(
-        project,
-        action,
-        selected_steps,
-        dicts_from_rows(db.get_blockers(project_id)),
-        dicts_from_rows(db.get_notes(project_id)),
-        recipe_import_url,
-    )
-    output_path = Path("codex_work_packet.md").resolve()
-    output_path.write_text(markdown + "\n", encoding="utf-8")
-    context = {
-        "request": request,
-        "project": project,
-        "action": action,
-        "selected_steps": selected_steps,
-        "selected_step_ids": [step["id"] for step in selected_steps],
-        "markdown": markdown,
-        "saved_path": str(output_path),
-    }
-    template = jinja_env.get_template("codex_plan.html")
-    html = template.render(context)
-    return HTMLResponse(html)
-
 @app.post("/apps/recipes/import/upload")
 async def upload_recipe_images_form(
     project_id: int = Form(...),
@@ -7926,7 +7363,14 @@ def run_recipe_group_extraction(group):
         "",
         group.get("details_json", "{}") or "{}",
     )
-    result = recipe_ocr_service.extract_group(group)
+    try:
+        result = recipe_ocr_service.extract_group(group)
+    except ai_usage.DailyAILimitReached as exc:
+        result = {
+            "status": "error",
+            "error": str(exc),
+            "raw_response": "",
+        }
     db.upsert_recipe_extraction(
         group["id"],
         result["status"],
@@ -8032,8 +7476,9 @@ app.include_router(studio_routes.router)
 # SERVER STARTUP
 # ============================================================================
 
-# Outermost (added last): the database is loaded before anything else, and each request's changes are uploaded before
-# its answer goes back, so the next request can safely land on another instance or a newer version.
+# Outermost (added last): the database is loaded before anything else. Ordinary requests upload changed data before
+# answering so a replacement Cloud Run revision cannot restore a stale snapshot. Frequent runner polling is the one
+# exception: its bookkeeping is queued for the rate-limited backup and the shutdown hook flushes anything pending.
 @app.middleware("http")
 async def database_ready_and_saved(request: Request, call_next):
     try:
@@ -8045,11 +7490,17 @@ async def database_ready_and_saved(request: Request, call_next):
         return await call_next(request)
     finally:
         if cloud_persistence.enabled:
-            await run_in_threadpool(_save_changes)
+            await run_in_threadpool(_save_changes, _is_runner_checkin(request.url.path))
 
 
+def _is_runner_checkin(path):
+    """The worker's frequent polling routes may use the ten-minute backup batch."""
+    return path == "/chat/api/codex/checkin" or (
+        path.startswith("/chat/api/runners/") and path.endswith("/claim")
+    )
 
-def _save_changes():
+
+def _save_changes(defer_upload=False):
     """Upload the database if anything changed since the last look. Not every save goes through db._commit (which
     asks for a backup): app stores, the conversation log and background COROS/Strava catch-up commit the connection
     directly, and those changes were lost when Cloud Run restarted. SQLite's running count of changed rows catches
@@ -8061,7 +7512,8 @@ def _save_changes():
     if total is not None and total != _changes_saved["total"]:
         cloud_persistence.schedule_backup()
         _changes_saved["total"] = total
-    cloud_persistence.save_pending()
+    if not defer_upload:
+        cloud_persistence.save_pending()
 
 
 if not cloud_persistence.enabled:

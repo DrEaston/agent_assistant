@@ -7,7 +7,7 @@ from database import get_current_user_id
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS project_time_logs (
- id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, project_id INTEGER NOT NULL,
+ id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, project_id INTEGER,
  action_id INTEGER, diligence_nct_id TEXT, hours REAL NOT NULL CHECK(hours > 0), note TEXT DEFAULT '',
  logged_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -65,6 +65,21 @@ class TimeStore:
                                str(note or "").strip()[:500], stamp))
         self.db._commit()
         return cursor.lastrowid
+
+    def diligence_average(self):
+        """Average logged hours for diligence records that have a substantive memo."""
+        row = self._conn().execute("""
+            SELECT AVG(hours) average_hours, COUNT(*) completed_memos FROM (
+              SELECT l.diligence_nct_id, SUM(l.hours) hours
+              FROM project_time_logs l JOIN diligence_notes n
+                ON n.user_id=l.user_id AND n.nct_id=l.diligence_nct_id
+              WHERE l.user_id=? AND l.diligence_nct_id IS NOT NULL
+                AND (n.biology!='' OR n.design_stats!='' OR n.financial_context!='' OR n.falsification!='')
+              GROUP BY l.diligence_nct_id
+            )
+        """, (get_current_user_id(),)).fetchone()
+        return {"average_hours_per_memo": round(row["average_hours"], 2) if row["average_hours"] is not None else None,
+                "timed_memos": row["completed_memos"]}
 
     def rollup(self, project_id):
         conn, user_id = self._conn(), get_current_user_id()
