@@ -1,0 +1,16 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Triage held items · Studio{% endblock %}
+{% block content %}
+{{ ui.page_header("Triage held items", crumbs=(("Deeter", "/"), ("Studio", "/apps/issues"), ("Now", "/apps/issues/now")), sub="Review proposals first. Nothing changes until you apply checked items.") }}
+<main class="wrap">
+{% if message %}<div class="notice">{{ message }}</div>{% endif %}
+{% call ui.section("Proposals") %}
+<p class="small muted">Pre-checks are deterministic and cost $0. AI review runs only when you tap it and its suggestions start unchecked.</p>
+<form method="post" action="/apps/issues/now/triage/ai"><button type="submit">Run AI review</button></form>
+{% if proposals %}<form method="post" action="/apps/issues/now/triage/apply" class="stack gap-above">
+<div class="card flush">{% for p in proposals %}<div class="list-row"><input type="checkbox" name="selected" value="{{ p.id }}" aria-label="Select report {{ p.id }}"{% if p.checked %} checked{% endif %}><div class="grow stack"><a href="/apps/issues/{{ p.id }}"><strong>#{{ p.id }} {{ p.title }}</strong></a><div><strong>{{ p.action|capitalize }}</strong> · {{ p.source }}</div><div class="small muted">{{ p.reason }}</div></div><input type="hidden" name="action-{{ p.id }}" value="{{ p.action }}"></div>{% endfor %}</div>
+<button class="primary" type="submit">Apply selected</button></form>{% else %}{{ ui.empty("Nothing is currently held outside the order.") }}{% endif %}
+{% endcall %}
+</main>
+{% endblock %}
