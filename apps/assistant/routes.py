@@ -10,13 +10,14 @@ import time
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Form, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse
 
 from core import now as core_now
 from database import get_current_user_id
 
 from . import board, calendar, clock, pages, project_builds, reading, repos, time_tracking
 from .diligence import adapter as diligence_adapter
+from .diligence import memo as diligence_memo
 from .diligence.store import DiligenceStore
 
 router = APIRouter()
@@ -343,6 +344,24 @@ def assistant_diligence_resolve(nct_id: str, outcome: str = Form(""), source_not
     except diligence_adapter.TrialError as exc:
         return _diligence_reader_redirect(trial["nct_id"], error=str(exc))
     return _diligence_reader_redirect(trial["nct_id"], saved="resolution")
+
+
+def _diligence_memo_text(trial):
+    store = diligence_store()
+    return diligence_memo.render_memo(trial, store.notes(trial["nct_id"]), store.calibration(trial["nct_id"]))
+
+
+@router.get("/apps/assistant/diligence/{nct_id}/memo")
+def assistant_diligence_memo(nct_id: str):
+    trial = _diligence_trial_or_404(nct_id)
+    return pages.diligence_memo_page(trial=trial, memo=_diligence_memo_text(trial))
+
+
+@router.get("/apps/assistant/diligence/{nct_id}/memo.md")
+def assistant_diligence_memo_download(nct_id: str):
+    trial = _diligence_trial_or_404(nct_id)
+    return PlainTextResponse(_diligence_memo_text(trial), media_type="text/markdown; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="{trial["nct_id"]}-memo.md"'})
 
 
 @router.post("/apps/assistant/diligence/{nct_id}/time")

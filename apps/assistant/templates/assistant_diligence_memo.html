@@ -1,0 +1,26 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Memo {{ trial.nct_id }}{% endblock %}
+{% block content %}
+{% call ui.page_header("Memo " ~ trial.nct_id, crumbs=(("Assistant", "/apps/assistant"), ("CNS Diligence", "/apps/assistant/diligence"), (trial.nct_id, "/apps/assistant/diligence/" ~ trial.nct_id)), sub="One-page Markdown, built from your saved notes") %}{% endcall %}
+<main class="wrap">
+  {% call ui.section("Memo (Markdown)") %}
+  <div class="card stack">
+    <div class="field"><label for="memo">Select and copy, or use the buttons</label><textarea id="memo" rows="24" readonly>{{ memo }}</textarea></div>
+    <div class="row">
+      <button type="button" class="primary" id="copy-memo">Copy memo</button>
+      <a class="button secondary" href="/apps/assistant/diligence/{{ trial.nct_id }}/memo.md">Download .md</a>
+    </div>
+  </div>
+  {% endcall %}
+</main>
+{% endblock %}
+{% block after %}
+<script>
+document.getElementById("copy-memo").addEventListener("click", async (event) => {
+  const button = event.currentTarget, box = document.getElementById("memo");
+  try { await navigator.clipboard.writeText(box.value); button.textContent = "Copied"; }
+  catch (e) { box.select(); button.textContent = "Select and copy above"; }
+});
+</script>
+{% endblock %}

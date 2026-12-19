@@ -92,6 +92,9 @@
   </div>
   {% endcall %}
   {% endif %}
+  {% call ui.section("Memo") %}
+  <div class="card row spread"><span class="muted">One-page Markdown of your notes and prediction.</span><a class="button" href="/apps/assistant/diligence/{{ trial.nct_id }}/memo">Copy 1-page memo</a></div>
+  {% endcall %}
   <p class="small muted">Public information for a paper diligence exercise. Not investment advice.</p>
 </main>
 {% endblock %}

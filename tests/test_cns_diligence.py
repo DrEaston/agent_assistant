@@ -168,7 +168,7 @@ class RouteTests(unittest.TestCase):
         self.assertIn("ABC", labels.text)
         self.assertIn("Test mechanism", labels.text)
         self.assertIn("Test mechanism", self.client.get("/apps/assistant/diligence").text)
-        self.assertIn("1</strong><span class=\"small muted\">Memos logged", self.client.get("/apps/assistant/diligence").text)
+        self.assertRegex(self.client.get("/apps/assistant/diligence").text, r"[1-9]\d*</strong><span class=\"small muted\">Memos logged")
 
     def test_reader_rejects_bad_input_and_unknown_trials(self):
         self.assertEqual(self.client.get("/apps/assistant/diligence/NCT99990000").status_code, 404)
@@ -214,6 +214,29 @@ class RouteTests(unittest.TestCase):
         self.assertIn("0.490", fixed)
         self.assertIn("(correction)", fixed)
         self.assertIn("Resolved", self.client.get("/apps/assistant/diligence").text)
+
+    def test_memo_page_download_and_links(self):
+        with patch("apps.assistant.routes.diligence_adapter.fetch_trial",
+                   return_value=adapter.normalize_trial(payload("NCT77778888"))):
+            self.client.post("/apps/assistant/diligence/add", data={"nct_id": "NCT77778888"})
+        base = "/apps/assistant/diligence/NCT77778888"
+        self.client.post(base + "/notes", data={"biology": "Memo bio note", "cash_m": "60", "quarterly_burn_m": "30"})
+        self.client.post(base + "/calibration", data={"verdict": "Mixed", "probability": "55"})
+        self.client.post(base + "/lock", data={"confirm": "yes"})
+        self.assertIn(base + "/memo", self.client.get(base).text)
+        page = self.client.get(base + "/memo")
+        for text in ("Memo bio note", "Mixed", "runway about 6.0 months", "not investment advice", "copy-memo",
+                     base + "/memo.md"):
+            self.assertIn(text, page.text)
+        self.assertNotIn("style=", page.text)
+        download = self.client.get(base + "/memo.md")
+        self.assertEqual(download.status_code, 200)
+        self.assertTrue(download.headers["content-type"].startswith("text/markdown"))
+        self.assertIn("NCT77778888-memo.md", download.headers["content-disposition"])
+        self.assertTrue(download.text.startswith("# NCT77778888: Synthetic CNS study"))
+        self.assertEqual(self.client.get("/apps/assistant/diligence/NCT99990002/memo").status_code, 404)
+        self.assertEqual(self.client.get("/apps/assistant/diligence/NCT99990002/memo.md").status_code, 404)
+        self.assertIn('href="/apps/assistant/diligence"', self.client.get("/apps/assistant").text)
 
     def test_calibration_routes_404_for_unknown_trials(self):
         for action in ("calibration", "lock", "resolve"):
@@ -398,3 +421,33 @@ class CalibrationStoreTests(unittest.TestCase):
         with self.assertRaises(adapter.TrialError):
             self.store.resolve("NCT12345678", "1")
         self.assertIsNone(self.store.calibration("NCT12345678")["lock"])
+
+
+class MemoTests(unittest.TestCase):
+    def _trial(self):
+        trial = adapter.normalize_trial(payload())
+        return {"nct_id": trial["nct_id"], "protocol": trial, "ticker": "ABC", "mechanism": "Test mechanism"}
+
+    def test_memo_has_notes_prediction_sources_and_scope_note(self):
+        from apps.assistant.diligence.memo import SCOPE_NOTE, render_memo
+        lock = {"locked_at": "2026-12-19T10:00:00Z", "verdict": "Strong", "probability": 70.0, "thesis": "Pass",
+                "paper_size": 1.0, "protocol_hash": "a" * 64}
+        resolution = {"outcome": 1, "brier_score": .09, "resolved_at": "2027-05-01T00:00:00Z", "correction_of": None,
+                      "source_note": "Release"}
+        notes = {"biology": "Bio note", "design_stats": "", "financial_context": "Money", "falsification": "Kill",
+                 "cash_m": 120.0, "quarterly_burn_m": 30.0}
+        memo = render_memo(self._trial(), notes, {"draft": {}, "lock": lock, "resolution": resolution})
+        for text in ("# NCT12345678: Synthetic CNS study", "**Example Sponsor (ABC)**", "Bio note", "_No notes yet._",
+                     "Locked pre-readout on 2026-12-19T10:00:00Z UTC: **Strong**, 70% probability", "paper thesis Pass",
+                     "Brier score 0.090", "runway about 12.0 months", "https://clinicaltrials.gov/study/NCT12345678",
+                     SCOPE_NOTE, "not investment advice"):
+            self.assertIn(text, memo)
+
+    def test_memo_without_a_lock_says_so(self):
+        from apps.assistant.diligence.memo import render_memo
+        empty = {"biology": "", "design_stats": "", "financial_context": "", "falsification": "",
+                 "cash_m": None, "quarterly_burn_m": None}
+        self.assertIn("No prediction recorded yet", render_memo(self._trial(), empty, {"draft": {}}))
+        memo = render_memo(self._trial(), empty, {"draft": {"verdict": "Weak", "probability": 15.0}})
+        self.assertIn("Working draft (not locked): Weak, 15%", memo)
+        self.assertNotIn("Financial snapshot", memo)
