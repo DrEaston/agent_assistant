@@ -12,6 +12,7 @@ from . import clock
 from . import repos
 from . import project_builds
 from . import repo_files
+from . import time_tracking
 from .reading import STATUS_LABELS, STATUSES, ReadingStore
 
 _state = {"db": None, "board": None}
@@ -42,7 +43,11 @@ def _board_call(fn):
 
 
 def board_view(args):
-    return {"projects": [dict(p, url=site_url(p["url"])) for p in board().panels()],
+    projects = [dict(p, url=site_url(p["url"])) for p in board().panels()]
+    times = time_tracking.TimeStore(db())
+    for project in projects:
+        project["time"] = times.rollup(project["id"])
+    return {"projects": projects,
             "claude_lately": [{"ago": r["ago"], "summary": r["summary"], "project_id": r["project_id"]}
                               for r in board().last_runs(limit=5)],
             "board": site_url("/apps/assistant/board")}
@@ -307,13 +312,17 @@ def list_projects(args):
 
 def get_project(args):
     project = _project(args.get("project_id"))
+    times = time_tracking.TimeStore(db())
+    time_summary = times.rollup(project["id"])
     actions = []
     for a in (dict(r) for r in db().get_recommended_actions(project["id"])):
         steps = [dict(s) for s in db().get_task_steps(a["id"])]
         actions.append({"id": a["id"], "action": a.get("action") or "", "priority": a.get("priority") or "",
+                        "estimated_hours": a.get("estimated_hours"), "logged_hours": times.action_logged(a["id"]),
                         "done": a.get("status") == "done",
                         "steps": [{"id": s["id"], "step": s.get("step") or "", "done": s.get("status") == "done"} for s in steps]})
     return {"id": project["id"], "name": project["name"], "description": project.get("description") or "",
+            "time": time_summary,
             "lives_in": repos.Repos(db()).lives_in(project["id"]),
             "actions": actions,
             "goals": [{"id": g["id"], "goal": g.get("goal") or "", "done": bool(g.get("completed"))}
@@ -341,7 +350,13 @@ def add_action(args):
         raise ToolError("What's the action?")
     priority = args.get("priority") if args.get("priority") in ("high", "medium", "low") else "medium"
     action_id = db().add_recommended_action(project["id"], text, priority)
-    return {"id": action_id, "action": text, "project": project["name"]}
+    estimate = None
+    if args.get("estimated_hours") is not None:
+        try:
+            estimate = time_tracking.TimeStore(db()).set_estimate(project["id"], action_id, args["estimated_hours"])
+        except ValueError as exc:
+            raise ToolError(str(exc)) from None
+    return {"id": action_id, "action": text, "project": project["name"], "estimated_hours": estimate}
 
 
 def create_project(args):
@@ -617,7 +632,8 @@ def tools():
         Tool("assistant_add_project_note", "Add a project note", "Add a note to a project.", add_note,
              dict(PROJECT_ID, note={"type": "string"}), ("project_id", "note")),
         Tool("assistant_add_project_action", "Add a next action", "Add a next action to a project.", add_action,
-             dict(PROJECT_ID, action={"type": "string"}, priority={"type": "string", "enum": ["high", "medium", "low"]}),
+             dict(PROJECT_ID, action={"type": "string"}, priority={"type": "string", "enum": ["high", "medium", "low"]},
+                  estimated_hours={"type": "number", "minimum": 0.01, "description": "Optional time estimate in hours."}),
              ("project_id", "action")),
         Tool("assistant_create_project", "Start a project",
              "A new project with a description (its standing context: goals, roadmap, decisions). kind: general, "

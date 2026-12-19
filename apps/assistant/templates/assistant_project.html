@@ -8,6 +8,12 @@
   <div class="card stack">{% for line in project.description.splitlines() if line.strip() %}<p>{{ line }}</p>{% endfor %}</div>
   {% endif %}
 
+  <div class="card row spread" aria-label="Project hours">
+    <span><strong class="tabular-nums">{{ time.estimated_remaining|default(0) }}h</strong><span class="small muted"> estimated remaining</span></span>
+    <span><strong class="tabular-nums">{{ time.logged_total|default(0) }}h</strong><span class="small muted"> logged · {{ time.logged_this_week|default(0) }}h this week</span></span>
+    {% if time.calibration_factor %}<span><strong class="tabular-nums">{{ time.calibration_factor }}×</strong><span class="small muted"> actual / estimated</span></span>{% endif %}
+  </div>
+
   {% if prompt %}
   {% call ui.banner("info") %}
   <div class="row"><span class="grow">{{ prompt.message }}</span>{% if prompt.url %}<a class="button" href="{{ prompt.url }}">{{ prompt.label }}</a>{% endif %}</div>
@@ -34,6 +40,7 @@
       </form>
       <a class="grow" href="/projects/{{ project.id }}/actions/{{ a.id }}">{{ a.action }}
         {% if a.steps_total %}<span class="small muted"> · {{ a.steps_done }} of {{ a.steps_total }} steps</span>{% endif %}</a>
+      {% if a.estimated_hours or a.logged_hours %}<span class="small muted tabular-nums">{{ a.estimated_hours or 0 }}h est · {{ a.logged_hours }}h logged</span>{% endif %}
       {% if a.priority == "high" %}{{ ui.tag("High", "warn") }}{% endif %}
     </div>
     {% else %}

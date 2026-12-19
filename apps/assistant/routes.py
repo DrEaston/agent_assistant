@@ -15,7 +15,7 @@ from fastapi.responses import RedirectResponse
 from core import now as core_now
 from database import get_current_user_id
 
-from . import board, calendar, clock, pages, project_builds, reading, repos
+from . import board, calendar, clock, pages, project_builds, reading, repos, time_tracking
 from .diligence import adapter as diligence_adapter
 from .diligence.store import DiligenceStore
 
@@ -208,6 +208,7 @@ def assistant_board(request: Request, kitchen: int = 0):
         working = {}
     for p in panels:
         p["build_url"] = working.get(p["id"], "")
+        p["time"] = time_tracking.TimeStore(_db()).rollup(p["id"])
     return pages.render("assistant_board.html", panels=panels, for_you=waiting,
                         runs=board_store().last_runs(), kitchen=bool(kitchen), current="/apps/assistant/board",
                         now_label=f"{now.strftime('%A')} {now.strftime('%I:%M %p').lstrip('0')}",
@@ -238,6 +239,7 @@ def assistant_projects_page(request: Request):
 @router.get("/apps/assistant/diligence")
 def assistant_diligence_page(request: Request, q: str = "", error: str = ""):
     trials, summary = diligence_store().overview()
+    summary.update(time_tracking.TimeStore(_db()).diligence_average())
     query = " ".join((q or "").split()).lower()[:100]
     if query:
         trials = [trial for trial in trials if query in trial["search_text"]]
@@ -253,6 +255,18 @@ def assistant_diligence_add(nct_id: str = Form(...)):
     except diligence_adapter.TrialError as exc:
         from urllib.parse import urlencode
         return RedirectResponse(url="/apps/assistant/diligence?" + urlencode({"error": str(exc)}), status_code=303)
+    return RedirectResponse(url="/apps/assistant/diligence", status_code=303)
+
+
+@router.post("/apps/assistant/diligence/{nct_id}/time")
+def assistant_diligence_time(nct_id: str, hours: float = Form(...)):
+    trial = diligence_store().trial(nct_id)
+    if not trial:
+        raise HTTPException(status_code=404, detail="Trial not found")
+    try:
+        time_tracking.TimeStore(_db()).log(None, hours, diligence_nct_id=trial["nct_id"])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return RedirectResponse(url="/apps/assistant/diligence", status_code=303)
 
 
@@ -354,10 +368,11 @@ def project_detail(request: Request, project_id: int):
     project = dict_from_row(_db().get_project_by_id(project_id))
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    actions = []
+    store, actions = time_tracking.TimeStore(_db()), []
+    time_summary = store.rollup(project_id)
     for action in dicts_from_rows(_db().get_recommended_actions(project_id)):
         steps = dicts_from_rows(_db().get_task_steps(action["id"]))
-        actions.append(dict(action, done=action.get("status") == "done", steps_total=len(steps),
+        actions.append(dict(action, done=action.get("status") == "done", logged_hours=store.action_logged(action["id"]), steps_total=len(steps),
                             steps_done=sum(1 for s in steps if s.get("status") == "done")))
     notes = [dict(n, when=str(n.get("created_at") or "")[:10]) for n in dicts_from_rows(_db().get_notes(project_id))]
     todos = [pages.todo_view(dict(r)) for r in _db().get_scheduler_items(status="open", limit=100)
@@ -369,7 +384,7 @@ def project_detail(request: Request, project_id: int):
                               blockers=dicts_from_rows(_db().get_blockers(project_id)), notes=notes, todos=todos,
                               home={"lives_in": lives_in, "label": repos.label_for(lives_in)},
                               activity=repo_store().last_activity(project_id) if lives_in != repos.HOME else None,
-                              prompt=project_prompts.for_project(_db(), project))
+                              prompt=project_prompts.for_project(_db(), project), time=time_summary)
 
 
 @router.post("/projects/{project_id}/lives-in")
@@ -454,12 +469,35 @@ def update_project_form(
 @router.get("/projects/{project_id}/actions/{action_id}")
 def action_detail(request: Request, project_id: int, action_id: int):
     """A project action and its steps (apps/assistant/pages.py)."""
+    store = time_tracking.TimeStore(_db())
+    store.rollup(project_id)
     project = dict_from_row(_db().get_project_by_id(project_id))
     action = dict_from_row(_db().get_recommended_action(action_id))
     if not project or not action or action["project_id"] != project_id:
         raise HTTPException(status_code=404, detail="Task not found")
     steps = [dict(s, done=s.get("status") == "done") for s in dicts_from_rows(_db().get_task_steps(action_id))]
-    return pages.action_page(project=project, action=dict(action, done=action.get("status") == "done"), steps=steps)
+    return pages.action_page(project=project, action=dict(action, done=action.get("status") == "done",
+                             logged_hours=store.action_logged(action_id)), steps=steps)
+
+
+@router.post("/projects/{project_id}/actions/{action_id}/estimate")
+def estimate_action_form(project_id: int, action_id: int, hours: str = Form("")):
+    try:
+        time_tracking.TimeStore(_db()).set_estimate(project_id, action_id, hours)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return RedirectResponse(url=f"/projects/{project_id}/actions/{action_id}", status_code=303)
+
+
+@router.post("/projects/{project_id}/time")
+def log_project_time_form(project_id: int, hours: float = Form(...), action_id: int | None = Form(None),
+                          note: str = Form(""), next: str = Form("")):
+    try:
+        time_tracking.TimeStore(_db()).log(project_id, hours, action_id=action_id, note=note)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    target = next if next.startswith(f"/projects/{project_id}") else f"/projects/{project_id}"
+    return RedirectResponse(url=target, status_code=303)
 
 
 @router.post("/projects/{project_id}/notes/add")

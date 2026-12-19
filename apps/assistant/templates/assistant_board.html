@@ -27,6 +27,7 @@
         {% elif p.next %}
         <span>Next: {{ p.next }}</span>
         {% endif %}
+        {% if p.time.estimated_remaining or p.time.logged_total %}<span class="small muted tabular-nums">{{ p.time.estimated_remaining }}h left · {{ p.time.logged_this_week }}h this week · {{ p.time.logged_total }}h total</span>{% endif %}
         {% if p.away %}<span class="small">Work happens on your PC · {{ p.lives_label }}{% if p.last_activity %} · last change {{ p.last_activity.when }}{% endif %}</span>{% endif %}
         {% if p.latest %}<span class="small muted">{{ p.latest_when }} · {{ p.latest }}</span>{% endif %}
       </a>
