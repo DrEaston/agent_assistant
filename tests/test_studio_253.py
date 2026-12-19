@@ -148,3 +148,42 @@ class Studio253CorosTests(CorosTests):
             answer = asyncio.run(routes.strava_webhook(request))
         self.assertEqual(answer, {"ok": True})
         self.assertEqual(calls, [(self.user, True)])
+
+    def test_studio_253_activity_found_before_it_finishes_is_retried_when_fit_appears(self):
+        self.connect()
+        start = self.now() - timedelta(hours=1)
+        self.fake.activities.append({"labelId": "STILL-RUNNING", "sportType": 100,
+                                     "date": int(start.strftime("%Y%m%d"))})
+        self.fake.files["STILL-RUNNING"] = fit_file(start, seconds=3600)
+        real_fit = self.c._fit
+        attempts = 0
+
+        def fit_after_finish(*args):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise coros.CorosError("COROS sent no FIT file for it.")
+            return real_fit(*args)
+
+        with patch.object(self.c, "_fit", side_effect=fit_after_finish):
+            self.assertEqual(self.c.bring_in(self.user, today=start.date()), 0)
+            row = self.c._conn().execute(
+                "SELECT fit_at, fit_error FROM tr_coros_activities WHERE user_id = ? AND label_id = 'STILL-RUNNING'",
+                (self.user,)).fetchone()
+            self.assertEqual((row["fit_at"], row["fit_error"]), ("", ""))
+
+            self.assertEqual(self.c.bring_in(self.user, today=start.date()), 1)
+        self.assertEqual(self.coros_ids(self.user), {"STILL-RUNNING"})
+
+    def test_studio_253_old_no_fit_failure_repairs_itself_when_activity_is_listed_again(self):
+        self.connect()
+        start = self.now() - timedelta(hours=1)
+        self.add("FINISHED-LATER", start, seconds=3600)
+        self.c._conn().execute(
+            "INSERT INTO tr_coros_activities (user_id, label_id, sport_type, fit_at, fit_error) "
+            "VALUES (?, 'FINISHED-LATER', 100, ?, ?)",
+            (self.user, datetime.utcnow().isoformat(timespec="seconds"), coros.NO_FIT))
+        self.db._commit()
+
+        self.assertEqual(self.c.bring_in(self.user, today=start.date()), 1)
+        self.assertEqual(self.coros_ids(self.user), {"FINISHED-LATER"})
