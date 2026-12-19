@@ -11,3 +11,7 @@ class AcademyService:
 
     def submit_assessment(self, evidence_id, reviewer_id, level, reason, **details):
         return self.store.assess(evidence_id, reviewer_id, level, reason, **details)
+
+    def reward_events(self, campaign_id, after_id=0):
+        """Stable presentation seam for text today and optional animation later."""
+        return self.store.reward_events(campaign_id, after_id)
