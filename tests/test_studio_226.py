@@ -16,12 +16,12 @@ class Studio226Tests(unittest.TestCase):
         self.assertIn('class: "timeline-label timeline-bar-label"', js)
         self.assertIn('class: "timeline-label timeline-marker-label"', js)
 
-    def test_studio_226_narrow_bars_put_the_label_beside_the_bar(self):
+    def test_studio_226_narrow_bars_keep_labels_from_overlapping_neighbors(self):
         root = Path(__file__).resolve().parents[1]
         js = (root / "core/ui/static/dieter-timeline.js").read_text()
 
-        self.assertIn("const labelX = width > 42 ? bx + 5 : bx + width + 4", js)
-        self.assertNotIn('if (width > 42) link.append(el("text"', js)
+        self.assertIn("if (width >= labelWidth)", js)
+        self.assertNotIn("bx + width + 4", js)
 
 
 if __name__ == "__main__":
