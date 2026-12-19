@@ -119,7 +119,10 @@ class AlwaysOnTests(unittest.TestCase):
         self.assertEqual(self.log, [("report", 22)])
         self.assertTrue(any("report 21: waiting for build" in reason for reason in self.builds.why_not))
         queued = self.builds._latest_for("report_id", 22)
-        self.assertEqual((queued["status"], queued["builder_lane"]), ("queued", "codex"))
+        self.assertEqual((queued["status"], queued["builder_lane"]), ("queued", ""))
+        self.assertEqual(self.builds.codex_checkin({
+            "worker_id": "laptop/slot-1", "slots": 2, "dieter_repo": True,
+        }), queued["id"])
 
     def test_never_two_on_the_same_area(self):
         reports = [{"id": 5, "area": "Assistant"}, {"id": 6, "area": "assistant"}, {"id": 7, "area": "Kitchen"}]
