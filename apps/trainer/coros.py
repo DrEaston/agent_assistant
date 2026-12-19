@@ -51,6 +51,7 @@ HISTORY_PER_PASS = 10     # files per pass while the past is coming in (COROS al
 NEW_RESERVE = 10          # of the 50, kept for new activities: the past never takes them (Studio #253)
 PASS_EVERY = 10 * 60      # seconds between passes when Trainer or Today opens (COROS has no push)
 FIT_SPORTS = {1: "Run", 2: "Ride", 5: "Swim", 10: "WeightTraining", 11: "Walk", 17: "Hike"}  # FIT sport -> type
+NO_FIT = "COROS sent no FIT file for it."
 
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS tr_coros_sync (key TEXT PRIMARY KEY, value TEXT DEFAULT '')",
@@ -562,7 +563,11 @@ class Coros:
                 "WHEN excluded.started_at != '' THEN excluded.started_at "
                 "ELSE tr_coros_activities.started_at END, "
                 "distance_m = COALESCE(excluded.distance_m, tr_coros_activities.distance_m), "
-                "seconds = COALESCE(excluded.seconds, tr_coros_activities.seconds)",
+                "seconds = COALESCE(excluded.seconds, tr_coros_activities.seconds), "
+                "fit_at = CASE WHEN tr_coros_activities.fit_error = '" + NO_FIT + "' THEN '' "
+                "ELSE tr_coros_activities.fit_at END, "
+                "fit_error = CASE WHEN tr_coros_activities.fit_error = '" + NO_FIT + "' THEN '' "
+                "ELSE tr_coros_activities.fit_error END",
                 (user_id, r["label_id"], r["sport_type"], r["name"], day, started,
                  float(r["distance"]) if str(r["distance"] or "").replace(".", "", 1).isdigit() else None,
                  float(r["seconds"]) if str(r["seconds"] or "").replace(".", "", 1).isdigit() else None,
@@ -667,6 +672,11 @@ class Coros:
                 if any(word in message.lower() for word in ("rate", "limit", "429", "temporar", "timeout")):
                     self.put(f"history_pause_{user_id}", message[:300])
                     break
+                # COROS can list an activity while the watch is still recording it. There is no FIT file until
+                # the activity finishes, so leave it unread for the next clock or webhook pass instead of turning
+                # that expected early lookup into a permanent failure.
+                if message == NO_FIT:
+                    continue
                 conn.execute("UPDATE tr_coros_activities SET fit_error = ?, fit_at = ? WHERE user_id = ? AND "
                              "label_id = ?", (message[:300], datetime.utcnow().isoformat(timespec="seconds"),
                                               user_id, row["label_id"]))
@@ -717,7 +727,7 @@ class Coros:
                 status, _, body = self.call(url, raw=True)
                 if status == 200 and body:
                     return body
-        raise CorosError("COROS sent no FIT file for it.")
+        raise CorosError(NO_FIT)
 
     def status(self, user_id):
         conn = self._conn()
