@@ -805,7 +805,6 @@ async def load_authenticated_user(request: Request, call_next):
         "/public",
         "/apps/planner",
         "/dashboard",
-        "/api/cct-roadmap",
         "/mcp",  # Claude's connector: checks its own bearer token
         "/api/projects/activity",  # the git hooks on his PC: a device token (apps/assistant/repos.py)
         "/api/usage/snapshots",  # the PC usage helper: the same revocable device token
@@ -833,7 +832,7 @@ async def load_authenticated_user(request: Request, call_next):
             return await call_next(request)
         finally:
             reset_current_user_id(user_token)
-    public_exact_paths = {"/cct-roadmap", "/thanksgiving/menu",  # the shareable Thanksgiving menu
+    public_exact_paths = {"/thanksgiving/menu",  # the shareable Thanksgiving menu
                           "/", "/trainer",  # signed out: Dieter Trainer's landing page
                           "/privacy",       # its privacy page (apps/trainer/templates/trainer_privacy.html)
                           "/kitchen/privacy", "/kitchen/terms",
@@ -1024,17 +1023,6 @@ class DieterActionMessage(BaseModel):
     previous_action_plan: str = ""
     conversation_history: Optional[List[dict]] = None
     memory_unlock: str = ""  # Ask Dieter's unlock grant for restricted memories (core/memory), from his browser only
-
-class CctRoadmapUpdateMessage(BaseModel):
-    author_name: str = ""
-    section: str = ""
-    content: str
-
-class CctFitQuestionMessage(BaseModel):
-    question: str
-
-class CctRoadmapQuestionMessage(BaseModel):
-    question: str
 
 
 # ============================================================================
@@ -4343,48 +4331,6 @@ Create a clean research summary for this project before implementation. Return:
 Do not implement anything during this review. Do not invent specific CCT products if they are not supplied in the brief, tasks, or notes. Keep recommendations specific to the project context above.
 """
 
-def cct_machine_learning_strategy_guidance():
-    """Return the required CCT summary structure for practical ML research."""
-    return """Machine Learning Strategy Research
-
-For every proposed model, identify the simplest production-ready approach before considering more complex methods.
-
-Customer Analytics
-
-Customer Return Prediction
-- Research and compare binary classification for whether a player returns within 30, 60, or 90 days.
-- Use one row per player at a given scoring date.
-- Recommended baseline: logistic regression.
-- Recommended production model: LightGBM or XGBoost classifier.
-- Return Frequency: predict expected visits over the next 30 or 90 days; compare count regression versus gradient-boosted regression.
-- Time Until Next Visit: predict expected days until a player returns; compare regression against survival-analysis approaches.
-- Survival Analysis: research Cox models, Random Survival Forests, LightGBM Survival, and XGBoost Survival.
-- Determine when survival analysis has advantages over multiple binary classifiers.
-- Evaluate handling of right-censored players who have not yet returned.
-
-Player Lifetime Value
-- Compare direct value regression versus two-stage models: probability of return and expected value conditional on returning.
-
-Promotion Optimization
-- Compare response prediction versus uplift modeling.
-- Determine when causal models are preferable.
-
-Machine Analytics
-- Research practical implementations for daily machine revenue forecasting.
-- Research expected versus actual machine performance.
-- Research underperforming machine detection using model residuals.
-- Research machine failure prediction.
-- Research machine replacement prioritization.
-- Research game conversion recommendations.
-- Research machine placement optimization using historical floor layouts.
-
-Forecasting
-- Compare practical forecasting approaches for kiosk cash demand, casino revenue, staffing requirements, and denomination demand.
-- Evaluate seasonal baselines, LightGBM regression, XGBoost regression, Prophet, ARIMA, and hierarchical forecasting.
-
-General Guidance
-- For every modeling problem, document target variable, observation grain, prediction horizon, feature engineering ideas, missing-data handling, temporal leakage controls, evaluation metrics, explainability, deployment cadence, and why the recommended model is preferred over alternatives."""
-
 def default_research_workspace_guidance(project_name="this project"):
     """Return the default reusable structure for generated research summaries."""
     return f"""Research Workspace Template
@@ -4427,11 +4373,7 @@ def build_project_research_summary_packet(project, actions, blockers, goals, not
     ) or "- None recorded"
     note_lines = "\n".join(f"- {note.get('content', '').strip()}" for note in notes[:20]) or "- None recorded"
     workspace_guidance = default_research_workspace_guidance(project.get("name", "this project"))
-    cct_guidance = cct_machine_learning_strategy_guidance() if (project.get("name") or "").strip().lower() == "cct" else ""
-    cct_section = f"""
-## Required CCT ML Strategy Section
-{cct_guidance}
-""" if cct_guidance else ""
+
     return f"""# Project Research Summary Packet
 
 ## Project
@@ -4456,7 +4398,7 @@ def build_project_research_summary_packet(project, actions, blockers, goals, not
 
 ## Default Research Workspace Template
 {workspace_guidance}
-{cct_section}
+
 ## Required Deliverable
 Create the research summary document itself. Do not summarize these instructions and do not produce a plan for writing the summary.
 
@@ -5378,178 +5320,6 @@ RESEARCH_PROJECT_ACTIONS = (
     "Turn findings into prioritized recommendations and next steps",
 )
 
-CCT_PROJECT_NAME = "CCT"
-CCT_PROJECT_DESCRIPTION = (
-    "Research CCT's Casino Insight platform and define the likely product, data, integration, "
-    "AWS, and practical ML work needed to support it."
-)
-CCT_PROJECT_ACTIONS = (
-    "Confirm CCT and its casino business context",
-    "Summarize CCT's products, customers, and offerings",
-    "Map Casino Insight user workflows and operational needs",
-    "Outline technical requirements, integrations, data flows, and risks",
-    "Prioritize data engineering and practical ML opportunities",
-)
-CCT_SUMMARY_GUIDANCE_NOTE_PREFIX = "Required CCT research summary structure:"
-CCT_INTERVIEW_QUESTION_SECTIONS = (
-    {
-        "title": "Cloud migration status",
-        "focus": "Clarify whether the role is mostly platform migration, pipeline delivery, or analytics enablement.",
-        "questions": (
-            "Where is CCT in the AWS migration today?",
-            "Have most customer on-prem SQL databases already been migrated, or is a significant portion of the work still focused on building the ingestion/infrastructure?",
-            "What percentage of my time would be spent on infrastructure versus building data pipelines, transformation layers, conformed models, and analytics?",
-        ),
-    },
-    {
-        "title": "Data platform architecture",
-        "focus": "Map the current-state stack and the target technical architecture.",
-        "questions": (
-            "What does the current data platform look like?",
-            "Is there a raw landing zone, such as S3?",
-            "How are you thinking about AWS Glue, Lambda, dbt, DuckDB, or other transformation/orchestration choices?",
-            "Are you using a data lake or table format such as Apache Iceberg?",
-            "Is there a warehouse layer?",
-            "Is there a star schema, semantic layer, or governed business metric layer?",
-            "What are the biggest remaining technical challenges?",
-        ),
-    },
-    {
-        "title": "AI strategy",
-        "focus": "Understand how centralized data may turn into AI, ML, or customer-facing product capabilities.",
-        "questions": (
-            "How is CCT thinking about AI over the next few years?",
-            "Are you planning customer-facing AI or machine learning capabilities on top of the centralized data platform?",
-            "Are engineers encouraged to use tools like GitHub Copilot or other LLM coding assistants for development?",
-        ),
-    },
-    {
-        "title": "Role expectations",
-        "focus": "Get a concrete picture of ownership, ramp-up, and what success means.",
-        "questions": (
-            "What would success look like for this role after the first 6–12 months?",
-            "What projects would you expect me to own first?",
-            "Which engineering practices are most important to establish early: testing, versioning, lineage, deployment standards, or code review?",
-        ),
-    },
-)
-CURTIS_CCT_FIT_BACKGROUND = """
-Curtis Easton is a data engineer, scientist, and lifelong learner whose work centers on understanding complex systems and building better ways to work with them.
-
-He holds a Ph.D. in Neurobiology and Behavior and an M.S. in Computer Science focused on data science. His scientific background trained him to design experiments, troubleshoot sensitive systems, interpret noisy measurements, question unexpected results, and develop new analytical approaches when existing methods were inadequate.
-
-In current data engineering work, Curtis designs and optimizes large-scale cloud data pipelines using Python, PySpark, SQL, and AWS technologies. He has built reusable engineering APIs, metadata-driven transformation frameworks, automated modeling workflows, and systems for tracking data history and lineage.
-
-One production workflow was substantially redesigned to reduce compute time, make the process more error-proof, and lower the likelihood of costly reruns through computational improvements, better data handling, validation, and parallel execution.
-
-Curtis is well suited to environments undergoing technical transformation because he is comfortable learning unfamiliar domains, understanding the business process behind the data, and translating that understanding into reliable software.
-
-The CCT Cloud Data Engineer role appears to emphasize greenfield AWS data-platform buildout: Python, SQL, AWS Glue, AWS Lambda, S3, cloud-native data pipelines, data lake/lakehouse patterns, conversion of SQL-heavy or stored-procedure logic into Python/cloud workflows, and establishing practices such as testing, versioning, lineage, and modern transformation standards.
-
-For CCT, the relevant strengths are cloud data engineering, Python and SQL pipeline work, AWS-oriented engineering, pipeline optimization, metadata and lineage, reproducibility, domain learning, casino reconciliation and exception-detection curiosity, practical AI/ML interest, and a platform-oriented mindset focused on reusable systems rather than one-off ETL.
-
-Answer accurately and confidently without exaggeration. Distinguish direct production experience in Python, PySpark, SQL, AWS data engineering, metadata-driven systems, workflow automation, and pipeline optimization from role-specific tools or areas he may need to ramp into, such as AWS Glue, AWS Lambda, dbt, DuckDB, specific casino vendors, and regulatory processes.
-"""
-CCT_ROADMAP_APP_CONTEXT = """
-This CCT roadmap page is a public Dieter page for a technical discussion brief. It summarizes working assumptions about CCT's AWS migration, data platform, analytics opportunities, likely technical problems, and questions for CCT leadership.
-
-The roadmap is organized around CCT's public product language: Casino Insight as the platform, Insight Cash for cage/vault/audit/reconciliation workflows, Insight Analytics for reporting and KPIs across gaming and non-gaming operations, and Insight Intelligence for predictive forecasting and operational intelligence. CCT's public function map includes Executives & Finance, Cage & Vault, Audit & Compliance, Slots & Tables, Marketing & Players, and Hotel & F&B.
-
-The role description emphasizes a greenfield Cloud Data Engineer opportunity: building AWS-native data pipelines and a modern data foundation using Python, SQL, AWS Glue, AWS Lambda, S3, data lake/lakehouse patterns, testing, versioning, lineage, and cloud-native transformation practices.
-
-The page was built as part of a custom Dieter web app. At a high level, the app uses Python/FastAPI routes, Jinja HTML templates, CSS styling in the shared base template, JavaScript fetch calls for interactive forms, and Cloud Run deployment. The public route is /cct-roadmap.
-
-The interactive check-ins do not rewrite the public page automatically. They draft suggested updates from new information or interview answers. The fit agent answers questions from Curtis's background. This general roadmap assistant can explain the page, the app, or how the interaction model works.
-
-Keep answers brief, transparent, and non-sensitive. Do not mention secrets, infrastructure credentials, private repository internals, or anything that would imply public visitors can edit the live site.
-"""
-
-def cct_roadmap_update_response(section, content):
-    """Draft a suggested roadmap update from saved conversation notes."""
-    clean_section = re.sub(r"\s+", " ", (section or "Roadmap").strip())[:80]
-    clean_content = re.sub(r"\s+", " ", (content or "").strip())
-    if not clean_content:
-        return "Add a note first, then I can draft a suggested update."
-    if planner_llm_provider:
-        messages = [{
-            "role": "user",
-            "content": (
-                f"Roadmap section: {clean_section}\n"
-                f"New information or interview response:\n{clean_content}\n\n"
-                "Draft a concise suggested update for the CCT roadmap page. Use 2-4 bullets. "
-                "Call out whether this confirms, changes, or raises a question about the current assumption."
-            ),
-        }]
-        return planner_llm_provider.chat(messages, "You update a public CCT technical roadmap brief. Be concise, cautious, and practical.")
-    return (
-        f"Suggested update for {clean_section}:\n"
-        f"- New information to incorporate: {clean_content[:360]}{'...' if len(clean_content) > 360 else ''}\n"
-        "- Re-check whether the current assumption should be marked confirmed, revised, or still uncertain.\n"
-        "- If this came from an interview answer, connect it to migration status, platform architecture, AI strategy, or role expectations."
-    )
-
-def cct_fit_agent_response(question):
-    """Answer a Curtis/CCT fit question from the embedded background."""
-    clean_question = re.sub(r"\s+", " ", (question or "").strip())
-    if not clean_question:
-        return "Ask a fit question first, such as: Why would Curtis be a good fit for this job?"
-    if planner_llm_provider:
-        messages = [{
-            "role": "user",
-            "content": (
-                f"[Curtis background]\n{CURTIS_CCT_FIT_BACKGROUND}\n\n"
-                f"Question: {clean_question}\n\n"
-                "Answer from the background only. Keep it under 90 words or 3 short bullets. "
-                "Be specific, confident, and accurate. Do not call Curtis a senior engineer. "
-                "Do not overstate casino-domain experience; explain how his demonstrated strengths would transfer. "
-                "End with one short follow-up question the user could ask next."
-            ),
-        }]
-        return planner_llm_provider.chat(messages, "You are a concise career-fit agent for the CCT roadmap page. Use plain text. Prefer 2-3 bullets and one follow-up prompt.")
-    return (
-        "Curtis is a good fit because:\n"
-        "- He has direct Python, PySpark, SQL, AWS pipeline, metadata, lineage, and workflow-optimization experience.\n"
-        "- He brings scientific debugging habits: tracing noisy systems, validating assumptions, and finding root causes.\n"
-        "- He is still learning casino-specific systems, but his record shows he can ramp into complex domains quickly.\n\n"
-        "Want to ask how that maps to CCT's AWS migration or AI roadmap?"
-    )
-
-def cct_roadmap_page_answer(question):
-    """Answer general questions about the public CCT roadmap page and app."""
-    clean_question = re.sub(r"\s+", " ", (question or "").strip())
-    if not clean_question:
-        return "Ask a question about the roadmap, the interactive check-ins, or how this page was built."
-    if planner_llm_provider:
-        messages = [{
-            "role": "user",
-            "content": (
-                f"[Roadmap/app context]\n{CCT_ROADMAP_APP_CONTEXT}\n\n"
-                f"Question: {clean_question}\n\n"
-                "Answer from the context only. Keep it short, practical, and safe for a public visitor."
-            ),
-        }]
-        return planner_llm_provider.chat(messages, "You are a concise public explainer for the CCT roadmap page. Do not expose private implementation details.")
-    lowered = clean_question.lower()
-    if any(token in lowered for token in ["built", "made", "created", "stack", "app"]):
-        return (
-            "This page is part of Dieter, a custom web app built with Python/FastAPI, Jinja templates, shared CSS, "
-            "and small JavaScript forms. The interactive controls call scoped public endpoints that draft answers or updates, "
-            "then the app is deployed on Cloud Run."
-        )
-    if any(token in lowered for token in ["edit", "update", "change", "save"]):
-        return (
-            "The public controls draft suggested updates; they do not directly edit the live roadmap. "
-            "That keeps the page useful for collecting new information without letting public visitors overwrite the brief."
-        )
-    return (
-        "This roadmap is a public technical brief for discussing CCT's likely AWS migration, data-platform needs, "
-        "analytics opportunities, role expectations, and follow-up questions."
-    )
-
-def is_cct_project(project):
-    """Return whether a project should expose CCT-specific prep pages."""
-    return (project or {}).get("name") == CCT_PROJECT_NAME
-
 def safe_project_type(project_type):
     """Normalize project type for the first planner project-start flow."""
     return project_type if project_type in PROJECT_STARTER_TYPES else "general"
@@ -5565,54 +5335,6 @@ def available_project_name(name):
             return candidate
     return f"{base_name} {uuid.uuid4().hex[:6]}"
 
-def ensure_cct_starter_projects(request):
-    """Create one concise CCT project and merge the older split starter projects."""
-    current_user = getattr(getattr(request, "state", None), "current_user", None)
-    user_role = current_user.get("role") if isinstance(current_user, dict) else getattr(current_user, "role", "")
-    if not current_user:
-        return []
-    unified_id = merge_existing_cct_projects()
-    if unified_id:
-        return [unified_id]
-    project_id = db.add_project(CCT_PROJECT_NAME, CCT_PROJECT_DESCRIPTION, 3, "technical")
-    db.add_note(project_id, CCT_PROJECT_DESCRIPTION)
-    ensure_cct_summary_guidance_note(project_id)
-    for action in CCT_PROJECT_ACTIONS:
-        db.add_recommended_action(project_id, action, "medium")
-    return [project_id]
-
-def ensure_cct_summary_guidance_note(project_id):
-    """Persist the required CCT summary structure once per CCT project."""
-    if not project_id:
-        return
-    notes = dicts_from_rows(db.get_notes(project_id))
-    if any((note.get("content") or "").startswith(CCT_SUMMARY_GUIDANCE_NOTE_PREFIX) for note in notes):
-        return
-    db.add_note(project_id, f"{CCT_SUMMARY_GUIDANCE_NOTE_PREFIX}\n{cct_machine_learning_strategy_guidance()}")
-
-def merge_existing_cct_projects():
-    """Idempotently combine the two legacy CCT starters into the concise project."""
-    research = dict_from_row(db.get_any_project_by_name("CCT Research"))
-    technical = dict_from_row(db.get_any_project_by_name("CCT Technical Scope"))
-    unified = dict_from_row(db.get_any_project_by_name(CCT_PROJECT_NAME))
-    if not unified and technical:
-        db.update_project_details(technical["id"], name=CCT_PROJECT_NAME, description=CCT_PROJECT_DESCRIPTION)
-        unified = dict_from_row(db.get_any_project_by_name(CCT_PROJECT_NAME))
-    if not unified and research:
-        db.update_project_details(research["id"], name=CCT_PROJECT_NAME, description=CCT_PROJECT_DESCRIPTION)
-        unified = dict_from_row(db.get_any_project_by_name(CCT_PROJECT_NAME))
-        research = None
-    if (
-        unified
-        and research
-        and research["id"] != unified["id"]
-        and research.get("user_id") == unified.get("user_id")
-    ):
-        db.merge_projects(research["id"], unified["id"], CCT_PROJECT_NAME, CCT_PROJECT_DESCRIPTION)
-    if unified:
-        ensure_cct_summary_guidance_note(unified["id"])
-    return unified["id"] if unified else None
-
 @app.on_event("shutdown")
 def flush_cloud_backup_on_shutdown():
     """Cloud Run sends SIGTERM before stopping an instance; upload any pending database backup."""
@@ -5622,14 +5344,6 @@ def flush_cloud_backup_on_shutdown():
         cloud_persistence.flush()
     except Exception as exc:
         print(f"Warning: final database backup failed: {exc}")
-
-def merge_legacy_cct_projects_on_startup():
-    """Apply the approved CCT project merge when each app revision starts (once its database is loaded)."""
-    merge_existing_cct_projects()
-
-
-_after_db_ready.append(merge_legacy_cct_projects_on_startup)
-
 
 def assistant_cleanup_once():
     """Approved 11/23/2026: drop the duplicate and test projects, and move the reading list (written as text in the
@@ -6146,7 +5860,6 @@ def old_assistant_scheduler_app(request: Request):
 def render_planner_app(request: Request):
     """Main dashboard view - renders HTML."""
     split_mixed_priority_scheduler_notes()
-    created_starter_project_ids = ensure_cct_starter_projects(request)
     data = api_dashboard()
     # Convert to JSON and back to ensure all dicts are pure Python dicts
     data_json = json.dumps(data, default=str)
@@ -6168,7 +5881,6 @@ def render_planner_app(request: Request):
         "recipe_app_url": "/apps/recipes" if recipe_app["project"] else "",
         "recipe_app": recipe_app,
         "project_starter_types": PROJECT_STARTER_TYPES,
-        "created_starter_project_ids": created_starter_project_ids,
     }
     template = jinja_env.get_template("dashboard.html")
     html = template.render(context)
@@ -6711,7 +6423,6 @@ def projects_page(request: Request):
 
 def old_projects_page(request: Request):
     """Projects list page."""
-    ensure_cct_starter_projects(request)
     projects = dicts_from_rows(db.get_all_projects())
     context = {
         "request": request,
@@ -6737,17 +6448,13 @@ def chat_page(request: Request):
 
 def old_project_detail(request: Request, project_id: int):
     """Project detail page (the old one, kept for reference until the Codex pieces are retired for good)."""
-    cct_project_ids = ensure_cct_starter_projects(request)
     project = dict_from_row(db.get_project_by_id(project_id))
-    if not project and project_id in {15, 16} and cct_project_ids:
-        return RedirectResponse(url=f"/projects/{cct_project_ids[0]}", status_code=303)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     
     context = {
         "request": request,
         "project": project,
-        "is_cct_project": is_cct_project(project),
         "notes": dicts_from_rows(db.get_notes(project_id)),
         "actions": dicts_from_rows(db.get_recommended_actions(project_id)),
         "blockers": dicts_from_rows(db.get_blockers(project_id)),
@@ -6790,79 +6497,10 @@ def project_research_results(request: Request, project_id: int, run: str = ""):
     return HTMLResponse(template.render({
         "request": request,
         "project": project,
-        "is_cct_project": is_cct_project(project),
         "reviews": reviews,
         "active_review": active_review,
         "research_summary": research_summary,
     }))
-
-
-@app.get("/projects/{project_id}/interview-questions")
-def project_interview_questions(request: Request, project_id: int):
-    """Display interview-prep questions for the CCT project."""
-    project = dict_from_row(db.get_project_by_id(project_id))
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    if not is_cct_project(project):
-        raise HTTPException(status_code=404, detail="Interview questions are only configured for the CCT project")
-    template = jinja_env.get_template("project_interview_questions.html")
-    return HTMLResponse(template.render({
-        "request": request,
-        "project": project,
-        "question_sections": CCT_INTERVIEW_QUESTION_SECTIONS,
-    }))
-
-
-@app.get("/cct-roadmap")
-@app.get("/public/cct-interview-questions")
-def public_cct_interview_questions(request: Request):
-    """Display a polished public CCT technical discussion agenda."""
-    template = jinja_env.get_template("public_cct_interview_questions.html")
-    return HTMLResponse(template.render({
-        "request": request,
-        "question_sections": CCT_INTERVIEW_QUESTION_SECTIONS,
-    }))
-
-
-@app.post("/api/cct-roadmap/summary-update")
-def api_cct_roadmap_summary_update(message: CctRoadmapUpdateMessage):
-    """Save CCT conversation notes and draft a suggested roadmap update."""
-    author_name = message.author_name.strip()
-    if not author_name:
-        raise HTTPException(status_code=400, detail="Add your name so Curtis knows who wrote the note.")
-    assistant_message = cct_roadmap_update_response(message.section, message.content)
-    note_id = db.add_cct_roadmap_note(
-        message.section,
-        message.content,
-        assistant_message,
-        source="public-cct-roadmap-conversation-note",
-        author_name=author_name,
-    )
-    return {
-        "assistant_message": assistant_message,
-        "author_name": author_name,
-        "section": message.section,
-        "saved": True,
-        "note_id": note_id,
-    }
-
-
-@app.post("/api/cct-roadmap/fit-answer")
-def api_cct_fit_answer(message: CctFitQuestionMessage):
-    """Answer CCT fit questions from Curtis's embedded background."""
-    return {
-        "assistant_message": cct_fit_agent_response(message.question),
-        "grounded_context": "curtis_cct_fit_background",
-    }
-
-
-@app.post("/api/cct-roadmap/page-answer")
-def api_cct_roadmap_page_answer(message: CctRoadmapQuestionMessage):
-    """Answer general public questions about the CCT roadmap page."""
-    return {
-        "assistant_message": cct_roadmap_page_answer(message.question),
-        "grounded_context": "cct_roadmap_app_context",
-    }
 
 
 @app.post("/projects/{project_id}/research-results/{slug}/answer")
