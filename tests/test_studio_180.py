@@ -20,7 +20,6 @@ from core.chat import builds as builds_module
 from core.chat import routes as chat_routes
 from core.chat.builds import LEASE_LOST, Builds
 from core.chat.store import ChatStore
-from core.usage_monitor import UsageMonitor
 from database import Database, reset_current_user_id, set_current_user_id
 
 ROOT = Path(__file__).parent.parent
@@ -87,11 +86,6 @@ class _Setup(unittest.TestCase):
 
     def two_slots(self):
         self.builds.set_setting(1, "codex_slots_per_machine", "2")
-        now = time.time()
-        UsageMonitor(self.db).record_snapshot(1, {
-            "provider": "openai", "source_kind": "codex_session_log", "product": "shared_agent_pool",
-            "usage_kind": "allowance", "period_kind": "weekly", "product_pool": "Codex shared pool",
-            "availability": "current", "observed_at": now, "remaining_percent": 90.0, "reset_at": now + 3 * 86400})
 
 
 
@@ -356,12 +350,6 @@ class FenceRouteTests(_Setup):
         report = self.report()
         self.studio.set_builder_lane(report, "claude_duet")
         build = self.builds.start(self.chats.create("Duet work")["id"], "work", report_id=report)
-        now = time.time()
-        UsageMonitor(self.db).record_snapshot(1, {
-            "provider": "anthropic", "source_kind": "connector_agent", "product": "claude_duet",
-            "usage_kind": "credit_spend", "product_pool": "Claude Duet credit", "period_kind": "credits",
-            "spend_amount": 2, "currency": "USD", "availability": "current", "observed_at": now,
-            "reset_at": now + 86400})
         lease = self.builds.duet_claim("duet-a")
         self.assertIsNotNone(lease)
         self.builds._set(build["id"], status="working")

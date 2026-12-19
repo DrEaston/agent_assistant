@@ -102,24 +102,6 @@ class TimelineTests(unittest.TestCase):
         self.assertTrue(by_id[running]["running"])
         self.assertEqual(by_id[running]["end"], by_id[running]["start"] + 1)
 
-    def test_studio_136_timeline_sums_distinct_sessions_and_keeps_unknowns(self):
-        from core.usage_monitor import UsageMonitor
-
-        build = self._build()
-        monitor = UsageMonitor(self.db)
-        base = {"provider": "openai", "runner": "codex_local", "source_kind": "codex_app_server"}
-        monitor.record_build_usage(1, build, dict(base, session_id="one", input_tokens=10,
-                                                  cached_input_tokens=5, output_tokens=2))
-        monitor.record_build_usage(1, build, dict(base, session_id="one", input_tokens=12,
-                                                  cached_input_tokens=6, output_tokens=3))
-        monitor.record_build_usage(1, build, dict(base, session_id="two", input_tokens=4, output_tokens=1))
-        row = self.builds.timeline(1)["builds"][0]
-        self.assertEqual((16, 6, 4), (row["token_usage"]["input_tokens"],
-                                     row["token_usage"]["cached_input_tokens"],
-                                     row["token_usage"]["output_tokens"]))
-        self.assertIsNone(row["token_usage"]["reasoning_tokens"])
-        self.assertEqual(2, len(row["usage_sessions"]))
-
     def test_studio_147_duration_estimate_uses_completed_history(self):
         ended = time.time()
         build = self._build("codex")
@@ -209,16 +191,13 @@ class PageTests(unittest.TestCase):
                       "execution_requirements": ["dieter_connector"], "area": "Studio"}])
         html = studio.render("studio_now.html", request, title="Now", now=data, builds_ready=True, current="/apps/issues/now",
                             stuck=["Studio #4: Broken"],
+                            lanes=[{"key": "codex", "label": "Codex", "paused": False, "active": 0, "slots": 2, "detail": "Online on PC"},
+                                   {"key": "antigravity", "label": "Antigravity", "paused": False, "active": 0, "slots": 2, "detail": "Pulls assigned or unassigned queue items"}],
                             always_on={"on": True, "paused": "Paused: Claude plan limit, resumes ~14:30",
-                                       "runner_preference": "codex", "background_preference": "codex",
-                                       "claude_weekly_floor": 15,
-                                       "claude_capacity": {"current": True, "minimum_reserve": 15,
-                                                           "effective_reserve": 15, "build_available": 35,
-                                                           "rolling_remaining": 80, "typical_build": 20},
-                                       "credits_reminder": True}).body.decode()
-        for text in ("Running now", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off", "Minimum kept for you",
-                     "/apps/issues/now/claude-reserve", "15% kept for you", "35% available for builds", "Paused: Claude plan limit, resumes ~14:30",
-                     "Usage credits are on: overnight builds may spend them.", "Skipped until you look", "Studio #4: Broken", "Ship it?", "Merge", "Studio #9", "Start next",
+                                       "runner_preference": "codex", "background_preference": "codex"}).body.decode()
+        for text in ("Running now", "Waiting on you", "Done today", "Keep Claude working", "/apps/issues/now/keep-working", "Turn off",
+                     "Build lanes", "/apps/issues/now/lane-pause", "Antigravity", "Paused: Claude plan limit, resumes ~14:30",
+                     "Skipped until you look", "Studio #4: Broken", "Ship it?", "Merge", "Studio #9", "Start next",
                      "/apps/issues/start-next", "/apps/issues/now/answer", "Codex on your PC", "Needs Dieter access"):
             self.assertIn(text, html)
         for text in ("Build timeline", "Last 2 h", "Last 6 h", "Today", "7 days", "Shipped", "Checked/closed",
@@ -241,12 +220,8 @@ class PageTests(unittest.TestCase):
             {"id": 3, "title": "Studio #3: A", "status": "New"}, {"id": 4, "title": "Studio #4: B", "status": "New"}])
         html = studio.render("studio_now.html", request, title="Now", now=data, builds_ready=True, current="/apps/issues/now",
                             stuck=[],
-                            always_on={"on": False, "paused": "", "runner_preference": "claude", "background_preference": "claude",
-                                       "claude_weekly_floor": 15,
-                                       "claude_capacity": {"current": False, "minimum_reserve": 15},
-                                       "credits_reminder": True}).body.decode()
+                            always_on={"on": False, "paused": "", "runner_preference": "claude", "background_preference": "claude"}).body.decode()
         self.assertIn("Turn on", html)
-        self.assertIn("Minimum kept for you", html)
         self.assertNotIn("Usage credits are on", html)
         self.assertEqual((html.count("Start next"), html.count("Queue all")), (1, 1))
 
