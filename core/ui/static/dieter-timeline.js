@@ -2,7 +2,9 @@
   const root = document.querySelector("[data-timeline]");
   if (!root) return;
   const svg = root.querySelector("svg"), status = root.querySelector(".timeline-status"), NS = "http://www.w3.org/2000/svg";
-  const W = 720, LEFT = 12, RIGHT = 12, TOP = 20, ROW = 30, GAP = 4, AXIS = 28;
+  const mobile = matchMedia("(max-width: 600px)").matches;
+  const W = mobile ? 390 : 720, LEFT = 12, RIGHT = 12, TOP = 20;
+  const ROW = mobile ? 44 : 30, GAP = mobile ? 8 : 4, AXIS = mobile ? 34 : 28;
   let data, hours = matchMedia("(max-width: 600px)").matches ? 6 : 24, pan = 0, zoom = 1, expandedMarkers = "";
   const el = (name, attrs = {}, text = "") => {
     const node = document.createElementNS(NS, name);
@@ -23,14 +25,16 @@
     }).join("; ");
     return `${counts}${sessions ? `. ${sessions}` : ". Usage: Not available"}`;
   };
-  function arrange(builds) {
+  function arrange(builds, activeLanes = []) {
     const fixed = [["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["antigravity", "Antigravity"]];
     const groups = new Map(fixed.map(([key, name]) => [key, { key, name, builds: [], rows: 1 }]));
+    activeLanes.forEach(lane => groups.set(lane.key, { ...lane, builds: [], rows: 1 }));
     builds.forEach(build => {
       const fallback = build.builder || (build.runner === "codex" ? "codex" : "claude_code");
       const key = build.lane_key || fallback;
       const name = build.lane_name || ({ claude_duet: "Claude Duet", claude_code: "Claude Code", codex: "Codex (slot unknown)" }[key] || key);
-      if (!groups.has(key)) groups.set(key, { key, name, builds: [], rows: 1 });
+      if (!groups.has(key) && key !== "codex") groups.set(key, { key, name, builds: [], rows: 1 });
+      if (!groups.has(key)) return; // Old records without a real slot are history, not another active lane.
       groups.get(key).builds.push(build);
     });
     const codex = [...groups.values()].filter(lane => lane.key.startsWith("codex"))
@@ -41,7 +45,8 @@
     if (!data) return;
     svg.replaceChildren();
     const end = data.now - pan * 3600, span = hours * 3600 / zoom, start = end - span;
-    const visible = data.builds.filter(build => build.end >= start && build.start <= end), lanes = arrange(visible);
+    const visible = data.builds.filter(build => build.end >= start && build.start <= end);
+    const lanes = arrange(visible, data.active_lanes || []);
     let y = TOP; const laneY = {};
     lanes.forEach(lane => { laneY[lane.key] = y; y += 20 + lane.rows * (ROW + GAP) + 12; });
     const height = y + AXIS;
@@ -61,7 +66,10 @@
       lane.builds.forEach(build => {
         const bx = x(Math.max(build.start, start)), width = Math.max(x(Math.min(build.end, end)) - bx, 3);
         const by = ly + 20;
-        buildPositions.set(build.id, { y: by, height: ROW });
+        const position = { y: by, height: ROW, start: build.start, end: build.end };
+        buildPositions.set(build.id, position);
+        const attempts = buildPositions.get(build.build_id) || [];
+        buildPositions.set(build.build_id, Array.isArray(attempts) ? [...attempts, position] : [attempts, position]);
         const link = el("a", { href: build.url, class: "timeline-build-link", "aria-label": `${label(build)}, ${build.outcome}` });
         const failure = build.failure_reason ? `Failure: ${build.failure_reason.replaceAll("_", " ")}; recovery: ${(build.recovery_disposition || "none").replaceAll("_", " ")}; PR: ${build.pull_request_state}. ` : "";
         link.append(el("title", {}, `${label(build)} · ${failure}${usageText(build)}`));
@@ -72,14 +80,16 @@
       });
     });
     const markerPoints = data.markers.filter(marker => marker.time >= start && marker.time <= end).map(marker => {
-      const position = buildPositions.get(marker.build_id);
-      return { ...marker, x: x(marker.time), y: position ? position.y : 2,
-        height: position ? position.height : TOP - 4, target: position ? `build-${marker.build_id}` : "unmatched" };
-    }).sort((a, b) => a.target.localeCompare(b.target) || a.x - b.x);
+      const candidates = buildPositions.get(marker.build_id) || [];
+      const position = (Array.isArray(candidates) ? candidates : [candidates])
+        .find(item => marker.time >= item.start && marker.time <= item.end);
+      return position ? { ...marker, x: x(marker.time), y: position.y,
+        height: position.height, target: `build-${marker.build_id}` } : null;
+    }).filter(Boolean).sort((a, b) => a.target.localeCompare(b.target) || a.x - b.x);
     const groups = [];
     markerPoints.forEach(marker => {
       const previous = groups[groups.length - 1];
-      if (previous && previous.target === marker.target && marker.x - previous.lastX <= 12) {
+      if (previous && previous.target === marker.target) {
         previous.markers.push(marker); previous.lastX = marker.x;
       } else groups.push({ target: marker.target, markers: [marker], lastX: marker.x });
     });

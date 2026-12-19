@@ -4,6 +4,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from apps.assistant import board
 from core import now
@@ -161,6 +162,14 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(markers[501]["build_id"], matched)
         self.assertIsNone(markers[502]["build_id"])
         self.assertNotEqual(markers[501]["build_id"], unrelated)
+
+    def test_studio_281_timeline_lists_only_live_configured_codex_slots(self):
+        with mock.patch.object(self.builds, "codex_slots", return_value=[{
+                "machine": "workstation", "capacity": 2,
+                "slots": [{"slot": 1}, {"slot": 2}, {"slot": 3}]}]):
+            result = self.builds.timeline(1)
+        self.assertEqual([lane["key"] for lane in result["active_lanes"]], [
+            "codex:workstation:slot-1", "codex:workstation:slot-2"])
 
 
 class ProjectedWorkTests(unittest.TestCase):
@@ -382,7 +391,7 @@ class TimelineSwipeTests(unittest.TestCase):
         from pathlib import Path
         js = (Path(__file__).resolve().parents[1] / "core/ui/static/dieter-timeline.js").read_text()
         self.assertIn('[["claude_duet", "Claude Duet"], ["claude_code", "Claude Code"], ["antigravity", "Antigravity"]]', js)
-        self.assertIn("if (!groups.has(key)) groups.set(key", js)
+        self.assertIn('if (!groups.has(key) && key !== "codex") groups.set(key', js)
         self.assertIn('lane.key.startsWith("codex")', js)
         self.assertNotIn("build.stack", js)
 
@@ -403,7 +412,21 @@ class TimelineSwipeTests(unittest.TestCase):
         from pathlib import Path
         js = (Path(__file__).resolve().parents[1] / "core/ui/static/dieter-timeline.js").read_text()
         self.assertIn("buildPositions.set(build.id", js)
-        self.assertIn('target: position ? `build-${marker.build_id}` : "unmatched"', js)
-        self.assertIn("marker.x - previous.lastX <= 12", js)
+        self.assertIn("buildPositions.get(build.build_id) || []", js)
+        self.assertIn("marker.time >= item.start && marker.time <= item.end", js)
+        self.assertIn("position ? { ...marker", js)
+        self.assertIn("}).filter(Boolean)", js)
+        self.assertIn("previous.target === marker.target", js)
         self.assertIn("expandedMarkers === key", js)
         self.assertIn("agent_assistant/pull/${marker.pull_request}", js)
+
+    def test_studio_281_mobile_timeline_uses_phone_width_and_taller_bars(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        js = (root / "core/ui/static/dieter-timeline.js").read_text()
+        css = (root / "core/ui/static/dieter.css").read_text()
+        self.assertIn("W = mobile ? 390 : 720", js)
+        self.assertIn("ROW = mobile ? 44 : 30", js)
+        self.assertIn("data.active_lanes || []", js)
+        self.assertIn("key !== \"codex\"", js)
+        self.assertIn(".timeline-chart:not(.forecast-chart) { min-height: 360px; }", css)
