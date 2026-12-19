@@ -43,6 +43,11 @@ def read_campaign(args):
     return {"campaign": _campaign(args.get("campaign_id"))}
 
 
+def read_review_queue(args):
+    campaign = _campaign(args.get("campaign_id"))
+    return {"campaign_id": campaign["id"], "quests": _store().proposed_quests(campaign["id"])}
+
+
 def propose_quest(args):
     campaign = _campaign(args.get("campaign_id"))
     sources = list(args.get("sources") or [])
@@ -116,6 +121,9 @@ def tools():
         Tool("academy_campaign_read", "Read an Academy campaign",
              "Read its prerequisite skills, accepted quests, mastery, XP and learner/agent boundary.",
              read_campaign, {"campaign_id": campaign_id}, ("campaign_id",), read_only=True),
+        Tool("academy_quest_review_queue", "Read proposed Academy quests",
+             "Read the complete proposed lessons, challenges, simulation alternatives and sources before independent technical and safety review.",
+             read_review_queue, {"campaign_id": campaign_id}, ("campaign_id",), read_only=True),
         Tool("academy_quest_propose", "Propose an Academy quest",
              "Add one versioned quest directly to a campaign. A different worker must review it before learners see it.",
              propose_quest, {"campaign_id": campaign_id, "research_task_id": {"type": "integer"},
