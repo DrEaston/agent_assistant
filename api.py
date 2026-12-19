@@ -56,6 +56,7 @@ from apps.trainer.strava import (  # noqa: E402
 from apps.kitchen import onboarding as kitchen_onboarding, pages as kitchen_pages
 from apps.kitchen.planner import store as kitchen_planner
 from apps.kitchen.cookbooks import CookbookStore
+from apps.kitchen.taste import TasteStore
 from apps.launcher import today as today_page
 from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
 from apps.music import routes as music_routes
@@ -6528,7 +6529,11 @@ def _proposal_meals(proposal, user_id=None):
 def _generate_proposal(count, exclude=(), user_id=None):
     week = kitchen_planner.next_week()
     meals = kitchen_library_meals(get_recipe_app_context(), user_id)
-    picked = kitchen_planner.rank_meals(meals, meal_planner.history(), meal_planner.feedback(), count, exclude)
+    ranking = TasteStore(db).recommend(user_id=user_id)
+    scores = {row["recipe_id"]: row["score"] for row in ranking["recommendations"]}
+    hard_excluded = [row["recipe_id"] for row in ranking["excluded"]]
+    picked = kitchen_planner.rank_meals(meals, meal_planner.history(), meal_planner.feedback(), count, exclude,
+                                        personal_scores=scores, hard_excluded=hard_excluded)
     return meal_planner.save(week, [meal["id"] for meal in picked])
 
 
@@ -6555,9 +6560,12 @@ def kitchen_swap_week_meal(request: Request, position: int):
     ids = list((proposal or {}).get("meal_ids", []))
     if position < 0 or position >= len(ids):
         raise HTTPException(status_code=404, detail="Suggested meal not found")
+    ranking = TasteStore(db).recommend(user_id=request.state.current_user["id"])
     replacement = kitchen_planner.rank_meals(
         kitchen_library_meals(get_recipe_app_context(), request.state.current_user["id"]), meal_planner.history(),
-                                             meal_planner.feedback(), 1, exclude=ids)
+        meal_planner.feedback(), 1, exclude=ids,
+        personal_scores={row["recipe_id"]: row["score"] for row in ranking["recommendations"]},
+        hard_excluded=[row["recipe_id"] for row in ranking["excluded"]])
     if replacement:
         ids[position] = replacement[0]["id"]
         meal_planner.save(week, ids)
