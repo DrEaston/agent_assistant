@@ -272,11 +272,20 @@ Rules:
 class RecipeOCRService:
     """Use a configured vision model to extract structured recipe text."""
 
-    def __init__(self, uploads_dir):
+    def __init__(self, uploads_dir, ensure_upload_local=None):
         self.uploads_dir = Path(uploads_dir)
+        self.ensure_upload_local = ensure_upload_local
         self.api_key = os.getenv("OPENAI_API_KEY")
         self.model = os.getenv("RECIPE_OCR_MODEL", os.getenv("OPENAI_MODEL", "gpt-4o-mini"))
         self.cleanup_model = os.getenv("RECIPE_CLEANUP_MODEL", os.getenv("OPENAI_REVIEW_MODEL", "")).strip()
+
+    def _local_image_path(self, filename):
+        path = self.uploads_dir / filename
+        if not path.exists() and self.ensure_upload_local:
+            fetched = self.ensure_upload_local(filename)
+            if fetched is not None:
+                return Path(fetched)
+        return path
 
     @property
     def available(self):
@@ -305,7 +314,7 @@ class RecipeOCRService:
 
         content = [{"type": "text", "text": self._build_prompt(group)}]
         for image in group.get("images", []):
-            image_path = self.uploads_dir / image["filename"]
+            image_path = self._local_image_path(image["filename"])
             if not image_path.exists():
                 continue
             content_type = image.get("content_type") or mimetypes.guess_type(str(image_path))[0] or ""
@@ -444,7 +453,7 @@ class RecipeOCRService:
 
         content = [{"type": "text", "text": self._build_amount_prompt(component)}]
         for image in images or []:
-            image_path = self.uploads_dir / image["filename"]
+            image_path = self._local_image_path(image["filename"])
             if not image_path.exists():
                 continue
             content.append({"type": "text", "text": f"Original card image role: {image.get('side') or 'extra'}"})
