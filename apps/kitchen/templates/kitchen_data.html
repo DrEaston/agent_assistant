@@ -1,0 +1,29 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Your Kitchen data{% endblock %}
+{% block content %}
+{{ ui.page_header("Your Kitchen data", tabs=tabs, current=current,
+    sub="Download a copy or ask us to remove your Kitchen access and data.") }}
+<main class="wrap">
+  <div class="stack">
+    <section class="card stack">
+      <h2>Download a copy</h2>
+      <p>Your UTF-8 JSON export contains your Kitchen recipes, meal plan and shopping lists, plus recipes explicitly shared with you. Shared recipes are labelled so they are not presented as yours.</p>
+      <p><a class="button" href="/apps/recipes/data/export">Download Kitchen data</a></p>
+    </section>
+    <section class="card stack">
+      <h2>Request account removal</h2>
+      {% if removal %}
+      <p>Your request was received on {{ removal.requested_at[:10] }} and is pending. Nothing was deleted automatically.</p>
+      {% else %}
+      <p>This asks the Kitchen operator to remove your Kitchen access and review deletion of your Kitchen data. It does not affect another person's recipes shared with you, and it does not delete anything immediately.</p>
+      {% if removal_error %}<p class="notice notice-error">{{ removal_error }}</p>{% endif %}
+      <form method="post" action="/apps/recipes/data/removal-request" class="stack">
+        <label><input type="checkbox" name="confirm" value="remove-my-kitchen-data" required> I understand this requests removal of my Kitchen access and data.</label>
+        <button type="submit" class="button button-danger">Submit removal request</button>
+      </form>
+      {% endif %}
+    </section>
+  </div>
+</main>
+{% endblock %}

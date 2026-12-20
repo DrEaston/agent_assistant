@@ -69,6 +69,11 @@ def help_page(contact):
                   current="/apps/recipes/help", contact=contact)
 
 
+def data_page(removal=None, error=""):
+    return render("kitchen_data.html", title="Your Kitchen data", page_url="/apps/recipes/data",
+                  current="/apps/recipes/help", removal=removal, removal_error=error)
+
+
 def chips_for(meals):
     chips = []
     for label, words in CHIPS:

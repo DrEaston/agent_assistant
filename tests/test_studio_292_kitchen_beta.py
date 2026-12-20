@@ -1,4 +1,5 @@
 import os
+import json
 import secrets
 import tempfile
 import threading
@@ -252,6 +253,74 @@ class Studio292KitchenOnboardingTests(unittest.TestCase):
         stale = self.client.get("/apps/recipes", follow_redirects=False)
         self.assertEqual(303, stale.status_code)
         self.assertEqual("/apps/recipes/welcome", stale.headers["location"])
+
+    def test_export_is_scoped_and_labels_shared_recipe_provenance(self):
+        onboarding.Consent(self.db).accept(self.invitee, True, True)
+        invitee_token = set_current_user_id(self.invitee)
+        try:
+            own_id = self.db.create_saved_recipe_meal(
+                "Invitee soup", "beans", "simmer", visibility="private"
+            )
+            self.db.add_recipe_meal_plan_item("meal", "Invitee soup", own_id)
+            self.db.create_recipe_grocery_list("Invitee groceries", [], [{"name": "beans"}])
+        finally:
+            reset_current_user_id(invitee_token)
+        owner_token = set_current_user_id(self.owner)
+        try:
+            shared_id = self.db.create_saved_recipe_meal(
+                "Shared owner bread", "flour", "bake", visibility="private"
+            )
+            self.db.share_recipe("meal", shared_id, self.invitee)
+        finally:
+            reset_current_user_id(owner_token)
+
+        response = self.client.get("/apps/recipes/data/export")
+        self.assertEqual(200, response.status_code)
+        self.assertIn("attachment", response.headers["content-disposition"])
+        exported = json.loads(response.text)
+        self.assertEqual("dieter.kitchen.export", exported["schema"])
+        recipes = {row["title"]: row for row in exported["recipes"]}
+        self.assertEqual("owned", recipes["Invitee soup"]["provenance"])
+        self.assertEqual("shared_with_you", recipes["Shared owner bread"]["provenance"])
+        self.assertNotIn("Owner-only saffron stew", recipes)
+        self.assertEqual(["Invitee soup"], [row["title"] for row in exported["meal_plan"]])
+        self.assertEqual(["Invitee groceries"], [row["title"] for row in exported["grocery_lists"]])
+
+    def test_removal_request_requires_confirmation_is_csrf_safe_and_idempotent(self):
+        onboarding.Consent(self.db).accept(self.invitee, True, True)
+        page = self.client.get("/apps/recipes/data")
+        self.assertIn("Download Kitchen data", page.text)
+        self.assertIn("does not delete anything immediately", page.text)
+
+        missing = self.client.post("/apps/recipes/data/removal-request")
+        self.assertEqual(200, missing.status_code)
+        self.assertIn("Confirm that you understand", missing.text)
+        cross_site = self.client.post(
+            "/apps/recipes/data/removal-request",
+            data={"confirm": "remove-my-kitchen-data"},
+            headers={"Origin": "https://not-kitchen.example"},
+        )
+        self.assertEqual(403, cross_site.status_code)
+
+        for _ in range(2):
+            accepted = self.client.post(
+                "/apps/recipes/data/removal-request",
+                data={"confirm": "remove-my-kitchen-data"},
+                follow_redirects=False,
+            )
+            self.assertEqual(303, accepted.status_code)
+        rows = self.db.connect().execute(
+            "SELECT state FROM kitchen_removal_requests WHERE user_id=?", (self.invitee,)
+        ).fetchall()
+        self.assertEqual(["pending"], [row["state"] for row in rows])
+        self.assertIsNotNone(self.db.get_recipe_complete_meal(self.owner_recipe))
+
+    def test_data_routes_require_authentication(self):
+        anonymous = TestClient(self.api.app)
+        for path in ("/apps/recipes/data", "/apps/recipes/data/export"):
+            response = anonymous.get(path, follow_redirects=False)
+            self.assertEqual(303, response.status_code)
+            self.assertTrue(response.headers["location"].startswith("/login"))
 
 
 if __name__ == "__main__":
