@@ -203,11 +203,13 @@ def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pen
     )
 
 
-def public_recipe_manage_page(*, meal, preview, active_snapshot=None, public_url="", attribution=""):
+def public_recipe_manage_page(*, meal, preview, active_snapshot=None, public_url="", attribution="",
+                              share_state=None):
     return render(
         "public_recipe_manage.html",
         title=f"Share {preview.title}", meal=meal, preview=preview,
         active_snapshot=active_snapshot, public_url=public_url, attribution=attribution,
+        share_state=share_state,
         page_url=f"/apps/recipes/meals/{meal['id']}/public-share",
         current="/apps/recipes/library",
     )

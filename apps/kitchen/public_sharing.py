@@ -55,6 +55,7 @@ STAT = re.compile(
 )
 YIELD = re.compile(r"\b(?:serves|servings?|yield|makes)\s*:?\s*(\d+(?:\s*-\s*\d+)?)\b", re.I)
 MAX_ATTRIBUTION = 200
+SHARING_DISCLOSURE_VERSION = 1
 PDF_MARGIN = 54
 PDF_LINE_HEIGHT = 14
 
@@ -89,6 +90,7 @@ class OwnerShareState:
     token: str | None
     cookbook_default: str
     recipe_choice: str
+    disclosure_version: int
 
 
 def shared_recipe_pdf(recipe):
@@ -212,6 +214,40 @@ class PublicRecipeShares:
         self.db._commit()
         return True
 
+    def choose_cookbook_default(self, choice, user_id=None):
+        """Record the disclosed choice without ever publishing recipes in bulk."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if not self.set_cookbook_preference(choice, SHARING_DISCLOSURE_VERSION, user_id):
+            return False
+        if choice == "private":
+            # Turning the default off disables links created under that default. Explicit
+            # per-recipe shares and unrecoverable legacy #309 links remain untouched.
+            self._conn().execute(
+                """UPDATE recipe_public_shares SET revoked_at = CURRENT_TIMESTAMP
+                   WHERE owner_user_id = ? AND encrypted_token IS NOT NULL
+                     AND recipe_id NOT IN (
+                       SELECT recipe_id FROM recipe_public_share_overrides
+                       WHERE owner_user_id = ? AND sharing_choice = 'unlisted'
+                     )""",
+                (user_id, user_id),
+            )
+            self.db._commit()
+        return True
+
+    def choose_recipe_sharing(self, recipe_id, choice, attribution="", user_id=None):
+        """Apply an owner override and reconcile this recipe's existing link."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if not self.set_recipe_override(recipe_id, choice, user_id):
+            return False
+        state = self.owner_state(recipe_id, user_id)
+        if state is None:
+            return False
+        if state.enabled_by_policy:
+            return self.enable(recipe_id, attribution, user_id) is not None
+        if state.has_share and state.active:
+            self.revoke(recipe_id, user_id)
+        return True
+
     def set_recipe_override(self, recipe_id, choice, user_id=None):
         user_id = get_current_user_id() if user_id is None else user_id
         if choice not in {"default", "private", "unlisted"}:
@@ -248,7 +284,8 @@ class PublicRecipeShares:
         enabled = recipe_choice == "unlisted" or (
             recipe_choice == "default" and cookbook_default == "unlisted"
         )
-        return cookbook_default, recipe_choice, enabled
+        disclosure_version = int(preference["disclosure_version"]) if preference else 0
+        return cookbook_default, recipe_choice, enabled, disclosure_version
 
     def preview(self, recipe_id, attribution="", user_id=None):
         """Build an unsaved preview, but only for the recipe's authenticated owner."""
@@ -333,7 +370,7 @@ class PublicRecipeShares:
         user_id = get_current_user_id() if user_id is None else user_id
         if user_id is None or not CookbookStore(self.db).is_owner("meal", recipe_id, user_id):
             return None
-        _, _, enabled = self._choices(recipe_id, user_id)
+        _, _, enabled, _ = self._choices(recipe_id, user_id)
         if not enabled:
             return None
         token = self._create_or_recover(recipe_id, attribution, user_id)
@@ -401,7 +438,7 @@ class PublicRecipeShares:
         user_id = get_current_user_id() if user_id is None else user_id
         if user_id is None or not CookbookStore(self.db).is_owner("meal", recipe_id, user_id):
             return None
-        cookbook_default, recipe_choice, enabled = self._choices(recipe_id, user_id)
+        cookbook_default, recipe_choice, enabled, disclosure_version = self._choices(recipe_id, user_id)
         eligible = self.preview(recipe_id, user_id=user_id) is not None
         row = self._conn().execute(
             """SELECT token_hash, encrypted_token, revoked_at FROM recipe_public_shares
@@ -415,6 +452,7 @@ class PublicRecipeShares:
             active=bool(row and row["revoked_at"] is None),
             legacy=bool(row and token is None), token=token,
             cookbook_default=cookbook_default, recipe_choice=recipe_choice,
+            disclosure_version=disclosure_version,
         )
 
     def lookup(self, token):

@@ -6804,10 +6804,33 @@ def public_recipe_manage_page(request: Request, meal_id: int, attribution: str =
     meal = dict_from_row(db.get_recipe_complete_meal(meal_id))
     if preview is None or not meal:
         raise HTTPException(status_code=404, detail="Recipe not found")
-    public_url = str(request.base_url).rstrip("/") + f"/recipes/shared/{token}" if token else ""
+    state = shares.owner_state(meal_id)
+    if state.enabled_by_policy and not state.has_share:
+        shares.enable(meal_id, attribution)
+        state = shares.owner_state(meal_id)
+    recovered_token = token or (state.token if state and state.active else "")
+    public_url = str(request.base_url).rstrip("/") + f"/recipes/shared/{recovered_token}" if recovered_token else ""
     return kitchen_pages.public_recipe_manage_page(
         meal=meal, preview=preview, active_snapshot=shares.active_snapshot(meal_id),
-        public_url=public_url, attribution=attribution,
+        public_url=public_url, attribution=attribution, share_state=state,
+    )
+
+
+@app.post("/apps/recipes/meals/{meal_id}/public-share/cookbook-default")
+def choose_public_recipe_cookbook_default(meal_id: int, choice: str = Form(...)):
+    shares = PublicRecipeShares(db)
+    if shares.preview(meal_id) is None or not shares.choose_cookbook_default(choice):
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}/public-share", status_code=303)
+
+
+@app.post("/apps/recipes/meals/{meal_id}/public-share/recipe-choice")
+def choose_public_recipe_override(meal_id: int, choice: str = Form(...), attribution: str = Form("")):
+    if not PublicRecipeShares(db).choose_recipe_sharing(meal_id, choice, attribution):
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return RedirectResponse(
+        url=f"/apps/recipes/meals/{meal_id}/public-share?{urlencode({'attribution': attribution})}",
+        status_code=303,
     )
 
 
