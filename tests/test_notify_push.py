@@ -115,6 +115,12 @@ class PushTests(unittest.TestCase):
         self.notify.done(1, "recovery:2")
         self.assertEqual(self.push.send_due(now=at(8)), 0)
 
+    def test_informational_push_is_rechecked_and_suppressed_at_delivery(self):
+        self.push.subscribe(1, SUB)
+        self.notify.post(1, "kitchen", "meal-plan:week", "Meals are ready", kind="meal-plan", push=True)
+        self.assertEqual(self.push.send_due(now=at(8)), 0)
+        self.assertEqual(self.sent, [])
+
     def test_no_key_no_push(self):
         self.push.subscribe(1, SUB)
         with mock.patch.dict(os.environ, {push.ENV: ""}):

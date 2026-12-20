@@ -67,6 +67,21 @@ class HeldMergeTests(unittest.TestCase):
         self.assertEqual(merges.sync_pull(notify, 1, 42, request), 0)
         self.assertEqual(notify.items, [])
 
+    def test_studio_310_risk_high_waiting_for_automated_review_is_not_his_task(self):
+        notify = Notifications()
+        pull = held()
+        pull["labels"] = [{"name": "risk-high"}]
+
+        def request(method, path, **kwargs):
+            if path == "/pulls/711":
+                return Response(data=pull)
+            if path == "/pulls/711/files":
+                return Response(data=[{"filename": "core/chat/builds.py"}])
+            raise AssertionError((method, path))
+
+        self.assertEqual(merges.sync_pull(notify, 1, 711, request), 0)
+        self.assertEqual(notify.items, [])
+
     def test_sync_posts_each_hold_with_push_and_closes_stale_items(self):
         notify = Notifications()
         notify.post(1, "studio", "merge:9", "Old", kind="merge", url="/apps/issues/merges/9")

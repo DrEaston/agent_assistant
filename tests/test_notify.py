@@ -60,6 +60,23 @@ class NotifyStoreTests(unittest.TestCase):
         self.assertEqual(self.store.count(1, admin=True), 3)
         self.assertEqual(self.store.for_you(None), [])
 
+    def test_human_actionable_set_excludes_updates_and_agent_waits(self):
+        self.store.post(1, "kitchen", "meal-plan:week", "Meals are ready", kind="meal-plan", push=True)
+        self.store.post(1, "assistant", "usage:10", "Claude is at 10%", kind="usage_warning", push=True)
+        self.store.post(1, "studio", "review:711", "Automated review is pending", kind="build-failure",
+                        push=True, owner="agents")
+        self.store.post(1, "studio", "question:310", "Which policy?", kind="question", push=True)
+        self.assertEqual([item["key"] for item in self.store.for_you(1)], ["question:310"])
+        self.assertEqual([item["key"] for item in self.store.to_push()], ["question:310"])
+
+    def test_direct_notes_and_explicit_reminders_stay_actionable(self):
+        self.store.post(1, "assistant", "note:status", "The installer needs Enter", kind="note", push=True)
+        self.store.post(1, "assistant", "note:choice", "Choose one", kind="note", push=True,
+                        options=["Keep", "Change"])
+        self.store.post(1, "assistant", "claude-tools:1", "Reconnect Claude", kind="reminder")
+        self.assertEqual([item["key"] for item in self.store.for_you(1)],
+                         ["claude-tools:1", "note:choice", "note:status"])
+
     def test_replacing_older_items_of_a_kind(self):
         self.store.post(1, "trainer", "recovery:1", "Old", kind="recovery")
         self.store.post(1, "trainer", "recovery:2", "New", kind="recovery")

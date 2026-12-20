@@ -190,6 +190,7 @@ def due_slot(now, zone):
 
 def digest(data):
     """(title, body, signature) for the push, or None when nothing needs him. The signature changes when the list does."""
+    # build_now receives the freshly classified For you set. Never accept a cached count or estimate here.
     needs = data.get("needs") or []
     if not needs:
         return None
