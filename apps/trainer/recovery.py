@@ -17,7 +17,7 @@ import time
 from datetime import date, timedelta
 from urllib.parse import quote
 
-from . import clock, injuries, sessions, speed
+from . import clock, injuries, sessions, speed, sprint_load
 
 BIG_POINTS = 150
 BIG_WITHIN_DAYS = 2
@@ -147,6 +147,13 @@ def _question(session_runs, main, day, today, race):
     return f"How did {word} {what} feel? A one-line or voice note is enough."
 
 
+def _warning_runs(db, user_id, today):
+    """Warning runs whose next-morning check-in is still timely, keyed by external id."""
+    since = (today - timedelta(days=BIG_WITHIN_DAYS)).isoformat()
+    return {str(row["external_id"]): row for row in sprint_load.rows(db, user_id, since=since)
+            if row["recovery_warning"]}
+
+
 def check(db, notify, user_id, today=None, now=None, races=None):
     """Post a check-in if one is due. Returns the new check-in's question, or None.
 
@@ -161,7 +168,9 @@ def check(db, notify, user_id, today=None, now=None, races=None):
     reflected = _reflected_workouts(conn, user_id)
     recent = speed.recent(db, user_id, limit=8, races=races)
     active = has_active_injury(db, user_id, today)
-    eligible = recent if active else big_runs(db, user_id, today=today, races=races)
+    warnings = _warning_runs(db, user_id, today)
+    ordinarily_eligible = recent if active else big_runs(db, user_id, today=today, races=races)
+    eligible = ordinarily_eligible + [r for r in recent if str(r["id"]) in warnings and r not in ordinarily_eligible]
     alias = sessions.aliases(db, user_id)
     checkins = _checkins(conn, user_id)
     by_id = {str(r["id"]): r for r in recent}
@@ -187,6 +196,9 @@ def check(db, notify, user_id, today=None, now=None, races=None):
         asked = set().union(*(c["ids"] for c in touching)) if touching else set()
         members = [by_id[i] for i in names if i in by_id] or [run]
         main = max(members, key=lambda r: (is_big(r.get("efforts") or [], r.get("points")), r.get("points") or 0))
+        warning = next((warnings[i] for i in names if i in warnings), None)
+        if warning and date.fromisoformat(warning["day"]) >= today:
+            continue  # a sprint-load warning asks the next morning, not just after the run
         race = sessions.is_race(session or [], [e.get("kind") for r in members for e in r.get("efforts") or []])
         if answered:  # his answer covers the whole session, pieces that came later included
             latest = answered[-1]
@@ -215,9 +227,11 @@ def check(db, notify, user_id, today=None, now=None, races=None):
         ends = [r["end"] for r in session or [] if r["end"]]
         if ends and clock.local_at(now) - max(ends) < timedelta(minutes=SETTLE_MINUTES):
             continue  # another piece of this session may still come
-        question = _question(session or [run], main, run["day"], today, race)
-        trigger = "active_injury" if active and not any(
-            is_big(r.get("efforts") or [], r.get("points")) for r in members) else "big_effort"
+        question = ("How are you feeling this morning after yesterday's run? A one-line or voice note is enough."
+                    if warning and date.fromisoformat(warning["day"]) == today - timedelta(days=1)
+                    else _question(session or [run], main, run["day"], today, race))
+        trigger = "recovery_warning" if warning else ("active_injury" if active and not any(
+            is_big(r.get("efforts") or [], r.get("points")) for r in members) else "big_effort")
         return _ask(db, conn, notify, user_id, trigger, sorted(names), question, now)
     return None
 
