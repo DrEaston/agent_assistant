@@ -143,6 +143,10 @@ decision.
 
 ### Phase 2 — workspace and policy kernel (`workspace_kernel`)
 
+Implementation status: complete in the isolated profile. Actor/workspace context is mandatory below routes; roles,
+hard job/cost/egress limits, emergency stop, revocable workspace runners and claims, scoped export/removal, and
+append-only audit events are enforced by the store. External repository/provider integration remains absent.
+
 - Put mandatory workspace predicates in shared storage/service methods for every Studio resource and background path.
 - Add roles (owner/reviewer/runner), append-only audit events, export/removal workflow, emergency stop, and hard limits
   for concurrency, daily jobs, cost, merge, deploy, and egress.

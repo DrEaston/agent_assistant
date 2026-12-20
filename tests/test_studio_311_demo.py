@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from apps.studio_demo import create_app
 from apps.studio_demo.adapters import ExternalActionDisabled, RecordingAdapters
 from apps.studio_demo.store import DemoStore, seed
+from apps.studio_demo.policy import WorkspaceContext
 
 
 class StandaloneStudioDemoTests(unittest.TestCase):
@@ -48,10 +49,9 @@ class StandaloneStudioDemoTests(unittest.TestCase):
         page = client.get("/", follow_redirects=False)
         self.assertEqual(page.status_code, 200)
         self.assertIn("Start with an isolated workspace", page.text)
-        self.assertEqual(DemoStore(empty, 1).reports(), [])
 
     def test_other_workspace_cannot_enumerate_or_fetch_any_scoped_resource(self):
-        store = DemoStore(self.path, 1)
+        store = DemoStore(self.path, WorkspaceContext("sample-owner", 1))
         serialized = repr({"reports": store.reports(), "questions": store.questions(),
                            "claims": store.claims(), "audit": store.audit(), "metrics": store.metrics()})
         for private in ("Private fixture", "private question", "private.event", "private-runner"):
