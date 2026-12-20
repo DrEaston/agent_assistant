@@ -5,7 +5,7 @@
 {{ ui.page_header("Share recipe", crumbs=(("Recipes", "/apps/recipes/library"), (preview.title, "/apps/recipes/meals/" ~ meal.id)), sub="Preview what friends will see", wide=True) }}
 <main class="wrap wide">
   {% if public_url %}
-  {% call ui.banner("ok") %}<strong>Your unlisted link is ready.</strong> Copy or share it now. Dieter stores only a secure fingerprint, so this link is shown only when it is created.{% endcall %}
+  {% call ui.banner("ok") %}<strong>Your unlisted link is ready.</strong> Copy or share it now. Only a secure fingerprint is stored, so this link is shown only when it is created.{% endcall %}
   <section class="card stack gap-above" aria-labelledby="share-link-title">
     <h2 id="share-link-title">Share link</h2>
     <input id="public-recipe-url" value="{{ public_url }}" readonly aria-label="Public recipe link">
