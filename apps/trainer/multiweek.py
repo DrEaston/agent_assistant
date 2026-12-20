@@ -6,14 +6,75 @@ from datetime import date, timedelta
 
 from . import plan
 
-VERSION = "multiweek-v1"
+VERSION = "multiweek-v2"
 BLOCKS = ("base", "threshold", "speed", "race")
 MODES = ("self_coached", "coached")
+PROFILES = ("800_mile", "5k_10k", "half_marathon", "general")
+READINESS = ("fresh", "tired", "improving_niggle", "pain_flare")
+PERMITTED_SOURCES = ("coros", "fit", "manual", "stimulus-v1")
 RECOVERY_WORDS = ("pain", "sore", "injury", "injured", "sick", "ill", "exhausted", "fatigue")
 
 
 class Invalid(ValueError):
     pass
+
+
+def pain_rating(value):
+    if value in (None, ""):
+        return None
+    try:
+        rating = float(value)
+    except (TypeError, ValueError):
+        raise Invalid("Pain is a number from 0 to 10 in half steps.") from None
+    if not 0 <= rating <= 10 or rating * 2 != int(rating * 2):
+        raise Invalid("Pain is a number from 0 to 10 in half steps.")
+    return rating
+
+
+def periodization(start, race_date=""):
+    race = date.fromisoformat(race_date) if race_date else None
+    weeks = max(0, (race - start).days // 7) if race else None
+    if weeks == 0 and race:
+        return "taper", weeks
+    if weeks is not None and weeks <= 5:
+        return "race_specific", weeks
+    if weeks is not None and weeks <= 10:
+        return "sub_threshold", weeks
+    return "rebuild_base", weeks
+
+
+def _workouts(profile, phase, threshold_pace):
+    pace = threshold_pace or "current controlled threshold effort"
+    items = [{"title": "Broken sub-threshold", "details": f"6–10 × 1 km or 4–6 × 6 min at {pace}; 60 s easy recovery."}]
+    if profile == "800_mile":
+        items.append({"title": "Alactic speed", "details": "6–8 short hill sprints or relaxed strides with full recovery."})
+    elif profile == "half_marathon":
+        items.append({"title": "Aerobic strength", "details": f"2–3 longer controlled blocks at {pace}; keep the finish relaxed."})
+    else:
+        items.append({"title": "Neuromuscular maintenance", "details": "6 relaxed strides with full recovery; never sprint through fatigue."})
+    if phase == "race_specific":
+        items.append({"title": "Race-specific sharpening", "details": "A small amount at goal-race rhythm with generous recovery."})
+    return items[:3]
+
+
+def adjust_week(week, readiness="fresh", pain=None, swap_impact=False):
+    if readiness not in READINESS:
+        raise Invalid("Choose a listed readiness state.")
+    pain = pain_rating(pain)
+    factor = {"fresh": 1.0, "tired": .9, "improving_niggle": .8, "pain_flare": .5}[readiness]
+    if pain is not None and pain >= 4:
+        factor, readiness = min(factor, .5), "pain_flare"
+    adjusted = dict(week)
+    for key in ("target_miles", "threshold_minutes", "speed_points", "near_sprint_metres"):
+        adjusted[key] = round(float(week.get(key, 0)) * factor, 1)
+    adjusted["readiness"], adjusted["pain_rating"], adjusted["swap_impact"] = readiness, pain, bool(swap_impact)
+    adjusted["workouts"] = list(week.get("workouts", []))
+    if readiness == "pain_flare":
+        adjusted["threshold_minutes"] = adjusted["speed_points"] = adjusted["near_sprint_metres"] = 0
+        adjusted["workouts"] = [{"title": "Recovery / professional review", "details": "No fast running while pain is flaring."}]
+    if swap_impact:
+        adjusted["workouts"] = [{**w, "details": "Bike/cross-train instead of impact. " + w["details"]} for w in adjusted["workouts"]]
+    return adjusted
 
 
 def weekly_adaptation(*, completed_miles, planned_miles, current_target, review="", key_completed=False):
@@ -55,27 +116,33 @@ def _days(value):
 
 
 def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), minutes_per_day=60,
-          block="base", mode="self_coached", constraints="", weeks=4, settings=None):
+          block="base", mode="self_coached", constraints="", weeks=4, settings=None, profile="general",
+          trailing_4=None, trailing_12=None, threshold_minutes=0, speed_points=0, safe_speed_limit=0,
+          near_sprint_limit=0, threshold_pace="", injury_trend="", sources=PERMITTED_SOURCES):
     """Return a versioned draft. It never writes to the athlete's plan."""
     try:
         start = plan.week_start(start)
         baseline = max(0.0, min(float(baseline_miles), 200.0))
         minutes = max(20, min(int(minutes_per_day), 240))
-        weeks = max(2, min(int(weeks), 8))
+        weeks = max(2, min(int(weeks), 4))
         race = date.fromisoformat(race_date) if race_date else None
     except (TypeError, ValueError):
         raise Invalid("Use valid dates and training amounts.") from None
     if not str(goal).strip():
         raise Invalid("Add a goal for this block.")
-    if block not in BLOCKS or mode not in MODES:
+    if block not in BLOCKS or mode not in MODES or profile not in PROFILES:
         raise Invalid("Choose a listed block and coaching mode.")
+    if any(source not in PERMITTED_SOURCES for source in sources):
+        raise Invalid("Planning may use only COROS, FIT, manual and stimulus-v1 evidence; Strava is excluded.")
     days = _days(available_days)
     if race and race < start:
         raise Invalid("The race date must be after the plan starts.")
 
     notes = []
     constraint_text = " ".join(str(constraints).split())[:300]
-    conservative = any(word in constraint_text.lower() for word in ("injury", "pain", "sick", "ill", "return"))
+    conservative = any(word in constraint_text.lower() for word in ("injury", "pain", "sick", "ill", "return")) or injury_trend in ("new", "worsening", "active")
+    anchors = [float(v) for v in (trailing_4, trailing_12, baseline) if v not in (None, "")]
+    baseline = min(anchors) if conservative and anchors else (anchors[0] if anchors else baseline)
     if conservative:
         notes.append("A health or return-to-training constraint keeps every week at or below the recent baseline; seek professional review when appropriate.")
     if baseline <= 0:
@@ -89,6 +156,7 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
     prior = baseline or min(20.0, len(days) * 3.0)
     for index in range(weeks):
         week_start = start + timedelta(weeks=index)
+        phase, weeks_to_race = periodization(week_start, race_date)
         target = prior if index == 0 else min(prior * 1.05, baseline * 1.10 if baseline else prior)
         if conservative or baseline <= 0:
             target = min(target, baseline) if baseline else prior
@@ -102,12 +170,19 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
             if session["kind"] in plan.RUN_KINDS and session.get("miles"):
                 session["miles"] = min(session["miles"], round(minutes / 10, 1))
             session["details"] = (session.get("details") or "Familiar effort; adjust down if recovery is poor.")
-        result.append({"start": week_start.isoformat(), "target_miles": target, "sessions": sessions})
+        threshold_target = round(max(0, float(threshold_minutes)) / 6 * (.6 if phase == "taper" else 1), 1)
+        speed_target = min(max(0, float(speed_points)), max(0, float(safe_speed_limit))) if safe_speed_limit else 0
+        sprint_target = max(0, float(near_sprint_limit)) * .8
+        result.append({"start": week_start.isoformat(), "target_miles": target, "sessions": sessions,
+                       "phase": phase, "weeks_to_race": weeks_to_race, "baseline_4": trailing_4,
+                       "baseline_12": trailing_12, "threshold_minutes": threshold_target,
+                       "speed_points": round(speed_target, 1), "near_sprint_metres": round(sprint_target, 1),
+                       "workouts": _workouts(profile, phase, threshold_pace)})
         prior = target
     return {"version": VERSION, "goal": str(goal).strip()[:160], "race_date": race.isoformat() if race else "",
-            "block": block, "mode": mode, "available_days": list(days), "minutes_per_day": minutes,
+            "block": block, "mode": mode, "profile": profile, "available_days": list(days), "minutes_per_day": minutes,
             "constraints": constraint_text, "weeks": result, "notes": notes,
-            "requires_approval": True, "can_accept": mode == "self_coached"}
+            "sources": list(sources), "requires_approval": True, "can_accept": mode == "self_coached"}
 
 
 def serialize(draft_plan):
@@ -133,6 +208,54 @@ DECISION_SCHEMA = """CREATE TABLE IF NOT EXISTS tr_multiweek_decisions (
     conflicts_json TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 )"""
+
+REVIEW_SCHEMA = """CREATE TABLE IF NOT EXISTS tr_multiweek_review_access (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, draft_id TEXT NOT NULL,
+ coach_id INTEGER NOT NULL, coach_label TEXT NOT NULL, revoked_at TEXT DEFAULT '',
+ UNIQUE(user_id, draft_id, coach_id));
+CREATE TABLE IF NOT EXISTS tr_multiweek_reviews (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, draft_id TEXT NOT NULL,
+ coach_id INTEGER NOT NULL, status TEXT NOT NULL, note TEXT NOT NULL,
+ created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"""
+
+
+def grant_review(db, user_id, draft_plan, coach_id, coach_label):
+    if draft_plan.get("mode") != "self_coached" or int(coach_id) == int(user_id):
+        raise Invalid("Review access is for a separate coach on a self-coached block.")
+    conn = db.connect(); conn.executescript(REVIEW_SCHEMA)
+    conn.execute("INSERT INTO tr_multiweek_review_access (user_id,draft_id,coach_id,coach_label) VALUES (?,?,?,?) "
+                 "ON CONFLICT(user_id,draft_id,coach_id) DO UPDATE SET coach_label=excluded.coach_label,revoked_at=''",
+                 (user_id, draft_id(draft_plan), int(coach_id), str(coach_label).strip()[:80]))
+    db._commit()
+
+
+def revoke_review(db, user_id, draft_plan, coach_id):
+    conn = db.connect(); conn.executescript(REVIEW_SCHEMA)
+    conn.execute("UPDATE tr_multiweek_review_access SET revoked_at=CURRENT_TIMESTAMP WHERE user_id=? AND draft_id=? AND coach_id=?",
+                 (user_id, draft_id(draft_plan), int(coach_id))); db._commit()
+
+
+def add_review(db, user_id, draft_plan, coach_id, status, note):
+    if status not in ("approved", "suggested_edits"):
+        raise Invalid("A review is Approved or Suggested edits.")
+    conn = db.connect(); conn.executescript(REVIEW_SCHEMA)
+    access = conn.execute("SELECT 1 FROM tr_multiweek_review_access WHERE user_id=? AND draft_id=? AND coach_id=? AND revoked_at=''",
+                          (user_id, draft_id(draft_plan), int(coach_id))).fetchone()
+    if not access:
+        raise Invalid("That coach's review access is not active.")
+    conn.execute("INSERT INTO tr_multiweek_reviews (user_id,draft_id,coach_id,status,note) VALUES (?,?,?,?,?)",
+                 (user_id, draft_id(draft_plan), int(coach_id), status, str(note).strip()[:1000])); db._commit()
+
+
+def review_thread(db, user_id, draft_plan, coach_id):
+    conn = db.connect(); conn.executescript(REVIEW_SCHEMA)
+    access = conn.execute("SELECT coach_label,revoked_at FROM tr_multiweek_review_access WHERE user_id=? AND draft_id=? AND coach_id=?",
+                          (user_id, draft_id(draft_plan), int(coach_id))).fetchone()
+    if not access or access["revoked_at"]:
+        raise Invalid("That coach's review access is not active.")
+    rows = conn.execute("SELECT status,note,created_at FROM tr_multiweek_reviews WHERE user_id=? AND draft_id=? AND coach_id=? ORDER BY id",
+                        (user_id, draft_id(draft_plan), int(coach_id))).fetchall()
+    return {"coach_label": access["coach_label"], "reviews": [dict(row) for row in rows]}
 
 
 def draft_id(draft_plan):
