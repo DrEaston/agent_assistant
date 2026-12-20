@@ -104,11 +104,11 @@ class LazyUploadReaderTests(unittest.TestCase):
             self.assertEqual(service._local_image_path("recipe_images/card.jpg"), expected)
             self.assertTrue(expected.exists())
 
-    def test_thumbnail_fetches_missing_candidates_on_demand(self):
+    def test_thumbnail_url_does_not_fetch_candidates_during_render(self):
         meal = {"id": 1, "thumbnail_candidates": "recipe_images/missing.jpg"}
         with patch.object(api.cloud_persistence, "ensure_upload_local", return_value=None) as ensure:
-            self.assertEqual(api.build_recipe_thumbnail_url(meal), "/uploads/recipe_images/missing.jpg")
-        ensure.assert_called_once_with("recipe_images/missing.jpg")
+            self.assertRegex(api.build_recipe_thumbnail_url(meal), r"^/apps/recipes/meals/1/thumbnail\?v=")
+        ensure.assert_not_called()
 
 
 if __name__ == "__main__":
