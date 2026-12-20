@@ -20,7 +20,7 @@ Follow CLAUDE.md. Do what he asked, as you would in a Claude chat with him:
   merged only when it is clearly identical, not merely related. If nothing matches, continue normally.
 - A change to Dieter: a branch from main named chat-<build_id>-<a few words>, make it, add or update
   tests, and run the focused unit tests for the changed app or module locally (plus
-  `tests/test_design_rules.py` when templates or CSS change). Run the full `python -m unittest discover -s tests`
+  `tests/test_design_rules.py` when templates or CSS change). Run the full `python scripts/run_tests_parallel.py`
   locally only for shared `core/` infrastructure or while investigating a CI failure; GitHub Actions runs the full
   suite on every pull request. Commit, push, and open a pull
   request against main with `gh pr create` (title in his words; the description says in plain English
