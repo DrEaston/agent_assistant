@@ -318,6 +318,10 @@ class DailyPushTests(unittest.TestCase):
         self.assertEqual(now.digest({"needs": [{"kind": "todo", "title": "T", "minutes": None}]})[0], "1 thing needs you")
         self.assertIsNone(now.digest({"needs": []}))
 
+    def test_false_stale_digest_uses_only_current_human_actions(self):
+        data = now.build_now(builds=[], questions=[], startables=[], for_you=[])
+        self.assertIsNone(now.digest(data))
+
     def test_sends_once_per_slot_and_only_when_the_list_changed(self):
         from core.notify import push as push_module
         sent = []

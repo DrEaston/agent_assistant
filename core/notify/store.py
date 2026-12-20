@@ -67,6 +67,30 @@ def agent_owned(item):
     return (item or {}).get("kind") in AGENT_OWNED_KINDS
 
 
+# One definition for the places that say Curtis is needed: For you, its count, immediate phone pushes, and the
+# scheduled digest.  Informational notices still remain in notification history, but do not interrupt him or make
+# an agent-owned wait look like his task.  Unknown/legacy notices remain actionable so an older genuine request is
+# never silently hidden.
+INFORMATIONAL_KINDS = frozenset({"meal-plan", "usage_warning", "coordination", "build-failure", "product-update"})
+HUMAN_ONLY_KINDS = frozenset({"question", "project-action", "recovery", "todo", "review", "merge"})
+
+
+def human_actionable(item):
+    item = item or {}
+    if agent_owned(item):
+        return False
+    owner = str(item.get("owner") or "").strip()
+    if owner == "curtis":
+        return True
+    kind = str(item.get("kind") or "").strip()
+    if kind in INFORMATIONAL_KINDS:
+        return False
+    if kind == "note":
+        # A question with tap answers is a task; an agent's plain status note is an update.
+        return bool(item.get("options") or item.get("option_list"))
+    return kind in HUMAN_ONLY_KINDS or not kind
+
+
 APPS = {"trainer": "Trainer", "studio": "Studio", "logbook": "Logbook", "media": "Media", "memory": "Memory",
         "assistant": "Assistant", "kitchen": "Kitchen"}
 
@@ -374,11 +398,11 @@ class NotifyStore:
         return [self._view(dict(r)) for r in rows]
 
     def to_push(self, now=None):
-        """Posted items marked for push, due, waiting, not pushed yet (every person)."""
+        """Human-actionable posted items marked for push, recomputed immediately before delivery."""
         rows = self._conn().execute(
             "SELECT * FROM dieter_notifications WHERE push = 1 AND pushed_at IS NULL AND done_at IS NULL "
             "AND dismissed_at IS NULL AND due_at <= ? ORDER BY due_at", (now or time.time(),)).fetchall()
-        return [dict(r) for r in rows]
+        return [dict(r) for r in rows if human_actionable(dict(r))]
 
     def mark_pushed(self, item_id):
         conn = self._conn()
@@ -411,11 +435,13 @@ class NotifyStore:
         agents own stay off it (Studio #250); incidents() lists them."""
         if not user_id:
             return []
-        items = [item for item in self.posted(user_id, now=now) if not agent_owned(item)]
+        items = [item for item in self.posted(user_id, now=now) if human_actionable(item)]
         for app, fn in _sources:
             try:
                 for live in fn(user_id, admin) or []:
-                    items.append(dict(live, app=app, app_label=APPS.get(app, app.title()), posted=False))
+                    item = dict(live, app=app, app_label=APPS.get(app, app.title()), posted=False)
+                    if human_actionable(item):
+                        items.append(item)
             except Exception as exc:  # one app's trouble never hides the rest
                 print(f"Warning: notifications from {app} unavailable: {exc!r}")
         return items

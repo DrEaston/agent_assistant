@@ -60,6 +60,21 @@ class NotifyStoreTests(unittest.TestCase):
         self.assertEqual(self.store.count(1, admin=True), 3)
         self.assertEqual(self.store.for_you(None), [])
 
+    def test_human_actionable_set_excludes_updates_and_agent_waits(self):
+        self.store.post(1, "kitchen", "meal-plan:week", "Meals are ready", kind="meal-plan", push=True)
+        self.store.post(1, "assistant", "usage:10", "Claude is at 10%", kind="usage_warning", push=True)
+        self.store.post(1, "studio", "review:711", "Automated review is pending", kind="build-failure",
+                        push=True, owner="agents")
+        self.store.post(1, "studio", "question:310", "Which policy?", kind="question", push=True)
+        self.assertEqual([item["key"] for item in self.store.for_you(1)], ["question:310"])
+        self.assertEqual([item["key"] for item in self.store.to_push()], ["question:310"])
+
+    def test_plain_agent_update_is_quiet_but_a_tap_answer_is_actionable(self):
+        self.store.post(1, "assistant", "note:status", "Build finished", kind="note", push=True)
+        self.store.post(1, "assistant", "note:choice", "Choose one", kind="note", push=True,
+                        options=["Keep", "Change"])
+        self.assertEqual([item["key"] for item in self.store.for_you(1)], ["note:choice"])
+
     def test_replacing_older_items_of_a_kind(self):
         self.store.post(1, "trainer", "recovery:1", "Old", kind="recovery")
         self.store.post(1, "trainer", "recovery:2", "New", kind="recovery")
