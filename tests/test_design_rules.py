@@ -28,6 +28,7 @@ PAGE_HEADER_EXCEPTIONS = {
     "templates/auth.html",  # signed-out form
     "apps/kitchen/templates/kitchen_privacy.html",  # public policy
     "apps/kitchen/templates/kitchen_terms.html",  # public policy
+    "apps/kitchen/templates/public_recipe.html",  # anonymous read-only recipe
     "apps/launcher/templates/today.html",  # launcher owns its hero
     "apps/trainer/templates/trainer_join.html",  # invitation flow
     "apps/trainer/templates/trainer_landing.html",  # public landing page

@@ -787,6 +787,22 @@ a.link-row:hover { background: var(--hover); }
 body:has(.landing), body:has(.share-page) { background: #0b0d10; padding-bottom: 0; }
 .wrap-text { white-space: pre-wrap; word-break: break-word; max-height: 24rem; overflow: auto; margin: var(--s2) 0 0;
   padding: var(--s3); background: var(--panel-sunk); border: 1px solid var(--line); border-radius: 8px; }
+
+/* Public Kitchen recipe: deliberately separate from signed-in navigation and actions. */
+.public-recipe { width: min(100% - 2rem, 46rem); margin: 0 auto; padding: var(--s6) 0; }
+.public-recipe article { display: grid; gap: var(--s6); }
+.public-recipe h1 { margin: var(--s1) 0 var(--s2); }
+.public-recipe h2 { margin-bottom: var(--s3); }
+.public-recipe-head { border-bottom: 1px solid var(--line); padding-bottom: var(--s5); }
+.public-recipe-foot { border-top: 1px solid var(--line); padding-top: var(--s4); color: var(--muted); }
+.public-recipe-foot p { margin-bottom: var(--s2); }
+body:has(.public-recipe) { padding-bottom: 0; }
+@media print {
+  .public-recipe { width: auto; padding: 0; }
+  .public-recipe article { gap: 1.5rem; }
+  .public-recipe-foot { display: none; }
+  .public-recipe section { break-inside: avoid; }
+}
 /* Trainer ride page: time in each heart-rate zone */
 .zone-bar { appearance: none; width: 100%; height: .5rem; border: 0; border-radius: var(--r-pill); background: var(--track);
   overflow: hidden; margin-top: .25rem; }

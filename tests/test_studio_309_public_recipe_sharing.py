@@ -159,6 +159,65 @@ class Studio309PublicRecipeSharingTests(unittest.TestCase):
             manage = client.get(f"/apps/recipes/meals/{self.recipe_id}/public-share")
             self.assertEqual(404, manage.status_code)
 
+    def test_signed_out_public_page_is_complete_minimal_and_noindex(self):
+        import api
+
+        with AsUser(self.owner):
+            token = self.shares.publish(self.recipe_id, "Synthetic Baker")
+        client = TestClient(api.app, follow_redirects=False)
+        with patch.object(api, "db", self.db):
+            page = client.get(f"/recipes/shared/{token}")
+        self.assertEqual(200, page.status_code)
+        self.assertEqual("noindex, nofollow, noarchive", page.headers["x-robots-tag"])
+        for text in ("Synthetic sourdough", "Synthetic Baker", "Yield", "2", "Prep", "30 minutes",
+                     "Cook", "1 hour", "500 g flour", "Bake it"):
+            self.assertIn(text, page.text)
+        self.assertIn('<meta name="robots" content="noindex, nofollow, noarchive">', page.text)
+        self.assertIn('href="/register"', page.text)
+        self.assertNotIn("Never publish this note", page.text)
+        self.assertNotIn('class="dock', page.text)
+        self.assertNotIn("Ask Deeter", page.text)
+        self.assertNotIn("public-share/revoke", page.text)
+
+    def test_public_page_escapes_hostile_snapshot_text_and_does_not_write(self):
+        import api
+
+        with AsUser(self.owner):
+            self.db.update_recipe_complete_meal_edits(
+                self.recipe_id,
+                title='<script>alert("title")</script>',
+                ingredients_text='<img src=x onerror=alert("ingredient")>',
+                instructions_text='<b onclick=alert("step")>Step</b>',
+            )
+            token = self.shares.publish(self.recipe_id, '<svg onload=alert("name")>')
+        client = TestClient(api.app, follow_redirects=False)
+        with patch.object(api, "db", self.db), patch.object(self.db, "_commit") as commit:
+            page = client.get(f"/recipes/shared/{token}")
+        self.assertEqual(200, page.status_code)
+        self.assertNotIn("<script>", page.text)
+        self.assertNotIn("<img", page.text)
+        self.assertNotIn("<svg", page.text)
+        self.assertNotIn("<b onclick", page.text)
+        self.assertIn("&lt;script&gt;", page.text)
+        commit.assert_not_called()
+
+    def test_public_page_hides_guessed_replaced_and_revoked_tokens_the_same_way(self):
+        import api
+
+        with AsUser(self.owner):
+            replaced = self.shares.publish(self.recipe_id)
+            active = self.shares.publish(self.recipe_id)
+        client = TestClient(api.app, follow_redirects=False)
+        with patch.object(api, "db", self.db):
+            guessed_response = client.get("/recipes/shared/" + "g" * 43)
+            replaced_response = client.get(f"/recipes/shared/{replaced}")
+            with AsUser(self.owner):
+                self.shares.revoke(self.recipe_id)
+            revoked_response = client.get(f"/recipes/shared/{active}")
+        for response in (guessed_response, replaced_response, revoked_response):
+            self.assertEqual(404, response.status_code)
+            self.assertEqual({"detail": "Recipe not found"}, response.json())
+
 
 if __name__ == "__main__":
     unittest.main()
