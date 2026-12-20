@@ -23,15 +23,7 @@
       <div class="field"><label for="profile">Primary profile</label><select id="profile" name="profile"><option value="800_mile">800 m / Mile</option><option value="5k_10k">5K / 10K</option><option value="half_marathon">Half / Marathon</option><option value="general" selected>General fitness</option></select></div>
       <div class="field"><label for="weeks">Rolling window</label><select id="weeks" name="weeks"><option>2</option><option>3</option><option selected>4</option></select></div>
     </div>
-    <div class="cols">
-      {{ ui.field("42-day threshold minutes", "threshold_minutes", value=0, type="number") }}
-      {{ ui.field("Threshold pace", "threshold_pace", placeholder="6:10/mi") }}
-    </div>
-    <div class="cols">
-      {{ ui.field("Current speed points", "speed_points", value=0, type="number") }}
-      {{ ui.field("Safe speed-points limit", "safe_speed_limit", value=0, type="number") }}
-      {{ ui.field("Near-sprint metre limit", "near_sprint_limit", value=0, type="number") }}
-    </div>
+    <p class="small muted">Mileage, threshold pace and load, speed limits, and injury trend come from your permitted COROS, FIT, manual, and stimulus-v1 history.</p>
     <div class="cols">
       <div class="field"><label for="block">Block purpose</label><select id="block" name="block">{% for item in blocks %}<option value="{{ item }}">{{ item | replace('_', ' ') | title }}</option>{% endfor %}</select></div>
       <div class="field"><label for="mode">Planning mode</label><select id="mode" name="mode"><option value="self_coached">Self-coached</option><option value="coached">Coach-supported</option></select></div>
@@ -49,6 +41,11 @@
       <form method="post" action="/apps/trainer/plan/adjust" class="card stack"><input type="hidden" name="draft_json" value="{{ draft_json }}"><input type="hidden" name="week_index" value="{{ loop.index0 }}"><div class="cols"><div class="field"><label for="readiness-{{ loop.index0 }}">Feel / readiness</label><select id="readiness-{{ loop.index0 }}" name="readiness"><option value="fresh">Fresh / Ready</option><option value="tired">Tired / Heavy</option><option value="improving_niggle">Mild niggle (improving)</option><option value="pain_flare">Pain / Flare</option></select></div><div class="field"><label for="pain-{{ loop.index0 }}">Pain (0–10)</label><input id="pain-{{ loop.index0 }}" name="pain_rating" type="number" min="0" max="10" step="0.5"></div></div><label class="chip"><input type="checkbox" name="swap_impact" value="1"> Swap impact to cross-training/bike</label><button class="quiet" type="submit">Preview safe adjustment</button></form>
       {% endcall %}
     {% endfor %}
+    {% if draft.mode == "self_coached" %}
+      <section class="card stack"><h2>Independent coach reviews</h2><p class="small muted">Each linked coach gets a private thread and cannot see another coach's response.</p>
+      {% if coaches %}{% for coach in coaches %}{% set active = review_access | selectattr('coach_id', 'equalto', coach.coach_id) | list %}<form method="post" action="/apps/trainer/plan/reviews/{{ 'revoke' if active else 'grant' }}" class="row spread"><input type="hidden" name="draft_json" value="{{ draft_json }}"><input type="hidden" name="coach_id" value="{{ coach.coach_id }}"><span>{{ coach.name }}</span><button class="quiet" type="submit">{{ 'Revoke review' if active else 'Request review' }}</button></form>{% endfor %}
+      {% else %}<p><a href="/apps/trainer/coaching">Link a coach to request a private review.</a></p>{% endif %}</section>
+    {% endif %}
     {% if draft.mode == "coached" %}
       {% if conflicts %}{% call ui.banner("warning") %}This suggestion overlaps an existing plan in {{ conflicts | length }} week{% if conflicts | length != 1 %}s{% endif %}. Supporting it records the choice but does not replace any sessions.{% endcall %}
       {% else %}{% call ui.banner("info") %}No existing plan conflicts were found. A review decision still does not add or replace sessions.{% endcall %}{% endif %}
