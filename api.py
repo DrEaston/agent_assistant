@@ -53,7 +53,7 @@ from apps.trainer import invites as trainer_invites
 from apps.trainer import injuries as trainer_injuries
 from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
-from apps.kitchen import onboarding as kitchen_onboarding, pages as kitchen_pages
+from apps.kitchen import data_rights as kitchen_data_rights, onboarding as kitchen_onboarding, pages as kitchen_pages
 from apps.kitchen.planner import store as kitchen_planner
 from apps.kitchen.cookbooks import CookbookStore
 from apps.kitchen.taste import TasteStore
@@ -5276,6 +5276,34 @@ def kitchen_welcome_page(error: str = ""):
 @app.get("/apps/recipes/help")
 def kitchen_help_page():
     return kitchen_pages.help_page(kitchen_contact())
+
+
+@app.get("/apps/recipes/data")
+def kitchen_data_page(error: str = ""):
+    rights = kitchen_data_rights.KitchenDataRights(db)
+    return kitchen_pages.data_page(rights.pending_removal(get_current_user_id()), error)
+
+
+@app.get("/apps/recipes/data/export")
+def kitchen_data_export():
+    payload = kitchen_data_rights.KitchenDataRights(db).export(get_current_user_id())
+    return PlainTextResponse(
+        kitchen_data_rights.export_json(payload),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="dieter-kitchen-export.json"'},
+    )
+
+
+@app.post("/apps/recipes/data/removal-request")
+def kitchen_removal_request(request: Request, confirm: str = Form("")):
+    origin = request.headers.get("origin", "")
+    expected_origin = str(request.base_url).rstrip("/")
+    if origin and origin.rstrip("/") != expected_origin:
+        raise HTTPException(status_code=403, detail="This request did not come from Kitchen.")
+    if confirm != "remove-my-kitchen-data":
+        return kitchen_data_page("Confirm that you understand before submitting the request.")
+    kitchen_data_rights.KitchenDataRights(db).request_removal(get_current_user_id())
+    return RedirectResponse(url="/apps/recipes/data", status_code=303)
 
 
 @app.post("/apps/recipes/welcome/consent")
