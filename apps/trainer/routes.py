@@ -560,7 +560,8 @@ def multiweek_page():
     settings = store().settings()
     return render("trainer_multiweek.html", title="Plan a training block", current=BASE + "/plan",
                   page_url=BASE + "/plan", draft=None, draft_json="", settings=settings,
-                  start=plan.next_week_start().isoformat(), days=plan.DAYS, blocks=multiweek.BLOCKS)
+                  start=plan.next_week_start().isoformat(), days=plan.DAYS, blocks=multiweek.BLOCKS,
+                  coaches=coaching().my_coaches(), review_access=[])
 
 
 @router.post(BASE + "/plan")
@@ -573,18 +574,62 @@ def multiweek_preview(goal: str = Form(...), start: str = Form(...), race_date: 
                       safe_speed_limit: str = Form("0"), near_sprint_limit: str = Form("0"),
                       threshold_pace: str = Form("")):
     settings = store().settings()
+    user_id = get_current_user_id()
+    try:
+        anchors = multiweek.history_anchors(_state["db"], user_id, start, plan.race_bests(settings))
+    except Exception as exc:
+        print(f"Warning: Trainer plan history anchors failed: {exc!r}")
+        anchors = {"trailing_4": baseline_miles, "trailing_12": baseline_miles,
+                   "threshold_minutes": 0, "speed_points": 0, "safe_speed_limit": 0,
+                   "near_sprint_limit": 0, "threshold_pace": "", "injury_trend": ""}
     draft = _guard(multiweek.draft, start=start, goal=goal, race_date=race_date,
                    baseline_miles=baseline_miles, available_days=available_days,
                    minutes_per_day=minutes_per_day, block=block, mode=mode,
                    constraints=constraints, settings=settings, profile=profile, weeks=weeks,
-                   trailing_4=baseline_miles, trailing_12=baseline_miles,
-                   threshold_minutes=threshold_minutes, speed_points=speed_points,
-                   safe_speed_limit=safe_speed_limit, near_sprint_limit=near_sprint_limit,
-                   threshold_pace=threshold_pace)
+                   **anchors)
     return render("trainer_multiweek.html", title="Review training block", current=BASE + "/plan",
                   page_url=BASE + "/plan", draft=draft, draft_json=multiweek.serialize(draft),
                   settings=settings, start=start, days=plan.DAYS, blocks=multiweek.BLOCKS,
-                  conflicts=multiweek.conflicts(draft, store()), decisions=[])
+                  conflicts=multiweek.conflicts(draft, store()), decisions=[],
+                  coaches=coaching().my_coaches(), review_access=[])
+
+
+@router.post(BASE + "/plan/reviews/grant")
+def multiweek_review_grant(draft_json: str = Form(...), coach_id: int = Form(...)):
+    draft = _guard(multiweek.deserialize, draft_json)
+    linked = next((c for c in coaching().my_coaches() if c["coach_id"] == coach_id), None)
+    if not linked:
+        raise HTTPException(status_code=403, detail="That coach is not linked to your Trainer.")
+    _guard(multiweek.grant_review, _state["db"], get_current_user_id(), draft, coach_id, linked["name"])
+    return render("trainer_multiweek.html", title="Review training block", current=BASE + "/plan",
+                  page_url=BASE + "/plan", draft=draft, draft_json=draft_json, settings=store().settings(),
+                  start=draft["weeks"][0]["start"], days=plan.DAYS, blocks=multiweek.BLOCKS,
+                  conflicts=multiweek.conflicts(draft, store()), decisions=[], coaches=coaching().my_coaches(),
+                  review_access=multiweek.active_reviews(_state["db"], get_current_user_id()))
+
+
+@router.post(BASE + "/plan/reviews/revoke")
+def multiweek_review_revoke(draft_json: str = Form(...), coach_id: int = Form(...)):
+    draft = _guard(multiweek.deserialize, draft_json)
+    _guard(multiweek.revoke_review, _state["db"], get_current_user_id(), draft, coach_id)
+    return render("trainer_multiweek.html", title="Review training block", current=BASE + "/plan",
+                  page_url=BASE + "/plan", draft=draft, draft_json=draft_json, settings=store().settings(),
+                  start=draft["weeks"][0]["start"], days=plan.DAYS, blocks=multiweek.BLOCKS,
+                  conflicts=multiweek.conflicts(draft, store()), decisions=[], coaches=coaching().my_coaches(),
+                  review_access=multiweek.active_reviews(_state["db"], get_current_user_id()))
+
+
+@router.post(BASE + "/athletes/{athlete_id}/plan-reviews/{draft_key}")
+def coach_plan_review(athlete_id: int, draft_key: str, status: str = Form(...), note: str = Form("")):
+    _coach(coaching().coaches_athlete, athlete_id)
+    me = get_current_user_id()
+    access = next((a for a in multiweek.active_reviews(_state["db"], athlete_id, me)
+                   if a["draft_id"] == draft_key), None)
+    if not access:
+        raise HTTPException(status_code=404, detail="That review request is not active.")
+    draft = _guard(multiweek.deserialize, access["draft_json"])
+    _guard(multiweek.add_review, _state["db"], athlete_id, draft, me, status, note)
+    return back(f"{BASE}/athletes/{athlete_id}#plan-reviews")
 
 
 @router.post(BASE + "/plan/accept")
@@ -618,7 +663,8 @@ def multiweek_adjust(draft_json: str = Form(...), week_index: int = Form(...),
     return render("trainer_multiweek.html", title="Adjusted training block", current=BASE + "/plan",
                   page_url=BASE + "/plan", draft=draft, draft_json=updated, settings=store().settings(),
                   start=draft["weeks"][0]["start"], days=plan.DAYS, blocks=multiweek.BLOCKS,
-                  conflicts=multiweek.conflicts(draft, store()), decisions=[])
+                  conflicts=multiweek.conflicts(draft, store()), decisions=[], coaches=coaching().my_coaches(),
+                  review_access=multiweek.active_reviews(_state["db"], get_current_user_id()))
 
 
 @router.post(BASE + "/plan/review")
@@ -632,7 +678,7 @@ def multiweek_review(draft_json: str = Form(...), outcome: str = Form(...)):
                   settings=store().settings(), start=draft["weeks"][0]["start"],
                   days=plan.DAYS, blocks=multiweek.BLOCKS, conflicts=decision["conflicts"],
                   decisions=multiweek.decision_history(_state["db"], get_current_user_id(), draft),
-                  saved_decision=decision)
+                  saved_decision=decision, coaches=coaching().my_coaches(), review_access=[])
 
 
 @router.post(BASE + "/week/fill")
@@ -1086,7 +1132,8 @@ def athlete_page(request: Request, athlete_id: int, sent: str = ""):
     link, workouts = _coach(c.sent_to, athlete_id)
     return render("trainer_athlete.html", title=link["name"], current=BASE + "/athletes",
                   page_url=f"{BASE}/athletes/{athlete_id}", athlete=link, workouts=workouts, sent=bool(sent),
-                  paces=[], show_paces=False, coach_home=_coach_home())
+                   paces=[], show_paces=False, coach_home=_coach_home(),
+                   plan_reviews=multiweek.review_cards(_state["db"], athlete_id, get_current_user_id()))
 
 
 @router.post(BASE + "/athletes/{athlete_id}/prescribe")

@@ -21,6 +21,15 @@
   {% endif %}
   {% endcall %}
 
+  {% call ui.section("Training block reviews", id="plan-reviews") %}
+  {% if not plan_reviews %}{{ ui.empty("No training block is waiting for your review.") }}{% endif %}
+  {% for item in plan_reviews %}<article class="card stack"><h3>{{ item.draft.goal }}</h3><p>{{ item.draft.weeks | length }} weeks · {{ item.draft.profile | replace('_', ' ') }}</p>
+    {% for week in item.draft.weeks %}<p class="small"><strong>{{ week.start }}</strong> · {{ week.target_miles }} mi · {{ week.threshold_minutes }} threshold min · {{ week.speed_points }} speed points</p>{% endfor %}
+    {% for review in item.thread.reviews %}<p class="small">You: {{ review.status | replace('_', ' ') | title }} · {{ review.note }}</p>{% endfor %}
+    <form method="post" action="/apps/trainer/athletes/{{ athlete.athlete_id }}/plan-reviews/{{ item.access.draft_id }}" class="stack"><label class="field">Private note<textarea name="note" maxlength="1000"></textarea></label><div class="cluster"><button class="primary" name="status" value="approved" type="submit">Approve</button><button class="quiet" name="status" value="suggested_edits" type="submit">Suggest edits</button></div></form>
+  </article>{% endfor %}
+  {% endcall %}
+
   {% call ui.section("Workouts sent") %}
   <p><a class="button primary" href="{{ coach_home }}?athlete={{ athlete.athlete_id }}#new">New workout</a></p>
   {% if not workouts %}{{ ui.empty("Nothing sent yet.") }}{% endif %}

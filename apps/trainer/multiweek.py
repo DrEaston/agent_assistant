@@ -185,6 +185,38 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
             "sources": list(sources), "requires_approval": True, "can_accept": mode == "self_coached"}
 
 
+def history_anchors(db, user_id, start, races=None):
+    """Planner inputs from permitted stored evidence only (never Strava rows)."""
+    from . import injuries, source_policy, speed, stimulus
+    start = plan.week_start(start)
+    filtered = source_policy.filtered_db(db, user_id, "ai")
+    conn = filtered.connect()
+    clause, sources = source_policy.sql_filter("ai")
+    rows = conn.execute(
+        f"SELECT started_at,distance_meters,workout_category FROM trainer_imported_workouts "
+        f"WHERE user_id=? AND started_at>=? AND started_at<? AND {clause}",
+        (user_id, (start - timedelta(weeks=12)).isoformat(), start.isoformat(), *sources)).fetchall()
+    def miles(weeks):
+        first = start - timedelta(weeks=weeks)
+        return round(sum(float(r["distance_meters"] or 0) for r in rows
+                         if str(r["started_at"])[:10] >= first.isoformat()
+                         and str(r["workout_category"] or "").startswith("run")) / 1609.344 / weeks, 1)
+    speed_week = speed.weekly(filtered, user_id, [start], races=races).get(start, {})
+    stim = stimulus.stored_history(filtered, user_id, today=start - timedelta(days=1), races=races,
+                                   windows=(42,))["history"]["windows"][42]
+    run_stim = stim.get("run", {})
+    injury_rows = injuries.history(db, user_id).get("observations", [])
+    active = [r for r in injury_rows if r.get("trend") not in ("resolved", "unknown")]
+    trend = active[-1].get("trend", "") if active else ""
+    return {"trailing_4": miles(4), "trailing_12": miles(12),
+            "threshold_minutes": run_stim.get("threshold_minutes") or 0,
+            "speed_points": speed_week.get("speed_work") or 0,
+            "safe_speed_limit": speed_week.get("work_line") or 0,
+            "near_sprint_limit": speed_week.get("top_line") or 0,
+            "threshold_pace": speed_week.get("cs_pace") or "",
+            "injury_trend": trend, "sources": list(PERMITTED_SOURCES)}
+
+
 def serialize(draft_plan):
     return json.dumps(draft_plan, separators=(",", ":"), sort_keys=True)
 
@@ -211,7 +243,7 @@ DECISION_SCHEMA = """CREATE TABLE IF NOT EXISTS tr_multiweek_decisions (
 
 REVIEW_SCHEMA = """CREATE TABLE IF NOT EXISTS tr_multiweek_review_access (
  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, draft_id TEXT NOT NULL,
- coach_id INTEGER NOT NULL, coach_label TEXT NOT NULL, revoked_at TEXT DEFAULT '',
+ coach_id INTEGER NOT NULL, coach_label TEXT NOT NULL, draft_json TEXT NOT NULL DEFAULT '', revoked_at TEXT DEFAULT '',
  UNIQUE(user_id, draft_id, coach_id));
 CREATE TABLE IF NOT EXISTS tr_multiweek_reviews (
  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, draft_id TEXT NOT NULL,
@@ -223,9 +255,12 @@ def grant_review(db, user_id, draft_plan, coach_id, coach_label):
     if draft_plan.get("mode") != "self_coached" or int(coach_id) == int(user_id):
         raise Invalid("Review access is for a separate coach on a self-coached block.")
     conn = db.connect(); conn.executescript(REVIEW_SCHEMA)
-    conn.execute("INSERT INTO tr_multiweek_review_access (user_id,draft_id,coach_id,coach_label) VALUES (?,?,?,?) "
-                 "ON CONFLICT(user_id,draft_id,coach_id) DO UPDATE SET coach_label=excluded.coach_label,revoked_at=''",
-                 (user_id, draft_id(draft_plan), int(coach_id), str(coach_label).strip()[:80]))
+    have = {row[1] for row in conn.execute("PRAGMA table_info(tr_multiweek_review_access)")}
+    if "draft_json" not in have:
+        conn.execute("ALTER TABLE tr_multiweek_review_access ADD COLUMN draft_json TEXT NOT NULL DEFAULT ''")
+    conn.execute("INSERT INTO tr_multiweek_review_access (user_id,draft_id,coach_id,coach_label,draft_json) VALUES (?,?,?,?,?) "
+                 "ON CONFLICT(user_id,draft_id,coach_id) DO UPDATE SET coach_label=excluded.coach_label,draft_json=excluded.draft_json,revoked_at=''",
+                 (user_id, draft_id(draft_plan), int(coach_id), str(coach_label).strip()[:80], serialize(draft_plan)))
     db._commit()
 
 
@@ -256,6 +291,28 @@ def review_thread(db, user_id, draft_plan, coach_id):
     rows = conn.execute("SELECT status,note,created_at FROM tr_multiweek_reviews WHERE user_id=? AND draft_id=? AND coach_id=? ORDER BY id",
                         (user_id, draft_id(draft_plan), int(coach_id))).fetchall()
     return {"coach_label": access["coach_label"], "reviews": [dict(row) for row in rows]}
+
+
+def active_reviews(db, user_id, coach_id=None):
+    conn = db.connect(); conn.executescript(REVIEW_SCHEMA)
+    sql = "SELECT * FROM tr_multiweek_review_access WHERE user_id=? AND revoked_at=''"
+    params = [user_id]
+    if coach_id is not None:
+        sql += " AND coach_id=?"; params.append(int(coach_id))
+    rows = conn.execute(sql + " ORDER BY id DESC", params).fetchall()
+    return [dict(row) for row in rows]
+
+
+def review_cards(db, user_id, coach_id):
+    cards = []
+    for access in active_reviews(db, user_id, coach_id):
+        try:
+            draft_plan = deserialize(access.get("draft_json"))
+        except Invalid:
+            continue
+        cards.append({"access": access, "draft": draft_plan,
+                      "thread": review_thread(db, user_id, draft_plan, coach_id)})
+    return cards
 
 
 def draft_id(draft_plan):

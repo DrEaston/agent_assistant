@@ -37,5 +37,6 @@ two-to-four-week summary with periodized, profile-specific key workouts; `readin
 structured pain and cross-training adjustments; and `independent_reviews` provides isolated, revocable coach
 threads for a self-coached block. Restricted Strava evidence is never a planner input.
 
-Each later phase gets its own small pull request. The existing Trainer plan, coach consent, source permissions,
-stimulus-v1 and capstone constraints remain authoritative.
+The follow-up connects the rolling card to permitted stored mileage, stimulus-v1, speed-model and injury history,
+and exposes linked-coach request, private review, and revocation controls. The existing Trainer plan, coach consent,
+source permissions, stimulus-v1 and capstone constraints remain authoritative.

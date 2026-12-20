@@ -69,6 +69,18 @@ class Studio296PlannerTest(unittest.TestCase):
             multiweek.review_thread(db, 7, draft, 10)
         self.assertEqual(len(multiweek.review_thread(db, 7, draft, 11)["reviews"]), 1)
 
+    def test_review_request_keeps_draft_for_only_the_invited_coach(self):
+        db, draft = FakeDB(), self.draft()
+        multiweek.grant_review(db, 7, draft, 10, "Coach A")
+        multiweek.grant_review(db, 7, draft, 11, "Coach B")
+        cards = multiweek.review_cards(db, 7, 10)
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["draft"]["goal"], "Race well")
+        self.assertEqual(cards[0]["access"]["coach_id"], 10)
+        multiweek.revoke_review(db, 7, draft, 10)
+        self.assertEqual(multiweek.review_cards(db, 7, 10), [])
+        self.assertEqual(len(multiweek.review_cards(db, 7, 11)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
