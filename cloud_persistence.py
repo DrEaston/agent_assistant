@@ -87,6 +87,40 @@ class CloudStoragePersistence:
         with self._lock:
             return self._restore_uploads(self._get_bucket())
 
+    def ensure_upload_local(self, relative_path):
+        """Return one upload locally, fetching it from Cloud Storage on a cache miss."""
+        relative_path = Path(relative_path)
+        if relative_path.is_absolute():
+            return None
+        root = self.uploads_dir.resolve()
+        destination = (self.uploads_dir / relative_path).resolve()
+        try:
+            relative_path = destination.relative_to(root)
+        except ValueError:
+            return None
+        if not relative_path.parts or relative_path == Path("."):
+            return None
+        if destination.is_file():
+            return destination
+        if not self.enabled:
+            return None
+
+        with self._lock:
+            if destination.is_file():
+                return destination
+            blob = self._get_bucket().blob(f"{self.uploads_prefix}{relative_path.as_posix()}")
+            if not blob.exists():
+                return None
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+            try:
+                blob.download_to_filename(str(tmp_path))
+                tmp_path.replace(destination)
+            finally:
+                tmp_path.unlink(missing_ok=True)
+        return destination
+
     def _restore_database(self, bucket):
         blob = bucket.blob(self.db_blob_name)
         if not blob.exists():

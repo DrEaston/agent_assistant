@@ -13,7 +13,7 @@ load_dotenv()
 
 from fastapi import FastAPI, Request, Form, HTTPException, File, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from database import Database, set_current_user_id, reset_current_user_id, get_current_user_id
@@ -113,22 +113,26 @@ recipe_uploads_dir = uploads_dir / "recipe_images"
 recipe_thumbnails_dir = uploads_dir / "recipe_thumbnails"
 cloud_persistence = CloudStoragePersistence.from_env(db_path, uploads_dir)
 
-# Recipe photos now; the database itself loads on the first request (prepare_database below).
-try:
-    if cloud_persistence.enabled:
-        print(f"Cloud persistence: restored {cloud_persistence.restore_uploads()} uploads")
-except Exception as exc:
-    print(f"Warning: Cloud persistence uploads restore failed - {exc}")
-
 if uploads_dir != bundled_uploads_dir and bundled_uploads_dir.exists() and not any(uploads_dir.rglob("*")):
     cloud_persistence.copy_bundled_uploads_if_needed(bundled_uploads_dir)
 
 recipe_uploads_dir.mkdir(parents=True, exist_ok=True)
 recipe_thumbnails_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=str(uploads_dir)), name="uploads")
+@app.get("/uploads/{rel_path:path}", name="uploads")
+def uploaded_file(rel_path: str):
+    path = cloud_persistence.ensure_upload_local(rel_path)
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="Upload not found")
+    return FileResponse(
+        path,
+        headers={
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 # Shared design system (core/ui). Public, so the login page can use it too.
 app.mount(core_ui.STATIC_URL, StaticFiles(directory=str(core_ui.STATIC_DIR)), name="ui-static")
-recipe_ocr_service = RecipeOCRService(uploads_dir)
+recipe_ocr_service = RecipeOCRService(uploads_dir, cloud_persistence.ensure_upload_local)
 
 # The database. On Cloud Run it's loaded on the first request, not at startup: during a deploy the new version starts
 # minutes before it takes over, while the old one keeps serving and saving. Loading (and the startup steps that
@@ -1119,7 +1123,9 @@ def build_recipe_thumbnail_url(meal):
 
     best = None
     for filename in candidates:
-        image_path = uploads_dir / filename
+        image_path = cloud_persistence.ensure_upload_local(filename)
+        if image_path is None:
+            continue
         if not image_path.exists():
             continue
         try:
