@@ -41,6 +41,8 @@ class Database:
             if self.conn is None:
                 self.conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30)
                 self.conn.execute("PRAGMA busy_timeout = 30000")
+                self.conn.execute("PRAGMA temp_store = MEMORY")
+                self.conn.execute("PRAGMA cache_size = -16000")
                 self.conn.row_factory = sqlite3.Row
         return self.conn
 
