@@ -1,6 +1,7 @@
 """Public recipe share policy and the allowlisted snapshot used by every output."""
 
 from dataclasses import asdict, dataclass
+import base64
 import hashlib
 import io
 import json
@@ -8,8 +9,10 @@ import re
 import secrets
 import sqlite3
 import textwrap
+import os
 
 import fitz
+from cryptography.fernet import Fernet, InvalidToken
 
 from database import get_current_user_id
 
@@ -27,7 +30,23 @@ CREATE TABLE IF NOT EXISTS recipe_public_shares (
 );
 CREATE INDEX IF NOT EXISTS recipe_public_share_token
     ON recipe_public_shares(token_hash, revoked_at);
+CREATE TABLE IF NOT EXISTS recipe_public_share_preferences (
+    owner_user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    cookbook_default TEXT NOT NULL DEFAULT 'private'
+        CHECK (cookbook_default IN ('private', 'unlisted')),
+    disclosure_version INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS recipe_public_share_overrides (
+    recipe_id INTEGER PRIMARY KEY,
+    owner_user_id INTEGER NOT NULL REFERENCES users(id),
+    sharing_choice TEXT NOT NULL
+        CHECK (sharing_choice IN ('default', 'private', 'unlisted')),
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
 """
+
+TOKEN_PURPOSE = b"dieter:kitchen:public-recipe-token:v1\0"
 
 STAT = re.compile(
     r"\b(prep|cook(?:ing)?)\s*(?:time)?\s*[:-]\s*"
@@ -56,6 +75,20 @@ class SharedRecipe:
     def from_json(cls, value):
         data = json.loads(value)
         return cls(**{name: str(data.get(name) or "") for name in cls.__dataclass_fields__})
+
+
+@dataclass(frozen=True)
+class OwnerShareState:
+    """Owner-only policy result. The token is present only when it can be recovered safely."""
+
+    eligible: bool
+    enabled_by_policy: bool
+    has_share: bool
+    active: bool
+    legacy: bool
+    token: str | None
+    cookbook_default: str
+    recipe_choice: str
 
 
 def shared_recipe_pdf(recipe):
@@ -116,14 +149,22 @@ def shared_recipe_pdf(recipe):
 class PublicRecipeShares:
     """Owner-only publication and bearer-token lookup for recipe snapshots."""
 
-    def __init__(self, db):
+    def __init__(self, db, secret_key=None):
         self.db = db
+        self.secret_key = (
+            secret_key if secret_key is not None else (os.getenv("SECRET_KEY") or "dieter-local-secret")
+        )
         self._ready = False
 
     def _conn(self):
         conn = self.db.connect()
         if not self._ready:
             conn.executescript(SCHEMA)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(recipe_public_shares)")}
+            if "encrypted_token" not in columns:
+                conn.execute("ALTER TABLE recipe_public_shares ADD COLUMN encrypted_token TEXT")
+            if "snapshot_updated_at" not in columns:
+                conn.execute("ALTER TABLE recipe_public_shares ADD COLUMN snapshot_updated_at TEXT")
             self.db._commit()
             self._ready = True
         return conn
@@ -131,6 +172,83 @@ class PublicRecipeShares:
     @staticmethod
     def _token_hash(token):
         return hashlib.sha256(str(token).encode("utf-8")).hexdigest()
+
+    def _fernet(self):
+        if not self.secret_key:
+            return None
+        material = TOKEN_PURPOSE + str(self.secret_key).encode("utf-8")
+        return Fernet(base64.urlsafe_b64encode(hashlib.sha256(material).digest()))
+
+    def _encrypt_token(self, token):
+        fernet = self._fernet()
+        if fernet is None:
+            return None
+        return fernet.encrypt(token.encode("utf-8")).decode("ascii")
+
+    def _decrypt_token(self, encrypted_token):
+        fernet = self._fernet()
+        if fernet is None or not encrypted_token:
+            return None
+        try:
+            token = fernet.decrypt(encrypted_token.encode("ascii")).decode("utf-8")
+        except (InvalidToken, UnicodeError, ValueError):
+            return None
+        return token
+
+    def set_cookbook_preference(self, choice, disclosure_version, user_id=None):
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None or choice not in {"private", "unlisted"} or int(disclosure_version) < 1:
+            return False
+        self._conn().execute(
+            """INSERT INTO recipe_public_share_preferences
+                   (owner_user_id, cookbook_default, disclosure_version, updated_at)
+               VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+               ON CONFLICT(owner_user_id) DO UPDATE SET
+                 cookbook_default = excluded.cookbook_default,
+                 disclosure_version = excluded.disclosure_version,
+                 updated_at = CURRENT_TIMESTAMP""",
+            (user_id, choice, int(disclosure_version)),
+        )
+        self.db._commit()
+        return True
+
+    def set_recipe_override(self, recipe_id, choice, user_id=None):
+        user_id = get_current_user_id() if user_id is None else user_id
+        if choice not in {"default", "private", "unlisted"}:
+            return False
+        if user_id is None or not CookbookStore(self.db).is_owner("meal", recipe_id, user_id):
+            return False
+        self._conn().execute(
+            """INSERT INTO recipe_public_share_overrides
+                   (recipe_id, owner_user_id, sharing_choice, updated_at)
+               VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+               ON CONFLICT(recipe_id) DO UPDATE SET
+                 owner_user_id = excluded.owner_user_id,
+                 sharing_choice = excluded.sharing_choice,
+                 updated_at = CURRENT_TIMESTAMP""",
+            (recipe_id, user_id, choice),
+        )
+        self.db._commit()
+        return True
+
+    def _choices(self, recipe_id, user_id):
+        preference = self._conn().execute(
+            """SELECT cookbook_default, disclosure_version
+               FROM recipe_public_share_preferences WHERE owner_user_id = ?""", (user_id,),
+        ).fetchone()
+        override = self._conn().execute(
+            """SELECT sharing_choice FROM recipe_public_share_overrides
+               WHERE recipe_id = ? AND owner_user_id = ?""", (recipe_id, user_id),
+        ).fetchone()
+        cookbook_default = (
+            preference["cookbook_default"]
+            if preference and preference["disclosure_version"] > 0 else "private"
+        )
+        recipe_choice = override["sharing_choice"] if override else "default"
+        enabled = recipe_choice == "unlisted" or (
+            recipe_choice == "default" and cookbook_default == "unlisted"
+        )
+        return cookbook_default, recipe_choice, enabled
 
     def preview(self, recipe_id, attribution="", user_id=None):
         """Build an unsaved preview, but only for the recipe's authenticated owner."""
@@ -154,6 +272,8 @@ class PublicRecipeShares:
         for match in STAT.finditer(text):
             times.setdefault("cook" if match.group(1).lower().startswith("cook") else "prep", match.group(2).strip())
         found_yield = YIELD.search(text)
+        if not str(row["ingredients"] or "").strip() or not str(row["instructions"] or "").strip():
+            return None
         return SharedRecipe(
             title=row["title"], ingredients=row["ingredients"], instructions=row["instructions"],
             yield_text=found_yield.group(1) if found_yield else "",
@@ -161,23 +281,94 @@ class PublicRecipeShares:
         )
 
     def publish(self, recipe_id, attribution="", user_id=None):
-        """Publish or replace a link, returning its bearer token exactly once."""
+        """Compatibility action for the existing explicit Replace link control."""
+        return self.replace_link(recipe_id, attribution, user_id)
+
+    def _create_or_recover(self, recipe_id, attribution="", user_id=None):
+        """Create or recover one stable link without changing its frozen snapshot."""
         user_id = get_current_user_id() if user_id is None else user_id
         snapshot = self.preview(recipe_id, attribution, user_id)
         if snapshot is None:
             return None
+        existing = self._conn().execute(
+            """SELECT token_hash, encrypted_token FROM recipe_public_shares
+               WHERE recipe_id = ? AND owner_user_id = ?""", (recipe_id, user_id),
+        ).fetchone()
+        if existing:
+            token = self._decrypt_token(existing["encrypted_token"])
+            if token and secrets.compare_digest(self._token_hash(token), existing["token_hash"]):
+                return token
+            return None  # Legacy or damaged encrypted material must never rotate implicitly.
         token = secrets.token_urlsafe(32)
+        encrypted_token = self._encrypt_token(token)
+        if encrypted_token is None:
+            return None
         self._conn().execute(
             """INSERT INTO recipe_public_shares
-                   (recipe_id, owner_user_id, token_hash, snapshot_json, revoked_at)
-               VALUES (?, ?, ?, ?, NULL)
+                   (recipe_id, owner_user_id, token_hash, encrypted_token, snapshot_json,
+                    snapshot_updated_at, revoked_at)
+               VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, NULL)""",
+            (recipe_id, user_id, self._token_hash(token), encrypted_token,
+             json.dumps(asdict(snapshot), sort_keys=True)),
+        )
+        self.db._commit()
+        return token
+
+    def update_snapshot(self, recipe_id, attribution="", user_id=None):
+        user_id = get_current_user_id() if user_id is None else user_id
+        snapshot = self.preview(recipe_id, attribution, user_id)
+        if snapshot is None:
+            return False
+        cursor = self._conn().execute(
+            """UPDATE recipe_public_shares
+               SET snapshot_json = ?, snapshot_updated_at = CURRENT_TIMESTAMP
+               WHERE recipe_id = ? AND owner_user_id = ? AND encrypted_token IS NOT NULL""",
+            (json.dumps(asdict(snapshot), sort_keys=True), recipe_id, user_id),
+        )
+        self.db._commit()
+        return cursor.rowcount == 1
+
+    def enable(self, recipe_id, attribution="", user_id=None):
+        """Create lazily when policy permits, or re-enable the recoverable stable link."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None or not CookbookStore(self.db).is_owner("meal", recipe_id, user_id):
+            return None
+        _, _, enabled = self._choices(recipe_id, user_id)
+        if not enabled:
+            return None
+        token = self._create_or_recover(recipe_id, attribution, user_id)
+        if token is None:
+            return None
+        self._conn().execute(
+            """UPDATE recipe_public_shares SET revoked_at = NULL
+               WHERE recipe_id = ? AND owner_user_id = ?""", (recipe_id, user_id),
+        )
+        self.db._commit()
+        return token
+
+    def replace_link(self, recipe_id, attribution="", user_id=None):
+        """Intentionally invalidate any old URL and create a new recoverable token."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        snapshot = self.preview(recipe_id, attribution, user_id)
+        if snapshot is None or self._fernet() is None:
+            return None
+        token = secrets.token_urlsafe(32)
+        encrypted_token = self._encrypt_token(token)
+        self._conn().execute(
+            """INSERT INTO recipe_public_shares
+                   (recipe_id, owner_user_id, token_hash, encrypted_token, snapshot_json,
+                    snapshot_updated_at, created_at, revoked_at)
+               VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, NULL)
                ON CONFLICT(recipe_id) DO UPDATE SET
-                   owner_user_id = excluded.owner_user_id,
-                   token_hash = excluded.token_hash,
-                   snapshot_json = excluded.snapshot_json,
-                   created_at = CURRENT_TIMESTAMP,
-                   revoked_at = NULL""",
-            (recipe_id, user_id, self._token_hash(token), json.dumps(asdict(snapshot), sort_keys=True)),
+                 owner_user_id = excluded.owner_user_id,
+                 token_hash = excluded.token_hash,
+                 encrypted_token = excluded.encrypted_token,
+                 snapshot_json = excluded.snapshot_json,
+                 snapshot_updated_at = CURRENT_TIMESTAMP,
+                 created_at = CURRENT_TIMESTAMP,
+                 revoked_at = NULL""",
+            (recipe_id, user_id, self._token_hash(token), encrypted_token,
+             json.dumps(asdict(snapshot), sort_keys=True)),
         )
         self.db._commit()
         return token
@@ -205,6 +396,26 @@ class PublicRecipeShares:
             (recipe_id, user_id),
         ).fetchone()
         return SharedRecipe.from_json(row["snapshot_json"]) if row else None
+
+    def owner_state(self, recipe_id, user_id=None):
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None or not CookbookStore(self.db).is_owner("meal", recipe_id, user_id):
+            return None
+        cookbook_default, recipe_choice, enabled = self._choices(recipe_id, user_id)
+        eligible = self.preview(recipe_id, user_id=user_id) is not None
+        row = self._conn().execute(
+            """SELECT token_hash, encrypted_token, revoked_at FROM recipe_public_shares
+               WHERE recipe_id = ? AND owner_user_id = ?""", (recipe_id, user_id),
+        ).fetchone()
+        token = self._decrypt_token(row["encrypted_token"]) if row else None
+        if row and token and not secrets.compare_digest(self._token_hash(token), row["token_hash"]):
+            token = None
+        return OwnerShareState(
+            eligible=eligible, enabled_by_policy=eligible and enabled, has_share=bool(row),
+            active=bool(row and row["revoked_at"] is None),
+            legacy=bool(row and token is None), token=token,
+            cookbook_default=cookbook_default, recipe_choice=recipe_choice,
+        )
 
     def lookup(self, token):
         """Resolve only a live bearer token; IDs, guesses, replaced links and revoked links fail alike."""
