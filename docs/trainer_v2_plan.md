@@ -32,5 +32,10 @@ passed to an AI explanation; Strava-derived activity evidence stays out.
    recommendations with actual decisions and corrections. Keep provisional scores labelled and do not broaden use
    until disagreement, missing-data and source-rights checks pass.
 
+Studio #296 adds three general-product phases to the completed pilot: `rolling_load` provides a history-anchored
+two-to-four-week summary with periodized, profile-specific key workouts; `readiness` provides deterministic feel,
+structured pain and cross-training adjustments; and `independent_reviews` provides isolated, revocable coach
+threads for a self-coached block. Restricted Strava evidence is never a planner input.
+
 Each later phase gets its own small pull request. The existing Trainer plan, coach consent, source permissions,
 stimulus-v1 and capstone constraints remain authoritative.

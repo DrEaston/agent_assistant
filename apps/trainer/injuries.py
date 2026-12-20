@@ -153,10 +153,11 @@ def _structured_fields(text, **hints):
         if re.search(pattern, lowered):
             fields["context"] = context
             break
-    severity = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:/|out of\s+)(10)\b", lowered)
+    severity = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:/\s*10|out of\s+(?:10|ten))\b", lowered)
     if severity:
-        fields.update(severity=float(severity.group(1)), severity_min=0, severity_max=10,
-                      severity_unit="rating")
+        rating = float(severity.group(1))
+        if 0 <= rating <= 10:
+            fields.update(severity=rating, severity_min=0, severity_max=10, severity_unit="rating")
     for key, value in hints.items():
         if value not in (None, "", "unknown"):
             fields[key] = value

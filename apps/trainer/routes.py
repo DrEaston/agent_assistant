@@ -567,12 +567,20 @@ def multiweek_page():
 def multiweek_preview(goal: str = Form(...), start: str = Form(...), race_date: str = Form(""),
                       baseline_miles: str = Form("0"), available_days: list[str] = Form(...),
                       minutes_per_day: str = Form("60"), block: str = Form("base"),
-                      mode: str = Form("self_coached"), constraints: str = Form("")):
+                      mode: str = Form("self_coached"), constraints: str = Form(""),
+                      profile: str = Form("general"), weeks: str = Form("4"),
+                      threshold_minutes: str = Form("0"), speed_points: str = Form("0"),
+                      safe_speed_limit: str = Form("0"), near_sprint_limit: str = Form("0"),
+                      threshold_pace: str = Form("")):
     settings = store().settings()
     draft = _guard(multiweek.draft, start=start, goal=goal, race_date=race_date,
                    baseline_miles=baseline_miles, available_days=available_days,
                    minutes_per_day=minutes_per_day, block=block, mode=mode,
-                   constraints=constraints, settings=settings)
+                   constraints=constraints, settings=settings, profile=profile, weeks=weeks,
+                   trailing_4=baseline_miles, trailing_12=baseline_miles,
+                   threshold_minutes=threshold_minutes, speed_points=speed_points,
+                   safe_speed_limit=safe_speed_limit, near_sprint_limit=near_sprint_limit,
+                   threshold_pace=threshold_pace)
     return render("trainer_multiweek.html", title="Review training block", current=BASE + "/plan",
                   page_url=BASE + "/plan", draft=draft, draft_json=multiweek.serialize(draft),
                   settings=settings, start=start, days=plan.DAYS, blocks=multiweek.BLOCKS,
@@ -595,6 +603,22 @@ def multiweek_accept(draft_json: str = Form(...)):
             s.add_session(session["day"], session["kind"], session["title"], session.get("miles"),
                           session.get("slot", ""), session.get("details", ""), session.get("strides", 0))
     return back(f"{BASE}?week={draft['weeks'][0]['start']}")
+
+
+@router.post(BASE + "/plan/adjust")
+def multiweek_adjust(draft_json: str = Form(...), week_index: int = Form(...),
+                     readiness: str = Form("fresh"), pain_rating: str = Form(""),
+                     swap_impact: str = Form("")):
+    draft = _guard(multiweek.deserialize, draft_json)
+    if week_index < 0 or week_index >= len(draft["weeks"]):
+        raise HTTPException(status_code=400, detail="Choose a week in this draft.")
+    draft["weeks"][week_index] = _guard(multiweek.adjust_week, draft["weeks"][week_index], readiness,
+                                         pain_rating, bool(swap_impact))
+    updated = multiweek.serialize(draft)
+    return render("trainer_multiweek.html", title="Adjusted training block", current=BASE + "/plan",
+                  page_url=BASE + "/plan", draft=draft, draft_json=updated, settings=store().settings(),
+                  start=draft["weeks"][0]["start"], days=plan.DAYS, blocks=multiweek.BLOCKS,
+                  conflicts=multiweek.conflicts(draft, store()), decisions=[])
 
 
 @router.post(BASE + "/plan/review")
