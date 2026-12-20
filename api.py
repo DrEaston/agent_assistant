@@ -78,6 +78,18 @@ import tempfile
 app = FastAPI(title="Project Agent API", version="1.0")
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
+
+class CachedStaticFiles(StaticFiles):
+    """Cache content-addressed UI assets permanently and other UI assets briefly."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        query = dict(parse_qsl(scope.get("query_string", b"").decode("latin-1"), keep_blank_values=True))
+        response.headers["Cache-Control"] = (
+            "public, max-age=31536000, immutable" if query.get("v") else "public, max-age=3600"
+        )
+        return response
+
 # Setup templates
 templates_dir = Path(__file__).parent / "templates"
 templates_dir.mkdir(exist_ok=True)
@@ -131,7 +143,7 @@ def uploaded_file(rel_path: str):
         },
     )
 # Shared design system (core/ui). Public, so the login page can use it too.
-app.mount(core_ui.STATIC_URL, StaticFiles(directory=str(core_ui.STATIC_DIR)), name="ui-static")
+app.mount(core_ui.STATIC_URL, CachedStaticFiles(directory=str(core_ui.STATIC_DIR)), name="ui-static")
 recipe_ocr_service = RecipeOCRService(uploads_dir, cloud_persistence.ensure_upload_local)
 
 # The database. On Cloud Run it's loaded on the first request, not at startup: during a deploy the new version starts
