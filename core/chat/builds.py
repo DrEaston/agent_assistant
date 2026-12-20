@@ -3166,11 +3166,17 @@ class Builds:
 
         # One build can be reclaimed by another slot. Each durable lease becomes its own bar.
         expanded_rows = []
+        attempts_by_build = {}
+        build_ids = [int(raw["id"]) for raw in rows]
+        for start in range(0, len(build_ids), 500):  # one query per 500 builds, well under SQLite's variable limit
+            chunk = build_ids[start:start + 500]
+            for attempt_row in self._conn().execute(
+                    "SELECT id,build_id,worker_id,provider,started_at,ended_at FROM dieter_build_executions "
+                    f"WHERE build_id IN ({','.join('?' * len(chunk))}) ORDER BY id", chunk).fetchall():
+                attempts_by_build.setdefault(int(attempt_row["build_id"]), []).append(attempt_row)
         for raw in rows:
             original = dict(raw)
-            attempts = self._conn().execute(
-                "SELECT id,worker_id,provider,started_at,ended_at FROM dieter_build_executions "
-                "WHERE build_id=? ORDER BY id", (original["id"],)).fetchall()
+            attempts = attempts_by_build.get(int(original["id"]), [])
             if not attempts:
                 expanded_rows.append(original)
                 continue
@@ -3456,14 +3462,26 @@ class Builds:
             return changed
         conn = self._conn()
         now = time.time()
-        rows = conn.execute("SELECT id, pull_request, work_id FROM dieter_chat_builds WHERE user_id = ? AND "
+        rows = conn.execute("SELECT id, pull_request, work_id, github_pr, github_pr_state, github_merge_sha, status, "
+                            "recovery_disposition FROM dieter_chat_builds WHERE user_id = ? AND "
                             "created_at >= ?", (int(user_id), since or now - 7 * 86400)).fetchall()
+        work_prs = {r["id"]: int(r["pull_request"] or 0) for r in conn.execute(
+            "SELECT id, pull_request FROM dieter_build_work WHERE user_id = ?", (int(user_id),)).fetchall()}
         changed = 0
         for row in rows:
             pull = by_branch.get(int(row["id"])) or by_number.get(int(row["pull_request"] or 0))
             if not pull:
                 continue
             number = int(pull["number"])
+            state = pull.get("state") or ""
+            merge_sha = pull.get("merge_sha") or ""
+            disposition = ("completed_elsewhere" if state == "merged" and row["status"] in ("failed", "stopped")
+                           else row["recovery_disposition"])
+            if (row["github_pr"] == number and (row["github_pr_state"] or "") == state
+                    and (row["github_merge_sha"] or "") == merge_sha and row["pull_request"] == number
+                    and disposition == row["recovery_disposition"]
+                    and (not row["work_id"] or work_prs.get(row["work_id"]) == number)):
+                continue  # GitHub says what we already hold: no write, no commit (Studio #301)
             conn.execute("UPDATE dieter_chat_builds SET github_pr = ?, github_pr_state = ?, github_merge_sha = ?, "
                          "github_checked_at = ?, pull_request = ?, recovery_disposition = CASE "
                          "WHEN ?='merged' AND status IN ('failed','stopped') THEN 'completed_elsewhere' "
@@ -3954,57 +3972,77 @@ def parse_reply(text):
     return {"reply": str(text or "")}
 
 
-_PR_CACHE = {"at": 0.0, "items": []}
+_PR_CACHE = {"at": 0.0, "items": [], "lock": threading.Lock()}
+_ALL_PR_CACHE = {"at": 0.0, "items": [], "lock": threading.Lock()}
+_PR_FIRST_FETCH_TIMEOUT = 5
+
+
+def _cached_github_list(cache, ttl, now, fetch):
+    """Stale-while-revalidate for the GitHub pull request lists (Studio #301). Fresh: the cached list. Expired but
+    something is cached: return it at once and refresh on one background thread (a lock per list keeps polls from stacking
+    up GitHub calls; a failed refresh keeps the old list). Nothing cached yet: fetch here, so the first answer is real."""
+    if now - cache["at"] < ttl:
+        return list(cache["items"])
+    if not cache["items"]:
+        items = fetch()
+        cache.update(at=now, items=items or [])
+        return list(cache["items"])
+    stale = list(cache["items"])
+
+    def refresh():
+        if not cache["lock"].acquire(blocking=False):
+            return
+        try:
+            items = fetch()
+            cache.update(at=time.time(), items=cache["items"] if items is None else items)
+        except Exception as exc:
+            print(f"Warning: couldn't refresh pull requests: {exc!r}")
+        finally:
+            cache["lock"].release()
+
+    if not cache["lock"].locked():
+        threading.Thread(target=refresh, daemon=True, name="github-pr-refresh").start()
+    return stale
+
+
+def _fetch_github_pulls(params, shape, what):
+    """One GitHub pulls call: the shaped list, or None when GitHub can't say (no token, an error, a non-200)."""
+    if not (os.getenv("DIETER_GITHUB_TOKEN") or "").strip():
+        return None
+    import httpx
+
+    try:
+        r = httpx.get(f"https://api.github.com/repos/{REPO}/pulls", params=params, headers=_github_headers(),
+                      timeout=_PR_FIRST_FETCH_TIMEOUT)
+        if r.status_code == 200:
+            return [shape(p) for p in r.json()]
+    except Exception as exc:
+        print(f"Warning: couldn't list {what}: {exc!r}")
+    return None
 
 
 def all_pull_requests(now=None, ttl=120):
     """Recent pull requests in any state, from GitHub (cached): [{number, state, branch, merge_sha}], where state is
-    open, merged or closed. [] when GitHub can't say (Studio #215)."""
-    now = now or time.time()
-    if now - _ALL_PR_CACHE["at"] < ttl:
-        return list(_ALL_PR_CACHE["items"])
-    items = []
-    if (os.getenv("DIETER_GITHUB_TOKEN") or "").strip():
-        import httpx
-
-        try:
-            r = httpx.get(f"https://api.github.com/repos/{REPO}/pulls", timeout=10, headers=_github_headers(),
-                          params={"state": "all", "sort": "updated", "direction": "desc", "per_page": 100})
-            if r.status_code == 200:
-                items = [{"number": p["number"], "branch": str((p.get("head") or {}).get("ref") or ""),
-                          "state": "merged" if p.get("merged_at") else ("open" if p.get("state") == "open" else "closed"),
-                          "merge_sha": str(p.get("merge_commit_sha") or "") if p.get("merged_at") else ""}
-                         for p in r.json()]
-        except Exception as exc:
-            print(f"Warning: couldn't list pull requests: {exc!r}")
-    _ALL_PR_CACHE.update(at=now, items=items)
-    return list(items)
-
-
-_ALL_PR_CACHE = {"at": 0.0, "items": []}
+    open, merged or closed. [] when GitHub can't say (Studio #215). Expired lists come back at once and refresh in
+    the background (Studio #301)."""
+    return _cached_github_list(
+        _ALL_PR_CACHE, ttl, now or time.time(),
+        lambda: _fetch_github_pulls(
+            {"state": "all", "sort": "updated", "direction": "desc", "per_page": 100},
+            lambda p: {"number": p["number"], "branch": str((p.get("head") or {}).get("ref") or ""),
+                       "state": "merged" if p.get("merged_at") else ("open" if p.get("state") == "open" else "closed"),
+                       "merge_sha": str(p.get("merge_commit_sha") or "") if p.get("merged_at") else ""},
+            "pull requests"))
 
 
 def open_pull_requests(now=None, ttl=60):
     """Every open pull request in the repository, from GitHub (cached about a minute): [{number, title, url, draft}].
-    [] when GitHub can't say (no token, or the token can't read pull requests): the Now screen just leaves it out."""
-    import time
-
-    now = now or time.time()
-    if now - _PR_CACHE["at"] < ttl:
-        return list(_PR_CACHE["items"])
-    items = []
-    if (os.getenv("DIETER_GITHUB_TOKEN") or "").strip():
-        import httpx
-
-        try:
-            r = httpx.get(f"https://api.github.com/repos/{REPO}/pulls", params={"state": "open", "per_page": 30}, timeout=10,
-                          headers={"Authorization": f"Bearer {os.getenv('DIETER_GITHUB_TOKEN', '').strip()}",
-                                   "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
-            if r.status_code == 200:
-                items = [{"number": p["number"], "title": str(p.get("title") or "")[:140], "url": p.get("html_url") or "",
-                          "draft": bool(p.get("draft")), "branch": str((p.get("head") or {}).get("ref") or "")}
-                         for p in r.json()]
-        except Exception as exc:
-            print(f"Warning: couldn't list open pull requests: {exc!r}")
-    _PR_CACHE.update(at=now, items=items)
-    return list(items)
+    [] when GitHub can't say (no token, or the token can't read pull requests): the Now screen just leaves it out.
+    Expired lists come back at once and refresh in the background (Studio #301)."""
+    return _cached_github_list(
+        _PR_CACHE, ttl, now or time.time(),
+        lambda: _fetch_github_pulls(
+            {"state": "open", "per_page": 30},
+            lambda p: {"number": p["number"], "title": str(p.get("title") or "")[:140], "url": p.get("html_url") or "",
+                       "draft": bool(p.get("draft")), "branch": str((p.get("head") or {}).get("ref") or "")},
+            "open pull requests"))
