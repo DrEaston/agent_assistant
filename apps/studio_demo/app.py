@@ -9,18 +9,20 @@ from fastapi.templating import Jinja2Templates
 
 from .adapters import RecordingAdapters
 from .store import DemoStore, initialize, seed
+from .policy import WorkspaceContext
 
 PACKAGE = Path(__file__).parent
 
 
-def create_app(database_path: str | Path, workspace_id: int = 1, seed_demo: bool = False) -> FastAPI:
+def create_app(database_path: str | Path, workspace_id: int = 1, seed_demo: bool = False,
+               actor_id: str = "sample-owner") -> FastAPI:
     """Compose only local Studio routes, bound to exactly one workspace."""
     database_path = Path(database_path)
     if seed_demo:
         seed(database_path)
     else:
         initialize(database_path)
-    store = DemoStore(database_path, workspace_id)
+    store = DemoStore(database_path, WorkspaceContext(actor_id, workspace_id))
     adapters = RecordingAdapters()
     templates = Jinja2Templates(directory=str(PACKAGE / "templates"))
     app = FastAPI(title="Standalone Studio demo", docs_url=None, redoc_url=None, openapi_url=None)
