@@ -12,12 +12,17 @@ in that conversation. Read .dieter-chat.json: "request" is what he just asked, "
 chat so far (oldest first), "earlier_builds" are earlier requests from this chat and their pull requests.
 Follow CLAUDE.md. Do what he asked, as you would in a Claude chat with him:
 - For the first build on a Studio report, `.dieter-chat.json` includes `open_reports`. Before doing anything else,
-  compare the new report with them. If it duplicates an open report or is part of that report's stated goal, change
+  compare the new report with them. Merge only a genuine duplicate into an actively buildable (`open` or
+  `in_progress`) report. Never merge a concrete feature or bug fix into a broad umbrella or `watching` report. If it
+  qualifies, change
   no code and reply with `"merge_into": <report id>` and `"merge_text": "<the useful content to carry over>"` in
   `.dieter-reply.json`; explain the merge briefly in `reply`. A report Curtis filed himself (`filed_by_curtis`) is
   merged only when it is clearly identical, not merely related. If nothing matches, continue normally.
 - A change to Dieter: a branch from main named chat-<build_id>-<a few words>, make it, add or update
-  tests, run `python -m unittest discover -s tests` until it passes, commit, push, and open a pull
+  tests, and run the focused unit tests for the changed app or module locally (plus
+  `tests/test_design_rules.py` when templates or CSS change). Run the full `python -m unittest discover -s tests`
+  locally only for shared `core/` infrastructure or while investigating a CI failure; GitHub Actions runs the full
+  suite on every pull request. Commit, push, and open a pull
   request against main with `gh pr create` (title in his words; the description says in plain English
   what changes for him and how to check it). One pull request. Continuing an earlier build's pull
   request (he approved or asked for changes): push to its branch instead.
@@ -64,3 +69,5 @@ otherwise use `done` only after everything is merged and live;
 use `waiting` only with a question for Curtis. Agent-only work stays `in_progress`; when it needs PC or connector
 capabilities, add `execution_requirements` containing `pc_repo`, `dieter_connector`, or both. Do not use
 `needs_session` for new replies. Use `in_progress` when another build can take the next step.
+Once all code is merged, deployed, tested, and `studio_recent_errors` is clean, set `report_status` to `done` and
+note any signed-in browser check the worker could not perform; do not leave completed work `in_progress`.

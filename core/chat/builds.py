@@ -78,7 +78,8 @@ PROGRESS_STALE_SECONDS = 20 * 60  # a live worker cannot hold a slot forever wit
 NARRATION_STALE_SECONDS = 90 * 60  # even a live worker must occasionally say what it is doing (#254 g)
 IDLE_PER_DAY = 100  # builds the picker starts by itself in a day, across everything (Studio #69; 100 from Dec 6, his call)
 IDLE_PER_PROJECT_DAY = 6  # doubled Dec 6, his call
-REPORT_PER_DAY = 2  # hard daily circuit breaker per report so no bug can burn credits in a loop
+REPORT_PER_DAY = 2  # non-progress runs; successful merged steps do not consume this loop budget
+REPORT_MAX_PER_DAY = 10  # hard ceiling even when every step is making progress
 PAUSE_DEFAULT, PAUSE_MAX = 3600, 8 * 86400  # when the plan limit's reset time is unknown, or absurd
 PICKER_ZONE = "America/Phoenix"
 CODEX_ALIVE = 300  # a Codex worker that checked in this recently counts as running (docs/codex_fallback_plan.md)
@@ -2681,6 +2682,25 @@ class Builds:
             "AND b.created_at > ? AND COALESCE(b.pull_request, w.pull_request) IS NULL "
             "AND COALESCE(w.branch, '') = ''", (int(project_id), time.time() - 3600)).fetchone()["n"]
 
+    def _latest_idle_project_without_work(self, project_id):
+        """Latest idle reply with neither a branch nor PR, including replies that did not set nothing_built."""
+        row = self._conn().execute(
+            "SELECT b.* FROM dieter_chat_builds b LEFT JOIN dieter_build_work w ON w.id = b.work_id "
+            "WHERE b.project_id = ? AND b.idle = 1 AND b.status = 'replied' "
+            "AND b.created_at > ? AND COALESCE(b.pull_request, w.pull_request) IS NULL "
+            "AND COALESCE(w.branch, '') = '' ORDER BY b.id DESC LIMIT 1",
+            (int(project_id), time.time() - 86400)).fetchone()
+        return dict(row) if row else None
+
+    def _report_non_progress_count(self, report_id):
+        empty = ", ".join("?" for _ in EMPTY_OUTCOMES)
+        return self._conn().execute(
+            f"SELECT count(*) AS n FROM dieter_chat_builds WHERE report_id = ? AND created_at > ? "
+            "AND plan_limit = 0 AND (status IN ('failed', 'stopped') OR nothing_built = 1 "
+            f"OR outcome IN ({empty}) OR (status = 'replied' AND COALESCE(github_pr_state, '') != 'merged' "
+            "AND COALESCE(github_merge_sha, '') = ''))",
+            (int(report_id), time.time() - 86400, *EMPTY_OUTCOMES)).fetchone()["n"]
+
     def report_eligible(self, report_id):
         """The picker may start this report: report_wait_reason has nothing holding it (Studio #219)."""
         return not self.report_wait_reason(report_id)
@@ -2718,8 +2738,10 @@ class Builds:
 
         if self.failed_twice(report_id=report_id):
             return "its last two builds failed; it waits until you look at it"
-        if self._count("report_id = ?", (int(report_id),)) >= REPORT_PER_DAY:
-            return f"built {REPORT_PER_DAY} times today; it waits until tomorrow"
+        if self._count("report_id = ?", (int(report_id),)) >= REPORT_MAX_PER_DAY:
+            return f"built {REPORT_MAX_PER_DAY} times today; it reached the hard safety ceiling until tomorrow"
+        if self._report_non_progress_count(report_id) >= REPORT_PER_DAY:
+            return f"had {REPORT_PER_DAY} non-progress builds today; it waits until tomorrow"
         last = self._latest_for("report_id", report_id)
         if self._recent_empty("report_id", report_id) >= EMPTY_PER_HOUR:
             return "two runs this hour found nothing to build; it waits an hour"
@@ -2874,6 +2896,9 @@ class Builds:
             return False
         if self._recent_without_work(project_id) >= EMPTY_PER_HOUR:
             return False  # two finished runs this hour left no branch or pull request: wait (Studio #211)
+        no_work = self._latest_idle_project_without_work(project_id)
+        if no_work and no_work.get("project_state") == self.project_state(project_id):
+            return False  # one no-code reply cools down for 24h unless the project's state changes
         if (last and last["status"] == "replied" and last.get("nothing_built")
                 and last.get("project_state") == self.project_state(project_id)):
             return False
@@ -2897,8 +2922,11 @@ class Builds:
 
     def remember_project_state(self, build_id):
         build = self._row(build_id)
-        if build and build.get("project_id") and build.get("nothing_built"):
-            self._set(build_id, project_state=self.project_state(build["project_id"]))
+        if build and build.get("project_id") and build.get("status") == "replied":
+            work = self._conn().execute("SELECT branch, pull_request FROM dieter_build_work WHERE id = ?",
+                                        (build.get("work_id"),)).fetchone() if build.get("work_id") else None
+            if not build.get("pull_request") and not (work and (work["branch"] or work["pull_request"])):
+                self._set(build_id, project_state=self.project_state(build["project_id"]))
 
     def stuck(self, user_id):
         """Titles of the Studio reports and projects the picker skips until he looks: their last two builds failed."""
@@ -2990,7 +3018,7 @@ class Builds:
 
     # --- Chaining: a merged step starts the report's next one (docs/answer_restarts_plan.md, step 5) ---
 
-    CHAIN_PER_DAY = 2  # hard daily cap per report/project chain
+    CHAIN_PER_DAY = 8  # successful multi-phase reports may keep flowing; total report ceiling still applies
 
     def chain_sweep(self, user_id, next_step):
         """Look at finished report builds whose pull request has gone in. next_step(report_id) starts that report's
