@@ -529,6 +529,19 @@ def speed_math():
     return render("trainer_speed_math.html", title="The math", e=e, current=BASE, page_url=f"{BASE}/speed/how/math")
 
 
+@router.get(BASE + "/capstone/results")
+def capstone_results():
+    """Watch-derived warnings compared only with recorded next-morning outcomes."""
+    return render(
+        "trainer_capstone_results.html",
+        title="Capstone warning results",
+        rows=recovery.warning_outcomes(_state["db"], get_current_user_id()),
+        tabs=TABS,
+        current=BASE,
+        page_url=f"{BASE}/capstone/results",
+    )
+
+
 @router.get(BASE + "/speed/{monday}")
 def speed_week(monday: str):
     """One week's runs with their speed points, the week's total and its safe limit."""
