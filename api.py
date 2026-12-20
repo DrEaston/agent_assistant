@@ -5273,6 +5273,11 @@ def kitchen_welcome_page(error: str = ""):
     return kitchen_pages.welcome_page(record, error)
 
 
+@app.get("/apps/recipes/help")
+def kitchen_help_page():
+    return kitchen_pages.help_page(kitchen_contact())
+
+
 @app.post("/apps/recipes/welcome/consent")
 def kitchen_welcome_consent(privacy: str = Form(""), terms: str = Form("")):
     try:

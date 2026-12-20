@@ -3,8 +3,8 @@
 from datetime import datetime, timezone
 
 
-PRIVACY_VERSION = "2026-12-16"
-TERMS_VERSION = "2026-12-16-beta-v1"
+PRIVACY_VERSION = "2026-12-20"
+TERMS_VERSION = "2026-12-20-beta-v2"
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS kitchen_tester_consent (
     user_id INTEGER PRIMARY KEY,

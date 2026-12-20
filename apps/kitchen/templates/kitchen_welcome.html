@@ -8,6 +8,7 @@
   <section class="card stack">
     <h2>Kitchen beta</h2>
     <p>Kitchen keeps the recipes, photos, shopping lists and meal plans you add so the app can work for you.</p>
+    <p>AI features send only the Kitchen information needed for your request to an AI provider. Invited cooks can use up to 20 AI requests each Phoenix day unless their limit is changed.</p>
     {% if consent_error %}<p class="banner warn" role="alert">{{ consent_error }}</p>{% endif %}
     <form method="post" action="/apps/recipes/welcome/consent" class="stack">
       <label><input type="checkbox" name="privacy" value="yes" required> I accept the <a href="/kitchen/privacy">Kitchen privacy notice</a> ({{ privacy_version }}).</label>
