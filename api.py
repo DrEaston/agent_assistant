@@ -7486,9 +7486,9 @@ app.include_router(studio_routes.router)
 # SERVER STARTUP
 # ============================================================================
 
-# Outermost (added last): the database is loaded before anything else. Ordinary requests upload changed data before
-# answering so a replacement Cloud Run revision cannot restore a stale snapshot. Frequent runner polling is the one
-# exception: its bookkeeping is queued for the rate-limited backup and the shutdown hook flushes anything pending.
+# Outermost (added last): the database is loaded before anything else. User-facing mutations upload changed data
+# before answering so a replacement Cloud Run revision cannot restore a stale snapshot. Reads and frequent worker
+# bookkeeping use the rate-limited backup; the shutdown hook flushes anything still pending.
 @app.middleware("http")
 async def database_ready_and_saved(request: Request, call_next):
     try:
@@ -7496,21 +7496,36 @@ async def database_ready_and_saved(request: Request, call_next):
     except Exception as exc:
         print(f"Warning: database not ready - {exc}")
         return JSONResponse({"detail": "Dieter is starting up. Try again in a moment."}, status_code=503)
+    defer_upload = _defer_cloud_upload(request.method, request.url.path)
+    defer_token = cloud_persistence.set_deferred(defer_upload) \
+        if hasattr(cloud_persistence, "set_deferred") else None
+    changes_before = None
     try:
+        changes_before = db.connect().total_changes
         return await call_next(request)
     finally:
-        if cloud_persistence.enabled:
-            await run_in_threadpool(_save_changes, _is_runner_checkin(request.url.path))
+        try:
+            if cloud_persistence.enabled:
+                await run_in_threadpool(_save_changes, changes_before, defer_upload)
+        finally:
+            if defer_token is not None:
+                cloud_persistence.reset_deferred(defer_token)
 
 
-def _is_runner_checkin(path):
-    """The worker's frequent polling routes may use the ten-minute backup batch."""
-    return path == "/chat/api/codex/checkin" or (
-        path.startswith("/chat/api/runners/") and path.endswith("/claim")
-    )
+def _defer_cloud_upload(method, path):
+    """Reads and high-frequency worker bookkeeping may use the ten-minute backup batch."""
+    if method.upper() in {"GET", "HEAD", "OPTIONS"}:
+        return True
+    if path == "/chat/api/codex/checkin":
+        return True
+    if path.startswith("/chat/api/runners/") and path.rsplit("/", 1)[-1] in {"claim", "heartbeat"}:
+        return True
+    parts = path.strip("/").split("/")
+    return method.upper() == "POST" and len(parts) == 4 and parts[:3] == ["chat", "api", "builds"] \
+        and parts[3].isdigit()
 
 
-def _save_changes(defer_upload=False):
+def _save_changes(changes_before=None, defer_upload=False):
     """Upload the database if anything changed since the last look. Not every save goes through db._commit (which
     asks for a backup): app stores, the conversation log and background COROS/Strava catch-up commit the connection
     directly, and those changes were lost when Cloud Run restarted. SQLite's running count of changed rows catches
@@ -7519,7 +7534,8 @@ def _save_changes(defer_upload=False):
         total = db.connect().total_changes
     except Exception:
         total = None
-    if total is not None and total != _changes_saved["total"]:
+    request_changed = total is not None and changes_before is not None and total != changes_before
+    if total is not None and (request_changed or total != _changes_saved["total"]):
         cloud_persistence.schedule_backup()
         _changes_saved["total"] = total
     if not defer_upload:
