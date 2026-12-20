@@ -10,13 +10,14 @@ from fastapi.testclient import TestClient
 from apps.assistant import routes as assistant_routes
 from core import internal
 from core.chat import builds as chat_builds, routes as chat_routes
+from cloud_persistence import CloudStoragePersistence
 
 KEY = "test-internal-key-0123456789"
 
 
 class FakeStorage:
-    def __init__(self, fail=False):
-        self.enabled, self.fail, self.pending, self.events = True, fail, False, []
+    def __init__(self, fail=False, due=False):
+        self.enabled, self.fail, self.pending, self.due, self.events = True, fail, False, due, []
 
     def restore_database(self):
         self.events.append("restore")
@@ -33,6 +34,11 @@ class FakeStorage:
             self.events.append("save")
 
     def run_if_due(self):
+        self.events.append("due")
+        if self.pending and self.due:
+            self.pending = False
+            self.events.append("save")
+            return True
         return False
 
     def seed_if_empty(self):
@@ -70,7 +76,7 @@ class MainDatabaseReadyTests(unittest.TestCase):
     def test_loads_on_first_request_and_saves_changed_database(self):
         storage = self.cloud(FakeStorage())
         self.assertEqual(self.client.get("/login").status_code, 200)
-        self.assertEqual(storage.events, ["restore"])
+        self.assertEqual(storage.events, ["restore", "due"])
         self.assertIs(self.api.db.after_commit.__self__, storage)  # changes are tracked for upload
         self.client.get("/login")
         self.assertEqual(storage.events.count("restore"), 1)  # once per instance
@@ -81,7 +87,7 @@ class MainDatabaseReadyTests(unittest.TestCase):
         r = self.client.post("/internal/kitchen/lists", headers={internal.HEADER: internal.sign({"id": user_id})},
                              json={"title": "Persist", "lines": ["milk"]})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(storage.events, ["save"])
+        self.assertEqual(storage.events, ["due", "save"])
         self.assertFalse(storage.pending)  # safe for a replacement revision to restore immediately
 
     def test_studio_266_runner_checkins_use_the_rate_limited_backup(self):
@@ -94,6 +100,50 @@ class MainDatabaseReadyTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("save", storage.events)
         self.assertTrue(storage.pending)
+
+    def test_studio_304_get_never_flushes_an_unrelated_pending_backup(self):
+        storage = self.cloud(FakeStorage())
+        storage.pending = True
+        self.assertEqual(self.client.get("/login").status_code, 200)
+        self.assertEqual(storage.events, ["restore", "due"])
+        self.assertTrue(storage.pending)
+
+        storage.due = True
+        self.assertEqual(self.client.get("/login").status_code, 200)
+        self.assertEqual(storage.events[-2:], ["due", "save"])
+        self.assertFalse(storage.pending)
+
+    def test_studio_304_build_progress_defers_but_finish_flushes(self):
+        storage = self.cloud(FakeStorage())
+        fake_builds = mock.Mock()
+        fake_builds.fence.return_value = ""
+        fake_builds._row.return_value = {"model": "codex", "builder_lane": "codex"}
+        fake_builds.update.return_value = {"user_id": 1, "status": "working"}
+        with mock.patch.object(chat_builds, "token_ok", return_value=True), \
+                mock.patch.object(chat_routes, "builds", return_value=fake_builds):
+            storage.pending = True
+            response = self.client.post("/chat/api/builds/1", json={"progress": "working"})
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(storage.pending)
+            self.assertNotIn("save", storage.events)
+
+            response = self.client.post("/chat/api/runners/codex/finish/1", json={})
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(storage.pending)
+            self.assertIn("save", storage.events)
+
+    def test_studio_304_deferred_commit_cannot_take_the_immediate_upload_path(self):
+        storage = CloudStoragePersistence("bucket", "test.db", ".")
+        token = storage.set_deferred(True)
+        try:
+            with mock.patch.object(storage, "backup_database", return_value=True) as backup, \
+                    mock.patch("cloud_persistence.threading.Timer"):
+                storage.schedule_backup()
+                backup.assert_not_called()
+                self.assertIsNotNone(storage._pending_since)
+        finally:
+            storage.reset_deferred(token)
+        self.assertTrue(storage.save_pending())
 
     def test_a_failed_load_answers_try_again_and_never_uploads(self):
         storage = self.cloud(FakeStorage(fail=True))

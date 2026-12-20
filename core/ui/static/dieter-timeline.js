@@ -142,5 +142,7 @@
     catch (_) { status.textContent = "Build history is unavailable right now."; }
   }
   new ResizeObserver(() => draw()).observe(root);
-  load(); setInterval(load, 15000);
+  load();
+  setInterval(() => { if (!document.hidden) load(); }, 15000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
 })();

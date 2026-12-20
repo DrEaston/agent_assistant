@@ -381,6 +381,13 @@ class PreviewQuestionTests(unittest.TestCase):
 
 
 class TimelineSwipeTests(unittest.TestCase):
+    def test_studio_304_timeline_pauses_while_hidden_and_refreshes_when_visible(self):
+        from pathlib import Path
+        js = (Path(__file__).resolve().parents[1] / "core/ui/static/dieter-timeline.js").read_text()
+        self.assertIn('setInterval(() => { if (!document.hidden) load(); }, 15000)', js)
+        self.assertIn('document.addEventListener("visibilitychange"', js)
+        self.assertGreaterEqual(js.count("if (!document.hidden) load()"), 2)
+
     def test_dragging_right_shows_earlier_hours(self):
         # pan counts hours back from now, so a rightward drag (positive clientX change) must increase it.
         from pathlib import Path

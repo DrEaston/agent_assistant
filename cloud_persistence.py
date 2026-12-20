@@ -10,6 +10,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from contextvars import ContextVar
 from pathlib import Path
 
 
@@ -23,6 +24,7 @@ class CloudStoragePersistence:
         self._timer_lock = threading.Lock()
         self._timer = None
         self._pending_since = None
+        self._defer_immediate = ContextVar(f"defer_gcs_backup_{id(self)}", default=False)
         self._last_backup = float("-inf")  # never backed up: the first change uploads right away, however soon after boot
         self._client = None
         self._bucket = None
@@ -146,7 +148,8 @@ class CloudStoragePersistence:
             return
         now = time.monotonic()
         with self._timer_lock:
-            upload_now = self._timer is None and now - self._last_backup >= delay
+            upload_now = not self._defer_immediate.get() and self._timer is None \
+                and now - self._last_backup >= delay
             if not upload_now:
                 if self._pending_since is None:
                     self._pending_since = now
@@ -156,6 +159,13 @@ class CloudStoragePersistence:
                     self._timer.start()
         if upload_now:
             self._backup_now()
+
+    def set_deferred(self, deferred):
+        """Set request-local upload policy while commits run, including in FastAPI's worker thread."""
+        return self._defer_immediate.set(bool(deferred))
+
+    def reset_deferred(self, token):
+        self._defer_immediate.reset(token)
 
     def _backup_now(self):
         try:
@@ -186,8 +196,11 @@ class CloudStoragePersistence:
         return False
 
     def save_pending(self):
-        """Upload now if anything changed since the last upload. Called as each request finishes, so a change is in
-        Cloud Storage before the cook sees it saved (a later request may go to a different instance or version)."""
+        """Upload now if anything changed since the last upload.
+
+        The request middleware calls this for user-facing mutations, so their changes reach Cloud Storage before
+        the response. Reads and worker bookkeeping leave the pending upload to run_if_due() or flush().
+        """
         try:
             if self._take_pending():
                 self._backup_now()
