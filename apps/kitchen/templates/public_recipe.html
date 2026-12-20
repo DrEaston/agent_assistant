@@ -18,6 +18,7 @@
       </dl>
       {% endif %}
     </header>
+    <p><a class="button quiet" href="{{ page_url }}.pdf">Download PDF</a></p>
     <section aria-labelledby="ingredients-title">
       <h2 id="ingredients-title">Ingredients</h2>
       <ul class="recipe-steps-list">{% for line in recipe.ingredients.splitlines() if line.strip() %}<li>{{ line }}</li>{% endfor %}</ul>

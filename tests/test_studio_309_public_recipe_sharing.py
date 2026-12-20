@@ -6,6 +6,8 @@ from datetime import datetime, timedelta
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
+import fitz
+
 from apps.kitchen.cookbooks import CookbookStore
 from apps.kitchen.public_sharing import PublicRecipeShares
 from database import Database, reset_current_user_id, set_current_user_id
@@ -215,6 +217,63 @@ class Studio309PublicRecipeSharingTests(unittest.TestCase):
                 self.shares.revoke(self.recipe_id)
             revoked_response = client.get(f"/recipes/shared/{active}")
         for response in (guessed_response, replaced_response, revoked_response):
+            self.assertEqual(404, response.status_code)
+            self.assertEqual({"detail": "Recipe not found"}, response.json())
+
+    def test_public_pdf_matches_snapshot_and_wraps_across_pages(self):
+        import api
+
+        long_step = "Fold the synthetic dough gently and evenly. " * 140
+        with AsUser(self.owner):
+            self.db.update_recipe_complete_meal_edits(
+                self.recipe_id,
+                title="Synthetic sourdough / test",
+                ingredients_text="Yield: 2\n500 g flour\nPrep time: 30 minutes\n" + "10 g salt\n" * 80,
+                instructions_text="Cook time: 1 hour\n" + long_step,
+            )
+            token = self.shares.publish(self.recipe_id, "Synthetic Baker")
+        client = TestClient(api.app, follow_redirects=False)
+        with patch.object(api, "db", self.db):
+            page = client.get(f"/recipes/shared/{token}")
+            response = client.get(f"/recipes/shared/{token}.pdf")
+        self.assertEqual(200, response.status_code)
+        self.assertTrue(response.content.startswith(b"%PDF"))
+        self.assertEqual("application/pdf", response.headers["content-type"])
+        self.assertEqual('attachment; filename="synthetic-sourdough-test.pdf"', response.headers["content-disposition"])
+        self.assertIn(f'href="/recipes/shared/{token}.pdf"', page.text)
+        document = fitz.open(stream=response.content, filetype="pdf")
+        text = "\n".join(page.get_text() for page in document)
+        self.assertGreater(len(document), 1)
+        for expected in ("Synthetic sourdough / test", "Synthetic Baker", "Yield: 2", "Prep: 30 minutes",
+                         "Cook: 1 hour", "500 g flour", "10 g salt", "Fold the synthetic dough"):
+            self.assertIn(expected, text)
+        self.assertNotIn("Never publish this note", text)
+
+    def test_public_pdf_escapes_markup_and_fails_after_replace_or_revoke(self):
+        import api
+
+        with AsUser(self.owner):
+            self.db.update_recipe_complete_meal_edits(
+                self.recipe_id,
+                title="<script>synthetic</script>",
+                ingredients_text="<img src=x> flour",
+                instructions_text="<b>Fold</b>",
+            )
+            replaced = self.shares.publish(self.recipe_id, "<svg>Cook</svg>")
+            active = self.shares.publish(self.recipe_id, "Approved")
+        client = TestClient(api.app, follow_redirects=False)
+        with patch.object(api, "db", self.db):
+            old_pdf = client.get(f"/recipes/shared/{replaced}.pdf")
+            active_pdf = client.get(f"/recipes/shared/{active}.pdf")
+            with AsUser(self.owner):
+                self.shares.revoke(self.recipe_id)
+            revoked_pdf = client.get(f"/recipes/shared/{active}.pdf")
+        self.assertEqual(200, active_pdf.status_code)
+        extracted = "\n".join(page.get_text() for page in fitz.open(stream=active_pdf.content, filetype="pdf"))
+        self.assertIn("<script>synthetic</script>", extracted)
+        self.assertIn("<img src=x> flour", extracted)
+        self.assertIn("<b>Fold</b>", extracted)
+        for response in (old_pdf, revoked_pdf):
             self.assertEqual(404, response.status_code)
             self.assertEqual({"detail": "Recipe not found"}, response.json())
 

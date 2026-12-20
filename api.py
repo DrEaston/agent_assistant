@@ -13,7 +13,7 @@ load_dotenv()
 
 from fastapi import FastAPI, Request, Form, HTTPException, File, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from database import Database, set_current_user_id, reset_current_user_id, get_current_user_id
@@ -56,7 +56,7 @@ from apps.trainer.strava import (  # noqa: E402
 from apps.kitchen import data_rights as kitchen_data_rights, onboarding as kitchen_onboarding, pages as kitchen_pages
 from apps.kitchen.planner import store as kitchen_planner
 from apps.kitchen.cookbooks import CookbookStore
-from apps.kitchen.public_sharing import PublicRecipeShares
+from apps.kitchen.public_sharing import PublicRecipeShares, shared_recipe_pdf
 from apps.kitchen.taste import TasteStore
 from apps.launcher import today as today_page
 from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
@@ -881,7 +881,7 @@ async def load_authenticated_user(request: Request, call_next):
     nav_token = None
     try:
         shared_recipe = re.fullmatch(r"/thanksgiving/menu/\d+", path) and request.method in ("GET", "HEAD")
-        shared_recipe = shared_recipe or (re.fullmatch(r"/recipes/shared/[A-Za-z0-9_-]{32,128}", path)
+        shared_recipe = shared_recipe or (re.fullmatch(r"/recipes/shared/[A-Za-z0-9_-]{32,128}(?:\.pdf)?", path)
                                           and request.method in ("GET", "HEAD"))
         # Trainer's calendar feed: calendar apps can't sign in; the long secret in the link is the key.
         shared_recipe = shared_recipe or (re.fullmatch(r"/trainer-calendar/[A-Za-z0-9_-]{20,}\.ics", path)
@@ -6787,12 +6787,27 @@ def revoke_public_recipe(meal_id: int):
     return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}/public-share", status_code=303)
 
 
+@app.get("/recipes/shared/{token}.pdf")
+def public_recipe_pdf(token: str):
+    snapshot = PublicRecipeShares(db).lookup(token)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    safe_title = re.sub(r"[^A-Za-z0-9]+", "-", snapshot.title).strip("-").lower()[:60] or "recipe"
+    return Response(
+        shared_recipe_pdf(snapshot), media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_title}.pdf"',
+            "X-Robots-Tag": "noindex, nofollow, noarchive",
+        },
+    )
+
+
 @app.get("/recipes/shared/{token}")
 def public_recipe_page(token: str):
     snapshot = PublicRecipeShares(db).lookup(token)
     if snapshot is None:
         raise HTTPException(status_code=404, detail="Recipe not found")
-    return kitchen_pages.public_recipe_page(snapshot)
+    return kitchen_pages.public_recipe_page(snapshot, token)
 
 
 @app.post("/apps/recipes/meals/{meal_id}/cooking-note")

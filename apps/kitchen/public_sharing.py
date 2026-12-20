@@ -2,10 +2,14 @@
 
 from dataclasses import asdict, dataclass
 import hashlib
+import io
 import json
 import re
 import secrets
 import sqlite3
+import textwrap
+
+import fitz
 
 from database import get_current_user_id
 
@@ -32,6 +36,8 @@ STAT = re.compile(
 )
 YIELD = re.compile(r"\b(?:serves|servings?|yield|makes)\s*:?\s*(\d+(?:\s*-\s*\d+)?)\b", re.I)
 MAX_ATTRIBUTION = 200
+PDF_MARGIN = 54
+PDF_LINE_HEIGHT = 14
 
 
 @dataclass(frozen=True)
@@ -50,6 +56,61 @@ class SharedRecipe:
     def from_json(cls, value):
         data = json.loads(value)
         return cls(**{name: str(data.get(name) or "") for name in cls.__dataclass_fields__})
+
+
+def shared_recipe_pdf(recipe):
+    """Build a print-ready PDF using only the public SharedRecipe contract."""
+    document = fitz.open()
+    page = None
+    y = 0
+
+    def new_page():
+        nonlocal page, y
+        page = document.new_page(width=612, height=792)
+        y = PDF_MARGIN
+        page.insert_text((PDF_MARGIN, 30), "Deeter Kitchen - shared recipe", fontsize=8, color=(0.35, 0.35, 0.35))
+
+    def write_line(value, *, size=11, bold=False, indent=0, gap=0):
+        nonlocal y
+        value = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(value))
+        width = max(24, int((504 - indent) / (size * 0.52)))
+        lines = textwrap.wrap(value, width=width, replace_whitespace=False, drop_whitespace=True) or [""]
+        for line in lines:
+            if y + PDF_LINE_HEIGHT > 738:
+                new_page()
+            page.insert_text(
+                (PDF_MARGIN + indent, y), line, fontsize=size,
+                fontname="hebo" if bold else "helv", color=(0.08, 0.08, 0.08),
+            )
+            y += max(PDF_LINE_HEIGHT, size + 3)
+        y += gap
+
+    new_page()
+    write_line(recipe.title, size=20, bold=True, gap=5)
+    if recipe.attribution:
+        write_line(f"Shared by {recipe.attribution}", size=10, gap=5)
+    stats = []
+    if recipe.yield_text:
+        stats.append(f"Yield: {recipe.yield_text}")
+    if recipe.prep_time:
+        stats.append(f"Prep: {recipe.prep_time}")
+    if recipe.cook_time:
+        stats.append(f"Cook: {recipe.cook_time}")
+    if stats:
+        write_line("   |   ".join(stats), size=10, gap=12)
+    write_line("Ingredients", size=15, bold=True, gap=3)
+    for line in recipe.ingredients.splitlines():
+        if line.strip():
+            write_line(f"- {line.strip()}", indent=8)
+    y += 10
+    write_line("Steps", size=15, bold=True, gap=3)
+    for number, line in enumerate((line.strip() for line in recipe.instructions.splitlines() if line.strip()), 1):
+        write_line(f"{number}. {line}", indent=8, gap=2)
+
+    output = io.BytesIO()
+    document.save(output, garbage=4, deflate=True)
+    document.close()
+    return output.getvalue()
 
 
 class PublicRecipeShares:
