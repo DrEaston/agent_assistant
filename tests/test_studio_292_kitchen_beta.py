@@ -322,6 +322,64 @@ class Studio292KitchenOnboardingTests(unittest.TestCase):
             self.assertEqual(303, response.status_code)
             self.assertTrue(response.headers["location"].startswith("/login"))
 
+    def test_complete_synthetic_beta_journey(self):
+        membership = Invitations(self.db).list()["memberships"]
+        self.assertEqual(
+            ["kitchen"],
+            [row["app"] for row in membership if row["user_id"] == self.invitee],
+        )
+
+        accepted = self.client.post(
+            "/apps/recipes/welcome/consent",
+            data={"privacy": "yes", "terms": "yes"},
+            follow_redirects=False,
+        )
+        self.assertEqual("/apps/recipes", accepted.headers["location"])
+        empty = self.client.get("/apps/recipes")
+        self.assertIn("Start your cookbook", empty.text)
+        self.assertNotIn("Owner-only saffron stew", empty.text)
+        self.assertNotIn('href="/apps/assistant', empty.text)
+
+        user_token = set_current_user_id(self.invitee)
+        try:
+            self.db.create_saved_recipe_meal(
+                "Synthetic first soup", "lentils", "simmer", visibility="private"
+            )
+        finally:
+            reset_current_user_id(user_token)
+        cookbook = self.client.get("/apps/recipes/library")
+        self.assertIn("Synthetic first soup", cookbook.text)
+        self.assertNotIn("Owner-only saffron stew", cookbook.text)
+
+        with patch.dict(os.environ, {ai_usage.GLOBAL_LIMIT_ENV: "1000"}):
+            ai_usage.configure(self.db)
+            ai_usage.set_limit(self.invitee, 1)
+            user_token = set_current_user_id(self.invitee)
+            try:
+                ai_usage.check()
+                with self.assertRaisesRegex(ai_usage.DailyAILimitReached, "tomorrow"):
+                    ai_usage.check()
+            finally:
+                reset_current_user_id(user_token)
+                ai_usage.configure(None)
+
+        exported = self.client.get("/apps/recipes/data/export")
+        self.assertEqual(200, exported.status_code)
+        recipe_titles = [row["title"] for row in exported.json()["recipes"]]
+        self.assertEqual(["Synthetic first soup"], recipe_titles)
+
+        requested = self.client.post(
+            "/apps/recipes/data/removal-request",
+            data={"confirm": "remove-my-kitchen-data"},
+            follow_redirects=False,
+        )
+        self.assertEqual(303, requested.status_code)
+        pending = self.db.connect().execute(
+            "SELECT state FROM kitchen_removal_requests WHERE user_id=?", (self.invitee,)
+        ).fetchone()
+        self.assertEqual("pending", pending["state"])
+        self.assertIsNotNone(self.db.get_recipe_complete_meal(self.owner_recipe))
+
 
 if __name__ == "__main__":
     unittest.main()
