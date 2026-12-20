@@ -3,10 +3,12 @@
 import json
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest import mock
 
-from apps.trainer import routes, speed, sprint_load, strava
+from apps.trainer import recovery, routes, speed, sprint_load, strava
+from core.notify.store import NotifyStore
 from database import Database
 from tests.test_studio_189 import BESTS, EASY, STRIDES, packed
 
@@ -65,6 +67,29 @@ class Studio256SprintLoadClockTests(unittest.TestCase):
     def test_studio_256_a_scoring_failure_never_stops_the_clock(self):
         with mock.patch.object(routes.sprint_load, "refresh", side_effect=RuntimeError("boom")):
             self.assertIsNone(routes.score_sprint_load(self.user))
+
+    def test_studio_256_warning_waits_until_next_morning_then_asks_once(self):
+        self.add("warned", "2026-12-19", STRIDES)
+        sprint_load.ensure(self.db)
+        self.db.connect().execute(
+            "INSERT OR REPLACE INTO tr_sprint_load_v1 "
+            "(user_id, external_id, day, version, recovery_warning) VALUES (?, ?, ?, ?, 1)",
+            (self.user, "warned", "2026-12-19", sprint_load.VERSION))
+        self.db._commit()
+        run = {"id": "warned", "day": "2026-12-19", "summary": "hard run", "points": 40,
+               "efforts": [], "end": None, "workout_id": None}
+        notify = NotifyStore(self.db)
+        with mock.patch.object(recovery.speed, "recent", return_value=[run]), \
+                mock.patch.object(recovery, "has_active_injury", return_value=False), \
+                mock.patch.object(recovery.sessions, "aliases", return_value={}), \
+                mock.patch.object(recovery.sessions, "session_of", return_value=None):
+            self.assertIsNone(recovery.check(self.db, notify, self.user, today=date(2026, 12, 19), now=1))
+            question = recovery.check(self.db, notify, self.user, today=date(2026, 12, 20), now=2)
+            self.assertEqual(question, "How are you feeling this morning after yesterday's run? "
+                                       "A one-line or voice note is enough.")
+            self.assertIsNone(recovery.check(self.db, notify, self.user, today=date(2026, 12, 20), now=3))
+        row = recovery.open_checkin(self.db, self.user)
+        self.assertEqual((row["trigger"], json.loads(row["run_ids"])), ("recovery_warning", ["warned"]))
 
 
 if __name__ == "__main__":
