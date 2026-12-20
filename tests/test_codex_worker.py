@@ -449,62 +449,9 @@ class CodexSlotWorkerTests(unittest.TestCase):
         self.assertIn('"codex-worker-build-active*"', text)
 
 
-class Studio224ReviewWorkerTests(unittest.TestCase):
-    def test_studio_224_review_lane_runs_beside_coding_slots(self):
-        with tempfile.TemporaryDirectory() as folder:
-            clone = Path(folder) / "review"
-            calls = []
-
-            def runner(cmd, cwd, **kwargs):
-                calls.append((cmd, Path(cwd), kwargs))
-                if cmd[:2] == ["git", "clone"]:
-                    (clone / ".git").mkdir(parents=True)
-                return mock.Mock(returncode=0)
-
-            task = {"pr": 700, "head_sha": "a" * 40, "lease_token": "lease"}
-            with mock.patch.dict(os.environ, {"DIETER_DEVICE_TOKEN": "device"}), \
-                    mock.patch.object(worker, "REVIEW_CLONE", clone), \
-                    mock.patch.object(worker, "review_api", return_value={"task": task}), \
-                    mock.patch.object(worker, "active_build_exists", return_value=True):
-                self.assertTrue(worker.review_once(runner))
-            prompts = [entry[2].get("input", "") for entry in calls]
-            self.assertTrue(any("pull request #700" in prompt and "exact head" in prompt for prompt in prompts))
-
-    def _review(self, folder, finish_reply, runner_sleep=0.0, renew_every=60):
-        clone = Path(folder) / "review"
-        (clone / ".git").mkdir(parents=True)
-        api = []
-        task = {"pr": 700, "head_sha": "a" * 40, "lease_token": "lease"}
-
-        def review_api(action, body):
-            api.append((action, body))
-            return {"claim": {"task": task}, "finish": finish_reply, "renew": {"renewed": True}}.get(action, {})
-
-        def runner(cmd, cwd, **kwargs):
-            if kwargs.get("input"):
-                time.sleep(runner_sleep)
-            return mock.Mock(returncode=0)
-
-        with mock.patch.dict(os.environ, {"DIETER_DEVICE_TOKEN": "device"}), \
-                mock.patch.object(worker, "REVIEW_CLONE", clone), \
-                mock.patch.object(worker, "LOG", Path(folder) / "worker.log"), \
-                mock.patch.object(worker, "review_api", side_effect=review_api):
-            self.assertTrue(worker.review_once(runner, renew_every=renew_every))
-        return [action for action, _ in api], (Path(folder) / "worker.log").read_text()
-
-    def test_studio_224_clean_exit_only_counts_when_dieter_has_the_review(self):
-        # review 71: exit 0 without a recorded review must not be logged as submitted
-        with tempfile.TemporaryDirectory() as folder:
-            actions, log = self._review(folder, {"recorded": False, "released": True})
-        self.assertIn("finish", actions)
-        self.assertIn("without recording a review", log)
-        self.assertNotIn("submitted", log)
-        with tempfile.TemporaryDirectory() as folder:
-            _, log = self._review(folder, {"recorded": True})
-        self.assertIn("review #700: submitted", log)
-
-    def test_studio_224_review_lease_is_renewed_while_the_agent_runs(self):
-        # review 71: a 14-minute agent run on a 15-minute lease was never renewed
-        with tempfile.TemporaryDirectory() as folder:
-            actions, _ = self._review(folder, {"recorded": True}, runner_sleep=0.2, renew_every=0.02)
-        self.assertIn("renew", actions)
+class Studio303RetiredReviewWorkerTests(unittest.TestCase):
+    def test_studio_303_worker_has_no_retired_review_poller(self):
+        self.assertFalse(hasattr(worker, "review_api"))
+        self.assertFalse(hasattr(worker, "review_once"))
+        self.assertFalse(hasattr(worker, "review_loop"))
+        self.assertNotIn("codex-review", Path(worker.__file__).read_text(encoding="utf-8"))

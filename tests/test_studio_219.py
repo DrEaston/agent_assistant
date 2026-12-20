@@ -147,6 +147,50 @@ class WaitingStateTests(unittest.TestCase):
         self.builds.update(build["id"], reply="The next phase is ready to start.")
         self.assertTrue(self.builds.report_eligible(report))
 
+    def test_studio_303_merged_steps_skip_loop_cap_but_hard_ceiling_holds(self):
+        report = self.report("in_progress")
+        for number in range(10):
+            build = self.start(report)
+            self.builds.update(build["id"], reply=f"Merged pull request #{700 + number}.",
+                               pull_request=700 + number)
+            self.builds._set(build["id"], github_pr_state="merged", github_merge_sha=f"sha-{number}")
+            if number < 9:
+                self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
+        self.assertIn("hard safety ceiling", self.builds.report_wait_reason(report, live=False))
+
+    def test_studio_303_two_non_progress_builds_trip_loop_cap(self):
+        report = self.report("in_progress")
+        for _ in range(2):
+            build = self.start(report)
+            self.builds.update(build["id"], reply="No pull request was merged.")
+        self.assertEqual(self.builds.report_wait_reason(report, live=False),
+                         "had 2 non-progress builds today; it waits until tomorrow")
+
+    def test_studio_303_plan_limit_does_not_consume_non_progress_cap(self):
+        report = self.report("in_progress")
+        for _ in range(2):
+            build = self.start(report)
+            self.builds._set(build["id"], status="failed", plan_limit=1)
+        self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
+
+    def test_studio_303_no_code_project_reply_cools_down_until_state_changes(self):
+        project = self.db.add_project("No-code project")
+        self.builds.start_idle_project(project, "No-code project")
+        build = self.builds._latest_for("project_id", project)
+        self.builds.update(build["id"], reply="Nothing needs code right now.")
+        self.builds.remember_project_state(build["id"])
+        self.assertFalse(self.builds.project_eligible(project))
+
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET created_at = ? WHERE id = ?",
+                                    (time.time() - 25 * 3600, build["id"]))
+        self.db._commit()
+        self.assertTrue(self.builds.project_eligible(project))
+
+        self.builds._conn().execute("UPDATE dieter_chat_builds SET created_at = ? WHERE id = ?",
+                                    (time.time(), build["id"]))
+        self.db.add_note(project, "A new project note changes the work.")
+        self.assertTrue(self.builds.project_eligible(project))
+
     def test_studio_219_unchanged_project_wait_has_no_daily_retry(self):
         project = self.db.add_project("Waiting project")
         self.builds.start_idle_project(project, "Waiting project")

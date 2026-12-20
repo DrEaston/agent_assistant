@@ -687,7 +687,8 @@ class StudioStore:
         rows = {int(row["id"]): dict(row) for row in conn.execute(
             "SELECT id, status, user_id, audit_action_history_json FROM app_feedback_reports")}
         source, target = rows.get(source_id), rows.get(target_id)
-        if not source or not target or target["status"] == "done" or source["user_id"] != target["user_id"]:
+        if (not source or not target or target["status"] not in ("open", "in_progress")
+                or source["user_id"] != target["user_id"]):
             raise Invalid("Both reports must be active reports for the same person.")
 
         def history(report):

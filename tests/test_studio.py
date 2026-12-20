@@ -718,6 +718,18 @@ class StartNowTests(unittest.TestCase):
         self.assertNotEqual(studio.report(cycle_source)["status"], "done")
         self.assertEqual(studio.report(cycle_target)["after"], [])
 
+    def test_studio_303_duplicate_target_must_be_buildable(self):
+        studio = StudioStore(self.db)
+        for status in ("watching", "waiting", "done"):
+            target = self.db.add_app_feedback_report(
+                title=f"{status} target", area="Assistant", page_url="", page_title="", reporter_name="Claude",
+                reporter_email="", raw_feedback="Target")
+            self.db.connect().execute("UPDATE app_feedback_reports SET status = ? WHERE id = ?", (status, target))
+            self.db._commit()
+            with self.assertRaisesRegex(Exception, "active reports"):
+                studio.merge_duplicate(self.report_id, target, "Carry this over.")
+            self.assertNotEqual(studio.report(self.report_id)["status"], "done")
+
     def test_build_reply_is_noted_on_the_report(self):
         self.start()
         app = FastAPI()
