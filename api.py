@@ -4155,6 +4155,10 @@ def get_recipe_app_context(include_library=True, run_maintenance=True):
         },
     }
 
+def get_kitchen_meals_context():
+    """Load only the recipe rows needed by Kitchen's lightweight read pages."""
+    return {"complete_meals": prepare_recipe_complete_meals(db.get_recipe_complete_meals())}
+
 def is_auto_work_prompt(message):
     """Detect old synthetic chat prompts created by the chat page itself."""
     return (
@@ -6509,9 +6513,10 @@ def recipe_app_page_context(request: Request, recipe_app, extra_context=None):
 def kitchen_library_meals(recipe_app, user_id=None):
     user_id = get_current_user_id() if user_id is None else user_id
     cookbook = CookbookStore(db)
+    visible_ids = cookbook.visible_meal_ids(user_id)
     meals = [
         meal for meal in filter_public_complete_meals(recipe_app["complete_meals"])
-        if user_id is None or cookbook.can_view("meal", meal["id"], user_id)
+        if visible_ids is None or meal["id"] in visible_ids
     ]
     return sorted(meals, key=lambda m: (m.get("updated_at") or m.get("created_at") or ""), reverse=True)
 
@@ -6519,7 +6524,7 @@ def kitchen_library_meals(recipe_app, user_id=None):
 @app.get("/apps/recipes")
 def kitchen_week_page(request: Request):
     """Kitchen: this week's plan, the shopping list, recent recipes."""
-    recipe_app = get_recipe_app_context()
+    recipe_app = get_kitchen_meals_context()
     meals = kitchen_library_meals(recipe_app, request.state.current_user["id"])
     shopping_lists = _quietly("shopping lists", lambda: shopping.active_summaries(1), [])
     return kitchen_pages.week_page(
@@ -6532,14 +6537,14 @@ def kitchen_week_page(request: Request):
 
 
 def _proposal_meals(proposal, user_id=None):
-    by_id = {int(m["id"]): m for m in kitchen_library_meals(get_recipe_app_context(), user_id)}
+    by_id = {int(m["id"]): m for m in kitchen_library_meals(get_kitchen_meals_context(), user_id)}
     return [{"id": meal_id, "title": by_id[meal_id].get("display_title") or by_id[meal_id].get("title") or "Meal"}
             for meal_id in (proposal or {}).get("meal_ids", []) if meal_id in by_id]
 
 
 def _generate_proposal(count, exclude=(), user_id=None):
     week = kitchen_planner.next_week()
-    meals = kitchen_library_meals(get_recipe_app_context(), user_id)
+    meals = kitchen_library_meals(get_kitchen_meals_context(), user_id)
     ranking = TasteStore(db).recommend(user_id=user_id)
     scores = {row["recipe_id"]: row["score"] for row in ranking["recommendations"]}
     hard_excluded = [row["recipe_id"] for row in ranking["excluded"]]
@@ -6573,7 +6578,7 @@ def kitchen_swap_week_meal(request: Request, position: int):
         raise HTTPException(status_code=404, detail="Suggested meal not found")
     ranking = TasteStore(db).recommend(user_id=request.state.current_user["id"])
     replacement = kitchen_planner.rank_meals(
-        kitchen_library_meals(get_recipe_app_context(), request.state.current_user["id"]), meal_planner.history(),
+        kitchen_library_meals(get_kitchen_meals_context(), request.state.current_user["id"]), meal_planner.history(),
         meal_planner.feedback(), 1, exclude=ids,
         personal_scores={row["recipe_id"]: row["score"] for row in ranking["recommendations"]},
         hard_excluded=[row["recipe_id"] for row in ranking["excluded"]])
@@ -6600,7 +6605,7 @@ def kitchen_use_week_plan():
 @app.get("/apps/recipes/library")
 def kitchen_library_page(request: Request):
     """Kitchen: every recipe, searchable."""
-    recipe_app = get_recipe_app_context()
+    recipe_app = get_kitchen_meals_context()
     planned_ids = [row["source_id"] for row in planned_meal_rows() if row["source_id"]]
     return kitchen_pages.library_page(
         meals=kitchen_library_meals(recipe_app, request.state.current_user["id"]), planned_ids=planned_ids
