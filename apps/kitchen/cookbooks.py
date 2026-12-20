@@ -104,6 +104,25 @@ class CookbookStore:
             (recipe_kind, recipe_id, user_id),
         ).fetchone() is not None
 
+    def visible_meal_ids(self, user_id=None):
+        """Return every meal visible to one cook with a single visibility query."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None:
+            return None  # Trusted single-user jobs retain compatibility with can_view().
+        self.sync()
+        rows = self._conn().execute(
+            """SELECT DISTINCT e.recipe_id
+               FROM recipe_cookbook_entries e
+               LEFT JOIN recipe_shares s
+                 ON s.recipe_kind = e.recipe_kind
+                AND s.recipe_id = e.recipe_id
+                AND s.shared_with_user_id = ?
+               WHERE e.recipe_kind = 'meal'
+                 AND (e.owner_user_id = ? OR s.shared_with_user_id IS NOT NULL)""",
+            (user_id, user_id),
+        ).fetchall()
+        return {row["recipe_id"] for row in rows}
+
     def can_copy(self, recipe_kind, recipe_id, user_id=None):
         return self.can_view(recipe_kind, recipe_id, user_id)
 
