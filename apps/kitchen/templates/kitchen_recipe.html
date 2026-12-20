@@ -34,6 +34,7 @@
       <form method="post" action="/apps/recipes/meal-plan/meals/{{ meal.id }}/add"><input type="hidden" name="next" value="/apps/recipes/meals/{{ meal.id }}"><button type="submit">+ Plan</button></form>
       {% endif %}
       <a class="button quiet" href="/apps/recipes/meals/{{ meal.id }}/details">Edit and details</a>
+      {% if meal.is_owner %}<a class="button quiet" href="/apps/recipes/meals/{{ meal.id }}/public-share">Share</a>{% endif %}
       {% if not meal.is_owner %}
       <form method="post" action="/apps/recipes/meals/{{ meal.id }}/variations"><button type="submit">Save my variation</button></form>
       {% endif %}

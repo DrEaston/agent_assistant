@@ -56,6 +56,7 @@ from apps.trainer.strava import (  # noqa: E402
 from apps.kitchen import data_rights as kitchen_data_rights, onboarding as kitchen_onboarding, pages as kitchen_pages
 from apps.kitchen.planner import store as kitchen_planner
 from apps.kitchen.cookbooks import CookbookStore
+from apps.kitchen.public_sharing import PublicRecipeShares
 from apps.kitchen.taste import TasteStore
 from apps.launcher import today as today_page
 from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
@@ -6750,6 +6751,38 @@ def kitchen_recipe_page(request: Request, meal_id: int):
                                      lineage=cookbook.lineage("meal", meal_id),
                                      cooking_note=cookbook.cooking_note("meal", meal_id),
                                      note_history=cookbook.cooking_note_history("meal", meal_id))
+
+
+@app.get("/apps/recipes/meals/{meal_id}/public-share")
+def public_recipe_manage_page(request: Request, meal_id: int, attribution: str = "", token: str = ""):
+    shares = PublicRecipeShares(db)
+    preview = shares.preview(meal_id, attribution)
+    meal = dict_from_row(db.get_recipe_complete_meal(meal_id))
+    if preview is None or not meal:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    public_url = str(request.base_url).rstrip("/") + f"/recipes/shared/{token}" if token else ""
+    return kitchen_pages.public_recipe_manage_page(
+        meal=meal, preview=preview, active_snapshot=shares.active_snapshot(meal_id),
+        public_url=public_url, attribution=attribution,
+    )
+
+
+@app.post("/apps/recipes/meals/{meal_id}/public-share/publish")
+def publish_public_recipe(meal_id: int, attribution: str = Form("")):
+    token = PublicRecipeShares(db).publish(meal_id, attribution)
+    if token is None:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return RedirectResponse(
+        url=f"/apps/recipes/meals/{meal_id}/public-share?{urlencode({'attribution': attribution, 'token': token})}",
+        status_code=303,
+    )
+
+
+@app.post("/apps/recipes/meals/{meal_id}/public-share/revoke")
+def revoke_public_recipe(meal_id: int):
+    if not PublicRecipeShares(db).revoke(meal_id):
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}/public-share", status_code=303)
 
 
 @app.post("/apps/recipes/meals/{meal_id}/cooking-note")
