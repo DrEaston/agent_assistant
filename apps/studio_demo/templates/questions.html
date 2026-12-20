@@ -1,0 +1,7 @@
+{% extends "standalone_layout.html" %}
+{% block title %}Questions{% endblock %}
+{% block content %}
+<h1>Questions</h1>
+<p class="lede">Decisions pause work. This demo records them but sends no notification.</p>
+{% for item in questions %}<article class="card"><p class="status">{{ item.title }}</p><h2>{{ item.prompt }}</h2><p>{{ item.answer or 'Waiting for a local review' }}</p></article>{% else %}<p>No open questions.</p>{% endfor %}
+{% endblock %}

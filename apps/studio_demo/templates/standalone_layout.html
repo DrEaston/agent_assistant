@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Studio{% endblock %} · local demo</title>
+  <link rel="stylesheet" href="/assets/demo.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/now">Studio</a>
+    <nav><a href="/now">Now</a><a href="/questions">Questions</a><a href="/history">History</a></nav>
+  </header>
+  <main>
+    <div class="demo-banner"><strong>Local synthetic demo</strong> External repositories, providers, notifications, spending, merge, and deploy are disabled.</div>
+    {% if workspace %}<p class="eyebrow">{{ workspace.name }}</p>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

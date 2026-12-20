@@ -1,0 +1,7 @@
+{% extends "standalone_layout.html" %}
+{% block title %}History{% endblock %}
+{% block content %}
+<h1>Audit history</h1>
+<p class="lede">Only events from this local workspace are shown.</p>
+<ol class="timeline">{% for item in audit %}<li><time>{{ item.happened_at }}</time><strong>{{ item.action }}</strong><br>{{ item.detail }}</li>{% endfor %}</ol>
+{% endblock %}

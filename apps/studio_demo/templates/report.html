@@ -1,0 +1,14 @@
+{% extends "standalone_layout.html" %}
+{% block title %}{{ report.title }}{% endblock %}
+{% block content %}
+<p><a href="/now">← Now</a></p>
+<h1>{{ report.title }}</h1>
+<p class="lede">{{ report.summary }}</p>
+{% if report.blocked_reason %}<p class="blocked">Blocked: {{ report.blocked_reason }}</p>{% endif %}
+<div class="detail-grid">
+  <section><h2>Approvals</h2>{% for item in report.approvals %}<p><strong>{{ item.label }}</strong><br>{{ item.state }}</p>{% else %}<p>None</p>{% endfor %}</section>
+  <section><h2>Jobs</h2>{% for item in report.jobs %}<p><strong>{{ item.state }}</strong><br>{{ item.runner }}</p>{% else %}<p>None</p>{% endfor %}</section>
+  <section><h2>Questions</h2>{% for item in report.questions %}<p>{{ item.prompt }}</p>{% else %}<p>None</p>{% endfor %}</section>
+</div>
+<section><h2>History</h2><ol class="timeline">{% for item in report.history %}<li><time>{{ item.happened_at }}</time>{{ item.message }}</li>{% endfor %}</ol></section>
+{% endblock %}

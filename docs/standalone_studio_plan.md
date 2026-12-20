@@ -117,6 +117,16 @@ gaps and safety invariants, and sequences tests and implementation. Approval of 
 
 ### Phase 1 — isolated local Studio demo (`local_demo`)
 
+Implementation command (local only):
+
+```powershell
+python -m apps.studio_demo --seed --database .local/studio-demo.db
+```
+
+Open `http://127.0.0.1:8765`. The `--seed` flag replaces only the demo tables in that file with public synthetic
+fixtures. The entrypoint binds to loopback by default and composes no household, connector, GitHub, provider,
+notification, merge, deploy, spend, or production-storage adapter. Omit `--seed` to see the clean onboarding state.
+
 - Add the Studio-only app factory and local entrypoint with a fresh database path and synthetic seed command.
 - Add a standalone shell/onboarding screen that creates a local demo workspace; reuse Now lanes, report detail,
   questions, blocked reasons, approvals, and history.
