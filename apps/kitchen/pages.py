@@ -22,6 +22,7 @@ TABS = (
     ("Recipes", "/apps/recipes/library"),
     ("Shopping", "/apps/recipes/grocery-lists"),
     ("Add", "/apps/recipes/import"),
+    ("Help", "/apps/recipes/help"),
 )
 
 # Filter chips on the recipe library: (label, words that count). A chip shows when 2+ recipes match it.
@@ -49,18 +50,23 @@ def render(name, **context):
 
 def privacy_page(contact):
     return render("kitchen_privacy.html", title="Kitchen privacy", page_url="/kitchen/privacy",
-                  updated="December 16, 2026", contact=contact)
+                  updated="December 20, 2026", contact=contact)
 
 
 def terms_page(contact):
     return render("kitchen_terms.html", title="Kitchen beta terms", page_url="/kitchen/terms",
-                  updated="December 16, 2026", contact=contact)
+                  updated="December 20, 2026", contact=contact)
 
 
 def welcome_page(consent=None, error=""):
     return render("kitchen_welcome.html", title="Welcome to Kitchen", page_url="/apps/recipes/welcome",
                   current="/apps/recipes", consent=consent, consent_error=error,
                   privacy_version=onboarding.PRIVACY_VERSION, terms_version=onboarding.TERMS_VERSION)
+
+
+def help_page(contact):
+    return render("kitchen_help.html", title="Kitchen help", page_url="/apps/recipes/help",
+                  current="/apps/recipes/help", contact=contact)
 
 
 def chips_for(meals):

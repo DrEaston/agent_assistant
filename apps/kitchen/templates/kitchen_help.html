@@ -1,0 +1,20 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Help · Kitchen{% endblock %}
+{% block content %}
+{{ ui.page_header("Kitchen help", tabs=tabs, current=current,
+    sub="Privacy, beta details and help with your Kitchen account.") }}
+<main class="wrap">
+  <div class="stack">
+    <section class="card stack">
+      <h2>Privacy and your data</h2>
+      <p>The <a href="/kitchen/privacy">Kitchen privacy notice</a> explains what Kitchen stores, when AI providers receive information, daily AI limits, sharing, exports and removal requests.</p>
+      <p>The <a href="/kitchen/terms">Kitchen beta terms</a> explain what to expect while this invite-only version is still being improved.</p>
+    </section>
+    <section class="card stack">
+      <h2>Need help?</h2>
+      <p>Email <a href="mailto:{{ contact }}">{{ contact }}</a> with a Kitchen question or account request.</p>
+    </section>
+  </div>
+</main>
+{% endblock %}

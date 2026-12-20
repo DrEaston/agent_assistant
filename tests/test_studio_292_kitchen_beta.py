@@ -207,6 +207,52 @@ class Studio292KitchenOnboardingTests(unittest.TestCase):
         self.assertNotIn("Owner-only saffron stew", answer.text)
         self.assertNotIn("private ingredient", answer.text)
 
+    def test_privacy_disclosure_is_linked_and_current_consent_is_enforced(self):
+        welcome = self.client.get("/apps/recipes/welcome")
+        self.assertEqual(200, welcome.status_code)
+        self.assertIn('href="/kitchen/privacy"', welcome.text)
+        self.assertIn('href="/kitchen/terms"', welcome.text)
+        self.assertIn("20 AI requests each Phoenix day", welcome.text)
+
+        declined = self.client.post(
+            "/apps/recipes/welcome/consent", data={"privacy": "yes"}
+        )
+        self.assertEqual(200, declined.status_code)
+        self.assertIn("Accept both the privacy notice and beta terms", declined.text)
+        self.assertFalse(onboarding.Consent(self.db).accepted_current(self.invitee))
+
+        accepted = self.client.post(
+            "/apps/recipes/welcome/consent",
+            data={"privacy": "yes", "terms": "yes"},
+            follow_redirects=False,
+        )
+        self.assertEqual("/apps/recipes", accepted.headers["location"])
+        record = onboarding.Consent(self.db).get(self.invitee)
+        self.assertEqual(onboarding.PRIVACY_VERSION, record["privacy_version"])
+        self.assertEqual(onboarding.TERMS_VERSION, record["terms_version"])
+
+        help_page = self.client.get("/apps/recipes/help")
+        self.assertEqual(200, help_page.status_code)
+        self.assertIn('href="/kitchen/privacy"', help_page.text)
+        self.assertIn('href="/kitchen/terms"', help_page.text)
+        self.assertNotIn('href="/apps/assistant', help_page.text)
+
+        privacy = self.client.get("/kitchen/privacy")
+        self.assertIn("AI usage", privacy.text)
+        self.assertIn("Get a copy", privacy.text)
+        self.assertIn("Request removal", privacy.text)
+        terms = self.client.get("/kitchen/terms")
+        self.assertIn("20 AI requests per Phoenix day", terms.text)
+
+        self.db.connect().execute(
+            "UPDATE kitchen_tester_consent SET privacy_version='old' WHERE user_id=?",
+            (self.invitee,),
+        )
+        self.db._commit()
+        stale = self.client.get("/apps/recipes", follow_redirects=False)
+        self.assertEqual(303, stale.status_code)
+        self.assertEqual("/apps/recipes/welcome", stale.headers["location"])
+
 
 if __name__ == "__main__":
     unittest.main()
