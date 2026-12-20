@@ -98,7 +98,9 @@ METERS_PER_MILE = 1609.344
 
 COLUMNS = (("version", "INTEGER DEFAULT 0"), ("efforts_json", "TEXT DEFAULT '[]'"), ("best5_mps", "REAL"),
            ("hist_json", "TEXT DEFAULT '{}'"), ("bests_json", "TEXT DEFAULT '{}'"), ("series", "TEXT DEFAULT ''"),
-           ("durs_json", "TEXT DEFAULT '{}'"), ("alt_read", "INTEGER DEFAULT 0"))
+           ("durs_json", "TEXT DEFAULT '{}'"), ("alt_read", "INTEGER DEFAULT 0"),
+           ("net_elevation_m", "REAL"), ("net_grade_pct", "REAL"),
+           ("pace_fit_policy", "TEXT DEFAULT 'auto'"))
 # alt_read: its kept series was read with elevation (Strava's altitude stream, or the FIT file's), even if the run had
 # none (a treadmill). Runs with fast stretches read before that are read from Strava once more (_waiting).
 
@@ -691,10 +693,36 @@ def summarize(series, easy=None):
     times, speeds, dists = series.get("t") or [], series.get("v") or [], series.get("d") or []
     efforts, usual = find_efforts(times, speeds, dists, easy, series.get("laps"))
     add_grades(efforts, times, speeds, series.get("a"))
+    altitude = [(d, a) for d, a in zip(dists, series.get("a") or []) if d is not None and a is not None]
+    net_elevation = altitude[-1][1] - altitude[0][1] if len(altitude) >= 2 else None
+    net_distance = altitude[-1][0] - altitude[0][0] if len(altitude) >= 2 else 0
+    net_grade = 100 * net_elevation / net_distance if net_distance > 0 else None
     return {"strides": sum(1 for e in efforts if e["kind"] == "stride"), "efforts_json": json.dumps(efforts),
             "stride_mps": stride_speed(efforts), "usual_mps": usual, "best5_mps": top_speed(times, speeds),
             "hist_json": json.dumps(histogram(times, speeds)), "bests_json": json.dumps(best_efforts(times, dists, speeds)),
-            "durs_json": json.dumps(best_by_time(times, dists))}
+            "durs_json": json.dumps(best_by_time(times, dists)), "net_elevation_m": net_elevation,
+            "net_grade_pct": net_grade}
+
+
+def fit_excluded(run):
+    """Whether a run's efforts stay out of critical-speed fitting (mileage and history are unchanged)."""
+    policy = run.get("pace_fit_policy") or "auto"
+    if policy == "include":
+        return False
+    if policy == "exclude":
+        return True
+    return (run.get("net_elevation_m") is not None and run["net_elevation_m"] <= -25 and
+            run.get("net_grade_pct") is not None and run["net_grade_pct"] <= -1.0)
+
+
+def set_fit_policy(db, user_id, external_id, policy):
+    if policy not in {"auto", "exclude", "include"}:
+        raise ValueError("Unknown pace fitting policy")
+    ensure(db)
+    changed = db.connect().execute("UPDATE tr_run_speed SET pace_fit_policy=? WHERE user_id=? AND external_id=?",
+                                   (policy, user_id, str(external_id))).rowcount
+    db._commit()
+    return bool(changed)
 
 
 def easy_speed(db, user_id, today=None):
@@ -745,6 +773,10 @@ def _store(db, user_id, external_id, day, packed, easy):
     row = {"user_id": user_id, "external_id": str(external_id), "day": str(day)[:10], "version": VERSION,
            "series": packed, "alt_read": int(bool(series.get("alt_read"))), **summarize(series, easy)}
     conn = ensure(db)
+    existing = conn.execute("SELECT pace_fit_policy FROM tr_run_speed WHERE user_id=? AND external_id=?",
+                            (user_id, str(external_id))).fetchone()
+    if existing:
+        row["pace_fit_policy"] = existing["pace_fit_policy"] or "auto"
     conn.execute(f"INSERT OR REPLACE INTO tr_run_speed ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
                  list(row.values()))
     return conn, row
@@ -917,7 +949,7 @@ def _rows(db, user_id, since, until=None):
     durs_col = "s.durs_json" if "durs_json" in speed_columns else "'' AS durs_json"
     # Never select s.series here: it holds multi-MB compressed GPS streams unused by weekly/model fitting.
     cols = (f"s.external_id, s.day, s.efforts_json, s.hist_json, s.bests_json, {durs_col}, "
-            "s.best5_mps, s.usual_mps")
+            "s.best5_mps, s.usual_mps, s.net_elevation_m, s.net_grade_pct, s.pace_fit_policy")
     workout_columns = {r[1] for r in conn.execute("PRAGMA table_info(trainer_imported_workouts)").fetchall()}
     if {"user_id", "external_id", "strava_deleted_at"} <= workout_columns:
         # A watch activity can briefly arrive through Strava before its COROS copy. COROS keeps the old import row
@@ -931,6 +963,11 @@ def _rows(db, user_id, since, until=None):
                    WHERE w.user_id = s.user_id AND w.external_id = s.external_id
                      AND COALESCE(w.strava_deleted_at, '') != ''
                  )
+                 {'''AND NOT EXISTS (
+                   SELECT 1 FROM trainer_imported_workouts c
+                   WHERE c.user_id = s.user_id AND c.source = 'coros'
+                     AND COALESCE(c.strava_external_id, '') = s.external_id
+                 )''' if 'strava_external_id' in workout_columns else ''}
                ORDER BY s.day""", (user_id, since.isoformat(), until.isoformat())).fetchall()
     else:
         rows = conn.execute(f"SELECT {cols} FROM tr_run_speed s WHERE s.user_id = ? AND s.day BETWEEN ? AND ? ORDER BY s.day",
@@ -941,7 +978,9 @@ def _rows(db, user_id, since, until=None):
                     "efforts": json.loads(r["efforts_json"] or "[]"),
                     "hist": json.loads(r["hist_json"] or "{}"), "bests": json.loads(r["bests_json"] or "{}"),
                     "durs": json.loads(r["durs_json"] or "{}"),
-                    "best5": r["best5_mps"], "usual": r["usual_mps"]})
+                    "best5": r["best5_mps"], "usual": r["usual_mps"],
+                    "net_elevation_m": r["net_elevation_m"], "net_grade_pct": r["net_grade_pct"],
+                    "pace_fit_policy": r["pace_fit_policy"] or "auto"})
     return out
 
 
@@ -1028,14 +1067,15 @@ def model_at(runs, end, races=None):
     """CS, D' and top speed from the FIT_WEEKS of runs up to `end`, and his race times if he entered any."""
     start = end - timedelta(weeks=FIT_WEEKS)
     window = [r for r in runs if start < r["day"] <= end]
+    fit_window = [r for r in window if not fit_excluded(r)]
     races = dict(races or {})
     own = races.pop("advantage", None)   # his speed advantage from Usual week (plan.ADVANTAGE_KEY)
     efforts = [{"m": float(d), "t": t, "day": end, "src": "race", "activity_id": f"race:{d}"}
                for d, t in races.items() if t]
-    usual = sorted(r["usual"] for r in window if r.get("usual"))
+    usual = sorted(r["usual"] for r in fit_window if r.get("usual"))
     # His easy speed: the middle of the slower half of his runs (a race's own "usual" is race pace).
     easy = statistics.median(usual[:max(1, len(usual) // 2)]) if usual else None
-    for r in window:
+    for r in fit_window:
         found = [(float(d), t) for d, t in r["bests"].items() if t]
         found += [(m, float(s)) for s, m in (r.get("durs") or {}).items() if m]
         for m, t in found:
@@ -1049,7 +1089,7 @@ def model_at(runs, end, races=None):
     measured = " and " in how or how == "from your best efforts"
     source = "measured" if measured else ("yours" if own else "typical")
     return {"cs": cs, "d_prime": d_prime, "vmax": vmax, "how": how, "d_prime_typical": bool(cs) and source == "typical",
-            "d_prime_source": source if cs else "", "flats": flat_reps(window)}
+            "d_prime_source": source if cs else "", "flats": flat_reps(fit_window)}
 
 
 def load_status(load, fitness, over):
@@ -1148,12 +1188,17 @@ def recent(db, user_id, limit=10, fast_only=False, races=None, model=None):
     if model is None:
         model = model_at(_rows(db, user_id, local_today() - timedelta(weeks=FIT_WEEKS)), local_today(), races)
     cs = model["cs"]
+    workout_columns = {r[1] for r in db.connect().execute("PRAGMA table_info(trainer_imported_workouts)").fetchall()}
+    orphan_filter = ("AND NOT EXISTS (SELECT 1 FROM trainer_imported_workouts c WHERE c.user_id=s.user_id "
+                     "AND c.source='coros' AND COALESCE(c.strava_external_id, '')=s.external_id)"
+                     if "strava_external_id" in workout_columns else "")
     rows = db.connect().execute(
         f"""SELECT s.external_id, s.day, s.efforts_json, s.hist_json, w.id AS workout_id,
                    w.title, w.distance_meters
             FROM tr_run_speed s LEFT JOIN trainer_imported_workouts w
               ON w.user_id = s.user_id AND w.external_id = s.external_id AND w.source IN ('strava', 'coros')
             WHERE s.user_id = ? {"AND s.efforts_json NOT IN ('[]', '')" if fast_only else ""}
+              {orphan_filter}
             ORDER BY s.day DESC LIMIT ?""", (user_id, limit)).fetchall()
     return [{"id": r["external_id"], "workout_id": r["workout_id"], "day": r["day"],
              "title": r["title"] or "Run",

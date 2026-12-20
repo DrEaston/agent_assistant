@@ -250,5 +250,8 @@ def detail(db, user_id, external_id, races=None):
         "map": route_map(series, efforts, easy=speed.easy_speed(db, user_id, day), cs=model["cs"],
                          top=heat_top(model["cs"], model["vmax"] or row.get("best5_mps"))),
         "has_series": bool(series),
+        "pace_fit_policy": row.get("pace_fit_policy") or "auto",
+        "pace_fit_excluded": speed.fit_excluded(row),
+        "net_elevation_m": row.get("net_elevation_m"), "net_grade_pct": row.get("net_grade_pct"),
         "strava_url": f"https://www.strava.com/activities/{external_id}",
     }

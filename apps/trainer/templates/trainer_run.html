@@ -31,6 +31,16 @@
   {% endcall %}
   {% endif %}
   <div class="card stack">
+    <div class="row">
+      {% if r.pace_fit_excluded|default(false) %}<span class="tag">Excluded from threshold pace</span>{% endif %}
+      {% if r.net_grade_pct is defined and r.net_grade_pct is not none %}<span class="small muted">Net grade {{ "%+.1f"|format(r.net_grade_pct) }}% ({{ "%+.0f"|format(r.net_elevation_m) }} m)</span>{% endif %}
+    </div>
+    <form method="post" action="/apps/trainer/run/{{ r.id }}/pace-fit" class="row">
+      <span class="small">Threshold pace:</span>
+      <button type="submit" name="policy" value="auto" class="quiet"{% if r.pace_fit_policy|default("auto") == "auto" %} disabled{% endif %}>Auto</button>
+      <button type="submit" name="policy" value="exclude" class="quiet"{% if r.pace_fit_policy == "exclude" %} disabled{% endif %}>Exclude</button>
+      <button type="submit" name="policy" value="include" class="quiet"{% if r.pace_fit_policy == "include" %} disabled{% endif %}>Force include</button>
+    </form>
     <div class="stat-grid">
       <div class="stat"><span class="small muted">Distance</span><strong>{{ r.miles }} mi</strong><span class="small">{{ r.moving }}{% if r.pace %} · {{ r.pace }}/mi{% endif %}</span></div>
       {% if r.avg_hr %}<div class="stat"><span class="small muted">Heart rate</span><strong>{{ r.avg_hr }}</strong><span class="small">average{% if r.max_hr %} · max {{ r.max_hr }}{% endif %}</span></div>{% endif %}
