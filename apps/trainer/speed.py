@@ -114,6 +114,14 @@ def ensure(db):
         if name not in have:
             conn.execute(f"ALTER TABLE tr_run_speed ADD COLUMN {name} {kind}")
     conn.commit()
+    if not getattr(db, "_speed_series_storage_ready", False):
+        try:
+            migrate_series_storage(db)
+            db._speed_series_storage_ready = True
+        except Exception as exc:
+            # Compression is an optimization. A busy database must not keep Trainer from starting;
+            # the next process will safely resume the idempotent migration.
+            print(f"Warning: couldn't migrate Trainer run series storage: {exc}")
     return conn
 
 
@@ -658,6 +666,60 @@ def hill_view(e, model):
 LL_STEP = 3   # route points kept: every 3rd sample
 
 
+def _pack_series(obj):
+    """JSON-compatible data -> versioned compressed SQLite TEXT."""
+    raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    return "z1:" + base64.b64encode(zlib.compress(raw, 9)).decode("ascii")
+
+
+def _unpack_series(raw):
+    """Read versioned storage, legacy JSON, or the former unprefixed zlib/base64 format."""
+    if not raw:
+        return {}
+    if raw.startswith("z1:"):
+        return json.loads(zlib.decompress(base64.b64decode(raw[3:])))
+    if raw.lstrip().startswith(("{", "[")):
+        return json.loads(raw)
+    return json.loads(zlib.decompress(base64.b64decode(raw)))
+
+
+def migrate_series_storage(db, batch_size=100):
+    """Version existing run series once, then reclaim their freed SQLite pages once."""
+    conn = db.connect()
+    conn.execute("CREATE TABLE IF NOT EXISTS app_migrations "
+                 "(key TEXT PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP)")
+    packed_key = "trainer-run-series-z1"
+    vacuum_key = "trainer-run-series-z1-vacuum"
+    packed = conn.execute("SELECT 1 FROM app_migrations WHERE key=?", (packed_key,)).fetchone()
+    changed = 0
+    if not packed:
+        while True:
+            rows = conn.execute(
+                "SELECT user_id, external_id, series FROM tr_run_speed "
+                "WHERE series != '' AND series NOT LIKE 'z1:%' LIMIT ?", (batch_size,)).fetchall()
+            if not rows:
+                break
+            for row in rows:
+                conn.execute("UPDATE tr_run_speed SET series=? WHERE user_id=? AND external_id=?",
+                             (_pack_series(_unpack_series(row["series"])), row["user_id"], row["external_id"]))
+                changed += 1
+            conn.commit()
+        conn.execute("INSERT OR IGNORE INTO app_migrations (key) VALUES (?)", (packed_key,))
+        conn.commit()
+
+    vacuumed = conn.execute("SELECT 1 FROM app_migrations WHERE key=?", (vacuum_key,)).fetchone()
+    needs_vacuum = bool(changed or packed)  # `packed` without `vacuumed` means a previous VACUUM was interrupted.
+    if not vacuumed and needs_vacuum:
+        conn.execute("VACUUM")
+        conn.execute("INSERT OR IGNORE INTO app_migrations (key) VALUES (?)", (vacuum_key,))
+        db._commit()
+    elif not vacuumed:
+        # A new/empty database has nothing to reclaim and should never VACUUM on later starts.
+        conn.execute("INSERT OR IGNORE INTO app_migrations (key) VALUES (?)", (vacuum_key,))
+        conn.commit()
+    return changed
+
+
 def pack(streams):
     """Strava streams -> compact text: times (s), speed (cm/s), distance (dm), elevation (dm), heart rate, route every
     LL_STEP."""
@@ -673,7 +735,7 @@ def pack(streams):
               "ll": [[round(p[0], 5), round(p[1], 5)] if p else None for p in ll[::LL_STEP]] if ll else []}
     if streams.get("laps"):   # laps he pressed on his watch (COROS runs): [{start, seconds, metres}]
         series["laps"] = streams["laps"]
-    return base64.b64encode(zlib.compress(json.dumps(series, separators=(",", ":")).encode(), 9)).decode()
+    return _pack_series(series)
 
 
 def unpack(text):
@@ -681,7 +743,7 @@ def unpack(text):
     elevation in mind (kept since version 14), whether or not the run had any."""
     if not text:
         return {}
-    s = json.loads(zlib.decompress(base64.b64decode(text)))
+    s = _unpack_series(text)
     return {"t": s["t"], "v": [None if v is None else v / 100 for v in s["v"]],
             "d": [None if d is None else d / 10 for d in s["d"]], "hr": s.get("hr") or [], "ll": s.get("ll") or [],
             "a": [None if a is None else a / 10 for a in s.get("a") or []], "alt_read": "a" in s,

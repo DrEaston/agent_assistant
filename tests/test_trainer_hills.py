@@ -51,7 +51,7 @@ def no_altitude():
 
 def old_pack(streams):
     """How a run was kept before version 14: no elevation key at all."""
-    s = json.loads(zlib.decompress(base64.b64decode(speed.pack(streams))))
+    s = speed._unpack_series(speed.pack(streams))
     s.pop("a", None)
     return base64.b64encode(zlib.compress(json.dumps(s).encode())).decode()
 

@@ -1,5 +1,6 @@
 """Performance guardrails for Trainer overview loading (avoiding full series scans and redundant stimulus work)."""
 
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -64,6 +65,46 @@ class TrainerSpeedPerfTests(unittest.TestCase):
         for sql in selects:
             self.assertNotIn("s.*", sql)
             self.assertNotIn("series", sql.lower())
+
+    def test_versioned_series_round_trip_and_compression(self):
+        series = {"t": list(range(3600)), "v": [350 + i % 20 for i in range(3600)],
+                  "d": [round(i * 3.5, 1) for i in range(3600)],
+                  "hr": [140 + i % 8 for i in range(3600)],
+                  "a": [3500 + i % 12 for i in range(3600)],
+                  "ll": [[33.4 + (i % 100) / 100000, -111.9] for i in range(1200)]}
+        raw = json.dumps(series, separators=(",", ":"))
+        packed = speed._pack_series(series)
+
+        self.assertTrue(packed.startswith("z1:"))
+        self.assertEqual(speed._unpack_series(packed), series)
+        self.assertLess(len(packed), len(raw) / 4)
+        self.assertEqual(speed._unpack_series(raw), series)
+
+    def test_series_migration_is_idempotent_and_vacuums(self):
+        # Use a separate database because setUp has already marked its empty series migration complete.
+        path = Path(self.tmp.name) / "migration.db"
+        db = Database(str(path))
+        db.init()
+        conn = db.connect()
+        speed.ensure(db)
+        conn.execute("DELETE FROM app_migrations WHERE key LIKE 'trainer-run-series-z1%'")
+        legacy = {"t": list(range(20000)), "v": [300 + i % 10 for i in range(20000)]}
+        raw = json.dumps(legacy, separators=(",", ":"))
+        for i in range(20):
+            conn.execute("INSERT INTO tr_run_speed (user_id,external_id,day,series) VALUES (1,?,?,?)",
+                         (f"legacy-{i}", "2026-12-20", raw))
+        conn.commit()
+        before = path.stat().st_size
+
+        self.assertEqual(speed.migrate_series_storage(db, batch_size=7), 20)
+        after = path.stat().st_size
+        stored = conn.execute("SELECT series FROM tr_run_speed LIMIT 1").fetchone()[0]
+        self.assertTrue(stored.startswith("z1:"))
+        self.assertEqual(speed._unpack_series(stored), legacy)
+        self.assertLess(after, before)
+        self.assertEqual(speed.migrate_series_storage(db, batch_size=7), 0)
+        self.assertEqual(path.stat().st_size, after)
+        db.conn.close()
 
     def test_stimulus_skips_unpacking_old_rides_when_none_in_window(self):
         today = date(2026, 12, 19)
