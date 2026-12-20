@@ -1113,8 +1113,8 @@ def _crop_food_photo_region(image):
         return image
     return image.crop((left, top, right, bottom))
 
-def build_recipe_thumbnail_url(meal):
-    """Generate or retrieve a cropped recipe thumbnail from candidate card images."""
+def _recipe_thumbnail_details(meal):
+    """Return deterministic thumbnail metadata without touching disk or cloud storage."""
     candidates = [
         candidate for candidate in (meal.get("thumbnail_candidates") or "").split("||")
         if candidate
@@ -1123,18 +1123,40 @@ def build_recipe_thumbnail_url(meal):
     if primary_thumbnail:
         candidates = [primary_thumbnail] + [candidate for candidate in candidates if candidate != primary_thumbnail]
     if not candidates:
-        return ""
+        return None
 
     cache_key = hashlib.sha1(("v4|" + "|".join(candidates)).encode("utf-8")).hexdigest()[:16]
     thumbnail_name = f"recipe_thumb_{meal.get('id', 'meal')}_{cache_key}.jpg"
+    return candidates, primary_thumbnail, cache_key, thumbnail_name
+
+
+def build_recipe_thumbnail_url(meal):
+    """Return a lazy cropped-thumbnail URL without doing file, cloud, or image work."""
+    details = _recipe_thumbnail_details(meal)
+    if not details:
+        return ""
+    _, _, cache_key, _ = details
+    return f"/apps/recipes/meals/{meal.get('id')}/thumbnail?v={cache_key}"
+
+
+def generate_recipe_thumbnail(meal):
+    """Fetch or create one cropped thumbnail when a browser requests that image."""
+    details = _recipe_thumbnail_details(meal)
+    if not details:
+        return None
+    candidates, primary_thumbnail, _, thumbnail_name = details
     thumbnail_path = recipe_thumbnails_dir / thumbnail_name
     if thumbnail_path.exists():
-        return f"/uploads/recipe_thumbnails/{thumbnail_name}"
+        return thumbnail_path
+
+    stored_path = cloud_persistence.ensure_upload_local(f"recipe_thumbnails/{thumbnail_name}")
+    if stored_path is not None and stored_path.is_file():
+        return stored_path
 
     try:
         from PIL import Image, ImageOps
     except ImportError:
-        return f"/uploads/{candidates[0]}"
+        return None
 
     best = None
     for filename in candidates:
@@ -1154,16 +1176,17 @@ def build_recipe_thumbnail_url(meal):
         except Exception:
             continue
     if not best:
-        return f"/uploads/{candidates[0]}"
+        return None
 
     crop = _crop_food_photo_region(best[2])
     crop.thumbnail((1000, 650))
+    thumbnail_path.parent.mkdir(parents=True, exist_ok=True)
     crop.save(thumbnail_path, "JPEG", quality=88, optimize=True)
     try:
         cloud_persistence.sync_upload_file(thumbnail_path)
     except Exception as exc:
         print(f"Warning: thumbnail cloud sync failed - {exc}")
-    return f"/uploads/recipe_thumbnails/{thumbnail_name}"
+    return thumbnail_path
 
 def extract_recipe_pdf_preview(pdf_path, output_dir):
     """Extract a useful recipe photo from a PDF, falling back to a page preview."""
@@ -6585,6 +6608,7 @@ def kitchen_week_page(request: Request):
         planned=planned_meal_rows(),
         shopping=shopping_lists[0] if shopping_lists else None,
         recent=kitchen_pages.library_rows(meals[:6]),
+        recipe_count=len(meals),
         thanksgiving=_quietly("Thanksgiving", thanksgiving_summary),
         added=request.query_params.get("added") == "1",
     )
@@ -6753,6 +6777,24 @@ def kitchen_recipe_page(request: Request, meal_id: int):
                                      lineage=cookbook.lineage("meal", meal_id),
                                      cooking_note=cookbook.cooking_note("meal", meal_id),
                                      note_history=cookbook.cooking_note_history("meal", meal_id))
+
+
+@app.get("/apps/recipes/meals/{meal_id}/thumbnail")
+def kitchen_recipe_thumbnail(request: Request, meal_id: int):
+    """Serve one cached crop, generating it only when the browser asks for it."""
+    meal = dict_from_row(db.get_recipe_complete_meal(meal_id))
+    if not meal or not CookbookStore(db).can_view("meal", meal_id, request.state.current_user["id"]):
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    thumbnail_path = generate_recipe_thumbnail(meal)
+    if thumbnail_path is None or not thumbnail_path.is_file():
+        raise HTTPException(status_code=404, detail="Recipe thumbnail not found")
+    return FileResponse(
+        thumbnail_path,
+        headers={
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @app.get("/apps/recipes/meals/{meal_id}/public-share")

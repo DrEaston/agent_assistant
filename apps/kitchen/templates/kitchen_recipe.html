@@ -4,7 +4,7 @@
 {% block content %}
 {{ ui.page_header(title, crumbs=(("Kitchen", "/apps/recipes"), ("Recipes", "/apps/recipes/library")), sub=(steps|length ~ " steps") if steps else None, wide=True) }}
 <main class="wrap wide">
-  <div class="recipe-hero{% if not image_url %} recipe-card-placeholder{% endif %}" aria-hidden="true">{% if image_url %}<img src="{{ image_url }}" alt="">{% endif %}</div>
+  <div class="recipe-hero{% if not image_url %} recipe-card-placeholder{% endif %}" aria-hidden="true">{% if image_url %}<img src="{{ image_url }}" alt="" decoding="async">{% endif %}</div>
   {% if quick_stats %}
   <dl class="recipe-quick-stats" aria-label="Recipe quick stats">
     {% for stat in quick_stats %}<div><dt>{{ stat.label }}</dt><dd>{{ stat.value }}</dd></div>{% endfor %}

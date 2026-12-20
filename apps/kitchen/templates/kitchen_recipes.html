@@ -22,7 +22,7 @@
     <div class="recipe-card-grid" id="recipe-list">
       {% for meal in meals %}
       <article class="recipe-card" id="recipe-{{ meal.id }}" data-search="{{ meal.search }}">
-        <a class="recipe-card-cover{% if not meal.image_url %} recipe-card-placeholder{% endif %}" href="{{ meal.url }}" aria-label="Open {{ meal.title }}">{% if meal.image_url %}<img src="{{ meal.image_url }}" alt="">{% endif %}</a>
+        <a class="recipe-card-cover{% if not meal.image_url %} recipe-card-placeholder{% endif %}" href="{{ meal.url }}" aria-label="Open {{ meal.title }}">{% if meal.image_url %}<img src="{{ meal.image_url }}" alt="" loading="lazy" decoding="async">{% endif %}</a>
         <div class="recipe-card-body">
           <a class="recipe-card-title grow" href="{{ meal.url }}">{{ meal.title }}</a>
           {% if meal.id in planned_ids %}

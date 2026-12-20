@@ -60,10 +60,12 @@ class PageRenderTests(unittest.TestCase):
         self.assertNotIn("<dt>Cook</dt>", html)
 
     def test_recipe_cards_use_photo_or_css_placeholder(self):
-        meals = [{"id": 1, "display_title": "Photo", "thumbnail_filename": "dish.jpg"},
+        meals = [{"id": 1, "display_title": "Photo", "thumbnail_filename": "dish.jpg",
+                  "thumbnail_url": "/apps/recipes/meals/1/thumbnail?v=crop"},
                  {"id": 2, "display_title": "No photo", "thumbnail_filename": "scan.pdf"}]
         html = pages.library_page(meals=meals).body.decode()
-        self.assertIn('src="/uploads/dish.jpg"', html)
+        self.assertIn('src="/apps/recipes/meals/1/thumbnail?v=crop"', html)
+        self.assertIn('loading="lazy" decoding="async"', html)
         self.assertIn("recipe-card-placeholder", html)
         self.assertNotIn("/uploads/scan.pdf", html)
 
@@ -85,6 +87,8 @@ class PageRenderTests(unittest.TestCase):
         self.assertIn("/apps/recipes/meal-plan/3/cooked", html)
         self.assertIn("2 of 10 left", html)
         self.assertIn("On the plan</span>", html)  # recipe 9 is already planned
+        self.assertIn("Favorites &amp; quick picks", html)
+        self.assertNotIn("recipe-card-grid", html)
 
     def test_today_page(self):
         html = today.render(user_name="Curtis Easton", now=datetime(2026, 11, 22, 15, 0),

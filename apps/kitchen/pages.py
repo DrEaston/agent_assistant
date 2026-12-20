@@ -108,7 +108,10 @@ TIME = re.compile(r"\b(\d+(?:\s*(?:-|–|to)\s*\d+)?\s*(?:min(?:ute)?s?|hours?|h
 
 
 def recipe_image_url(meal):
-    """Use an imported recipe photo when the source is an image, never a PDF preview."""
+    """Prefer the lazy cropped photo, falling back to an image upload but never a PDF preview."""
+    thumbnail_url = (meal.get("thumbnail_url") or "").strip()
+    if thumbnail_url:
+        return thumbnail_url
     filename = (meal.get("thumbnail_filename") or "").strip()
     return f"/uploads/{filename}" if filename.lower().endswith(IMAGE_EXTENSIONS) else ""
 
@@ -220,9 +223,10 @@ def public_recipe_page(recipe, token):
     return response
 
 
-def week_page(*, planned, shopping, recent, thanksgiving=None, added=False):
+def week_page(*, planned, shopping, recent, recipe_count=None, thanksgiving=None, added=False):
     planned_ids = {item.get("source_id") for item in planned if item.get("source_id")}
     return render("kitchen_week.html", planned=planned, shopping=shopping, recent=recent, planned_ids=planned_ids,
+                  recipe_count=len(recent) if recipe_count is None else recipe_count,
                   thanksgiving=thanksgiving, added=added,
                   page_url="/apps/recipes", current="/apps/recipes")
 
