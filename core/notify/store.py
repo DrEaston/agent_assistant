@@ -72,7 +72,8 @@ def agent_owned(item):
 # an agent-owned wait look like his task.  Unknown/legacy notices remain actionable so an older genuine request is
 # never silently hidden.
 INFORMATIONAL_KINDS = frozenset({"meal-plan", "usage_warning", "coordination", "build-failure", "product-update"})
-HUMAN_ONLY_KINDS = frozenset({"question", "project-action", "recovery", "todo", "review", "merge"})
+HUMAN_ONLY_KINDS = frozenset({"question", "project-action", "recovery", "todo", "review", "merge", "note",
+                              "reminder"})
 
 
 def human_actionable(item):
@@ -85,9 +86,6 @@ def human_actionable(item):
     kind = str(item.get("kind") or "").strip()
     if kind in INFORMATIONAL_KINDS:
         return False
-    if kind == "note":
-        # A question with tap answers is a task; an agent's plain status note is an update.
-        return bool(item.get("options") or item.get("option_list"))
     return kind in HUMAN_ONLY_KINDS or not kind
 
 

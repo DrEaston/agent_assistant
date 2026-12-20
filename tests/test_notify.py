@@ -69,11 +69,13 @@ class NotifyStoreTests(unittest.TestCase):
         self.assertEqual([item["key"] for item in self.store.for_you(1)], ["question:310"])
         self.assertEqual([item["key"] for item in self.store.to_push()], ["question:310"])
 
-    def test_plain_agent_update_is_quiet_but_a_tap_answer_is_actionable(self):
-        self.store.post(1, "assistant", "note:status", "Build finished", kind="note", push=True)
+    def test_direct_notes_and_explicit_reminders_stay_actionable(self):
+        self.store.post(1, "assistant", "note:status", "The installer needs Enter", kind="note", push=True)
         self.store.post(1, "assistant", "note:choice", "Choose one", kind="note", push=True,
                         options=["Keep", "Change"])
-        self.assertEqual([item["key"] for item in self.store.for_you(1)], ["note:choice"])
+        self.store.post(1, "assistant", "claude-tools:1", "Reconnect Claude", kind="reminder")
+        self.assertEqual([item["key"] for item in self.store.for_you(1)],
+                         ["claude-tools:1", "note:choice", "note:status"])
 
     def test_replacing_older_items_of_a_kind(self):
         self.store.post(1, "trainer", "recovery:1", "Old", kind="recovery")
