@@ -58,6 +58,7 @@ SCHEMA = (
         strides INTEGER DEFAULT 0, efforts_json TEXT DEFAULT '[]', stride_mps REAL, usual_mps REAL, best5_mps REAL,
         hist_json TEXT DEFAULT '{}', bests_json TEXT DEFAULT '{}', checked_at TEXT DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (user_id, external_id))""",
+    "CREATE INDEX IF NOT EXISTS idx_tr_run_speed_user_day ON tr_run_speed (user_id, day)",
 )
 MIN_SECONDS, MAX_SECONDS = 6, 2400  # a stride is ~15-30 s; up to 40 minutes (a 10K race)
 MERGE_GAP = 3                       # a moment below the line inside one burst (GPS wobble) doesn't split it;
@@ -912,27 +913,34 @@ def _rows(db, user_id, since, until=None):
     ensure(db)
     until = until or date.max
     conn = db.connect()
+    speed_columns = {r[1] for r in conn.execute("PRAGMA table_info(tr_run_speed)").fetchall()}
+    durs_col = "s.durs_json" if "durs_json" in speed_columns else "'' AS durs_json"
+    # Never select s.series here: it holds multi-MB compressed GPS streams unused by weekly/model fitting.
+    cols = (f"s.external_id, s.day, s.efforts_json, s.hist_json, s.bests_json, {durs_col}, "
+            "s.best5_mps, s.usual_mps")
     workout_columns = {r[1] for r in conn.execute("PRAGMA table_info(trainer_imported_workouts)").fetchall()}
     if {"user_id", "external_id", "strava_deleted_at"} <= workout_columns:
         # A watch activity can briefly arrive through Strava before its COROS copy. COROS keeps the old import row
         # marked as replaced, and its already-computed speed row remains for provenance. It must not become a second
         # performance here: otherwise one race's long effort and its replaced copy's short effort look independent.
         rows = conn.execute(
-            """SELECT DISTINCT s.* FROM tr_run_speed s
-               LEFT JOIN trainer_imported_workouts w
-                 ON w.user_id = s.user_id AND w.external_id = s.external_id
+            f"""SELECT {cols} FROM tr_run_speed s
                WHERE s.user_id = ? AND s.day BETWEEN ? AND ?
-                 AND (w.external_id IS NULL OR COALESCE(w.strava_deleted_at, '') = '')
+                 AND NOT EXISTS (
+                   SELECT 1 FROM trainer_imported_workouts w
+                   WHERE w.user_id = s.user_id AND w.external_id = s.external_id
+                     AND COALESCE(w.strava_deleted_at, '') != ''
+                 )
                ORDER BY s.day""", (user_id, since.isoformat(), until.isoformat())).fetchall()
     else:
-        rows = conn.execute("SELECT * FROM tr_run_speed WHERE user_id = ? AND day BETWEEN ? AND ? ORDER BY day",
+        rows = conn.execute(f"SELECT {cols} FROM tr_run_speed s WHERE s.user_id = ? AND s.day BETWEEN ? AND ? ORDER BY s.day",
                             (user_id, since.isoformat(), until.isoformat())).fetchall()
     out = []
     for r in rows:
         out.append({"id": r["external_id"], "day": date.fromisoformat(r["day"]),
                     "efforts": json.loads(r["efforts_json"] or "[]"),
                     "hist": json.loads(r["hist_json"] or "{}"), "bests": json.loads(r["bests_json"] or "{}"),
-                    "durs": json.loads((r["durs_json"] if "durs_json" in r.keys() else None) or "{}"),
+                    "durs": json.loads(r["durs_json"] or "{}"),
                     "best5": r["best5_mps"], "usual": r["usual_mps"]})
     return out
 
@@ -1133,11 +1141,12 @@ def titles(db, user_id, ids):
             for r in rows}
 
 
-def recent(db, user_id, limit=10, fast_only=False, races=None):
+def recent(db, user_id, limit=10, fast_only=False, races=None, model=None):
     """His latest runs with what was fast in them and their speed points (at today's threshold pace):
     [{id, day, title, miles, summary, points}]."""
     ensure(db)
-    model = model_at(_rows(db, user_id, local_today() - timedelta(weeks=FIT_WEEKS)), local_today(), races)
+    if model is None:
+        model = model_at(_rows(db, user_id, local_today() - timedelta(weeks=FIT_WEEKS)), local_today(), races)
     cs = model["cs"]
     rows = db.connect().execute(
         f"""SELECT s.external_id, s.day, s.efforts_json, s.hist_json, w.id AS workout_id,

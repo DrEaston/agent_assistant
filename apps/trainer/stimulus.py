@@ -170,11 +170,18 @@ def stored_history(db, user_id, today=None, races=None, windows=(7, 42)):
         (user_id, first.isoformat(), today.isoformat())).fetchall()
 
     rides.ensure(db)
-    stored_rides = db.connect().execute(
-        "SELECT external_id, day, series FROM tr_ride_series WHERE user_id = ? AND day BETWEEN ? AND ? ORDER BY day",
-        (user_id, anchor_first.isoformat(), today.isoformat())).fetchall()
-    ride_series = [(date.fromisoformat(r["day"]), str(r["external_id"]), rides.unpack(r["series"]))
-                   for r in stored_rides if r["series"]]
+    has_window_rides = db.connect().execute(
+        "SELECT 1 FROM tr_ride_series WHERE user_id = ? AND day BETWEEN ? AND ? AND COALESCE(series, '') != '' LIMIT 1",
+        (user_id, first.isoformat(), today.isoformat()),
+    ).fetchone()
+    if has_window_rides:
+        stored_rides = db.connect().execute(
+            "SELECT external_id, day, series FROM tr_ride_series WHERE user_id = ? AND day BETWEEN ? AND ? ORDER BY day",
+            (user_id, anchor_first.isoformat(), today.isoformat())).fetchall()
+        ride_series = [(date.fromisoformat(r["day"]), str(r["external_id"]), rides.unpack(r["series"]))
+                       for r in stored_rides if r["series"]]
+    else:
+        ride_series = []
 
     strava.Sync(db)._conn()  # ensure the imported-workout columns analysis.py reads exist on fresh databases
     hr_rows = analysis._rows(db, user_id, date(today.year - 1, today.month, 1))

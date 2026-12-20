@@ -29,16 +29,49 @@ def _recovery(checkins):
     return state, symptoms, []
 
 
-def _stimulus_evidence(db, user_id, today):
+_STIMULUS_CACHE = {}
+
+
+def _stimulus_fingerprint(db, user_id, today):
+    conn = db.connect()
     try:
-        stored = stimulus.stored_history(db, user_id, today=today, windows=(7, 42))
+        r = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(day), ''), COALESCE(MAX(checked_at), '') FROM tr_run_speed WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        run_sig = tuple(r) if r else (0, "", "")
+    except Exception:
+        run_sig = None
+    try:
+        b = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(day), '') FROM tr_ride_series WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        ride_sig = tuple(b) if b else (0, "")
+    except Exception:
+        ride_sig = None
+    return (id(db), user_id, str(today), run_sig, ride_sig)
+
+
+def _stimulus_evidence(db, user_id, today):
+    cache_key = _stimulus_fingerprint(db, user_id, today)
+    cached = _STIMULUS_CACHE.get(cache_key)
+    if cached is not None:
+        week, evidence, missing = cached
+        return dict(week), list(evidence), list(missing)
+    try:
+        stored = stimulus.stored_history(db, user_id, today=today, windows=(7,))
     except Exception:
         return {}, [], ["stimulus_v1"]
     week = stored["history"]["windows"].get(7, stored["history"]["windows"].get("7", {}))
     measured = any(row.get("sessions", 0) for row in week.values())
     evidence = ([{"source": "stimulus-v1", "kind": "weekly_stimulus", "value": week,
                   "status": "provisional"}] if measured else [])
-    return week, evidence, ([] if measured else ["stimulus_v1"])
+    missing = [] if measured else ["stimulus_v1"]
+    if len(_STIMULUS_CACHE) > 64:
+        _STIMULUS_CACHE.clear()
+    _STIMULUS_CACHE[cache_key] = (dict(week), list(evidence), list(missing))
+    return week, evidence, missing
 
 
 def build(db, user_id, plan_store, today):
