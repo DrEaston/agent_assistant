@@ -200,6 +200,16 @@ def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pen
     )
 
 
+def public_recipe_manage_page(*, meal, preview, active_snapshot=None, public_url="", attribution=""):
+    return render(
+        "public_recipe_manage.html",
+        title=f"Share {preview.title}", meal=meal, preview=preview,
+        active_snapshot=active_snapshot, public_url=public_url, attribution=attribution,
+        page_url=f"/apps/recipes/meals/{meal['id']}/public-share",
+        current="/apps/recipes/library",
+    )
+
+
 def week_page(*, planned, shopping, recent, thanksgiving=None, added=False):
     planned_ids = {item.get("source_id") for item in planned if item.get("source_id")}
     return render("kitchen_week.html", planned=planned, shopping=shopping, recent=recent, planned_ids=planned_ids,

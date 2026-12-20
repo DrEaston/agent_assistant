@@ -132,6 +132,18 @@ class PublicRecipeShares:
         self.db._commit()
         return cursor.rowcount == 1
 
+    def active_snapshot(self, recipe_id, user_id=None):
+        """Return the owner's current published snapshot without exposing its token hash."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None or not CookbookStore(self.db).is_owner("meal", recipe_id, user_id):
+            return None
+        row = self._conn().execute(
+            """SELECT snapshot_json FROM recipe_public_shares
+               WHERE recipe_id = ? AND owner_user_id = ? AND revoked_at IS NULL""",
+            (recipe_id, user_id),
+        ).fetchone()
+        return SharedRecipe.from_json(row["snapshot_json"]) if row else None
+
     def lookup(self, token):
         """Resolve only a live bearer token; IDs, guesses, replaced links and revoked links fail alike."""
         if not isinstance(token, str) or len(token) < 32 or len(token) > 128:

@@ -1,0 +1,82 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+{{ ui.page_header("Share recipe", crumbs=(("Recipes", "/apps/recipes/library"), (preview.title, "/apps/recipes/meals/" ~ meal.id)), sub="Preview what friends will see", wide=True) }}
+<main class="wrap wide">
+  {% if public_url %}
+  {% call ui.banner("ok") %}<strong>Your unlisted link is ready.</strong> Copy or share it now. Only a secure fingerprint is stored, so this link is shown only when it is created.{% endcall %}
+  <section class="card stack gap-above" aria-labelledby="share-link-title">
+    <h2 id="share-link-title">Share link</h2>
+    <input id="public-recipe-url" value="{{ public_url }}" readonly aria-label="Public recipe link">
+    <div class="row">
+      <button type="button" id="native-share">Share</button>
+      <button type="button" class="quiet" id="copy-share-link">Copy link</button>
+      <a class="button quiet" href="{{ public_url }}">Open public page</a>
+    </div>
+    <p class="small muted" id="copy-share-status" aria-live="polite"></p>
+  </section>
+  {% endif %}
+
+  <section class="card stack gap-above" aria-labelledby="preview-title">
+    <div><p class="priority-label">Recipient preview</p><h1 id="preview-title">{{ preview.title }}</h1></div>
+    {% if preview.attribution %}<p>Shared by {{ preview.attribution }}</p>{% endif %}
+    {% if preview.yield_text or preview.prep_time or preview.cook_time %}
+    <dl class="recipe-quick-stats">
+      {% if preview.yield_text %}<div><dt>Yield</dt><dd>{{ preview.yield_text }}</dd></div>{% endif %}
+      {% if preview.prep_time %}<div><dt>Prep</dt><dd>{{ preview.prep_time }}</dd></div>{% endif %}
+      {% if preview.cook_time %}<div><dt>Cook</dt><dd>{{ preview.cook_time }}</dd></div>{% endif %}
+    </dl>
+    {% endif %}
+    <h2>Ingredients</h2>
+    <ul class="recipe-steps-list">{% for line in preview.ingredients.splitlines() if line.strip() %}<li>{{ line }}</li>{% endfor %}</ul>
+    <h2>Steps</h2>
+    <ol class="recipe-steps-list">{% for line in preview.instructions.splitlines() if line.strip() %}<li>{{ line }}</li>{% endfor %}</ol>
+  </section>
+
+  <section class="card stack gap-above" aria-labelledby="publish-title">
+    <h2 id="publish-title">{% if active_snapshot %}Manage public link{% else %}Make public link{% endif %}</h2>
+    <form method="get" class="stack">
+      <label for="attribution">Attribution shown to recipients (optional)</label>
+      <input id="attribution" name="attribution" maxlength="200" value="{{ attribution }}" placeholder="Your name or kitchen name">
+      <div><button type="submit" class="quiet">Update preview</button></div>
+    </form>
+    {% if active_snapshot %}
+      <p class="small muted">A public link is active. Its frozen snapshot says{% if active_snapshot.attribution %} “Shared by {{ active_snapshot.attribution }}.”{% else %} no attribution.{% endif %}</p>
+      {% call ui.confirm("Replace link") %}
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/public-share/publish" class="stack">
+        <input type="hidden" name="attribution" value="{{ attribution }}">
+        <p class="small muted">The old link will stop working immediately and this preview becomes the new frozen copy.</p>
+        <button type="submit">Replace link</button>
+      </form>
+      {% endcall %}
+      {% call ui.confirm("Revoke link", danger=True) %}
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/public-share/revoke" class="stack">
+        <p class="small muted">The public page and its PDF will stop working. Downloaded copies cannot be recalled.</p>
+        <button type="submit" class="danger">Revoke link</button>
+      </form>
+      {% endcall %}
+    {% else %}
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/public-share/publish">
+        <input type="hidden" name="attribution" value="{{ attribution }}">
+        <button type="submit">Create public link</button>
+      </form>
+    {% endif %}
+  </section>
+</main>
+{% endblock %}
+{% block after %}
+{% if public_url %}<script>
+(() => {
+  const url = document.getElementById("public-recipe-url").value;
+  const status = document.getElementById("copy-share-status");
+  const share = document.getElementById("native-share");
+  if (!navigator.share) share.hidden = true;
+  share.addEventListener("click", () => navigator.share({title: {{ preview.title|tojson }}, url}));
+  document.getElementById("copy-share-link").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(url); status.textContent = "Link copied."; }
+    catch (error) { document.getElementById("public-recipe-url").select(); status.textContent = "Select and copy the link above."; }
+  });
+})();
+</script>{% endif %}
+{% endblock %}

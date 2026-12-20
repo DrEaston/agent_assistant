@@ -2,12 +2,15 @@
 
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 from apps.kitchen.cookbooks import CookbookStore
 from apps.kitchen.public_sharing import PublicRecipeShares
 from database import Database, reset_current_user_id, set_current_user_id
+from fastapi.testclient import TestClient
+from unittest.mock import patch
 
 
 class AsUser:
@@ -97,6 +100,64 @@ class Studio309PublicRecipeSharingTests(unittest.TestCase):
             self.assertIsNone(self.shares.publish(self.recipe_id, "Cross-account attempt"))
             self.assertFalse(self.shares.revoke(self.recipe_id))
         self.assertEqual("Owner approved", self.shares.lookup(token).attribution)
+
+    def test_active_snapshot_is_owner_only_and_does_not_reveal_token(self):
+        with AsUser(self.owner):
+            token = self.shares.publish(self.recipe_id, "Owner approved")
+            active = self.shares.active_snapshot(self.recipe_id)
+        self.assertEqual("Owner approved", active.attribution)
+        self.assertNotIn(token, repr(active))
+        with AsUser(self.recipient):
+            self.assertIsNone(self.shares.active_snapshot(self.recipe_id))
+
+    def test_owner_controls_publish_copy_share_replace_and_revoke(self):
+        import api
+
+        session = "owner-session"
+        self.db.create_session(
+            self.owner, api.hash_session_token(session), (datetime.utcnow() + timedelta(days=1)).isoformat()
+        )
+        client = TestClient(api.app, follow_redirects=False)
+        client.cookies.set(api.SESSION_COOKIE_NAME, session)
+        with patch.object(api, "db", self.db):
+            preview = client.get(f"/apps/recipes/meals/{self.recipe_id}/public-share")
+            self.assertEqual(200, preview.status_code)
+            self.assertIn("Recipient preview", preview.text)
+            self.assertNotIn("Never publish this note", preview.text)
+
+            published = client.post(
+                f"/apps/recipes/meals/{self.recipe_id}/public-share/publish",
+                data={"attribution": "Synthetic Baker"},
+            )
+            self.assertEqual(303, published.status_code)
+            self.assertIn("token=", published.headers["location"])
+            shown = client.get(published.headers["location"])
+            self.assertIn("Your unlisted link is ready", shown.text)
+            self.assertIn("Replace link", shown.text)
+            self.assertIn("navigator.share", shown.text)
+            self.assertIn("clipboard.writeText", shown.text)
+
+            revoked = client.post(f"/apps/recipes/meals/{self.recipe_id}/public-share/revoke")
+            self.assertEqual(303, revoked.status_code)
+            self.assertIsNone(self.shares.active_snapshot(self.recipe_id, self.owner))
+
+    def test_shared_recipient_does_not_get_owner_share_action_or_manage_page(self):
+        import api
+
+        with AsUser(self.owner):
+            self.db.share_recipe("meal", self.recipe_id, self.recipient, "view")
+        session = "recipient-session"
+        self.db.create_session(
+            self.recipient, api.hash_session_token(session), (datetime.utcnow() + timedelta(days=1)).isoformat()
+        )
+        client = TestClient(api.app, follow_redirects=False)
+        client.cookies.set(api.SESSION_COOKIE_NAME, session)
+        with patch.object(api, "db", self.db):
+            page = client.get(f"/apps/recipes/meals/{self.recipe_id}")
+            self.assertEqual(200, page.status_code)
+            self.assertNotIn(f"/apps/recipes/meals/{self.recipe_id}/public-share", page.text)
+            manage = client.get(f"/apps/recipes/meals/{self.recipe_id}/public-share")
+            self.assertEqual(404, manage.status_code)
 
 
 if __name__ == "__main__":
