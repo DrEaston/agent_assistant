@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 import secrets
+import sqlite3
 
 from database import get_current_user_id
 
@@ -148,9 +149,15 @@ class PublicRecipeShares:
         """Resolve only a live bearer token; IDs, guesses, replaced links and revoked links fail alike."""
         if not isinstance(token, str) or len(token) < 32 or len(token) > 128:
             return None
-        row = self._conn().execute(
-            """SELECT snapshot_json FROM recipe_public_shares
-               WHERE token_hash = ? AND revoked_at IS NULL""",
-            (self._token_hash(token),),
-        ).fetchone()
+        try:
+            # Anonymous reads never create schema or commit. The owner publication path creates the table.
+            row = self.db.connect().execute(
+                """SELECT snapshot_json FROM recipe_public_shares
+                   WHERE token_hash = ? AND revoked_at IS NULL""",
+                (self._token_hash(token),),
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+            return None
         return SharedRecipe.from_json(row["snapshot_json"]) if row else None

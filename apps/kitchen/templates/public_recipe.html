@@ -1,0 +1,35 @@
+{% extends "layout.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block head %}<meta name="robots" content="noindex, nofollow, noarchive">{% endblock %}
+{% block dock %}{% endblock %}
+{% block report %}{% endblock %}
+{% block content %}
+<main class="public-recipe">
+  <article>
+    <header class="public-recipe-head">
+      <p class="priority-label">Shared Kitchen recipe</p>
+      <h1>{{ recipe.title }}</h1>
+      {% if recipe.attribution %}<p class="muted">Shared by {{ recipe.attribution }}</p>{% endif %}
+      {% if recipe.yield_text or recipe.prep_time or recipe.cook_time %}
+      <dl class="recipe-quick-stats">
+        {% if recipe.yield_text %}<div><dt>Yield</dt><dd>{{ recipe.yield_text }}</dd></div>{% endif %}
+        {% if recipe.prep_time %}<div><dt>Prep</dt><dd>{{ recipe.prep_time }}</dd></div>{% endif %}
+        {% if recipe.cook_time %}<div><dt>Cook</dt><dd>{{ recipe.cook_time }}</dd></div>{% endif %}
+      </dl>
+      {% endif %}
+    </header>
+    <section aria-labelledby="ingredients-title">
+      <h2 id="ingredients-title">Ingredients</h2>
+      <ul class="recipe-steps-list">{% for line in recipe.ingredients.splitlines() if line.strip() %}<li>{{ line }}</li>{% endfor %}</ul>
+    </section>
+    <section aria-labelledby="steps-title">
+      <h2 id="steps-title">Steps</h2>
+      <ol class="recipe-steps-list">{% for line in recipe.instructions.splitlines() if line.strip() %}<li>{{ line }}</li>{% endfor %}</ol>
+    </section>
+    <footer class="public-recipe-foot">
+      <p><strong>Deeter Kitchen</strong> keeps recipes, meal plans and shopping lists together.</p>
+      <a href="/register">See the invite-only beta</a>
+    </footer>
+  </article>
+</main>
+{% endblock %}

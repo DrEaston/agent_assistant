@@ -210,6 +210,16 @@ def public_recipe_manage_page(*, meal, preview, active_snapshot=None, public_url
     )
 
 
+def public_recipe_page(recipe):
+    """Render the anonymous, read-only output without Dieter's signed-in shell."""
+    response = render(
+        "public_recipe.html", title=recipe.title, recipe=recipe,
+        page_url="", report_url=None,
+    )
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    return response
+
+
 def week_page(*, planned, shopping, recent, thanksgiving=None, added=False):
     planned_ids = {item.get("source_id") for item in planned if item.get("source_id")}
     return render("kitchen_week.html", planned=planned, shopping=shopping, recent=recent, planned_ids=planned_ids,
