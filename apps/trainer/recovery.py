@@ -297,3 +297,26 @@ def recent(db, user_id, limit=10):
                     "question": r["question"], "answer": r["answer"], "read": r["read"],
                     "where": r["sore_where"], "runs": json.loads(r["run_ids"] or "[]")})
     return out
+
+
+def warning_outcomes(db, user_id):
+    """Sprint-load warnings beside recorded next-morning outcomes; missing stays unknown."""
+    checkins = _checkins(ensure(db), user_id)
+    outcomes = []
+    for row in sprint_load.rows(db, user_id):
+        if not row.get("recovery_warning"):
+            continue
+        run_id = str(row["external_id"])
+        run_day = date.fromisoformat(str(row["day"]))
+        answer = next(
+            (item for item in checkins
+             if run_id in item["ids"] and item.get("answered_at")
+             and clock.local_at(item["answered_at"]).date() == run_day + timedelta(days=1)),
+            None,
+        )
+        outcomes.append({
+            "day": run_day.isoformat(),
+            "reason": row.get("warning_reason") or "Recovery warning",
+            "outcome": (answer.get("read") or answer.get("answer") or "unknown") if answer else "unknown",
+        })
+    return list(reversed(outcomes))

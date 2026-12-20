@@ -1,11 +1,11 @@
-"""Studio #256: a new watch run gets its sprint load on the clock, without waiting for a tool to ask for it."""
-
+"""Studio #256 warning/outcome results regressions."""
 import json
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 from apps.trainer import recovery, routes, speed, sprint_load, strava
 from core.notify.store import NotifyStore
@@ -44,7 +44,7 @@ class Studio256SprintLoadClockTests(unittest.TestCase):
         first = routes.score_sprint_load(self.user)
         self.assertEqual(first["runs"], 1)
         self.assertEqual(self.scored(), ["c1"])
-        self.assertIsNone(routes.score_sprint_load(self.user))   # nothing new: no rebuild
+        self.assertIsNone(routes.score_sprint_load(self.user))
         self.add("c2", "2026-12-15", EASY)
         self.assertEqual(routes.score_sprint_load(self.user)["runs"], 2)
         self.assertEqual(self.scored(), ["c1", "c2"])
@@ -90,6 +90,47 @@ class Studio256SprintLoadClockTests(unittest.TestCase):
             self.assertIsNone(recovery.check(self.db, notify, self.user, today=date(2026, 12, 20), now=3))
         row = recovery.open_checkin(self.db, self.user)
         self.assertEqual((row["trigger"], json.loads(row["run_ids"])), ("recovery_warning", ["warned"]))
+
+
+class Studio256ResultsTests(unittest.TestCase):
+    def setUp(self):
+        self.db = Database(str(Path(tempfile.mkdtemp()) / "studio256.db"))
+        self.db.init()
+        self.user = self.db.create_user("runner@example.com", "Runner", "x", "admin")
+        sprint_load.ensure(self.db)
+        recovery.ensure(self.db)
+
+    def warning(self, external_id, day, reason="High leg stress"):
+        self.db.connect().execute(
+            "INSERT INTO tr_sprint_load_v1 (user_id, external_id, day, source, version, recovery_warning, warning_reason) "
+            "VALUES (?, ?, ?, 'coros', ?, 1, ?)",
+            (self.user, external_id, day, sprint_load.VERSION, reason),
+        )
+        self.db._commit()
+
+    def answer(self, external_id, local_when, read):
+        stamp = local_when.replace(tzinfo=ZoneInfo("America/Phoenix")).timestamp()
+        self.db.connect().execute(
+            "INSERT INTO tr_recovery_checkins (user_id, asked_at, trigger, run_ids, question, answered_at, answer, read) "
+            "VALUES (?, ?, 'recovery_warning', ?, 'How are you feeling?', ?, 'Recorded answer', ?)",
+            (self.user, stamp - 60, json.dumps([external_id]), stamp, read),
+        )
+        self.db._commit()
+
+    def test_missing_answer_is_unknown_and_next_morning_answer_is_used(self):
+        self.warning("answered", "2026-12-18")
+        self.warning("missing", "2026-12-19")
+        self.answer("answered", datetime(2026, 12, 19, 7, 30), "fresh")
+
+        self.assertEqual(recovery.warning_outcomes(self.db, self.user), [
+            {"day": "2026-12-19", "reason": "High leg stress", "outcome": "unknown"},
+            {"day": "2026-12-18", "reason": "High leg stress", "outcome": "fresh"},
+        ])
+
+    def test_late_answer_is_not_guessed_as_next_day_outcome(self):
+        self.warning("late", "2026-12-18")
+        self.answer("late", datetime(2026, 12, 20, 7, 30), "sore")
+        self.assertEqual(recovery.warning_outcomes(self.db, self.user)[0]["outcome"], "unknown")
 
 
 if __name__ == "__main__":
