@@ -382,6 +382,14 @@ def _race(raw_session):
         return None
 
 
+@router.post(BASE + "/run/{external_id}/pace-fit")
+def run_pace_fit(external_id: str, policy: str = Form("auto")):
+    """Choose whether one run may contribute efforts to threshold-pace fitting."""
+    if not external_id.isalnum() or not speed.set_fit_policy(_state["db"], get_current_user_id(), external_id, policy):
+        raise HTTPException(status_code=404, detail="That run isn't in your log.")
+    return RedirectResponse(f"{BASE}/run/{external_id}", status_code=303)
+
+
 @router.post(BASE + "/run/{external_id}/race")
 def run_race_save(external_id: str, official: str = Form(""), certified: str = Form("")):
     """Save a race's official time and whether the course is certified (Studio #185)."""

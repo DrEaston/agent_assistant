@@ -659,6 +659,21 @@ class Coros:
         # stuck behind last year's (Dec 15 the past took all 50 by 18:15 UTC and that afternoon's run waited).
         history_room = min(room, FIT_PER_DAY - NEW_RESERVE - used)
         conn = self._conn()
+        # A saved FIT costs no COROS quota. Older versions only revisited saved files when their list metadata was
+        # incomplete, which could leave a perfectly valid downloaded file outside the workout log forever.
+        saved = conn.execute(
+            "SELECT a.* FROM tr_coros_activities a WHERE a.user_id = ? AND a.fit_key != '' AND a.fit_error = '' "
+            "AND NOT EXISTS (SELECT 1 FROM trainer_imported_workouts w WHERE w.user_id = a.user_id "
+            "AND w.source = 'coros' AND w.external_id = a.label_id) ORDER BY a.day, a.label_id",
+            (user_id,)).fetchall()
+        added = 0
+        for row in saved:
+            run = self._saved_run(row)
+            if run is None:
+                continue
+            add_to_log(self.db, user_id, row["label_id"], row["name"], run,
+                       replaces=strava_copy(self.db, user_id, _local(run), FIT_SPORTS.get(run["sport"], "Workout")))
+            added += 1
         # Clear any previously persisted "still in progress" / NO_FIT errors so runs discovered mid-activity
         # recover automatically on the very next pass even if their COROS list date was stale.
         retry_ids = set()
@@ -691,7 +706,6 @@ class Coros:
         past = [r for r in rows if r["label_id"] not in recent]
         chosen = new[:max(0, room)]
         chosen += past[:max(0, min(room - len(chosen), history_room - len(chosen)))]
-        added = 0
         for row in chosen:
             try:
                 run = self._saved_run(row) if row["fit_key"] else self._download(user_id, row)
@@ -713,6 +727,10 @@ class Coros:
                 self.db._commit()
                 continue
             # COROS's copy wins: one Strava brought in first (e.g. a Zwift ride that reaches both) is replaced
+            # The quota-free pass above may already have imported this row.
+            if conn.execute("SELECT 1 FROM trainer_imported_workouts WHERE user_id=? AND source='coros' "
+                            "AND external_id=?", (user_id, row["label_id"])).fetchone():
+                continue
             add_to_log(self.db, user_id, row["label_id"], row["name"], run,
                        replaces=strava_copy(self.db, user_id, _local(run), FIT_SPORTS.get(run["sport"], "Workout")))
             added += 1
