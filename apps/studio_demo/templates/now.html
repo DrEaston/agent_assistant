@@ -1,0 +1,27 @@
+{% extends "standalone_layout.html" %}
+{% block title %}Now{% endblock %}
+{% block content %}
+<h1>Now</h1>
+<div class="metrics">
+  <div><strong>{{ metrics.active }}</strong><span>active</span></div>
+  <div><strong>{{ metrics.queued }}</strong><span>queued</span></div>
+  <div><strong>{{ metrics.blocked }}</strong><span>blocked</span></div>
+  <div><strong>${{ '%.2f'|format(metrics.cost_cents / 100) }}</strong><span>synthetic cost</span></div>
+</div>
+<div class="lanes">
+{% for lane, reports in lanes.items() %}
+  <section class="lane">
+    <h2>{{ lane }} <span>{{ reports|length }}</span></h2>
+    {% for report in reports %}
+    <article class="card">
+      <p class="status">{{ report.status|replace('_', ' ') }}</p>
+      <h3><a href="/reports/{{ report.id }}">{{ report.title }}</a></h3>
+      <p>{{ report.summary }}</p>
+      {% if report.blocked_reason %}<p class="blocked">{{ report.blocked_reason }}</p>{% endif %}
+      <p class="meta">{{ report.autonomy }}</p>
+    </article>
+    {% endfor %}
+  </section>
+{% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,28 @@
+:root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, sans-serif; background: rgb(246, 247, 249); color: rgb(28, 31, 36); }
+* { box-sizing: border-box; }
+body { margin: 0; }
+a { color: rgb(28, 83, 136); }
+.topbar { display: flex; justify-content: space-between; align-items: center; padding: 1rem max(1rem, calc((100% - 72rem) / 2)); background: rgb(27, 34, 48); }
+.topbar a { color: white; text-decoration: none; }
+.brand { font-size: 1.3rem; font-weight: 750; }
+nav { display: flex; gap: 1rem; }
+main { max-width: 72rem; margin: auto; padding: 1rem; }
+.demo-banner { border: 1px solid rgb(205, 155, 44); background: rgb(255, 247, 221); border-radius: .7rem; padding: .8rem 1rem; }
+.eyebrow, .status, .meta { color: rgb(91, 99, 111); font-size: .82rem; text-transform: uppercase; letter-spacing: .04em; }
+h1 { font-size: clamp(2rem, 5vw, 3.2rem); margin: .4rem 0 1.2rem; }
+.lede { font-size: 1.15rem; max-width: 46rem; }
+.metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: .8rem; margin: 1.5rem 0; }
+.metrics div, .card, .lane, .detail-grid section, .hero { background: white; border: 1px solid rgb(219, 223, 229); border-radius: .8rem; padding: 1rem; }
+.metrics strong, .metrics span { display: block; }
+.metrics strong { font-size: 1.6rem; }
+.lanes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; align-items: start; }
+.lane h2 { display: flex; justify-content: space-between; margin-top: 0; font-size: 1.05rem; }
+.card { margin: .8rem 0; }
+.card h3, .card h2 { margin: .3rem 0; }
+.blocked { border-left: .25rem solid rgb(183, 74, 46); padding-left: .7rem; color: rgb(126, 44, 27); }
+.detail-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin: 1.5rem 0; }
+.timeline { list-style: none; padding: 0; }
+.timeline li { border-left: .2rem solid rgb(148, 161, 178); padding: .2rem 0 1.2rem 1rem; }
+.timeline time { display: block; color: rgb(91, 99, 111); font-size: .85rem; }
+code { background: rgb(236, 239, 243); padding: .15rem .35rem; border-radius: .25rem; }
+@media (max-width: 760px) { .metrics { grid-template-columns: repeat(2, 1fr); } .lanes, .detail-grid { grid-template-columns: 1fr; } }
