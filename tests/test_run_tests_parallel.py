@@ -73,6 +73,26 @@ class ParallelTestRunnerTests(unittest.TestCase):
         )
         self.assertGreaterEqual(len(re.findall(r"::error title=Test failure::", annotation.stdout)), 2)
 
+    def test_concurrent_modules_get_separate_database_files(self):
+        source = """
+            import os
+            import sqlite3
+            import unittest
+            class UsesDefaultDatabase(unittest.TestCase):
+                def test_insert(self):
+                    connection = sqlite3.connect(os.environ["DB_PATH"])
+                    connection.execute("CREATE TABLE marker (name TEXT UNIQUE)")
+                    connection.execute("INSERT INTO marker VALUES ('same value')")
+                    connection.commit()
+                    connection.close()
+        """
+        tests = self._suite({"test_first.py": source, "test_second.py": source})
+        results = run_tests_parallel.run_modules(
+            run_tests_parallel.discover_modules(tests), tests, workers=2
+        )
+        self.assertTrue(all(result.successful for result in results))
+        self.assertEqual(2, sum(result.tests for result in results))
+
 
 if __name__ == "__main__":
     unittest.main()

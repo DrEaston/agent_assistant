@@ -10,6 +10,7 @@ import argparse
 import io
 import os
 import sys
+import tempfile
 import time
 import unittest
 from concurrent.futures import ProcessPoolExecutor
@@ -50,9 +51,14 @@ def _run_module(module: str, start_dir: str) -> ModuleResult:
     if root not in sys.path:
         sys.path.insert(0, root)
     qualified = f"{start.name}.{module}"
-    suite = unittest.defaultTestLoader.loadTestsFromName(qualified)
     stream = io.StringIO()
-    result = unittest.TextTestRunner(stream=stream, verbosity=1).run(suite)
+    with tempfile.TemporaryDirectory(prefix="dieter-test-", ignore_cleanup_errors=True) as temporary:
+        # Several legacy modules import the application and use its default
+        # projects.db. Give every module a private copy so concurrent imports
+        # cannot seed or mutate the same SQLite file.
+        os.environ["DB_PATH"] = str(Path(temporary) / "projects.db")
+        suite = unittest.defaultTestLoader.loadTestsFromName(qualified)
+        result = unittest.TextTestRunner(stream=stream, verbosity=1).run(suite)
     unexpected = len(result.unexpectedSuccesses)
     return ModuleResult(
         module=module,
@@ -65,7 +71,9 @@ def _run_module(module: str, start_dir: str) -> ModuleResult:
 
 
 def run_modules(modules: list[str], start_dir: Path, workers: int) -> list[ModuleResult]:
-    with ProcessPoolExecutor(max_workers=workers) as pool:
+    # A fresh process for every task keeps module globals and SQLite singletons
+    # isolated across test modules, while max_workers bounds concurrency.
+    with ProcessPoolExecutor(max_workers=workers, max_tasks_per_child=1) as pool:
         return list(pool.map(_run_module, modules, [str(start_dir.resolve())] * len(modules)))
 
 
