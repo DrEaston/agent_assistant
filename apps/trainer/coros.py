@@ -727,10 +727,6 @@ class Coros:
                 self.db._commit()
                 continue
             # COROS's copy wins: one Strava brought in first (e.g. a Zwift ride that reaches both) is replaced
-            # The quota-free pass above may already have imported this row.
-            if conn.execute("SELECT 1 FROM trainer_imported_workouts WHERE user_id=? AND source='coros' "
-                            "AND external_id=?", (user_id, row["label_id"])).fetchone():
-                continue
             add_to_log(self.db, user_id, row["label_id"], row["name"], run,
                        replaces=strava_copy(self.db, user_id, _local(run), FIT_SPORTS.get(run["sport"], "Workout")))
             added += 1

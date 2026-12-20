@@ -1,6 +1,7 @@
 """Studio #300: saved COROS catch-up, orphan removal, and threshold-pace exclusions."""
 
 import json
+import unittest
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -9,12 +10,15 @@ from database import reset_current_user_id, set_current_user_id
 from tests.test_trainer_coros import CorosTests, fit_file
 
 
-class Studio300Tests(CorosTests):
+class Studio300Tests(unittest.TestCase):
     def setUp(self):
-        super().setUp()
-        self.connect()
+        CorosTests.setUp(self)
+
+    def connect(self):
+        CorosTests.connect(self)
 
     def test_saved_fit_is_imported_without_a_coros_download_and_replaces_strava(self):
+        self.connect()
         start = datetime.now(timezone.utc) - timedelta(days=2)
         data = fit_file(start, seconds=900)
         key = f"coros/{self.user}/SAVED-300.fit"
@@ -78,12 +82,14 @@ class Studio300Tests(CorosTests):
         self.db.connect().execute("INSERT INTO tr_run_speed (user_id,external_id,day) VALUES (?, 'TOGGLE300', ?)",
                                   (self.user, date.today().isoformat()))
         self.db._commit()
+        previous_db = routes._state["db"]
         routes._state["db"] = self.db
         token = set_current_user_id(self.user)
         try:
             response = routes.run_pace_fit("TOGGLE300", "exclude")
         finally:
             reset_current_user_id(token)
+            routes._state["db"] = previous_db
         self.assertEqual(response.status_code, 303)
         self.assertEqual(self.db.connect().execute(
             "SELECT pace_fit_policy FROM tr_run_speed WHERE user_id=? AND external_id='TOGGLE300'",

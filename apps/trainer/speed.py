@@ -963,11 +963,11 @@ def _rows(db, user_id, since, until=None):
                    WHERE w.user_id = s.user_id AND w.external_id = s.external_id
                      AND COALESCE(w.strava_deleted_at, '') != ''
                  )
-                 AND NOT EXISTS (
+                 {'''AND NOT EXISTS (
                    SELECT 1 FROM trainer_imported_workouts c
                    WHERE c.user_id = s.user_id AND c.source = 'coros'
                      AND COALESCE(c.strava_external_id, '') = s.external_id
-                 )
+                 )''' if 'strava_external_id' in workout_columns else ''}
                ORDER BY s.day""", (user_id, since.isoformat(), until.isoformat())).fetchall()
     else:
         rows = conn.execute(f"SELECT {cols} FROM tr_run_speed s WHERE s.user_id = ? AND s.day BETWEEN ? AND ? ORDER BY s.day",
@@ -1188,14 +1188,17 @@ def recent(db, user_id, limit=10, fast_only=False, races=None, model=None):
     if model is None:
         model = model_at(_rows(db, user_id, local_today() - timedelta(weeks=FIT_WEEKS)), local_today(), races)
     cs = model["cs"]
+    workout_columns = {r[1] for r in db.connect().execute("PRAGMA table_info(trainer_imported_workouts)").fetchall()}
+    orphan_filter = ("AND NOT EXISTS (SELECT 1 FROM trainer_imported_workouts c WHERE c.user_id=s.user_id "
+                     "AND c.source='coros' AND COALESCE(c.strava_external_id, '')=s.external_id)"
+                     if "strava_external_id" in workout_columns else "")
     rows = db.connect().execute(
         f"""SELECT s.external_id, s.day, s.efforts_json, s.hist_json, w.id AS workout_id,
                    w.title, w.distance_meters
             FROM tr_run_speed s LEFT JOIN trainer_imported_workouts w
               ON w.user_id = s.user_id AND w.external_id = s.external_id AND w.source IN ('strava', 'coros')
             WHERE s.user_id = ? {"AND s.efforts_json NOT IN ('[]', '')" if fast_only else ""}
-              AND NOT EXISTS (SELECT 1 FROM trainer_imported_workouts c WHERE c.user_id=s.user_id
-                AND c.source='coros' AND COALESCE(c.strava_external_id, '')=s.external_id)
+              {orphan_filter}
             ORDER BY s.day DESC LIMIT ?""", (user_id, limit)).fetchall()
     return [{"id": r["external_id"], "workout_id": r["workout_id"], "day": r["day"],
              "title": r["title"] or "Run",
