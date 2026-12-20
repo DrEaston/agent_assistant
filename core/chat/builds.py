@@ -1741,10 +1741,32 @@ class Builds:
     def codex_checkin(self, capabilities=None):
         """The worker on his PC says it's alive and asks for work. Returns the number of the build to do, or None.
         `codex_work()` also says which repository it runs in."""
+        # An ended build may still own file claims while its pull request is open. Reconcile GitHub before the
+        # reservation boundary only when queued work is actually waiting on a claim: all_pull_requests uses the
+        # shared 120-second cache, so this adds no per-slot polling and never performs network I/O under this lock.
+        with self._reservation_lock:
+            blocked_users = self._claim_blocked_queue_users()
+        if blocked_users:
+            pulls = all_pull_requests()
+            with self._reservation_lock:
+                for user_id in blocked_users:
+                    self.sync_github_pulls(user_id, pulls)
         # One check-in at a time (Studio #180): Dieter shares one SQLite connection across request threads, and two
         # slots checking in together raced on it before the reservation. Check-ins are short; the lock is reentrant.
         with self._reservation_lock:
             return self._codex_checkin(capabilities)
+
+    def _claim_blocked_queue_users(self):
+        """Users with queued work currently held back by a file claim. This is intentionally a narrow trigger for
+        cached pull-request reconciliation; every eligibility and collision gate is rechecked at reservation."""
+        users = set()
+        rows = self._conn().execute(
+            "SELECT * FROM dieter_chat_builds WHERE status = 'queued' ORDER BY rank, id").fetchall()
+        for row in rows:
+            build = dict(row)
+            if self.claim_blockers(build["user_id"], self._claims_for(build), exclude=build["id"]):
+                users.add(build["user_id"])
+        return users
 
     def _codex_checkin(self, capabilities=None):
         from database import reset_current_user_id, set_current_user_id
