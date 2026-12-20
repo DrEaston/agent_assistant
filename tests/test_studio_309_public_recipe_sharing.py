@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime, timedelta
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import fitz
 
@@ -276,6 +277,60 @@ class Studio309PublicRecipeSharingTests(unittest.TestCase):
         for response in (old_pdf, revoked_pdf):
             self.assertEqual(404, response.status_code)
             self.assertEqual({"detail": "Recipe not found"}, response.json())
+
+    def test_complete_synthetic_owner_to_signed_out_security_gate(self):
+        """One gate proves the public boundary from opt-in through revocation."""
+        import api
+
+        owner_session = "synthetic-owner-session"
+        self.db.create_session(
+            self.owner,
+            api.hash_session_token(owner_session),
+            (datetime.utcnow() + timedelta(days=1)).isoformat(),
+        )
+        owner_client = TestClient(api.app, follow_redirects=False)
+        owner_client.cookies.set(api.SESSION_COOKIE_NAME, owner_session)
+        anonymous_client = TestClient(api.app, follow_redirects=False)
+
+        with patch.object(api, "db", self.db):
+            preview = owner_client.get(f"/apps/recipes/meals/{self.recipe_id}/public-share")
+            self.assertEqual(200, preview.status_code)
+            self.assertIn("Synthetic sourdough", preview.text)
+            self.assertNotIn("Never publish this note", preview.text)
+
+            published = owner_client.post(
+                f"/apps/recipes/meals/{self.recipe_id}/public-share/publish",
+                data={"attribution": "Synthetic Baker"},
+            )
+            self.assertEqual(303, published.status_code)
+            token = parse_qs(urlparse(published.headers["location"]).query)["token"][0]
+            self.assertNotEqual(str(self.recipe_id), token)
+
+            public_page = anonymous_client.get(f"/recipes/shared/{token}")
+            public_pdf = anonymous_client.get(f"/recipes/shared/{token}.pdf")
+            self.assertEqual(200, public_page.status_code)
+            self.assertEqual(200, public_pdf.status_code)
+            self.assertIn("Synthetic sourdough", public_page.text)
+            self.assertIn("Synthetic Baker", public_page.text)
+            self.assertNotIn("Never publish this note", public_page.text)
+            pdf_text = "\n".join(
+                page.get_text() for page in fitz.open(stream=public_pdf.content, filetype="pdf")
+            )
+            for approved in ("Synthetic sourdough", "Synthetic Baker", "500 g flour", "Bake it"):
+                self.assertIn(approved, pdf_text)
+            self.assertNotIn("Never publish this note", pdf_text)
+
+            with AsUser(self.recipient):
+                self.assertIsNone(self.shares.publish(self.recipe_id, "Cross-account"))
+                self.assertFalse(self.shares.revoke(self.recipe_id))
+            self.assertIsNone(self.shares.lookup(str(self.recipe_id)))
+            self.assertEqual(404, anonymous_client.get("/recipes/shared/" + "x" * 43).status_code)
+            self.assertEqual(200, anonymous_client.get(f"/recipes/shared/{token}").status_code)
+
+            revoked = owner_client.post(f"/apps/recipes/meals/{self.recipe_id}/public-share/revoke")
+            self.assertEqual(303, revoked.status_code)
+            self.assertEqual(404, anonymous_client.get(f"/recipes/shared/{token}").status_code)
+            self.assertEqual(404, anonymous_client.get(f"/recipes/shared/{token}.pdf").status_code)
 
 
 if __name__ == "__main__":
