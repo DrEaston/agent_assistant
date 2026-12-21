@@ -48,9 +48,9 @@ def warm():
         print(f"Warning: Claude warm-up failed: {exc}")
 
 
-def create(system, messages, tools, effort="low", max_tokens=16000):
+def create(system, messages, tools, effort="low", max_tokens=16000, feature_key="kitchen_chat"):
     """One Messages API call. If a safety check declines, Anthropic re-runs it on its recommended fallback model."""
-    ai_usage.check()
+    ai_usage.check(feature_key=feature_key)
     try:
         return _anthropic().beta.messages.create(
             model=model_name(), max_tokens=max_tokens, system=system, messages=messages, tools=tools,

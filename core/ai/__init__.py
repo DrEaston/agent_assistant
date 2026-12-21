@@ -35,13 +35,14 @@ class AnthropicProvider(Provider):
     name = "anthropic"
     capabilities = {"tools": True, "caching": True, "images": True}
 
-    def __init__(self, model=None):
+    def __init__(self, model=None, feature_key="kitchen_ai"):
         self.model = model or os.getenv("DIETER_MEMORY_MODEL") or "claude-sonnet-5-5"
+        self.feature_key = feature_key
 
     def structured(self, system, message, schema, name="answer", description="", max_tokens=4000):
         from core.connector import agent
 
-        ai_usage.check()
+        ai_usage.check(feature_key=self.feature_key)
         started = time.time()
         tool = {"name": name, "description": description or name, "input_schema": schema}
         # Claude Sonnet 5.5 and Opus 5.5 reject a forced tool_choice ("tool"/"any") with a 400, so the tool is
@@ -67,13 +68,14 @@ class OpenAIProvider(Provider):
     name = "openai"
     capabilities = {"tools": True, "caching": False, "images": True}
 
-    def __init__(self, model=None):
+    def __init__(self, model=None, feature_key="kitchen_ai"):
         self.model = model or os.getenv("OPENAI_MODEL") or "gpt-4o-mini"
+        self.feature_key = feature_key
 
     def structured(self, system, message, schema, name="answer", description="", max_tokens=4000):
         from openai import OpenAI
 
-        ai_usage.check()
+        ai_usage.check(feature_key=self.feature_key)
         started = time.time()
         try:
             response = OpenAI(api_key=(os.getenv("OPENAI_API_KEY") or "").strip()).chat.completions.create(
@@ -131,4 +133,4 @@ def get_provider(job="memory"):
     if _override is not None:
         return _override
     choice = (os.getenv(f"DIETER_{job.upper()}_PROVIDER") or "anthropic").strip().lower()
-    return _PROVIDERS.get(choice, AnthropicProvider)()
+    return _PROVIDERS.get(choice, AnthropicProvider)(feature_key=str(job or "kitchen_ai")[:40])

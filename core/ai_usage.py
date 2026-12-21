@@ -11,8 +11,8 @@ DEFAULT_DAILY_LIMIT = 5
 DEFAULT_MONTHLY_LIMIT = 50
 DEFAULT_BETA_BUDGET_USD = 10
 DEFAULT_RESERVATION_MICRODOLLARS = 1_000_000
-LIMIT_MESSAGE = "You've used today's AI requests. Dieter will be ready for you again tomorrow."
-GLOBAL_LIMIT_MESSAGE = "Dieter's shared AI allowance is used for today. It'll be ready again tomorrow."
+LIMIT_MESSAGE = "You've used today's AI requests. You can keep working manually until they reset tomorrow."
+GLOBAL_LIMIT_MESSAGE = "Dieter's shared AI allowance is used for today. You can keep working manually until it resets."
 GLOBAL_LIMIT_ENV = "DIETER_NON_OWNER_AI_DAILY_LIMIT"
 BETA_BUDGET_ENV = "DIETER_BETA_AI_MONTHLY_BUDGET_USD"
 RESERVATION_ENV = "DIETER_BETA_AI_RESERVATION_USD"
@@ -53,6 +53,9 @@ def _conn():
         reserved_microdollars INTEGER NOT NULL, settled_microdollars INTEGER,
         state TEXT NOT NULL DEFAULT 'reserved', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         settled_at TEXT, FOREIGN KEY(user_id) REFERENCES users(id))""")
+    reservation_columns = {row[1] for row in conn.execute("PRAGMA table_info(ai_usage_reservations)").fetchall()}
+    if "feature_key" not in reservation_columns:
+        conn.execute("ALTER TABLE ai_usage_reservations ADD COLUMN feature_key TEXT NOT NULL DEFAULT 'kitchen_ai'")
     conn.execute("""CREATE TABLE IF NOT EXISTS ai_usage_grants (
         id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, period_kind TEXT NOT NULL,
         period_key TEXT NOT NULL, amount INTEGER NOT NULL, idempotency_key TEXT NOT NULL UNIQUE,
@@ -61,6 +64,9 @@ def _conn():
     conn.execute("""CREATE TABLE IF NOT EXISTS ai_daily_denials (
         usage_date TEXT NOT NULL, user_id INTEGER NOT NULL, reason TEXT NOT NULL,
         denied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+    denial_columns = {row[1] for row in conn.execute("PRAGMA table_info(ai_daily_denials)").fetchall()}
+    if "feature_key" not in denial_columns:
+        conn.execute("ALTER TABLE ai_daily_denials ADD COLUMN feature_key TEXT NOT NULL DEFAULT 'kitchen_ai'")
     conn.execute("""CREATE TABLE IF NOT EXISTS ai_provider_incidents (
         provider TEXT PRIMARY KEY, unavailable_since REAL, recovered_at REAL, alert_key TEXT DEFAULT '')""")
     return conn
@@ -86,10 +92,51 @@ def _global_limit():
         return None
     return value if 0 <= value <= 1_000_000 else None
 
-def _deny(conn, user_id, day, reason, message):
-    conn.execute("INSERT INTO ai_daily_denials(usage_date,user_id,reason) VALUES (?,?,?)", (day, user_id, reason))
+def _deny(conn, user_id, day, reason, message, feature_key="kitchen_ai"):
+    conn.execute("INSERT INTO ai_daily_denials(usage_date,user_id,reason,feature_key) VALUES (?,?,?,?)",
+                 (day, user_id, reason, feature_key))
     _db._commit()
+    if reason in {"user_limit", "monthly_limit", "global_limit", "budget_limit"}:
+        _quota_alert(conn, user_id, day, reason)
     raise DailyAILimitReached(message)
+
+def _quota_alert(conn, user_id, day, reason):
+    """Post one owner-only, content-free alert for this person's exhausted quota window."""
+    period = day if reason in {"user_limit", "global_limit"} else _month(day)
+    key = f"beta-ai-quota:{user_id}:{reason}:{period}"
+    owner = _admin_id(conn)
+    if not owner:
+        return
+    status_now = status(user_id)
+    window = status_now["monthly" if reason in {"monthly_limit", "budget_limit"} else "daily"]
+    if reason in {"monthly_limit", "budget_limit"}:
+        feature_where, feature_period = "usage_month=?", _month(day)
+    else:
+        feature_where, feature_period = "usage_date=?", day
+    features = conn.execute(
+        "SELECT feature_key,COUNT(*) total FROM ai_usage_reservations "
+        f"WHERE user_id=? AND {feature_where} AND state<>'released' GROUP BY feature_key ORDER BY feature_key",
+        (user_id, feature_period)).fetchall()
+    feature_text = ", ".join(f"{row[0]}: {row[1]}" for row in features) or "none recorded"
+    cost = conn.execute(
+        "SELECT COALESCE(SUM(COALESCE(settled_microdollars,reserved_microdollars)),0) "
+        "FROM ai_usage_reservations WHERE user_id=? AND usage_month=? AND state<>'released'",
+        (user_id, _month(day))).fetchone()[0] / 1_000_000
+    label = {"user_limit": "daily", "monthly_limit": "monthly", "global_limit": "shared daily",
+             "budget_limit": "shared monthly budget"}[reason]
+    body = (f"A Kitchen beta member reached the {label} AI limit. "
+            f"Used {window['used']} of {window['limit'] + window['granted']} requests; "
+            f"estimated monthly cost ${cost:.2f}; features: {feature_text}; resets {window['reset_at']}.")
+    try:
+        from core.notify import routes as notify_routes
+        notify_store = notify_routes.store()
+        if notify_store is None or getattr(notify_store, "db", None) is not _db:
+            from core.notify.store import NotifyStore
+            notify_store = NotifyStore(_db)
+        notify_store.post(owner, "kitchen", key, "Kitchen AI allowance reached", body=body,
+                          url=f"/admin/members?member={user_id}", kind="beta_ai_quota", push=True, owner="curtis")
+    except Exception as alert_error:
+        print(f"Warning: beta-AI quota notification failed: {type(alert_error).__name__}")
 
 def _metered_user(conn, user_id):
     if not user_id: return False
@@ -112,7 +159,7 @@ def _policy(conn, user_id):
         (DEFAULT_DAILY_LIMIT, DEFAULT_MONTHLY_LIMIT, user_id)).fetchone()
     return tuple(row) if row else (DEFAULT_DAILY_LIMIT, DEFAULT_MONTHLY_LIMIT, 1)
 
-def check(idempotency_key=None):
+def check(idempotency_key=None, feature_key="kitchen_ai"):
     conn, user_id = _conn(), get_current_user_id()
     if conn is None or not _metered_user(conn, user_id): return
     day, month = _today(), _month()
@@ -130,36 +177,36 @@ def check(idempotency_key=None):
                 return
         daily_limit, monthly_limit, enabled = _policy(conn, user_id)
         if not enabled:
-            return _deny(conn, user_id, day, "disabled", "AI assistance is not enabled for this Kitchen account.")
+            return _deny(conn, user_id, day, "disabled", "AI assistance is not enabled for this Kitchen account.", feature_key)
         daily_used = conn.execute("SELECT COALESCE(calls,0) FROM ai_daily_usage WHERE user_id=? AND usage_date=?",
                                   (user_id, day)).fetchone()
         daily_used = daily_used[0] if daily_used else 0
         if daily_used >= daily_limit + _granted(conn, user_id, "day", day):
-            return _deny(conn, user_id, day, "user_limit", LIMIT_MESSAGE)
+            return _deny(conn, user_id, day, "user_limit", LIMIT_MESSAGE, feature_key)
         monthly_used = conn.execute(
             "SELECT COALESCE(SUM(calls),0) FROM ai_daily_usage WHERE user_id=? AND substr(usage_date,1,7)=?",
             (user_id, month)).fetchone()[0]
         if monthly_used >= monthly_limit + _granted(conn, user_id, "month", month):
-            return _deny(conn, user_id, day, "monthly_limit", "You've used this month's AI requests. You can keep working manually until they reset.")
+            return _deny(conn, user_id, day, "monthly_limit", "You've used this month's AI requests. You can keep working manually until they reset.", feature_key)
         global_limit = _global_limit()
-        if global_limit is None: return _deny(conn, user_id, day, "global_limit_unconfigured", GLOBAL_LIMIT_MESSAGE)
+        if global_limit is None: return _deny(conn, user_id, day, "global_limit_unconfigured", GLOBAL_LIMIT_MESSAGE, feature_key)
         used = conn.execute("SELECT COALESCE(SUM(u.calls),0) FROM ai_daily_usage u JOIN users x ON x.id=u.user_id "
                             "WHERE u.usage_date=? AND x.role<>'admin'", (day,)).fetchone()[0]
-        if used >= global_limit: return _deny(conn, user_id, day, "global_limit", GLOBAL_LIMIT_MESSAGE)
+        if used >= global_limit: return _deny(conn, user_id, day, "global_limit", GLOBAL_LIMIT_MESSAGE, feature_key)
         budget = _money_env(BETA_BUDGET_ENV, DEFAULT_BETA_BUDGET_USD)
         reserve = _money_env(RESERVATION_ENV, DEFAULT_RESERVATION_MICRODOLLARS / 1_000_000)
         if budget is None or reserve is None:
-            return _deny(conn, user_id, day, "budget_unconfigured", GLOBAL_LIMIT_MESSAGE)
+            return _deny(conn, user_id, day, "budget_unconfigured", GLOBAL_LIMIT_MESSAGE, feature_key)
         spent = conn.execute(
             "SELECT COALESCE(SUM(COALESCE(settled_microdollars,reserved_microdollars)),0) "
             "FROM ai_usage_reservations WHERE usage_month=? AND state<>'released'", (month,)).fetchone()[0]
         if spent + reserve > budget:
-            return _deny(conn, user_id, day, "budget_limit", "The shared beta AI budget is used for this month. You can keep working manually.")
+            return _deny(conn, user_id, day, "budget_limit", "The shared beta AI budget is used for this month. You can keep working manually.", feature_key)
         conn.execute("INSERT INTO ai_daily_usage(user_id,usage_date,calls) VALUES (?,?,1) "
                      "ON CONFLICT(user_id,usage_date) DO UPDATE SET calls=calls+1", (user_id, day))
         cursor = conn.execute(
-            "INSERT INTO ai_usage_reservations(request_key,user_id,usage_date,usage_month,reserved_microdollars) "
-            "VALUES (?,?,?,?,?)", (idempotency_key, user_id, day, month, reserve))
+            "INSERT INTO ai_usage_reservations(request_key,user_id,usage_date,usage_month,reserved_microdollars,feature_key) "
+            "VALUES (?,?,?,?,?,?)", (idempotency_key, user_id, day, month, reserve, str(feature_key or "kitchen_ai")[:40]))
         _db._commit()
     _admitted.set(cursor.lastrowid)
 
