@@ -192,6 +192,63 @@ class StableRecipePolicyTests(unittest.TestCase):
         ).fetchone()["token_hash"])
         self.assertTrue(self.shares.owner_state(self.recipe_id, self.owner).legacy)
 
+    def test_management_controls_are_stable_post_only_and_reversible(self):
+        import api
+
+        self.shares.choose_recipe_sharing(self.recipe_id, "unlisted", "Synthetic Cook", self.owner)
+        original = self.shares.owner_state(self.recipe_id, self.owner).token
+        session = "studio-313-controls"
+        self.db.create_session(self.owner, api.hash_session_token(session),
+                               (datetime.utcnow() + timedelta(days=1)).isoformat())
+        client = TestClient(api.app, follow_redirects=False)
+        client.cookies.set(api.SESSION_COOKIE_NAME, session)
+        prefix = f"/apps/recipes/meals/{self.recipe_id}/public-share"
+        with patch.object(api, "db", self.db), patch.dict("os.environ", {"SECRET_KEY": "synthetic-secret"}):
+            first = client.get(prefix)
+            second = client.get(prefix)
+            self.assertEqual(first.text, second.text)
+            self.assertIn(original, first.text)
+            for label in ("Update public recipe", "Turn off sharing", "Revoke and replace link"):
+                self.assertIn(label, first.text)
+            for action in ("update", "enable", "replace", "revoke"):
+                self.assertEqual(405, client.get(f"{prefix}/{action}").status_code)
+
+            self.assertEqual(303, client.post(f"{prefix}/revoke").status_code)
+            off_page = client.get(prefix)
+            self.assertIn("Sharing is off", off_page.text)
+            self.assertNotIn(original, off_page.text)
+            self.assertEqual(404, client.get(f"/recipes/shared/{original}").status_code)
+            self.assertEqual(303, client.post(f"{prefix}/enable").status_code)
+            self.assertEqual(original, self.shares.owner_state(self.recipe_id, self.owner).token)
+            self.assertEqual(303, client.post(f"{prefix}/update", data={"attribution": "Updated Cook"}).status_code)
+            self.assertEqual(original, self.shares.owner_state(self.recipe_id, self.owner).token)
+            self.assertEqual("Updated Cook", self.shares.lookup(original).attribution)
+
+    def test_legacy_page_hides_unrecoverable_address_until_explicit_replace(self):
+        import api
+
+        self.shares.choose_recipe_sharing(self.recipe_id, "unlisted", user_id=self.owner)
+        old_token = self.shares.owner_state(self.recipe_id, self.owner).token
+        self.db.connect().execute(
+            "UPDATE recipe_public_shares SET encrypted_token = NULL WHERE recipe_id = ?", (self.recipe_id,),
+        )
+        self.db._commit()
+        session = "studio-313-legacy-controls"
+        self.db.create_session(self.owner, api.hash_session_token(session),
+                               (datetime.utcnow() + timedelta(days=1)).isoformat())
+        client = TestClient(api.app, follow_redirects=False)
+        client.cookies.set(api.SESSION_COOKIE_NAME, session)
+        prefix = f"/apps/recipes/meals/{self.recipe_id}/public-share"
+        with patch.object(api, "db", self.db), patch.dict("os.environ", {"SECRET_KEY": "synthetic-secret"}):
+            page = client.get(prefix)
+            self.assertIn("This older link still works", page.text)
+            self.assertNotIn(old_token, page.text)
+            self.assertIsNotNone(self.shares.lookup(old_token))
+            self.assertEqual(303, client.post(f"{prefix}/replace").status_code)
+            new_token = self.shares.owner_state(self.recipe_id, self.owner).token
+            self.assertNotEqual(old_token, new_token)
+            self.assertIsNone(self.shares.lookup(old_token))
+
 
 if __name__ == "__main__":
     unittest.main()

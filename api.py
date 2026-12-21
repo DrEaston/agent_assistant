@@ -6852,6 +6852,27 @@ def revoke_public_recipe(meal_id: int):
     return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}/public-share", status_code=303)
 
 
+@app.post("/apps/recipes/meals/{meal_id}/public-share/update")
+def update_public_recipe(meal_id: int, attribution: str = Form("")):
+    if not PublicRecipeShares(db).update_snapshot(meal_id, attribution):
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}/public-share", status_code=303)
+
+
+@app.post("/apps/recipes/meals/{meal_id}/public-share/enable")
+def enable_public_recipe(meal_id: int, attribution: str = Form("")):
+    if PublicRecipeShares(db).enable(meal_id, attribution) is None:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}/public-share", status_code=303)
+
+
+@app.post("/apps/recipes/meals/{meal_id}/public-share/replace")
+def replace_public_recipe_link(meal_id: int, attribution: str = Form("")):
+    if PublicRecipeShares(db).replace_link(meal_id, attribution) is None:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}/public-share", status_code=303)
+
+
 @app.get("/recipes/shared/{token}.pdf")
 def public_recipe_pdf(token: str):
     snapshot = PublicRecipeShares(db).lookup(token)
