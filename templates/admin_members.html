@@ -32,9 +32,28 @@
                     </p>
                     {% if member.role != "admin" %}
                         <form method="post" action="/admin/members/{{ member.id }}/ai-limit" class="inline-form">
-                            <label>Daily AI requests <input type="number" name="daily_limit" min="0" max="1000" value="{{ member.ai_usage.daily_limit }}"></label>
-                            <button type="submit" class="secondary compact">Save limit</button>
+                            <label><input type="checkbox" name="enabled" {% if member.ai_status.enabled %}checked{% endif %}> AI enabled</label>
+                            <label>Daily <input type="number" name="daily_limit" min="0" max="1000" value="{{ member.ai_status.daily.limit if member.ai_status else member.ai_usage.daily_limit }}"></label>
+                            <label>Monthly <input type="number" name="monthly_limit" min="0" max="10000" value="{{ member.ai_status.monthly.limit if member.ai_status else 50 }}"></label>
+                            <button type="submit" class="secondary compact">Save AI settings</button>
                         </form>
+                        {% if member.ai_status %}
+                            <p class="section-subtitle">Today: {{ member.ai_status.daily.used }} used, {{ member.ai_status.daily.remaining }} remaining, resets {{ member.ai_status.daily.reset_at }}.<br>
+                            This month: {{ member.ai_status.monthly.used }} used, {{ member.ai_status.monthly.remaining }} remaining, resets {{ member.ai_status.monthly.reset_at }}. Shared budget: {{ "available" if member.ai_status.shared.available else "reached" }}.</p>
+                            <div class="feedback-card-actions">
+                            {% for amount in [5, 10] %}
+                                <form method="post" action="/admin/members/{{ member.id }}/ai-grant" class="inline-form">
+                                    <input type="hidden" name="period_kind" value="{{ 'month' if member.ai_status.binding == 'monthly' else 'day' }}">
+                                    <input type="hidden" name="amount" value="{{ amount }}">
+                                    <input type="hidden" name="idempotency_key" value="{{ member.ai_grant_tokens[amount] }}">
+                                    <button type="submit" class="secondary compact">Add {{ amount }} credits</button>
+                                </form>
+                            {% endfor %}
+                            </div>
+                            {% if member.ai_grants %}<p class="section-subtitle">Credit grant audit:</p><ul>
+                            {% for grant in member.ai_grants %}<li>{{ grant.created_at }}: +{{ grant.amount }} for {{ grant.period_kind }} {{ grant.period_key }}, by {{ grant.granted_by_name or "admin" }}</li>{% endfor %}
+                            </ul>{% endif %}
+                        {% else %}<p class="section-subtitle">Kitchen approval and AI access are separate; temporary credits become available after Kitchen beta access is active.</p>{% endif %}
                         {% if member.ai_usage.days %}
                             <p class="section-subtitle">Recent AI use:</p>
                             <ul>{% for day in member.ai_usage.days %}

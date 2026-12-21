@@ -5614,6 +5614,9 @@ def _members_template_context(request, created_link=""):
     usage = ai_usage.admin_summary()
     for member in members:
         member["ai_usage"] = usage.get(member["id"], {"daily_limit": 20, "days": []})
+        member["ai_status"] = ai_usage.status(member["id"])
+        member["ai_grants"] = ai_usage.grant_history(member["id"])
+        member["ai_grant_tokens"] = {amount: secrets.token_urlsafe(18) for amount in (5, 10)}
         member["kitchen_self_signup"] = bool(kitchen_signup_service().is_self_service_member(member["id"]))
     return {"request": request, "members": members,
             "pilot": named_invitations.Invitations(db).list(),
@@ -5707,11 +5710,28 @@ def admin_update_member_status(
 
 
 @app.post("/admin/members/{user_id}/ai-limit")
-def admin_update_member_ai_limit(request: Request, user_id: int, daily_limit: int = Form(...)):
+def admin_update_member_ai_limit(request: Request, user_id: int, daily_limit: int = Form(...),
+                                 monthly_limit: int = Form(50), enabled: str = Form("")):
     """Change an invited Kitchen tester's daily provider-call allowance."""
     require_admin(request)
-    ai_usage.set_limit(user_id, daily_limit)
-    return RedirectResponse(url="/admin/members", status_code=303)
+    ai_usage.set_limit(user_id, daily_limit, monthly_limit, enabled == "on")
+    return RedirectResponse(url=f"/admin/members#member-{user_id}", status_code=303)
+
+
+@app.post("/admin/members/{user_id}/ai-grant")
+def admin_grant_member_ai_credits(request: Request, user_id: int, period_kind: str = Form(...),
+                                  amount: int = Form(...), idempotency_key: str = Form(...)):
+    """Add current-period credits without changing defaults or the shared budget."""
+    admin = require_admin(request)
+    origin = request.headers.get("origin", "")
+    if origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
+        raise HTTPException(status_code=403, detail="This request did not come from Members.")
+    if period_kind not in {"day", "month"} or amount not in {5, 10} or not idempotency_key:
+        raise HTTPException(status_code=400, detail="Choose a current-period credit grant.")
+    if not ai_usage.status(user_id):
+        raise HTTPException(status_code=400, detail="This member does not have active Kitchen beta AI access.")
+    ai_usage.grant_and_notify(user_id, period_kind, amount, idempotency_key, admin["id"])
+    return RedirectResponse(url=f"/admin/members#member-{user_id}", status_code=303)
 
 
 @app.post("/admin/members/{user_id}/role")
