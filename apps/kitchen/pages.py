@@ -171,7 +171,8 @@ def steps(instructions_text):
 
 def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pending_cards=(),
                 restored=False, lineage=None, cooking_note="", note_history=(), bake_posts=(),
-                bake_header=None, bake_error="", bake_done="", related_recipes=(), forks=()):
+                bake_header=None, bake_error="", bake_done="", related_recipes=(), forks=(),
+                community=None, community_error="", community_done=""):
     """sections: [(heading or None, [ingredient lines])]."""
     groups, pantry, has_servings = [], [], False
     for heading, lines in sections:
@@ -206,6 +207,8 @@ def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pen
         bake_error=bake_error,
         bake_done=bake_done,
         related_recipes=list(related_recipes), forks=list(forks),
+        community=community or {"tips": [], "proposals": [], "is_owner": False},
+        community_error=community_error, community_done=community_done,
         page_url=f"/apps/recipes/meals/{meal['id']}",
         current="/apps/recipes/library",
     )

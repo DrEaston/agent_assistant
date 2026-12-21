@@ -92,5 +92,34 @@ class Studio317CommunityTests(unittest.TestCase):
         row = self.db.connect().execute("SELECT delivery FROM recipe_community_notification_preferences").fetchone()
         self.assertEqual("digest", row["delivery"])
 
+    def test_signed_in_projection_has_owner_controls_replies_and_counts(self):
+        tip = self.community.create_tip("meal", self.recipe_id, "Add lemon", self.owner)
+        proposal = self.community.create_proposal(
+            "meal", self.recipe_id, "instructions_text", "Simmer 20 minutes", "More exact", self.cook
+        )
+        self.community.react(proposal["id"], self.owner, endorsed=True)
+        self.community.add_reply("proposal", proposal["id"], "I will test this", self.owner)
+        owner_view = self.community.signed_in_for_recipe("meal", self.recipe_id, self.owner)
+        cook_view = self.community.signed_in_for_recipe("meal", self.recipe_id, self.cook)
+        self.assertTrue(owner_view["is_owner"])
+        self.assertEqual(tip["id"], owner_view["tips"][0]["id"])
+        self.assertEqual(1, owner_view["proposals"][0]["counts"]["endorsements"])
+        self.assertEqual("I will test this", owner_view["proposals"][0]["replies"][0]["text"])
+        self.assertFalse(cook_view["is_owner"])
+        self.assertEqual([], cook_view["tips"])
+        self.assertFalse(owner_view["proposals"][0]["acceptance"]["stale"])
+
+    def test_bake_attachment_must_be_the_contributors_kept_recipe_post(self):
+        class Bakes:
+            def list_for_user(inner, kind, recipe_id, user_id):
+                return [{"id": "bake-mine", "author_user_id": self.cook}]
+        community = RecipeCommunity(self.db, self.books, bakes=Bakes())
+        with self.assertRaises(CommunityError):
+            community.create_proposal("meal", self.recipe_id, "title", "New", "Clearer", self.cook, "bake-guessed")
+        proposal = community.create_proposal(
+            "meal", self.recipe_id, "title", "New", "Clearer", self.cook, "bake-mine"
+        )
+        self.assertEqual("bake-mine", proposal["bake_post_id"])
+
 
 if __name__ == "__main__": unittest.main()
