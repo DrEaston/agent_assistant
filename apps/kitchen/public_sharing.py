@@ -197,6 +197,51 @@ class PublicRecipeShares:
             return None
         return token
 
+    def source_url(self, recipe_id):
+        """Return an active public source URL without exposing stored token material."""
+        try:
+            row = self.db.connect().execute(
+                """SELECT token_hash, encrypted_token FROM recipe_public_shares
+                   WHERE recipe_id = ? AND revoked_at IS NULL""", (recipe_id,),
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+            return None
+        if not row:
+            return None
+        token = self._decrypt_token(row["encrypted_token"])
+        if not token or not secrets.compare_digest(self._token_hash(token), row["token_hash"]):
+            return None
+        return f"/recipes/shared/{token}"
+
+    def shared_forks(self, recipe_id):
+        """List only direct forks whose owners explicitly keep a working public link."""
+        try:
+            rows = self.db.connect().execute(
+                """SELECT s.snapshot_json, s.token_hash, s.encrypted_token
+                   FROM recipe_cookbook_entries e
+                   JOIN recipe_public_shares s ON s.recipe_id = e.recipe_id
+                   WHERE e.parent_kind = 'meal' AND e.parent_id = ? AND s.revoked_at IS NULL
+                   ORDER BY s.created_at""", (recipe_id,),
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+            return []
+        result = []
+        for row in rows:
+            token = self._decrypt_token(row["encrypted_token"])
+            if not token or not secrets.compare_digest(self._token_hash(token), row["token_hash"]):
+                continue
+            snapshot = SharedRecipe.from_json(row["snapshot_json"])
+            result.append({
+                "title": snapshot.title,
+                "creator": snapshot.attribution or "Another cook",
+                "url": f"/recipes/shared/{token}",
+            })
+        return result
+
     def set_cookbook_preference(self, choice, disclosure_version, user_id=None):
         user_id = get_current_user_id() if user_id is None else user_id
         if user_id is None or choice not in {"private", "unlisted"} or int(disclosure_version) < 1:

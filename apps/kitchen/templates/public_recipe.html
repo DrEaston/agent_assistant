@@ -19,10 +19,11 @@
       </dl>
       {% endif %}
     </header>
-    <p><a class="button quiet" href="{{ page_url }}.pdf">Download PDF</a></p>
+    <p class="row"><a class="button quiet" href="{{ page_url }}.pdf">Download PDF</a><a class="button" href="/apps/recipes/fork/{{ token }}">Fork recipe — create your own editable version</a></p>
     {% if related_recipes %}<p><strong>Related recipe:</strong>
       {% for related in related_recipes %}<a href="{{ related.url }}">{{ related.title }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
     </p>{% endif %}
+    {% if forks %}<section aria-labelledby="forks-title"><h2 id="forks-title">Variations ({{ forks|length }})</h2><ul>{% for fork in forks %}<li><a href="{{ fork.url }}">{{ fork.title }}</a> by {{ fork.creator }}</li>{% endfor %}</ul></section>{% endif %}
     <section aria-labelledby="ingredients-title">
       <h2 id="ingredients-title">Ingredients</h2>
       <ul class="recipe-steps-list">{% for line in recipe.ingredients.splitlines() if line.strip() %}<li>{{ line }}</li>{% endfor %}</ul>

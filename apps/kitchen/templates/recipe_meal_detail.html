@@ -23,13 +23,13 @@
                 {% endif %}
             </p>
             {% if lineage %}
-                <p class="section-subtitle">Variation from {{ lineage.parent_owner_name or "another cook" }}{% if lineage.parent_visible %} · <a href="/apps/recipes/meals/{{ lineage.parent_id }}">view source</a>{% endif %}</p>
+                <p class="section-subtitle">Adapted from {{ lineage.parent_owner_name or "another cook" }}{% if lineage.parent_visible %} · <a href="/apps/recipes/meals/{{ lineage.parent_id }}">view source</a>{% elif lineage.source_url %} · <a href="{{ lineage.source_url }}">view shared source</a>{% endif %}</p>
             {% endif %}
         </div>
         <div class="recipe-detail-actions">
             {% if not meal.is_owner %}
                 <form method="post" action="/apps/recipes/meals/{{ meal.id }}/variations" class="inline-form">
-                    <button type="submit">Save my variation</button>
+                    <button type="submit">Fork recipe — create your own editable version</button>
                 </form>
             {% endif %}
                 <form method="post" action="/apps/recipes/meal-plan/meals/{{ meal.id }}/add" class="inline-form">
@@ -40,6 +40,8 @@
             {% endif %}
         </div>
     </div>
+
+    {% if forks %}<section class="card gap-above" aria-labelledby="forks-title"><h2 id="forks-title">Variations ({{ forks|length }})</h2><ul>{% for fork in forks %}<li><a href="{{ fork.url }}">{{ fork.title }}</a> by {{ fork.creator }}</li>{% endfor %}</ul></section>{% endif %}
 
     {% if cooked_prompt %}
         <div class="meal-warning-panel cooked-feedback-panel">

@@ -1,0 +1,15 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+{{ ui.page_header("Make this recipe your own", crumbs=(("Shared recipe", "/recipes/shared/" ~ token),)) }}
+<main class="wrap">
+  <section class="card stack">
+    <div><h2>{{ recipe.title }}</h2><p class="muted">This creates a private, independent recipe in your cookbook. Your edits and notes will not change the original.</p></div>
+    <form method="post" action="/apps/recipes/fork/{{ token }}" class="stack">
+      <label>Title<input name="title" maxlength="300" value="{{ recipe.title }} — my version" required></label>
+      <button type="submit">Save private editable version</button>
+    </form>
+  </section>
+</main>
+{% endblock %}

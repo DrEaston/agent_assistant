@@ -23,7 +23,7 @@
   {% endfor %}
 
   {% if lineage %}
-  <p class="small muted gap-above">Variation from {{ lineage.parent_owner_name or "another cook" }}{% if lineage.parent_visible %} · <a href="/apps/recipes/meals/{{ lineage.parent_id }}">view source</a>{% endif %}</p>
+  <p class="small muted gap-above">Adapted from {{ lineage.parent_owner_name or "another cook" }}{% if lineage.parent_visible %} · <a href="/apps/recipes/meals/{{ lineage.parent_id }}">view source</a>{% elif lineage.source_url %} · <a href="{{ lineage.source_url }}">view shared source</a>{% endif %}</p>
   {% endif %}
 
   <div class="row gap-above">
@@ -36,13 +36,14 @@
       <a class="button quiet" href="/apps/recipes/meals/{{ meal.id }}/details">Edit and details</a>
       {% if meal.is_owner %}<a class="button quiet" href="/apps/recipes/meals/{{ meal.id }}/public-share">Share</a>{% endif %}
       {% if not meal.is_owner %}
-      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/variations"><button type="submit">Save my variation</button></form>
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/variations"><button type="submit">Fork recipe — create your own editable version</button></form>
       {% endif %}
   </div>
 
   {% if related_recipes %}<p class="small gap-above"><strong>Related recipe:</strong>
     {% for related in related_recipes %}<a href="{{ related.url }}">{{ related.title }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
   </p>{% endif %}
+  {% if forks %}<section class="card gap-above" aria-labelledby="forks-title"><h2 id="forks-title">Variations ({{ forks|length }})</h2><ul>{% for fork in forks %}<li><a href="{{ fork.url }}">{{ fork.title }}</a> by {{ fork.creator }}</li>{% endfor %}</ul></section>{% endif %}
 
   <div class="cols side-main recipe-cols gap-above">
     <section class="card ingredients-card" aria-label="Ingredients">
