@@ -6687,9 +6687,11 @@ def kitchen_library_meals(recipe_app, user_id=None):
         meal for meal in filter_public_complete_meals(recipe_app["complete_meals"])
         if visible_ids is None or meal["id"] in visible_ids
     ]
+    states = cookbook.meal_ranking_states(user_id)
     for meal in meals:
-        meal["maintenance"] = cookbook.maintenance("meal", meal["id"], user_id)
-        meal["is_owner"] = cookbook.is_owner("meal", meal["id"], user_id)
+        state = states.get(meal["id"], {})
+        meal["maintenance"] = state.get("maintenance")
+        meal["is_owner"] = bool(state.get("is_owner"))
     return sorted(meals, key=lambda m: (
         bool(m["is_owner"]),
         (m.get("maintenance") or {}).get("status") == "maintained",

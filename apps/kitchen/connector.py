@@ -173,9 +173,11 @@ def search_recipes(args):
 
     store = CookbookStore(shopping._state["db"])
     recipes = [dict(row) for row in shopping._state["db"].get_recipe_complete_meals() if row["status"] == "ready"]
+    states = store.meal_ranking_states()
     for recipe in recipes:
-        recipe["maintenance"] = store.maintenance("meal", recipe["id"])
-        recipe["is_owner"] = store.is_owner("meal", recipe["id"])
+        state = states.get(recipe["id"], {})
+        recipe["maintenance"] = state.get("maintenance")
+        recipe["is_owner"] = bool(state.get("is_owner"))
     matches = rank_recipes(recipes, args.get("query"))
     return {"recipes": [{"id": r["id"], "title": r.get("edited_title") or r.get("title") or "Recipe"}
                         for r in matches], "matches": len(matches)}
