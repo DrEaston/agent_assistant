@@ -66,9 +66,43 @@ def short_date(value):
     return f"{when.strftime('%b')} {when.day}"
 
 
+def personal_priorities(campaigns=(), projects=(), limit=3):
+    """Shape canonical Academy and Assistant state into a short, deterministic personal list."""
+    learning = []
+    for campaign in campaigns or ():
+        skills = campaign.get("skills") or []
+        ready = next((skill for skill in skills if skill.get("available") and skill.get("quest")
+                      and skill.get("mastery", 0) < skill.get("target_mastery", 2)), None)
+        if ready:
+            learning.append({
+                "campaign": campaign.get("title") or "Learning campaign",
+                "title": ready.get("title") or "Continue learning",
+                "url": f"/apps/academy/{campaign['id']}/quest/{ready['id']}",
+                "mastery": ready.get("mastery", 0),
+                "target": ready.get("target_mastery", 2),
+                "xp": ready.get("xp", 0),
+            })
+
+    actionable, waiting = [], []
+    for project in projects or ():
+        first_action = (project.get("actions") or [None])[0]
+        item = {
+            "project": project.get("name") or "Project",
+            "title": (project.get("waiting_note") if project.get("waiting_on") == "you" else project.get("next"))
+                     or "Open project",
+            "url": (f"/projects/{project['id']}/actions/{first_action['id']}" if first_action
+                    else project.get("url") or f"/projects/{project['id']}"),
+        }
+        if project.get("waiting_on") == "nobody" and project.get("next"):
+            actionable.append(item)
+        elif project.get("waiting_on") == "you":
+            waiting.append(item)
+    return {"learning": learning[:1], "projects": (actionable + waiting)[:limit]}
+
+
 def render(*, user_name, now, thanksgiving=None, planned_meals=(), shopping=None, todos=(), focus=None,
            last_workout=None, playlist_drafts=0, report_url=None, studio=None, logbook=None,
-           media=None, training=None, for_you=(), morning=None):
+           media=None, training=None, for_you=(), morning=None, personal=None):
     workout = None
     if last_workout:
         bits = [short_date(last_workout.get("started_at")), miles(last_workout.get("distance_meters"))]
@@ -95,6 +129,7 @@ def render(*, user_name, now, thanksgiving=None, planned_meals=(), shopping=None
         # Everything waiting on him, from every app (core/notify): replaces the separate prompts that were here.
         "for_you": list(for_you or []),
         "morning": morning if morning and morning.get("ready") else None,
+        "personal": personal or {"learning": [], "projects": []},
         # Trainer (apps/trainer/plan.py): today's planned sessions, if any.
         "training": training if training and (training.get("lines") or training.get("coach_new")) else None,
         "page_url": "/",

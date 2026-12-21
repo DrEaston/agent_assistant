@@ -5784,6 +5784,18 @@ def focus_project():
             "next": action.get("action") or ""}
 
 
+def personal_today_priorities():
+    """Read-only personal work for Today; intentionally no LLM or state changes."""
+    user_id = get_current_user_id()
+    conn = academy_routes.store._conn()
+    campaign_rows = conn.execute(
+        "SELECT id FROM academy_campaigns WHERE user_id=? AND status != 'archived' ORDER BY id", (user_id,)
+    ).fetchall()
+    campaigns = [academy_routes.store.campaign(user_id, row["id"]) for row in campaign_rows]
+    projects = assistant_routes.board_store().panels()
+    return today_page.personal_priorities(campaigns, projects)
+
+
 def render_today_page(request: Request):
     user = request.state.current_user or {}
     last = _quietly("workouts", lambda: dicts_from_rows(db.get_trainer_imported_workouts(limit=1)), [])
@@ -5803,6 +5815,8 @@ def render_today_page(request: Request):
         media=_quietly("Media", lambda: media_connector.store().today()),
         training=_quietly("Trainer", lambda: (trainer_routes.catch_up(3), trainer_routes.today())[1]),
         for_you=_quietly("notifications", lambda: notify_routes.for_you(request), []),
+        personal=_quietly("personal priorities", personal_today_priorities,
+                          {"learning": [], "projects": []}),
     )
 
 
