@@ -192,6 +192,11 @@ until its separate credential/spend decision.
 
 ### Phase 5 — invite-only isolated pilot (`gated_pilot`)
 
+Readiness status: the approved non-operational security package is complete in
+`docs/standalone_studio_pilot_readiness.md`. It inventories current evidence, the threat model, independent-review
+inputs, provisioning and invitation gates, the disposable pilot script, stop conditions, and the go/no-go record.
+It does not provision hosting, invite anyone, add credentials, enable spending, or complete this phase.
+
 - Before access, independently review the isolation threat model and negative-test evidence; recheck provider and GitHub
   terms; choose hosting, retention, support, and incident-response ownership.
 - Provision a new environment with its own database, secret boundary, service identity, domain/access policy, logs,
