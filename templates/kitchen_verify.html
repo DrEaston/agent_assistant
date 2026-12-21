@@ -1,0 +1,10 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Verify email · Kitchen{% endblock %}
+{% block content %}
+{{ ui.page_header("Kitchen email verification") }}
+<main class="wrap wide"><section class="section auth-panel">
+  {% if error %}<h1>That link did not work</h1><p class="banner warn" role="alert">{{ error }}</p>
+  {% else %}<h1>Email verified</h1><p>Your Kitchen request is waiting for owner approval. Until then, public recipes remain available without signing in.</p><p><a href="{{ verified.return_path }}">Return to the recipe</a></p>{% endif %}
+</section></main>
+{% endblock %}

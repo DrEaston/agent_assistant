@@ -47,6 +47,7 @@ from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normaliz
 from apps.kitchen import thanksgiving_archive
 from core import (internal as core_internal, proxy as core_proxy, ui as core_ui,
                   invitations as named_invitations, ai_usage)
+from core import kitchen_signup
 from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, connector as trainer_connector, routes as trainer_routes
 from apps.trainer import invites as trainer_invites
@@ -709,6 +710,10 @@ def safe_internal_redirect_target(value, fallback="/"):
     return value if value and value.startswith("/") and not value.startswith("//") else fallback
 
 
+def kitchen_signup_service(delivery=None):
+    return kitchen_signup.KitchenSignup(db, delivery=delivery)
+
+
 def create_coach_login_response(coach_id, redirect_to="/coach"):
     """Sign in the passcode coach account under its own cookie, leaving any other sign-in in this browser alone."""
     token = secrets.token_urlsafe(32)
@@ -826,6 +831,7 @@ async def load_authenticated_user(request: Request, call_next):
         "/join/",  # a runner's invite link (apps/trainer/invites.py)
         "/register",
         "/registration-pending",
+        "/kitchen/signup",
         "/logout",
         "/favicon.ico",
         "/static/ui/",
@@ -5494,6 +5500,57 @@ def registration_pending_page(request: Request):
     return render_auth_page(request, "pending")
 
 
+def render_kitchen_signup(request, return_to="", error="", sent=False):
+    template = jinja_env.get_template("kitchen_signup.html")
+    return HTMLResponse(template.render({
+        "request": request, "return_to": kitchen_signup.safe_return_path(return_to),
+        "error": error, "sent": sent,
+    }))
+
+
+@app.get("/kitchen/signup")
+def kitchen_signup_page(request: Request, return_to: str = ""):
+    if request.state.current_user:
+        return RedirectResponse(url=kitchen_signup.safe_return_path(return_to), status_code=303)
+    return render_kitchen_signup(request, return_to)
+
+
+@app.post("/kitchen/signup")
+def kitchen_signup_form(request: Request, email: str = Form(...), display_name: str = Form(""),
+                        password: str = Form(...), return_to: str = Form("")):
+    if len(password) < 10:
+        return render_kitchen_signup(request, return_to, "Use a password with at least 10 characters.")
+    fingerprint = kitchen_signup.KitchenSignup.client_fingerprint(
+        f"{request.client.host if request.client else '?'}|{request.headers.get('user-agent', '')[:160]}"
+    )
+    try:
+        kitchen_signup_service().request(
+            email, display_name, hash_password(password), return_to, fingerprint, str(request.base_url)
+        )
+    except (ValueError, RuntimeError) as exc:
+        return render_kitchen_signup(request, return_to, str(exc))
+    return render_kitchen_signup(request, return_to, sent=True)
+
+
+@app.get("/kitchen/signup/verify/{token}")
+def kitchen_signup_verify(request: Request, token: str):
+    template = jinja_env.get_template("kitchen_verify.html")
+    try:
+        verified = kitchen_signup_service().verify(token)
+    except ValueError as exc:
+        return HTMLResponse(template.render({"request": request, "error": str(exc), "verified": None}),
+                            status_code=400)
+    for admin in dicts_from_rows(db.get_users_for_admin()):
+        if admin.get("role") == "admin" and admin.get("status") == "active":
+            notify_routes.store().post(
+                admin["id"], "kitchen", f"kitchen-signup:{verified['user_id']}",
+                f"Approve Kitchen access for {verified['display_name']}",
+                url=f"/admin/members#member-{verified['user_id']}", body=verified["email"],
+                kind="review", push=True, owner="curtis",
+            )
+    return HTMLResponse(template.render({"request": request, "error": "", "verified": verified}))
+
+
 @app.post("/register")
 def register_form(
     request: Request,
@@ -5551,6 +5608,7 @@ def _members_template_context(request, created_link=""):
     usage = ai_usage.admin_summary()
     for member in members:
         member["ai_usage"] = usage.get(member["id"], {"daily_limit": 20, "days": []})
+        member["kitchen_self_signup"] = bool(kitchen_signup_service().is_self_service_member(member["id"]))
     return {"request": request, "members": members,
             "pilot": named_invitations.Invitations(db).list(),
             "launch_checks": LaunchChecklist(db).list(), "created_link": created_link}
@@ -5622,14 +5680,23 @@ def admin_update_member_status(
     safe_status = status if status in {"pending", "active", "rejected", "disabled"} else "pending"
     if current_user and current_user.get("id") == user_id and safe_status != "active":
         raise HTTPException(status_code=400, detail="You cannot deactivate your own admin account.")
+    self_service = kitchen_signup_service().is_self_service_member(user_id)
     db.update_user_status(user_id, safe_status)
+    if self_service and self_service["status"] == "pending" and safe_status in {"active", "rejected"}:
+        kitchen_signup_service().set_approval(user_id, safe_status == "active")
+        if safe_status == "active":
+            kitchen_onboarding.Consent(db).ensure_invited(user_id)
+        for admin in dicts_from_rows(db.get_users_for_admin()):
+            if admin.get("role") == "admin":
+                notify_routes.store().done_prefix(admin["id"], f"kitchen-signup:{user_id}")
     if safe_status == "active":
         safe_trainer_mode = trainer_mode if trainer_mode in {"athlete", "coach"} else ""
         if not safe_trainer_mode:
             member = dict_from_row(db.get_user_by_id(user_id))
             safe_trainer_mode = member.get("requested_trainer_mode") if member else ""
-        db.update_trainer_mode_for_user(user_id, safe_trainer_mode if safe_trainer_mode in {"athlete", "coach"} else "athlete")
-        db.share_recipe_library_with_all_users()
+        if not self_service:
+            db.update_trainer_mode_for_user(user_id, safe_trainer_mode if safe_trainer_mode in {"athlete", "coach"} else "athlete")
+            db.share_recipe_library_with_all_users()
     return RedirectResponse(url="/admin/members", status_code=303)
 
 

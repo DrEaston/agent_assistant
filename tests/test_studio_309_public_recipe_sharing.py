@@ -183,7 +183,8 @@ class Studio309PublicRecipeSharingTests(unittest.TestCase):
                      "Cook", "1 hour", "500 g flour", "Bake it"):
             self.assertIn(text, page.text)
         self.assertIn('<meta name="robots" content="noindex, nofollow, noarchive">', page.text)
-        self.assertIn('href="/register"', page.text)
+        self.assertIn(f'href="/kitchen/signup?return_to=/recipes/shared/{token}"', page.text)
+        self.assertIn(f'href="/login?next=/recipes/shared/{token}"', page.text)
         self.assertNotIn("Never publish this note", page.text)
         self.assertNotIn('class="dock', page.text)
         self.assertNotIn("Ask Deeter", page.text)
