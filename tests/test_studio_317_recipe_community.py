@@ -168,5 +168,56 @@ class Studio317CommunityTests(unittest.TestCase):
         )
         self.assertEqual("bake-mine", proposal["bake_post_id"])
 
+    def test_complete_owner_and_contributor_compatibility_journey(self):
+        """The final gate keeps the whole community workflow compatible."""
+        notifications = NotifyStore(self.db)
+        community = RecipeCommunity(self.db, self.books, notifications=notifications)
+
+        private_tip = community.create_tip("meal", self.recipe_id, "Use a heavy pot", self.owner)
+        public_tip = community.create_tip("meal", self.recipe_id, "Finish with lemon", self.owner)
+        community.set_tip_visibility(public_tip["id"], "public", self.owner)
+        proposal = community.create_proposal(
+            "meal", self.recipe_id, "ingredients_text", "2 carrots", "A fuller soup", self.cook
+        )
+        self.assertEqual(1, len(notifications.posted(self.owner)))
+        community.publish_proposal(proposal["id"], "public", self.cook)
+        community.react(proposal["id"], self.owner, endorsed=True, helped=True)
+        community.add_reply("proposal", proposal["id"], "I tested this", self.owner)
+
+        before_vote = self.db.get_recipe_complete_meal(self.recipe_id)["edited_ingredients_text"]
+        self.assertEqual("", before_vote)
+        public = community.public_for_recipe("meal", self.recipe_id, True)
+        self.assertEqual([public_tip["id"]], [tip["id"] for tip in public["tips"]])
+        self.assertNotIn(private_tip["id"], repr(public))
+        self.assertEqual({"support": 1, "tried": 1, "helped": 1}, public["proposals"][0]["counts"])
+        self.assertEqual("I tested this", public["proposals"][0]["replies"][0]["text"])
+
+        accepted = community.decide(proposal["id"], "accepted", "Worked well", self.owner)
+        self.assertEqual("accepted", accepted["status"])
+        self.assertEqual("2 carrots", self.db.get_recipe_complete_meal(self.recipe_id)["edited_ingredients_text"])
+        history = self.db.get_recipe_change_log("meal", self.recipe_id)[0]
+        self.assertEqual({"ingredients_text": "1 carrot"}, __import__("json").loads(history["before_json"]))
+
+        stale = community.create_proposal(
+            "meal", self.recipe_id, "instructions_text", "Boil briefly", "Faster", self.cook
+        )
+        self.db.update_recipe_complete_meal_edits(self.recipe_id, title="Soup, revised")
+        with self.assertRaises(CommunityConflict):
+            community.decide(stale["id"], "accepted", "Try it", self.owner)
+        self.assertEqual("open", community.proposal(stale["id"], self.owner)["status"])
+
+        declined = community.create_proposal(
+            "meal", self.recipe_id, "title", "Carrot bowl", "Shorter", self.cook
+        )
+        self.assertEqual("declined", community.decide(
+            declined["id"], "declined", "Keep the current name", self.owner
+        )["status"])
+        community.set_notification_preference("digest", self.owner)
+        community.set_notification_preference("off", self.owner)
+        self.assertEqual([], notifications.posted(self.owner))
+        self.assertEqual({"tips": [], "proposals": []}, community.public_for_recipe(
+            "meal", self.recipe_id, False
+        ))
+
 
 if __name__ == "__main__": unittest.main()
