@@ -6690,6 +6690,16 @@ def kitchen_library_page(request: Request):
     )
 
 
+@app.get("/apps/recipes/library/search")
+def kitchen_library_search(request: Request, q: str = ""):
+    """Rank only the recipes this signed-in cook can already see."""
+    from apps.kitchen.search import rank_recipes
+
+    meals = kitchen_library_meals(get_kitchen_meals_context(), request.state.current_user["id"])
+    matches = rank_recipes(meals, q, limit=len(meals))
+    return {"ids": [meal["id"] for meal in matches], "matches": len(matches)}
+
+
 @app.get("/apps/recipes/classic")
 def recipe_home_page(request: Request):
     """The older Kitchen home page (kept while its last features move to the new pages)."""

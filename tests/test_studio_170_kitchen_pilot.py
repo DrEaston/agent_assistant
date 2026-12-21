@@ -61,18 +61,24 @@ class Studio170KitchenPilotTests(unittest.TestCase):
         return client
 
     def test_studio_170_kitchen_member_has_empty_cookbook_and_only_kitchen_navigation(self):
+        from apps.kitchen.onboarding import Consent
         from database import reset_current_user_id, set_current_user_id
 
         private_title = f"Private recipe {uuid.uuid4().hex}"
         token = set_current_user_id(self.admin)
         try:
-            self.db.create_saved_recipe_meal(private_title, "water", "stir")
+            private_id = self.db.create_saved_recipe_meal(private_title, "water", "stir")
         finally:
             reset_current_user_id(token)
+        Consent(self.db).accept(self.cook, True, True)
         client = self.signed_in()
         page = client.get("/apps/recipes/library")
         self.assertEqual(page.status_code, 200)
         self.assertNotIn(private_title, page.text)
+        search = client.get(f"/apps/recipes/library/search?q={private_title}")
+        self.assertEqual(search.status_code, 200)
+        self.assertIn("application/json", search.headers.get("content-type", ""), search.text[:500])
+        self.assertNotIn(private_id, search.json()["ids"])
         self.assertIn('data-app="kitchen"', page.text)
         self.assertNotIn('data-app="today"', page.text)
         self.assertNotIn('data-app="assistant"', page.text)

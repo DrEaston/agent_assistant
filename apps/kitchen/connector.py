@@ -169,11 +169,12 @@ def finish_list(args):
 
 
 def search_recipes(args):
-    from .thanksgiving.router import local_library
+    from .search import rank_recipes
 
-    words = str(args.get("query") or "").lower().split()
-    recipes = [r for r in local_library(shopping._state["db"]) if all(w in r["title"].lower() for w in words)]
-    return {"recipes": [{"id": r["id"], "title": r["title"]} for r in recipes[:50]], "matches": len(recipes)}
+    recipes = [dict(row) for row in shopping._state["db"].get_recipe_complete_meals() if row["status"] == "ready"]
+    matches = rank_recipes(recipes, args.get("query"))
+    return {"recipes": [{"id": r["id"], "title": r.get("edited_title") or r.get("title") or "Recipe"}
+                        for r in matches], "matches": len(matches)}
 
 
 def get_recipe(args):
