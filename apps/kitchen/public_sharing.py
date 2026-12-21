@@ -171,6 +171,10 @@ class PublicRecipeShares:
             self._ready = True
         return conn
 
+    def ensure_schema(self):
+        """Apply additive share-table upgrades from an authenticated write-capable path."""
+        self._conn()
+
     @staticmethod
     def _token_hash(token):
         return hashlib.sha256(str(token).encode("utf-8")).hexdigest()

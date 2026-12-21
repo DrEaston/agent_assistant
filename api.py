@@ -6921,6 +6921,7 @@ def kitchen_recipe_page(request: Request, meal_id: int):
     bakes.ensure_sourdough_setup()
     gallery = bakes.gallery_for_user("meal", meal_id, user_id)
     shares = PublicRecipeShares(db)
+    shares.ensure_schema()
     community = RecipeCommunity(db, cookbook, shares, bakes).signed_in_for_recipe("meal", meal_id, user_id)
     lineage = cookbook.lineage("meal", meal_id)
     if lineage and not lineage["parent_visible"]:
