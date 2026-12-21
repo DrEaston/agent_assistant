@@ -3,6 +3,7 @@
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from apps.kitchen.public_sharing import PublicRecipeShares
@@ -59,7 +60,7 @@ class PublicSharingMigrationTests(unittest.TestCase):
         self.assertIn("snapshot_updated_at", columns)
         self.assertEqual("Existing recipe", shares.lookup(token).title)
 
-    def test_signed_in_fork_read_upgrades_old_share_table_before_select(self):
+    def test_fork_read_of_old_share_table_fails_closed_without_writing(self):
         conn = self.db.connect()
         conn.executescript("""
             CREATE TABLE recipe_public_shares (
@@ -69,9 +70,11 @@ class PublicSharingMigrationTests(unittest.TestCase):
             );
         """)
         shares = PublicRecipeShares(self.db, secret_key="synthetic-secret")
-        self.assertEqual([], shares.shared_forks(74606))
+        with mock.patch.object(self.db, "_commit", wraps=self.db._commit) as commit:
+            self.assertEqual([], shares.shared_forks(74606))
+        commit.assert_not_called()
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(recipe_public_shares)")}
-        self.assertIn("encrypted_token", columns)
+        self.assertNotIn("encrypted_token", columns)
 
 
 if __name__ == "__main__":

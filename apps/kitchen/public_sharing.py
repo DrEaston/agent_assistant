@@ -227,7 +227,7 @@ class PublicRecipeShares:
     def shared_forks(self, recipe_id):
         """List only direct forks whose owners explicitly keep a working public link."""
         try:
-            rows = self._conn().execute(
+            rows = self.db.connect().execute(
                 """SELECT s.snapshot_json, s.token_hash, s.encrypted_token
                    FROM recipe_cookbook_entries e
                    JOIN recipe_public_shares s ON s.recipe_id = e.recipe_id
@@ -235,7 +235,7 @@ class PublicRecipeShares:
                    ORDER BY s.created_at""", (recipe_id,),
             ).fetchall()
         except sqlite3.OperationalError as exc:
-            if "no such table" not in str(exc).lower():
+            if "no such table" not in str(exc).lower() and "no such column" not in str(exc).lower():
                 raise
             return []
         result = []
