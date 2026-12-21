@@ -6785,6 +6785,7 @@ def kitchen_recipe_page(request: Request, meal_id: int):
     cookbook = CookbookStore(db)
     user_id = request.state.current_user["id"]
     bakes = BakePosts(db, cookbook, media_connector.store())
+    bakes.ensure_sourdough_setup()
     gallery = bakes.gallery_for_user("meal", meal_id, user_id)
     return kitchen_pages.recipe_page(meal=meal, sections=sections, plan_item=plan_item,
                                      cooked=request.query_params.get("cooked") == "1",
@@ -6797,7 +6798,8 @@ def kitchen_recipe_page(request: Request, meal_id: int):
                                      bake_posts=gallery,
                                      bake_header=next((post for post in gallery if post["is_header"]), None),
                                      bake_error=request.query_params.get("bake_error", ""),
-                                     bake_done=request.query_params.get("bake_done", ""))
+                                     bake_done=request.query_params.get("bake_done", ""),
+                                     related_recipes=bakes.related_for_user("meal", meal_id, user_id))
 
 
 def _bake_back(meal_id, *, error="", done=""):
@@ -6989,8 +6991,10 @@ def public_recipe_page(token: str):
     if resolved is None:
         raise HTTPException(status_code=404, detail="Recipe not found")
     snapshot, recipe_id = resolved
-    gallery = BakePosts(db, CookbookStore(db), media_connector.store()).public_gallery("meal", recipe_id, token)
-    return kitchen_pages.public_recipe_page(snapshot, token, gallery)
+    bakes = BakePosts(db, CookbookStore(db), media_connector.store())
+    gallery = bakes.public_gallery("meal", recipe_id, token)
+    related = bakes.related_for_public("meal", recipe_id, PublicRecipeShares(db))
+    return kitchen_pages.public_recipe_page(snapshot, token, gallery, related)
 
 
 @app.get("/recipes/shared/{token}/bakes/{post_id}/image")

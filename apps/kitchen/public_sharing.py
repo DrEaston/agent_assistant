@@ -476,3 +476,21 @@ class PublicRecipeShares:
                 raise
             return None
         return (SharedRecipe.from_json(row["snapshot_json"]), row["recipe_id"]) if row else None
+
+    def active_recipe(self, recipe_id):
+        """Return a public snapshot and recoverable current token, or nothing."""
+        try:
+            row = self.db.connect().execute(
+                """SELECT snapshot_json, encrypted_token, token_hash FROM recipe_public_shares
+                   WHERE recipe_id=? AND revoked_at IS NULL""", (recipe_id,),
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+            return None
+        if not row:
+            return None
+        token = self._decrypt_token(row["encrypted_token"])
+        if not token or not secrets.compare_digest(self._token_hash(token), row["token_hash"]):
+            return None
+        return SharedRecipe.from_json(row["snapshot_json"]), token
