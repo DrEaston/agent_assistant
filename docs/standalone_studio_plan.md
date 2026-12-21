@@ -160,6 +160,12 @@ without an active workspace context.
 
 ### Phase 3 — BYO repository and authorized runner (`byo_repo_runner`)
 
+Implementation status: complete for the approved local-only boundary. Workspaces can register one canonical
+disposable Git checkout, queue a signed one-time text-edit job, and let only their active local runner create a
+detached per-job worktree and return a reviewable diff. Traversal, symlink escape, sibling repositories, protected
+paths, egress, forged/replayed payloads, cross-workspace claims, and revoked runners fail closed. GitHub, providers,
+arbitrary commands, merge, deploy, spend, and external credentials remain disabled.
+
 - Add workspace-owned repository records and a provider-neutral runner registry using the #218 claim lifecycle.
 - Start with a local runner and disposable repository. Enforce canonical paths, per-job worktrees, command/tool
   allowlists, sandbox and egress policy, protected branches/files, signed job payloads, revocation, and cleanup.
