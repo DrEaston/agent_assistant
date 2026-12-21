@@ -16,6 +16,7 @@ TOKEN_MINUTES = 30
 REQUEST_LIMIT = 4
 REQUEST_WINDOW_MINUTES = 60
 PUBLIC_RECIPE_PATH = re.compile(r"^/recipes/shared/[A-Za-z0-9_-]{32,128}$")
+RESEND_USER_AGENT = "Deeter-Kitchen/1.0 (+https://askdieter.ai)"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS kitchen_signup_requests (
@@ -92,7 +93,11 @@ class ResendDelivery:
         }).encode("utf-8")
         request = urllib.request.Request(
             "https://api.resend.com/emails", data=payload, method="POST",
-            headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": RESEND_USER_AGENT,
+            },
         )
         with urllib.request.urlopen(request, timeout=10) as response:
             if response.status not in (200, 201):

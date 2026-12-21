@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from core.kitchen_signup import KitchenSignup, safe_return_path
+from core.kitchen_signup import KitchenSignup, ResendDelivery, safe_return_path
 from core.invitations import Invitations
 from database import Database
 
@@ -125,6 +125,19 @@ class KitchenSelfSignupTests(unittest.TestCase):
         self.assertEqual("resend_http_403", row["delivery_error"])
         self.assertEqual("Kitchen signup delivery failed: resend_http_403\n", output.getvalue())
         self.assertNotIn("private provider response", output.getvalue())
+
+    @patch("core.kitchen_signup.urllib.request.urlopen")
+    def test_resend_request_identifies_kitchen_instead_of_python_urllib(self, urlopen):
+        response = urlopen.return_value.__enter__.return_value
+        response.status = 200
+
+        ResendDelivery("test-key", "kitchen@example.com").send_verification(
+            "cook@example.com", "Cook", "https://askdieter.ai/kitchen/signup/verify/token"
+        )
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual("Deeter-Kitchen/1.0 (+https://askdieter.ai)", request.get_header("User-agent"))
+        self.assertNotIn("Python-urllib", request.get_header("User-agent"))
 
     def test_public_routes_send_one_admin_approval_notice_and_replay_none(self):
         import api
