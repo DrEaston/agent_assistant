@@ -56,7 +56,9 @@ from apps.trainer.strava import (  # noqa: E402
 from apps.kitchen import data_rights as kitchen_data_rights, onboarding as kitchen_onboarding, pages as kitchen_pages
 from apps.kitchen.planner import store as kitchen_planner
 from apps.kitchen.cookbooks import CookbookStore
+from apps.kitchen.bakes import BakeError, BakePosts
 from apps.kitchen.public_sharing import PublicRecipeShares, shared_recipe_pdf
+from core.media.store import Invalid as MediaInvalid, inspect_recipe_photo
 from apps.kitchen.taste import TasteStore
 from apps.launcher import today as today_page
 from apps.assistant import calendar as assistant_calendar, reading as assistant_reading, routes as assistant_routes
@@ -6779,6 +6781,9 @@ def kitchen_recipe_page(request: Request, meal_id: int):
         sections = [(None, meal["display_ingredients_text"].splitlines())]
     plan_item = next((row for row in planned_meal_rows() if row["source_id"] == meal_id), None)
     cookbook = CookbookStore(db)
+    user_id = request.state.current_user["id"]
+    bakes = BakePosts(db, cookbook, media_connector.store())
+    gallery = bakes.gallery_for_user("meal", meal_id, user_id)
     return kitchen_pages.recipe_page(meal=meal, sections=sections, plan_item=plan_item,
                                      cooked=request.query_params.get("cooked") == "1",
                                      history=kitchen_recipe_changes.history(db, meal_id),
@@ -6786,7 +6791,85 @@ def kitchen_recipe_page(request: Request, meal_id: int):
                                      restored=request.query_params.get("restored") == "1",
                                      lineage=cookbook.lineage("meal", meal_id),
                                      cooking_note=cookbook.cooking_note("meal", meal_id),
-                                     note_history=cookbook.cooking_note_history("meal", meal_id))
+                                     note_history=cookbook.cooking_note_history("meal", meal_id),
+                                     bake_posts=gallery,
+                                     bake_header=next((post for post in gallery if post["is_header"]), None),
+                                     bake_error=request.query_params.get("bake_error", ""),
+                                     bake_done=request.query_params.get("bake_done", ""))
+
+
+def _bake_back(meal_id, *, error="", done=""):
+    value = quote(error or done)
+    key = "bake_error" if error else "bake_done"
+    return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}?{key}={value}#bakes", status_code=303)
+
+
+@app.post("/apps/recipes/meals/{meal_id}/bakes")
+async def create_recipe_bake(request: Request, meal_id: int, photo: UploadFile = File(...),
+                             caption: str = Form(""), visibility: str = Form("private")):
+    user_id = request.state.current_user["id"]
+    data = await photo.read()
+    try:
+        inspect_recipe_photo(data)
+        item = media_connector.store().add(
+            data, f"Bake photo for recipe {meal_id}", "you", source="Kitchen recipe bake", file_name=photo.filename or ""
+        )
+        BakePosts(db, CookbookStore(db), media_connector.store()).create(
+            "meal", meal_id, item["id"], user_id, caption, visibility
+        )
+    except (MediaInvalid, BakeError) as exc:
+        return _bake_back(meal_id, error=str(exc))
+    return _bake_back(meal_id, done="Your bake is posted.")
+
+
+@app.post("/apps/recipes/meals/{meal_id}/bakes/{post_id}/edit")
+def edit_recipe_bake(request: Request, meal_id: int, post_id: str,
+                     caption: str = Form(""), visibility: str = Form("private")):
+    try:
+        BakePosts(db, CookbookStore(db), media_connector.store()).edit(
+            post_id, request.state.current_user["id"], caption, visibility
+        )
+    except BakeError as exc:
+        return _bake_back(meal_id, error=str(exc))
+    return _bake_back(meal_id, done="Your bake was updated.")
+
+
+@app.post("/apps/recipes/meals/{meal_id}/bakes/{post_id}/delete")
+def delete_recipe_bake(request: Request, meal_id: int, post_id: str):
+    try:
+        BakePosts(db, CookbookStore(db), media_connector.store()).delete(post_id, request.state.current_user["id"])
+    except BakeError as exc:
+        return _bake_back(meal_id, error=str(exc))
+    return _bake_back(meal_id, done="Your bake was deleted.")
+
+
+@app.post("/apps/recipes/meals/{meal_id}/bakes/{post_id}/moderate")
+def moderate_recipe_bake(request: Request, meal_id: int, post_id: str):
+    try:
+        BakePosts(db, CookbookStore(db), media_connector.store()).moderate(post_id, request.state.current_user["id"])
+    except BakeError as exc:
+        return _bake_back(meal_id, error=str(exc))
+    return _bake_back(meal_id, done="That bake was removed from your recipe.")
+
+
+@app.post("/apps/recipes/meals/{meal_id}/bakes/{post_id}/header")
+def select_recipe_bake_header(request: Request, meal_id: int, post_id: str):
+    try:
+        BakePosts(db, CookbookStore(db), media_connector.store()).select_header(post_id, request.state.current_user["id"])
+    except BakeError as exc:
+        return _bake_back(meal_id, error=str(exc))
+    return _bake_back(meal_id, done="Recipe header updated.")
+
+
+@app.get("/kitchen/bakes/{post_id}/image")
+def signed_in_recipe_bake_image(request: Request, post_id: str):
+    try:
+        data, mime = BakePosts(db, CookbookStore(db), media_connector.store()).image(
+            post_id, request.state.current_user["id"]
+        )
+    except BakeError:
+        raise HTTPException(status_code=404, detail="Bake image not found")
+    return Response(data, media_type=mime, headers={"Cache-Control": "private, max-age=300", "X-Content-Type-Options": "nosniff"})
 
 
 @app.get("/apps/recipes/meals/{meal_id}/thumbnail")

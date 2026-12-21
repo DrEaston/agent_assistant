@@ -114,8 +114,15 @@ class RecipeBakeContractTests(unittest.TestCase):
         with self.assertRaises(BakeError):
             self.bakes.select_header(post["id"], 2)
         self.bakes.select_header(post["id"], 1)
+        owner_gallery = self.bakes.gallery_for_user("meal", 74605, 1)
+        self.assertTrue(owner_gallery[0]["is_header"])
+        self.assertTrue(owner_gallery[0]["can_select_header"])
+        self.assertTrue(owner_gallery[0]["can_moderate"])
+        self.assertFalse(owner_gallery[0]["is_author"])
+        self.assertEqual(post["id"], self.bakes.header_for_user("meal", 74605, 1)["id"])
         self.bakes.moderate(post["id"], 1)
         self.assertEqual(self.db.connect().execute("SELECT COUNT(*) FROM recipe_bake_headers").fetchone()[0], 0)
+        self.assertIsNone(self.bakes.header_for_user("meal", 74605, 1))
 
 
 if __name__ == "__main__":

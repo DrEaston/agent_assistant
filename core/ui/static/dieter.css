@@ -643,6 +643,10 @@ a.link-row:hover { background: var(--hover); }
 .recipe-card-cover { min-height: 8.5rem; }
 .recipe-card-cover img, .recipe-hero img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .recipe-hero { height: clamp(10rem, 32vw, 18rem); margin-bottom: var(--s3); border: 1px solid var(--line); border-radius: var(--r-card); }
+.bake-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--s3); }
+.bake-card { overflow: hidden; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--panel); }
+.bake-card > img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
+.bake-card-body { padding: var(--s3); }
 .recipe-card-placeholder { background-color: var(--accent-soft); background-image: radial-gradient(circle at 18% 28%, color-mix(in srgb, var(--accent) 22%, transparent) 0 .55rem, transparent .6rem), linear-gradient(135deg, transparent 42%, color-mix(in srgb, var(--accent) 14%, transparent) 43% 48%, transparent 49%); background-size: 4rem 4rem, 6rem 6rem; }
 .recipe-card-body { display: flex; align-items: center; gap: var(--s3); min-height: 4rem; padding: var(--s3); }
 .recipe-card-title { flex: 1; color: var(--ink); font-family: Georgia, "Times New Roman", serif; font-size: var(--text-lg); font-weight: 700; line-height: 1.2; text-decoration: none; }

@@ -4,7 +4,7 @@
 {% block content %}
 {{ ui.page_header(title, crumbs=(("Kitchen", "/apps/recipes"), ("Recipes", "/apps/recipes/library")), sub=(steps|length ~ " steps") if steps else None, wide=True) }}
 <main class="wrap wide">
-  <div class="recipe-hero{% if not image_url %} recipe-card-placeholder{% endif %}" aria-hidden="true">{% if image_url %}<img src="{{ image_url }}" alt="" decoding="async">{% endif %}</div>
+  <div class="recipe-hero{% if not image_url %} recipe-card-placeholder{% endif %}">{% if image_url %}<img src="{{ image_url }}" alt="{{ image_alt }}" decoding="async">{% endif %}</div>
   {% if quick_stats %}
   <dl class="recipe-quick-stats" aria-label="Recipe quick stats">
     {% for stat in quick_stats %}<div><dt>{{ stat.label }}</dt><dd>{{ stat.value }}</dd></div>{% endfor %}
@@ -81,6 +81,48 @@
       {% endif %}
     </section>
   </div>
+
+  <section class="card gap-above" id="bakes" aria-labelledby="bakes-title">
+    <div class="section-head">
+      <div><h2 id="bakes-title">Made this recipe?</h2><p class="small muted">Post your bake. It stays private unless you choose to share it on this recipe.</p></div>
+    </div>
+    {% if bake_error %}{% call ui.banner("bad") %}{{ bake_error }}{% endcall %}{% endif %}
+    {% if bake_done %}{% call ui.banner("ok") %}{{ bake_done }}{% endcall %}{% endif %}
+    <details class="gap-above">
+      <summary class="button">Post your bake</summary>
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/bakes" enctype="multipart/form-data" class="stack gap-above">
+        <label>Photo<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" required></label>
+        <label>Caption <span class="small muted">(optional)</span><input type="text" name="caption" maxlength="500" placeholder="My first loaf"></label>
+        <label><input type="checkbox" name="visibility" value="public"> Share publicly on this recipe</label>
+        <div><button type="submit">Post your bake</button></div>
+      </form>
+    </details>
+    {% if bake_posts %}
+    <div class="bake-gallery gap-above">
+      {% for post in bake_posts %}
+      <article class="bake-card">
+        <img src="{{ post.image_url }}" alt="{{ post.caption or 'A finished bake from this recipe' }}" loading="lazy" decoding="async">
+        <div class="stack bake-card-body">
+          {% if post.caption %}<p>{{ post.caption }}</p>{% endif %}
+          <p class="small muted">{{ "Public on this recipe" if post.visibility == "public" else "Private" }}{% if post.is_header %} · Recipe header{% endif %}</p>
+          {% if post.is_author %}
+          <details><summary>Edit your post</summary>
+            <form method="post" action="/apps/recipes/meals/{{ meal.id }}/bakes/{{ post.id }}/edit" class="stack gap-above">
+              <label>Caption<input type="text" name="caption" maxlength="500" value="{{ post.caption }}"></label>
+              <label><input type="checkbox" name="visibility" value="public"{% if post.visibility == "public" %} checked{% endif %}> Share publicly on this recipe</label>
+              <button type="submit">Save changes</button>
+            </form>
+            <form method="post" action="/apps/recipes/meals/{{ meal.id }}/bakes/{{ post.id }}/delete" class="gap-above"><button type="submit" class="danger">Delete my post</button></form>
+          </details>
+          {% endif %}
+          {% if post.can_select_header and not post.is_header %}<form method="post" action="/apps/recipes/meals/{{ meal.id }}/bakes/{{ post.id }}/header"><button type="submit" class="quiet">Use in recipe header</button></form>{% endif %}
+          {% if post.can_moderate %}<form method="post" action="/apps/recipes/meals/{{ meal.id }}/bakes/{{ post.id }}/moderate"><button type="submit" class="danger">Remove from recipe</button></form>{% endif %}
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
 
   <section class="card gap-above" id="my-note" aria-labelledby="my-note-title">
     <h2 id="my-note-title">My cooking note</h2>
