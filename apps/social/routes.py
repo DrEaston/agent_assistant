@@ -47,7 +47,7 @@ def queue(request: Request, saved: int = 0):
 @router.post(BASE + "/draft-week")
 def draft_week(request: Request):
     _admin(request)
-    _store().create_fixture_week(get_current_user_id())
+    _draft_service().run(get_current_user_id())
     return RedirectResponse(BASE + "?saved=1", status_code=303)
 
 
@@ -60,10 +60,14 @@ def style(request: Request, preference: str = Form(...)):
 
 def tick(user_id):
     """Hourly notification tick: idempotently make this week's safe slots."""
+    return _draft_service().run(user_id)
+
+
+def _draft_service():
     from core.notify import routes as notify_routes
     return WeeklyDraftService(
         _store(), candidates=WeeklyCandidates(_store().db), notify=notify_routes.store()
-    ).run(user_id)
+    )
 
 
 @router.post(BASE + "/{draft_id}/save")
