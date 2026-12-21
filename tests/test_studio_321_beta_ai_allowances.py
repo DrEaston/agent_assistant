@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from core import ai_usage
+from apps.kitchen import pages as kitchen_pages
 from core.invitations import Invitations
 from database import Database, reset_current_user_id, set_current_user_id
 
@@ -116,6 +117,36 @@ class Studio321BetaAIAllowanceTests(unittest.TestCase):
                 reset_current_user_id(token)
         self.assertEqual(0, self.db.connect().execute(
             "SELECT COUNT(*) FROM ai_usage_reservations").fetchone()[0])
+        self.assertEqual({}, ai_usage.status(self.owner))
+        self.assertEqual({}, ai_usage.status(outsider))
+
+    def test_tester_allowance_view_covers_available_disabled_and_exhausted_states(self):
+        available = kitchen_pages.allowance_view(ai_usage.status(self.tester))
+        self.assertTrue(available["available"])
+        self.assertIn("5 of 5 left today", available["message"])
+        self.assertIn("50 of 50 left this month", available["message"])
+
+        ai_usage.set_limit(self.tester, 5, monthly_limit=50, enabled=False)
+        disabled = kitchen_pages.allowance_view(ai_usage.status(self.tester))
+        self.assertFalse(disabled["available"])
+        self.assertIn("not enabled", disabled["message"])
+        self.assertIn("Manual Kitchen tools still work", disabled["message"])
+
+        ai_usage.set_limit(self.tester, 1, monthly_limit=50, enabled=True)
+        self._as_tester(lambda: ai_usage.check("visible-limit"))
+        exhausted = kitchen_pages.allowance_view(ai_usage.status(self.tester))
+        self.assertFalse(exhausted["available"])
+        self.assertIn("Daily AI credits are used", exhausted["message"])
+        self.assertIn("reset", exhausted["message"])
+
+    def test_shared_budget_state_is_visible_without_exposing_cost_details(self):
+        with patch.dict(os.environ, {ai_usage.BETA_BUDGET_ENV: "0", ai_usage.RESERVATION_ENV: "1"}):
+            status = ai_usage.status(self.tester)
+            self.assertEqual("shared", status["binding"])
+            view = kitchen_pages.allowance_view(status)
+            self.assertFalse(view["available"])
+            self.assertIn("shared beta AI allowance", view["message"])
+            self.assertNotIn("$", view["message"])
 
     def test_exhaustion_alert_is_private_deduplicated_and_content_free(self):
         ai_usage.set_limit(self.tester, 1, monthly_limit=50)

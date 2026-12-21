@@ -12,7 +12,7 @@ from markupsafe import Markup, escape
 
 from apps.kitchen.manifest import APP as KITCHEN_APP
 from apps.kitchen import onboarding
-from core import ui
+from core import ai_usage, ui
 
 _templates = ui.templates(Path(__file__).parent / "templates")
 REPORT_URL = "/apps/recipes/grocery-lists/feedback"
@@ -45,7 +45,30 @@ def render(name, **context):
     context.setdefault("app", KITCHEN_APP)
     context.setdefault("report_url", REPORT_URL)
     context.setdefault("tabs", TABS)
+    context.setdefault("ai_allowance", allowance_view(ai_usage.status()))
     return HTMLResponse(_templates.get_template(name).render(**context))
+
+
+def allowance_view(status):
+    """Small, content-free Kitchen presentation for an approved beta member."""
+    if not status:
+        return None
+    daily, monthly = status["daily"], status["monthly"]
+    binding = status.get("binding")
+    if binding == "disabled":
+        message = "AI is not enabled for this Kitchen account. Manual Kitchen tools still work."
+    elif binding == "daily":
+        message = f"Daily AI credits are used. They reset {daily['reset_at']}. Manual tools still work."
+    elif binding == "monthly":
+        message = f"Monthly AI credits are used. They reset {monthly['reset_at']}. Manual tools still work."
+    elif binding == "shared":
+        message = f"The shared beta AI allowance is used. It resets {status['shared']['reset_at']}. Manual tools still work."
+    else:
+        message = (f"AI credits: {daily['remaining']} of {daily['limit'] + daily['granted']} left today; "
+                   f"{monthly['remaining']} of {monthly['limit'] + monthly['granted']} left this month. "
+                   f"Daily credits reset {daily['reset_at']}.")
+    return {"message": message, "available": status["enabled"] and binding is None,
+            "near_limit": binding is not None or daily["remaining"] <= 1 or monthly["remaining"] <= 5}
 
 
 def privacy_page(contact):
@@ -55,13 +78,15 @@ def privacy_page(contact):
 
 def terms_page(contact):
     return render("kitchen_terms.html", title="Kitchen beta terms", page_url="/kitchen/terms",
-                  updated="December 20, 2026", contact=contact)
+                  updated="December 20, 2026", contact=contact,
+                  default_daily=ai_usage.DEFAULT_DAILY_LIMIT, default_monthly=ai_usage.DEFAULT_MONTHLY_LIMIT)
 
 
 def welcome_page(consent=None, error=""):
     return render("kitchen_welcome.html", title="Welcome to Kitchen", page_url="/apps/recipes/welcome",
                   current="/apps/recipes", consent=consent, consent_error=error,
-                  privacy_version=onboarding.PRIVACY_VERSION, terms_version=onboarding.TERMS_VERSION)
+                  privacy_version=onboarding.PRIVACY_VERSION, terms_version=onboarding.TERMS_VERSION,
+                  default_daily=ai_usage.DEFAULT_DAILY_LIMIT, default_monthly=ai_usage.DEFAULT_MONTHLY_LIMIT)
 
 
 def help_page(contact):

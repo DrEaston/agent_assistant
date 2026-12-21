@@ -6673,6 +6673,7 @@ def recipe_app_page_context(request: Request, recipe_app, extra_context=None):
         "recipe_app": recipe_app,
         "project": recipe_app.get("project") if recipe_app else None,
         "scheduler_due": scheduler_due_context(),
+        "ai_allowance": kitchen_pages.allowance_view(ai_usage.status()),
     }
     context.update(extra_context or {})
     return context
