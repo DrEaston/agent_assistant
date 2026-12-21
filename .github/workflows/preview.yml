@@ -47,7 +47,7 @@ jobs:
           gcloud run deploy "$SERVICE" --source . --region "$REGION" --project "$PROJECT_ID" \
             --service-account "$PREVIEW_RUNTIME" --no-traffic --tag "$tag" \
             --clear-secrets \
-            --set-env-vars "PREVIEW_LABEL=pull request #${{ github.event.pull_request.number }},PREVIEW_MODE=synthetic,DB_PATH=/tmp/preview/pr-${{ github.event.pull_request.number }}/projects.db,UPLOADS_DIR=/tmp/preview/pr-${{ github.event.pull_request.number }}/uploads" \
+            --set-env-vars "PREVIEW_LABEL=pull request #${{ github.event.pull_request.number }},PREVIEW_MODE=synthetic,PUBLIC_SITE_PREVIEW=1,DB_PATH=/tmp/preview/pr-${{ github.event.pull_request.number }}/projects.db,UPLOADS_DIR=/tmp/preview/pr-${{ github.event.pull_request.number }}/uploads" \
             --quiet
           url=$(gcloud run services describe "$SERVICE" --region "$REGION" --project "$PROJECT_ID" \
             --format "value(status.traffic[].url)" | tr ';' '\n' | grep "://$tag---" | head -1)

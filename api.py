@@ -68,6 +68,7 @@ from apps.music import routes as music_routes
 from apps.academy import routes as academy_routes
 from apps.issues import routes as studio_routes
 from apps.social import routes as social_routes
+from apps.public_site import routes as public_site_routes
 from apps.registry import app_shell_for_path, global_nav_apps, launcher_cards
 from apps.pipeline import (
     project_id_for_area,
@@ -122,6 +123,7 @@ jinja_env.globals["global_nav_apps"] = global_nav_apps
 from core.preview_mode import validate_preview_environment
 
 synthetic_preview = validate_preview_environment()
+public_site_preview = public_site_routes.enabled(synthetic_preview)
 db_path = Path(os.getenv("DB_PATH", "projects.db"))
 bundled_db_path = Path(__file__).parent / "projects.db"
 uploads_dir = Path(os.getenv("UPLOADS_DIR", str(Path(__file__).parent / "uploads")))
@@ -228,6 +230,8 @@ social_routes.configure(db, lambda request: require_admin(request))
 app.include_router(social_routes.router)
 academy_routes.configure(db, jinja_env)
 app.include_router(academy_routes.router)
+if public_site_preview:
+    app.include_router(public_site_routes.router)
 
 # Claude's connector (core/connector): /mcp for the tools, /oauth/* and /.well-known/* for signing in. Each app
 # adds its ToolSet here; an app running as its own service is reached through RemoteToolSet.
@@ -836,6 +840,7 @@ async def load_authenticated_user(request: Request, call_next):
         "/logout",
         "/favicon.ico",
         "/static/ui/",
+        *(("/product-preview",) if public_site_preview else ()),
         "/public",
         "/apps/planner",
         "/dashboard",
