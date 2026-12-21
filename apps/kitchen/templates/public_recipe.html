@@ -9,7 +9,7 @@
     <header class="public-recipe-head">
       <p class="priority-label">Shared Kitchen recipe</p>
       <h1>{{ recipe.title }}</h1>
-      {% if bake_header %}<img class="recipe-hero" src="{{ bake_header.image_url }}" alt="{{ bake_header.caption or 'A finished bake from this recipe' }}">{% endif %}
+      {% if bake_header %}<img class="recipe-hero" src="{{ bake_header.image_url }}" alt="{{ bake_header.image_alt or bake_header.caption or 'A finished bake from this recipe' }}">{% endif %}
       {% if recipe.attribution %}<p class="muted">Shared by {{ recipe.attribution }}</p>{% endif %}
       {% if recipe.yield_text or recipe.prep_time or recipe.cook_time %}
       <dl class="recipe-quick-stats">
@@ -19,10 +19,15 @@
       </dl>
       {% endif %}
     </header>
+    <input class="visually-hidden public-recipe-signup-toggle" type="checkbox" id="dismiss-signup">
+    <aside class="banner public-recipe-signup row spread" aria-label="Kitchen signup">
+      <p><strong>Keep recipes in Deeter Kitchen.</strong> <a href="/kitchen/signup?return_to={{ page_url|urlencode }}">Sign up</a> to request access; the owner approves new members.</p>
+      <label class="button quiet compact" for="dismiss-signup">Dismiss<span class="visually-hidden"> signup message</span></label>
+    </aside>
     <p class="row"><a class="button quiet" href="{{ page_url }}.pdf">Download PDF</a><a class="button" href="/apps/recipes/fork/{{ token }}">Fork recipe — create your own editable version</a></p>
-    {% if related_recipes %}<p><strong>Related recipe:</strong>
-      {% for related in related_recipes %}<a href="{{ related.url }}">{{ related.title }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
-    </p>{% endif %}
+    {% if related_recipes %}<section aria-labelledby="related-recipes-title"><h2 id="related-recipes-title">Related recipes</h2>
+      <ul>{% for related in related_recipes %}<li><a href="{{ related.url }}">{{ related.title }}</a></li>{% endfor %}</ul>
+    </section>{% endif %}
     {% if forks %}<section aria-labelledby="forks-title"><h2 id="forks-title">Variations ({{ forks|length }})</h2><ul>{% for fork in forks %}<li><a href="{{ fork.url }}">{{ fork.title }}</a> by {{ fork.creator }}</li>{% endfor %}</ul></section>{% endif %}
     <section aria-labelledby="ingredients-title">
       <h2 id="ingredients-title">Ingredients</h2>
@@ -61,7 +66,7 @@
       <div class="bake-gallery">
         {% for post in bake_posts %}
         <article class="bake-card">
-          <img src="{{ post.image_url }}" alt="{{ post.caption or 'A finished bake from this recipe' }}" loading="lazy" decoding="async">
+          <img src="{{ post.image_url }}" alt="{{ post.image_alt or post.caption or 'A finished bake from this recipe' }}" loading="lazy" decoding="async">
           {% if post.caption %}<div class="bake-card-body"><p>{{ post.caption }}</p></div>{% endif %}
         </article>
         {% endfor %}
