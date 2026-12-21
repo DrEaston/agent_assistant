@@ -192,6 +192,10 @@ until its separate credential/spend decision.
 
 ### Phase 5 — invite-only isolated pilot (`gated_pilot`)
 
+Current status: the local boundary has reproducible exact-commit review evidence. Provisioning and invitation remain
+blocked until an independent reviewer verifies that exact commit with no unresolved blocking finding, followed by
+Curtis's separate approvals for provisioning and invitation.
+
 Readiness status: the approved non-operational security package is complete in
 `docs/standalone_studio_pilot_readiness.md`. It inventories current evidence, the threat model, independent-review
 inputs, provisioning and invitation gates, the disposable pilot script, stop conditions, and the go/no-go record.

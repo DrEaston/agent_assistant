@@ -13,6 +13,11 @@ from .policy import WorkspaceContext
 from .auth import PilotAuth
 
 PACKAGE = Path(__file__).parent
+BASE_ROUTE_PATHS = (
+    "/", "/assets", "/health", "/history", "/now", "/questions",
+    "/reports/{report_id}",
+)
+PILOT_AUTH_ROUTE_PATHS = ("/login", "/logout", "/operator/health")
 
 
 def create_app(database_path: str | Path, workspace_id: int = 1, seed_demo: bool = False,

@@ -46,6 +46,17 @@ Before provisioning, a reviewer who did not build the boundary receives:
 The reviewer records each finding as blocking, accepted with an owner and deadline, or verified. The builder cannot
 waive a blocking isolation, credential, spending, merge, deploy, or audit finding.
 
+Generate the machine-readable inventory from the exact checkout being reviewed:
+
+```powershell
+python -m apps.studio_demo.review_evidence --output studio-review-evidence.json
+python -m unittest discover -s tests -p "test_studio_311_*.py"
+```
+
+The generated JSON is a transient review artifact, not a repository file. A review request must attach it together
+with the focused test output and CI link, and must name the same 40-character commit. Any later code change requires
+a new inventory, test run, and independent review of the new commit.
+
 ## Provisioning gate
 
 Provisioning may start only after Curtis separately chooses the hosting boundary and maximum spend. The environment
