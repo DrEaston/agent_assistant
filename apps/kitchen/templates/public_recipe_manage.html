@@ -70,11 +70,11 @@
       <div><button type="submit" class="quiet">Update preview</button></div>
     </form>
     {% if share_state.legacy %}
-      {% call ui.banner("warn") %}<strong>This older link still works, but Dieter cannot display its address again.</strong> Keep using a copy you already have, or replace it intentionally with a recoverable permanent link.{% endcall %}
+      {% call ui.banner("warn") %}<strong>This older link still works, but Deeter cannot display its address again.</strong> Keep using a copy you already have, or replace it intentionally with a recoverable permanent link.{% endcall %}
       {% call ui.confirm("Replace with stable link", danger=True) %}
       <form method="post" action="/apps/recipes/meals/{{ meal.id }}/public-share/replace" class="stack">
         <input type="hidden" name="attribution" value="{{ attribution }}">
-        <p class="small muted">The older address will stop working immediately. Dieter will create a new permanent address and save this preview as its frozen copy.</p>
+        <p class="small muted">The older address will stop working immediately. Deeter will create a new permanent address and save this preview as its frozen copy.</p>
         <button type="submit" class="danger">Replace with stable link</button>
       </form>
       {% endcall %}
