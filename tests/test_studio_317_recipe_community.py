@@ -6,6 +6,7 @@ from pathlib import Path
 
 from apps.kitchen.community import CommunityConflict, CommunityError, RecipeCommunity
 from apps.kitchen.cookbooks import CookbookStore
+from core.notify.store import NotifyStore
 from database import Database, reset_current_user_id, set_current_user_id
 
 
@@ -94,6 +95,49 @@ class Studio317CommunityTests(unittest.TestCase):
         self.assertFalse(self.community.record_event("proposal:one", "proposal", "one", self.owner))
         row = self.db.connect().execute("SELECT delivery FROM recipe_community_notification_preferences").fetchone()
         self.assertEqual("digest", row["delivery"])
+
+    def test_owner_notifications_respect_delivery_dedup_and_self_suppression(self):
+        notifications = NotifyStore(self.db)
+        pushed = []
+        notifications.after_post = lambda: pushed.append(True)
+        community = RecipeCommunity(self.db, self.books, notifications=notifications)
+
+        proposal = community.create_proposal(
+            "meal", self.recipe_id, "title", "Better soup", "Clearer", self.cook
+        )
+        items = notifications.posted(self.owner)
+        self.assertEqual(1, len(items))
+        self.assertEqual(f"/apps/recipes/meals/{self.recipe_id}#proposal-{proposal['id']}", items[0]["url"])
+        self.assertEqual("Open the recipe to review and respond.", items[0]["body"])
+        self.assertNotIn("Better soup", repr(items[0]))
+        self.assertEqual([True], pushed)
+        self.assertFalse(community.notify_contribution(
+            "proposal", proposal["id"], "meal", self.recipe_id, self.cook
+        ))
+
+        community.set_notification_preference("digest", self.owner)
+        second = community.create_proposal(
+            "meal", self.recipe_id, "instructions_text", "Simmer slowly", "Gentler", self.cook
+        )
+        self.assertEqual([True], pushed)
+        self.assertIn(f"proposal-{second['id']}", notifications.posted(self.owner)[0]["url"])
+        community.set_notification_preference("off", self.owner)
+        community.create_proposal("meal", self.recipe_id, "ingredients_text", "2 carrots", "More", self.cook)
+        self.assertEqual([], notifications.posted(self.owner))
+
+        self.assertFalse(community.notify_contribution("proposal", "self", "meal", self.recipe_id, self.owner))
+
+    def test_removed_or_reassigned_contributions_leave_the_digest(self):
+        notifications = NotifyStore(self.db)
+        community = RecipeCommunity(self.db, self.books, notifications=notifications)
+        community.set_notification_preference("digest", self.owner)
+        proposal = community.create_proposal(
+            "meal", self.recipe_id, "title", "Better soup", "Clearer", self.cook
+        )
+        self.assertEqual(1, len(notifications.posted(self.owner)))
+        community.moderate("proposal", proposal["id"], self.owner)
+        community.reconcile_notifications(self.owner)
+        self.assertEqual([], notifications.posted(self.owner))
 
     def test_signed_in_projection_has_owner_controls_replies_and_counts(self):
         tip = self.community.create_tip("meal", self.recipe_id, "Add lemon", self.owner)

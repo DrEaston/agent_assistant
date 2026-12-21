@@ -125,7 +125,7 @@
     {% if bake_posts %}
     <div class="bake-gallery gap-above">
       {% for post in bake_posts %}
-      <article class="bake-card">
+      <article class="bake-card" id="bake-{{ post.id }}">
         <img src="{{ post.image_url }}" alt="{{ post.caption or 'A finished bake from this recipe' }}" loading="lazy" decoding="async">
         <div class="stack bake-card-body">
           {% if post.caption %}<p>{{ post.caption }}</p>{% endif %}
@@ -155,6 +155,13 @@
     {% if community_error %}{% call ui.banner("bad") %}{{ community_error }}{% endcall %}{% endif %}
     {% if community_done %}{% call ui.banner("ok") %}{{ community_done }}{% endcall %}{% endif %}
     {% if community.is_owner %}
+    <form method="post" action="/apps/recipes/meals/{{ meal.id }}/community/notifications" class="row gap-above">
+      <label>Community alerts <select name="delivery">
+        <option value="immediate"{% if community.notification_delivery == 'immediate' %} selected{% endif %}>Right away</option>
+        <option value="digest"{% if community.notification_delivery == 'digest' %} selected{% endif %}>In my digest</option>
+        <option value="off"{% if community.notification_delivery == 'off' %} selected{% endif %}>Off</option>
+      </select></label><button type="submit" class="quiet">Save alerts</button>
+    </form>
     <details class="gap-above"><summary class="button">Add an author tip</summary>
       <form method="post" action="/apps/recipes/meals/{{ meal.id }}/community/tips" class="stack gap-above">
         <label>Tip<textarea name="text" maxlength="600" rows="3" required></textarea></label>

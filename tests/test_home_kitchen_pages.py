@@ -61,8 +61,17 @@ class PageRenderTests(unittest.TestCase):
         self.assertIn("/bake-author/edit", html)
         self.assertIn("/bake-author/delete", html)
         self.assertIn("/bake-header/moderate", html)
+        self.assertIn('id="bake-bake-author"', html)
         self.assertNotIn("author_user_id", html)
         self.assertNotIn("media_id", html)
+
+    def test_recipe_owner_can_choose_community_alert_delivery(self):
+        meal = {"id": 7, "display_title": "Soup", "display_instructions_text": ""}
+        community = {"is_owner": True, "tips": [], "proposals": [], "notification_delivery": "digest"}
+        html = pages.recipe_page(meal=meal, sections=[], community=community).body.decode()
+        self.assertIn("Community alerts", html)
+        self.assertIn('value="digest" selected', html)
+        self.assertIn('/apps/recipes/meals/7/community/notifications', html)
 
     def test_recipe_page_has_servings_switch_and_cook_mode(self):
         meal = {"id": 7, "display_title": "Butter chicken", "display_instructions_text": "1. Cook rice, 15 min"}
