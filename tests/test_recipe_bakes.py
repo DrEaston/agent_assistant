@@ -124,6 +124,19 @@ class RecipeBakeContractTests(unittest.TestCase):
         self.assertEqual(self.db.connect().execute("SELECT COUNT(*) FROM recipe_bake_headers").fetchone()[0], 0)
         self.assertIsNone(self.bakes.header_for_user("meal", 74605, 1))
 
+    def test_public_gallery_uses_token_scoped_urls_and_only_public_kept_header(self):
+        public = self.bakes.create("meal", 74605, self.kept()["id"], 2, "Golden <loaf>", "public")
+        private = self.bakes.create("meal", 74605, self.kept((80, 20, 10))["id"], 2)
+        self.bakes.select_header(public["id"], 1)
+        gallery = self.bakes.public_gallery("meal", 74605, "public-token")
+        self.assertEqual([public["id"]], [post["id"] for post in gallery])
+        self.assertTrue(gallery[0]["is_header"])
+        self.assertEqual(
+            f"/recipes/shared/public-token/bakes/{public['id']}/image", gallery[0]["image_url"]
+        )
+        self.bakes.select_header(private["id"], 1)
+        self.assertFalse(any(post["is_header"] for post in self.bakes.public_gallery("meal", 74605, "token")))
+
 
 if __name__ == "__main__":
     unittest.main()

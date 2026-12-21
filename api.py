@@ -883,7 +883,9 @@ async def load_authenticated_user(request: Request, call_next):
     nav_token = None
     try:
         shared_recipe = re.fullmatch(r"/thanksgiving/menu/\d+", path) and request.method in ("GET", "HEAD")
-        shared_recipe = shared_recipe or (re.fullmatch(r"/recipes/shared/[A-Za-z0-9_-]{32,128}(?:\.pdf)?", path)
+        shared_recipe = shared_recipe or (re.fullmatch(
+            r"/recipes/shared/[A-Za-z0-9_-]{32,128}(?:\.pdf|/bakes/bake-[A-Za-z0-9_-]+/image)?", path
+        )
                                           and request.method in ("GET", "HEAD"))
         # Trainer's calendar feed: calendar apps can't sign in; the long secret in the link is the key.
         shared_recipe = shared_recipe or (re.fullmatch(r"/trainer-calendar/[A-Za-z0-9_-]{20,}\.ics", path)
@@ -6983,10 +6985,29 @@ def public_recipe_pdf(token: str):
 
 @app.get("/recipes/shared/{token}")
 def public_recipe_page(token: str):
-    snapshot = PublicRecipeShares(db).lookup(token)
-    if snapshot is None:
+    resolved = PublicRecipeShares(db).resolve(token)
+    if resolved is None:
         raise HTTPException(status_code=404, detail="Recipe not found")
-    return kitchen_pages.public_recipe_page(snapshot, token)
+    snapshot, recipe_id = resolved
+    gallery = BakePosts(db, CookbookStore(db), media_connector.store()).public_gallery("meal", recipe_id, token)
+    return kitchen_pages.public_recipe_page(snapshot, token, gallery)
+
+
+@app.get("/recipes/shared/{token}/bakes/{post_id}/image")
+def public_recipe_bake_image(token: str, post_id: str):
+    resolved = PublicRecipeShares(db).resolve(token)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Bake image not found")
+    _, recipe_id = resolved
+    bakes = BakePosts(db, CookbookStore(db), media_connector.store())
+    try:
+        data, mime = bakes.public_image(post_id, "meal", recipe_id)
+    except BakeError:
+        raise HTTPException(status_code=404, detail="Bake image not found")
+    return Response(data, media_type=mime, headers={
+        "Cache-Control": "public, max-age=60, must-revalidate",
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @app.post("/apps/recipes/meals/{meal_id}/cooking-note")

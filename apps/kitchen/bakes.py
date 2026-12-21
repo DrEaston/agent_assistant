@@ -1,6 +1,7 @@
 """Recipe bake posts and their access policy; rendering is added in later phases."""
 
 import secrets
+import sqlite3
 import time
 
 from core.media.store import Invalid as MediaInvalid
@@ -129,13 +130,38 @@ class BakePosts:
     def list_public(self, recipe_kind, recipe_id, public_share_active):
         if not public_share_active:
             return []
-        rows = self._conn().execute(
-            """SELECT p.* FROM recipe_bake_posts p JOIN media_items m ON m.id=p.media_id
-               WHERE p.recipe_kind=? AND p.recipe_id=? AND p.visibility='public'
-                 AND p.removed_at IS NULL AND m.status='kept' ORDER BY p.created_at""",
-            [recipe_kind, recipe_id],
-        ).fetchall()
+        try:
+            # Anonymous reads never initialize schema or commit. Publication/posting creates it.
+            rows = self.db.connect().execute(
+                """SELECT p.* FROM recipe_bake_posts p JOIN media_items m ON m.id=p.media_id
+                   WHERE p.recipe_kind=? AND p.recipe_id=? AND p.visibility='public'
+                     AND p.removed_at IS NULL AND m.status='kept' ORDER BY p.created_at""",
+                [recipe_kind, recipe_id],
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+            return []
         return [self._out(row) for row in rows]
+
+    def public_gallery(self, recipe_kind, recipe_id, token):
+        """Public posts with token-scoped image URLs and an eligible selected header."""
+        posts = self.list_public(recipe_kind, recipe_id, bool(token))
+        try:
+            selected = self.db.connect().execute(
+                "SELECT post_id FROM recipe_bake_headers WHERE recipe_kind=? AND recipe_id=?",
+                [recipe_kind, recipe_id],
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+            selected = None
+        selected_id = selected["post_id"] if selected else None
+        return [dict(
+            post,
+            image_url=f"/recipes/shared/{token}/bakes/{post['id']}/image",
+            is_header=post["id"] == selected_id,
+        ) for post in posts]
 
     def edit(self, post_id, user_id, caption, visibility):
         row = self._row(post_id)
@@ -200,6 +226,26 @@ class BakePosts:
         )
         public_ok = public_share_active and row["visibility"] == "public"
         if not (private_ok or public_ok):
+            raise BakeError("That bake image is unavailable.")
+        try:
+            return self.media.sanitized(row["media_id"])
+        except MediaInvalid as exc:
+            raise BakeError("That bake image is unavailable.") from exc
+
+    def public_image(self, post_id, recipe_kind, recipe_id):
+        """Read-only anonymous image authorization scoped to the resolved public recipe."""
+        try:
+            row = self.db.connect().execute(
+                """SELECT p.* FROM recipe_bake_posts p JOIN media_items m ON m.id=p.media_id
+                   WHERE p.id=? AND p.recipe_kind=? AND p.recipe_id=? AND p.visibility='public'
+                     AND p.removed_at IS NULL AND m.status='kept'""",
+                [post_id, recipe_kind, recipe_id],
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+            row = None
+        if not row:
             raise BakeError("That bake image is unavailable.")
         try:
             return self.media.sanitized(row["media_id"])
