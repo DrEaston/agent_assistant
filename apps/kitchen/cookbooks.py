@@ -260,6 +260,113 @@ class CookbookStore:
         self.db._commit()
         return self.maintenance(recipe_kind, recipe_id, user_id)
 
+    def reconcile_my_maintenance(self, keep_recipe_ids, apply=False, user_id=None):
+        """Preview or apply an exact personal maintenance set without changing ownership or access."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None:
+            raise MaintenanceError("sign_in_required")
+        try:
+            keep_ids = {int(recipe_id) for recipe_id in keep_recipe_ids}
+        except (TypeError, ValueError):
+            raise MaintenanceError("recipe_ids_must_be_integers") from None
+        if not keep_ids:
+            raise MaintenanceError("at_least_one_recipe_required")
+
+        self.sync()
+        conn = self._conn()
+        placeholders = ",".join("?" for _ in keep_ids)
+        rows = conn.execute(
+            f"""SELECT e.recipe_id, e.owner_user_id, m.maintainer_user_id,
+                       m.claim_eligible,
+                       COALESCE(NULLIF(r.edited_title, ''), r.title, 'Recipe') AS title
+                FROM recipe_cookbook_entries e
+                JOIN recipe_maintenance m
+                  ON m.recipe_kind = e.recipe_kind AND m.recipe_id = e.recipe_id
+                JOIN recipe_complete_meals r ON r.id = e.recipe_id
+                LEFT JOIN recipe_shares s
+                  ON s.recipe_kind = e.recipe_kind AND s.recipe_id = e.recipe_id
+                 AND s.shared_with_user_id = ?
+                WHERE e.recipe_kind = 'meal' AND e.recipe_id IN ({placeholders})
+                  AND (e.owner_user_id = ? OR s.shared_with_user_id IS NOT NULL)""",
+            (user_id, *sorted(keep_ids), user_id),
+        ).fetchall()
+        found = {row["recipe_id"]: row for row in rows}
+        missing = sorted(keep_ids - set(found))
+        conflicts = sorted(
+            recipe_id for recipe_id, row in found.items()
+            if row["maintainer_user_id"] not in (None, user_id)
+        )
+        ineligible = sorted(
+            recipe_id for recipe_id, row in found.items()
+            if row["maintainer_user_id"] is None and not row["claim_eligible"]
+        )
+        if missing:
+            raise MaintenanceError("recipes_not_accessible:" + ",".join(map(str, missing)))
+        if conflicts or ineligible:
+            blocked = sorted(set(conflicts + ineligible))
+            raise MaintenanceConflict("recipes_not_claimable:" + ",".join(map(str, blocked)))
+
+        released = conn.execute(
+            f"""SELECT m.recipe_id,
+                       COALESCE(NULLIF(r.edited_title, ''), r.title, 'Recipe') AS title
+                FROM recipe_maintenance m
+                JOIN recipe_complete_meals r ON r.id = m.recipe_id
+                WHERE m.recipe_kind = 'meal' AND m.maintainer_user_id = ?
+                  AND m.recipe_id NOT IN ({placeholders})
+                ORDER BY m.recipe_id""",
+            (user_id, *sorted(keep_ids)),
+        ).fetchall()
+        result = {
+            "dry_run": not apply,
+            "kept": [{"id": row["recipe_id"], "title": row["title"]}
+                     for row in sorted(rows, key=lambda item: item["recipe_id"])],
+            "released": [{"id": row["recipe_id"], "title": row["title"]} for row in released],
+        }
+        if not apply:
+            return result
+
+        conn.execute("SAVEPOINT reconcile_my_maintenance")
+        try:
+            for recipe_id in sorted(keep_ids):
+                changed = conn.execute(
+                    """UPDATE recipe_maintenance
+                       SET maintainer_user_id = ?, claim_eligible = 0,
+                           established_by = CASE WHEN maintainer_user_id IS NULL
+                                                THEN 'explicit_claim' ELSE established_by END,
+                           claimed_at = CASE WHEN maintainer_user_id IS NULL
+                                             THEN CURRENT_TIMESTAMP ELSE claimed_at END,
+                           updated_at = CURRENT_TIMESTAMP
+                       WHERE recipe_kind = 'meal' AND recipe_id = ?
+                         AND (maintainer_user_id = ? OR
+                              (maintainer_user_id IS NULL AND claim_eligible = 1))""",
+                    (user_id, recipe_id, user_id),
+                ).rowcount
+                if changed != 1:
+                    raise MaintenanceConflict("recipe_claim_conflict")
+            for row in released:
+                conn.execute(
+                    """UPDATE recipe_maintenance
+                       SET maintainer_user_id = NULL, claim_eligible = 1,
+                           established_by = 'explicit_release', claimed_at = NULL,
+                           updated_at = CURRENT_TIMESTAMP
+                       WHERE recipe_kind = 'meal' AND recipe_id = ? AND maintainer_user_id = ?""",
+                    (row["recipe_id"], user_id),
+                )
+                conn.execute(
+                    """INSERT INTO recipe_maintenance_audit
+                       (recipe_kind, recipe_id, action, actor_user_id)
+                       VALUES ('meal', ?, 'released', ?)""",
+                    (row["recipe_id"], user_id),
+                )
+            conn.execute("RELEASE SAVEPOINT reconcile_my_maintenance")
+        except Exception:
+            conn.execute("ROLLBACK TO SAVEPOINT reconcile_my_maintenance")
+            conn.execute("RELEASE SAVEPOINT reconcile_my_maintenance")
+            raise
+        self.db._commit()
+        result["dry_run"] = False
+        return result
+
     def cooking_note(self, recipe_kind, recipe_id, user_id=None):
         """Return only the active cook's note for a recipe they can currently view."""
         user_id = get_current_user_id() if user_id is None else user_id
