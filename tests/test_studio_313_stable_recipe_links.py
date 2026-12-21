@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
+import fitz
 from fastapi.testclient import TestClient
 
 from apps.kitchen.cookbooks import CookbookStore
@@ -248,6 +249,97 @@ class StableRecipePolicyTests(unittest.TestCase):
             new_token = self.shares.owner_state(self.recipe_id, self.owner).token
             self.assertNotEqual(old_token, new_token)
             self.assertIsNone(self.shares.lookup(old_token))
+
+    def test_complete_synthetic_stable_link_compatibility_and_security_gate(self):
+        """Exercise the permanent-link lifecycle through both anonymous outputs."""
+        import api
+
+        session = "studio-313-synthetic-gate"
+        self.db.create_session(
+            self.owner, api.hash_session_token(session),
+            (datetime.utcnow() + timedelta(days=1)).isoformat(),
+        )
+        owner_client = TestClient(api.app, follow_redirects=False)
+        owner_client.cookies.set(api.SESSION_COOKIE_NAME, session)
+        anonymous_client = TestClient(api.app, follow_redirects=False)
+        prefix = f"/apps/recipes/meals/{self.recipe_id}/public-share"
+
+        with patch.object(api, "db", self.db), patch.dict("os.environ", {"SECRET_KEY": "synthetic-secret"}):
+            # Nothing is disclosed or published before the owner's explicit choice.
+            self.assertEqual(404, anonymous_client.get("/recipes/shared/" + "g" * 43).status_code)
+            self.assertEqual(200, owner_client.get(prefix).status_code)
+            self.assertIsNone(self.db.connect().execute(
+                "SELECT 1 FROM recipe_public_shares WHERE recipe_id = ?", (self.recipe_id,),
+            ).fetchone())
+            self.assertEqual(303, owner_client.post(
+                f"{prefix}/cookbook-default", data={"choice": "unlisted"},
+            ).status_code)
+            self.assertIsNone(self.db.connect().execute(
+                "SELECT 1 FROM recipe_public_shares WHERE recipe_id = ?", (self.recipe_id,),
+            ).fetchone())
+
+            # Opening the control lazily creates one link; repeated reads do not rotate or refresh it.
+            self.assertEqual(200, owner_client.get(prefix).status_code)
+            original = self.shares.owner_state(self.recipe_id, self.owner).token
+            first_page = anonymous_client.get(f"/recipes/shared/{original}")
+            first_pdf = anonymous_client.get(f"/recipes/shared/{original}.pdf")
+            self.assertEqual(200, first_page.status_code)
+            self.assertEqual(200, first_pdf.status_code)
+            self.assertEqual(original, self.shares.owner_state(self.recipe_id, self.owner).token)
+            self.assertEqual(original, self.shares.owner_state(self.recipe_id, self.owner).token)
+
+            context = set_current_user_id(self.owner)
+            try:
+                self.db.update_recipe_complete_meal_edits(
+                    self.recipe_id, title="Privately changed synthetic stew",
+                )
+            finally:
+                reset_current_user_id(context)
+            self.assertIn("Synthetic stew", anonymous_client.get(f"/recipes/shared/{original}").text)
+            self.assertEqual(303, owner_client.post(f"{prefix}/update").status_code)
+            self.assertIn("Privately changed synthetic stew", anonymous_client.get(
+                f"/recipes/shared/{original}",
+            ).text)
+            self.assertEqual(original, self.shares.owner_state(self.recipe_id, self.owner).token)
+
+            # HTML and PDF expose the same approved snapshot, never owner-only account data.
+            public_page = anonymous_client.get(f"/recipes/shared/{original}")
+            public_pdf = anonymous_client.get(f"/recipes/shared/{original}.pdf")
+            pdf_text = "\n".join(
+                page.get_text() for page in fitz.open(stream=public_pdf.content, filetype="pdf")
+            )
+            for approved in ("Privately changed synthetic stew", "2 carrots", "Simmer until tender"):
+                self.assertIn(approved, public_page.text)
+                self.assertIn(approved, pdf_text)
+            for private in ("owner@example.com", "recipient@example.com"):
+                self.assertNotIn(private, public_page.text)
+                self.assertNotIn(private, pdf_text)
+
+            # Per-recipe privacy and disabling deny both outputs; re-enable preserves the URL.
+            self.assertEqual(303, owner_client.post(
+                f"{prefix}/recipe-choice", data={"choice": "private"},
+            ).status_code)
+            for suffix in ("", ".pdf"):
+                self.assertEqual(404, anonymous_client.get(f"/recipes/shared/{original}{suffix}").status_code)
+            self.assertEqual(303, owner_client.post(
+                f"{prefix}/recipe-choice", data={"choice": "unlisted"},
+            ).status_code)
+            self.assertEqual(original, self.shares.owner_state(self.recipe_id, self.owner).token)
+            self.assertEqual(200, anonymous_client.get(f"/recipes/shared/{original}").status_code)
+
+            self.assertEqual(303, owner_client.post(f"{prefix}/revoke").status_code)
+            for suffix in ("", ".pdf"):
+                self.assertEqual(404, anonymous_client.get(f"/recipes/shared/{original}{suffix}").status_code)
+            self.assertEqual(303, owner_client.post(f"{prefix}/enable").status_code)
+            self.assertEqual(original, self.shares.owner_state(self.recipe_id, self.owner).token)
+
+            # Replacement is the only action that invalidates the old URL and creates a new one.
+            self.assertEqual(303, owner_client.post(f"{prefix}/replace").status_code)
+            replacement = self.shares.owner_state(self.recipe_id, self.owner).token
+            self.assertNotEqual(original, replacement)
+            for suffix in ("", ".pdf"):
+                self.assertEqual(404, anonymous_client.get(f"/recipes/shared/{original}{suffix}").status_code)
+                self.assertEqual(200, anonymous_client.get(f"/recipes/shared/{replacement}{suffix}").status_code)
 
 
 if __name__ == "__main__":
