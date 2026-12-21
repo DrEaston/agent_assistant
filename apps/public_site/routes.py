@@ -1,4 +1,4 @@
-"""Unpublished product-site preview; never mounted in the live application."""
+"""Deeter's public product site and its isolated preview."""
 
 import os
 from pathlib import Path
@@ -9,12 +9,16 @@ from fastapi.responses import HTMLResponse
 from core import ui
 
 PREFIX = "/product-preview"
+PUBLISHED_PREFIX = "/_public-site"
+PUBLIC_HOSTS = frozenset({"deeter.ai", "www.deeter.ai"})
+PUBLIC_PATHS = {"/": "home", "/kitchen": "kitchen", "/trainer": "trainer", "/studio": "studio"}
 NOINDEX = "noindex, nofollow, noarchive"
 router = APIRouter(prefix=PREFIX)
+published_router = APIRouter(prefix=PUBLISHED_PREFIX, include_in_schema=False)
 templates = ui.templates(Path(__file__).parent / "templates")
 
 PAGES = {
-    "home": {"title": "Deeter", "kicker": "A product-site preview", "lead": "A personal assistant that keeps everyday work, meals, training, and decisions in one place.", "features": (
+    "home": {"title": "Deeter", "kicker": "A personal assistant for everyday life", "lead": "A personal assistant that keeps everyday work, meals, training, and decisions in one place.", "features": (
         ("Kitchen", "Plan meals, keep recipes, and turn the week into a practical shopping list.", "kitchen"),
         ("Trainer", "Understand the work inside each run and build training around the athlete.", "trainer"),
         ("Studio", "Turn a problem or idea into a traceable plan and a tested change.", "studio"),)},
@@ -22,7 +26,7 @@ PAGES = {
         ("Recipes together", "Save recipes, organize cookbooks, and share selected recipes without exposing the household.", None),
         ("A usable week", "Put meals on the plan and carry their ingredients into one shopping list.", None),
         ("Cook with context", "Keep notes, bakes, and practical adjustments alongside the recipe.", None),),
-        "cta": ("Request Kitchen access", "/kitchen/signup"), "note": "Kitchen is available through the current invitation and signup process."},
+        "cta": ("Sign up for Kitchen", "/kitchen/signup"), "note": "Kitchen signup is available from a standard recipe link or this page."},
     "trainer": {"title": "Deeter Trainer", "kicker": "See the work inside the miles", "lead": "Read runs second by second, track speed development, and connect training decisions to the athlete's own history.", "features": (
         ("Every fast segment", "See reps, strides, races, and threshold work instead of only weekly mileage.", None),
         ("Training over time", "Follow speed load, workout history, recovery context, shoes, and planned sessions.", None),
@@ -45,10 +49,22 @@ def enabled(synthetic_preview, environ=None):
     return requested and synthetic_preview
 
 
-def _response(request, page):
+def published_target(host, path, method="GET", authenticated=False):
+    """Return the internal product path only for signed-out reads on Deeter's new host."""
+    hostname = host.split(":", 1)[0].rstrip(".").lower()
+    page = PUBLIC_PATHS.get(path.rstrip("/") or "/")
+    if hostname not in PUBLIC_HOSTS or page is None or method not in {"GET", "HEAD"} or authenticated:
+        return None
+    suffix = "/" if page == "home" else f"/{page}"
+    return PUBLISHED_PREFIX + suffix
+
+
+def _response(request, page, preview=True):
     body = templates.get_template("public_site.html").render(
-        request=request, page=page, content=PAGES[page], prefix=PREFIX, noindex=NOINDEX)
-    return HTMLResponse(body, headers={"X-Robots-Tag": NOINDEX})
+        request=request, page=page, content=PAGES[page], prefix=PREFIX if preview else "",
+        noindex=NOINDEX if preview else None, preview=preview)
+    headers = {"X-Robots-Tag": NOINDEX} if preview else None
+    return HTMLResponse(body, headers=headers)
 
 
 @router.get("/")
@@ -61,3 +77,15 @@ def product(request: Request, page: str):
     if page not in {"kitchen", "trainer", "studio"}:
         raise HTTPException(status_code=404)
     return _response(request, page)
+
+
+@published_router.get("/")
+def published_home(request: Request):
+    return _response(request, "home", preview=False)
+
+
+@published_router.get("/{page}")
+def published_product(request: Request, page: str):
+    if page not in {"kitchen", "trainer", "studio"}:
+        raise HTTPException(status_code=404)
+    return _response(request, page, preview=False)

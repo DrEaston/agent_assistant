@@ -1,16 +1,16 @@
 {% extends "layout.html" %}
 {% block title %}{{ content.title }}{% endblock %}
-{% block head %}<meta name="robots" content="{{ noindex }}">{% endblock %}
+{% block head %}{% if noindex %}<meta name="robots" content="{{ noindex }}">{% endif %}{% endblock %}
 {% block dock %}{% endblock %}
 {% block report %}{% endblock %}
 {% block content %}
 <main class="landing">
-  <nav class="landing-foot" aria-label="Product preview">
+  <nav class="landing-foot" aria-label="Deeter products">
     <a href="{{ prefix }}/">Deeter</a><a href="{{ prefix }}/kitchen">Kitchen</a>
     <a href="{{ prefix }}/trainer">Trainer</a><a href="{{ prefix }}/studio">Studio</a><a href="/login">Log in</a>
   </nav>
   <section class="landing-hero">
-    <p class="banner warn" role="status">Unpublished preview — these pages are not the public Deeter site.</p>
+    {% if preview %}<p class="banner warn" role="status">Unpublished preview — these pages are not the public Deeter site.</p>{% endif %}
     <p class="landing-kicker">{{ content.kicker }}</p><h1>{{ content.title }}</h1>
     <p class="landing-lead">{{ content.lead }}</p>
     {% if content.cta %}<div class="landing-actions"><a class="button landing-cta" href="{{ content.cta[1] }}">{{ content.cta[0] }}</a><p class="landing-note">{{ content.note }}</p></div>
@@ -21,6 +21,6 @@
     {% for title, description, destination in content.features %}<li><strong>{% if destination %}<a href="{{ prefix }}/{{ destination }}">{{ title }}</a>{% else %}{{ title }}{% endif %}</strong><span>{{ description }}</span></li>{% endfor %}
     </ul>
   </section>
-  <footer class="landing-foot"><span>Deeter product preview</span><span><a href="/privacy">Privacy</a> · <a href="/kitchen/terms">Kitchen terms</a> · <a href="/login">Log in</a></span></footer>
+  <footer class="landing-foot"><span>Deeter{% if preview %} product preview{% endif %}</span><span><a href="/privacy">Privacy</a> · <a href="/kitchen/terms">Kitchen terms</a> · <a href="/login">Log in</a></span></footer>
 </main>
 {% endblock %}
