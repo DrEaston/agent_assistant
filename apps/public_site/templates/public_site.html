@@ -18,9 +18,25 @@
   </section>
   <section class="landing-features" aria-labelledby="features-title">
     <h2 id="features-title">{% if page == "home" %}Choose a product{% else %}What it does{% endif %}</h2><ul>
-    {% for title, description, destination in content.features %}<li><strong>{% if destination %}<a href="{{ prefix }}/{{ destination }}">{{ title }}</a>{% else %}{{ title }}{% endif %}</strong><span>{{ description }}</span></li>{% endfor %}
+    {% for title, description, destination in content.features %}<li>
+      {% if page == "home" %}<details class="landing-demo landing-demo-{{ destination }}">
+        <summary><span><strong>{{ title }}</strong><span>{{ description }}</span></span><span class="landing-demo-action">See demo</span></summary>
+        <div class="landing-demo-body">
+          <p class="landing-demo-label">Synthetic demo</p>
+          {% if destination == "kitchen" %}
+          <article class="demo-recipe"><div><span class="demo-eyebrow">Sunday dinner</span><h3>Roasted tomato pasta</h3><p>Charred tomatoes, basil, garlic, and a little patience.</p></div><div class="demo-community"><strong>Community notes</strong><p><b>Maya</b> added lemon zest and saved it for next week.</p><p><b>Jon</b> found 25 minutes was perfect for his tomatoes.</p><small>Community features are in development.</small></div></article>
+          {% elif destination == "studio" %}
+          <div class="demo-now"><div><strong>Now</strong><span>2 active · 3 queued</span></div><ol><li><i class="demo-status active"></i><span><b>Improve the public homepage</b><small>Building · tests next</small></span></li><li><i class="demo-status active"></i><span><b>Prepare Kitchen signup</b><small>Reviewing the latest change</small></span></li><li><i class="demo-status queued"></i><span><b>Trainer weekly summary</b><small>Queued</small></span></li></ol></div>
+          {% else %}
+          <article class="demo-run"><div class="demo-run-head"><span><small>Track workout · Demo</small><strong>8 × 200 m</strong></span><b>3.8 mi</b></div><div class="demo-splits" aria-label="Sprint splits"><span><b>1</b> 35.2</span><span><b>2</b> 34.8</span><span><b>3</b> 34.9</span><span><b>4</b> 34.5</span><span><b>5</b> 34.7</span><span><b>6</b> 34.3</span><span><b>7</b> 34.4</span><span><b>8</b> 33.9</span></div><p>Fast, controlled, and finishing stronger.</p></article>
+          {% endif %}
+          <a class="landing-product-link" href="{{ prefix }}/{{ destination }}">Explore {{ title }} <span aria-hidden="true">→</span></a>
+        </div>
+      </details>{% else %}<strong>{% if destination %}<a href="{{ prefix }}/{{ destination }}">{{ title }}</a>{% else %}{{ title }}{% endif %}</strong><span>{{ description }}</span>{% endif %}
+    </li>{% endfor %}
     </ul>
   </section>
+  {% if page == "home" %}<section class="landing-memory" aria-labelledby="memory-title"><p class="landing-kicker">Shared context, under your control</p><h2 id="memory-title">{{ content.memory[0] }}</h2><p>{{ content.memory[1] }}</p></section>{% endif %}
   <footer class="landing-foot"><span>Deeter{% if preview %} product preview{% endif %}</span><span><a href="/privacy">Privacy</a> · <a href="/kitchen/terms">Kitchen terms</a> · <a href="/login">Log in</a></span></footer>
 </main>
 {% endblock %}
