@@ -1,0 +1,31 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Kitchen friends{% endblock %}
+{% block content %}
+{{ ui.page_header("Kitchen friends", tabs=tabs, current=current, sub="Share only the recipes you choose.", wide=True) }}
+<main class="wrap wide stack">
+  {% if message %}{% call ui.banner("ok") %}{{ message }}{% endcall %}{% endif %}
+  <section class="card stack" aria-labelledby="add-friend-title">
+    <div><p class="priority-label">Private request</p><h2 id="add-friend-title">Add a friend</h2></div>
+    <p>Enter the exact email on their Kitchen account. For privacy, the confirmation is the same whether or not an account matches.</p>
+    <form method="post" action="/apps/recipes/friends/request" class="stack">
+      <label for="friend-email">Account email</label>
+      <input id="friend-email" name="email" type="email" autocomplete="email" required>
+      <div><button type="submit">Send friend request</button></div>
+    </form>
+  </section>
+
+  <section aria-labelledby="incoming-title"><h2 id="incoming-title">Requests for you</h2><div class="card flush">
+    {% for friend in relationships.incoming %}<div class="link-row"><span class="title grow">{{ friend.name }}</span><div class="row">
+      <form method="post" action="/apps/recipes/friends/{{ friend.id }}/accept"><button type="submit">Accept</button></form>
+      <form method="post" action="/apps/recipes/friends/{{ friend.id }}/decline"><button type="submit" class="quiet">Decline</button></form>
+    </div></div>{% else %}<p class="empty">No incoming requests.</p>{% endfor %}
+  </div></section>
+  <section aria-labelledby="sent-title"><h2 id="sent-title">Sent requests</h2><div class="card flush">
+    {% for friend in relationships.sent %}<div class="link-row"><span class="title grow">{{ friend.name }}</span><form method="post" action="/apps/recipes/friends/{{ friend.id }}/cancel"><button type="submit" class="quiet">Cancel</button></form></div>{% else %}<p class="empty">No requests waiting.</p>{% endfor %}
+  </div></section>
+  <section aria-labelledby="friends-title"><h2 id="friends-title">Friends</h2><div class="card flush">
+    {% for friend in relationships.friends %}<div class="link-row"><span class="title grow">{{ friend.name }}</span><form method="post" action="/apps/recipes/friends/{{ friend.id }}/remove"><button type="submit" class="quiet">Remove</button></form></div>{% else %}<p class="empty">No Kitchen friends yet.</p>{% endfor %}
+  </div></section>
+</main>
+{% endblock %}

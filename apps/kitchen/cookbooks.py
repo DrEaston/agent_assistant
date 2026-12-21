@@ -105,6 +105,8 @@ class CookbookStore:
 
     def sync(self):
         """Add ownership metadata for recipes created through existing import paths."""
+        from apps.kitchen.friends import KitchenFriends
+        KitchenFriends(self.db)._conn()
         conn = self._conn()
         self._backfill(conn)
         self.db._commit()
@@ -133,11 +135,19 @@ class CookbookStore:
             return True  # Compatibility for trusted single-user jobs without request context.
         if self.is_owner(recipe_kind, recipe_id, user_id):
             return True
-        return self._conn().execute(
+        if self._conn().execute(
             """SELECT 1 FROM recipe_shares
                WHERE recipe_kind = ? AND recipe_id = ? AND shared_with_user_id = ?""",
             (recipe_kind, recipe_id, user_id),
-        ).fetchone() is not None
+        ).fetchone() is not None:
+            return True
+        owner = self.owner(recipe_kind, recipe_id)
+        if not owner:
+            return False
+        from apps.kitchen.friends import KitchenFriends
+        return KitchenFriends(self.db).friend_share_active(
+            recipe_kind, recipe_id, user_id, owner["owner_user_id"]
+        )
 
     def visible_meal_ids(self, user_id=None):
         """Return every meal visible to one cook with a single visibility query."""
@@ -152,9 +162,16 @@ class CookbookStore:
                  ON s.recipe_kind = e.recipe_kind
                 AND s.recipe_id = e.recipe_id
                 AND s.shared_with_user_id = ?
+               LEFT JOIN kitchen_friend_recipe_shares fs
+                 ON fs.recipe_kind = e.recipe_kind AND fs.recipe_id = e.recipe_id
+                AND fs.owner_user_id = e.owner_user_id
+               LEFT JOIN kitchen_friendships f
+                 ON f.user_low_id = MIN(?, e.owner_user_id)
+                AND f.user_high_id = MAX(?, e.owner_user_id) AND f.state = 'accepted'
                WHERE e.recipe_kind = 'meal'
-                 AND (e.owner_user_id = ? OR s.shared_with_user_id IS NOT NULL)""",
-            (user_id, user_id),
+                 AND (e.owner_user_id = ? OR s.shared_with_user_id IS NOT NULL
+                      OR (fs.recipe_id IS NOT NULL AND f.user_low_id IS NOT NULL))""",
+            (user_id, user_id, user_id, user_id),
         ).fetchall()
         return {row["recipe_id"] for row in rows}
 

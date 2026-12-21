@@ -4,7 +4,16 @@
 {% block content %}
 {{ ui.page_header("Share recipe", crumbs=(("Recipes", "/apps/recipes/library"), (preview.title, "/apps/recipes/meals/" ~ meal.id)), sub="Preview what friends will see", wide=True) }}
 <main class="wrap wide">
-  <section class="card stack" aria-labelledby="cookbook-sharing-title">
+  <section class="card stack" aria-labelledby="friends-sharing-title">
+    <div><p class="priority-label">Signed-in friends</p><h2 id="friends-sharing-title">Share with friends</h2></div>
+    <p>This gives your current accepted Kitchen friends access. It does not publish the recipe or create a guest link. Favorites always stay private.</p>
+    <form method="post" action="/apps/recipes/meals/{{ meal.id }}/friend-share">
+      <input type="hidden" name="enabled" value="{{ '0' if friend_shared else '1' }}">
+      <button type="submit">{{ 'Stop sharing with friends' if friend_shared else 'Share with friends' }}</button>
+    </form>
+  </section>
+
+  <section class="card stack gap-above" aria-labelledby="cookbook-sharing-title">
     <div>
       <p class="priority-label">Cookbook sharing</p>
       <h2 id="cookbook-sharing-title">Cookbook default</h2>

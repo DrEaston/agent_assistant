@@ -21,6 +21,7 @@ TABS = (
     ("This week", "/apps/recipes"),
     ("Recipes", "/apps/recipes/library"),
     ("Shopping", "/apps/recipes/grocery-lists"),
+    ("Friends", "/apps/recipes/friends"),
     ("Add", "/apps/recipes/import"),
     ("Help", "/apps/recipes/help"),
 )
@@ -200,7 +201,7 @@ def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pen
                 restored=False, lineage=None, cooking_note="", note_history=(), bake_posts=(),
                 bake_header=None, bake_error="", bake_done="", related_recipes=(), forks=(),
                 community=None, community_error="", community_done="", maintenance=None,
-                maintenance_error="", maintenance_done=""):
+                maintenance_error="", maintenance_done="", friend_shared=False):
     """sections: [(heading or None, [ingredient lines])]."""
     groups, pantry, has_servings = [], [], False
     for heading, lines in sections:
@@ -240,18 +241,20 @@ def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pen
         maintenance=maintenance,
         maintenance_error=maintenance_error,
         maintenance_done=maintenance_done,
+        friend_shared=friend_shared,
         page_url=f"/apps/recipes/meals/{meal['id']}",
         current="/apps/recipes/library",
     )
 
 
 def public_recipe_manage_page(*, meal, preview, active_snapshot=None, public_url="", attribution="",
-                              share_state=None):
+                              share_state=None, friend_shared=False):
     return render(
         "public_recipe_manage.html",
         title=f"Share {preview.title}", meal=meal, preview=preview,
         active_snapshot=active_snapshot, public_url=public_url, attribution=attribution,
         share_state=share_state,
+        friend_shared=friend_shared,
         page_url=f"/apps/recipes/meals/{meal['id']}/public-share",
         current="/apps/recipes/library",
     )
@@ -277,12 +280,19 @@ def recipe_fork_page(recipe, token):
     )
 
 
-def week_page(*, planned, shopping, recent, recipe_count=None, thanksgiving=None, added=False):
+def week_page(*, planned, shopping, recent, recipe_count=None, thanksgiving=None, added=False,
+              favorites=(), friend_shared=()):
     planned_ids = {item.get("source_id") for item in planned if item.get("source_id")}
     return render("kitchen_week.html", planned=planned, shopping=shopping, recent=recent, planned_ids=planned_ids,
                   recipe_count=len(recent) if recipe_count is None else recipe_count,
                   thanksgiving=thanksgiving, added=added,
+                  favorites=list(favorites), friend_shared=list(friend_shared),
                   page_url="/apps/recipes", current="/apps/recipes")
+
+
+def friends_page(relationships, message=""):
+    return render("kitchen_friends.html", title="Kitchen friends", relationships=relationships,
+                  message=message, page_url="/apps/recipes/friends", current="/apps/recipes/friends")
 
 
 def library_page(*, meals, planned_ids=()):

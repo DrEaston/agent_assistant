@@ -57,6 +57,7 @@ from apps.trainer.strava import (  # noqa: E402
 from apps.kitchen import data_rights as kitchen_data_rights, onboarding as kitchen_onboarding, pages as kitchen_pages
 from apps.kitchen.planner import store as kitchen_planner
 from apps.kitchen.cookbooks import CookbookStore, MaintenanceConflict, MaintenanceError
+from apps.kitchen.friends import KitchenFriends
 from apps.kitchen.bakes import BakeError, BakePosts
 from apps.kitchen.community import CommunityConflict, CommunityError, RecipeCommunity
 from apps.kitchen.public_sharing import PublicRecipeShares, shared_recipe_pdf
@@ -6738,14 +6739,52 @@ def kitchen_week_page(request: Request):
     recipe_app = get_kitchen_meals_context()
     meals = kitchen_library_meals(recipe_app, request.state.current_user["id"])
     shopping_lists = _quietly("shopping lists", lambda: shopping.active_summaries(1), [])
+    friends = KitchenFriends(db)
+    user_id = request.state.current_user["id"]
+    favorite_ids = friends.favorite_ids("meal", user_id)
+    favorites = kitchen_pages.library_rows([meal for meal in meals if meal["id"] in favorite_ids])
+    by_id = {meal["id"]: meal for meal in meals}
+    friend_shared = []
+    for shared in friends.friend_shared_meals(user_id):
+        meal = by_id.get(shared["id"])
+        if meal and CookbookStore(db).can_view("meal", shared["id"], user_id):
+            row = kitchen_pages.library_rows([meal])[0]
+            row["owner_name"] = shared["owner_name"]
+            friend_shared.append(row)
     return kitchen_pages.week_page(
         planned=planned_meal_rows(),
         shopping=shopping_lists[0] if shopping_lists else None,
         recent=kitchen_pages.library_rows(meals[:6]),
+        favorites=favorites,
+        friend_shared=friend_shared,
         recipe_count=len(meals),
         thanksgiving=_quietly("Thanksgiving", thanksgiving_summary),
         added=request.query_params.get("added") == "1",
     )
+
+
+@app.get("/apps/recipes/friends")
+def kitchen_friends_page(request: Request):
+    return kitchen_pages.friends_page(
+        KitchenFriends(db).relationships(request.state.current_user["id"]),
+        request.query_params.get("message", ""),
+    )
+
+
+@app.post("/apps/recipes/friends/request")
+def kitchen_friend_request(request: Request, email: str = Form("")):
+    KitchenFriends(db).request_by_email(email, request.state.current_user["id"])
+    return RedirectResponse(url="/apps/recipes/friends?message=Friend+request+processed", status_code=303)
+
+
+@app.post("/apps/recipes/friends/{other_user_id}/{action}")
+def kitchen_friend_action(request: Request, other_user_id: int, action: str):
+    service = KitchenFriends(db)
+    handler = {"accept": service.accept, "decline": service.decline,
+               "cancel": service.cancel, "remove": service.remove}.get(action)
+    if not handler or not handler(other_user_id, request.state.current_user["id"]):
+        raise HTTPException(status_code=404, detail="Friend request not found")
+    return RedirectResponse(url="/apps/recipes/friends?message=Friends+updated", status_code=303)
 
 
 def _proposal_meals(proposal, user_id=None):
@@ -6944,7 +6983,9 @@ def kitchen_recipe_page(request: Request, meal_id: int):
                                      community_done=request.query_params.get("community_done", ""),
                                      maintenance=cookbook.maintenance("meal", meal_id, user_id),
                                      maintenance_error=request.query_params.get("maintenance_error", ""),
-                                     maintenance_done=request.query_params.get("maintenance_done", ""))
+                                     maintenance_done=request.query_params.get("maintenance_done", ""),
+                                     friend_shared=KitchenFriends(db).is_friend_shared(
+                                         "meal", meal_id, cookbook.owner("meal", meal_id)["owner_user_id"]))
 
 
 @app.post("/apps/recipes/meals/{meal_id}/maintenance/claim")
@@ -7189,7 +7230,17 @@ def public_recipe_manage_page(request: Request, meal_id: int, attribution: str =
     return kitchen_pages.public_recipe_manage_page(
         meal=meal, preview=preview, active_snapshot=shares.active_snapshot(meal_id),
         public_url=public_url, attribution=attribution, share_state=state,
+        friend_shared=KitchenFriends(db).is_friend_shared("meal", meal_id, get_current_user_id()),
     )
+
+
+@app.post("/apps/recipes/meals/{meal_id}/friend-share")
+def set_recipe_friend_share(request: Request, meal_id: int, enabled: bool = Form(False)):
+    if not KitchenFriends(db).set_friend_share(
+        "meal", meal_id, enabled, request.state.current_user["id"]
+    ):
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}/public-share", status_code=303)
 
 
 @app.post("/apps/recipes/meals/{meal_id}/public-share/cookbook-default")
@@ -7615,10 +7666,11 @@ def favorite_recipe_meal_form(
     next: str = Form("/apps/recipes"),
 ):
     """Mark a recipe as a per-user favorite."""
-    meal = dict_from_row(db.get_recipe_complete_meal(meal_id))
-    if not meal:
+    user_id = get_current_user_id()
+    cookbook = CookbookStore(db)
+    if not cookbook.can_view("meal", meal_id, user_id):
         raise HTTPException(status_code=404, detail="Recipe not found")
-    db.set_recipe_favorite("meal", meal_id, True)
+    KitchenFriends(db).set_favorite("meal", meal_id, True, user_id, cookbook.can_view)
     return RedirectResponse(url=safe_redirect_path(next, "/apps/recipes"), status_code=303)
 
 
@@ -7628,10 +7680,9 @@ def unfavorite_recipe_meal_form(
     next: str = Form("/apps/recipes"),
 ):
     """Remove a recipe from the current user's favorites."""
-    meal = dict_from_row(db.get_recipe_complete_meal(meal_id))
-    if not meal:
-        raise HTTPException(status_code=404, detail="Recipe not found")
-    db.set_recipe_favorite("meal", meal_id, False)
+    KitchenFriends(db).set_favorite(
+        "meal", meal_id, False, get_current_user_id(), CookbookStore(db).can_view
+    )
     return RedirectResponse(url=safe_redirect_path(next, "/apps/recipes"), status_code=303)
 
 
