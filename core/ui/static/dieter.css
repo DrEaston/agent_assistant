@@ -912,6 +912,10 @@ body:has(.landing), body:has(.share-page) { background: #0b0d10; padding-bottom:
 .public-recipe h1 { margin: var(--s1) 0 var(--s2); }
 .public-recipe h2 { margin-bottom: var(--s3); }
 .public-recipe-head { border-bottom: 1px solid var(--line); padding-bottom: var(--s5); }
+.public-recipe-signup { align-items: center; gap: var(--s3); }
+.public-recipe-signup p { margin: 0; }
+.public-recipe-signup > label { flex: 0 0 auto; }
+.public-recipe-signup-toggle:checked + .public-recipe-signup { display: none; }
 .public-recipe-foot { border-top: 1px solid var(--line); padding-top: var(--s4); color: var(--muted); }
 .public-recipe-foot p { margin-bottom: var(--s2); }
 body:has(.public-recipe) { padding-bottom: 0; }
@@ -919,6 +923,7 @@ body:has(.public-recipe) { padding-bottom: 0; }
   .public-recipe { width: auto; padding: 0; }
   .public-recipe article { gap: 1.5rem; }
   .public-recipe-foot { display: none; }
+  .public-recipe-signup { display: none; }
   .public-recipe section { break-inside: avoid; }
 }
 /* Trainer ride page: time in each heart-rate zone */

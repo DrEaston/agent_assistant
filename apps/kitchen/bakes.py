@@ -46,8 +46,8 @@ OLIVE_SOURDOUGH_RECIPE_ID = 74606
 SOURDOUGH_MEDIA = (
     ("med-dc71bd45a6c6", "Two sourdough loaves", True),
     ("med-bde38cadd105", "A sourdough loaf", False),
-    ("med-80dd7ba73b94", "Two sourdough loaves", False),
 )
+REMOVED_SOURDOUGH_MEDIA_ID = "med-80dd7ba73b94"
 OLIVE_REPRESENTATIVE_MEDIA_ID = SOURDOUGH_MEDIA[0][0]
 OLIVE_REPRESENTATIVE_CAPTION = "Representative sourdough photo"
 
@@ -89,7 +89,12 @@ class BakePosts:
             return []
         owner_id = owner["owner_user_id"]
         linked = []
-        for media_id, caption, header in SOURDOUGH_MEDIA:
+        removed_post_id = f"bake-seed-sourdough-{REMOVED_SOURDOUGH_MEDIA_ID[4:]}"
+        conn.execute("DELETE FROM recipe_bake_headers WHERE post_id=?", (removed_post_id,))
+        removed = conn.execute("DELETE FROM recipe_bake_posts WHERE id=?", (removed_post_id,)).rowcount
+        if removed:
+            self.media.release(REMOVED_SOURDOUGH_MEDIA_ID, "recipe_bake", removed_post_id)
+        for media_id, _alt_text, header in SOURDOUGH_MEDIA:
             try:
                 self.media.kept_picture(media_id, owner_id)
             except MediaInvalid:
@@ -100,8 +105,10 @@ class BakePosts:
                 """INSERT OR IGNORE INTO recipe_bake_posts
                    (id,recipe_kind,recipe_id,author_user_id,media_id,caption,visibility,created_at,updated_at)
                    VALUES(?,'meal',?,?,?,?, 'public',?,?)""",
-                (post_id, SOURDOUGH_RECIPE_ID, owner_id, media_id, caption, now, now),
+                (post_id, SOURDOUGH_RECIPE_ID, owner_id, media_id, "", now, now),
             )
+            # Seed labels describe the image for screen readers; they are not contributor captions.
+            conn.execute("UPDATE recipe_bake_posts SET caption='' WHERE id=?", (post_id,))
             linked.append(media_id)
             if header:
                 conn.execute(
@@ -241,7 +248,7 @@ class BakePosts:
         try:
             # Anonymous reads never initialize schema or commit. Publication/posting creates it.
             rows = self.db.connect().execute(
-                """SELECT p.* FROM recipe_bake_posts p JOIN media_items m ON m.id=p.media_id
+                """SELECT p.*, m.title AS image_alt FROM recipe_bake_posts p JOIN media_items m ON m.id=p.media_id
                    WHERE p.recipe_kind=? AND p.recipe_id=? AND p.visibility='public'
                      AND p.removed_at IS NULL AND m.status='kept' ORDER BY p.created_at""",
                 [recipe_kind, recipe_id],
