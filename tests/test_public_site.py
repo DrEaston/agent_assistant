@@ -91,6 +91,14 @@ class PublicSitePreviewTests(unittest.TestCase):
         for product in ("Kitchen", "Studio", "Trainer"):
             self.assertIn(f"Explore {product}", home)
 
+    def test_home_uses_the_approved_trainer_and_studio_screenshots(self):
+        home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
+        self.assertIn("public-site/trainer-run-cropped.png", home)
+        self.assertIn("public-site/studio-cropped.png", home)
+        self.assertIn('width="649" height="1262"', home)
+        self.assertIn('width="636" height="785"', home)
+        self.assertIn('<div class="trainer-demo-grid" hidden>', home)
+
     def test_home_trainer_demo_uses_one_consistent_stride_workout(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         demo = routes.TRAINER_DEMO
