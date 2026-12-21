@@ -18,11 +18,12 @@ published_router = APIRouter(prefix=PUBLISHED_PREFIX, include_in_schema=False)
 templates = ui.templates(Path(__file__).parent / "templates")
 
 PAGES = {
-    "home": {"title": "All the deets. One place to put them.", "kicker": "Deeter", "lead": "Deeter keeps your recipes, training, and projects organized, and gives AI a shared place to help you plan, follow through, and pick up where you left off.", "features": (
+    "home": {"title": "Your life, connected.", "kicker": "Deeter", "lead": "One place to plan, train, cook, and build — with the context your AI needs to pick up where you left off.", "features": (
         ("Kitchen", "Save the recipes you actually cook, turn a meal plan into a shopping list, and share a favorite recipe with the people you choose.", "kitchen"),
         ("Studio", "Give AI a list without losing track of it. See what is running, blocked, queued, and done across conversations.", "studio"),
         ("Trainer", "See the work inside every run, from the whole effort down to each fast split, and follow progress over time.", "trainer"),),
-        "memory": ("Give AI a memory it can check", "Deeter keeps your saved preferences, project notes, and decisions together. Connected AI can check what you already decided, ground its answers in that context, and ask when something is missing. Less repeating yourself. Less guesswork.")},
+        "cta": ("Try Kitchen", "/kitchen/signup"), "note": "Kitchen is open now. Trainer is invitation-only; Studio is a private pilot.",
+        "memory": ("A shared memory you control", "Deeter keeps your preferences, project notes, and decisions together, so connected AI can check the context instead of making you repeat it.")},
     "kitchen": {"title": "Deeter Kitchen", "kicker": "Meals that make it to the table", "lead": "Keep household recipes, plan the week, and build shopping lists from what you actually intend to cook.", "features": (
         ("Recipes together", "Save recipes, organize cookbooks, and share selected recipes without exposing the household.", None),
         ("A usable week", "Put meals on the plan and carry their ingredients into one shopping list.", None),
