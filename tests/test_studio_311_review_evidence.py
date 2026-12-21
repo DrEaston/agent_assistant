@@ -29,7 +29,7 @@ class Studio311ReviewEvidenceTests(unittest.TestCase):
         evidence = build_review_evidence()
 
         for field in (
-            "commit", "checkout_clean", "mounted_routes", "outbound_destinations",
+            "commit", "tracked_checkout_clean", "mounted_routes", "outbound_destinations",
             "service_identities", "secret_references", "storage",
             "runner_capabilities", "policy_defaults", "review_documents",
         ):

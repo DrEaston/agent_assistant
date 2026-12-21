@@ -16,12 +16,18 @@ def _git(*args: str) -> str:
     ).stdout.strip()
 
 
+def _tracked_checkout_clean() -> bool:
+    return subprocess.run(
+        ["git", "diff-index", "--quiet", "HEAD", "--"], check=False
+    ).returncode == 0
+
+
 def build_review_evidence() -> dict:
     """Describe the exact checkout and the profile's fail-closed boundaries."""
     return {
         "schema_version": 1,
         "commit": _git("rev-parse", "HEAD"),
-        "checkout_clean": not bool(_git("status", "--porcelain")),
+        "tracked_checkout_clean": _tracked_checkout_clean(),
         "profile": "standalone-studio-local-pilot",
         "mounted_routes": sorted((*BASE_ROUTE_PATHS, *PILOT_AUTH_ROUTE_PATHS)),
         "outbound_destinations": [],
