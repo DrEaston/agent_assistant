@@ -11,6 +11,8 @@ Nothing here changes: no checking off, timers, voice or edits. The shareable men
 """
 
 import json
+import re
+from hashlib import sha256
 from datetime import datetime
 from pathlib import Path
 
@@ -32,6 +34,14 @@ CREATE TABLE IF NOT EXISTS kitchen_tg_archive (
     saved_at TEXT NOT NULL,
     plan_json TEXT NOT NULL,
     dishes_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kitchen_tg_recipe_links (
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    dish_id INTEGER NOT NULL,
+    recipe_id INTEGER NOT NULL REFERENCES recipe_complete_meals(id),
+    linked_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, dish_id),
+    UNIQUE (user_id, recipe_id)
 );
 """
 
@@ -176,6 +186,88 @@ def recipe_title(dish):
     return dish["name"] if plain else f"{dish['name']} ({size.split(' · ')[0]})"
 
 
+def _normalized(value):
+    return re.sub(r"\s+", " ", str(value or "").strip().lower())
+
+
+def _fingerprint(title, ingredients, instructions):
+    """A stable content key. It contains no archive text and is never returned to callers."""
+    parts = [_normalized(title), _normalized(ingredients), _normalized(instructions)]
+    if not parts[0] or not parts[1]:
+        return None
+    return sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def reconcile_recipes(user_id, reviewed_matches=None):
+    """Dry-run exact personal matches, or record only an explicitly reviewed mapping."""
+    if not user_id:
+        raise ValueError("Sign in to reconcile the Thanksgiving archive.")
+    found = saved(user_id)
+    if not found:
+        raise ValueError("Thanksgiving hasn't been saved here.")
+    _, dishes, _ = found
+    conn = _conn()
+    rows = conn.execute(
+        """SELECT id, user_id, COALESCE(NULLIF(edited_title, ''), title) AS display_title,
+                         COALESCE(NULLIF(edited_ingredients_text, ''), ingredients_text) AS display_ingredients,
+                         COALESCE(NULLIF(edited_instructions_text, ''), instructions_text) AS display_instructions
+              FROM recipe_complete_meals"""
+    ).fetchall()
+    by_fingerprint = {}
+    for row in rows:
+        key = _fingerprint(row["display_title"], row["display_ingredients"], row["display_instructions"])
+        if key:
+            by_fingerprint.setdefault(key, []).append(row)
+    existing = {row["dish_id"]: row["recipe_id"] for row in conn.execute(
+        "SELECT dish_id, recipe_id FROM kitchen_tg_recipe_links WHERE user_id = ?", (int(user_id),)
+    ).fetchall()}
+    requested = {int(k): int(v) for k, v in (reviewed_matches or {}).items()}
+    results = []
+    dish_ids = {int(d["id"]) for d in dishes}
+    if set(requested) - dish_ids:
+        raise ValueError("A reviewed Thanksgiving dish no longer exists.")
+    for dish in dishes:
+        if dish.get("category") == "prep":
+            continue
+        dish_id = int(dish["id"])
+        linked_id = existing.get(dish_id)
+        if linked_id:
+            owned = next((r for r in rows if r["id"] == linked_id and r["user_id"] == int(user_id)), None)
+            results.append({"dish_id": dish_id, "dish": dish.get("name") or "", "status": "already_linked",
+                            "recipe_id": linked_id if owned else None})
+            continue
+        key = _fingerprint(recipe_title(dish), dish.get("ingredients_text"), dish.get("instructions_text"))
+        candidates = by_fingerprint.get(key, []) if key else []
+        owned = [r for r in candidates if r["user_id"] == int(user_id)]
+        if len(owned) == 1:
+            status, recipe_id = "matched", owned[0]["id"]
+        elif len(owned) > 1:
+            status, recipe_id = "ambiguous", None
+        elif candidates:
+            status, recipe_id = "source_only", None
+        else:
+            status, recipe_id = "missing", None
+        results.append({"dish_id": dish_id, "dish": dish.get("name") or "", "status": status,
+                        "recipe_id": recipe_id})
+    if requested:
+        result_by_dish = {result["dish_id"]: result for result in results}
+        for dish_id, recipe_id in requested.items():
+            result = result_by_dish[dish_id]
+            if result["status"] != "matched" or result["recipe_id"] != recipe_id:
+                raise ValueError(f"Dish {dish_id} no longer has the reviewed personal recipe match.")
+        for dish_id, recipe_id in requested.items():
+            conn.execute(
+                """INSERT INTO kitchen_tg_recipe_links (user_id, dish_id, recipe_id)
+                   VALUES (?, ?, ?) ON CONFLICT(user_id, dish_id) DO NOTHING""",
+                (int(user_id), dish_id, recipe_id),
+            )
+            result_by_dish[dish_id]["status"] = "linked"
+        _state["db"]._commit()
+    statuses = ("matched", "linked", "already_linked", "ambiguous", "missing", "source_only")
+    return {"dry_run": not bool(requested), "results": results,
+            "counts": {status: sum(r["status"] == status for r in results) for status in statuses}}
+
+
 def save_to_recipes(user_id, dish_ref):
     """Copy one archived dish into Kitchen's recipe library, at the size it was cooked. dish_ref: id or part of the
     name. Saving the same dish twice gives back the recipe already saved. Returns {"recipe_id", "title", "url"}."""
@@ -192,6 +284,12 @@ def save_to_recipes(user_id, dish_ref):
         raise ValueError(f"{dish['name']} has no recipe (someone else brought it).")
     title = recipe_title(dish)
     meal_id = _state["db"].create_saved_recipe_meal(title, dish["ingredients_text"], dish.get("instructions_text") or "")
+    _conn().execute(
+        """INSERT INTO kitchen_tg_recipe_links (user_id, dish_id, recipe_id) VALUES (?, ?, ?)
+           ON CONFLICT(user_id, dish_id) DO UPDATE SET recipe_id = excluded.recipe_id, linked_at = CURRENT_TIMESTAMP""",
+        (int(user_id), int(dish["id"]), meal_id),
+    )
+    _state["db"]._commit()
     return {"recipe_id": meal_id, "title": title, "url": f"/apps/recipes/meals/{meal_id}"}
 
 
