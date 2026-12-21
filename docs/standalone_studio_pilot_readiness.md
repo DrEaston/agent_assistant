@@ -18,6 +18,7 @@ The optional local pilot profile now has a single-owner password boundary, short
 throttling, emergency-stop enforcement, and a separately authenticated, concealed operator health route. Verifiers
 and operator tokens are supplied at composition time; plaintext credentials are not stored in the repository or
 database. This is local security evidence, not permission to expose the service or invite a user.
+The current build is ready for security review, not for an external user.
 
 ## Threat model and required controls
 
