@@ -158,6 +158,11 @@ class PublicRecipeShares:
         )
         self._ready = False
 
+    @staticmethod
+    def _stored_visibility(choice):
+        """Keep existing unlisted rows/links while presenting the simpler Public label."""
+        return "unlisted" if choice == "public" else choice
+
     def _conn(self):
         conn = self.db.connect()
         if not self._ready:
@@ -248,6 +253,7 @@ class PublicRecipeShares:
 
     def set_cookbook_preference(self, choice, disclosure_version, user_id=None):
         user_id = get_current_user_id() if user_id is None else user_id
+        choice = self._stored_visibility(choice)
         if user_id is None or choice not in {"private", "unlisted"} or int(disclosure_version) < 1:
             return False
         self._conn().execute(
@@ -266,6 +272,7 @@ class PublicRecipeShares:
     def choose_cookbook_default(self, choice, user_id=None):
         """Record the disclosed choice without ever publishing recipes in bulk."""
         user_id = get_current_user_id() if user_id is None else user_id
+        choice = self._stored_visibility(choice)
         if not self.set_cookbook_preference(choice, SHARING_DISCLOSURE_VERSION, user_id):
             return False
         if choice == "private":
@@ -286,6 +293,7 @@ class PublicRecipeShares:
     def choose_recipe_sharing(self, recipe_id, choice, attribution="", user_id=None):
         """Apply an owner override and reconcile this recipe's existing link."""
         user_id = get_current_user_id() if user_id is None else user_id
+        choice = self._stored_visibility(choice)
         if not self.set_recipe_override(recipe_id, choice, user_id):
             return False
         state = self.owner_state(recipe_id, user_id)
@@ -299,6 +307,7 @@ class PublicRecipeShares:
 
     def set_recipe_override(self, recipe_id, choice, user_id=None):
         user_id = get_current_user_id() if user_id is None else user_id
+        choice = self._stored_visibility(choice)
         if choice not in {"default", "private", "unlisted"}:
             return False
         if user_id is None or not CookbookStore(self.db).is_owner("meal", recipe_id, user_id):

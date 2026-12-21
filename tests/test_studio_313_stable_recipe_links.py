@@ -101,7 +101,8 @@ class StableRecipePolicyTests(unittest.TestCase):
             first = client.get(f"/apps/recipes/meals/{self.recipe_id}/public-share")
             self.assertEqual(200, first.status_code)
             self.assertIn("Your cookbook stays private until you choose", first.text)
-            self.assertIn("Keep my cookbook private by default", first.text)
+            self.assertIn('name="choice" value="private"', first.text)
+            self.assertIn('name="choice" value="public"', first.text)
             self.assertIsNone(self.db.connect().execute(
                 "SELECT 1 FROM recipe_public_shares WHERE recipe_id = ?", (self.recipe_id,),
             ).fetchone())
@@ -116,7 +117,7 @@ class StableRecipePolicyTests(unittest.TestCase):
             ).fetchone())
 
             enabled = client.get(opted_in.headers["location"])
-            self.assertIn("Your unlisted link is ready", enabled.text)
+            self.assertIn("This recipe is public", enabled.text)
             state = self.shares.owner_state(self.recipe_id, self.owner)
             self.assertEqual(1, state.disclosure_version)
             self.assertEqual("unlisted", state.cookbook_default)

@@ -143,7 +143,7 @@ class Studio309PublicRecipeSharingTests(unittest.TestCase):
             self.assertEqual(303, published.status_code)
             self.assertIn("token=", published.headers["location"])
             shown = client.get(published.headers["location"])
-            self.assertIn("Your unlisted link is ready", shown.text)
+            self.assertIn("This recipe is public", shown.text)
             self.assertIn("Revoke and replace link", shown.text)
             self.assertIn("navigator.share", shown.text)
             self.assertIn("clipboard.writeText", shown.text)
