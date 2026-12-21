@@ -93,6 +93,8 @@ def library_rows(meals):
             "search": (title + " " + (meal.get("display_ingredients_text") or "")).lower(),
             "is_favorite": bool(meal.get("is_favorite")),
             "image_url": recipe_image_url(meal),
+            "maintenance": meal.get("maintenance"),
+            "source_label": meal.get("source_label") or "Unknown",
         })
     return rows
 
@@ -172,7 +174,8 @@ def steps(instructions_text):
 def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pending_cards=(),
                 restored=False, lineage=None, cooking_note="", note_history=(), bake_posts=(),
                 bake_header=None, bake_error="", bake_done="", related_recipes=(), forks=(),
-                community=None, community_error="", community_done=""):
+                community=None, community_error="", community_done="", maintenance=None,
+                maintenance_error="", maintenance_done=""):
     """sections: [(heading or None, [ingredient lines])]."""
     groups, pantry, has_servings = [], [], False
     for heading, lines in sections:
@@ -209,6 +212,9 @@ def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pen
         related_recipes=list(related_recipes), forks=list(forks),
         community=community or {"tips": [], "proposals": [], "is_owner": False},
         community_error=community_error, community_done=community_done,
+        maintenance=maintenance,
+        maintenance_error=maintenance_error,
+        maintenance_done=maintenance_done,
         page_url=f"/apps/recipes/meals/{meal['id']}",
         current="/apps/recipes/library",
     )

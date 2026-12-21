@@ -5,7 +5,7 @@ from datetime import datetime
 from core.connector.tools import STRINGS, Tool, ToolError, ToolSet, site_url, text_list, whole_number
 
 from . import recipe_changes
-from .cookbooks import CookbookStore
+from .cookbooks import CookbookStore, MaintenanceConflict, MaintenanceError
 from .planner.store import PlannerStore, rank_meals
 from .shopping import router as shopping
 from .taste import TasteStore
@@ -186,7 +186,19 @@ def get_recipe(args):
     recipe_id = recipe["source_meal_id"]
     return {"id": recipe_id, "title": recipe["name"], "ingredients": recipe["ingredients_text"],
             "instructions": recipe["instructions_text"], "make_ahead": recipe.get("notes") or "",
-            "my_cooking_note": CookbookStore(shopping._state["db"]).cooking_note("meal", recipe_id)}
+            "my_cooking_note": CookbookStore(shopping._state["db"]).cooking_note("meal", recipe_id),
+            "maintenance": CookbookStore(shopping._state["db"]).maintenance("meal", recipe_id)}
+
+
+def claim_recipe_maintenance(args):
+    if args.get("confirmed") is not True:
+        raise ToolError("Confirm that the cook explicitly asked to claim this recipe.")
+    recipe_id = whole_number(args.get("recipe_id"), "recipe_id")
+    try:
+        state = CookbookStore(shopping._state["db"]).claim_maintenance("meal", recipe_id)
+    except (MaintenanceError, MaintenanceConflict) as exc:
+        raise ToolError(str(exc)) from None
+    return {"recipe_id": recipe_id, "maintenance": state}
 
 
 def save_cooking_note(args):
@@ -396,6 +408,11 @@ def tools():
         Tool("kitchen_get_recipe", "Read a recipe",
              "A library recipe's ingredients, instructions, make-ahead notes and this cook's private note.", get_recipe,
              {"recipe_id": {"type": "integer"}}, ("recipe_id",), read_only=True),
+        Tool("kitchen_claim_recipe_maintenance", "Claim a recipe to maintain",
+             "Claim an eligible unclaimed recipe only after the cook explicitly confirms. This changes no source, "
+             "visibility, contents, ownership, or sharing.", claim_recipe_maintenance,
+             {"recipe_id": {"type": "integer"}, "confirmed": {"type": "boolean"}},
+             ("recipe_id", "confirmed")),
         Tool("kitchen_save_cooking_note", "Save my cooking note",
              "Save or replace this cook's private note for a visible recipe. It is never shared with other cooks.",
              save_cooking_note, {"recipe_id": {"type": "integer"}, "note": {"type": "string"}},
