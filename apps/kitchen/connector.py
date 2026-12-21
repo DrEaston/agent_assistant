@@ -207,6 +207,20 @@ def claim_recipe_maintenance(args):
     return {"recipe_id": recipe_id, "maintenance": state}
 
 
+def reconcile_my_recipe_maintenance(args):
+    """Preview first; apply only the exact set the signed-in cook explicitly approved."""
+    recipe_ids = args.get("keep_recipe_ids")
+    if not isinstance(recipe_ids, list):
+        raise ToolError("keep_recipe_ids must be a list of recipe IDs.")
+    apply = args.get("apply") is True
+    if apply and args.get("confirmed") is not True:
+        raise ToolError("Applying this cleanup requires the cook's explicit confirmation.")
+    try:
+        return CookbookStore(shopping._state["db"]).reconcile_my_maintenance(recipe_ids, apply=apply)
+    except (MaintenanceError, MaintenanceConflict) as exc:
+        raise ToolError(str(exc)) from None
+
+
 def save_cooking_note(args):
     db = shopping._state["db"]
     recipe_id = whole_number(args.get("recipe_id"), "recipe_id")
@@ -443,6 +457,14 @@ def tools():
              "visibility, contents, ownership, or sharing.", claim_recipe_maintenance,
              {"recipe_id": {"type": "integer"}, "confirmed": {"type": "boolean"}},
              ("recipe_id", "confirmed")),
+        Tool("kitchen_reconcile_my_recipe_maintenance", "Reconcile my maintained recipes",
+             "Preview or explicitly apply one exact set of recipes this cook maintains. Recipes outside the set "
+             "become eligible for another cook to claim. Source credit, ownership, access, recipe content, public "
+             "links, cookbook sharing defaults and per-recipe privacy choices are unchanged.",
+             reconcile_my_recipe_maintenance,
+             {"keep_recipe_ids": {"type": "array", "items": {"type": "integer"}},
+              "apply": {"type": "boolean"}, "confirmed": {"type": "boolean"}},
+             ("keep_recipe_ids", "apply")),
         Tool("kitchen_save_cooking_note", "Save my cooking note",
              "Save or replace this cook's private note for a visible recipe. It is never shared with other cooks.",
              save_cooking_note, {"recipe_id": {"type": "integer"}, "note": {"type": "string"}},
