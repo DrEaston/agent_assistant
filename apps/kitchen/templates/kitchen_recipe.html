@@ -22,6 +22,25 @@
   <div class="proposal-slot" data-proposal-card='{{ card|tojson }}'></div>
   {% endfor %}
 
+  {% if maintenance %}
+  <section class="card gap-above" aria-labelledby="recipe-maintenance-title">
+    <h2 id="recipe-maintenance-title">Recipe stewardship</h2>
+    <p><strong>{% if maintenance.status == "maintained" %}Maintained by {{ maintenance.maintainer_name }}{% else %}Unclaimed recipe{% endif %}</strong></p>
+    <p class="small muted">Source: {% if lineage %}Adapted from {{ lineage.parent_owner_name or "another cook" }}{% else %}Unknown{% endif %}. Maintenance does not change source credit, access, or sharing.</p>
+    {% if maintenance_error %}{% call ui.banner("bad") %}{{ maintenance_error }}{% endcall %}{% endif %}
+    {% if maintenance_done %}{% call ui.banner("ok") %}{{ maintenance_done }}{% endcall %}{% endif %}
+    {% if maintenance.can_claim %}
+    <details class="gap-above">
+      <summary class="button">Claim and maintain this recipe</summary>
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/maintenance/claim" class="stack gap-above">
+        <label><input type="checkbox" name="confirmed" value="true" required> I want to maintain this recipe. Its source, visibility, and access will not change.</label>
+        <div><button type="submit">Confirm claim</button></div>
+      </form>
+    </details>
+    {% endif %}
+  </section>
+  {% endif %}
+
   {% if lineage %}
   <p class="small muted gap-above">Adapted from {{ lineage.parent_owner_name or "another cook" }}{% if lineage.parent_visible %} · <a href="/apps/recipes/meals/{{ lineage.parent_id }}">view source</a>{% elif lineage.source_url %} · <a href="{{ lineage.source_url }}">view shared source</a>{% endif %}</p>
   {% endif %}
@@ -35,7 +54,7 @@
       {% endif %}
       <a class="button quiet" href="/apps/recipes/meals/{{ meal.id }}/details">Edit and details</a>
       {% if meal.is_owner %}<a class="button quiet" href="/apps/recipes/meals/{{ meal.id }}/public-share">Share</a>{% endif %}
-      {% if not meal.is_owner %}
+      {% if not meal.is_owner and (not maintenance or not maintenance.can_claim) %}
       <form method="post" action="/apps/recipes/meals/{{ meal.id }}/variations"><button type="submit">Fork recipe — create your own editable version</button></form>
       {% endif %}
   </div>

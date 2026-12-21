@@ -2,8 +2,13 @@
 
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
+from fastapi.testclient import TestClient
+
+from apps.kitchen import connector, pages
 from apps.kitchen.cookbooks import CookbookStore, MaintenanceConflict, MaintenanceError
 from database import Database, reset_current_user_id, set_current_user_id
 
@@ -36,6 +41,18 @@ class Studio320RecipeMaintenanceTests(unittest.TestCase):
                VALUES('meal',?,?,?)""", (self.recipe, self.owner, self.cook),
         )
         self.db._commit()
+
+    def _session_client(self, user_id):
+        import api
+
+        token = f"session-{user_id}"
+        self.db.create_session(
+            user_id, api.hash_session_token(token),
+            (datetime.utcnow() + timedelta(days=1)).isoformat(),
+        )
+        client = TestClient(api.app, follow_redirects=False)
+        client.cookies.set(api.SESSION_COOKIE_NAME, token)
+        return client
 
     def test_schema_is_first_use_and_owned_recipe_backfill_is_stable(self):
         self.assertIsNone(self.db.connect().execute(
@@ -101,6 +118,48 @@ class Studio320RecipeMaintenanceTests(unittest.TestCase):
         )
         self._make_unclaimed()
         self.assertEqual("claim", self.store.maintenance("meal", self.recipe, self.cook)["recommendation"])
+
+    def test_labels_escape_names_and_claim_requires_explicit_confirmation(self):
+        self.db.connect().execute("UPDATE users SET display_name=? WHERE id=?", ("<script>alert(1)</script>", self.owner))
+        self.db._commit()
+        state = self.store.maintenance("meal", self.recipe, self.owner)
+        meal = {"id": self.recipe, "display_title": "Synthetic soup", "display_instructions_text": "",
+                "is_owner": True, "maintenance": state}
+        detail = pages.recipe_page(meal=meal, sections=[], maintenance=state).body.decode()
+        library = pages.library_page(meals=[meal]).body.decode()
+        self.assertIn("Maintained by &lt;script&gt;alert(1)&lt;/script&gt;", detail)
+        self.assertIn("Maintained by &lt;script&gt;alert(1)&lt;/script&gt;", library)
+        self.assertIn("Source: Unknown", library)
+        self.assertNotIn("<script>alert(1)</script>", detail + library)
+
+        self._make_unclaimed()
+        client = self._session_client(self.cook)
+        import api
+        with patch.object(api, "db", self.db):
+            unconfirmed = client.post(f"/apps/recipes/meals/{self.recipe}/maintenance/claim")
+            self.assertIn("maintenance_error=Confirm", unconfirmed.headers["location"])
+            self.assertEqual("unclaimed", self.store.maintenance("meal", self.recipe, self.cook)["status"])
+            claimed = client.post(
+                f"/apps/recipes/meals/{self.recipe}/maintenance/claim", data={"confirmed": "true"}
+            )
+            self.assertIn("maintenance_done=You", claimed.headers["location"])
+        self.assertEqual("Claiming Cook", self.store.maintenance("meal", self.recipe, self.cook)["maintainer_name"])
+
+    def test_connector_reads_status_and_claims_only_when_confirmed(self):
+        self._make_unclaimed()
+        old_db = connector.shopping._state.get("db")
+        connector.shopping._state["db"] = self.db
+        reset_current_user_id(self.token)
+        self.token = set_current_user_id(self.cook)
+        try:
+            recipe = connector.get_recipe({"recipe_id": self.recipe})
+            self.assertEqual("unclaimed", recipe["maintenance"]["status"])
+            with self.assertRaisesRegex(Exception, "explicitly asked"):
+                connector.claim_recipe_maintenance({"recipe_id": self.recipe, "confirmed": False})
+            result = connector.claim_recipe_maintenance({"recipe_id": self.recipe, "confirmed": True})
+            self.assertEqual("maintained", result["maintenance"]["status"])
+        finally:
+            connector.shopping._state["db"] = old_db
 
 
 if __name__ == "__main__": unittest.main()

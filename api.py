@@ -56,7 +56,7 @@ from apps.trainer.strava import (  # noqa: E402
     classify_strava_workout, strava_activity_import_payload, strava_first_present)
 from apps.kitchen import data_rights as kitchen_data_rights, onboarding as kitchen_onboarding, pages as kitchen_pages
 from apps.kitchen.planner import store as kitchen_planner
-from apps.kitchen.cookbooks import CookbookStore
+from apps.kitchen.cookbooks import CookbookStore, MaintenanceConflict, MaintenanceError
 from apps.kitchen.bakes import BakeError, BakePosts
 from apps.kitchen.community import CommunityConflict, CommunityError, RecipeCommunity
 from apps.kitchen.public_sharing import PublicRecipeShares, shared_recipe_pdf
@@ -6776,9 +6776,13 @@ def kitchen_library_page(request: Request):
     """Kitchen: every recipe, searchable."""
     recipe_app = get_kitchen_meals_context()
     planned_ids = [row["source_id"] for row in planned_meal_rows() if row["source_id"]]
-    return kitchen_pages.library_page(
-        meals=kitchen_library_meals(recipe_app, request.state.current_user["id"]), planned_ids=planned_ids
-    )
+    meals = kitchen_library_meals(recipe_app, request.state.current_user["id"])
+    cookbook = CookbookStore(db)
+    for meal in meals:
+        meal["maintenance"] = cookbook.maintenance("meal", meal["id"], request.state.current_user["id"])
+        lineage = cookbook.lineage("meal", meal["id"], request.state.current_user["id"])
+        meal["source_label"] = (lineage or {}).get("parent_owner_name") or "Unknown"
+    return kitchen_pages.library_page(meals=meals, planned_ids=planned_ids)
 
 
 @app.get("/apps/recipes/library/search")
@@ -6894,7 +6898,31 @@ def kitchen_recipe_page(request: Request, meal_id: int):
                                      related_recipes=bakes.related_for_user("meal", meal_id, user_id),
                                      forks=shares.shared_forks(meal_id), community=community,
                                      community_error=request.query_params.get("community_error", ""),
-                                     community_done=request.query_params.get("community_done", ""))
+                                     community_done=request.query_params.get("community_done", ""),
+                                     maintenance=cookbook.maintenance("meal", meal_id, user_id),
+                                     maintenance_error=request.query_params.get("maintenance_error", ""),
+                                     maintenance_done=request.query_params.get("maintenance_done", ""))
+
+
+@app.post("/apps/recipes/meals/{meal_id}/maintenance/claim")
+def claim_recipe_maintenance(request: Request, meal_id: int, confirmed: bool = Form(False)):
+    """Claim only after the cook explicitly confirms on the recipe page."""
+    if not confirmed:
+        return RedirectResponse(
+            url=f"/apps/recipes/meals/{meal_id}?maintenance_error=Confirm+the+claim+first#recipe-maintenance-title",
+            status_code=303,
+        )
+    try:
+        CookbookStore(db).claim_maintenance("meal", meal_id, request.state.current_user["id"])
+    except (MaintenanceError, MaintenanceConflict):
+        return RedirectResponse(
+            url=f"/apps/recipes/meals/{meal_id}?maintenance_error=This+recipe+is+no+longer+available+to+claim#recipe-maintenance-title",
+            status_code=303,
+        )
+    return RedirectResponse(
+        url=f"/apps/recipes/meals/{meal_id}?maintenance_done=You+now+maintain+this+recipe#recipe-maintenance-title",
+        status_code=303,
+    )
 
 
 def _community_back(meal_id, *, error="", done=""):
