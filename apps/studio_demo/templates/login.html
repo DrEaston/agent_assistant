@@ -1,0 +1,15 @@
+{% extends "standalone_layout.html" %}
+{% block title %}Sign in · Studio{% endblock %}
+{% block content %}
+<section class="hero">
+  <p class="eyebrow">Isolated pilot</p>
+  <h1>Sign in to Studio</h1>
+  <p>This local boundary accepts only the configured pilot owner. Operator access is separate.</p>
+  {% if error %}<p>That sign-in was not accepted.</p>{% endif %}
+  <form method="post" action="/login">
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" required autocomplete="current-password">
+    <button type="submit">Sign in</button>
+  </form>
+</section>
+{% endblock %}

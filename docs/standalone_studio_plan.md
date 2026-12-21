@@ -201,6 +201,10 @@ Hosting-design status: `docs/standalone_studio_hosting_design.md` proposes a sep
 boundary with a seven-day window, $10 operating target, and $25 calendar-month ceiling. It excludes provisioning and
 invitation, and treats an unenforceable resource or cost path as a no-go rather than relying on a billing alert.
 
+Pilot-authentication status: the optional local profile now requires the configured pilot owner for application
+routes, issues short-lived signed cookies, throttles failed logins, blocks new and existing sessions during emergency
+stop, and keeps operator authentication separate from owner sessions. No hosting or invitation is enabled.
+
 - Before access, independently review the isolation threat model and negative-test evidence; recheck provider and GitHub
   terms; choose hosting, retention, support, and incident-response ownership.
 - Provision a new environment with its own database, secret boundary, service identity, domain/access policy, logs,
