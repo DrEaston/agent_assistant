@@ -2,7 +2,11 @@
 
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
 
 from apps.kitchen.cookbooks import CookbookStore
 from apps.kitchen.public_sharing import PublicRecipeShares
@@ -81,6 +85,78 @@ class StableRecipePolicyTests(unittest.TestCase):
         self.shares.set_cookbook_preference("unlisted", 1, self.owner)
         self.shares.set_recipe_override(self.recipe_id, "private", self.owner)
         self.assertFalse(self.shares.owner_state(self.recipe_id, self.owner).enabled_by_policy)
+
+    def test_owner_disclosure_is_explicit_and_route_opt_in_stays_lazy(self):
+        import api
+
+        session = "studio-313-owner"
+        self.db.create_session(
+            self.owner, api.hash_session_token(session),
+            (datetime.utcnow() + timedelta(days=1)).isoformat(),
+        )
+        client = TestClient(api.app, follow_redirects=False)
+        client.cookies.set(api.SESSION_COOKIE_NAME, session)
+        with patch.object(api, "db", self.db), patch.dict("os.environ", {"SECRET_KEY": "synthetic-secret"}):
+            first = client.get(f"/apps/recipes/meals/{self.recipe_id}/public-share")
+            self.assertEqual(200, first.status_code)
+            self.assertIn("Your cookbook stays private until you choose", first.text)
+            self.assertIn("Keep my cookbook private by default", first.text)
+            self.assertIsNone(self.db.connect().execute(
+                "SELECT 1 FROM recipe_public_shares WHERE recipe_id = ?", (self.recipe_id,),
+            ).fetchone())
+
+            opted_in = client.post(
+                f"/apps/recipes/meals/{self.recipe_id}/public-share/cookbook-default",
+                data={"choice": "unlisted"},
+            )
+            self.assertEqual(303, opted_in.status_code)
+            self.assertIsNone(self.db.connect().execute(
+                "SELECT 1 FROM recipe_public_shares WHERE recipe_id = ?", (self.recipe_id,),
+            ).fetchone())
+
+            enabled = client.get(opted_in.headers["location"])
+            self.assertIn("Your unlisted link is ready", enabled.text)
+            state = self.shares.owner_state(self.recipe_id, self.owner)
+            self.assertEqual(1, state.disclosure_version)
+            self.assertEqual("unlisted", state.cookbook_default)
+            self.assertIsNotNone(state.token)
+
+            repeated = client.get(f"/apps/recipes/meals/{self.recipe_id}/public-share")
+            self.assertIn(state.token, repeated.text)
+            self.assertEqual(state.token, self.shares.owner_state(self.recipe_id, self.owner).token)
+
+    def test_recipe_choice_overrides_default_and_private_choice_disables_link(self):
+        self.assertTrue(self.shares.choose_cookbook_default("private", self.owner))
+        self.assertTrue(self.shares.choose_recipe_sharing(
+            self.recipe_id, "unlisted", "Synthetic Cook", self.owner,
+        ))
+        shared = self.shares.owner_state(self.recipe_id, self.owner)
+        self.assertEqual("unlisted", shared.recipe_choice)
+        self.assertIsNotNone(self.shares.lookup(shared.token))
+
+        self.assertTrue(self.shares.choose_recipe_sharing(self.recipe_id, "private", user_id=self.owner))
+        private = self.shares.owner_state(self.recipe_id, self.owner)
+        self.assertEqual("private", private.recipe_choice)
+        self.assertFalse(private.active)
+        self.assertIsNone(self.shares.lookup(shared.token))
+
+    def test_private_default_disables_default_links_but_preserves_explicit_and_legacy(self):
+        self.shares.choose_cookbook_default("unlisted", self.owner)
+        default_token = self.shares.enable(self.recipe_id, user_id=self.owner)
+        self.shares.choose_cookbook_default("private", self.owner)
+        self.assertIsNone(self.shares.lookup(default_token))
+
+        self.shares.choose_recipe_sharing(self.recipe_id, "unlisted", user_id=self.owner)
+        explicit_token = self.shares.owner_state(self.recipe_id, self.owner).token
+        self.shares.choose_cookbook_default("private", self.owner)
+        self.assertIsNotNone(self.shares.lookup(explicit_token))
+
+        self.db.connect().execute(
+            "UPDATE recipe_public_shares SET encrypted_token = NULL WHERE recipe_id = ?", (self.recipe_id,),
+        )
+        self.db._commit()
+        self.shares.choose_cookbook_default("private", self.owner)
+        self.assertIsNotNone(self.shares.lookup(explicit_token))
 
     def test_incomplete_recipe_is_ineligible_even_after_opt_in(self):
         context = set_current_user_id(self.owner)
