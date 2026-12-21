@@ -70,6 +70,7 @@ class SyntheticPreviewConfigurationTests(unittest.TestCase):
         self.assertIn("--service-account \"$PREVIEW_RUNTIME\"", workflow)
         self.assertIn("--clear-secrets", workflow)
         self.assertIn("PREVIEW_MODE=synthetic", workflow)
+        self.assertIn("PUBLIC_SITE_PREVIEW=1", workflow)
         self.assertNotIn("copy of your data", workflow)
 
 

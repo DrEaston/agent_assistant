@@ -92,3 +92,12 @@ their copy describes only real capabilities and current access; automated tests 
 production or expose private content; the existing authenticated and signed-out routes are unchanged; and the
 publication checklist remains unexecuted. The resulting PR may merge because the code stays dormant in production,
 but no public route or domain changes as part of this report.
+
+## Future publication checklist
+
+The preview is not permission to publish. A later, separate change must wait for Curtis to approve changing the
+mission and then deliberately review the final product copy and access language after Kitchen and standalone Studio
+are ready. That change must replace the preview prefix with the intended public routes, decide canonical URLs,
+robots and sitemap behavior, configure the chosen domains and OAuth origins, and re-run signed-in home, login,
+connector, shared-recipe, and product-route regression coverage on the deployed domain. DNS, indexing, credentials,
+and production access remain untouched by this plan and implementation.

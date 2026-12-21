@@ -32,6 +32,7 @@ PAGE_HEADER_EXCEPTIONS = {
     "apps/launcher/templates/today.html",  # launcher owns its hero
     "apps/trainer/templates/trainer_join.html",  # invitation flow
     "apps/trainer/templates/trainer_landing.html",  # public landing page
+    "apps/public_site/templates/public_site.html",  # unpublished public landing-page preview
     "apps/trainer/templates/trainer_privacy.html",  # public policy
     "apps/trainer/templates/trainer_share.html",  # public share card
 }
