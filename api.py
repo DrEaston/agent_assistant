@@ -232,6 +232,7 @@ academy_routes.configure(db, jinja_env)
 app.include_router(academy_routes.router)
 if public_site_preview:
     app.include_router(public_site_routes.router)
+app.include_router(public_site_routes.published_router)
 
 # Claude's connector (core/connector): /mcp for the tools, /oauth/* and /.well-known/* for signing in. Each app
 # adds its ToolSet here; an app running as its own service is reached through RemoteToolSet.
@@ -891,6 +892,13 @@ async def load_authenticated_user(request: Request, call_next):
         user = coach_user
     request.state.coach_signed_in = bool(coach_user and is_passcode_coach(coach_user))
     request.state.current_user = dict(user) if user else None
+    published_path = public_site_routes.published_target(
+        request.headers.get("host", ""), path, request.method, authenticated=bool(user))
+    if published_path:
+        # Keep legacy routes unchanged on askdieter.ai while routing the new host's signed-out product pages.
+        request.scope["path"] = published_path
+        request.scope["raw_path"] = published_path.encode("ascii")
+        path = published_path
     user_token = set_current_user_id(user["id"] if user else None)
     nav_token = None
     try:
@@ -902,7 +910,8 @@ async def load_authenticated_user(request: Request, call_next):
         # Trainer's calendar feed: calendar apps can't sign in; the long secret in the link is the key.
         shared_recipe = shared_recipe or (re.fullmatch(r"/trainer-calendar/[A-Za-z0-9_-]{20,}\.ics", path)
                                           and request.method in ("GET", "HEAD"))
-        if not user and path not in public_exact_paths and not path.startswith(public_prefixes) and not shared_recipe:
+        if (not user and not published_path and path not in public_exact_paths
+                and not path.startswith(public_prefixes) and not shared_recipe):
             if db.get_user_count() == 0:
                 return RedirectResponse(url="/register", status_code=303)
             return redirect_or_unauthorized(request)

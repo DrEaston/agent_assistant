@@ -1,6 +1,7 @@
 """Studio #324: the product site exists only as an isolated, noindexed preview."""
 
 import unittest
+import warnings
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from apps.public_site import routes
@@ -10,6 +11,7 @@ class PublicSitePreviewTests(unittest.TestCase):
     def setUp(self):
         app = FastAPI()
         app.include_router(routes.router)
+        app.include_router(routes.published_router)
         self.client = TestClient(app)
 
     def test_mount_requires_explicit_synthetic_preview(self):
@@ -34,6 +36,7 @@ class PublicSitePreviewTests(unittest.TestCase):
         trainer = self.client.get(routes.PREFIX + "/trainer").text
         studio = self.client.get(routes.PREFIX + "/studio").text
         self.assertIn('href="/kitchen/signup"', kitchen)
+        self.assertIn("Sign up for Kitchen", kitchen)
         self.assertIn('href="/login?next=/apps/trainer"', trainer)
         self.assertIn("invitation-only", trainer)
         self.assertIn("private pilot in development", studio)
@@ -48,6 +51,45 @@ class PublicSitePreviewTests(unittest.TestCase):
 
     def test_unknown_product_is_not_exposed(self):
         self.assertEqual(self.client.get(routes.PREFIX + "/unknown").status_code, 404)
+
+    def test_deeter_host_routes_signed_out_product_pages_only(self):
+        expected = {
+            "/": routes.PUBLISHED_PREFIX + "/",
+            "/kitchen": routes.PUBLISHED_PREFIX + "/kitchen",
+            "/trainer": routes.PUBLISHED_PREFIX + "/trainer",
+            "/studio": routes.PUBLISHED_PREFIX + "/studio",
+        }
+        for path, target in expected.items():
+            self.assertEqual(routes.published_target("deeter.ai", path), target)
+            self.assertEqual(routes.published_target("www.deeter.ai:443", path), target)
+            self.assertIsNone(routes.published_target("askdieter.ai", path))
+            self.assertIsNone(routes.published_target("deeter.ai", path, authenticated=True))
+        self.assertIsNone(routes.published_target("deeter.ai", "/mcp"))
+        self.assertIsNone(routes.published_target("deeter.ai", "/oauth/authorize"))
+        self.assertIsNone(routes.published_target("deeter.ai", "/trainer", method="POST"))
+
+    def test_published_pages_are_linked_and_indexable(self):
+        for page in ("home", "kitchen", "trainer", "studio"):
+            path = "/" if page == "home" else f"/{page}"
+            response = self.client.get(routes.PUBLISHED_PREFIX + path)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("x-robots-tag", response.headers)
+            self.assertNotIn('name="robots"', response.text)
+            self.assertNotIn("Unpublished preview", response.text)
+            for product in ("kitchen", "trainer", "studio"):
+                self.assertIn(f'href="/{product}"', response.text)
+
+    def test_live_app_dispatches_only_the_new_host_to_the_public_home(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import api
+        client = TestClient(api.app, follow_redirects=False)
+        published = client.get("/", headers={"host": "deeter.ai"})
+        legacy = client.get("/", headers={"host": "askdieter.ai"})
+        self.assertEqual(published.status_code, 200)
+        self.assertIn("Choose a product", published.text)
+        self.assertEqual(legacy.status_code, 303)
+        self.assertIn(legacy.headers["location"], {"/register", "/trainer"})
 
 
 if __name__ == "__main__":
