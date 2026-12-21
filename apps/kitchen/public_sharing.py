@@ -209,7 +209,7 @@ class PublicRecipeShares:
     def source_url(self, recipe_id):
         """Return an active public source URL without exposing stored token material."""
         try:
-            row = self._conn().execute(
+            row = self.db.connect().execute(
                 """SELECT token_hash, encrypted_token FROM recipe_public_shares
                    WHERE recipe_id = ? AND revoked_at IS NULL""", (recipe_id,),
             ).fetchone()
