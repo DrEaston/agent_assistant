@@ -81,13 +81,13 @@ class PublicSitePreviewTests(unittest.TestCase):
 
     def test_home_has_accessible_synthetic_product_demos(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
-        self.assertEqual(home.count('<details class="landing-demo '), 3)
-        self.assertEqual(home.count("Synthetic demo"), 3)
-        self.assertIn("Community features are in development.", home)
-        self.assertIn("2 active · 3 queued", home)
-        self.assertIn('aria-label="Sprint splits"', home)
-        self.assertIn("All the deets. One place to put them.", home)
-        self.assertIn("Give AI a memory it can check", home)
+        self.assertEqual(home.count('<article class="product-demo '), 3)
+        self.assertIn("These previews use synthetic people, places, and activity.", home)
+        self.assertIn('aria-label="Synthetic running route colored from slower blue to faster yellow"', home)
+        self.assertIn('aria-label="Synthetic six-hour build timeline for five AI worker lanes"', home)
+        self.assertIn("Your life, connected.", home)
+        self.assertIn("A shared memory you control", home)
+        self.assertNotIn("Curtis", home)
         for product in ("Kitchen", "Studio", "Trainer"):
             self.assertIn(f"Explore {product}", home)
 
@@ -105,7 +105,7 @@ class PublicSitePreviewTests(unittest.TestCase):
         published = client.get("/", headers={"host": "deeter.ai"})
         legacy = client.get("/", headers={"host": "askdieter.ai"})
         self.assertEqual(published.status_code, 200)
-        self.assertIn("Choose a product", published.text)
+        self.assertIn("See how Deeter works", published.text)
         self.assertEqual(legacy.status_code, 303)
         self.assertIn(legacy.headers["location"], {"/register", "/trainer"})
 
