@@ -71,6 +71,11 @@ CREATE TABLE IF NOT EXISTS demo_runner_jobs (
   state TEXT NOT NULL DEFAULT 'queued', runner_id TEXT NOT NULL DEFAULT '',
   result_diff TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS demo_provider_usage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL,
+  provider TEXT NOT NULL, input_units INTEGER NOT NULL, output_units INTEGER NOT NULL,
+  cost_cents INTEGER NOT NULL, happened_at TEXT NOT NULL
+);
 CREATE TRIGGER IF NOT EXISTS demo_audit_no_update BEFORE UPDATE ON demo_audit
 BEGIN SELECT RAISE(ABORT, 'audit events are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS demo_audit_no_delete BEFORE DELETE ON demo_audit
@@ -246,7 +251,7 @@ class DemoStore:
         with self._conn() as conn:
             self._authorize(conn, ("owner",))
             result = {}
-            for name in ("workspaces", "memberships", "reports", "history", "questions", "approvals", "jobs", "claims", "repositories", "runner_jobs", "audit"):
+            for name in ("workspaces", "memberships", "reports", "history", "questions", "approvals", "jobs", "claims", "repositories", "runner_jobs", "provider_usage", "audit"):
                 column = "id" if name == "workspaces" else "workspace_id"
                 result[name] = [dict(row) for row in conn.execute(f"SELECT * FROM demo_{name} WHERE {column} = ?", (self.workspace_id,)).fetchall()]
             conn.execute("INSERT INTO demo_exports (workspace_id, actor_id, created_at) VALUES (?, ?, ?)", (self.workspace_id, self.context.actor_id, datetime.now(UTC).isoformat()))
@@ -256,7 +261,7 @@ class DemoStore:
     def remove_workspace_data(self) -> None:
         with self._conn() as conn:
             self._authorize(conn, ("owner",))
-            for name in ("runner_jobs", "repositories", "claims", "jobs", "approvals", "questions", "history", "reports", "runners", "exports"):
+            for name in ("provider_usage", "runner_jobs", "repositories", "claims", "jobs", "approvals", "questions", "history", "reports", "runners", "exports"):
                 conn.execute(f"DELETE FROM demo_{name} WHERE workspace_id = ?", (self.workspace_id,))
             self._audit(conn, "workspace.data_removed", "workspace-owned operational records removed")
 
@@ -352,13 +357,72 @@ class DemoStore:
             ).fetchone()
         return dict(row) if row else None
 
+    def record_provider_usage(self, provider: str, input_units: int, output_units: int,
+                              cost_cents: int) -> int:
+        """Atomically admit metered fake-provider work beneath every caller."""
+        if provider != "deterministic-fake":
+            raise WorkspacePolicyBlocked("Real providers are disabled")
+        if min(input_units, output_units, cost_cents) < 0:
+            raise WorkspacePolicyBlocked("Provider usage must be non-negative")
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._authorize(conn, ("owner", "reviewer"))
+            workspace = conn.execute(
+                "SELECT emergency_stop, max_cost_cents FROM demo_workspaces WHERE id = ?",
+                (self.workspace_id,),
+            ).fetchone()
+            if not workspace or workspace["emergency_stop"]:
+                raise WorkspacePolicyBlocked("Emergency stop is enabled")
+            used = conn.execute(
+                "SELECT COALESCE(SUM(cost_cents), 0) FROM demo_provider_usage WHERE workspace_id = ?",
+                (self.workspace_id,),
+            ).fetchone()[0]
+            if used + cost_cents > workspace["max_cost_cents"]:
+                raise WorkspacePolicyBlocked("Workspace provider budget reached")
+            usage_id = conn.execute(
+                """INSERT INTO demo_provider_usage
+                   (workspace_id, provider, input_units, output_units, cost_cents, happened_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (self.workspace_id, provider, input_units, output_units, cost_cents,
+                 datetime.now(UTC).isoformat()),
+            ).lastrowid
+            self._audit(conn, "provider.usage_recorded", f"provider:{provider};cost_cents:{cost_cents}")
+            return int(usage_id)
+
+    def provider_usage(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            self._authorize(conn, ("owner", "reviewer"))
+            rows = conn.execute(
+                "SELECT * FROM demo_provider_usage WHERE workspace_id = ? ORDER BY id",
+                (self.workspace_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def require_approval(self, action: str) -> None:
+        """Fail closed for every side effect not enabled by workspace policy."""
+        columns = {"merge": "allow_merge", "deploy": "allow_deploy"}
+        if action not in columns:
+            raise WorkspacePolicyBlocked("Unsupported external action")
+        with self._conn() as conn:
+            self._authorize(conn, ("owner",))
+            allowed = conn.execute(
+                f"SELECT {columns[action]} FROM demo_workspaces WHERE id = ?",
+                (self.workspace_id,),
+            ).fetchone()
+            if not allowed or not allowed[0]:
+                raise WorkspacePolicyBlocked(f"{action.title()} approval is disabled")
+
     def metrics(self) -> dict[str, Any]:
         reports = self.reports()
+        workspace = self.workspace() or {}
+        usage = self.provider_usage()
         return {
             "queued": sum(item["lane"] == "Queued" for item in reports),
             "active": sum(item["lane"] == "Building" for item in reports),
             "blocked": sum(bool(item["blocked_reason"]) for item in reports),
             "cost_cents": sum(item["cost_cents"] for item in reports),
+            "provider_cost_cents": sum(item["cost_cents"] for item in usage),
+            "provider_budget_cents": workspace.get("max_cost_cents", 0),
         }
 
 
@@ -377,7 +441,7 @@ def seed(path: str | Path) -> None:
         # cannot mutate or delete audit evidence.
         conn.execute("DROP TRIGGER IF EXISTS demo_audit_no_update")
         conn.execute("DROP TRIGGER IF EXISTS demo_audit_no_delete")
-        for table in ("runner_jobs", "repositories", "claims", "jobs", "approvals", "questions", "history", "reports", "audit", "runners", "exports", "memberships", "workspaces"):
+        for table in ("provider_usage", "runner_jobs", "repositories", "claims", "jobs", "approvals", "questions", "history", "reports", "audit", "runners", "exports", "memberships", "workspaces"):
             conn.execute(f"DELETE FROM demo_{table}")
         conn.executemany("INSERT INTO demo_workspaces (id, slug, name) VALUES (?, ?, ?)", [
             (1, "sample", "Sample workspace"), (2, "other", "Other synthetic workspace")
