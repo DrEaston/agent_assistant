@@ -68,7 +68,11 @@ class WeeklyDraftService:
             self.store.clear_skip(user_id, week, kind)
             made.append(draft)
         if made and self.notify:
-            self.notify.post(user_id, "social", f"social-week:{week}", "Social Studio drafts are ready",
+            key = f"social-week:{week}"
+            # Every weekly alert leads to the same outstanding review queue. Keep the newest representation and
+            # retain older rows as dismissed history rather than inflating the actionable count.
+            self.notify.dismiss_prefix(user_id, "social-week:", keep_key=key)
+            self.notify.post(user_id, "social", key, "Social Studio drafts are ready",
                              url="/apps/social", body="Review, edit, or reject them; nothing is published automatically.",
                              kind="review", push=True)
         return made

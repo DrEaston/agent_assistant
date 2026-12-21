@@ -81,6 +81,32 @@ class SocialStoreTests(unittest.TestCase):
         self.assertEqual(2, len(provider.calls))
         self.assertEqual("Social Studio drafts are ready", notify.item(1, "social-week:2026-12-14")["title"])
 
+    def test_studio_328_weekly_runs_share_one_review_queue_notification(self):
+        candidates = [Candidate("running", "A permitted run.", "coros", "/trainer/log", "Training log")]
+        provider = FakeProvider([
+            {"caption": "First week.", "claim_indexes": [0]},
+            {"caption": "Second week.", "claim_indexes": [0]},
+        ])
+        notify = NotifyStore(self.db)
+        service = WeeklyDraftService(self.store, provider, lambda _user, _week: candidates, notify)
+
+        service.run(1, "2026-12-14")
+        service.run(1, "2026-12-21")
+
+        self.assertEqual([item["key"] for item in notify.posted(1)], ["social-week:2026-12-21"])
+        self.assertEqual([item["key"] for item in notify.to_push()], ["social-week:2026-12-21"])
+        self.assertEqual([item["key"] for item in notify.recent(1)], ["social-week:2026-12-14"])
+
+    def test_studio_328_review_queue_closes_only_after_all_drafts_are_resolved(self):
+        drafts = self.store.create_fixture_week(1, "2026-12-14")
+        self.assertEqual(2, len(self.store.pending_review(1)))
+        self.store.transition(1, drafts[0]["id"], "reject")
+        self.assertEqual(1, len(self.store.pending_review(1)))
+        approved = self.store.transition(1, drafts[1]["id"], "approve")
+        self.assertEqual(1, len(self.store.pending_review(1)))
+        self.store.transition(1, approved["id"], "copy")
+        self.assertEqual([], self.store.pending_review(1))
+
     def test_studio_237_unsafe_generation_becomes_visible_skip_and_style_is_explicit(self):
         candidate = Candidate("running", "A permitted fact.", "coros", "/trainer/log", "Training log")
         provider = FakeProvider([{"caption": "Unsupported prose.", "claim_indexes": []}])
