@@ -83,13 +83,32 @@ class PublicSitePreviewTests(unittest.TestCase):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertEqual(home.count('<article class="product-demo '), 3)
         self.assertIn("These previews use synthetic people, places, and activity.", home)
-        self.assertIn('aria-label="Synthetic running route colored from slower blue to faster yellow"', home)
+        self.assertIn('aria-label="Synthetic running route with six detected stride segments highlighted"', home)
         self.assertIn('aria-label="Synthetic six-hour build timeline for five AI worker lanes"', home)
         self.assertIn("Your life, connected.", home)
         self.assertIn("A shared memory you control", home)
         self.assertNotIn("Curtis", home)
         for product in ("Kitchen", "Studio", "Trainer"):
             self.assertIn(f"Explore {product}", home)
+
+    def test_home_trainer_demo_uses_one_consistent_stride_workout(self):
+        home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
+        demo = routes.TRAINER_DEMO
+        self.assertIn(demo["title"], home)
+        self.assertIn("See all 6 strides", home)
+        self.assertIn("Duration · distance · pace", home)
+        self.assertIn('aria-label="Synthetic running route with six detected stride segments highlighted"', home)
+        self.assertEqual(6, home.count('class="demo-route-stride"'))
+        for stride in demo["strides"]:
+            with self.subTest(stride=stride["number"]):
+                expected_pace_seconds = round(stride["seconds"] / stride["miles"])
+                self.assertEqual(
+                    f"{expected_pace_seconds // 60}:{expected_pace_seconds % 60:02d}/mi",
+                    stride["pace"],
+                )
+                self.assertEqual(2, home.count(f'data-stride="{stride["number"]}"'))
+                for value in (stride["duration"], stride["distance"], stride["pace"]):
+                    self.assertIn(value, home)
 
     def test_product_pages_use_approved_positioning(self):
         studio = self.client.get(routes.PUBLISHED_PREFIX + "/studio").text

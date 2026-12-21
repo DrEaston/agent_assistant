@@ -17,6 +17,36 @@ router = APIRouter(prefix=PREFIX)
 published_router = APIRouter(prefix=PUBLISHED_PREFIX, include_in_schema=False)
 templates = ui.templates(Path(__file__).parent / "templates")
 
+
+def _pace_per_mile(seconds, miles):
+    pace_seconds = round(seconds / miles)
+    return f"{pace_seconds // 60}:{pace_seconds % 60:02d}/mi"
+
+
+_STRIDE_INPUTS = (
+    (20, 0.09, "M112 67 C118 54 129 45 143 42"),
+    (21, 0.09, "M164 47 C178 54 181 69 190 77"),
+    (19, 0.09, "M219 78 C235 76 250 75 263 82"),
+    (20, 0.10, "M290 103 C299 116 296 132 287 143"),
+    (19, 0.10, "M258 160 C241 166 221 160 207 155"),
+    (18, 0.10, "M174 157 C155 161 136 170 119 174"),
+)
+
+TRAINER_DEMO = {
+    "title": "Easy Run + 6 Strides",
+    "distance": "5.31",
+    "time": "44:36",
+    "pace": "8:24/mi",
+    "speed_points": 168,
+    "route_path": "M68 180 C62 132 92 123 81 82 S127 20 171 43 S165 89 213 80 S293 72 294 120 S244 167 199 153 S129 181 68 180",
+    "strides": tuple(
+        {"number": number, "seconds": seconds, "duration": f"0:{seconds:02d}",
+         "miles": miles, "distance": f"{miles:.2f} mi", "pace": _pace_per_mile(seconds, miles),
+         "route_path": route_path}
+        for number, (seconds, miles, route_path) in enumerate(_STRIDE_INPUTS, 1)
+    ),
+}
+
 PAGES = {
     "home": {"title": "Your life, connected.", "kicker": "Deeter", "lead": "One place to plan, train, cook, and build — with the context your AI needs to pick up where you left off.", "features": (
         ("Kitchen", "Save the recipes you actually cook, turn a meal plan into a shopping list, and share a favorite recipe with the people you choose.", "kitchen"),
@@ -64,7 +94,7 @@ def published_target(host, path, method="GET", authenticated=False):
 def _response(request, page, preview=True):
     body = templates.get_template("public_site.html").render(
         request=request, page=page, content=PAGES[page], prefix=PREFIX if preview else "",
-        noindex=NOINDEX if preview else None, preview=preview)
+        noindex=NOINDEX if preview else None, preview=preview, trainer_demo=TRAINER_DEMO)
     headers = {"X-Robots-Tag": NOINDEX} if preview else None
     return HTMLResponse(body, headers=headers)
 
