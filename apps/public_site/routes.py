@@ -18,10 +18,11 @@ published_router = APIRouter(prefix=PUBLISHED_PREFIX, include_in_schema=False)
 templates = ui.templates(Path(__file__).parent / "templates")
 
 PAGES = {
-    "home": {"title": "Deeter", "kicker": "A personal assistant for everyday life", "lead": "A personal assistant that keeps everyday work, meals, training, and decisions in one place.", "features": (
-        ("Kitchen", "Plan meals, keep recipes, and turn the week into a practical shopping list.", "kitchen"),
-        ("Trainer", "Understand the work inside each run and build training around the athlete.", "trainer"),
-        ("Studio", "Turn a problem or idea into a traceable plan and a tested change.", "studio"),)},
+    "home": {"title": "All the deets. One place to put them.", "kicker": "Deeter", "lead": "Deeter keeps your recipes, training, and projects organized, and gives AI a shared place to help you plan, follow through, and pick up where you left off.", "features": (
+        ("Kitchen", "Save the recipes you actually cook, turn a meal plan into a shopping list, and share a favorite recipe with the people you choose.", "kitchen"),
+        ("Studio", "Give AI a list without losing track of it. See what is running, blocked, queued, and done across conversations.", "studio"),
+        ("Trainer", "See the work inside every run, from the whole effort down to each fast split, and follow progress over time.", "trainer"),),
+        "memory": ("Give AI a memory it can check", "Deeter keeps your saved preferences, project notes, and decisions together. Connected AI can check what you already decided, ground its answers in that context, and ask when something is missing. Less repeating yourself. Less guesswork.")},
     "kitchen": {"title": "Deeter Kitchen", "kicker": "Meals that make it to the table", "lead": "Keep household recipes, plan the week, and build shopping lists from what you actually intend to cook.", "features": (
         ("Recipes together", "Save recipes, organize cookbooks, and share selected recipes without exposing the household.", None),
         ("A usable week", "Put meals on the plan and carry their ingredients into one shopping list.", None),
@@ -32,10 +33,10 @@ PAGES = {
         ("Training over time", "Follow speed load, workout history, recovery context, shoes, and planned sessions.", None),
         ("Coach and athlete", "A coach can prescribe workouts while each athlete keeps an individual training view.", None),),
         "cta": ("Log in to Trainer", "/login?next=/apps/trainer"), "note": "New Trainer accounts are invitation-only."},
-    "studio": {"title": "Deeter Studio", "kicker": "Preview in development", "lead": "A proposed standalone way to report a problem, agree on a plan, and follow a tested change through completion.", "features": (
-        ("Start with the outcome", "Capture what should change and how someone will know it works.", None),
-        ("Keep decisions visible", "Plans, questions, progress, and verification stay attached to the work.", None),
-        ("Ship with evidence", "Code changes use tests, review, deployment checks, and a clear completion note.", None),),
+    "studio": {"title": "Deeter Studio", "kicker": "Preview in development", "lead": "Keep AI on track when a conversation has more requests than it can finish at once.", "features": (
+        ("Keep every request", "Studio records each request so the next one does not bury the last.", None),
+        ("Queue the work", "Work starts in the right order when an AI has room, with blockers and decisions kept visible.", None),
+        ("Pick up later", "See what is running, blocked, and done, with a record the next conversation can check.", None),),
         "note": "Standalone Studio is a private pilot in development and is not open for access."},
 }
 

@@ -79,6 +79,24 @@ class PublicSitePreviewTests(unittest.TestCase):
             for product in ("kitchen", "trainer", "studio"):
                 self.assertIn(f'href="/{product}"', response.text)
 
+    def test_home_has_accessible_synthetic_product_demos(self):
+        home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
+        self.assertEqual(home.count('<details class="landing-demo '), 3)
+        self.assertEqual(home.count("Synthetic demo"), 3)
+        self.assertIn("Community features are in development.", home)
+        self.assertIn("2 active · 3 queued", home)
+        self.assertIn('aria-label="Sprint splits"', home)
+        self.assertIn("All the deets. One place to put them.", home)
+        self.assertIn("Give AI a memory it can check", home)
+        for product in ("Kitchen", "Studio", "Trainer"):
+            self.assertIn(f"Explore {product}", home)
+
+    def test_product_pages_use_approved_positioning(self):
+        studio = self.client.get(routes.PUBLISHED_PREFIX + "/studio").text
+        self.assertIn("Keep AI on track", studio)
+        self.assertIn("records each request", studio)
+        self.assertIn("private pilot in development", studio)
+
     def test_live_app_dispatches_only_the_new_host_to_the_public_home(self):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
