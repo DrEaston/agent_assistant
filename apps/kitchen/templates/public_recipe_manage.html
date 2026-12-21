@@ -7,15 +7,15 @@
   <section class="card stack" aria-labelledby="cookbook-sharing-title">
     <div>
       <p class="priority-label">Cookbook sharing</p>
-      <h2 id="cookbook-sharing-title">Choose how unlisted links work</h2>
+      <h2 id="cookbook-sharing-title">Cookbook default</h2>
     </div>
-    <p>Unlisted links let anyone with the hard-to-guess address read the cook-facing recipe and download its PDF. They never include private notes, account details, or unapproved photos, and they are not listed or searchable.</p>
+    <p>Public recipes can be opened by anyone with their normal recipe link. They are not added to a directory or search indexing, and never include private notes, account details, or unapproved photos.</p>
     {% if share_state.disclosure_version < 1 %}
-      <p><strong>Your cookbook stays private until you choose.</strong> Choosing unlisted links does not publish recipes in bulk; each eligible recipe gets a link only when you open or share it.</p>
+      <p><strong>Your cookbook stays private until you choose.</strong> Choosing Public does not create links in bulk; each eligible recipe gets its link when you open or share it.</p>
     {% endif %}
     <form method="post" action="/apps/recipes/meals/{{ meal.id }}/public-share/cookbook-default" class="stack">
-      <label><input type="radio" name="choice" value="private" {% if share_state.cookbook_default == "private" %}checked{% endif %}> Keep my cookbook private by default</label>
-      <label><input type="radio" name="choice" value="unlisted" {% if share_state.cookbook_default == "unlisted" %}checked{% endif %}> Use unlisted links for eligible recipes</label>
+      <label><input type="radio" name="choice" value="private" {% if share_state.cookbook_default == "private" %}checked{% endif %}> Private</label>
+      <label><input type="radio" name="choice" value="public" {% if share_state.cookbook_default == "unlisted" %}checked{% endif %}> Public</label>
       <div><button type="submit">Save cookbook choice</button></div>
     </form>
   </section>
@@ -26,14 +26,14 @@
     <form method="post" action="/apps/recipes/meals/{{ meal.id }}/public-share/recipe-choice" class="stack">
       <input type="hidden" name="attribution" value="{{ attribution }}">
       <label><input type="radio" name="choice" value="default" {% if share_state.recipe_choice == "default" %}checked{% endif %}> Use cookbook default</label>
-      <label><input type="radio" name="choice" value="private" {% if share_state.recipe_choice == "private" %}checked{% endif %}> Keep this recipe private</label>
-      <label><input type="radio" name="choice" value="unlisted" {% if share_state.recipe_choice == "unlisted" %}checked{% endif %}> Share this recipe with an unlisted link</label>
+      <label><input type="radio" name="choice" value="private" {% if share_state.recipe_choice == "private" %}checked{% endif %}> Private</label>
+      <label><input type="radio" name="choice" value="public" {% if share_state.recipe_choice == "unlisted" %}checked{% endif %}> Public</label>
       <div><button type="submit">Save recipe choice</button></div>
     </form>
   </section>
 
   {% if public_url %}
-  {% call ui.banner("ok") %}<strong>Your unlisted link is ready.</strong> Copy or share this same address whenever you need it.{% endcall %}
+  {% call ui.banner("ok") %}<strong>This recipe is public.</strong> Copy or share this same address whenever you need it.{% endcall %}
   <section class="card stack gap-above" aria-labelledby="share-link-title">
     <h2 id="share-link-title">Share link</h2>
     <input id="public-recipe-url" value="{{ public_url }}" readonly aria-label="Public recipe link">
@@ -107,7 +107,7 @@
       </form>
       {% endif %}
     {% else %}
-      <p class="small muted">Choose unlisted sharing above to create this recipe's permanent link.</p>
+      <p class="small muted">Choose Public above to create this recipe's permanent link.</p>
     {% endif %}
   </section>
 </main>
