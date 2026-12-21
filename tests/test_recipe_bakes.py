@@ -1,0 +1,122 @@
+"""Studio #315 phase 1: recipe bake-post and image security contract."""
+
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+from apps.kitchen.bakes import BakeError, BakePosts
+from core.media.store import Blobs, MediaStore
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+def photo(color=(20, 100, 180), *, metadata=False):
+    output = io.BytesIO()
+    image = Image.new("RGB", (40, 30), color)
+    image.save(output, "JPEG", exif=b"private camera metadata" if metadata else b"")
+    return output.getvalue()
+
+
+class CookbookPolicy:
+    def can_view(self, kind, recipe_id, user_id=None):
+        return kind == "meal" and recipe_id == 74605 and user_id in {1, 2, 4}
+
+    def is_owner(self, kind, recipe_id, user_id=None):
+        return kind == "meal" and recipe_id == 74605 and user_id == 1
+
+
+class RecipeBakeContractTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "bakes.db"))
+        self.db.init()
+        self.media = MediaStore(self.db, Blobs(Path(self.tmp.name) / "media"))
+        self.bakes = BakePosts(self.db, CookbookPolicy(), self.media)
+        self.token = set_current_user_id(2)
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def kept(self, color=(20, 100, 180), metadata=False):
+        return self.media.add(photo(color, metadata=metadata), "My loaf", "you")
+
+    def test_private_is_default_and_public_requires_both_choices(self):
+        post = self.bakes.create("meal", 74605, self.kept()["id"], 2)
+        self.assertEqual(post["visibility"], "private")
+        self.assertEqual([], self.bakes.list_for_user("meal", 74605, 4))
+        with self.assertRaises(BakeError):
+            self.bakes.image(post["id"], 4)
+        self.assertEqual([post["id"]], [p["id"] for p in self.bakes.list_for_user("meal", 74605, 1)])
+        self.assertEqual([], self.bakes.list_public("meal", 74605, True))
+        self.bakes.edit(post["id"], 2, "First loaf", "public")
+        self.assertEqual([], self.bakes.list_public("meal", 74605, False))
+        self.assertEqual([post["id"]], [p["id"] for p in self.bakes.list_public("meal", 74605, True)])
+
+    def test_pending_cross_account_and_guessed_ids_are_denied(self):
+        pending = self.media.add(photo((1, 2, 3)), "Pending", "chatgpt")
+        with self.assertRaises(BakeError):
+            self.bakes.create("meal", 74605, pending["id"], 2)
+        other = set_current_user_id(1)
+        try:
+            owned_by_other = self.media.add(photo((3, 2, 1)), "Other", "you")
+        finally:
+            reset_current_user_id(other)
+        with self.assertRaises(BakeError):
+            self.bakes.create("meal", 74605, owned_by_other["id"], 2)
+        with self.assertRaises(BakeError):
+            self.bakes.image("bake-guessed", public_share_active=True)
+
+    def test_author_owner_and_unrelated_user_boundaries(self):
+        post = self.bakes.create("meal", 74605, self.kept()["id"], 2, "<script>x</script>")
+        self.assertEqual(post["caption"], "<script>x</script>")  # templates escape it; storage does not interpret it
+        with self.assertRaises(BakeError):
+            self.bakes.edit(post["id"], 1, "changed", "public")
+        with self.assertRaises(BakeError):
+            self.bakes.moderate(post["id"], 2)
+        with self.assertRaises(BakeError):
+            self.bakes.list_for_user("meal", 74605, 3)
+        self.bakes.moderate(post["id"], 1)
+        self.assertEqual([], self.bakes.list_public("meal", 74605, True))
+        with self.assertRaises(BakeError):
+            self.bakes.image(post["id"], 2)
+
+    def test_delete_releases_reference_and_duplicate_create_is_safe(self):
+        media = self.kept()
+        first = self.bakes.create("meal", 74605, media["id"], 2)
+        again = self.bakes.create("meal", 74605, media["id"], 2)
+        self.assertEqual(first["id"], again["id"])
+        count = self.db.connect().execute("SELECT COUNT(*) FROM media_references").fetchone()[0]
+        self.assertEqual(count, 1)
+        with self.assertRaisesRegex(Exception, "still in use"):
+            self.media.discard(media["id"])
+        self.bakes.delete(first["id"], 2)
+        self.assertEqual(self.db.connect().execute("SELECT COUNT(*) FROM media_references").fetchone()[0], 0)
+        self.media.discard(media["id"])
+
+    def test_image_is_reauthorized_and_metadata_is_removed(self):
+        post = self.bakes.create("meal", 74605, self.kept(metadata=True)["id"], 2, visibility="public")
+        with self.assertRaises(BakeError):
+            self.bakes.image(post["id"])
+        data, mime = self.bakes.image(post["id"], public_share_active=True)
+        self.assertEqual(mime, "image/jpeg")
+        self.assertNotIn(b"private camera metadata", data)
+        self.bakes.edit(post["id"], 2, "", "private")
+        with self.assertRaises(BakeError):
+            self.bakes.image(post["id"], public_share_active=True)
+
+    def test_only_owner_can_select_header_and_removal_clears_it(self):
+        post = self.bakes.create("meal", 74605, self.kept()["id"], 2)
+        with self.assertRaises(BakeError):
+            self.bakes.select_header(post["id"], 2)
+        self.bakes.select_header(post["id"], 1)
+        self.bakes.moderate(post["id"], 1)
+        self.assertEqual(self.db.connect().execute("SELECT COUNT(*) FROM recipe_bake_headers").fetchone()[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

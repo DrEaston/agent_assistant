@@ -21,6 +21,8 @@ from database import get_current_user_id
 MAX_BYTES = 25 * 1024 * 1024
 MAX_VIDEO_BYTES = 30 * 1024 * 1024  # Cloud Run takes uploads up to 32 MB; an 8-second Firefly clip is ~5-15 MB
 MAX_PIXELS = 40_000_000
+RECIPE_PHOTO_MAX_BYTES = 12 * 1024 * 1024
+RECIPE_PHOTO_MAX_PIXELS = 24_000_000
 WAIT_DAYS = 7
 FORMATS = {"PNG": ("png", "image/png"), "WEBP": ("webp", "image/webp"), "JPEG": ("jpg", "image/jpeg"),
            "GIF": ("gif", "image/gif"), "MP4": ("mp4", "video/mp4"), "MOV": ("mov", "video/quicktime")}
@@ -49,6 +51,13 @@ CREATE TABLE IF NOT EXISTS media_items (
     decided_at REAL
 );
 CREATE INDEX IF NOT EXISTS media_items_user ON media_items (user_id, status);
+CREATE TABLE IF NOT EXISTS media_references (
+    media_id TEXT NOT NULL REFERENCES media_items(id),
+    reference_type TEXT NOT NULL,
+    reference_id TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (media_id, reference_type, reference_id)
+);
 """
 
 
@@ -113,6 +122,16 @@ def inspect(data):
         raise Invalid(f"Those {len(data)} bytes aren't a picture Dieter can read ({exc.__class__.__name__}).")
     ext, mime = FORMATS[fmt]
     return {"format": fmt, "ext": ext, "mime": mime, "width": width, "height": height, "has_alpha": bool(alpha)}
+
+
+def inspect_recipe_photo(data):
+    """Validate the deliberately smaller, still-image-only recipe upload surface."""
+    info = inspect(data)
+    if info["format"] in VIDEOS or info["format"] == "GIF":
+        raise Invalid("Recipe bake photos must be a still JPEG, PNG or WebP image.")
+    if len(data) > RECIPE_PHOTO_MAX_BYTES or info["width"] * info["height"] > RECIPE_PHOTO_MAX_PIXELS:
+        raise Invalid("That recipe photo is too large (12 MB or 24 megapixels maximum).")
+    return info
 
 
 class Blobs:
@@ -241,6 +260,58 @@ class MediaStore:
             raise Invalid("Dieter has the record of that picture but can't find the file.")
         return data, FORMATS.get(row["format"], ("", "application/octet-stream"))[1]
 
+    def kept_picture(self, item_id, user_id=None):
+        """Return a kept still owned by user_id, without exposing its blob key."""
+        user_id = self._user() if user_id is None else user_id
+        row = self._conn().execute(
+            "SELECT * FROM media_items WHERE id=? AND user_id=? AND status='kept'",
+            [str(item_id or ""), user_id],
+        ).fetchone()
+        if not row or row["format"] in VIDEOS:
+            raise Invalid("Only one of your kept pictures can be used here.")
+        return self._out(row)
+
+    def retain(self, item_id, reference_type, reference_id, user_id=None):
+        """Idempotently retain a kept owned picture for an app-defined relationship."""
+        item = self.kept_picture(item_id, user_id)
+        kind = " ".join(str(reference_type or "").split())[:60]
+        ref = " ".join(str(reference_id or "").split())[:120]
+        if not kind or not ref:
+            raise Invalid("A media reference needs a type and identifier.")
+        cursor = self._conn().execute(
+            "INSERT OR IGNORE INTO media_references(media_id,reference_type,reference_id,created_at) VALUES(?,?,?,?)",
+            [item["id"], kind, ref, time.time()],
+        )
+        self.db._commit()
+        return bool(cursor.rowcount)
+
+    def release(self, item_id, reference_type, reference_id):
+        cursor = self._conn().execute(
+            "DELETE FROM media_references WHERE media_id=? AND reference_type=? AND reference_id=?",
+            [str(item_id or ""), str(reference_type or ""), str(reference_id or "")],
+        )
+        self.db._commit()
+        return bool(cursor.rowcount)
+
+    def sanitized(self, item_id):
+        """Return re-encoded image bytes with metadata removed; caller supplies authorization."""
+        from PIL import Image, ImageOps
+
+        row = self._conn().execute("SELECT * FROM media_items WHERE id=? AND status='kept'", [item_id]).fetchone()
+        if not row or row["format"] in VIDEOS:
+            raise Invalid("That kept picture is unavailable.")
+        data = self.blobs.get(self._key(row))
+        if data is None:
+            raise Invalid("Dieter has the picture record but can't find the file.")
+        output = io.BytesIO()
+        with Image.open(io.BytesIO(data)) as image:
+            image = ImageOps.exif_transpose(image)
+            if image.mode in ("RGBA", "LA"):
+                image.save(output, "PNG", optimize=True)
+                return output.getvalue(), "image/png"
+            image.convert("RGB").save(output, "JPEG", quality=88, optimize=True)
+        return output.getvalue(), "image/jpeg"
+
     def made_from(self, item_id):
         """Pictures made from this one (their source names it): what came out of a Firefly video."""
         rows = self._conn().execute("SELECT * FROM media_items WHERE user_id = ? AND status != 'discarded' AND id != ? "
@@ -276,6 +347,8 @@ class MediaStore:
         row = self._row(item_id)
         if row["status"] == "discarded":
             raise Invalid("That picture was already discarded.")
+        if self._conn().execute("SELECT 1 FROM media_references WHERE media_id=? LIMIT 1", [row["id"]]).fetchone():
+            raise Invalid("That picture is still in use. Remove it from the linked feature first.")
         self._drop(row)
 
     def set_social_approval(self, item_id, approved):

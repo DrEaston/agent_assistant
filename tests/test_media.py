@@ -18,7 +18,7 @@ from PIL import Image
 from core.connector import oauth
 from core.connector.tools import ToolError
 from core.media import connector, fetch
-from core.media.store import Blobs, Invalid, MediaStore, inspect
+from core.media.store import Blobs, Invalid, MediaStore, inspect, inspect_recipe_photo
 from database import Database, reset_current_user_id, set_current_user_id
 
 
@@ -132,6 +132,15 @@ class MediaStoreTests(unittest.TestCase):
             self.store.add(picture(), "", "chatgpt")
         with self.assertRaises(Invalid):
             self.store.add(picture(), "x", "someone")
+
+    def test_recipe_photo_contract_rejects_animation_and_oversized_pixels(self):
+        animated = io.BytesIO()
+        frames = [Image.new("RGB", (2, 2), (n, 0, 0)) for n in (1, 2)]
+        frames[0].save(animated, "GIF", save_all=True, append_images=frames[1:])
+        with self.assertRaises(Invalid):
+            inspect_recipe_photo(animated.getvalue())
+        with self.assertRaises(Invalid):
+            inspect_recipe_photo(picture(size=(5000, 5000)))
 
     def test_other_people_dont_see_my_pictures(self):
         item = self.store.add(picture(), "Dragon", "chatgpt")
