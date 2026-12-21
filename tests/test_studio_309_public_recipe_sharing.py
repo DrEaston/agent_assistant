@@ -13,6 +13,7 @@ from PIL import Image
 
 from apps.kitchen.bakes import BakePosts
 from apps.kitchen.cookbooks import CookbookStore
+from apps.kitchen.community import RecipeCommunity
 from apps.kitchen.public_sharing import PublicRecipeShares
 from core.media.store import Blobs, MediaStore
 from database import Database, reset_current_user_id, set_current_user_id
@@ -257,6 +258,44 @@ class Studio309PublicRecipeSharingTests(unittest.TestCase):
                          "Cook: 1 hour", "500 g flour", "10 g salt", "Fold the synthetic dough"):
             self.assertIn(expected, text)
         self.assertNotIn("Never publish this note", text)
+
+    def test_public_page_projects_only_published_community_content_and_pdf_stays_recipe_only(self):
+        import api
+
+        with AsUser(self.owner):
+            self.db.share_recipe("meal", self.recipe_id, self.recipient, "view")
+            token = self.shares.publish(self.recipe_id, "Synthetic Baker")
+        books = CookbookStore(self.db); books.sync()
+        community = RecipeCommunity(self.db, books)
+        tip = community.create_tip("meal", self.recipe_id, "Use <cold> water", self.owner)
+        private_tip = community.create_tip("meal", self.recipe_id, "Private owner note", self.owner)
+        proposal = community.create_proposal(
+            "meal", self.recipe_id, "instructions_text", "Bake it twice", "A <crisper> crust", self.recipient
+        )
+        community.set_tip_visibility(tip["id"], "public", self.owner)
+        community.publish_proposal(proposal["id"], "public", self.recipient)
+        community.react(proposal["id"], self.owner, endorsed=True, helped=True)
+        community.add_reply("proposal", proposal["id"], "Thanks <cook>", self.owner)
+
+        client = TestClient(api.app, follow_redirects=False)
+        with patch.object(api, "db", self.db):
+            page = client.get(f"/recipes/shared/{token}")
+            pdf = client.get(f"/recipes/shared/{token}.pdf")
+            community.set_tip_visibility(tip["id"], "private", self.owner)
+            community.moderate("proposal", proposal["id"], self.owner)
+            updated = client.get(f"/recipes/shared/{token}")
+
+        self.assertIn("Tips from the recipe author", page.text)
+        self.assertIn("Use &lt;cold&gt; water", page.text)
+        self.assertIn("Community improvements", page.text)
+        self.assertIn("A &lt;crisper&gt; crust", page.text)
+        self.assertIn("1 support · 1 tried · 1 helped", page.text)
+        self.assertIn("Thanks &lt;cook&gt;", page.text)
+        self.assertNotIn("Private owner note", page.text)
+        self.assertNotIn(b"Community improvements", pdf.content)
+        self.assertNotIn("Tips from the recipe author", updated.text)
+        self.assertNotIn("Community improvements", updated.text)
+        self.assertEqual("noindex, nofollow, noarchive", page.headers["x-robots-tag"])
 
     def test_public_pdf_escapes_markup_and_fails_after_replace_or_revoke(self):
         import api

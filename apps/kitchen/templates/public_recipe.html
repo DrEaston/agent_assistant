@@ -32,6 +32,29 @@
       <h2 id="steps-title">Steps</h2>
       <ol class="recipe-steps-list">{% for line in recipe.instructions.splitlines() if line.strip() %}<li>{{ line }}</li>{% endfor %}</ol>
     </section>
+    {% if community.tips %}
+    <section aria-labelledby="author-tips-title">
+      <h2 id="author-tips-title">Tips from the recipe author</h2>
+      <ul>{% for tip in community.tips %}<li>{{ tip.text }}</li>{% endfor %}</ul>
+    </section>
+    {% endif %}
+    {% if community.proposals %}
+    <section aria-labelledby="community-title">
+      <h2 id="community-title">Community improvements</h2>
+      {% for proposal in community.proposals %}
+      <article id="{{ proposal.id }}" class="card">
+        <p class="priority-label">{{ proposal.status|capitalize }} · {{ proposal.attribution }}</p>
+        <h3>{{ proposal.field_label }}</h3>
+        <p>{{ proposal.reason }}</p>
+        <p><strong>Suggested change</strong></p>
+        <p class="preserve-lines">{{ proposal.after_text }}</p>
+        <p class="muted">{{ proposal.counts.support }} support · {{ proposal.counts.tried }} tried · {{ proposal.counts.helped }} helped</p>
+        {% if proposal.bake %}<figure><img class="recipe-hero" src="{{ proposal.bake.image_url }}" alt="{{ proposal.bake.caption or 'A result attached to this improvement' }}" loading="lazy" decoding="async">{% if proposal.bake.caption %}<figcaption>{{ proposal.bake.caption }}</figcaption>{% endif %}</figure>{% endif %}
+        {% if proposal.replies %}<div><h4>Replies</h4>{% for reply in proposal.replies %}<p><strong>{{ reply.attribution }}:</strong> {{ reply.text }}</p>{% endfor %}</div>{% endif %}
+      </article>
+      {% endfor %}
+    </section>
+    {% endif %}
     {% if bake_posts %}
     <section aria-labelledby="bakes-title">
       <h2 id="bakes-title">Made from this recipe</h2>
