@@ -127,6 +127,44 @@ class PageRenderTests(unittest.TestCase):
         self.assertNotIn("Item 5", html)
         self.assertIn("See all 7", html)
 
+    def test_today_personal_priorities_link_to_canonical_work(self):
+        personal = today.personal_priorities(
+            campaigns=[{"id": 1, "title": "Porsche systems", "skills": [
+                {"id": 11, "title": "Safe measurement", "available": True, "quest": {"id": 3},
+                 "mastery": 1, "target_mastery": 2, "xp": 5},
+                {"id": 12, "title": "Locked work", "available": False, "quest": {"id": 4},
+                 "mastery": 0, "target_mastery": 2, "xp": 0},
+            ]}],
+            projects=[
+                {"id": 24, "name": "AI lab", "next": "Choose the first evaluation", "waiting_on": "nobody",
+                 "url": "/projects/24", "actions": [{"id": 241}]},
+                {"id": 23, "name": "Porsche", "next": "Agent is researching", "waiting_on": "claude",
+                 "url": "/projects/23"},
+            ],
+        )
+        html = today.render(user_name="Curtis", now=datetime(2026, 12, 20, 9), personal=personal).body.decode()
+        self.assertIn('/apps/academy/1/quest/11', html)
+        self.assertIn("Mastery 1 of 2 · 5 XP", html)
+        self.assertIn("Choose the first evaluation", html)
+        self.assertIn('/projects/24/actions/241', html)
+        self.assertNotIn("Agent is researching", html)
+
+    def test_personal_priorities_put_actionable_projects_before_waiting_questions(self):
+        result = today.personal_priorities(projects=[
+            {"id": 1, "name": "Waiting", "waiting_on": "you", "waiting_note": "Choose a direction"},
+            {"id": 2, "name": "Ready", "waiting_on": "nobody", "next": "Run the experiment"},
+            {"id": 3, "name": "Agent work", "waiting_on": "claude", "next": "Write the report"},
+        ])
+        self.assertEqual([p["project"] for p in result["projects"]], ["Ready", "Waiting"])
+
+    def test_today_explains_empty_personal_state_and_keeps_morning_review_separate(self):
+        html = today.render(user_name="Curtis", now=datetime(2026, 12, 20, 9),
+                            morning={"ready": True, "changes": 2, "decisions": 1}).body.decode()
+        self.assertIn("No reviewed quest is ready", html)
+        self.assertIn("Agent work stays off this list", html)
+        self.assertIn('/apps/issues/morning', html)
+        self.assertIn("Morning review ready", html)
+
 
 class TodayHelperTests(unittest.TestCase):
     def test_thanksgiving_card_counts_down_then_disappears(self):

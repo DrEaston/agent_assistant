@@ -14,6 +14,46 @@
     <a class="glance-pill" href="/apps/issues/now"><strong>Live</strong> Studio</a>
   </section>
 
+  <section aria-label="Your next move">
+    <div class="section-head">
+      <h2 class="section-title">Your next move</h2>
+      <a href="/apps/assistant/projects">All projects</a>
+    </div>
+    <div class="card flush">
+      {% for lesson in personal.learning %}
+      <a class="link-row" href="{{ lesson.url }}">
+        <span class="label-stack grow">
+          <span class="small muted">Continue learning · {{ lesson.campaign }}</span>
+          <span class="title">{{ lesson.title }}</span>
+          <span class="small muted">Mastery {{ lesson.mastery }} of {{ lesson.target }} · {{ lesson.xp }} XP</span>
+        </span>
+        <span class="chev" aria-hidden="true">›</span>
+      </a>
+      {% else %}
+      <a class="link-row" href="/apps/academy">
+        <span class="label-stack grow"><span class="small muted">Learning</span>
+          <span class="title">No reviewed quest is ready</span>
+          <span class="small muted">Open Academy to see what is being prepared or blocked.</span></span>
+        <span class="chev" aria-hidden="true">›</span>
+      </a>
+      {% endfor %}
+      {% for project in personal.projects %}
+      <a class="link-row" href="{{ project.url }}">
+        <span class="label-stack grow"><span class="small muted">Project · {{ project.project }}</span>
+          <span class="title">{{ project.title }}</span></span>
+        <span class="chev" aria-hidden="true">›</span>
+      </a>
+      {% else %}
+      <a class="link-row" href="/apps/assistant/projects">
+        <span class="label-stack grow"><span class="small muted">Projects</span>
+          <span class="title">No personal project step is ready</span>
+          <span class="small muted">Agent work stays off this list.</span></span>
+        <span class="chev" aria-hidden="true">›</span>
+      </a>
+      {% endfor %}
+    </div>
+  </section>
+
   {% if morning %}
   <section aria-label="Morning review">
     <a class="card list-row" href="/apps/issues/morning"><span class="grow"><span class="kicker">Morning review ready</span><span class="title">{{ morning.changes }} overnight change{{ "s" if morning.changes != 1 }}{% if morning.decisions %} · {{ morning.decisions }} decision{{ "s" if morning.decisions != 1 }}{% endif %}</span></span><span class="chev" aria-hidden="true">›</span></a>
