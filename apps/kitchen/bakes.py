@@ -105,6 +105,27 @@ class BakePosts:
         owner = self.cookbooks.is_owner(recipe_kind, recipe_id, user_id)
         return [self._out(row) for row in rows if row["visibility"] == "public" or owner or row["author_user_id"] == user_id]
 
+    def gallery_for_user(self, recipe_kind, recipe_id, user_id):
+        """Visible posts plus only the controls the current cook is allowed to use."""
+        posts = self.list_for_user(recipe_kind, recipe_id, user_id)
+        owner = self.cookbooks.is_owner(recipe_kind, recipe_id, user_id)
+        header = self._conn().execute(
+            "SELECT post_id FROM recipe_bake_headers WHERE recipe_kind=? AND recipe_id=?",
+            [recipe_kind, recipe_id],
+        ).fetchone()
+        selected = header["post_id"] if header else None
+        return [dict(
+            post,
+            is_author=post["author_user_id"] == user_id,
+            can_moderate=owner and post["author_user_id"] != user_id,
+            can_select_header=owner,
+            is_header=post["id"] == selected,
+        ) for post in posts]
+
+    def header_for_user(self, recipe_kind, recipe_id, user_id):
+        """The selected post only when it is still visible to this signed-in cook."""
+        return next((post for post in self.gallery_for_user(recipe_kind, recipe_id, user_id) if post["is_header"]), None)
+
     def list_public(self, recipe_kind, recipe_id, public_share_active):
         if not public_share_active:
             return []

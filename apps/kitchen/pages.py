@@ -170,7 +170,8 @@ def steps(instructions_text):
 
 
 def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pending_cards=(),
-                restored=False, lineage=None, cooking_note="", note_history=()):
+                restored=False, lineage=None, cooking_note="", note_history=(), bake_posts=(),
+                bake_header=None, bake_error="", bake_done=""):
     """sections: [(heading or None, [ingredient lines])]."""
     groups, pantry, has_servings = [], [], False
     for heading, lines in sections:
@@ -187,7 +188,9 @@ def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pen
         groups=groups,
         pantry=pantry,
         has_servings=has_servings,
-        image_url=recipe_image_url(meal),
+        image_url=bake_header["image_url"] if bake_header else recipe_image_url(meal),
+        image_alt=(bake_header.get("caption") or f"A finished {meal.get('display_title') or meal.get('title') or 'recipe'}")
+        if bake_header else "",
         quick_stats=recipe_stats(meal, has_servings),
         steps=step_list,
         plan_item=plan_item,
@@ -198,6 +201,10 @@ def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pen
         lineage=lineage,
         cooking_note=cooking_note,
         note_history=list(note_history),
+        bake_posts=list(bake_posts),
+        bake_header=bake_header,
+        bake_error=bake_error,
+        bake_done=bake_done,
         page_url=f"/apps/recipes/meals/{meal['id']}",
         current="/apps/recipes/library",
     )

@@ -40,6 +40,30 @@ class RecipeParsingTests(unittest.TestCase):
 
 
 class PageRenderTests(unittest.TestCase):
+    def test_signed_in_bake_gallery_has_accessible_header_and_scoped_controls(self):
+        meal = {"id": 7, "display_title": "Sourdough", "display_instructions_text": ""}
+        author_post = {
+            "id": "bake-author", "image_url": "/kitchen/bakes/bake-author/image", "caption": "First loaf",
+            "visibility": "private", "is_author": True, "can_moderate": False,
+            "can_select_header": False, "is_header": False,
+        }
+        owner_post = dict(author_post, id="bake-header", image_url="/kitchen/bakes/bake-header/image",
+                          caption="Golden sourdough", visibility="public", is_author=False,
+                          can_moderate=True, can_select_header=True, is_header=True)
+        html = pages.recipe_page(
+            meal=meal, sections=[], bake_posts=[author_post, owner_post], bake_header=owner_post
+        ).body.decode()
+
+        self.assertIn('alt="Golden sourdough"', html)
+        self.assertIn('enctype="multipart/form-data"', html)
+        self.assertIn("Post your bake", html)
+        self.assertIn("It stays private unless you choose", html)
+        self.assertIn("/bake-author/edit", html)
+        self.assertIn("/bake-author/delete", html)
+        self.assertIn("/bake-header/moderate", html)
+        self.assertNotIn("author_user_id", html)
+        self.assertNotIn("media_id", html)
+
     def test_recipe_page_has_servings_switch_and_cook_mode(self):
         meal = {"id": 7, "display_title": "Butter chicken", "display_instructions_text": "1. Cook rice, 15 min"}
         html = pages.recipe_page(meal=meal, sections=[(None, ["Rice (3/4 cup | 1 1/2 cups)"])]).body.decode()
