@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -10,12 +10,13 @@ from fastapi.templating import Jinja2Templates
 from .adapters import RecordingAdapters
 from .store import DemoStore, initialize, seed
 from .policy import WorkspaceContext
+from .auth import PilotAuth
 
 PACKAGE = Path(__file__).parent
 
 
 def create_app(database_path: str | Path, workspace_id: int = 1, seed_demo: bool = False,
-               actor_id: str = "sample-owner") -> FastAPI:
+               actor_id: str = "sample-owner", auth: PilotAuth | None = None) -> FastAPI:
     """Compose only local Studio routes, bound to exactly one workspace."""
     database_path = Path(database_path)
     if seed_demo:
@@ -28,7 +29,48 @@ def create_app(database_path: str | Path, workspace_id: int = 1, seed_demo: bool
     app = FastAPI(title="Standalone Studio demo", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store
     app.state.adapters = adapters
+    app.state.auth = auth
     app.mount("/assets", StaticFiles(directory=str(PACKAGE / "assets")), name="assets")
+
+    if auth:
+        @app.middleware("http")
+        async def pilot_authentication(request: Request, call_next):
+            public = request.url.path in {"/health", "/login"} or request.url.path.startswith("/assets/")
+            operator = request.url.path.startswith("/operator/")
+            if operator:
+                token = request.headers.get("authorization", "").removeprefix("Bearer ")
+                if not auth.operator_valid(token):
+                    return HTMLResponse("Not found", status_code=404)
+            elif not public and not auth.session_valid(request.cookies.get("studio_session")):
+                return RedirectResponse("/login", status_code=303)
+            return await call_next(request)
+
+        @app.get("/login", response_class=HTMLResponse)
+        def login_page(request: Request):
+            return templates.TemplateResponse(request=request, name="login.html", context={"error": False})
+
+        @app.post("/login")
+        def login(request: Request, password: str = Form(...)):
+            client = request.client.host if request.client else "unknown"
+            token = auth.login(password, client)
+            if not token:
+                return templates.TemplateResponse(request=request, name="login.html",
+                                                  context={"error": True}, status_code=401)
+            response = RedirectResponse("/now", status_code=303)
+            response.set_cookie("studio_session", token, httponly=True, secure=True,
+                                samesite="strict", max_age=auth.session_seconds)
+            return response
+
+        @app.post("/logout")
+        def logout():
+            response = RedirectResponse("/login", status_code=303)
+            response.delete_cookie("studio_session")
+            return response
+
+        @app.get("/operator/health")
+        def operator_health():
+            return {"status": "stopped" if auth.emergency_stopped else "ready",
+                    "profile": "studio-pilot", "external_actions": "disabled"}
 
     def page(request: Request, name: str, **context) -> HTMLResponse:
         return templates.TemplateResponse(request=request, name=name, context={

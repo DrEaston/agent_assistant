@@ -14,8 +14,11 @@ The repository proves the local boundary in four layers:
 | Repository runner | `apps/studio_demo/runner.py`, `tests/test_studio_311_byo_repo_runner.py` | A signed, one-time local job is constrained to one canonical disposable checkout and returns a reviewable diff. | Arbitrary agent execution, remote runners, GitHub access, or host sandboxing. |
 | Provider and budget | `apps/studio_demo/providers.py`, `tests/test_studio_311_provider_adapters.py` | Deterministic fake-provider usage is workspace-scoped and atomically budgeted. | Real-provider terms, secret storage, billing, or model behavior. |
 
-The current build is ready for security review, not for an external user. The local demo deliberately has no login
-boundary and must remain loopback-only.
+The optional local pilot profile now has a single-owner password boundary, short signed sessions, failed-login
+throttling, emergency-stop enforcement, and a separately authenticated, concealed operator health route. Verifiers
+and operator tokens are supplied at composition time; plaintext credentials are not stored in the repository or
+database. This is local security evidence, not permission to expose the service or invite a user.
+The current build is ready for security review, not for an external user.
 
 ## Threat model and required controls
 
