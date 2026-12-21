@@ -99,6 +99,17 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertIn('width="636" height="785"', home)
         self.assertIn('<div class="trainer-demo-grid" hidden>', home)
 
+    def test_home_product_demos_start_collapsed_with_visible_links(self):
+        home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
+        self.assertEqual(3, home.count('<details class="product-demo-details">'))
+        self.assertNotIn('<details class="product-demo-details" open', home)
+        for product in ("Kitchen", "Trainer", "Studio"):
+            self.assertIn(f"Show {product} demo", home)
+            self.assertIn(f"Hide {product} demo", home)
+            link = f'href="/{product.lower()}">Explore {product}'
+            self.assertIn(link, home)
+            self.assertLess(home.index(link), home.index(f"Show {product} demo"))
+
     def test_home_trainer_demo_uses_one_consistent_stride_workout(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         demo = routes.TRAINER_DEMO
