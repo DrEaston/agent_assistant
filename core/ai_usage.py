@@ -3,14 +3,19 @@ import contextvars
 import os
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from database import get_current_user_id
 
-DEFAULT_DAILY_LIMIT = 20
+DEFAULT_DAILY_LIMIT = 5
+DEFAULT_MONTHLY_LIMIT = 50
+DEFAULT_BETA_BUDGET_USD = 10
+DEFAULT_RESERVATION_MICRODOLLARS = 1_000_000
 LIMIT_MESSAGE = "You've used today's AI requests. Dieter will be ready for you again tomorrow."
 GLOBAL_LIMIT_MESSAGE = "Dieter's shared AI allowance is used for today. It'll be ready again tomorrow."
 GLOBAL_LIMIT_ENV = "DIETER_NON_OWNER_AI_DAILY_LIMIT"
+BETA_BUDGET_ENV = "DIETER_BETA_AI_MONTHLY_BUDGET_USD"
+RESERVATION_ENV = "DIETER_BETA_AI_RESERVATION_USD"
 PROVIDER_UNAVAILABLE_MESSAGE = ("AI assistance is temporarily unavailable. "
                                 "You can still create, edit, and share manually.")
 DIETER_TIME_ZONE = ZoneInfo("America/Phoenix")
@@ -37,6 +42,22 @@ def _conn():
     conn.execute("""CREATE TABLE IF NOT EXISTS ai_user_limits (
         user_id INTEGER PRIMARY KEY, daily_limit INTEGER NOT NULL DEFAULT 20,
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(user_id) REFERENCES users(id))""")
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(ai_user_limits)").fetchall()}
+    if "monthly_limit" not in columns:
+        conn.execute("ALTER TABLE ai_user_limits ADD COLUMN monthly_limit INTEGER NOT NULL DEFAULT 50")
+    if "enabled" not in columns:
+        conn.execute("ALTER TABLE ai_user_limits ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+    conn.execute("""CREATE TABLE IF NOT EXISTS ai_usage_reservations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, request_key TEXT UNIQUE,
+        user_id INTEGER NOT NULL, usage_date TEXT NOT NULL, usage_month TEXT NOT NULL,
+        reserved_microdollars INTEGER NOT NULL, settled_microdollars INTEGER,
+        state TEXT NOT NULL DEFAULT 'reserved', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        settled_at TEXT, FOREIGN KEY(user_id) REFERENCES users(id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS ai_usage_grants (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, period_kind TEXT NOT NULL,
+        period_key TEXT NOT NULL, amount INTEGER NOT NULL, idempotency_key TEXT NOT NULL UNIQUE,
+        granted_by INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(user_id) REFERENCES users(id))""")
     conn.execute("""CREATE TABLE IF NOT EXISTS ai_daily_denials (
         usage_date TEXT NOT NULL, user_id INTEGER NOT NULL, reason TEXT NOT NULL,
         denied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
@@ -46,6 +67,16 @@ def _conn():
 
 def _today():
     return datetime.now(DIETER_TIME_ZONE).date().isoformat()
+
+def _month(day=None):
+    return (day or _today())[:7]
+
+def _money_env(name, default):
+    try:
+        value = float((os.getenv(name) or str(default)).strip())
+    except ValueError:
+        return None
+    return int(round(value * 1_000_000)) if value >= 0 else None
 
 def _global_limit():
     raw = (os.getenv(GLOBAL_LIMIT_ENV) or "").strip()
@@ -69,30 +100,68 @@ def _metered_user(conn, user_id):
         "SELECT 1 FROM app_memberships WHERE user_id=? AND app='kitchen' AND status='active'", (user_id,)
     ).fetchone())
 
-def check():
+def _granted(conn, user_id, kind, key):
+    return conn.execute(
+        "SELECT COALESCE(SUM(amount),0) FROM ai_usage_grants WHERE user_id=? AND period_kind=? AND period_key=?",
+        (user_id, kind, key)).fetchone()[0]
+
+def _policy(conn, user_id):
+    row = conn.execute(
+        "SELECT COALESCE(l.daily_limit,?),COALESCE(l.monthly_limit,?),COALESCE(l.enabled,1) "
+        "FROM users x LEFT JOIN ai_user_limits l ON l.user_id=x.id WHERE x.id=?",
+        (DEFAULT_DAILY_LIMIT, DEFAULT_MONTHLY_LIMIT, user_id)).fetchone()
+    return tuple(row) if row else (DEFAULT_DAILY_LIMIT, DEFAULT_MONTHLY_LIMIT, 1)
+
+def check(idempotency_key=None):
     conn, user_id = _conn(), get_current_user_id()
     if conn is None or not _metered_user(conn, user_id): return
-    day = _today()
+    day, month = _today(), _month()
     # Database uses one process-wide SQLite connection. Serialize the whole
     # limit check and reservation so concurrent requests cannot both admit the
     # last available call (or overlap BEGIN statements on that connection).
     with _admission_lock:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT COALESCE(l.daily_limit,?), COALESCE(u.calls,0) FROM users x "
-            "LEFT JOIN ai_user_limits l ON l.user_id=x.id LEFT JOIN ai_daily_usage u "
-            "ON u.user_id=x.id AND u.usage_date=? WHERE x.id=?",
-            (DEFAULT_DAILY_LIMIT, day, user_id)).fetchone()
-        if row and row[1] >= row[0]: return _deny(conn, user_id, day, "user_limit", LIMIT_MESSAGE)
+        if idempotency_key:
+            prior = conn.execute("SELECT id,state FROM ai_usage_reservations WHERE request_key=?",
+                                 (idempotency_key,)).fetchone()
+            if prior:
+                _db._commit()
+                _admitted.set(prior[0] if prior[1] == "reserved" else None)
+                return
+        daily_limit, monthly_limit, enabled = _policy(conn, user_id)
+        if not enabled:
+            return _deny(conn, user_id, day, "disabled", "AI assistance is not enabled for this Kitchen account.")
+        daily_used = conn.execute("SELECT COALESCE(calls,0) FROM ai_daily_usage WHERE user_id=? AND usage_date=?",
+                                  (user_id, day)).fetchone()
+        daily_used = daily_used[0] if daily_used else 0
+        if daily_used >= daily_limit + _granted(conn, user_id, "day", day):
+            return _deny(conn, user_id, day, "user_limit", LIMIT_MESSAGE)
+        monthly_used = conn.execute(
+            "SELECT COALESCE(SUM(calls),0) FROM ai_daily_usage WHERE user_id=? AND substr(usage_date,1,7)=?",
+            (user_id, month)).fetchone()[0]
+        if monthly_used >= monthly_limit + _granted(conn, user_id, "month", month):
+            return _deny(conn, user_id, day, "monthly_limit", "You've used this month's AI requests. You can keep working manually until they reset.")
         global_limit = _global_limit()
         if global_limit is None: return _deny(conn, user_id, day, "global_limit_unconfigured", GLOBAL_LIMIT_MESSAGE)
         used = conn.execute("SELECT COALESCE(SUM(u.calls),0) FROM ai_daily_usage u JOIN users x ON x.id=u.user_id "
                             "WHERE u.usage_date=? AND x.role<>'admin'", (day,)).fetchone()[0]
         if used >= global_limit: return _deny(conn, user_id, day, "global_limit", GLOBAL_LIMIT_MESSAGE)
+        budget = _money_env(BETA_BUDGET_ENV, DEFAULT_BETA_BUDGET_USD)
+        reserve = _money_env(RESERVATION_ENV, DEFAULT_RESERVATION_MICRODOLLARS / 1_000_000)
+        if budget is None or reserve is None:
+            return _deny(conn, user_id, day, "budget_unconfigured", GLOBAL_LIMIT_MESSAGE)
+        spent = conn.execute(
+            "SELECT COALESCE(SUM(COALESCE(settled_microdollars,reserved_microdollars)),0) "
+            "FROM ai_usage_reservations WHERE usage_month=? AND state<>'released'", (month,)).fetchone()[0]
+        if spent + reserve > budget:
+            return _deny(conn, user_id, day, "budget_limit", "The shared beta AI budget is used for this month. You can keep working manually.")
         conn.execute("INSERT INTO ai_daily_usage(user_id,usage_date,calls) VALUES (?,?,1) "
                      "ON CONFLICT(user_id,usage_date) DO UPDATE SET calls=calls+1", (user_id, day))
+        cursor = conn.execute(
+            "INSERT INTO ai_usage_reservations(request_key,user_id,usage_date,usage_month,reserved_microdollars) "
+            "VALUES (?,?,?,?,?)", (idempotency_key, user_id, day, month, reserve))
         _db._commit()
-    _admitted.set((user_id, day))
+    _admitted.set(cursor.lastrowid)
 
 def _cost(provider, model, input_tokens, output_tokens):
     model, rates = (model or "").lower(), None
@@ -104,14 +173,19 @@ def record(provider, model, input_tokens=None, output_tokens=None):
     conn, user_id = _conn(), get_current_user_id()
     if conn is None or not _metered_user(conn, user_id): return
     day = _today()
-    reserved = _admitted.get() == (user_id, day)
+    reservation_id = _admitted.get()
+    reserved = reservation_id is not None
     _admitted.set(None)
+    cost = _cost(provider,model,input_tokens,output_tokens)
     conn.execute("INSERT INTO ai_daily_usage(user_id,usage_date,calls,input_tokens,output_tokens,estimated_cost_usd) "
         "VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,usage_date) DO UPDATE SET calls=calls+excluded.calls,"
         "input_tokens=input_tokens+excluded.input_tokens,output_tokens=output_tokens+excluded.output_tokens," 
         "estimated_cost_usd=estimated_cost_usd+excluded.estimated_cost_usd",
         (user_id,day,0 if reserved else 1,input_tokens or 0,output_tokens or 0,
-         _cost(provider,model,input_tokens,output_tokens)))
+         cost))
+    if reservation_id:
+        conn.execute("UPDATE ai_usage_reservations SET settled_microdollars=?,state='settled',settled_at=CURRENT_TIMESTAMP "
+                     "WHERE id=? AND user_id=? AND state='reserved'", (round(cost * 1_000_000), reservation_id, user_id))
     _db._commit()
     provider_succeeded(provider)
 
@@ -121,10 +195,13 @@ def release():
     if conn is None or not admitted:
         return False
     _admitted.set(None)
-    user_id, day = admitted
     with _admission_lock:
+        row = conn.execute("SELECT user_id,usage_date,state FROM ai_usage_reservations WHERE id=?", (admitted,)).fetchone()
+        if not row or row[2] != "reserved":
+            return False
+        conn.execute("UPDATE ai_usage_reservations SET state='released',settled_at=CURRENT_TIMESTAMP WHERE id=?", (admitted,))
         conn.execute("UPDATE ai_daily_usage SET calls=MAX(0,calls-1) WHERE user_id=? AND usage_date=?",
-                     (user_id, day))
+                     (row[0], row[1]))
         _db._commit()
     return True
 
@@ -212,11 +289,57 @@ def _admin_id(conn):
     row = conn.execute("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1").fetchone()
     return row[0] if row else None
 
-def set_limit(user_id, daily_limit):
+def set_limit(user_id, daily_limit, monthly_limit=None, enabled=None):
     conn, limit = _conn(), max(0, min(int(daily_limit), 1000))
+    current = _policy(conn, user_id)
+    monthly = current[1] if monthly_limit is None else max(0, min(int(monthly_limit), 10000))
+    active = current[2] if enabled is None else int(bool(enabled))
     conn.execute("INSERT INTO ai_user_limits(user_id,daily_limit) VALUES (?,?) ON CONFLICT(user_id) "
-                 "DO UPDATE SET daily_limit=excluded.daily_limit,updated_at=CURRENT_TIMESTAMP", (user_id,limit))
+                 "DO UPDATE SET daily_limit=excluded.daily_limit,monthly_limit=?,enabled=?,updated_at=CURRENT_TIMESTAMP",
+                 (user_id,limit,monthly,active))
+    conn.execute("UPDATE ai_user_limits SET monthly_limit=?,enabled=? WHERE user_id=?", (monthly,active,user_id))
     _db._commit()
+
+def grant(user_id, period_kind, amount, idempotency_key, granted_by=None, period_key=None):
+    """Add temporary requests to one current quota window; retries return the original grant."""
+    if period_kind not in ("day", "month"):
+        raise ValueError("period_kind must be day or month")
+    amount = max(1, min(int(amount), 1000))
+    key = period_key or (_today() if period_kind == "day" else _month())
+    conn = _conn()
+    with _admission_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute("SELECT amount FROM ai_usage_grants WHERE idempotency_key=?", (idempotency_key,)).fetchone()
+        if existing:
+            _db._commit()
+            return existing[0]
+        conn.execute("INSERT INTO ai_usage_grants(user_id,period_kind,period_key,amount,idempotency_key,granted_by) "
+                     "VALUES (?,?,?,?,?,?)", (user_id,period_kind,key,amount,idempotency_key,granted_by))
+        _db._commit()
+    return amount
+
+def status(user_id=None):
+    conn, user_id = _conn(), user_id or get_current_user_id()
+    if conn is None or not user_id:
+        return {}
+    day, month = _today(), _month()
+    daily_limit, monthly_limit, enabled = _policy(conn, user_id)
+    daily_used = conn.execute("SELECT COALESCE(calls,0) FROM ai_daily_usage WHERE user_id=? AND usage_date=?",
+                              (user_id,day)).fetchone()
+    daily_used = daily_used[0] if daily_used else 0
+    monthly_used = conn.execute("SELECT COALESCE(SUM(calls),0) FROM ai_daily_usage WHERE user_id=? AND substr(usage_date,1,7)=?",
+                                (user_id,month)).fetchone()[0]
+    dg, mg = _granted(conn,user_id,"day",day), _granted(conn,user_id,"month",month)
+    now = datetime.now(DIETER_TIME_ZONE)
+    tomorrow = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), DIETER_TIME_ZONE)
+    if now.month == 12:
+        next_month = datetime(now.year + 1, 1, 1, tzinfo=DIETER_TIME_ZONE)
+    else:
+        next_month = datetime(now.year, now.month + 1, 1, tzinfo=DIETER_TIME_ZONE)
+    return {"enabled":bool(enabled), "daily":{"used":daily_used,"limit":daily_limit,"granted":dg,
+            "remaining":max(0,daily_limit+dg-daily_used),"reset_at":tomorrow.isoformat()},
+            "monthly":{"used":monthly_used,"limit":monthly_limit,"granted":mg,
+            "remaining":max(0,monthly_limit+mg-monthly_used),"reset_at":next_month.isoformat()}}
 
 def admin_summary(days=14):
     conn = _conn()

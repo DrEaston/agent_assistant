@@ -1,0 +1,122 @@
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from core import ai_usage
+from core.invitations import Invitations
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+class Studio321BetaAIAllowanceTests(unittest.TestCase):
+    def setUp(self):
+        self.env = patch.dict(os.environ, {
+            ai_usage.GLOBAL_LIMIT_ENV: "1000",
+            ai_usage.BETA_BUDGET_ENV: "10",
+            ai_usage.RESERVATION_ENV: "1",
+        })
+        self.env.start()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Database(str(Path(self.tmp.name) / "test.db"))
+        self.db.init()
+        self.owner = self.db.create_user("owner@example.test", "Owner", "x", role="admin")
+        self.tester = self.db.create_user("tester@example.test", "Tester", "x")
+        invite = Invitations(self.db).create("kitchen", "tester@example.test", "Tester", self.owner)
+        Invitations(self.db).accept(invite["token"], "tester@example.test", self.tester)
+        ai_usage.configure(self.db)
+
+    def tearDown(self):
+        ai_usage.configure(None)
+        self.env.stop()
+        if self.db.conn:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def _as_tester(self, callback):
+        token = set_current_user_id(self.tester)
+        try:
+            return callback()
+        finally:
+            reset_current_user_id(token)
+
+    def test_defaults_status_monthly_cap_and_enabled_state(self):
+        initial = ai_usage.status(self.tester)
+        self.assertEqual((5, 50), (initial["daily"]["limit"], initial["monthly"]["limit"]))
+        ai_usage.set_limit(self.tester, 5, monthly_limit=1, enabled=True)
+        self._as_tester(lambda: ai_usage.check("first"))
+        with self.assertRaisesRegex(ai_usage.DailyAILimitReached, "month"):
+            self._as_tester(lambda: ai_usage.check("second"))
+        ai_usage.set_limit(self.tester, 5, monthly_limit=2, enabled=False)
+        with self.assertRaisesRegex(ai_usage.DailyAILimitReached, "not enabled"):
+            self._as_tester(lambda: ai_usage.check("third"))
+
+    def test_budget_reservations_are_atomic_idempotent_and_fail_closed(self):
+        ai_usage.set_limit(self.tester, 20, monthly_limit=20)
+        with patch.dict(os.environ, {ai_usage.BETA_BUDGET_ENV: "1", ai_usage.RESERVATION_ENV: "1"}):
+            barrier = threading.Barrier(3)
+            outcomes = []
+
+            def attempt(key):
+                token = set_current_user_id(self.tester)
+                try:
+                    barrier.wait()
+                    ai_usage.check(key)
+                    outcomes.append("admitted")
+                except ai_usage.DailyAILimitReached:
+                    outcomes.append("denied")
+                finally:
+                    reset_current_user_id(token)
+
+            threads = [threading.Thread(target=attempt, args=(key,)) for key in ("a", "b")]
+            for thread in threads:
+                thread.start()
+            barrier.wait()
+            for thread in threads:
+                thread.join()
+            self.assertCountEqual(["admitted", "denied"], outcomes)
+
+            # Replaying the admitted logical request creates no second charge or call.
+            admitted_key = self.db.connect().execute(
+                "SELECT request_key FROM ai_usage_reservations WHERE state='reserved'"
+            ).fetchone()[0]
+            self._as_tester(lambda: ai_usage.check(admitted_key))
+            self.assertEqual(1, self.db.connect().execute(
+                "SELECT COUNT(*) FROM ai_usage_reservations").fetchone()[0])
+
+    def test_settlement_release_grants_and_period_reset(self):
+        ai_usage.set_limit(self.tester, 1, monthly_limit=1)
+        self._as_tester(lambda: ai_usage.check("released"))
+        self.assertTrue(self._as_tester(ai_usage.release))
+        self._as_tester(lambda: ai_usage.check("settled"))
+        self._as_tester(lambda: ai_usage.record("anthropic", "claude-sonnet-5-5", 100, 10))
+        reservation = self.db.connect().execute(
+            "SELECT state,settled_microdollars FROM ai_usage_reservations WHERE request_key='settled'"
+        ).fetchone()
+        self.assertEqual("settled", reservation[0])
+        self.assertGreater(reservation[1], 0)
+
+        self.assertEqual(1, ai_usage.grant(self.tester, "day", 1, "grant-1", self.owner))
+        self.assertEqual(1, ai_usage.grant(self.tester, "day", 99, "grant-1", self.owner))
+        self.assertEqual(1, ai_usage.status(self.tester)["daily"]["remaining"])
+
+        with patch.object(ai_usage, "_today", return_value="2099-02-01"):
+            reset = ai_usage.status(self.tester)
+            self.assertEqual(0, reset["daily"]["used"])
+            self.assertEqual(0, reset["monthly"]["used"])
+
+    def test_owner_and_non_member_remain_outside_beta_budget(self):
+        outsider = self.db.create_user("outside@example.test", "Outside", "x")
+        for user_id in (self.owner, outsider):
+            token = set_current_user_id(user_id)
+            try:
+                ai_usage.check(f"outside-{user_id}")
+            finally:
+                reset_current_user_id(token)
+        self.assertEqual(0, self.db.connect().execute(
+            "SELECT COUNT(*) FROM ai_usage_reservations").fetchone()[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
