@@ -59,6 +59,20 @@ class PublicSharingMigrationTests(unittest.TestCase):
         self.assertIn("snapshot_updated_at", columns)
         self.assertEqual("Existing recipe", shares.lookup(token).title)
 
+    def test_signed_in_fork_read_upgrades_old_share_table_before_select(self):
+        conn = self.db.connect()
+        conn.executescript("""
+            CREATE TABLE recipe_public_shares (
+                recipe_id INTEGER PRIMARY KEY, owner_user_id INTEGER NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE, snapshot_json TEXT NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP, revoked_at TEXT
+            );
+        """)
+        shares = PublicRecipeShares(self.db, secret_key="synthetic-secret")
+        self.assertEqual([], shares.shared_forks(74606))
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(recipe_public_shares)")}
+        self.assertIn("encrypted_token", columns)
+
 
 if __name__ == "__main__":
     unittest.main()
