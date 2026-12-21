@@ -247,3 +247,45 @@ class CookbookStore:
         self.db._commit()
         return copy_id
 
+    def copy_shared_meal(self, meal_id, recipe, title="", user_id=None):
+        """Save only a public snapshot's allowlisted fields as a private owned fork."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None:
+            return None
+        source = self.owner("meal", meal_id)
+        if source is None:
+            return None
+        conn = self._conn()
+        parent = conn.execute(
+            """SELECT original_kind, original_id FROM recipe_cookbook_entries
+               WHERE recipe_kind = 'meal' AND recipe_id = ?""", (meal_id,),
+        ).fetchone()
+        original_kind = parent["original_kind"] if parent and parent["original_kind"] else "meal"
+        original_id = parent["original_id"] if parent and parent["original_id"] else meal_id
+        source_group_id = conn.execute(
+            "SELECT COALESCE(MIN(source_group_id), 0) - 1 FROM recipe_complete_meals"
+        ).fetchone()[0]
+        fork_title = str(title or "").strip()[:300] or f"{recipe.title} — my version"
+        cursor = conn.execute(
+            """INSERT INTO recipe_complete_meals
+               (source_group_id, source_kind, title, ingredients_text, instructions_text,
+                status, quality_notes_json, updated_at, user_id, visibility)
+               VALUES (?, 'saved', ?, ?, ?, 'ready', '[]', CURRENT_TIMESTAMP, ?, 'private')""",
+            (source_group_id, fork_title, recipe.ingredients, recipe.instructions, user_id),
+        )
+        copy_id = cursor.lastrowid
+        conn.execute(
+            """INSERT INTO recipe_cookbook_entries
+               (recipe_kind, recipe_id, owner_user_id, parent_kind, parent_id, original_kind, original_id)
+               VALUES ('meal', ?, ?, 'meal', ?, ?, ?)""",
+            (copy_id, user_id, meal_id, original_kind, original_id),
+        )
+        conn.execute(
+            """INSERT INTO recipe_change_log
+               (recipe_kind, recipe_id, summary, changed_fields_json, before_json, after_json, model, user_id)
+               VALUES ('meal', ?, 'Forked from a shared recipe', '["created_from"]', '{}', ?, 'dieter', ?)""",
+            (copy_id, '{"created_from": "meal:%s"}' % meal_id, user_id),
+        )
+        self.db._commit()
+        return copy_id
+

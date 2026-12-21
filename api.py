@@ -6787,19 +6787,24 @@ def kitchen_recipe_page(request: Request, meal_id: int):
     bakes = BakePosts(db, cookbook, media_connector.store())
     bakes.ensure_sourdough_setup()
     gallery = bakes.gallery_for_user("meal", meal_id, user_id)
+    shares = PublicRecipeShares(db)
+    lineage = cookbook.lineage("meal", meal_id)
+    if lineage and not lineage["parent_visible"]:
+        lineage["source_url"] = shares.source_url(lineage["parent_id"])
     return kitchen_pages.recipe_page(meal=meal, sections=sections, plan_item=plan_item,
                                      cooked=request.query_params.get("cooked") == "1",
                                      history=kitchen_recipe_changes.history(db, meal_id),
                                      pending_cards=kitchen_recipe_changes.pending_cards(db, meal_id),
                                      restored=request.query_params.get("restored") == "1",
-                                     lineage=cookbook.lineage("meal", meal_id),
+                                     lineage=lineage,
                                      cooking_note=cookbook.cooking_note("meal", meal_id),
                                      note_history=cookbook.cooking_note_history("meal", meal_id),
                                      bake_posts=gallery,
                                      bake_header=next((post for post in gallery if post["is_header"]), None),
                                      bake_error=request.query_params.get("bake_error", ""),
                                      bake_done=request.query_params.get("bake_done", ""),
-                                     related_recipes=bakes.related_for_user("meal", meal_id, user_id))
+                                     related_recipes=bakes.related_for_user("meal", meal_id, user_id),
+                                     forks=shares.shared_forks(meal_id))
 
 
 def _bake_back(meal_id, *, error="", done=""):
@@ -6994,7 +6999,30 @@ def public_recipe_page(token: str):
     bakes = BakePosts(db, CookbookStore(db), media_connector.store())
     gallery = bakes.public_gallery("meal", recipe_id, token)
     related = bakes.related_for_public("meal", recipe_id, PublicRecipeShares(db))
-    return kitchen_pages.public_recipe_page(snapshot, token, gallery, related)
+    return kitchen_pages.public_recipe_page(
+        snapshot, token, gallery, related, PublicRecipeShares(db).shared_forks(recipe_id)
+    )
+
+
+@app.get("/apps/recipes/fork/{token}")
+def fork_shared_recipe_page(token: str):
+    resolved = PublicRecipeShares(db).resolve(token)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    snapshot, _ = resolved
+    return kitchen_pages.recipe_fork_page(snapshot, token)
+
+
+@app.post("/apps/recipes/fork/{token}")
+def fork_shared_recipe(token: str, title: str = Form("")):
+    resolved = PublicRecipeShares(db).resolve(token)
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    snapshot, recipe_id = resolved
+    copy_id = CookbookStore(db).copy_shared_meal(recipe_id, snapshot, title)
+    if copy_id is None:
+        raise HTTPException(status_code=404, detail="Recipe not found")
+    return RedirectResponse(url=f"/apps/recipes/meals/{copy_id}/details", status_code=303)
 
 
 @app.get("/recipes/shared/{token}/bakes/{post_id}/image")
@@ -7046,6 +7074,10 @@ def recipe_meal_detail_page(request: Request, meal_id: int):
         meal.get("display_instructions_text") or "",
     )
     change_log = prepare_recipe_change_log(db.get_recipe_change_log("meal", meal_id))
+    shares = PublicRecipeShares(db)
+    lineage = CookbookStore(db).lineage("meal", meal_id)
+    if lineage and not lineage["parent_visible"]:
+        lineage["source_url"] = shares.source_url(lineage["parent_id"])
     context = recipe_app_page_context(request, recipe_app, {
         "meal": meal,
         "ingredient_sections": ingredient_sections,
@@ -7056,7 +7088,8 @@ def recipe_meal_detail_page(request: Request, meal_id: int):
         },
         "change_log": change_log,
         "recipe_shares": [dict(row) for row in db.get_recipe_shares("meal", meal_id)],
-        "lineage": CookbookStore(db).lineage("meal", meal_id),
+        "lineage": lineage,
+        "forks": shares.shared_forks(meal_id),
         "cooked_prompt": request.query_params.get("cooked") == "1",
     })
     template = jinja_env.get_template("recipe_meal_detail.html")
