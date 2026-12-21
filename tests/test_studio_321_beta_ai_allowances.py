@@ -1,12 +1,17 @@
 import os
+import asyncio
+import io
 import tempfile
 import threading
 import unittest
 import secrets
+import sys
+from types import SimpleNamespace
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 from fastapi.testclient import TestClient
+from starlette.datastructures import UploadFile
 
 from core import ai_usage
 from apps.kitchen import pages as kitchen_pages
@@ -109,6 +114,34 @@ class Studio321BetaAIAllowanceTests(unittest.TestCase):
             reset = ai_usage.status(self.tester)
             self.assertEqual(0, reset["daily"]["used"])
             self.assertEqual(0, reset["monthly"]["used"])
+
+    def test_unknown_model_cost_keeps_the_conservative_reservation(self):
+        self._as_tester(lambda: ai_usage.check("unknown-price", feature_key="voice_transcription"))
+        self._as_tester(lambda: ai_usage.record("openai", "audio-model-with-duration-pricing"))
+        row = self.db.connect().execute(
+            "SELECT reserved_microdollars,settled_microdollars,state,feature_key "
+            "FROM ai_usage_reservations WHERE request_key='unknown-price'"
+        ).fetchone()
+        self.assertEqual((1000000, 1000000, "settled", "voice_transcription"), tuple(row))
+
+    def test_voice_transcription_uses_the_shared_beta_meter(self):
+        import api
+
+        class FakeTranscriptions:
+            def create(self, **kwargs):
+                return SimpleNamespace(text="add eggs")
+
+        fake_openai = SimpleNamespace(OpenAI=lambda **kwargs: SimpleNamespace(
+            audio=SimpleNamespace(transcriptions=FakeTranscriptions())))
+        upload = UploadFile(io.BytesIO(b"audio"), filename="voice.webm")
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), \
+                patch.dict(sys.modules, {"openai": fake_openai}):
+            response = self._as_tester(lambda: asyncio.run(api.transcribe_upload(upload, "prompt")))
+        self.assertEqual("add eggs", response["text"])
+        reservation = self.db.connect().execute(
+            "SELECT state,feature_key,settled_microdollars FROM ai_usage_reservations"
+        ).fetchone()
+        self.assertEqual(("settled", "voice_transcription", 1000000), tuple(reservation))
 
     def test_owner_and_non_member_remain_outside_beta_budget(self):
         outsider = self.db.create_user("outside@example.test", "Outside", "x")

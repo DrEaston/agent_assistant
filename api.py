@@ -4708,6 +4708,7 @@ async def transcribe_upload(audio, prompt):
     api_key = os.getenv("OPENAI_API_KEY", "")
     if not api_key:
         raise HTTPException(status_code=503, detail="Voice transcription is not configured.")
+    ai_usage.check(feature_key="voice_transcription")
     suffix = Path(audio.filename or "").suffix or ".webm"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp_path = Path(tmp.name)
@@ -4722,6 +4723,9 @@ async def transcribe_upload(audio, prompt):
                 prompt=prompt,
             )
         text = getattr(transcript, "text", "") or ""
+        # Audio pricing is duration based, so the shared meter deliberately
+        # settles this at its conservative reservation instead of zero.
+        ai_usage.record("openai", OPENAI_TRANSCRIPTION_MODEL)
         return {"text": text.strip(), "model": OPENAI_TRANSCRIPTION_MODEL}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Could not transcribe audio: {exc}") from exc
