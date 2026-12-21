@@ -1,0 +1,24 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Sign up · Kitchen{% endblock %}
+{% block content %}
+{{ ui.page_header("Sign up for Kitchen", sub="Create a verified Kitchen-only account.") }}
+<main class="wrap wide"><section class="section auth-panel">
+  <p class="section-subtitle">Keep your own recipes, meal plans and shopping lists. Your email must be verified, then the Kitchen owner approves access.</p>
+  {% if error %}<p class="banner warn" role="alert">{{ error }}</p>{% endif %}
+  {% if sent %}
+    <h2>Check your email</h2>
+    <p>If the address can be registered, a verification link is on its way. It expires in 30 minutes.</p>
+    <p><a href="{{ return_to }}">Keep reading the recipe</a></p>
+  {% else %}
+  <form method="post" action="/kitchen/signup" class="stack">
+    <input type="hidden" name="return_to" value="{{ return_to }}">
+    <label>Name<input name="display_name" required maxlength="80" autocomplete="name"></label>
+    <label>Email<input type="email" name="email" required autocomplete="email"></label>
+    <label>Password<input type="password" name="password" required minlength="10" autocomplete="new-password"></label>
+    <button type="submit">Send verification email</button>
+  </form>
+  <p><a href="/login?next={{ return_to|urlencode }}">Already have an account? Log in</a></p>
+  {% endif %}
+</section></main>
+{% endblock %}

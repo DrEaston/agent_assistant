@@ -2,8 +2,8 @@
 
 Studio #318 replaces invite-only Kitchen registration with a self-service path from an ordinary unlisted public
 recipe. Anonymous readers keep the same `/recipes/shared/<token>` URL and can still read or download without an
-account. A reader may create a verified Kitchen-only account, sign in, and return to that recipe without an invitation
-or owner approval. Existing named invitation links continue to work.
+account. A reader may create a verified Kitchen-only account without an invitation; verified requests stay pending
+until Curtis explicitly approves or declines them. Existing named invitation links continue to work.
 
 This is a Kitchen feature, but account creation, verification, sessions, and app membership remain shared boundaries
 in `core/`. Another app could reuse the verified-account service while choosing its own admission policy; only the
@@ -29,27 +29,26 @@ Kitchen adapter opts into public signup here.
 1. Reading and downloading a public recipe stays anonymous, read-only, noindex, and unchanged. Signup is optional.
 2. A self-service account becomes usable only after control of its normalized email is verified. Duplicate normalized
    emails attach to no new account and reveal no more than the login/recovery flow already reveals.
-3. Public signup creates exactly one active `kitchen` membership and the standard Kitchen consent/onboarding record.
-   It grants no household role, other app, admin, connector, provider, or paid-AI capability.
+3. Public signup creates exactly one pending `kitchen` membership. Curtis's approval activates it and leads to the
+   standard Kitchen consent/onboarding record. It grants no household role, other app, admin, connector, provider,
+   or paid-AI capability.
 4. All return destinations are local allowlisted paths. The public-recipe token may be carried through signup,
    verification, and login, but absolute/protocol-relative URLs and non-public destinations are discarded.
 5. Signup, resend, verification, and password attempts are rate-limited by normalized email and a privacy-safe client
    fingerprint. Tokens are random, stored only as hashes, single-use, short-lived, and invalidated on success.
 6. Abuse controls have finite per-window limits and bounded retained rows. They fail closed without calling an AI or
    other metered provider. No new paid service, unbounded job, or inference path is introduced.
-7. Curtis receives one deduplicated notification after a new Kitchen membership is successfully verified, never for a
+7. Curtis receives one deduplicated approval notification after a new Kitchen request is successfully verified, never for a
    visit, failed attempt, resend, login, or retry. It contains only the display name/email needed to identify the
    member, is visible only to admins, and links to the existing Members page.
 8. Existing named invitation acceptance remains compatible. Existing accounts can log in from the recipe and return
    safely; self-signup never consumes or weakens an invite.
 
-## Decision before implementation
+## Approved delivery and approval policy
 
-Email delivery does not exist in Dieter today. Verification therefore needs one explicitly approved delivery method.
-The implementation must not pretend an address is verified, expose a verification URL to the browser or logs, or add
-a paid mail service without Curtis choosing it. The recommended path is transactional email through an already-owned
-provider/API if one is available; otherwise development stops after the provider-neutral outbox boundary until a
-delivery method is approved and provisioned.
+Verification email uses Resend within its no-cost allowance, behind a provider-neutral boundary. Production refuses
+signup unless its sender and API key are configured, and never exposes verification URLs in the browser or logs.
+Verification alone grants no private access: Curtis's explicit approval is a separate server-enforced gate.
 
 ## Phases
 
@@ -71,7 +70,7 @@ delivery method is approved and provisioned.
   carry only that same public recipe path as a validated return target; the recipe URL itself does not change.
 - Add a Kitchen-specific registration entry that explains the limited account, accepts the minimum fields, sends the
   verification, and shows a neutral check-email result. Keep anonymous recipe content and PDF available throughout.
-- After verification, require current Kitchen consent, then return to the public recipe. Existing-account login follows
+- After approval and login, require current Kitchen consent, then return to the public recipe. Existing-account login follows
   the same safe return path. A signed-in Kitchen user still sees only public snapshot data unless ordinary ownership or
   explicit sharing grants more.
 - Preserve standard `/register` bootstrap/configuration behavior and all named `/join/` links; do not turn on global
@@ -96,6 +95,10 @@ delivery method is approved and provisioned.
   same notification rather than adding another. Login, resend, duplicate-email, failed, and unverified paths post none.
 - Test admin-only visibility, exact deduplication, safe content, link target, and absence of alerts on every negative
   path. Notification failure must not create a second membership or make verification replayable.
+
+- Approved new-user onboarding also offers a skippable `Install Kitchen` action. It uses the existing web app
+  manifest and install prompt where supported, gives iPhone Safari and Android Chrome instructions otherwise, falls
+  back to a bookmark, and hides itself when Kitchen is already running standalone.
 
 ### 5. `security_gate` — synthetic end-to-end and abuse verification
 

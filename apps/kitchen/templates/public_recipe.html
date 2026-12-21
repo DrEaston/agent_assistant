@@ -47,7 +47,7 @@
     {% endif %}
     <footer class="public-recipe-foot">
       <p><strong>Deeter Kitchen</strong> keeps recipes, meal plans and shopping lists together.</p>
-      <a href="/register">See the invite-only beta</a>
+      <p><a href="/kitchen/signup?return_to={{ page_url|urlencode }}">Sign up</a> · <a href="/login?next={{ page_url|urlencode }}">Log in</a></p>
     </footer>
   </article>
 </main>

@@ -16,7 +16,7 @@
     {% if members %}
         <div class="feedback-card-list">
             {% for member in members %}
-                <article class="app-feedback-card">
+                <article class="app-feedback-card" id="member-{{ member.id }}">
                     <div class="feedback-card-header">
                         <div>
                             <h3>{{ member.display_name or member.email }}</h3>
@@ -49,7 +49,7 @@
                             <form method="post" action="/admin/members/{{ member.id }}/status" class="inline-form">
                                 <input type="hidden" name="status" value="active">
                                 <input type="hidden" name="trainer_mode" value="{{ member.requested_trainer_mode or 'athlete' }}">
-                                <button type="submit" class="compact">Approve as {{ (member.requested_trainer_mode or "Athlete")|title }}</button>
+                                <button type="submit" class="compact">{% if member.kitchen_self_signup %}Approve Kitchen access{% else %}Approve as {{ (member.requested_trainer_mode or "Athlete")|title }}{% endif %}</button>
                             </form>
                             {% if member.requested_trainer_mode == "coach" %}
                                 <form method="post" action="/admin/members/{{ member.id }}/status" class="inline-form">
