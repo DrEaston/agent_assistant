@@ -59,6 +59,18 @@ CREATE TABLE IF NOT EXISTS demo_exports (
   id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL,
   actor_id TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS demo_repositories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL,
+  name TEXT NOT NULL, canonical_path TEXT NOT NULL, protected_paths TEXT NOT NULL DEFAULT '[]',
+  active INTEGER NOT NULL DEFAULT 1, UNIQUE (workspace_id, canonical_path)
+);
+CREATE TABLE IF NOT EXISTS demo_runner_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL,
+  repository_id INTEGER NOT NULL, instruction TEXT NOT NULL, relative_path TEXT NOT NULL,
+  expected_text TEXT NOT NULL, replacement_text TEXT NOT NULL, nonce TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL DEFAULT 'queued', runner_id TEXT NOT NULL DEFAULT '',
+  result_diff TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+);
 CREATE TRIGGER IF NOT EXISTS demo_audit_no_update BEFORE UPDATE ON demo_audit
 BEGIN SELECT RAISE(ABORT, 'audit events are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS demo_audit_no_delete BEFORE DELETE ON demo_audit
@@ -234,7 +246,7 @@ class DemoStore:
         with self._conn() as conn:
             self._authorize(conn, ("owner",))
             result = {}
-            for name in ("workspaces", "memberships", "reports", "history", "questions", "approvals", "jobs", "claims", "audit"):
+            for name in ("workspaces", "memberships", "reports", "history", "questions", "approvals", "jobs", "claims", "repositories", "runner_jobs", "audit"):
                 column = "id" if name == "workspaces" else "workspace_id"
                 result[name] = [dict(row) for row in conn.execute(f"SELECT * FROM demo_{name} WHERE {column} = ?", (self.workspace_id,)).fetchall()]
             conn.execute("INSERT INTO demo_exports (workspace_id, actor_id, created_at) VALUES (?, ?, ?)", (self.workspace_id, self.context.actor_id, datetime.now(UTC).isoformat()))
@@ -244,9 +256,101 @@ class DemoStore:
     def remove_workspace_data(self) -> None:
         with self._conn() as conn:
             self._authorize(conn, ("owner",))
-            for name in ("claims", "jobs", "approvals", "questions", "history", "reports", "runners", "exports"):
+            for name in ("runner_jobs", "repositories", "claims", "jobs", "approvals", "questions", "history", "reports", "runners", "exports"):
                 conn.execute(f"DELETE FROM demo_{name} WHERE workspace_id = ?", (self.workspace_id,))
             self._audit(conn, "workspace.data_removed", "workspace-owned operational records removed")
+
+    def add_repository(self, name: str, canonical_path: str, protected_paths: list[str]) -> int:
+        with self._conn() as conn:
+            self._authorize(conn, ("owner",))
+            repository_id = conn.execute(
+                "INSERT INTO demo_repositories (workspace_id, name, canonical_path, protected_paths) VALUES (?, ?, ?, ?)",
+                (self.workspace_id, name, canonical_path, json.dumps(protected_paths)),
+            ).lastrowid
+            self._audit(conn, "repository.added", f"repository:{repository_id}")
+            return int(repository_id)
+
+    def repository(self, repository_id: int) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            self._authorize(conn)
+            row = conn.execute(
+                "SELECT * FROM demo_repositories WHERE id = ? AND workspace_id = ? AND active = 1",
+                (repository_id, self.workspace_id),
+            ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["protected_paths"] = json.loads(result["protected_paths"])
+        return result
+
+    def queue_runner_job(self, repository_id: int, instruction: str, relative_path: str,
+                         expected_text: str, replacement_text: str, nonce: str) -> int:
+        with self._conn() as conn:
+            self._authorize(conn, ("owner", "reviewer"))
+            repository = conn.execute(
+                "SELECT id FROM demo_repositories WHERE id = ? AND workspace_id = ? AND active = 1",
+                (repository_id, self.workspace_id),
+            ).fetchone()
+            if not repository:
+                raise WorkspaceAccessDenied("Workspace-owned repository required")
+            job_id = conn.execute(
+                """INSERT INTO demo_runner_jobs
+                   (workspace_id, repository_id, instruction, relative_path, expected_text,
+                    replacement_text, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (self.workspace_id, repository_id, instruction, relative_path, expected_text,
+                 replacement_text, nonce, datetime.now(UTC).isoformat()),
+            ).lastrowid
+            self._audit(conn, "runner_job.queued", f"job:{job_id};repository:{repository_id}")
+            return int(job_id)
+
+    def claim_runner_job(self, job_id: int, runner_id: str) -> dict[str, Any]:
+        with self._conn() as conn:
+            self._authorize(conn, ("runner",))
+            runner = conn.execute(
+                "SELECT revoked FROM demo_runners WHERE id = ? AND workspace_id = ? AND actor_id = ?",
+                (runner_id, self.workspace_id, self.context.actor_id),
+            ).fetchone()
+            job = conn.execute(
+                "SELECT * FROM demo_runner_jobs WHERE id = ? AND workspace_id = ? AND state = 'queued'",
+                (job_id, self.workspace_id),
+            ).fetchone()
+            if not runner or runner["revoked"] or not job:
+                raise WorkspaceAccessDenied("Active workspace runner and queued job required")
+            changed = conn.execute(
+                "UPDATE demo_runner_jobs SET state = 'claimed', runner_id = ? WHERE id = ? AND state = 'queued'",
+                (runner_id, job_id),
+            ).rowcount
+            if changed != 1:
+                raise WorkspaceAccessDenied("Runner job is no longer claimable")
+            self._audit(conn, "runner_job.claimed", f"job:{job_id};runner:{runner_id}")
+            return dict(job)
+
+    def finish_runner_job(self, job_id: int, runner_id: str, result_diff: str) -> None:
+        with self._conn() as conn:
+            self._authorize(conn, ("runner",))
+            runner = conn.execute(
+                "SELECT revoked FROM demo_runners WHERE id = ? AND workspace_id = ? AND actor_id = ?",
+                (runner_id, self.workspace_id, self.context.actor_id),
+            ).fetchone()
+            if not runner or runner["revoked"]:
+                raise WorkspaceAccessDenied("Active runner claim required")
+            changed = conn.execute(
+                """UPDATE demo_runner_jobs SET state = 'review', result_diff = ?
+                   WHERE id = ? AND workspace_id = ? AND runner_id = ? AND state = 'claimed'""",
+                (result_diff, job_id, self.workspace_id, runner_id),
+            ).rowcount
+            if changed != 1:
+                raise WorkspaceAccessDenied("Active runner claim required")
+            self._audit(conn, "runner_job.finished", f"job:{job_id};review_required")
+
+    def runner_job(self, job_id: int) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            self._authorize(conn)
+            row = conn.execute(
+                "SELECT * FROM demo_runner_jobs WHERE id = ? AND workspace_id = ?",
+                (job_id, self.workspace_id),
+            ).fetchone()
+        return dict(row) if row else None
 
     def metrics(self) -> dict[str, Any]:
         reports = self.reports()
@@ -273,7 +377,7 @@ def seed(path: str | Path) -> None:
         # cannot mutate or delete audit evidence.
         conn.execute("DROP TRIGGER IF EXISTS demo_audit_no_update")
         conn.execute("DROP TRIGGER IF EXISTS demo_audit_no_delete")
-        for table in ("claims", "jobs", "approvals", "questions", "history", "reports", "audit", "runners", "exports", "memberships", "workspaces"):
+        for table in ("runner_jobs", "repositories", "claims", "jobs", "approvals", "questions", "history", "reports", "audit", "runners", "exports", "memberships", "workspaces"):
             conn.execute(f"DELETE FROM demo_{table}")
         conn.executemany("INSERT INTO demo_workspaces (id, slug, name) VALUES (?, ?, ?)", [
             (1, "sample", "Sample workspace"), (2, "other", "Other synthetic workspace")
