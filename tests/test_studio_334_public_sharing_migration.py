@@ -52,6 +52,7 @@ class PublicSharingMigrationTests(unittest.TestCase):
         )
         self.db._commit()
 
+        shares.ensure_schema()
         self.assertEqual([], shares.shared_forks(74605))
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(recipe_public_shares)")}
         self.assertIn("encrypted_token", columns)

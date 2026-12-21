@@ -171,6 +171,10 @@ class PublicRecipeShares:
             self._ready = True
         return conn
 
+    def ensure_schema(self):
+        """Apply additive share-table upgrades from an authenticated write-capable path."""
+        self._conn()
+
     @staticmethod
     def _token_hash(token):
         return hashlib.sha256(str(token).encode("utf-8")).hexdigest()
@@ -200,7 +204,7 @@ class PublicRecipeShares:
     def source_url(self, recipe_id):
         """Return an active public source URL without exposing stored token material."""
         try:
-            row = self._conn().execute(
+            row = self.db.connect().execute(
                 """SELECT token_hash, encrypted_token FROM recipe_public_shares
                    WHERE recipe_id = ? AND revoked_at IS NULL""", (recipe_id,),
             ).fetchone()
@@ -218,7 +222,7 @@ class PublicRecipeShares:
     def shared_forks(self, recipe_id):
         """List only direct forks whose owners explicitly keep a working public link."""
         try:
-            rows = self._conn().execute(
+            rows = self.db.connect().execute(
                 """SELECT s.snapshot_json, s.token_hash, s.encrypted_token
                    FROM recipe_cookbook_entries e
                    JOIN recipe_public_shares s ON s.recipe_id = e.recipe_id
