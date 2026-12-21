@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from apps.kitchen.bakes import BakeError, BakePosts
+from apps.kitchen.bakes import BakeError, BakePosts, SOURDOUGH_MEDIA
 from core.media.store import Blobs, MediaStore
 from database import Database, reset_current_user_id, set_current_user_id
 
@@ -20,8 +20,11 @@ def photo(color=(20, 100, 180), *, metadata=False):
 
 
 class CookbookPolicy:
+    def owner(self, kind, recipe_id):
+        return {"owner_user_id": 1} if kind == "meal" and recipe_id in {74605, 74606} else None
+
     def can_view(self, kind, recipe_id, user_id=None):
-        return kind == "meal" and recipe_id == 74605 and user_id in {1, 2, 4}
+        return kind == "meal" and recipe_id in {74605, 74606} and user_id in {1, 2, 4}
 
     def is_owner(self, kind, recipe_id, user_id=None):
         return kind == "meal" and recipe_id == 74605 and user_id == 1
@@ -136,6 +139,62 @@ class RecipeBakeContractTests(unittest.TestCase):
         )
         self.bakes.select_header(private["id"], 1)
         self.assertFalse(any(post["is_header"] for post in self.bakes.public_gallery("meal", 74605, "token")))
+
+    def test_sourdough_seed_links_only_kept_media_and_is_idempotent(self):
+        owner = set_current_user_id(1)
+        try:
+            for index, (wanted, _caption, _header) in enumerate(SOURDOUGH_MEDIA[:2]):
+                item = self.media.add(photo((20 + index, 100, 180)), "Real sourdough", "you")
+                self.db.connect().execute("UPDATE media_items SET id=? WHERE id=?", (wanted, item["id"]))
+            pending = self.media.add(photo((1, 2, 3)), "Pending angle", "chatgpt")
+            self.db.connect().execute(
+                "UPDATE media_items SET id=? WHERE id=?", (SOURDOUGH_MEDIA[2][0], pending["id"])
+            )
+            self.db._commit()
+        finally:
+            reset_current_user_id(owner)
+
+        self.assertEqual([row[0] for row in SOURDOUGH_MEDIA[:2]], self.bakes.ensure_sourdough_setup())
+        self.assertEqual([row[0] for row in SOURDOUGH_MEDIA[:2]], self.bakes.ensure_sourdough_setup())
+        posts = self.db.connect().execute(
+            "SELECT media_id,visibility FROM recipe_bake_posts ORDER BY media_id"
+        ).fetchall()
+        self.assertEqual(2, len(posts))
+        self.assertTrue(all(row["visibility"] == "public" for row in posts))
+        header = self.db.connect().execute("SELECT post_id FROM recipe_bake_headers").fetchone()
+        self.assertIn(SOURDOUGH_MEDIA[0][0][4:], header["post_id"])
+        self.assertEqual(2, self.db.connect().execute("SELECT COUNT(*) FROM media_references").fetchone()[0])
+        alternate = self.db.connect().execute(
+            "SELECT id FROM recipe_bake_posts WHERE media_id=?", (SOURDOUGH_MEDIA[1][0],)
+        ).fetchone()["id"]
+        self.bakes.select_header(alternate, 1)
+        self.bakes.ensure_sourdough_setup()
+        selected = self.db.connect().execute("SELECT post_id FROM recipe_bake_headers").fetchone()["post_id"]
+        self.assertEqual(alternate, selected)
+
+    def test_related_recipes_obey_signed_in_and_public_access(self):
+        self.bakes.ensure_sourdough_setup()
+        conn = self.db.connect()
+        conn.execute(
+            """INSERT INTO recipe_complete_meals(id,source_group_id,source_kind,title,ingredients_text,
+               instructions_text,status,quality_notes_json,updated_at,user_id,visibility)
+               VALUES(74605,1,'saved','Sourdough','','','ready','[]',CURRENT_TIMESTAMP,1,'private')"""
+        )
+        conn.execute(
+            """INSERT INTO recipe_complete_meals(id,source_group_id,source_kind,title,ingredients_text,
+               instructions_text,status,quality_notes_json,updated_at,user_id,visibility)
+               VALUES(74606,2,'saved','Olive and rosemary sourdough','','','ready','[]',CURRENT_TIMESTAMP,1,'private')"""
+        )
+        self.db._commit()
+        related = self.bakes.related_for_user("meal", 74605, 1)
+        self.assertEqual("Olive and rosemary sourdough", related[0]["title"])
+        self.assertEqual([], self.bakes.related_for_user("meal", 74605, 3))
+
+        class Shares:
+            def active_recipe(self, recipe_id):
+                return (type("Recipe", (), {"title": "Olive and rosemary sourdough"})(), "olive-token")
+
+        self.assertEqual("/recipes/shared/olive-token", self.bakes.related_for_public("meal", 74605, Shares())[0]["url"])
 
 
 if __name__ == "__main__":

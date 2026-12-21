@@ -171,7 +171,7 @@ def steps(instructions_text):
 
 def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pending_cards=(),
                 restored=False, lineage=None, cooking_note="", note_history=(), bake_posts=(),
-                bake_header=None, bake_error="", bake_done=""):
+                bake_header=None, bake_error="", bake_done="", related_recipes=()):
     """sections: [(heading or None, [ingredient lines])]."""
     groups, pantry, has_servings = [], [], False
     for heading, lines in sections:
@@ -205,6 +205,7 @@ def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pen
         bake_header=bake_header,
         bake_error=bake_error,
         bake_done=bake_done,
+        related_recipes=list(related_recipes),
         page_url=f"/apps/recipes/meals/{meal['id']}",
         current="/apps/recipes/library",
     )
@@ -222,11 +223,12 @@ def public_recipe_manage_page(*, meal, preview, active_snapshot=None, public_url
     )
 
 
-def public_recipe_page(recipe, token, bake_posts=()):
+def public_recipe_page(recipe, token, bake_posts=(), related_recipes=()):
     """Render the anonymous, read-only output without Dieter's signed-in shell."""
     response = render(
         "public_recipe.html", title=recipe.title, recipe=recipe, bake_posts=list(bake_posts),
         bake_header=next((post for post in bake_posts if post.get("is_header")), None),
+        related_recipes=list(related_recipes),
         page_url=f"/recipes/shared/{token}", report_url=None,
     )
     response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"

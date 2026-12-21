@@ -31,7 +31,23 @@ CREATE TABLE IF NOT EXISTS recipe_bake_headers (
     updated_at REAL NOT NULL,
     PRIMARY KEY(recipe_kind, recipe_id)
 );
+CREATE TABLE IF NOT EXISTS recipe_related_recipes (
+    recipe_kind TEXT NOT NULL,
+    recipe_id INTEGER NOT NULL,
+    related_kind TEXT NOT NULL,
+    related_id INTEGER NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY(recipe_kind, recipe_id, related_kind, related_id)
+);
 """
+
+SOURDOUGH_RECIPE_ID = 74605
+OLIVE_SOURDOUGH_RECIPE_ID = 74606
+SOURDOUGH_MEDIA = (
+    ("med-dc71bd45a6c6", "Two sourdough loaves", True),
+    ("med-bde38cadd105", "A sourdough loaf", False),
+    ("med-80dd7ba73b94", "Two sourdough loaves", False),
+)
 
 
 class BakeError(Exception):
@@ -51,6 +67,80 @@ class BakePosts:
             self.db._commit()
             self._ready = True
         return conn
+
+    def ensure_sourdough_setup(self):
+        """Idempotently add the approved relation and only currently kept real photos."""
+        now = time.time()
+        conn = self._conn()
+        for recipe_id, related_id in (
+            (SOURDOUGH_RECIPE_ID, OLIVE_SOURDOUGH_RECIPE_ID),
+            (OLIVE_SOURDOUGH_RECIPE_ID, SOURDOUGH_RECIPE_ID),
+        ):
+            conn.execute(
+                """INSERT OR IGNORE INTO recipe_related_recipes
+                   (recipe_kind,recipe_id,related_kind,related_id,created_at) VALUES('meal',?,'meal',?,?)""",
+                (recipe_id, related_id, now),
+            )
+        owner = self.cookbooks.owner("meal", SOURDOUGH_RECIPE_ID)
+        if not owner:
+            self.db._commit()
+            return []
+        owner_id = owner["owner_user_id"]
+        linked = []
+        for media_id, caption, header in SOURDOUGH_MEDIA:
+            try:
+                self.media.kept_picture(media_id, owner_id)
+            except MediaInvalid:
+                continue
+            post_id = f"bake-seed-sourdough-{media_id[4:]}"
+            self.media.retain(media_id, "recipe_bake", post_id, owner_id)
+            conn.execute(
+                """INSERT OR IGNORE INTO recipe_bake_posts
+                   (id,recipe_kind,recipe_id,author_user_id,media_id,caption,visibility,created_at,updated_at)
+                   VALUES(?,'meal',?,?,?,?, 'public',?,?)""",
+                (post_id, SOURDOUGH_RECIPE_ID, owner_id, media_id, caption, now, now),
+            )
+            linked.append(media_id)
+            if header:
+                conn.execute(
+                    """INSERT OR IGNORE INTO recipe_bake_headers
+                       (recipe_kind,recipe_id,post_id,selected_by_user_id,updated_at)
+                       VALUES('meal',?,?,?,?)""",
+                    (SOURDOUGH_RECIPE_ID, post_id, owner_id, now),
+                )
+        self.db._commit()
+        return linked
+
+    def related_for_user(self, recipe_kind, recipe_id, user_id):
+        rows = self._conn().execute(
+            """SELECT r.related_kind, r.related_id,
+                      COALESCE(NULLIF(m.edited_title,''),m.title) AS title
+               FROM recipe_related_recipes r JOIN recipe_complete_meals m ON m.id=r.related_id
+               WHERE r.recipe_kind=? AND r.recipe_id=?""",
+            (recipe_kind, recipe_id),
+        ).fetchall()
+        return [{"title": row["title"], "url": f"/apps/recipes/meals/{row['related_id']}"}
+                for row in rows if self.cookbooks.can_view(row["related_kind"], row["related_id"], user_id)]
+
+    def related_for_public(self, recipe_kind, recipe_id, shares):
+        try:
+            # Anonymous reads never initialize schema or commit.
+            rows = self.db.connect().execute(
+                """SELECT related_id FROM recipe_related_recipes
+                   WHERE recipe_kind=? AND recipe_id=? AND related_kind='meal'""",
+                (recipe_kind, recipe_id),
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+            return []
+        result = []
+        for row in rows:
+            related = shares.active_recipe(row["related_id"])
+            if related:
+                recipe, token = related
+                result.append({"title": recipe.title, "url": f"/recipes/shared/{token}"})
+        return result
 
     @staticmethod
     def _caption(value):

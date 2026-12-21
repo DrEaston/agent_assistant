@@ -40,6 +40,10 @@
       {% endif %}
   </div>
 
+  {% if related_recipes %}<p class="small gap-above"><strong>Related recipe:</strong>
+    {% for related in related_recipes %}<a href="{{ related.url }}">{{ related.title }}</a>{% if not loop.last %}, {% endif %}{% endfor %}
+  </p>{% endif %}
+
   <div class="cols side-main recipe-cols gap-above">
     <section class="card ingredients-card" aria-label="Ingredients">
       <div class="section-head">
