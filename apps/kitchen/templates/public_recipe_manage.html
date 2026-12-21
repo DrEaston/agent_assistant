@@ -63,32 +63,51 @@
   </section>
 
   <section class="card stack gap-above" aria-labelledby="publish-title">
-    <h2 id="publish-title">{% if active_snapshot %}Manage public link{% else %}Make public link{% endif %}</h2>
+    <h2 id="publish-title">Manage shared recipe</h2>
     <form method="get" class="stack">
       <label for="attribution">Attribution shown to recipients (optional)</label>
       <input id="attribution" name="attribution" maxlength="200" value="{{ attribution }}" placeholder="Your name or kitchen name">
       <div><button type="submit" class="quiet">Update preview</button></div>
     </form>
-    {% if active_snapshot %}
-      <p class="small muted">A public link is active. Its frozen snapshot says{% if active_snapshot.attribution %} “Shared by {{ active_snapshot.attribution }}.”{% else %} no attribution.{% endif %}</p>
-      {% call ui.confirm("Replace link") %}
-      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/public-share/publish" class="stack">
+    {% if share_state.legacy %}
+      {% call ui.banner("warn") %}<strong>This older link still works, but Dieter cannot display its address again.</strong> Keep using a copy you already have, or replace it intentionally with a recoverable permanent link.{% endcall %}
+      {% call ui.confirm("Replace with stable link", danger=True) %}
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/public-share/replace" class="stack">
         <input type="hidden" name="attribution" value="{{ attribution }}">
-        <p class="small muted">The old link will stop working immediately and this preview becomes the new frozen copy.</p>
-        <button type="submit">Replace link</button>
+        <p class="small muted">The older address will stop working immediately. Dieter will create a new permanent address and save this preview as its frozen copy.</p>
+        <button type="submit" class="danger">Replace with stable link</button>
       </form>
       {% endcall %}
-      {% call ui.confirm("Revoke link", danger=True) %}
+    {% elif share_state.has_share %}
+      <p class="small muted">Editing the private recipe does not change its frozen shared copy.</p>
+      {% if share_state.active %}
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/public-share/update" class="stack">
+        <input type="hidden" name="attribution" value="{{ attribution }}">
+        <p class="small muted">Update the frozen public copy from the preview above. The permanent address stays exactly the same.</p>
+        <div><button type="submit">Update public recipe</button></div>
+      </form>
+      {% call ui.confirm("Turn off sharing", danger=True) %}
       <form method="post" action="/apps/recipes/meals/{{ meal.id }}/public-share/revoke" class="stack">
-        <p class="small muted">The public page and its PDF will stop working. Downloaded copies cannot be recalled.</p>
-        <button type="submit" class="danger">Revoke link</button>
+        <p class="small muted">The public page and PDF will stop working. You can turn them back on later with the same address.</p>
+        <button type="submit" class="danger">Turn off sharing</button>
       </form>
       {% endcall %}
-    {% else %}
-      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/public-share/publish">
+      {% call ui.confirm("Revoke and replace link", danger=True) %}
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/public-share/replace" class="stack">
         <input type="hidden" name="attribution" value="{{ attribution }}">
-        <button type="submit">Create public link</button>
+        <p class="small muted">Use this only if the address is compromised. The old page and PDF stop working immediately and cannot be restored.</p>
+        <button type="submit" class="danger">Revoke and replace link</button>
       </form>
+      {% endcall %}
+      {% else %}
+      {% call ui.banner("warn") %}<strong>Sharing is off.</strong> The saved public page and PDF are unavailable, but the permanent address is preserved.{% endcall %}
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/public-share/enable">
+        <input type="hidden" name="attribution" value="{{ attribution }}">
+        <button type="submit">Turn sharing back on</button>
+      </form>
+      {% endif %}
+    {% else %}
+      <p class="small muted">Choose unlisted sharing above to create this recipe's permanent link.</p>
     {% endif %}
   </section>
 </main>
