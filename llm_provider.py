@@ -42,11 +42,14 @@ class OpenAIProvider(LLMProvider):
     def chat(self, messages: List[dict], system_prompt: str, max_completion_tokens: int = 1024) -> str:
         """Send chat request to OpenAI"""
         ai_usage.check()
-        response = self.client.chat.completions.create(
-            model=self.model,
-            max_completion_tokens=max_completion_tokens,
-            messages=[{"role": "system", "content": system_prompt}] + messages,
-        )
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                max_completion_tokens=max_completion_tokens,
+                messages=[{"role": "system", "content": system_prompt}] + messages,
+            )
+        except Exception as exc:
+            ai_usage.provider_rejected("openai", exc)
         usage = getattr(response, "usage", None)
         ai_usage.record("openai", self.model, getattr(usage, "prompt_tokens", None),
                         getattr(usage, "completion_tokens", None))
@@ -69,12 +72,15 @@ class AnthropicProvider(LLMProvider):
     def chat(self, messages: List[dict], system_prompt: str, max_completion_tokens: int = 1024) -> str:
         """Send chat request to Anthropic"""
         ai_usage.check()
-        response = self.client.messages.create(
-            model=self.model,
-            max_tokens=max_completion_tokens,
-            system=system_prompt,
-            messages=messages
-        )
+        try:
+            response = self.client.messages.create(
+                model=self.model,
+                max_tokens=max_completion_tokens,
+                system=system_prompt,
+                messages=messages
+            )
+        except Exception as exc:
+            ai_usage.provider_rejected("anthropic", exc)
         usage = getattr(response, "usage", None)
         ai_usage.record("anthropic", self.model, getattr(usage, "input_tokens", None),
                         getattr(usage, "output_tokens", None))

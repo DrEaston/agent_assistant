@@ -4752,7 +4752,7 @@ def dieter_chat_reply(message):
                 return dieter_chat.answer(DIETER_CHAT, message.content, message.conversation_history or [],
                                           message.page_url, message.page_title)
         result = connector_run_as(user, answer)
-    except ai_usage.DailyAILimitReached as exc:
+    except (ai_usage.DailyAILimitReached, ai_usage.ProviderUnavailable) as exc:
         return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude"}
     except Exception as exc:
         print(f"Warning: Dieter's chat failed: {exc!r}")
@@ -7683,7 +7683,7 @@ def run_recipe_group_extraction(group):
     )
     try:
         result = recipe_ocr_service.extract_group(group)
-    except ai_usage.DailyAILimitReached as exc:
+    except (ai_usage.DailyAILimitReached, ai_usage.ProviderUnavailable) as exc:
         result = {
             "status": "error",
             "error": str(exc),
