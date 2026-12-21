@@ -2,6 +2,7 @@
 
 from datetime import date, timedelta
 
+from .clock import today
 from .generation import Candidate
 
 
@@ -11,13 +12,16 @@ OWNED_RUNNING_SOURCES = ("coros", "zepp")
 class WeeklyCandidates:
     """Read safe summaries only; never expose raw provider payloads or private notes."""
 
-    def __init__(self, db):
+    def __init__(self, db, today_fn=today):
         self.db = db
+        self.today = today_fn
 
     def __call__(self, user_id, week):
         start = date.fromisoformat(week)
         end = start + timedelta(days=7)
-        return [*self._running(user_id, start, end), *self._milestones(user_id, start, end)]
+        local_today = self.today()
+        return [*self._running(user_id, local_today - timedelta(days=7), local_today),
+                *self._milestones(user_id, start, end)]
 
     def _running(self, user_id, start, end):
         placeholders = ",".join("?" for _ in OWNED_RUNNING_SOURCES)
@@ -39,7 +43,7 @@ class WeeklyCandidates:
             run_day = date.fromisoformat(row["started_at"][:10])
             day = f"{run_day.strftime('%b')} {run_day.day}"
             candidates.append(Candidate(
-                "running", f"Ran {kilometres:.2f} km in {minutes} minutes on {day}.", "coros",
+                "running", f"Ran {kilometres:.2f} km in {minutes} minutes on {day}.", row["source"].lower(),
                 f"/apps/trainer/run/{row['external_id']}", f"{row['source'].upper()} training log"))
         return candidates
 

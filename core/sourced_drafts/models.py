@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 
-ALLOWED_SOURCE_KINDS = {"coros", "logbook", "project", "studio", "fixture"}
+ALLOWED_SOURCE_KINDS = {"coros", "zepp", "logbook", "project", "studio", "fixture"}
 RESTRICTED_SOURCE_KINDS = {"strava", "location", "health", "repository", "chat"}
 
 

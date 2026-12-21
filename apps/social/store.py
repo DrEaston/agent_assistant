@@ -1,7 +1,9 @@
 """Social Studio persistence. Tables are created after database restore, on first use."""
 
 import json
-from datetime import date
+from datetime import timedelta
+
+from .clock import today
 
 from core.sourced_drafts import Claim, DraftValidationError, validate_claims
 
@@ -43,8 +45,8 @@ class SocialStore:
 
     @staticmethod
     def week_key(value=None):
-        day = value or date.today()
-        return (day - __import__("datetime").timedelta(days=day.weekday())).isoformat()
+        day = value or today()
+        return (day - timedelta(days=day.weekday())).isoformat()
 
     def create(self, user_id, week, kind, caption, claims):
         if kind not in KINDS:

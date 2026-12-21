@@ -1,6 +1,9 @@
 import tempfile
 import unittest
+import os
+from datetime import date, datetime, timezone
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from apps.social.store import SocialStore
 from apps.social.generation import Candidate, WeeklyDraftService
@@ -81,6 +84,18 @@ class SocialStoreTests(unittest.TestCase):
         self.assertEqual(2, len(provider.calls))
         self.assertEqual("Social Studio drafts are ready", notify.item(1, "social-week:2026-12-14")["title"])
 
+    def test_studio_327_week_key_uses_phoenix_date_at_sunday_utc_boundary(self):
+        from apps.social.clock import today
+
+        with patch.dict(os.environ, {"APP_TIMEZONE": "America/Phoenix"}):
+            sunday = today(datetime(2026, 12, 21, 3, 28, tzinfo=timezone.utc))
+            monday = today(datetime(2026, 12, 21, 7, 1, tzinfo=timezone.utc))
+
+        self.assertEqual("2026-12-20", sunday.isoformat())
+        self.assertEqual("2026-12-14", self.store.week_key(sunday))
+        self.assertEqual("2026-12-21", monday.isoformat())
+        self.assertEqual("2026-12-21", self.store.week_key(monday))
+
     def test_studio_328_weekly_runs_share_one_review_queue_notification(self):
         candidates = [Candidate("running", "A permitted run.", "coros", "/trainer/log", "Training log")]
         provider = FakeProvider([
@@ -117,6 +132,34 @@ class SocialStoreTests(unittest.TestCase):
         self.store.add_style_preference(1, "Keep captions matter-of-fact")
         self.assertEqual(["Keep captions matter-of-fact"], self.store.style_preferences(1))
 
+    def test_studio_327_empty_sources_retry_and_existing_draft_clears_old_skip_without_provider_call(self):
+        provider = FakeProvider([{"caption": "Recent sourced run.", "claim_indexes": [0]}])
+        service = WeeklyDraftService(self.store, provider, lambda _user, _week: [])
+        self.assertEqual([], service.run(1, "2026-12-14"))
+        self.assertTrue(all("Waiting" in skip["reason"] for skip in self.store.skips(1)))
+
+        candidate = Candidate("running", "A permitted run.", "coros", "/trainer/log", "COROS training log")
+        service.candidates = lambda _user, _week: [candidate]
+        made = service.run(1, "2026-12-14")
+        calls_after_draft = len(provider.calls)
+        self.store.skip(1, "2026-12-14", "running", "Old message")
+        again = service.run(1, "2026-12-14")
+
+        self.assertEqual(made[0]["id"], again[0]["id"])
+        self.assertEqual(calls_after_draft, len(provider.calls))
+        self.assertNotIn("running", {skip["kind"] for skip in self.store.skips(1)})
+
+    def test_studio_327_manual_action_runs_genuine_source_service(self):
+        from apps.social import routes
+
+        service = Mock()
+        with patch.object(routes, "_admin"), patch.object(routes, "_draft_service", return_value=service), \
+             patch.object(routes, "get_current_user_id", return_value=7):
+            response = routes.draft_week(Mock())
+
+        service.run.assert_called_once_with(7)
+        self.assertEqual(303, response.status_code)
+
     def test_studio_237_weekly_candidates_use_owned_runs_and_completed_milestones_only(self):
         conn = self.db.connect()
         conn.execute(
@@ -145,6 +188,26 @@ class SocialStoreTests(unittest.TestCase):
         drafts = WeeklyDraftService(self.store, provider, WeeklyCandidates(self.db)).run(1, "2026-12-14")
         self.assertEqual({"running", "milestone"}, {draft["kind"] for draft in drafts})
         self.assertEqual(2, len(provider.calls))
+
+    def test_studio_327_running_candidates_use_previous_seven_completed_local_days(self):
+        conn = self.db.connect()
+        conn.execute(
+            """INSERT INTO trainer_imported_workouts
+               (source, external_id, user_id, activity_type, started_at, distance_meters, moving_time_seconds)
+               VALUES ('coros', 'old-edge', 1, 'Run', '2026-12-12T23:59:59', 1000, 300),
+                      ('coros', 'first-day', 1, 'Run', '2026-12-13T00:00:00', 2000, 600),
+                      ('zepp', 'last-day', 1, 'TrailRun', '2026-12-19T23:59:59', 3000, 900),
+                      ('coros', 'today', 1, 'Run', '2026-12-20T00:00:00', 4000, 1200),
+                      ('strava', 'restricted', 1, 'Run', '2026-12-18T12:00:00', 5000, 1500)""")
+        self.db._commit()
+
+        candidates = WeeklyCandidates(self.db, today_fn=lambda: date(2026, 12, 20))(1, "2026-12-14")
+        urls = {candidate.source_url for candidate in candidates if candidate.kind == "running"}
+        source_kinds = {candidate.source_kind for candidate in candidates if candidate.kind == "running"}
+
+        self.assertEqual({"/apps/trainer/run/first-day", "/apps/trainer/run/last-day"}, urls)
+        self.assertEqual({"coros", "zepp"}, source_kinds)
+        validate_claims([Claim("A Zepp run", "zepp", "/apps/trainer/run/last-day", "Zepp training log")])
 
 
 if __name__ == "__main__":

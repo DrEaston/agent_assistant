@@ -42,11 +42,13 @@ class WeeklyDraftService:
         for kind in KINDS:
             existing = self.store.by_slot(user_id, week, kind)
             if existing:
+                self.store.clear_skip(user_id, week, kind)
                 made.append(existing)
                 continue
             safe = [candidate for candidate in candidates if candidate.kind == kind]
             if not safe:
-                self.store.skip(user_id, week, kind, "No permitted, sourced facts were available for this slot.")
+                self.store.skip(user_id, week, kind,
+                                "Waiting for an eligible recent source; this will retry automatically.")
                 continue
             claims = [Claim(c.text, c.source_kind, c.source_url, c.source_label) for c in safe[:3]]
             styles = self.store.style_preferences(user_id)
