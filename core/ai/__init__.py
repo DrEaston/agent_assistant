@@ -46,10 +46,13 @@ class AnthropicProvider(Provider):
         tool = {"name": name, "description": description or name, "input_schema": schema}
         # Claude Sonnet 5.5 and Opus 5.5 reject a forced tool_choice ("tool"/"any") with a 400, so the tool is
         # offered (auto) and the instructions say to answer with it; no tool call means an empty answer.
-        response = agent._anthropic().messages.create(
-            model=self.model, max_tokens=max_tokens,
-            system=f"{system}\n\nAnswer only by calling the {name} tool, once.",
-            messages=[{"role": "user", "content": message}], tools=[tool], tool_choice={"type": "auto"})
+        try:
+            response = agent._anthropic().messages.create(
+                model=self.model, max_tokens=max_tokens,
+                system=f"{system}\n\nAnswer only by calling the {name} tool, once.",
+                messages=[{"role": "user", "content": message}], tools=[tool], tool_choice={"type": "auto"})
+        except Exception as exc:
+            ai_usage.provider_rejected(self.name, exc)
         agent._log_usage(name, response, started)
         usage = getattr(response, "usage", None)
         used = Usage(self.name, self.model, int((time.time() - started) * 1000),
@@ -72,12 +75,15 @@ class OpenAIProvider(Provider):
 
         ai_usage.check()
         started = time.time()
-        response = OpenAI(api_key=(os.getenv("OPENAI_API_KEY") or "").strip()).chat.completions.create(
-            model=self.model, max_completion_tokens=max_tokens,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": message}],
-            tools=[{"type": "function", "function": {"name": name, "description": description or name,
-                                                     "parameters": schema}}],
-            tool_choice={"type": "function", "function": {"name": name}})
+        try:
+            response = OpenAI(api_key=(os.getenv("OPENAI_API_KEY") or "").strip()).chat.completions.create(
+                model=self.model, max_completion_tokens=max_tokens,
+                messages=[{"role": "system", "content": system}, {"role": "user", "content": message}],
+                tools=[{"type": "function", "function": {"name": name, "description": description or name,
+                                                         "parameters": schema}}],
+                tool_choice={"type": "function", "function": {"name": name}})
+        except Exception as exc:
+            ai_usage.provider_rejected(self.name, exc)
         usage = getattr(response, "usage", None)
         used = Usage(self.name, self.model, int((time.time() - started) * 1000),
                      getattr(usage, "prompt_tokens", None), getattr(usage, "completion_tokens", None))

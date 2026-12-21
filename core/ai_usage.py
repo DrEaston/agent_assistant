@@ -2,6 +2,7 @@
 import contextvars
 import os
 import threading
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from database import get_current_user_id
@@ -10,16 +11,20 @@ DEFAULT_DAILY_LIMIT = 20
 LIMIT_MESSAGE = "You've used today's AI requests. Dieter will be ready for you again tomorrow."
 GLOBAL_LIMIT_MESSAGE = "Dieter's shared AI allowance is used for today. It'll be ready again tomorrow."
 GLOBAL_LIMIT_ENV = "DIETER_NON_OWNER_AI_DAILY_LIMIT"
+PROVIDER_UNAVAILABLE_MESSAGE = ("AI assistance is temporarily unavailable. "
+                                "You can still create, edit, and share manually.")
 DIETER_TIME_ZONE = ZoneInfo("America/Phoenix")
 _db = None
 _admitted = contextvars.ContextVar("ai_usage_admitted", default=None)
 _admission_lock = threading.RLock()
 
 class DailyAILimitReached(RuntimeError): pass
+class ProviderUnavailable(RuntimeError): pass
 
 def configure(db):
     global _db
     _db = db
+    _admitted.set(None)
 
 def _conn():
     if _db is None: return None
@@ -35,6 +40,8 @@ def _conn():
     conn.execute("""CREATE TABLE IF NOT EXISTS ai_daily_denials (
         usage_date TEXT NOT NULL, user_id INTEGER NOT NULL, reason TEXT NOT NULL,
         denied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS ai_provider_incidents (
+        provider TEXT PRIMARY KEY, unavailable_since REAL, recovered_at REAL, alert_key TEXT DEFAULT '')""")
     return conn
 
 def _today():
@@ -106,6 +113,104 @@ def record(provider, model, input_tokens=None, output_tokens=None):
         (user_id,day,0 if reserved else 1,input_tokens or 0,output_tokens or 0,
          _cost(provider,model,input_tokens,output_tokens)))
     _db._commit()
+    provider_succeeded(provider)
+
+def release():
+    """Return a reserved request after a definite pre-billing rejection. Safe to call more than once."""
+    conn, admitted = _conn(), _admitted.get()
+    if conn is None or not admitted:
+        return False
+    _admitted.set(None)
+    user_id, day = admitted
+    with _admission_lock:
+        conn.execute("UPDATE ai_daily_usage SET calls=MAX(0,calls-1) WHERE user_id=? AND usage_date=?",
+                     (user_id, day))
+        _db._commit()
+    return True
+
+def _error_values(exc):
+    """Only non-sensitive provider error metadata used for classification; never stringify or log the response."""
+    values = {str(getattr(exc, name, "") or "").lower() for name in ("code", "type")}
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        error = body.get("error", body)
+        if isinstance(error, dict):
+            values.update(str(error.get(name, "") or "").lower() for name in ("code", "type", "message"))
+    values.discard("")
+    return values
+
+def is_provider_credit_error(exc):
+    """Recognize explicit exhausted-balance rejections, not throttling, auth, timeouts, or generic failures."""
+    if getattr(exc, "status_code", None) == 402:
+        return True
+    values = _error_values(exc)
+    exact = {"billing_error", "insufficient_quota", "credit_balance_too_low"}
+    phrases = ("credit balance is too low", "insufficient credits", "insufficient prepaid balance")
+    return bool(values & exact or any(phrase in value for value in values for phrase in phrases))
+
+def _owner_alert(provider, key):
+    try:
+        conn = _conn()
+        owner = conn.execute("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1").fetchone()
+        if not owner:
+            return
+        from core.notify import routes as notify_routes
+        notify_routes.store().post(
+            owner[0], "studio", key, "AI provider credits need attention", url="/admin/members",
+            body=f"{provider.title()} rejected a request because its prepaid balance is exhausted. "
+                 "Review the provider billing account; Dieter will recover automatically after service returns.",
+            kind="provider_credits", push=True, owner="curtis")
+    except Exception as alert_error:
+        print(f"Warning: provider-credit notification failed: {type(alert_error).__name__}")
+
+def provider_rejected(provider, exc):
+    """Turn an explicit balance rejection into one active incident and a friendly public error."""
+    if not is_provider_credit_error(exc):
+        raise exc
+    release()
+    conn, now = _conn(), time.time()
+    key = f"provider-credits:{provider}:{time.time_ns()}"
+    created = False
+    if conn is not None:
+        with _admission_lock:
+            row = conn.execute("SELECT unavailable_since,alert_key FROM ai_provider_incidents WHERE provider=?",
+                               (provider,)).fetchone()
+            if not row or row[0] is None:
+                conn.execute("INSERT INTO ai_provider_incidents(provider,unavailable_since,recovered_at,alert_key) "
+                             "VALUES(?,?,NULL,?) ON CONFLICT(provider) DO UPDATE SET "
+                             "unavailable_since=excluded.unavailable_since,recovered_at=NULL,alert_key=excluded.alert_key",
+                             (provider, now, key))
+                _db._commit()
+                created = True
+            else:
+                key = row[1]
+    if created:
+        _owner_alert(provider, key)
+    raise ProviderUnavailable(PROVIDER_UNAVAILABLE_MESSAGE) from exc
+
+def provider_succeeded(provider):
+    """A normal paid call is the recovery signal; no separate probe or extra spend."""
+    conn = _conn()
+    if conn is None:
+        return False
+    with _admission_lock:
+        row = conn.execute("SELECT unavailable_since,alert_key FROM ai_provider_incidents WHERE provider=?",
+                           (provider,)).fetchone()
+        if not row or row[0] is None:
+            return False
+        conn.execute("UPDATE ai_provider_incidents SET unavailable_since=NULL,recovered_at=? WHERE provider=?",
+                     (time.time(), provider))
+        _db._commit()
+    try:
+        from core.notify import routes as notify_routes
+        notify_routes.store().done(_admin_id(conn), row[1])
+    except Exception as alert_error:
+        print(f"Warning: provider-credit recovery update failed: {type(alert_error).__name__}")
+    return True
+
+def _admin_id(conn):
+    row = conn.execute("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1").fetchone()
+    return row[0] if row else None
 
 def set_limit(user_id, daily_limit):
     conn, limit = _conn(), max(0, min(int(daily_limit), 1000))

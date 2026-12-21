@@ -51,9 +51,12 @@ def warm():
 def create(system, messages, tools, effort="low", max_tokens=16000):
     """One Messages API call. If a safety check declines, Anthropic re-runs it on its recommended fallback model."""
     ai_usage.check()
-    return _anthropic().beta.messages.create(
-        model=model_name(), max_tokens=max_tokens, system=system, messages=messages, tools=tools,
-        output_config={"effort": effort}, betas=[FALLBACK_BETA], fallbacks="default")
+    try:
+        return _anthropic().beta.messages.create(
+            model=model_name(), max_tokens=max_tokens, system=system, messages=messages, tools=tools,
+            output_config={"effort": effort}, betas=[FALLBACK_BETA], fallbacks="default")
+    except Exception as exc:
+        ai_usage.provider_rejected("anthropic", exc)
 
 
 def prime(system, tools):
