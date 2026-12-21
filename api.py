@@ -6942,7 +6942,15 @@ def _community_back(meal_id, *, error="", done=""):
 
 def _recipe_community():
     cookbook = CookbookStore(db)
-    return RecipeCommunity(db, cookbook, PublicRecipeShares(db), BakePosts(db, cookbook, media_connector.store()))
+    return RecipeCommunity(db, cookbook, PublicRecipeShares(db), BakePosts(db, cookbook, media_connector.store()),
+                           notify_routes.store())
+
+
+def _refresh_recipe_community_notifications(user_id):
+    _recipe_community().reconcile_notifications(user_id)
+
+
+notify_store.add_refresh("kitchen", _refresh_recipe_community_notifications)
 
 
 @app.post("/apps/recipes/meals/{meal_id}/community/tips")
@@ -6955,6 +6963,17 @@ def create_recipe_tip(request: Request, meal_id: int, text: str = Form(""), show
     except CommunityError as exc:
         return _community_back(meal_id, error=str(exc))
     return _community_back(meal_id, done="Author tip saved.")
+
+
+@app.post("/apps/recipes/meals/{meal_id}/community/notifications")
+def set_recipe_community_notifications(request: Request, meal_id: int, delivery: str = Form(...)):
+    try:
+        service = _recipe_community()
+        service.require_owner("meal", meal_id, request.state.current_user["id"])
+        service.set_notification_preference(delivery, request.state.current_user["id"])
+    except CommunityError as exc:
+        return _community_back(meal_id, error=str(exc))
+    return _community_back(meal_id, done="Community alerts updated.")
 
 
 @app.post("/apps/recipes/meals/{meal_id}/community/tips/{tip_id}/visibility")
@@ -7034,9 +7053,11 @@ async def create_recipe_bake(request: Request, meal_id: int, photo: UploadFile =
         item = media_connector.store().add(
             data, f"Bake photo for recipe {meal_id}", "you", source="Kitchen recipe bake", file_name=photo.filename or ""
         )
-        BakePosts(db, CookbookStore(db), media_connector.store()).create(
+        post = BakePosts(db, CookbookStore(db), media_connector.store()).create(
             "meal", meal_id, item["id"], user_id, caption, visibility
         )
+        if post["visibility"] == "public":
+            _recipe_community().notify_contribution("bake", post["id"], "meal", meal_id, user_id)
     except (MediaInvalid, BakeError) as exc:
         return _bake_back(meal_id, error=str(exc))
     return _bake_back(meal_id, done="Your bake is posted.")
@@ -7046,9 +7067,15 @@ async def create_recipe_bake(request: Request, meal_id: int, photo: UploadFile =
 def edit_recipe_bake(request: Request, meal_id: int, post_id: str,
                      caption: str = Form(""), visibility: str = Form("private")):
     try:
-        BakePosts(db, CookbookStore(db), media_connector.store()).edit(
+        post = BakePosts(db, CookbookStore(db), media_connector.store()).edit(
             post_id, request.state.current_user["id"], caption, visibility
         )
+        if post["visibility"] == "public":
+            _recipe_community().notify_contribution(
+                "bake", post["id"], post["recipe_kind"], post["recipe_id"], request.state.current_user["id"]
+            )
+        else:
+            _recipe_community().dismiss_contribution("bake", post_id)
     except BakeError as exc:
         return _bake_back(meal_id, error=str(exc))
     return _bake_back(meal_id, done="Your bake was updated.")
@@ -7058,6 +7085,7 @@ def edit_recipe_bake(request: Request, meal_id: int, post_id: str,
 def delete_recipe_bake(request: Request, meal_id: int, post_id: str):
     try:
         BakePosts(db, CookbookStore(db), media_connector.store()).delete(post_id, request.state.current_user["id"])
+        _recipe_community().dismiss_contribution("bake", post_id)
     except BakeError as exc:
         return _bake_back(meal_id, error=str(exc))
     return _bake_back(meal_id, done="Your bake was deleted.")
@@ -7067,6 +7095,7 @@ def delete_recipe_bake(request: Request, meal_id: int, post_id: str):
 def moderate_recipe_bake(request: Request, meal_id: int, post_id: str):
     try:
         BakePosts(db, CookbookStore(db), media_connector.store()).moderate(post_id, request.state.current_user["id"])
+        _recipe_community().dismiss_contribution("bake", post_id)
     except BakeError as exc:
         return _bake_back(meal_id, error=str(exc))
     return _bake_back(meal_id, done="That bake was removed from your recipe.")

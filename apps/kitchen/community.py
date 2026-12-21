@@ -66,8 +66,9 @@ class CommunityConflict(CommunityError):
 class RecipeCommunity:
     """One authorization boundary for tips, proposals, reactions and replies."""
 
-    def __init__(self, db, cookbooks, public_shares=None, bakes=None):
+    def __init__(self, db, cookbooks, public_shares=None, bakes=None, notifications=None):
         self.db, self.cookbooks, self.public_shares, self.bakes = db, cookbooks, public_shares, bakes
+        self.notifications = notifications
         self._ready = False
 
     def _conn(self):
@@ -97,6 +98,9 @@ class RecipeCommunity:
     def _require_owner(self, kind, recipe_id, user_id):
         if user_id is None or not self.cookbooks.is_owner(kind, recipe_id, user_id):
             raise CommunityError("Only the recipe owner can do that.")
+
+    def require_owner(self, kind, recipe_id, user_id):
+        self._require_owner(kind, recipe_id, user_id)
 
     def _recipe(self, recipe_id):
         row = self.db.get_recipe_complete_meal(recipe_id)
@@ -166,7 +170,14 @@ class RecipeCommunity:
                    AND deleted_at IS NULL ORDER BY created_at""", (item["id"],)
             ).fetchall()]
             proposals.append(item)
-        return {"tips": tips if owner_id == user_id else [], "proposals": proposals, "is_owner": owner_id == user_id}
+        preference = "immediate"
+        if owner_id == user_id:
+            row = conn.execute(
+                "SELECT delivery FROM recipe_community_notification_preferences WHERE owner_user_id=?", (user_id,)
+            ).fetchone()
+            preference = row["delivery"] if row else preference
+        return {"tips": tips if owner_id == user_id else [], "proposals": proposals,
+                "is_owner": owner_id == user_id, "notification_delivery": preference}
 
     def create_proposal(self, kind, recipe_id, field, after_text, reason, user_id, bake_post_id=None):
         self._require_view(kind, recipe_id, user_id)
@@ -193,7 +204,9 @@ class RecipeCommunity:
              self.fingerprint(recipe), str(bake_post_id) if bake_post_id else None, now, now),
         )
         self.db._commit()
-        return self.proposal(proposal_id, user_id)
+        proposal = self.proposal(proposal_id, user_id)
+        self.notify_contribution("proposal", proposal_id, kind, recipe_id, user_id)
+        return proposal
 
     def proposal(self, proposal_id, user_id):
         row = self._conn().execute("SELECT * FROM recipe_improvement_proposals WHERE id=?", (str(proposal_id),)).fetchone()
@@ -267,6 +280,8 @@ class RecipeCommunity:
         self._require_owner(row["recipe_kind"], row["recipe_id"], user_id)
         self._conn().execute(f"UPDATE {table} SET moderation_state='removed',updated_at=? WHERE id=?", (time.time(), contribution_id))
         self.db._commit()
+        if contribution_kind == "proposal":
+            self.dismiss_contribution("proposal", contribution_id)
 
     def preview_acceptance(self, proposal_id, user_id):
         proposal = self.proposal(proposal_id, user_id)
@@ -379,6 +394,10 @@ class RecipeCommunity:
             (user_id, delivery, time.time()),
         )
         self.db._commit()
+        if delivery == "off" and self.notifications:
+            for item in self.notifications.posted(user_id):
+                if item["key"].startswith("recipe-community:"):
+                    self.notifications.dismiss(user_id, item["id"])
 
     def record_event(self, event_key, event_kind, contribution_id, owner_user_id):
         cursor = self._conn().execute(
@@ -387,3 +406,66 @@ class RecipeCommunity:
         )
         self.db._commit()
         return cursor.rowcount == 1
+
+    def notify_contribution(self, event_kind, contribution_id, recipe_kind, recipe_id, author_user_id):
+        """Post one safe, retry-proof owner action without copying contribution text into the alert."""
+        owner_id = self._owner_id(recipe_kind, recipe_id)
+        if not owner_id or owner_id == author_user_id:
+            return False
+        event_key = f"recipe-community:{event_kind}:{contribution_id}"
+        if not self.record_event(event_key, event_kind, contribution_id, owner_id):
+            return False
+        row = self._conn().execute(
+            "SELECT delivery FROM recipe_community_notification_preferences WHERE owner_user_id=?", (owner_id,)
+        ).fetchone()
+        delivery = row["delivery"] if row else "immediate"
+        if delivery == "off" or not self.notifications:
+            return True
+        label = "bake post" if event_kind == "bake" else "recipe improvement"
+        anchor = f"bake-{contribution_id}" if event_kind == "bake" else f"proposal-{contribution_id}"
+        self.notifications.post(
+            owner_id, "kitchen", event_key, f"New {label} on your recipe",
+            url=f"/apps/recipes/meals/{recipe_id}#{anchor}",
+            body="Open the recipe to review and respond.", kind="note",
+            push=delivery == "immediate", owner="curtis",
+        )
+        return True
+
+    def dismiss_contribution(self, event_kind, contribution_id):
+        if not self.notifications:
+            return
+        key = f"recipe-community:{event_kind}:{contribution_id}"
+        rows = self._conn().execute(
+            "SELECT owner_user_id FROM recipe_community_events WHERE event_key=?", (key,)
+        ).fetchall()
+        for row in rows:
+            for item in self.notifications.posted(row["owner_user_id"]):
+                if item["key"] == key:
+                    self.notifications.dismiss(row["owner_user_id"], item["id"])
+
+    def reconcile_notifications(self, owner_user_id):
+        """Drop queued digest items when ownership or contribution visibility changed."""
+        if not self.notifications:
+            return
+        rows = self._conn().execute(
+            "SELECT event_key,event_kind,contribution_id FROM recipe_community_events WHERE owner_user_id=?",
+            (owner_user_id,),
+        ).fetchall()
+        for event in rows:
+            visible = False
+            if event["event_kind"] == "proposal":
+                item = self._conn().execute(
+                    "SELECT recipe_kind,recipe_id,moderation_state FROM recipe_improvement_proposals WHERE id=?",
+                    (event["contribution_id"],),
+                ).fetchone()
+                visible = bool(item and item["moderation_state"] == "visible" and
+                               self._owner_id(item["recipe_kind"], item["recipe_id"]) == owner_user_id)
+            elif event["event_kind"] == "bake":
+                item = self._conn().execute(
+                    "SELECT recipe_kind,recipe_id,visibility,removed_at FROM recipe_bake_posts WHERE id=?",
+                    (event["contribution_id"],),
+                ).fetchone()
+                visible = bool(item and item["visibility"] == "public" and item["removed_at"] is None and
+                               self._owner_id(item["recipe_kind"], item["recipe_id"]) == owner_user_id)
+            if not visible:
+                self.dismiss_contribution(event["event_kind"], event["contribution_id"])
