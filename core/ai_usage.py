@@ -211,10 +211,12 @@ def check(idempotency_key=None, feature_key="kitchen_ai"):
     _admitted.set(cursor.lastrowid)
 
 def _cost(provider, model, input_tokens, output_tokens):
+    if input_tokens is None and output_tokens is None:
+        return None
     model, rates = (model or "").lower(), None
     if provider == "anthropic" and "sonnet" in model: rates = (3.0, 15.0)
     elif provider == "openai" and "gpt-4o-mini" in model: rates = (0.15, 0.60)
-    return 0.0 if not rates else ((input_tokens or 0)*rates[0] + (output_tokens or 0)*rates[1])/1_000_000
+    return None if not rates else ((input_tokens or 0)*rates[0] + (output_tokens or 0)*rates[1])/1_000_000
 
 def record(provider, model, input_tokens=None, output_tokens=None):
     conn, user_id = _conn(), get_current_user_id()
@@ -224,15 +226,24 @@ def record(provider, model, input_tokens=None, output_tokens=None):
     reserved = reservation_id is not None
     _admitted.set(None)
     cost = _cost(provider,model,input_tokens,output_tokens)
+    # Unknown pricing (including audio models) stays at the conservative pre-call
+    # reservation. Settling it to zero would turn a successful paid call into a
+    # budget bypass merely because its pricing is not token based or not listed.
+    settled_microdollars = None
+    if reservation_id:
+        reserved_row = conn.execute(
+            "SELECT reserved_microdollars FROM ai_usage_reservations WHERE id=? AND user_id=?",
+            (reservation_id, user_id)).fetchone()
+        settled_microdollars = round(cost * 1_000_000) if cost is not None else reserved_row[0]
     conn.execute("INSERT INTO ai_daily_usage(user_id,usage_date,calls,input_tokens,output_tokens,estimated_cost_usd) "
         "VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,usage_date) DO UPDATE SET calls=calls+excluded.calls,"
         "input_tokens=input_tokens+excluded.input_tokens,output_tokens=output_tokens+excluded.output_tokens," 
         "estimated_cost_usd=estimated_cost_usd+excluded.estimated_cost_usd",
         (user_id,day,0 if reserved else 1,input_tokens or 0,output_tokens or 0,
-         cost))
+         cost or 0))
     if reservation_id:
         conn.execute("UPDATE ai_usage_reservations SET settled_microdollars=?,state='settled',settled_at=CURRENT_TIMESTAMP "
-                     "WHERE id=? AND user_id=? AND state='reserved'", (round(cost * 1_000_000), reservation_id, user_id))
+                     "WHERE id=? AND user_id=? AND state='reserved'", (settled_microdollars, reservation_id, user_id))
     _db._commit()
     provider_succeeded(provider)
 
