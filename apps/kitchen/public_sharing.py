@@ -235,7 +235,7 @@ class PublicRecipeShares:
                    ORDER BY s.created_at""", (recipe_id,),
             ).fetchall()
         except sqlite3.OperationalError as exc:
-            if "no such table" not in str(exc).lower():
+            if "no such table" not in str(exc).lower() and "no such column" not in str(exc).lower():
                 raise
             return []
         result = []

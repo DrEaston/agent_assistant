@@ -48,6 +48,8 @@ SOURDOUGH_MEDIA = (
     ("med-bde38cadd105", "A sourdough loaf", False),
     ("med-80dd7ba73b94", "Two sourdough loaves", False),
 )
+OLIVE_REPRESENTATIVE_MEDIA_ID = SOURDOUGH_MEDIA[0][0]
+OLIVE_REPRESENTATIVE_CAPTION = "Representative sourdough photo"
 
 
 class BakeError(Exception):
@@ -108,6 +110,22 @@ class BakePosts:
                        VALUES('meal',?,?,?,?)""",
                     (SOURDOUGH_RECIPE_ID, post_id, owner_id, now),
                 )
+        if OLIVE_REPRESENTATIVE_MEDIA_ID in linked:
+            post_id = f"bake-seed-olive-{OLIVE_REPRESENTATIVE_MEDIA_ID[4:]}"
+            self.media.retain(OLIVE_REPRESENTATIVE_MEDIA_ID, "recipe_bake", post_id, owner_id)
+            conn.execute(
+                """INSERT OR IGNORE INTO recipe_bake_posts
+                   (id,recipe_kind,recipe_id,author_user_id,media_id,caption,visibility,created_at,updated_at)
+                   VALUES(?,'meal',?,?,?,?, 'public',?,?)""",
+                (post_id, OLIVE_SOURDOUGH_RECIPE_ID, owner_id, OLIVE_REPRESENTATIVE_MEDIA_ID,
+                 OLIVE_REPRESENTATIVE_CAPTION, now, now),
+            )
+            conn.execute(
+                """INSERT OR IGNORE INTO recipe_bake_headers
+                   (recipe_kind,recipe_id,post_id,selected_by_user_id,updated_at)
+                   VALUES('meal',?,?,?,?)""",
+                (OLIVE_SOURDOUGH_RECIPE_ID, post_id, owner_id, now),
+            )
         self.db._commit()
         return linked
 

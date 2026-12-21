@@ -159,17 +159,26 @@ class RecipeBakeContractTests(unittest.TestCase):
         posts = self.db.connect().execute(
             "SELECT media_id,visibility FROM recipe_bake_posts ORDER BY media_id"
         ).fetchall()
-        self.assertEqual(2, len(posts))
+        self.assertEqual(3, len(posts))
         self.assertTrue(all(row["visibility"] == "public" for row in posts))
-        header = self.db.connect().execute("SELECT post_id FROM recipe_bake_headers").fetchone()
+        header = self.db.connect().execute(
+            "SELECT post_id FROM recipe_bake_headers WHERE recipe_id=74605"
+        ).fetchone()
         self.assertIn(SOURDOUGH_MEDIA[0][0][4:], header["post_id"])
-        self.assertEqual(2, self.db.connect().execute("SELECT COUNT(*) FROM media_references").fetchone()[0])
+        self.assertEqual(3, self.db.connect().execute("SELECT COUNT(*) FROM media_references").fetchone()[0])
+        olive = self.db.connect().execute(
+            "SELECT media_id,caption FROM recipe_bake_posts WHERE recipe_id=74606"
+        ).fetchone()
+        self.assertEqual(SOURDOUGH_MEDIA[0][0], olive["media_id"])
+        self.assertEqual("Representative sourdough photo", olive["caption"])
         alternate = self.db.connect().execute(
             "SELECT id FROM recipe_bake_posts WHERE media_id=?", (SOURDOUGH_MEDIA[1][0],)
         ).fetchone()["id"]
         self.bakes.select_header(alternate, 1)
         self.bakes.ensure_sourdough_setup()
-        selected = self.db.connect().execute("SELECT post_id FROM recipe_bake_headers").fetchone()["post_id"]
+        selected = self.db.connect().execute(
+            "SELECT post_id FROM recipe_bake_headers WHERE recipe_id=74605"
+        ).fetchone()["post_id"]
         self.assertEqual(alternate, selected)
 
     def test_related_recipes_obey_signed_in_and_public_access(self):

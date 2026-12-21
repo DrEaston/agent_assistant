@@ -93,6 +93,33 @@ class Studio339CookbookCleanupTests(unittest.TestCase):
         finally:
             connector.shopping._state["db"] = old_db
 
+    def test_maintainer_can_correct_own_display_name_only_with_confirmation(self):
+        old_db = connector.shopping._state.get("db")
+        connector.shopping._state["db"] = self.db
+        try:
+            with self.assertRaisesRegex(ToolError, "explicit confirmation"):
+                connector.correct_my_recipe_maintainer_name(
+                    {"recipe_id": self.keep, "display_name": "Correct Cook", "confirmed": False}
+                )
+            result = connector.correct_my_recipe_maintainer_name(
+                {"recipe_id": self.keep, "display_name": "Correct Cook", "confirmed": True}
+            )
+            self.assertEqual("Correct Cook", result["maintainer_name"])
+            self.assertEqual(
+                "Correct Cook", self.store.maintenance("meal", self.keep, self.user)["maintainer_name"]
+            )
+            self.db.connect().execute(
+                "UPDATE recipe_maintenance SET maintainer_user_id=? WHERE recipe_id=?",
+                (self.other, self.release),
+            )
+            self.db._commit()
+            with self.assertRaisesRegex(ToolError, "current maintainer"):
+                connector.correct_my_recipe_maintainer_name(
+                    {"recipe_id": self.release, "display_name": "Wrong", "confirmed": True}
+                )
+        finally:
+            connector.shopping._state["db"] = old_db
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -221,6 +221,34 @@ def reconcile_my_recipe_maintenance(args):
         raise ToolError(str(exc)) from None
 
 
+def correct_my_recipe_maintainer_name(args):
+    """Correct the signed-in maintainer's account name after explicit review."""
+    from database import get_current_user_id
+
+    if args.get("confirmed") is not True:
+        raise ToolError("Correcting the maintainer name requires the cook's explicit confirmation.")
+    recipe_id = whole_number(args.get("recipe_id"), "recipe_id")
+    display_name = " ".join(str(args.get("display_name") or "").split())[:80]
+    if not display_name:
+        raise ToolError("display_name cannot be empty.")
+    db = shopping._state["db"]
+    user_id = get_current_user_id()
+    store = CookbookStore(db)
+    state = store.maintenance("meal", recipe_id, user_id)
+    maintainer = store._conn().execute(
+        "SELECT maintainer_user_id FROM recipe_maintenance WHERE recipe_kind='meal' AND recipe_id=?",
+        (recipe_id,),
+    ).fetchone()
+    if not user_id or not state or not maintainer or maintainer["maintainer_user_id"] != user_id:
+        raise ToolError("Only this recipe's current maintainer can correct their displayed name.")
+    db.connect().execute(
+        "UPDATE users SET display_name=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+        (display_name, user_id),
+    )
+    db._commit()
+    return {"recipe_id": recipe_id, "maintainer_name": display_name}
+
+
 def save_cooking_note(args):
     db = shopping._state["db"]
     recipe_id = whole_number(args.get("recipe_id"), "recipe_id")
@@ -465,6 +493,13 @@ def tools():
              {"keep_recipe_ids": {"type": "array", "items": {"type": "integer"}},
               "apply": {"type": "boolean"}, "confirmed": {"type": "boolean"}},
              ("keep_recipe_ids", "apply")),
+        Tool("kitchen_correct_my_recipe_maintainer_name", "Correct my recipe maintainer name",
+             "Correct the signed-in cook's account name shown as the maintainer of a recipe they currently maintain. "
+             "Use only after they explicitly confirm the exact spelling; recipe contents, ownership, access and "
+             "sharing are unchanged.", correct_my_recipe_maintainer_name,
+             {"recipe_id": {"type": "integer"}, "display_name": {"type": "string"},
+              "confirmed": {"type": "boolean"}},
+             ("recipe_id", "display_name", "confirmed")),
         Tool("kitchen_save_cooking_note", "Save my cooking note",
              "Save or replace this cook's private note for a visible recipe. It is never shared with other cooks.",
              save_cooking_note, {"recipe_id": {"type": "integer"}, "note": {"type": "string"}},
