@@ -103,6 +103,18 @@ class PublicSitePreviewTests(unittest.TestCase):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertEqual(3, home.count('<details class="product-demo-details">'))
         self.assertNotIn('<details class="product-demo-details" open', home)
+        approved_visible_copy = (
+            "We’ve got the deets!",
+            "Plan a week of meals with Kitchen or a month of training with Trainer.",
+            "Deeter keeps your data in one place.",
+            "Through MCP, connected AI assistants can use that shared memory to pick up where you left off.",
+            "Save the recipes you actually cook, turn a meal plan into a shopping list",
+            "See the work inside every run, from the whole effort down to each fast split",
+            "Want to build something of your own? Meet Studio, the tool we used to build these apps.",
+            "It keeps AI work on track across conversations by recording requests, queuing tasks, and showing what’s done and what still needs you.",
+        )
+        for copy in approved_visible_copy:
+            self.assertIn(copy, home)
         for product in ("Kitchen", "Trainer", "Studio"):
             self.assertIn(f"Show {product} demo", home)
             self.assertIn(f"Hide {product} demo", home)
