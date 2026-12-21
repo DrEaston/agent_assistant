@@ -84,7 +84,13 @@ def act(request: Request, draft_id: int, action: str):
     except DraftValidationError as exc:
         raise HTTPException(400, str(exc)) from exc
     if action == "copy":
+        if not _store().pending_review(get_current_user_id()):
+            from core.notify import routes as notify_routes
+            notify_routes.store().done_prefix(get_current_user_id(), "social-week:")
         return PlainTextResponse(draft["caption"])
+    if not _store().pending_review(get_current_user_id()):
+        from core.notify import routes as notify_routes
+        notify_routes.store().done_prefix(get_current_user_id(), "social-week:")
     return RedirectResponse(BASE + "?saved=1", status_code=303)
 
 

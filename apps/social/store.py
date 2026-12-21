@@ -88,6 +88,13 @@ class SocialStore:
         rows = self._conn().execute("SELECT * FROM social_drafts WHERE user_id=? ORDER BY week DESC, kind", (user_id,)).fetchall()
         return [self._inflate(row) for row in rows]
 
+    def pending_review(self, user_id):
+        """Drafts for which the shared review-queue action is still outstanding."""
+        rows = self._conn().execute(
+            "SELECT * FROM social_drafts WHERE user_id=? AND status IN ('proposed','editing','approved') "
+            "ORDER BY week DESC, kind", (user_id,)).fetchall()
+        return [self._inflate(row) for row in rows]
+
     def skips(self, user_id):
         return [dict(row) for row in self._conn().execute(
             "SELECT * FROM social_skips WHERE user_id=? ORDER BY week DESC, kind", (user_id,)).fetchall()]

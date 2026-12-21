@@ -100,6 +100,17 @@ class NotifyStoreTests(unittest.TestCase):
         self.assertEqual([i["title"] for i in self.store.posted(1)], ["A current build failed"])
         self.assertEqual(0, self.store.reconcile_open(1))
 
+    def test_reconcile_consolidates_historic_social_review_rows(self):
+        old = self.store.post(1, "social", "social-week:2026-12-07", "Old drafts", kind="review")
+        current = self.store.post(1, "social", "social-week:2026-12-14", "Current queue", kind="review")
+        self.store.post(2, "social", "social-week:2026-12-07", "Other person", kind="review")
+
+        self.assertEqual(1, self.store.reconcile_open(1))
+
+        self.assertEqual([item["id"] for item in self.store.posted(1)], [current])
+        self.assertEqual([item["id"] for item in self.store.recent(1)], [old])
+        self.assertEqual(1, len(self.store.posted(2)))
+
     def test_todo_items_can_be_finished_and_reopened_by_prefix(self):
         self.store.post(1, "assistant", "todo:28:2026-12-07", "Today: first", kind="todo")
         self.store.post(1, "assistant", "todo:28:2026-12-08", "Today: first again", kind="todo")
@@ -108,6 +119,29 @@ class NotifyStoreTests(unittest.TestCase):
         self.store.reopen_prefix(1, "todo:28:")
         items = self.store.posted(1)
         self.assertEqual({item["todo_id"] for item in items}, {28})
+
+    def test_live_overdue_todo_replaces_posted_today_representation(self):
+        self.store.post(1, "assistant", "todo:28:2026-12-20", "Today: one task", kind="todo")
+        notify_store.add_source("assistant", lambda _user, _admin: [
+            {"title": "Overdue: one task", "todo_id": 28, "url": "/apps/assistant"},
+            {"title": "Overdue: distinct task", "todo_id": 29, "url": "/apps/assistant"},
+        ])
+
+        items = self.store.for_you(1)
+
+        self.assertEqual([item["title"] for item in items], ["Overdue: one task", "Overdue: distinct task"])
+        self.assertEqual(2, self.store.count(1))
+
+    def test_dismiss_prefix_supersedes_history_per_user(self):
+        old = self.store.post(1, "social", "social-week:2026-12-07", "Old", kind="review")
+        keep = self.store.post(1, "social", "social-week:2026-12-14", "Current", kind="review")
+        self.store.post(2, "social", "social-week:2026-12-07", "Someone else's", kind="review")
+
+        self.store.dismiss_prefix(1, "social-week:", keep_key="social-week:2026-12-14")
+
+        self.assertEqual([item["id"] for item in self.store.posted(1)], [keep])
+        self.assertEqual([item["id"] for item in self.store.recent(1)], [old])
+        self.assertEqual(1, len(self.store.posted(2)))
 
     def test_refresh_tidies_in_the_background_at_most_every_ten_minutes(self):
         import threading

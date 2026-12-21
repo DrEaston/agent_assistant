@@ -265,9 +265,10 @@ class NotifyStore:
         user_filter = "" if user_id is None else " AND user_id = ?"
         rows = conn.execute(
             "SELECT id, user_id, kind, key, title FROM dieter_notifications WHERE done_at IS NULL "
-            "AND dismissed_at IS NULL" + user_filter, args).fetchall()
+            "AND dismissed_at IS NULL" + user_filter + " ORDER BY id", args).fetchall()
         dismiss = set()
         usage = {}
+        social_reviews = {}
         for row in rows:
             if row["kind"] == "coordination" or (
                     row["kind"] == "build-failure"
@@ -290,9 +291,13 @@ class NotifyStore:
                 identity, threshold = self._usage_warning_identity(row["key"], row["title"])
                 if threshold is not None:
                     usage.setdefault((row["user_id"], identity), []).append((threshold, row["id"]))
+            elif row["kind"] == "review" and str(row["key"] or "").startswith("social-week:"):
+                social_reviews.setdefault(row["user_id"], []).append(row["id"])
         for warnings in usage.values():
             strictest = min(threshold for threshold, _ in warnings)
             dismiss.update(item_id for threshold, item_id in warnings if threshold > strictest)
+        for reviews in social_reviews.values():
+            dismiss.update(reviews[:-1])  # query order is oldest first; the newest queue entry represents the action
         if dismiss:
             ids = sorted(dismiss)
             conn.execute("UPDATE dieter_notifications SET dismissed_at = ? WHERE id IN (%s)"
@@ -312,6 +317,14 @@ class NotifyStore:
         except keep_key."""
         conn = self._conn()
         conn.execute("UPDATE dieter_notifications SET done_at = ? WHERE user_id = ? AND substr(key, 1, ?) = ? "
+                     "AND key != ? AND done_at IS NULL AND dismissed_at IS NULL",
+                     (time.time(), user_id, len(prefix), prefix, keep_key or ""))
+        self.db._commit()
+
+    def dismiss_prefix(self, user_id, prefix, keep_key=None):
+        """Supersede redundant representations of one action without deleting their history."""
+        conn = self._conn()
+        conn.execute("UPDATE dieter_notifications SET dismissed_at = ? WHERE user_id = ? AND substr(key, 1, ?) = ? "
                      "AND key != ? AND done_at IS NULL AND dismissed_at IS NULL",
                      (time.time(), user_id, len(prefix), prefix, keep_key or ""))
         self.db._commit()
@@ -442,7 +455,22 @@ class NotifyStore:
                         items.append(item)
             except Exception as exc:  # one app's trouble never hides the rest
                 print(f"Warning: notifications from {app} unavailable: {exc!r}")
-        return items
+        # A due to-do changes presentation from Today to Overdue without becoming a second action. Live sources
+        # are appended last, so they replace the older posted representation while preserving its history.
+        deduped = []
+        todo_positions = {}
+        for item in items:
+            todo_id = item.get("todo_id")
+            if todo_id is None:
+                deduped.append(item)
+                continue
+            identity = (item.get("app"), int(todo_id))
+            if identity in todo_positions:
+                deduped[todo_positions[identity]] = item
+            else:
+                todo_positions[identity] = len(deduped)
+                deduped.append(item)
+        return deduped
 
     def count(self, user_id, admin=False):
         return len(self.for_you(user_id, admin))
