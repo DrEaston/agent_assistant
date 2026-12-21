@@ -1,15 +1,17 @@
-# Google Cloud cost telemetry on Usage
+# Google Cloud cost telemetry in Studio
 
-Studio #269. Add read-only Google Cloud cost visibility to the existing Assistant Usage page so a cost increase
-like Studio #266 is visible without creating a second monitoring system. This is a plan only: it does not enable a
-billing export, create a cloud resource, grant IAM access, change a budget, or make a paid call.
+Studio #323 restores the unbuilt telemetry from retired Studio #269 without restoring its proposed Usage dashboard.
+It adds a compact, read-only Google Cloud cost card in Studio and an owner-scoped connector reading the same cached
+snapshot. This plan does not enable a billing export, create a cloud resource, grant IAM access, change a budget,
+alter pipeline scheduling, or make a paid call.
 
 ## Intake and boundaries
 
-This is **part of something Assistant already does**. The phone-sized `/apps/assistant/usage` page already combines
-provider usage, freshness, and warnings; Google Cloud becomes a separate cost section there. Shared collection,
-normalization, storage, forecasting, and alert logic belongs in `core/` so another app can read the same snapshot
-without importing Assistant. Assistant owns only its route and presentation.
+This is **part of Studio's existing operational view**, not a new app or dashboard. Shared collection,
+normalization, storage, forecasting, and alert logic belongs in `core/` so Studio and authorized assistants read
+the same snapshot. Studio owns only its compact presentation. The card's exact existing page is a product choice
+to settle before its UI phase; the recommended location is Now because it already holds build health and actionable
+warnings. No Assistant Usage page is recreated.
 
 This fits Dieter's mission by keeping his work moving while making an important operating limit visible and leaving
 him in charge of cloud settings. It does not replace Google Cloud Billing, infer missing money, or automatically
@@ -45,7 +47,8 @@ enabling an export or widening IAM requires a separate decision from Curtis.
 ## Data contract and storage
 
 Add a provider-neutral cost snapshot module, proposed as `core/cost_monitor/`. It owns an additive store created on
-first use after database restore and written with `db._commit()`. Assistant reads a view model from this module.
+first use after database restore and written with `db._commit()`. Studio and the connector read one view model from
+this module.
 
 Each immutable collection records:
 
@@ -82,17 +85,16 @@ All calculations use the returned currency and invoice month. No exchange-rate c
 billing data can arrive late or be corrected; the page says `Billing data may be delayed` and gives both refreshed
 and observed-through times.
 
-## What Curtis sees
+## What Curtis and authorized assistants see
 
-Keep the current Usage page and shared design components. Below the provider allowances, add one **Google Cloud
-cost** section with:
+Use an existing Studio page and shared design components. Add one compact **Google Cloud cost** card with:
 
 1. A compact summary row for month-to-date net actual, the clearly labelled month-end estimate, the real budget and
    remaining/over amount.
 2. A small daily trend using the existing chart vocabulary, with partial days distinguished and an accessible text
    table/fallback.
-3. A service breakdown ordered by net cost, with gross cost and credits available without implying they are extra
-   charges.
+3. A compact leading-services list ordered by net cost, with gross cost and credits available without implying they
+   are extra charges. Detailed rows stay out of the card.
 4. `Observed through`, `refreshed`, time zone, delayed-data note, and one status: current, stale, unavailable, or
    error. Stale data remains visible with its age.
 5. A manual refresh action only when a source is configured. It is per-user, CSRF-protected, limited to one attempt
@@ -101,6 +103,10 @@ cost** section with:
 
 If collection is blocked, the section shows the specific read-only prerequisite and no numeric placeholders. This
 is the intended first live result when the existing export or permissions do not exist.
+
+Add an owner-scoped, read-only connector tool that returns the cached summary, recent daily costs, leading services,
+budget, and freshness/status fields. It never triggers collection, returns raw billing rows, or exposes full billing
+resource identifiers. Its values and unavailable state come from the same view model as the card.
 
 ## Refresh, query cost, and alerts
 
@@ -128,13 +134,15 @@ not repeatedly push for the same threshold.
 ## Phases
 
 1. **`capability` — Prove the existing read-only sources.** Add the source interfaces, configuration/capability
-   check, normalized fixtures, and a connector-safe diagnostic. Verify the #266 account/export/budget identifiers
-   without changing cloud settings. Stop with a precise blocker if either required source is unavailable.
+   check, normalized fixtures, and a connector-safe diagnostic. From an authorized PC/cloud session, verify the
+   #266 account/export/budget identifiers without changing cloud settings. Stop with a precise blocker if either
+   required source is unavailable.
 2. **`actuals` — Collect and cache actual cost.** Implement the bounded BigQuery and Budget API adapters, additive
    store, daily schedule, source/error states, net/gross/credit normalization, query-cost evidence, and unit tests.
-3. **`dashboard` — Show cost on Usage.** Add the summary, estimate, daily trend, service breakdown, freshness and
-   unavailable states to the existing page, plus the rate-limited manual refresh. Test ownership, mobile content,
-   accessibility, stale/error behavior, and that missing values never render as zero.
+3. **`studio_card` — Show the shared snapshot in Studio and the connector.** After Curtis settles the existing
+   Studio page, add the compact summary, daily trend, leading services, freshness and unavailable states there,
+   plus the owner-only read-only connector and rate-limited manual refresh. Test ownership, mobile content,
+   accessibility, stale/error behavior, connector/card parity, and that missing values never render as zero.
 4. **`alerts` — Detect actionable increases without duplicates.** Add budget, forecast, daily-spike and stale-source
    rules through the existing notification system. Test threshold identities, delayed corrections, deduplication,
    recovery, and links.
@@ -149,14 +157,15 @@ approved ceiling is a real blocker and must return to Curtis as a separate decis
 
 ## Regression coverage and definition of done
 
-Implementation adds `tests/test_studio_269_cloud_costs.py` and `tests/studio_reports/269.json`. Fixtures contain only
+Implementation adds `tests/test_studio_323_cloud_costs.py` and `tests/studio_reports/323.json`. Fixtures contain only
 invented billing rows and budgets. Coverage includes credits and negative adjustments, invoice-month boundaries,
 partial days, late corrections, currency separation, forecast eligibility, service reconciliation, source latency,
 stale/error caching, per-user ownership, refresh rate limits, bounded query construction, budget scope, alert
 deduplication, and no-number unavailable states.
 
-Done means the live Usage page shows real authorized month-to-date net cost, gross/credits, a labelled estimate,
-daily and service views, the real configured budget and remaining amount, freshness and delayed-data status; alerts
-are actionable and deduplicated; telemetry cost is measured and negligible; and the values are reconciled for the
-same billing window. If authorized billing data is unavailable, done instead requires a precise visible blocker and
-evidence that Dieter made no cloud/IAM/resource change and invented no figures.
+Done means the live Studio card and owner-only connector show the same real authorized month-to-date net cost,
+gross/credits, labelled estimate, recent daily trend, leading services, real configured budget and remaining amount,
+freshness and delayed-data status; alerts are actionable and deduplicated; telemetry cost is measured and
+negligible; and the values are reconciled for the same billing window. If authorized billing data is unavailable,
+done instead requires a precise visible blocker and evidence that Dieter made no cloud/IAM/resource change and
+invented no figures.
