@@ -365,6 +365,38 @@ def grant(user_id, period_kind, amount, idempotency_key, granted_by=None, period
         _db._commit()
     return amount
 
+def grant_and_notify(user_id, period_kind, amount, idempotency_key, granted_by):
+    """Grant a current-window allowance and send one neutral, retry-safe recipient notice."""
+    granted = grant(user_id, period_kind, amount, idempotency_key, granted_by)
+    current = status(user_id)
+    if not current:
+        raise ValueError("Temporary AI credits are only available to active Kitchen beta members")
+    window = current["daily" if period_kind == "day" else "monthly"]
+    from core.notify import routes as notify_routes
+    notify_store = notify_routes.store()
+    if notify_store is None or getattr(notify_store, "db", None) is not _db:
+        from core.notify.store import NotifyStore
+        notify_store = NotifyStore(_db)
+    notify_store.post(
+        user_id, "kitchen", f"beta-ai-grant:{idempotency_key}",
+        "Your AI credits have been refreshed",
+        body=(f"{granted} additional AI credits are available. "
+              f"You have {window['remaining']} remaining; they reset {window['reset_at']}."),
+        url="/apps/recipes", kind="beta_ai_grant", push=True,
+    )
+    return {"amount": granted, "remaining": window["remaining"], "reset_at": window["reset_at"]}
+
+def grant_history(user_id, limit=10):
+    """Return the private audit trail used on Members; grantor identity never reaches recipients."""
+    conn = _conn()
+    if conn is None:
+        return []
+    return [dict(row) for row in conn.execute(
+        "SELECT g.period_kind,g.period_key,g.amount,g.created_at,u.display_name granted_by_name "
+        "FROM ai_usage_grants g LEFT JOIN users u ON u.id=g.granted_by "
+        "WHERE g.user_id=? ORDER BY g.id DESC LIMIT ?", (user_id, max(1, min(int(limit), 50)))
+    ).fetchall()]
+
 def status(user_id=None):
     conn, user_id = _conn(), user_id or get_current_user_id()
     if conn is None or not user_id or not _metered_user(conn, user_id):

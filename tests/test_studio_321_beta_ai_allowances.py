@@ -2,8 +2,11 @@ import os
 import tempfile
 import threading
 import unittest
+import secrets
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from fastapi.testclient import TestClient
 
 from core import ai_usage
 from apps.kitchen import pages as kitchen_pages
@@ -147,6 +150,47 @@ class Studio321BetaAIAllowanceTests(unittest.TestCase):
             self.assertFalse(view["available"])
             self.assertIn("shared beta AI allowance", view["message"])
             self.assertNotIn("$", view["message"])
+
+    def test_admin_grant_notifies_neutrally_audits_and_is_idempotent(self):
+        result = ai_usage.grant_and_notify(self.tester, "day", 10, "one-tap", self.owner)
+        retry = ai_usage.grant_and_notify(self.tester, "day", 10, "one-tap", self.owner)
+        self.assertEqual(10, result["amount"])
+        self.assertEqual(result, retry)
+        grants = ai_usage.grant_history(self.tester)
+        self.assertEqual(1, len(grants))
+        self.assertEqual("Owner", grants[0]["granted_by_name"])
+        notices = self.db.connect().execute(
+            "SELECT title,body FROM dieter_notifications WHERE user_id=? AND kind='beta_ai_grant'",
+            (self.tester,),
+        ).fetchall()
+        self.assertEqual(1, len(notices))
+        self.assertEqual("Your AI credits have been refreshed", notices[0][0])
+        self.assertIn("10 additional AI credits are available", notices[0][1])
+        self.assertNotIn("Owner", notices[0][1])
+
+    def test_members_grant_route_is_admin_only_and_rejects_cross_site_posts(self):
+        import api
+        old_db = api.db
+        api.db = self.db
+        ai_usage.configure(self.db)
+        session = secrets.token_urlsafe(16)
+        self.db.create_session(self.owner, api.hash_session_token(session),
+                               (datetime.utcnow() + timedelta(days=1)).isoformat())
+        client = TestClient(api.app)
+        client.cookies.set(api.SESSION_COOKIE_NAME, session)
+        try:
+            page = client.get("/admin/members")
+            self.assertIn("Add 10 credits", page.text)
+            denied = client.post(f"/admin/members/{self.tester}/ai-grant", data={
+                "period_kind": "day", "amount": "10", "idempotency_key": "route-grant",
+            }, headers={"Origin": "https://cross-site.example"})
+            self.assertEqual(403, denied.status_code)
+            accepted = client.post(f"/admin/members/{self.tester}/ai-grant", data={
+                "period_kind": "day", "amount": "10", "idempotency_key": "route-grant",
+            }, follow_redirects=False)
+            self.assertEqual(303, accepted.status_code)
+        finally:
+            api.db = old_db
 
     def test_exhaustion_alert_is_private_deduplicated_and_content_free(self):
         ai_usage.set_limit(self.tester, 1, monthly_limit=50)
