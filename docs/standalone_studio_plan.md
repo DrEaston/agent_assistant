@@ -197,6 +197,10 @@ Readiness status: the approved non-operational security package is complete in
 inputs, provisioning and invitation gates, the disposable pilot script, stop conditions, and the go/no-go record.
 It does not provision hosting, invite anyone, add credentials, enable spending, or complete this phase.
 
+Hosting-design status: `docs/standalone_studio_hosting_design.md` proposes a separately approved, single-VM pilot
+boundary with a seven-day window, $10 operating target, and $25 calendar-month ceiling. It excludes provisioning and
+invitation, and treats an unenforceable resource or cost path as a no-go rather than relying on a billing alert.
+
 - Before access, independently review the isolation threat model and negative-test evidence; recheck provider and GitHub
   terms; choose hosting, retention, support, and incident-response ownership.
 - Provision a new environment with its own database, secret boundary, service identity, domain/access policy, logs,
