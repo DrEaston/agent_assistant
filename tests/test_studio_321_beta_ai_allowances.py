@@ -117,6 +117,38 @@ class Studio321BetaAIAllowanceTests(unittest.TestCase):
         self.assertEqual(0, self.db.connect().execute(
             "SELECT COUNT(*) FROM ai_usage_reservations").fetchone()[0])
 
+    def test_exhaustion_alert_is_private_deduplicated_and_content_free(self):
+        ai_usage.set_limit(self.tester, 1, monthly_limit=50)
+        self._as_tester(lambda: ai_usage.check("recipe-1", feature_key="recipe_import"))
+        for key in ("recipe-2", "recipe-3"):
+            with self.assertRaisesRegex(ai_usage.DailyAILimitReached, "manually"):
+                self._as_tester(lambda key=key: ai_usage.check(key, feature_key="recipe_import"))
+
+        rows = self.db.connect().execute(
+            "SELECT user_id,key,title,body,url,owner FROM dieter_notifications WHERE kind='beta_ai_quota'"
+        ).fetchall()
+        self.assertEqual(1, len(rows))
+        alert = rows[0]
+        self.assertEqual(self.owner, alert[0])
+        self.assertIn(f":{self.tester}:user_limit:", alert[1])
+        self.assertIn("recipe_import: 1", alert[3])
+        self.assertIn("estimated monthly cost", alert[3])
+        self.assertNotIn("recipe-", alert[3])
+        self.assertEqual(f"/admin/members?member={self.tester}", alert[4])
+        self.assertEqual("curtis", alert[5])
+        self.assertEqual([], self.db.connect().execute(
+            "SELECT id FROM dieter_notifications WHERE user_id=?", (self.tester,)).fetchall())
+
+    def test_monthly_alert_uses_a_distinct_period_key(self):
+        ai_usage.set_limit(self.tester, 5, monthly_limit=1)
+        self._as_tester(lambda: ai_usage.check("month-1", feature_key="recipe_assist"))
+        with self.assertRaisesRegex(ai_usage.DailyAILimitReached, "month"):
+            self._as_tester(lambda: ai_usage.check("month-2", feature_key="recipe_assist"))
+        key = self.db.connect().execute(
+            "SELECT key FROM dieter_notifications WHERE kind='beta_ai_quota'"
+        ).fetchone()[0]
+        self.assertIn(":monthly_limit:", key)
+
 
 if __name__ == "__main__":
     unittest.main()
