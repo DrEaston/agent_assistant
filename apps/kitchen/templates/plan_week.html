@@ -6,9 +6,11 @@
 <main class="wrap">
   <p class="muted">Meals for the week of {{ week_label }}. Recent meals and recipes you disliked are left out.</p>
   <form method="post" action="/apps/recipes/plan/generate" class="card stack">
+    {% if ai_allowance %}<p class="banner {{ 'warn' if ai_allowance.near_limit else 'ok' }}" role="status">{{ ai_allowance.message }}</p>{% endif %}
     <label for="meal-count"><strong>How many meals?</strong></label>
     <input id="meal-count" name="count" type="number" min="1" max="21" value="{{ meals|length or 7 }}">
     <button class="button" type="submit">Suggest meals</button>
+    {% if ai_allowance and not ai_allowance.available %}<p class="small muted">Meal suggestions here still work without AI; you can also choose recipes yourself.</p>{% endif %}
   </form>
   {% if meals %}
   <div class="card flush gap-above">

@@ -37,6 +37,7 @@
     <button type="button" class="quiet" id="ask-lock-button"></button>
   </div>
   <div class="ask-log" id="ask-log" aria-live="polite">
+    {% if ai_allowance %}<p class="banner {{ 'warn' if ai_allowance.near_limit else 'ok' }}" role="status">{{ ai_allowance.message }}</p>{% endif %}
     <p class="muted small" id="ask-hint">Ask a question or tell Deeter what to change. Deeter can see this page.</p>
   </div>
   <div class="ask-confirm" id="ask-confirm" hidden>

@@ -367,7 +367,7 @@ def grant(user_id, period_kind, amount, idempotency_key, granted_by=None, period
 
 def status(user_id=None):
     conn, user_id = _conn(), user_id or get_current_user_id()
-    if conn is None or not user_id:
+    if conn is None or not user_id or not _metered_user(conn, user_id):
         return {}
     day, month = _today(), _month()
     daily_limit, monthly_limit, enabled = _policy(conn, user_id)
@@ -383,10 +383,27 @@ def status(user_id=None):
         next_month = datetime(now.year + 1, 1, 1, tzinfo=DIETER_TIME_ZONE)
     else:
         next_month = datetime(now.year, now.month + 1, 1, tzinfo=DIETER_TIME_ZONE)
-    return {"enabled":bool(enabled), "daily":{"used":daily_used,"limit":daily_limit,"granted":dg,
-            "remaining":max(0,daily_limit+dg-daily_used),"reset_at":tomorrow.isoformat()},
+    budget = _money_env(BETA_BUDGET_ENV, DEFAULT_BETA_BUDGET_USD)
+    reserve = _money_env(RESERVATION_ENV, DEFAULT_RESERVATION_MICRODOLLARS / 1_000_000)
+    spent = conn.execute(
+        "SELECT COALESCE(SUM(COALESCE(settled_microdollars,reserved_microdollars)),0) "
+        "FROM ai_usage_reservations WHERE usage_month=? AND state<>'released'", (month,)).fetchone()[0]
+    global_limit = _global_limit()
+    global_used = conn.execute(
+        "SELECT COALESCE(SUM(u.calls),0) FROM ai_daily_usage u JOIN users x ON x.id=u.user_id "
+        "WHERE u.usage_date=? AND x.role<>'admin'", (day,)).fetchone()[0]
+    shared_available = (budget is not None and reserve is not None and spent + reserve <= budget
+                        and global_limit is not None and global_used < global_limit)
+    daily_remaining = max(0, daily_limit + dg - daily_used)
+    monthly_remaining = max(0, monthly_limit + mg - monthly_used)
+    binding = ("disabled" if not enabled else "daily" if not daily_remaining else
+               "monthly" if not monthly_remaining else "shared" if not shared_available else None)
+    return {"enabled":bool(enabled), "binding":binding,
+            "daily":{"used":daily_used,"limit":daily_limit,"granted":dg,
+            "remaining":daily_remaining,"reset_at":tomorrow.isoformat()},
             "monthly":{"used":monthly_used,"limit":monthly_limit,"granted":mg,
-            "remaining":max(0,monthly_limit+mg-monthly_used),"reset_at":next_month.isoformat()}}
+            "remaining":monthly_remaining,"reset_at":next_month.isoformat()},
+            "shared":{"available":shared_available,"reset_at":next_month.isoformat()}}
 
 def admin_summary(days=14):
     conn = _conn()

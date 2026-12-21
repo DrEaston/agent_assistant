@@ -6,6 +6,7 @@
 {% block content %}
 {{ ui.page_header("Import recipe") }}
 <main class="wrap wide">
+{% if ai_allowance %}<p class="banner {{ 'warn' if ai_allowance.near_limit else 'ok' }}" role="status">{{ ai_allowance.message }}</p>{% endif %}
 {% set unscanned_groups = recipe_image_groups|rejectattr("extraction_status")|list %}
 {% set processing_groups = recipe_image_groups|selectattr("extraction_status", "equalto", "processing")|list %}
 {% set waiting_groups = unscanned_groups + processing_groups %}

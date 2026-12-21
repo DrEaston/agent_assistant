@@ -2,6 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
+{% if ai_allowance %}<div class="wrap"><p class="banner {{ 'warn' if ai_allowance.near_limit else 'ok' }}" role="status">{{ ai_allowance.message }}</p></div>{% endif %}
 {{ ui.page_header(title, crumbs=(("Kitchen", "/apps/recipes"), ("Recipes", "/apps/recipes/library")), sub=(steps|length ~ " steps") if steps else None, wide=True) }}
 <main class="wrap wide">
   <div class="recipe-hero{% if not image_url %} recipe-card-placeholder{% endif %}">{% if image_url %}<img src="{{ image_url }}" alt="{{ image_alt }}" decoding="async">{% endif %}</div>
