@@ -41,13 +41,13 @@
         </div>
       </section>
 
-      <section aria-label="Favorites and quick picks">
+      <section aria-label="My favorites">
         <div class="section-head">
-          <h2 class="section-title">Favorites &amp; quick picks</h2>
+          <h2 class="section-title">My favorites</h2>
           <a href="/apps/recipes/library">Browse all {{ recipe_count }} recipes</a>
         </div>
         <div class="card flush">
-          {% for meal in recent %}
+          {% for meal in favorites %}
           <div class="link-row">
             <a class="title grow" href="{{ meal.url }}">{{ meal.title }}</a>
             {% if meal.id in planned_ids %}
@@ -59,8 +59,24 @@
             {% endif %}
           </div>
           {% else %}
-          {% include "kitchen_empty_cookbook.html" %}
+          <p class="empty">No favorites yet. Favorite a recipe to keep it here; favorites stay private.</p>
           {% endfor %}
+        </div>
+      </section>
+
+      <section aria-label="Shared by friends">
+        <div class="section-head"><h2 class="section-title">Shared by friends</h2><a href="/apps/recipes/friends">Manage friends</a></div>
+        <div class="card flush">
+          {% for meal in friend_shared %}<div class="link-row"><span class="label-stack grow"><a class="title" href="{{ meal.url }}">{{ meal.title }}</a><span class="small muted">Shared by {{ meal.owner_name }}</span></span></div>
+          {% else %}<p class="empty">Nothing shared by friends yet. Friends choose which recipes appear here.</p>{% endfor %}
+        </div>
+      </section>
+
+      <section aria-label="Recent recipes">
+        <div class="section-head"><h2 class="section-title">Recent recipes</h2></div>
+        <div class="card flush">
+          {% for meal in recent %}<div class="link-row"><a class="title grow" href="{{ meal.url }}">{{ meal.title }}</a></div>
+          {% else %}{% include "kitchen_empty_cookbook.html" %}{% endfor %}
         </div>
       </section>
     </div>
@@ -94,6 +110,7 @@
           <a class="link-row" href="/apps/recipes/create-meal"><span class="title">Build a meal from parts</span><span class="chev" aria-hidden="true">›</span></a>
           <a class="link-row" href="/apps/recipes/grocery-lists"><span class="title">Past shopping lists</span><span class="chev" aria-hidden="true">›</span></a>
           <a class="link-row" href="/apps/recipes/manage"><span class="title">Manage recipes</span><span class="chev" aria-hidden="true">›</span></a>
+          <a class="link-row" href="/apps/recipes/friends"><span class="title">Kitchen friends</span><span class="chev" aria-hidden="true">›</span></a>
         </div>
       </section>
     </div>

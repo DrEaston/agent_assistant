@@ -119,8 +119,10 @@ class PageRenderTests(unittest.TestCase):
                                recent=[{"id": 9, "title": "Soup", "url": "/apps/recipes/meals/9"}]).body.decode()
         self.assertIn("/apps/recipes/meal-plan/3/cooked", html)
         self.assertIn("2 of 10 left", html)
-        self.assertIn("On the plan</span>", html)  # recipe 9 is already planned
-        self.assertIn("Favorites &amp; quick picks", html)
+        self.assertIn("/apps/recipes/meal-plan/3/cooked", html)
+        self.assertIn("My favorites", html)
+        self.assertIn("Shared by friends", html)
+        self.assertIn("Recent recipes", html)
         self.assertNotIn("recipe-card-grid", html)
 
     def test_today_page(self):

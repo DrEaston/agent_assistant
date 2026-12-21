@@ -53,6 +53,10 @@
       {% else %}
       <form method="post" action="/apps/recipes/meal-plan/meals/{{ meal.id }}/add"><input type="hidden" name="next" value="/apps/recipes/meals/{{ meal.id }}"><button type="submit">+ Plan</button></form>
       {% endif %}
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/{% if meal.is_favorite %}favorite/delete{% else %}favorite{% endif %}">
+        <input type="hidden" name="next" value="/apps/recipes/meals/{{ meal.id }}">
+        <button type="submit" class="quiet">{% if meal.is_favorite %}Unfavorite{% else %}Favorite{% endif %}</button>
+      </form>
       <a class="button quiet" href="/apps/recipes/meals/{{ meal.id }}/details">Edit and details</a>
       {% if meal.is_owner %}<a class="button quiet" href="/apps/recipes/meals/{{ meal.id }}/public-share">Share</a>{% endif %}
       {% if not meal.is_owner and (not maintenance or not maintenance.can_claim) %}

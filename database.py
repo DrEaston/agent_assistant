@@ -2848,15 +2848,24 @@ class Database:
                 ON recipe_favorites.recipe_kind = 'meal'
                 AND recipe_favorites.recipe_id = recipe_complete_meals.id
                 AND recipe_favorites.user_id = ?
+            LEFT JOIN kitchen_friend_recipe_shares friend_shares
+                ON friend_shares.recipe_kind = 'meal'
+                AND friend_shares.recipe_id = recipe_complete_meals.id
+                AND friend_shares.owner_user_id = recipe_complete_meals.user_id
+            LEFT JOIN kitchen_friendships friendships
+                ON friendships.user_low_id = MIN(?, recipe_complete_meals.user_id)
+                AND friendships.user_high_id = MAX(?, recipe_complete_meals.user_id)
+                AND friendships.state = 'accepted'
             WHERE (
                 ? IS NULL
                 OR recipe_complete_meals.user_id = ?
                 OR recipe_shares.shared_with_user_id = ?
+                OR (friend_shares.recipe_id IS NOT NULL AND friendships.user_low_id IS NOT NULL)
             )
             ORDER BY recipe_complete_meals.updated_at DESC, recipe_complete_meals.id DESC
             """
             ,
-            (user_id, user_id, user_id, user_id, user_id, user_id),
+            (user_id, user_id, user_id, user_id, user_id, user_id, user_id, user_id),
         )
         meals = cursor.fetchall()
         self.close()
@@ -2901,14 +2910,23 @@ class Database:
                 ON recipe_favorites.recipe_kind = 'meal'
                 AND recipe_favorites.recipe_id = recipe_complete_meals.id
                 AND recipe_favorites.user_id = ?
+            LEFT JOIN kitchen_friend_recipe_shares friend_shares
+                ON friend_shares.recipe_kind = 'meal'
+                AND friend_shares.recipe_id = recipe_complete_meals.id
+                AND friend_shares.owner_user_id = recipe_complete_meals.user_id
+            LEFT JOIN kitchen_friendships friendships
+                ON friendships.user_low_id = MIN(?, recipe_complete_meals.user_id)
+                AND friendships.user_high_id = MAX(?, recipe_complete_meals.user_id)
+                AND friendships.state = 'accepted'
             WHERE recipe_complete_meals.id = ?
               AND (
                 ? IS NULL
                 OR recipe_complete_meals.user_id = ?
                 OR recipe_shares.shared_with_user_id = ?
+                OR (friend_shares.recipe_id IS NOT NULL AND friendships.user_low_id IS NOT NULL)
               )
             """,
-            (user_id, user_id, user_id, meal_id, user_id, user_id, user_id),
+            (user_id, user_id, user_id, user_id, user_id, meal_id, user_id, user_id, user_id),
         )
         meal = cursor.fetchone()
         self.close()
