@@ -13,6 +13,8 @@ SYNONYM_GROUPS = (
     {"cilantro", "coriander"},
 )
 WORD = re.compile(r"[a-z0-9]+")
+MAINTAINED_BONUS = 8
+OWNER_BONUS = 4
 
 
 def normalize(value):
@@ -109,11 +111,18 @@ def score_recipe(recipe, query):
     return total + matched * 10
 
 
+def prominence_bonus(recipe):
+    """A small tie-breaker that can never substitute for a lexical match."""
+    maintenance = recipe.get("maintenance") or {}
+    return ((MAINTAINED_BONUS if maintenance.get("status") == "maintained" else 0)
+            + (OWNER_BONUS if recipe.get("is_owner") else 0))
+
+
 def rank_recipes(recipes, query, limit=50):
     ranked = []
     for position, recipe in enumerate(recipes):
         score = score_recipe(recipe, query)
         if score:
-            ranked.append((score, -position, recipe))
-    ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    return [item[2] for item in ranked[:limit]]
+            ranked.append((score + prominence_bonus(recipe), score, -position, recipe))
+    ranked.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    return [item[3] for item in ranked[:limit]]

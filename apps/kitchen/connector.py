@@ -171,7 +171,11 @@ def finish_list(args):
 def search_recipes(args):
     from .search import rank_recipes
 
+    store = CookbookStore(shopping._state["db"])
     recipes = [dict(row) for row in shopping._state["db"].get_recipe_complete_meals() if row["status"] == "ready"]
+    for recipe in recipes:
+        recipe["maintenance"] = store.maintenance("meal", recipe["id"])
+        recipe["is_owner"] = store.is_owner("meal", recipe["id"])
     matches = rank_recipes(recipes, args.get("query"))
     return {"recipes": [{"id": r["id"], "title": r.get("edited_title") or r.get("title") or "Recipe"}
                         for r in matches], "matches": len(matches)}

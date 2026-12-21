@@ -6687,7 +6687,14 @@ def kitchen_library_meals(recipe_app, user_id=None):
         meal for meal in filter_public_complete_meals(recipe_app["complete_meals"])
         if visible_ids is None or meal["id"] in visible_ids
     ]
-    return sorted(meals, key=lambda m: (m.get("updated_at") or m.get("created_at") or ""), reverse=True)
+    for meal in meals:
+        meal["maintenance"] = cookbook.maintenance("meal", meal["id"], user_id)
+        meal["is_owner"] = cookbook.is_owner("meal", meal["id"], user_id)
+    return sorted(meals, key=lambda m: (
+        bool(m["is_owner"]),
+        (m.get("maintenance") or {}).get("status") == "maintained",
+        m.get("updated_at") or m.get("created_at") or "",
+    ), reverse=True)
 
 
 @app.get("/apps/recipes")
@@ -6780,7 +6787,6 @@ def kitchen_library_page(request: Request):
     meals = kitchen_library_meals(recipe_app, request.state.current_user["id"])
     cookbook = CookbookStore(db)
     for meal in meals:
-        meal["maintenance"] = cookbook.maintenance("meal", meal["id"], request.state.current_user["id"])
         lineage = cookbook.lineage("meal", meal["id"], request.state.current_user["id"])
         meal["source_label"] = (lineage or {}).get("parent_owner_name") or "Unknown"
     return kitchen_pages.library_page(meals=meals, planned_ids=planned_ids)
