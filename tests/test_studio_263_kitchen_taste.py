@@ -81,7 +81,8 @@ class Studio263KitchenTasteTests(unittest.TestCase):
         with AsUser(self.ben):
             sparse = self.taste.recommend()
             self.assertTrue(sparse["sparse_profile"])
-            self.assertTrue(all(r["score"] == 0 for r in sparse["recommendations"]))
+            self.assertTrue(all(r["score"] <= MODEL["weights"]["maintenance"]
+                                for r in sparse["recommendations"]))
             self.taste.record_feedback(self.shared, rating=5)
             one = self.taste.recommend()["recommendations"][0]["components"][0]["value"]
             for _ in range(9):
@@ -97,6 +98,17 @@ class Studio263KitchenTasteTests(unittest.TestCase):
             self.assertEqual([], self.taste.recommend()["excluded"])
             with self.assertRaises(ValueError):
                 self.taste.set_pref("ingredient", "x", "guess")
+
+    def test_maintenance_is_explained_without_bypassing_hard_exclusions(self):
+        with AsUser(self.ben):
+            self.taste.set_pref("ingredient", "peanut butter", "exclude")
+            result = self.taste.recommend()
+            self.assertIn(self.shared, [row["recipe_id"] for row in result["excluded"]])
+        with AsUser(self.ann):
+            result = self.taste.recommend()
+            plain = next(row for row in result["recommendations"] if row["recipe_id"] == self.plain)
+            component = next(c for c in plain["components"] if c["name"] == "maintenance")
+            self.assertEqual(MODEL["weights"]["maintenance"], component["contribution"])
 
     def test_studio_263_context_household_and_inferred_preferences(self):
         with AsUser(self.ben):

@@ -30,6 +30,18 @@ class KitchenSearchTests(unittest.TestCase):
         self.assertEqual([], self.ids("lobster"))
         self.assertEqual(0, score_recipe(self.recipes[2], "bread"))
 
+    def test_maintenance_breaks_relevant_ties_but_not_exact_or_irrelevant_matches(self):
+        recipes = [
+            {"id": 1, "title": "Tomato soup"},
+            {"id": 2, "title": "Tomato stew", "is_owner": True,
+             "maintenance": {"status": "maintained"}},
+            {"id": 3, "title": "Lobster", "is_owner": True,
+             "maintenance": {"status": "maintained"}},
+        ]
+        self.assertEqual([2, 1], [row["id"] for row in rank_recipes(recipes, "tomato")])
+        self.assertEqual(1, rank_recipes(recipes, "tomato soup")[0]["id"])
+        self.assertNotIn(3, [row["id"] for row in rank_recipes(recipes, "tomato")])
+
 
 if __name__ == "__main__":
     unittest.main()

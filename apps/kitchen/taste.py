@@ -14,10 +14,10 @@ from database import get_current_user_id
 from .cookbooks import CookbookStore
 
 MODEL = {
-    "version": "taste-v1",
+    "version": "taste-v2",
     # Weights of each component in the final score. Each component is in [-1, 1].
     "weights": {"rating": 0.35, "cooked": 0.15, "favorite": 0.20, "ingredients": 0.15,
-                "cuisine": 0.05, "context": 0.10},
+                "cuisine": 0.05, "context": 0.10, "maintenance": 0.05},
     "prior_strength": 3.0,    # k: this many "neutral" cooks of pseudo-evidence pull small samples to 0
     "half_life_days": 180.0,  # older feedback counts for half as much every half_life_days
     "cooked_k": 3.0,          # successful cooks c give c / (c + cooked_k)
@@ -316,6 +316,11 @@ class TasteStore:
         ctx, notes, scored = self._context(facts, context["equipment"], context["max_minutes"], context["servings"])
         add("context", ctx, "context", "Fits the time, equipment and servings you gave." if ctx > 0.05 else
             ("Does not fit the time, equipment or servings you gave." if ctx < -0.05 else "No context to score."))
+        maintenance = self.cookbooks.maintenance("meal", meal["id"], user_id) or {}
+        owned = self.cookbooks.is_owner("meal", meal["id"], user_id)
+        prominence = (0.6 if maintenance.get("status") == "maintained" else 0.0) + (0.4 if owned else 0.0)
+        add("maintenance", prominence, "recipe", "This is your maintained recipe." if owned else
+            ("An active cook maintains this recipe." if prominence else "This recipe is currently unclaimed."))
         total = sum(c["contribution"] for c in components)
         confidence = (weight / (weight + MODEL["prior_strength"]) + cooks / (cooks + MODEL["cooked_k"])
                       + (1 if pinned else 0) + (1 if like or dislike else 0)) / 4

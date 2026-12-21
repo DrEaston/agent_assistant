@@ -161,6 +161,41 @@ class CookbookStore:
     def can_copy(self, recipe_kind, recipe_id, user_id=None):
         return self.can_view(recipe_kind, recipe_id, user_id)
 
+    def meal_ranking_states(self, user_id=None):
+        """Return safe maintenance/ownership signals for all visible meals in one query."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None:
+            return {}
+        self.sync()
+        rows = self._conn().execute(
+            """SELECT DISTINCT e.recipe_id, e.owner_user_id, m.maintainer_user_id,
+                              m.claim_eligible, u.display_name AS maintainer_name
+               FROM recipe_cookbook_entries e
+               JOIN recipe_maintenance m
+                 ON m.recipe_kind = e.recipe_kind AND m.recipe_id = e.recipe_id
+               LEFT JOIN users u ON u.id = m.maintainer_user_id
+               LEFT JOIN recipe_shares s
+                 ON s.recipe_kind = e.recipe_kind AND s.recipe_id = e.recipe_id
+                AND s.shared_with_user_id = ?
+               WHERE e.recipe_kind = 'meal'
+                 AND (e.owner_user_id = ? OR s.shared_with_user_id IS NOT NULL)""",
+            (user_id, user_id),
+        ).fetchall()
+        states = {}
+        for row in rows:
+            maintained = row["maintainer_user_id"] is not None
+            states[row["recipe_id"]] = {
+                "is_owner": row["owner_user_id"] == user_id,
+                "maintenance": {
+                    "status": "maintained" if maintained else "unclaimed",
+                    "maintainer_name": row["maintainer_name"] if maintained else None,
+                    "can_claim": bool(not maintained and row["claim_eligible"]),
+                    "claim_eligible": bool(row["claim_eligible"]),
+                    "recommendation": "claim" if not maintained and row["claim_eligible"] else "private_fork",
+                },
+            }
+        return states
+
     def maintenance(self, recipe_kind, recipe_id, user_id=None):
         """Return the allowlisted maintenance display state for an accessible recipe."""
         user_id = get_current_user_id() if user_id is None else user_id
