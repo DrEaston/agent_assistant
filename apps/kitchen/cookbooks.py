@@ -34,9 +34,38 @@ CREATE TABLE IF NOT EXISTS recipe_cooking_note_history (
     note TEXT NOT NULL DEFAULT '',
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS recipe_maintenance (
+    recipe_kind TEXT NOT NULL,
+    recipe_id INTEGER NOT NULL,
+    maintainer_user_id INTEGER REFERENCES users(id),
+    claim_eligible INTEGER NOT NULL DEFAULT 0 CHECK (claim_eligible IN (0, 1)),
+    established_by TEXT NOT NULL DEFAULT 'owner_backfill',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    claimed_at TEXT,
+    PRIMARY KEY (recipe_kind, recipe_id)
+);
+CREATE INDEX IF NOT EXISTS recipe_maintenance_maintainer
+    ON recipe_maintenance(maintainer_user_id, recipe_kind, recipe_id);
+CREATE TABLE IF NOT EXISTS recipe_maintenance_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipe_kind TEXT NOT NULL,
+    recipe_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    actor_user_id INTEGER NOT NULL REFERENCES users(id),
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 TABLES = {"meal": "recipe_complete_meals", "component": "recipe_components"}
+
+
+class MaintenanceError(ValueError):
+    """A maintenance operation is invalid or not authorized."""
+
+
+class MaintenanceConflict(MaintenanceError):
+    """Another cook changed the maintenance state first."""
 
 
 class CookbookStore:
@@ -67,6 +96,12 @@ class CookbookStore:
                 (kind, fallback),
             )
             conn.execute(f"UPDATE {table} SET user_id = ? WHERE user_id IS NULL", (fallback,))
+        conn.execute(
+            """INSERT OR IGNORE INTO recipe_maintenance
+               (recipe_kind, recipe_id, maintainer_user_id, claim_eligible, established_by)
+               SELECT recipe_kind, recipe_id, owner_user_id, 0, 'owner_backfill'
+               FROM recipe_cookbook_entries"""
+        )
 
     def sync(self):
         """Add ownership metadata for recipes created through existing import paths."""
@@ -125,6 +160,70 @@ class CookbookStore:
 
     def can_copy(self, recipe_kind, recipe_id, user_id=None):
         return self.can_view(recipe_kind, recipe_id, user_id)
+
+    def maintenance(self, recipe_kind, recipe_id, user_id=None):
+        """Return the allowlisted maintenance display state for an accessible recipe."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None or recipe_kind not in TABLES:
+            return None
+        if not self.can_view(recipe_kind, recipe_id, user_id):
+            return None
+        row = self._conn().execute(
+            """SELECT m.maintainer_user_id, m.claim_eligible, m.established_by,
+                      u.display_name AS maintainer_name
+               FROM recipe_maintenance m
+               LEFT JOIN users u ON u.id = m.maintainer_user_id
+               WHERE m.recipe_kind = ? AND m.recipe_id = ?""",
+            (recipe_kind, recipe_id),
+        ).fetchone()
+        if not row:
+            return None
+        maintained = row["maintainer_user_id"] is not None
+        return {
+            "status": "maintained" if maintained else "unclaimed",
+            "maintainer_name": row["maintainer_name"] if maintained else None,
+            "can_claim": bool(not maintained and row["claim_eligible"]),
+            "claim_eligible": bool(row["claim_eligible"]),
+            "recommendation": "claim" if not maintained and row["claim_eligible"] else "private_fork",
+        }
+
+    def claim_maintenance(self, recipe_kind, recipe_id, user_id=None):
+        """Atomically claim an eligible recipe without changing access or recipe data."""
+        user_id = get_current_user_id() if user_id is None else user_id
+        if user_id is None:
+            raise MaintenanceError("sign_in_required")
+        if recipe_kind not in TABLES or not self.can_view(recipe_kind, recipe_id, user_id):
+            raise MaintenanceError("recipe_not_accessible")
+        conn = self._conn()
+        current = conn.execute(
+            """SELECT maintainer_user_id, claim_eligible FROM recipe_maintenance
+               WHERE recipe_kind = ? AND recipe_id = ?""",
+            (recipe_kind, recipe_id),
+        ).fetchone()
+        if not current:
+            raise MaintenanceError("recipe_not_found")
+        if current["maintainer_user_id"] == user_id:
+            return self.maintenance(recipe_kind, recipe_id, user_id)
+        if current["maintainer_user_id"] is not None or not current["claim_eligible"]:
+            raise MaintenanceConflict("recipe_not_claimable")
+        changed = conn.execute(
+            """UPDATE recipe_maintenance
+               SET maintainer_user_id = ?, claim_eligible = 0,
+                   established_by = 'explicit_claim', claimed_at = CURRENT_TIMESTAMP,
+                   updated_at = CURRENT_TIMESTAMP
+               WHERE recipe_kind = ? AND recipe_id = ?
+                 AND maintainer_user_id IS NULL AND claim_eligible = 1""",
+            (user_id, recipe_kind, recipe_id),
+        ).rowcount
+        if changed != 1:
+            raise MaintenanceConflict("recipe_claim_conflict")
+        conn.execute(
+            """INSERT INTO recipe_maintenance_audit
+               (recipe_kind, recipe_id, action, actor_user_id) VALUES (?, ?, 'claimed', ?)""",
+            (recipe_kind, recipe_id, user_id),
+        )
+        self.db._commit()
+        return self.maintenance(recipe_kind, recipe_id, user_id)
 
     def cooking_note(self, recipe_kind, recipe_id, user_id=None):
         """Return only the active cook's note for a recipe they can currently view."""
