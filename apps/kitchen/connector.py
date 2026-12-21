@@ -355,6 +355,22 @@ def save_thanksgiving_recipe(args):
         raise ToolError(str(exc)) from None
 
 
+def reconcile_thanksgiving_recipes(args):
+    """Compare privately, then link only the exact matches the cook explicitly reviewed."""
+    from database import get_current_user_id
+
+    from . import thanksgiving_archive as archive
+    apply = bool(args.get("apply"))
+    matches = args.get("matches") or []
+    if apply and not matches:
+        raise ToolError("Applying reconciliation requires reviewed dish and recipe matches.")
+    reviewed = {item["dish_id"]: item["recipe_id"] for item in matches} if apply else None
+    try:
+        return archive.reconcile_recipes(get_current_user_id(), reviewed)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+
+
 def savers():
     db = shopping._state["db"]
     return {recipe_changes.KIND: lambda proposal_id: recipe_changes.save(db, proposal_id)}
@@ -408,6 +424,14 @@ def tools():
              "cooked. Only when he asks. Saving the same dish again returns the recipe already saved.",
              save_thanksgiving_recipe, {"dish": {"type": "string", "description": "Dish id or part of its name."}},
              ("dish",)),
+        Tool("kitchen_reconcile_thanksgiving_recipes", "Reconcile Thanksgiving recipes",
+             "Privately dry-run exact matches between cooked Thanksgiving dishes and this cook's existing recipes. "
+             "Apply only after review, with the exact dish and recipe pairs returned by the dry run. This creates "
+             "stable links; it does not copy, publish, edit, transfer, or expose recipes.",
+             reconcile_thanksgiving_recipes,
+             {"apply": {"type": "boolean"}, "matches": {"type": "array", "items": {"type": "object",
+              "properties": {"dish_id": {"type": "integer"}, "recipe_id": {"type": "integer"}},
+              "required": ["dish_id", "recipe_id"]}}}),
         Tool("kitchen_search_recipes", "Find recipes",
              "Search the recipe library by words in the title (empty query lists them all).", search_recipes,
              {"query": {"type": "string"}}, read_only=True),

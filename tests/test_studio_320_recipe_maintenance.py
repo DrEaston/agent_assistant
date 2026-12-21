@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from apps.kitchen import connector, pages
+from apps.kitchen import connector, pages, thanksgiving_archive
 from apps.kitchen.cookbooks import CookbookStore, MaintenanceConflict, MaintenanceError
 from database import Database, reset_current_user_id, set_current_user_id
 
@@ -160,6 +160,45 @@ class Studio320RecipeMaintenanceTests(unittest.TestCase):
             self.assertEqual("maintained", result["maintenance"]["status"])
         finally:
             connector.shopping._state["db"] = old_db
+
+    def test_archive_reconciliation_is_private_exact_reviewed_and_idempotent(self):
+        dish = {"id": 41, "name": "Synthetic soup", "category": "main", "cook": "Cook",
+                "ingredients_text": "water", "instructions_text": "simmer", "notes": "private",
+                "size_label": "As written", "steps": []}
+        old_state = dict(thanksgiving_archive._state)
+        thanksgiving_archive.configure(self.db)
+        thanksgiving_archive.save(self.owner, {"title": "Dinner", "dinner_at": "2026-11-26T17:00:00"}, [dish])
+        try:
+            dry = thanksgiving_archive.reconcile_recipes(self.owner)
+            self.assertTrue(dry["dry_run"])
+            self.assertEqual("matched", dry["results"][0]["status"])
+            self.assertNotIn("notes", dry["results"][0])
+            applied = thanksgiving_archive.reconcile_recipes(self.owner, {41: self.recipe})
+            self.assertEqual("linked", applied["results"][0]["status"])
+            again = thanksgiving_archive.reconcile_recipes(self.owner)
+            self.assertEqual("already_linked", again["results"][0]["status"])
+            self.assertEqual(1, self.db.connect().execute(
+                "SELECT COUNT(*) FROM kitchen_tg_recipe_links WHERE user_id=?", (self.owner,)
+            ).fetchone()[0])
+        finally:
+            thanksgiving_archive._state.update(old_state)
+
+    def test_archive_reconciliation_rejects_foreign_and_stale_matches(self):
+        dish = {"id": 42, "name": "Synthetic soup", "category": "main", "ingredients_text": "water",
+                "instructions_text": "simmer", "size_label": "As written", "steps": []}
+        old_state = dict(thanksgiving_archive._state)
+        thanksgiving_archive.configure(self.db)
+        thanksgiving_archive.save(self.owner, {"title": "Dinner", "dinner_at": "2026-11-26T17:00:00"}, [dish])
+        try:
+            with self.assertRaisesRegex(ValueError, "reviewed personal recipe match"):
+                thanksgiving_archive.reconcile_recipes(self.owner, {42: 999999})
+            self.db.connect().execute("UPDATE recipe_complete_meals SET user_id=? WHERE id=?", (self.other, self.recipe))
+            self.db._commit()
+            result = thanksgiving_archive.reconcile_recipes(self.owner)
+            self.assertEqual("source_only", result["results"][0]["status"])
+            self.assertIsNone(result["results"][0]["recipe_id"])
+        finally:
+            thanksgiving_archive._state.update(old_state)
 
 
 if __name__ == "__main__": unittest.main()
