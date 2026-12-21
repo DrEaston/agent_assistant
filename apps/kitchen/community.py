@@ -317,7 +317,7 @@ class RecipeCommunity:
             self.public_shares.update_snapshot(proposal["recipe_id"], attribution, user_id)
         return self.proposal(proposal_id, user_id)
 
-    def public_for_recipe(self, kind, recipe_id, public_share_active):
+    def public_for_recipe(self, kind, recipe_id, public_share_active, public_bake_posts=()):
         """Return a strict anonymous allowlist; anonymous reads do not initialize schema."""
         if not public_share_active:
             return {"tips": [], "proposals": []}
@@ -328,7 +328,7 @@ class RecipeCommunity:
                    AND visibility='public' AND moderation_state='visible' ORDER BY created_at""", (kind, recipe_id)
             ).fetchall()
             proposals = conn.execute(
-                """SELECT id,field,after_text,reason,status FROM recipe_improvement_proposals
+                """SELECT id,author_user_id,field,after_text,reason,status,bake_post_id FROM recipe_improvement_proposals
                    WHERE recipe_kind=? AND recipe_id=? AND visibility='public' AND moderation_state='visible'
                    ORDER BY created_at""", (kind, recipe_id)
             ).fetchall()
@@ -336,7 +336,39 @@ class RecipeCommunity:
             if "no such table" in str(exc).lower():
                 return {"tips": [], "proposals": []}
             raise
-        return {"tips": [dict(row) for row in tips], "proposals": [dict(row) for row in proposals]}
+        public_bakes = {post["id"]: post for post in public_bake_posts}
+        display_proposals = []
+        owner_id = self._owner_id(kind, recipe_id)
+        for row in proposals:
+            counts = conn.execute(
+                """SELECT (SELECT COUNT(*) FROM recipe_improvement_endorsements
+                              WHERE proposal_id=? AND endorsed=1) support,
+                          (SELECT COUNT(*) FROM recipe_improvement_results
+                              WHERE proposal_id=?) tried,
+                          (SELECT COUNT(*) FROM recipe_improvement_results
+                              WHERE proposal_id=? AND helped=1) helped""",
+                (row["id"], row["id"], row["id"]),
+            ).fetchone()
+            replies = conn.execute(
+                """SELECT text,author_user_id FROM recipe_community_replies
+                   WHERE parent_kind='proposal' AND parent_id=? AND moderation_state='visible'
+                   AND deleted_at IS NULL ORDER BY created_at""", (row["id"],),
+            ).fetchall()
+            item = {
+                "id": row["id"], "field_label": FIELDS[row["field"]][2],
+                "after_text": row["after_text"], "reason": row["reason"], "status": row["status"],
+                "attribution": "Recipe author" if row["author_user_id"] == owner_id else "Community cook",
+                "counts": dict(counts),
+                "replies": [{
+                    "text": reply["text"],
+                    "attribution": "Recipe author" if reply["author_user_id"] == owner_id else "Contributor",
+                } for reply in replies],
+            }
+            if row["bake_post_id"] in public_bakes:
+                bake = public_bakes[row["bake_post_id"]]
+                item["bake"] = {"image_url": bake["image_url"], "caption": bake.get("caption", "")}
+            display_proposals.append(item)
+        return {"tips": [dict(row) for row in tips], "proposals": display_proposals}
 
     def set_notification_preference(self, delivery, user_id):
         if delivery not in {"immediate", "digest", "off"}:

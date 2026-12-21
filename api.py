@@ -7201,8 +7201,11 @@ def public_recipe_page(token: str):
     bakes = BakePosts(db, CookbookStore(db), media_connector.store())
     gallery = bakes.public_gallery("meal", recipe_id, token)
     related = bakes.related_for_public("meal", recipe_id, PublicRecipeShares(db))
+    community = RecipeCommunity(db, CookbookStore(db)).public_for_recipe(
+        "meal", recipe_id, True, gallery,
+    )
     return kitchen_pages.public_recipe_page(
-        snapshot, token, gallery, related, PublicRecipeShares(db).shared_forks(recipe_id)
+        snapshot, token, gallery, related, PublicRecipeShares(db).shared_forks(recipe_id), community
     )
 
 
