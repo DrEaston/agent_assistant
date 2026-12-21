@@ -457,12 +457,17 @@ class PublicRecipeShares:
 
     def lookup(self, token):
         """Resolve only a live bearer token; IDs, guesses, replaced links and revoked links fail alike."""
+        resolved = self.resolve(token)
+        return resolved[0] if resolved else None
+
+    def resolve(self, token):
+        """Resolve a live token to its allowlisted snapshot and internal recipe id."""
         if not isinstance(token, str) or len(token) < 32 or len(token) > 128:
             return None
         try:
             # Anonymous reads never create schema or commit. The owner publication path creates the table.
             row = self.db.connect().execute(
-                """SELECT snapshot_json FROM recipe_public_shares
+                """SELECT recipe_id, snapshot_json FROM recipe_public_shares
                    WHERE token_hash = ? AND revoked_at IS NULL""",
                 (self._token_hash(token),),
             ).fetchone()
@@ -470,4 +475,4 @@ class PublicRecipeShares:
             if "no such table" not in str(exc).lower():
                 raise
             return None
-        return SharedRecipe.from_json(row["snapshot_json"]) if row else None
+        return (SharedRecipe.from_json(row["snapshot_json"]), row["recipe_id"]) if row else None

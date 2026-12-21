@@ -222,10 +222,11 @@ def public_recipe_manage_page(*, meal, preview, active_snapshot=None, public_url
     )
 
 
-def public_recipe_page(recipe, token):
+def public_recipe_page(recipe, token, bake_posts=()):
     """Render the anonymous, read-only output without Dieter's signed-in shell."""
     response = render(
-        "public_recipe.html", title=recipe.title, recipe=recipe,
+        "public_recipe.html", title=recipe.title, recipe=recipe, bake_posts=list(bake_posts),
+        bake_header=next((post for post in bake_posts if post.get("is_header")), None),
         page_url=f"/recipes/shared/{token}", report_url=None,
     )
     response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"

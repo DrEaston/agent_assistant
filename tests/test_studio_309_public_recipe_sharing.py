@@ -1,5 +1,6 @@
 """Studio #309 public recipe share policy."""
 
+import io
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -8,9 +9,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import fitz
+from PIL import Image
 
+from apps.kitchen.bakes import BakePosts
 from apps.kitchen.cookbooks import CookbookStore
 from apps.kitchen.public_sharing import PublicRecipeShares
+from core.media.store import Blobs, MediaStore
 from database import Database, reset_current_user_id, set_current_user_id
 from fastapi.testclient import TestClient
 from unittest.mock import patch
@@ -72,6 +76,9 @@ class Studio309PublicRecipeSharingTests(unittest.TestCase):
                 self.recipe_id, title="Privately edited title", ingredients_text="Secret edit"
             )
         snapshot = self.shares.lookup(token)
+        resolved_snapshot, resolved_recipe_id = self.shares.resolve(token)
+        self.assertEqual(self.recipe_id, resolved_recipe_id)
+        self.assertEqual(snapshot, resolved_snapshot)
         self.assertEqual("Synthetic sourdough", snapshot.title)
         self.assertIn("500 g flour", snapshot.ingredients)
         self.assertEqual("2", snapshot.yield_text)
@@ -277,6 +284,37 @@ class Studio309PublicRecipeSharingTests(unittest.TestCase):
         for response in (old_pdf, revoked_pdf):
             self.assertEqual(404, response.status_code)
             self.assertEqual({"detail": "Recipe not found"}, response.json())
+
+    def test_public_bake_gallery_and_image_are_reauthorized_without_changing_pdf(self):
+        import api
+
+        media = MediaStore(self.db, Blobs(Path(self.tmp.name) / "media"))
+        picture = io.BytesIO()
+        Image.new("RGB", (40, 30), (120, 70, 20)).save(
+            picture, "JPEG", exif=b"private camera metadata"
+        )
+        with AsUser(self.owner):
+            item = media.add(picture.getvalue(), "Synthetic loaf", "you")
+            post = BakePosts(self.db, CookbookStore(self.db), media).create(
+                "meal", self.recipe_id, item["id"], self.owner, '<script>alert("caption")</script>', "public"
+            )
+            BakePosts(self.db, CookbookStore(self.db), media).select_header(post["id"], self.owner)
+            token = self.shares.publish(self.recipe_id, "Synthetic Baker")
+        client = TestClient(api.app, follow_redirects=False)
+        with patch.object(api, "db", self.db), patch.object(api.media_connector, "store", return_value=media):
+            page = client.get(f"/recipes/shared/{token}")
+            image = client.get(f"/recipes/shared/{token}/bakes/{post['id']}/image")
+            pdf = client.get(f"/recipes/shared/{token}.pdf")
+            self.assertEqual(200, page.status_code)
+            self.assertIn("Made from this recipe", page.text)
+            self.assertNotIn("<script>", page.text)
+            self.assertIn("&lt;script&gt;", page.text)
+            self.assertEqual("public, max-age=60, must-revalidate", image.headers["cache-control"])
+            self.assertNotIn(b"private camera metadata", image.content)
+            self.assertNotIn(b"Synthetic loaf", pdf.content)
+            with AsUser(self.owner):
+                self.shares.revoke(self.recipe_id)
+            self.assertEqual(404, client.get(f"/recipes/shared/{token}/bakes/{post['id']}/image").status_code)
 
     def test_complete_synthetic_owner_to_signed_out_security_gate(self):
         """One gate proves the public boundary from opt-in through revocation."""
