@@ -200,7 +200,7 @@ class PublicRecipeShares:
     def source_url(self, recipe_id):
         """Return an active public source URL without exposing stored token material."""
         try:
-            row = self.db.connect().execute(
+            row = self._conn().execute(
                 """SELECT token_hash, encrypted_token FROM recipe_public_shares
                    WHERE recipe_id = ? AND revoked_at IS NULL""", (recipe_id,),
             ).fetchone()
@@ -218,7 +218,7 @@ class PublicRecipeShares:
     def shared_forks(self, recipe_id):
         """List only direct forks whose owners explicitly keep a working public link."""
         try:
-            rows = self.db.connect().execute(
+            rows = self._conn().execute(
                 """SELECT s.snapshot_json, s.token_hash, s.encrypted_token
                    FROM recipe_cookbook_entries e
                    JOIN recipe_public_shares s ON s.recipe_id = e.recipe_id
