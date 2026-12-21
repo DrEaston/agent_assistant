@@ -1,6 +1,9 @@
 import tempfile
 import unittest
+import urllib.error
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -102,6 +105,26 @@ class KitchenSelfSignupTests(unittest.TestCase):
                 KitchenSignup.client_fingerprint("client"), "https://askdieter.ai", now=self.now,
             )
         self.assertIsNone(self.db.get_user_by_email("new@example.com"))
+
+    def test_provider_failure_records_only_redacted_status(self):
+        class RejectedDelivery(FakeDelivery):
+            def send_verification(self, email, display_name, verify_url):
+                raise urllib.error.HTTPError(
+                    verify_url, 403, "private provider response", {}, None
+                )
+
+        output = StringIO()
+        with redirect_stdout(output), self.assertRaisesRegex(RuntimeError, "temporarily unavailable"):
+            KitchenSignup(self.db, RejectedDelivery()).request(
+                "new@example.com", "New", "hash", self.recipe_path,
+                KitchenSignup.client_fingerprint("client"), "https://askdieter.ai", now=self.now,
+            )
+        row = self.db.connect().execute(
+            "SELECT delivery_error FROM kitchen_signup_requests"
+        ).fetchone()
+        self.assertEqual("resend_http_403", row["delivery_error"])
+        self.assertEqual("Kitchen signup delivery failed: resend_http_403\n", output.getvalue())
+        self.assertNotIn("private provider response", output.getvalue())
 
     def test_public_routes_send_one_admin_approval_notice_and_replay_none(self):
         import api

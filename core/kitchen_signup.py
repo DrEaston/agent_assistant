@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import urllib.error
 import urllib.request
 
 from core.invitations import Invitations, normalize_email
@@ -53,6 +54,16 @@ def _hash(value):
 def safe_return_path(value):
     value = str(value or "")
     return value if PUBLIC_RECIPE_PATH.fullmatch(value) else "/apps/recipes"
+
+
+def delivery_error_code(exc):
+    """Return a diagnostic safe for logs and storage (never provider response data)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"resend_http_{exc.code}"
+    if isinstance(exc, urllib.error.URLError):
+        reason = getattr(exc, "reason", None)
+        return f"resend_network_{type(reason).__name__ if reason is not None else 'unknown'}"
+    return f"resend_{type(exc).__name__}"
 
 
 class ResendDelivery:
@@ -134,8 +145,11 @@ class KitchenSignup:
         verify_url = f"{str(base_url).rstrip('/')}/kitchen/signup/verify/{token}"
         try:
             self.delivery.send_verification(email, name, verify_url)
-        except Exception:
-            conn.execute("UPDATE kitchen_signup_requests SET delivery_error='failed' WHERE id=?", (cursor.lastrowid,))
+        except Exception as exc:
+            error_code = delivery_error_code(exc)
+            print(f"Kitchen signup delivery failed: {error_code}")
+            conn.execute("UPDATE kitchen_signup_requests SET delivery_error=? WHERE id=?",
+                         (error_code, cursor.lastrowid))
             self.db._commit()
             raise RuntimeError("Kitchen signup is temporarily unavailable.")
         conn.execute("UPDATE kitchen_signup_requests SET sent_at=? WHERE id=?", (_stamp(current), cursor.lastrowid))
