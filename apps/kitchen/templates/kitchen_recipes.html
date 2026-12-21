@@ -50,19 +50,45 @@
   const rows = [...document.querySelectorAll("#recipe-list [data-search]")];
   const chips = [...document.querySelectorAll(".chip")];
   let words = [];
+  let rankedIds = null;
+  let searchRun = 0;
   function apply() {
     const q = search.value.trim().toLowerCase();
     let shown = 0;
+    const rank = rankedIds && new Map(rankedIds.map((id, index) => [String(id), index]));
     for (const row of rows) {
       const text = row.dataset.search;
-      const ok = (!q || q.split(/\s+/).every((w) => text.includes(w))) && (!words.length || words.some((w) => text.includes(w)));
+      const ok = (!q || (rank && rank.has(row.id.replace("recipe-", "")))) && (!words.length || words.some((w) => text.includes(w)));
       row.hidden = !ok;
+      if (ok && rank) row.style.order = rank.get(row.id.replace("recipe-", ""));
       if (ok) shown++;
     }
     document.getElementById("recipe-count").textContent = shown + (shown === 1 ? " recipe" : " recipes");
     document.getElementById("recipe-none").hidden = shown > 0 || !rows.length;
   }
-  search.addEventListener("input", apply);
+  search.addEventListener("input", async () => {
+    const run = ++searchRun;
+    const q = search.value.trim();
+    if (!q) {
+      rankedIds = null;
+      rows.forEach((row) => { row.style.order = ""; });
+      apply();
+      return;
+    }
+    try {
+      const response = await fetch("/apps/recipes/library/search?q=" + encodeURIComponent(q));
+      const result = await response.json();
+      if (run === searchRun) {
+        rankedIds = result.ids.map(String);
+        apply();
+      }
+    } catch (_) {
+      if (run === searchRun) {
+        rankedIds = rows.filter((row) => row.dataset.search.includes(q.toLowerCase())).map((row) => row.id.replace("recipe-", ""));
+        apply();
+      }
+    }
+  });
   for (const chip of chips) {
     chip.addEventListener("click", () => {
       chips.forEach((c) => c.setAttribute("aria-pressed", String(c === chip)));
