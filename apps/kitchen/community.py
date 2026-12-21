@@ -1,0 +1,323 @@
+"""Private-by-default policy and storage for recipe community contributions."""
+
+import hashlib
+import json
+import secrets
+import time
+
+from core.connector.proposals import line_diff
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS recipe_author_tips (
+ id TEXT PRIMARY KEY, recipe_kind TEXT NOT NULL, recipe_id INTEGER NOT NULL,
+ author_user_id INTEGER NOT NULL REFERENCES users(id), text TEXT NOT NULL,
+ visibility TEXT NOT NULL DEFAULT 'private', moderation_state TEXT NOT NULL DEFAULT 'visible',
+ created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS recipe_author_tips_recipe ON recipe_author_tips(recipe_kind,recipe_id);
+CREATE TABLE IF NOT EXISTS recipe_improvement_proposals (
+ id TEXT PRIMARY KEY, recipe_kind TEXT NOT NULL, recipe_id INTEGER NOT NULL,
+ author_user_id INTEGER NOT NULL REFERENCES users(id), field TEXT NOT NULL,
+ before_text TEXT NOT NULL, after_text TEXT NOT NULL, reason TEXT NOT NULL,
+ base_fingerprint TEXT NOT NULL, bake_post_id TEXT, visibility TEXT NOT NULL DEFAULT 'private',
+ status TEXT NOT NULL DEFAULT 'open', decision_reason TEXT NOT NULL DEFAULT '',
+ moderation_state TEXT NOT NULL DEFAULT 'visible', created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS recipe_improvements_recipe ON recipe_improvement_proposals(recipe_kind,recipe_id);
+CREATE TABLE IF NOT EXISTS recipe_improvement_endorsements (
+ proposal_id TEXT NOT NULL REFERENCES recipe_improvement_proposals(id), user_id INTEGER NOT NULL REFERENCES users(id),
+ endorsed INTEGER NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(proposal_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS recipe_improvement_results (
+ proposal_id TEXT NOT NULL REFERENCES recipe_improvement_proposals(id), user_id INTEGER NOT NULL REFERENCES users(id),
+ helped INTEGER NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(proposal_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS recipe_community_replies (
+ id TEXT PRIMARY KEY, parent_kind TEXT NOT NULL, parent_id TEXT NOT NULL,
+ author_user_id INTEGER NOT NULL REFERENCES users(id), text TEXT NOT NULL,
+ moderation_state TEXT NOT NULL DEFAULT 'visible', deleted_at REAL, created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS recipe_community_replies_parent ON recipe_community_replies(parent_kind,parent_id);
+CREATE TABLE IF NOT EXISTS recipe_community_notification_preferences (
+ owner_user_id INTEGER PRIMARY KEY REFERENCES users(id), delivery TEXT NOT NULL DEFAULT 'immediate', updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS recipe_community_events (
+ event_key TEXT PRIMARY KEY, event_kind TEXT NOT NULL, contribution_id TEXT NOT NULL,
+ owner_user_id INTEGER NOT NULL REFERENCES users(id), created_at REAL NOT NULL
+);
+"""
+
+FIELDS = {
+    "title": ("edited_title", "title", "Title"),
+    "ingredients_text": ("edited_ingredients_text", "ingredients_text", "Ingredients"),
+    "instructions_text": ("edited_instructions_text", "instructions_text", "Instructions"),
+}
+
+
+class CommunityError(Exception):
+    pass
+
+
+class CommunityConflict(CommunityError):
+    pass
+
+
+class RecipeCommunity:
+    """One authorization boundary for tips, proposals, reactions and replies."""
+
+    def __init__(self, db, cookbooks, public_shares=None):
+        self.db, self.cookbooks, self.public_shares = db, cookbooks, public_shares
+        self._ready = False
+
+    def _conn(self):
+        conn = self.db.connect()
+        if not self._ready:
+            conn.executescript(SCHEMA)
+            self.db._commit()
+            self._ready = True
+        return conn
+
+    @staticmethod
+    def _id(prefix):
+        return f"{prefix}-{secrets.token_urlsafe(12)}"
+
+    @staticmethod
+    def _text(value, limit):
+        return " ".join(str(value or "").split())[:limit]
+
+    def _owner_id(self, kind, recipe_id):
+        owner = self.cookbooks.owner(kind, recipe_id)
+        return owner and owner["owner_user_id"]
+
+    def _require_view(self, kind, recipe_id, user_id):
+        if user_id is None or not self.cookbooks.can_view(kind, recipe_id, user_id):
+            raise CommunityError("You cannot view that recipe.")
+
+    def _require_owner(self, kind, recipe_id, user_id):
+        if user_id is None or not self.cookbooks.is_owner(kind, recipe_id, user_id):
+            raise CommunityError("Only the recipe owner can do that.")
+
+    def _recipe(self, recipe_id):
+        row = self.db.get_recipe_complete_meal(recipe_id)
+        if not row:
+            raise CommunityError("That recipe is not available.")
+        row = dict(row)
+        return {name: str(row.get(edited) or row.get(original) or "") for name, (edited, original, _) in FIELDS.items()}
+
+    @staticmethod
+    def fingerprint(recipe):
+        body = json.dumps({field: recipe[field] for field in FIELDS}, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(body.encode()).hexdigest()
+
+    def create_tip(self, kind, recipe_id, text, user_id):
+        self._require_owner(kind, recipe_id, user_id)
+        text = self._text(text, 600)
+        if not text:
+            raise CommunityError("Write a tip first.")
+        now, tip_id = time.time(), self._id("tip")
+        self._conn().execute(
+            "INSERT INTO recipe_author_tips VALUES(?,?,?,?,?,'private','visible',?,?)",
+            (tip_id, kind, recipe_id, user_id, text, now, now),
+        )
+        self.db._commit()
+        return self._tip(tip_id, user_id)
+
+    def _tip(self, tip_id, user_id):
+        row = self._conn().execute("SELECT * FROM recipe_author_tips WHERE id=?", (str(tip_id),)).fetchone()
+        if not row or not self.cookbooks.can_view(row["recipe_kind"], row["recipe_id"], user_id):
+            raise CommunityError("That tip is not available.")
+        return dict(row)
+
+    def set_tip_visibility(self, tip_id, visibility, user_id):
+        tip = self._tip(tip_id, user_id)
+        self._require_owner(tip["recipe_kind"], tip["recipe_id"], user_id)
+        if visibility not in {"private", "public"}:
+            raise CommunityError("Choose private or public visibility.")
+        self._conn().execute("UPDATE recipe_author_tips SET visibility=?,updated_at=? WHERE id=?", (visibility, time.time(), tip_id))
+        self.db._commit()
+        return self._tip(tip_id, user_id)
+
+    def create_proposal(self, kind, recipe_id, field, after_text, reason, user_id, bake_post_id=None):
+        self._require_view(kind, recipe_id, user_id)
+        if kind != "meal" or field not in FIELDS:
+            raise CommunityError("Choose one recipe title, ingredient, or instruction change.")
+        recipe = self._recipe(recipe_id)
+        after = str(after_text or "").strip()[:8000]
+        if not after or after == recipe[field]:
+            raise CommunityError("The proposal must make one non-empty change.")
+        why = self._text(reason, 600)
+        if not why:
+            raise CommunityError("Explain why this would improve the recipe.")
+        now, proposal_id = time.time(), self._id("improvement")
+        self._conn().execute(
+            """INSERT INTO recipe_improvement_proposals
+               (id,recipe_kind,recipe_id,author_user_id,field,before_text,after_text,reason,base_fingerprint,
+                bake_post_id,visibility,status,decision_reason,moderation_state,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,'private','open','','visible',?,?)""",
+            (proposal_id, kind, recipe_id, user_id, field, recipe[field], after, why,
+             self.fingerprint(recipe), str(bake_post_id) if bake_post_id else None, now, now),
+        )
+        self.db._commit()
+        return self.proposal(proposal_id, user_id)
+
+    def proposal(self, proposal_id, user_id):
+        row = self._conn().execute("SELECT * FROM recipe_improvement_proposals WHERE id=?", (str(proposal_id),)).fetchone()
+        if not row or not self.cookbooks.can_view(row["recipe_kind"], row["recipe_id"], user_id):
+            raise CommunityError("That proposal is not available.")
+        value = dict(row)
+        value["diff"] = {"label": FIELDS[value["field"]][2], "lines": line_diff(value["before_text"], value["after_text"])}
+        counts = self._conn().execute(
+            """SELECT (SELECT COUNT(*) FROM recipe_improvement_endorsements WHERE proposal_id=? AND endorsed=1) endorsements,
+                      (SELECT COUNT(*) FROM recipe_improvement_results WHERE proposal_id=?) tried,
+                      (SELECT COUNT(*) FROM recipe_improvement_results WHERE proposal_id=? AND helped=1) helped""",
+            (proposal_id, proposal_id, proposal_id),
+        ).fetchone()
+        value["counts"] = dict(counts)
+        return value
+
+    def publish_proposal(self, proposal_id, visibility, user_id):
+        proposal = self.proposal(proposal_id, user_id)
+        if user_id not in {proposal["author_user_id"], self._owner_id(proposal["recipe_kind"], proposal["recipe_id"])}:
+            raise CommunityError("Only the author or recipe owner can publish this proposal.")
+        if visibility not in {"private", "public"}:
+            raise CommunityError("Choose private or public visibility.")
+        self._conn().execute("UPDATE recipe_improvement_proposals SET visibility=?,updated_at=? WHERE id=?", (visibility, time.time(), proposal_id))
+        self.db._commit()
+        return self.proposal(proposal_id, user_id)
+
+    def react(self, proposal_id, user_id, *, endorsed=None, helped=None):
+        proposal = self.proposal(proposal_id, user_id)
+        if proposal["status"] != "open" or proposal["moderation_state"] != "visible":
+            raise CommunityError("That proposal is not open.")
+        now = time.time()
+        if endorsed is not None:
+            self._conn().execute(
+                """INSERT INTO recipe_improvement_endorsements VALUES(?,?,?,?)
+                   ON CONFLICT(proposal_id,user_id) DO UPDATE SET endorsed=excluded.endorsed,updated_at=excluded.updated_at""",
+                (proposal_id, user_id, bool(endorsed), now),
+            )
+        if helped is not None:
+            self._conn().execute(
+                """INSERT INTO recipe_improvement_results VALUES(?,?,?,?)
+                   ON CONFLICT(proposal_id,user_id) DO UPDATE SET helped=excluded.helped,updated_at=excluded.updated_at""",
+                (proposal_id, user_id, bool(helped), now),
+            )
+        self.db._commit()
+        return self.proposal(proposal_id, user_id)
+
+    def add_reply(self, parent_kind, parent_id, text, user_id):
+        if parent_kind != "proposal":
+            raise CommunityError("That contribution cannot receive replies yet.")
+        parent = self.proposal(parent_id, user_id)
+        if user_id not in {parent["author_user_id"], self._owner_id(parent["recipe_kind"], parent["recipe_id"])}:
+            raise CommunityError("Only the contributor and recipe owner can reply.")
+        text = self._text(text, 600)
+        if not text:
+            raise CommunityError("Write a reply first.")
+        now, reply_id = time.time(), self._id("reply")
+        self._conn().execute(
+            "INSERT INTO recipe_community_replies VALUES(?,?,?,?,?,'visible',NULL,?,?)",
+            (reply_id, parent_kind, parent_id, user_id, text, now, now),
+        )
+        self.db._commit()
+        return reply_id
+
+    def moderate(self, contribution_kind, contribution_id, user_id):
+        table = {"tip": "recipe_author_tips", "proposal": "recipe_improvement_proposals"}.get(contribution_kind)
+        if not table:
+            raise CommunityError("That contribution is not available.")
+        row = self._conn().execute(f"SELECT recipe_kind,recipe_id FROM {table} WHERE id=?", (contribution_id,)).fetchone()
+        if not row:
+            raise CommunityError("That contribution is not available.")
+        self._require_owner(row["recipe_kind"], row["recipe_id"], user_id)
+        self._conn().execute(f"UPDATE {table} SET moderation_state='removed',updated_at=? WHERE id=?", (time.time(), contribution_id))
+        self.db._commit()
+
+    def preview_acceptance(self, proposal_id, user_id):
+        proposal = self.proposal(proposal_id, user_id)
+        self._require_owner(proposal["recipe_kind"], proposal["recipe_id"], user_id)
+        recipe = self._recipe(proposal["recipe_id"])
+        return {
+            "stale": self.fingerprint(recipe) != proposal["base_fingerprint"],
+            "base": proposal["diff"],
+            "current": {"label": FIELDS[proposal["field"]][2], "lines": line_diff(recipe[proposal["field"]], proposal["after_text"])},
+        }
+
+    def decide(self, proposal_id, decision, reason, user_id, *, update_public=False, attribution=""):
+        proposal = self.proposal(proposal_id, user_id)
+        self._require_owner(proposal["recipe_kind"], proposal["recipe_id"], user_id)
+        if proposal["status"] != "open" or decision not in {"accepted", "declined"}:
+            raise CommunityError("That proposal is not open for this decision.")
+        reason = self._text(reason, 600)
+        if not reason:
+            raise CommunityError("Record a reason for the decision.")
+        conn, now = self._conn(), time.time()
+        if decision == "declined":
+            conn.execute("UPDATE recipe_improvement_proposals SET status='declined',decision_reason=?,updated_at=? WHERE id=?", (reason, now, proposal_id))
+            self.db._commit()
+            return self.proposal(proposal_id, user_id)
+        recipe = self._recipe(proposal["recipe_id"])
+        if self.fingerprint(recipe) != proposal["base_fingerprint"]:
+            raise CommunityConflict("The recipe changed since this proposal was made.")
+        field, after = proposal["field"], proposal["after_text"]
+        edited_column = FIELDS[field][0]
+        try:
+            conn.execute("BEGIN")
+            conn.execute(f"UPDATE recipe_complete_meals SET {edited_column}=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=?", (after, proposal["recipe_id"], user_id))
+            conn.execute(
+                """INSERT INTO recipe_change_log
+                   (recipe_kind,recipe_id,user_message,summary,changed_fields_json,before_json,after_json,model,user_id)
+                   VALUES('meal',?,?,?,?,?,?,?,?)""",
+                (proposal["recipe_id"], proposal["reason"], f"Accepted community improvement: {reason}",
+                 json.dumps([field]), json.dumps({field: recipe[field]}), json.dumps({field: after}),
+                 f"community:{proposal['author_user_id']}", user_id),
+            )
+            conn.execute("UPDATE recipe_improvement_proposals SET status='accepted',decision_reason=?,updated_at=? WHERE id=?", (reason, now, proposal_id))
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        self.db._commit()
+        if update_public and self.public_shares:
+            self.public_shares.update_snapshot(proposal["recipe_id"], attribution, user_id)
+        return self.proposal(proposal_id, user_id)
+
+    def public_for_recipe(self, kind, recipe_id, public_share_active):
+        """Return a strict anonymous allowlist; anonymous reads do not initialize schema."""
+        if not public_share_active:
+            return {"tips": [], "proposals": []}
+        try:
+            conn = self.db.connect()
+            tips = conn.execute(
+                """SELECT id,text FROM recipe_author_tips WHERE recipe_kind=? AND recipe_id=?
+                   AND visibility='public' AND moderation_state='visible' ORDER BY created_at""", (kind, recipe_id)
+            ).fetchall()
+            proposals = conn.execute(
+                """SELECT id,field,after_text,reason,status FROM recipe_improvement_proposals
+                   WHERE recipe_kind=? AND recipe_id=? AND visibility='public' AND moderation_state='visible'
+                   ORDER BY created_at""", (kind, recipe_id)
+            ).fetchall()
+        except Exception as exc:
+            if "no such table" in str(exc).lower():
+                return {"tips": [], "proposals": []}
+            raise
+        return {"tips": [dict(row) for row in tips], "proposals": [dict(row) for row in proposals]}
+
+    def set_notification_preference(self, delivery, user_id):
+        if delivery not in {"immediate", "digest", "off"}:
+            raise CommunityError("Choose immediate, digest, or off.")
+        self._conn().execute(
+            """INSERT INTO recipe_community_notification_preferences VALUES(?,?,?)
+               ON CONFLICT(owner_user_id) DO UPDATE SET delivery=excluded.delivery,updated_at=excluded.updated_at""",
+            (user_id, delivery, time.time()),
+        )
+        self.db._commit()
+
+    def record_event(self, event_key, event_kind, contribution_id, owner_user_id):
+        cursor = self._conn().execute(
+            "INSERT OR IGNORE INTO recipe_community_events VALUES(?,?,?,?,?)",
+            (str(event_key), str(event_kind), str(contribution_id), owner_user_id, time.time()),
+        )
+        self.db._commit()
+        return cursor.rowcount == 1

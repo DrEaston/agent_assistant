@@ -1,0 +1,96 @@
+"""Studio #317 phase 1: community storage and authorization contract."""
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from apps.kitchen.community import CommunityConflict, CommunityError, RecipeCommunity
+from apps.kitchen.cookbooks import CookbookStore
+from database import Database, reset_current_user_id, set_current_user_id
+
+
+class Studio317CommunityTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "community.db")); self.db.init()
+        self.owner = self.db.create_user("owner@example.com", "Owner", "x")
+        self.cook = self.db.create_user("cook@example.com", "Cook", "x")
+        self.other = self.db.create_user("other@example.com", "Other", "x")
+        self.token = set_current_user_id(self.owner)
+        self.recipe_id = self.db.create_saved_recipe_meal("Soup", "1 carrot", "Simmer", "private")
+        self.books = CookbookStore(self.db); self.books.sync()
+        self.db.connect().execute(
+            "INSERT INTO recipe_shares(recipe_kind,recipe_id,owner_user_id,shared_with_user_id) VALUES('meal',?,?,?)",
+            (self.recipe_id, self.owner, self.cook),
+        ); self.db._commit()
+        self.community = RecipeCommunity(self.db, self.books)
+
+    def tearDown(self):
+        reset_current_user_id(self.token)
+        if self.db.conn: self.db.conn.close()
+        self.tmp.cleanup()
+
+    def test_schema_is_first_use_and_everything_defaults_private(self):
+        self.assertFalse(self.db.connect().execute("SELECT 1 FROM sqlite_master WHERE name='recipe_author_tips'").fetchone())
+        tip = self.community.create_tip("meal", self.recipe_id, "Add lemon", self.owner)
+        proposal = self.community.create_proposal("meal", self.recipe_id, "ingredients_text", "1 carrot\n1 lemon", "Brighter", self.cook)
+        self.assertEqual("private", tip["visibility"])
+        self.assertEqual("private", proposal["visibility"])
+        self.assertEqual({"tips": [], "proposals": []}, self.community.public_for_recipe("meal", self.recipe_id, True))
+
+    def test_owner_contributor_and_guessed_id_boundaries(self):
+        with self.assertRaises(CommunityError): self.community.create_tip("meal", self.recipe_id, "No", self.cook)
+        with self.assertRaises(CommunityError): self.community.create_proposal("meal", self.recipe_id, "title", "X", "Why", self.other)
+        with self.assertRaises(CommunityError): self.community.proposal("improvement-guessed", self.cook)
+        proposal = self.community.create_proposal("meal", self.recipe_id, "title", "Better soup", "Clearer", self.cook)
+        with self.assertRaises(CommunityError): self.community.publish_proposal(proposal["id"], "public", self.other)
+        with self.assertRaises(CommunityError): self.community.decide(proposal["id"], "accepted", "Yes", self.cook)
+
+    def test_public_projection_is_allowlisted_and_revocable(self):
+        tip = self.community.create_tip("meal", self.recipe_id, "Add <lemon>", self.owner)
+        proposal = self.community.create_proposal("meal", self.recipe_id, "ingredients_text", "1 carrot\n1 lemon", "Bright", self.cook)
+        self.community.set_tip_visibility(tip["id"], "public", self.owner)
+        self.community.publish_proposal(proposal["id"], "public", self.cook)
+        public = self.community.public_for_recipe("meal", self.recipe_id, True)
+        self.assertEqual(["id", "text"], sorted(public["tips"][0]))
+        self.assertNotIn("author_user_id", repr(public))
+        self.assertEqual({"tips": [], "proposals": []}, self.community.public_for_recipe("meal", self.recipe_id, False))
+        self.community.moderate("proposal", proposal["id"], self.owner)
+        self.assertEqual([], self.community.public_for_recipe("meal", self.recipe_id, True)["proposals"])
+        self.community.set_tip_visibility(tip["id"], "private", self.owner)
+        self.assertEqual([], self.community.public_for_recipe("meal", self.recipe_id, True)["tips"])
+
+    def test_one_current_reaction_and_reply_inherits_parent(self):
+        proposal = self.community.create_proposal("meal", self.recipe_id, "instructions_text", "Simmer 20 minutes", "More exact", self.cook)
+        self.community.react(proposal["id"], self.owner, endorsed=True, helped=False)
+        updated = self.community.react(proposal["id"], self.owner, endorsed=False, helped=True)
+        self.assertEqual({"endorsements": 0, "tried": 1, "helped": 1}, updated["counts"])
+        self.assertTrue(self.community.add_reply("proposal", proposal["id"], "Thanks", self.owner).startswith("reply-"))
+        with self.assertRaises(CommunityError): self.community.add_reply("proposal", proposal["id"], "No", self.other)
+
+    def test_acceptance_is_attributed_reversible_and_stale_safe(self):
+        proposal = self.community.create_proposal("meal", self.recipe_id, "ingredients_text", "2 carrots", "More carrots", self.cook)
+        preview = self.community.preview_acceptance(proposal["id"], self.owner)
+        self.assertFalse(preview["stale"]); self.assertTrue(preview["base"]["lines"])
+        accepted = self.community.decide(proposal["id"], "accepted", "Tested well", self.owner)
+        self.assertEqual("accepted", accepted["status"])
+        self.assertEqual("2 carrots", self.db.get_recipe_complete_meal(self.recipe_id)["edited_ingredients_text"])
+        log = self.db.get_recipe_change_log("meal", self.recipe_id)[0]
+        self.assertIn("community:", log["model"])
+        self.assertEqual({"ingredients_text": "1 carrot"}, __import__("json").loads(log["before_json"]))
+
+        stale = self.community.create_proposal("meal", self.recipe_id, "instructions_text", "Boil", "Faster", self.cook)
+        self.db.update_recipe_complete_meal_edits(self.recipe_id, title="Changed elsewhere")
+        with self.assertRaises(CommunityConflict): self.community.decide(stale["id"], "accepted", "Okay", self.owner)
+        self.assertEqual("open", self.community.proposal(stale["id"], self.owner)["status"])
+        self.assertEqual("Simmer", self.db.get_recipe_complete_meal(self.recipe_id)["instructions_text"])
+
+    def test_event_deduplication_and_preferences(self):
+        self.community.set_notification_preference("digest", self.owner)
+        self.assertTrue(self.community.record_event("proposal:one", "proposal", "one", self.owner))
+        self.assertFalse(self.community.record_event("proposal:one", "proposal", "one", self.owner))
+        row = self.db.connect().execute("SELECT delivery FROM recipe_community_notification_preferences").fetchone()
+        self.assertEqual("digest", row["delivery"])
+
+
+if __name__ == "__main__": unittest.main()
