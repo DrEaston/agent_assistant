@@ -66,8 +66,8 @@ class CommunityConflict(CommunityError):
 class RecipeCommunity:
     """One authorization boundary for tips, proposals, reactions and replies."""
 
-    def __init__(self, db, cookbooks, public_shares=None):
-        self.db, self.cookbooks, self.public_shares = db, cookbooks, public_shares
+    def __init__(self, db, cookbooks, public_shares=None, bakes=None):
+        self.db, self.cookbooks, self.public_shares, self.bakes = db, cookbooks, public_shares, bakes
         self._ready = False
 
     def _conn(self):
@@ -138,6 +138,36 @@ class RecipeCommunity:
         self.db._commit()
         return self._tip(tip_id, user_id)
 
+    def signed_in_for_recipe(self, kind, recipe_id, user_id):
+        """Build the authorized recipe-page projection; never used by public routes."""
+        self._require_view(kind, recipe_id, user_id)
+        conn = self._conn()
+        tips = [dict(row) for row in conn.execute(
+            """SELECT id,text,visibility FROM recipe_author_tips
+               WHERE recipe_kind=? AND recipe_id=? AND moderation_state='visible' ORDER BY created_at""",
+            (kind, recipe_id),
+        ).fetchall()]
+        proposals = []
+        rows = conn.execute(
+            """SELECT id FROM recipe_improvement_proposals
+               WHERE recipe_kind=? AND recipe_id=? AND moderation_state='visible' ORDER BY created_at DESC""",
+            (kind, recipe_id),
+        ).fetchall()
+        owner_id = self._owner_id(kind, recipe_id)
+        for row in rows:
+            item = self.proposal(row["id"], user_id)
+            item["is_author"] = item["author_user_id"] == user_id
+            item["is_owner"] = owner_id == user_id
+            if item["is_owner"] and item["status"] == "open":
+                item["acceptance"] = self.preview_acceptance(item["id"], user_id)
+            item["replies"] = [dict(reply) for reply in conn.execute(
+                """SELECT id,text,author_user_id FROM recipe_community_replies
+                   WHERE parent_kind='proposal' AND parent_id=? AND moderation_state='visible'
+                   AND deleted_at IS NULL ORDER BY created_at""", (item["id"],)
+            ).fetchall()]
+            proposals.append(item)
+        return {"tips": tips if owner_id == user_id else [], "proposals": proposals, "is_owner": owner_id == user_id}
+
     def create_proposal(self, kind, recipe_id, field, after_text, reason, user_id, bake_post_id=None):
         self._require_view(kind, recipe_id, user_id)
         if kind != "meal" or field not in FIELDS:
@@ -149,6 +179,10 @@ class RecipeCommunity:
         why = self._text(reason, 600)
         if not why:
             raise CommunityError("Explain why this would improve the recipe.")
+        if bake_post_id:
+            visible = self.bakes.list_for_user(kind, recipe_id, user_id) if self.bakes else []
+            if not any(post["id"] == str(bake_post_id) and post["author_user_id"] == user_id for post in visible):
+                raise CommunityError("Choose one of your kept bake posts from this recipe.")
         now, proposal_id = time.time(), self._id("improvement")
         self._conn().execute(
             """INSERT INTO recipe_improvement_proposals

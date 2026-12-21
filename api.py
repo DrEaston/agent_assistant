@@ -58,6 +58,7 @@ from apps.kitchen import data_rights as kitchen_data_rights, onboarding as kitch
 from apps.kitchen.planner import store as kitchen_planner
 from apps.kitchen.cookbooks import CookbookStore
 from apps.kitchen.bakes import BakeError, BakePosts
+from apps.kitchen.community import CommunityConflict, CommunityError, RecipeCommunity
 from apps.kitchen.public_sharing import PublicRecipeShares, shared_recipe_pdf
 from core.media.store import Invalid as MediaInvalid, inspect_recipe_photo
 from apps.kitchen.taste import TasteStore
@@ -6869,6 +6870,7 @@ def kitchen_recipe_page(request: Request, meal_id: int):
     bakes.ensure_sourdough_setup()
     gallery = bakes.gallery_for_user("meal", meal_id, user_id)
     shares = PublicRecipeShares(db)
+    community = RecipeCommunity(db, cookbook, shares, bakes).signed_in_for_recipe("meal", meal_id, user_id)
     lineage = cookbook.lineage("meal", meal_id)
     if lineage and not lineage["parent_visible"]:
         lineage["source_url"] = shares.source_url(lineage["parent_id"])
@@ -6885,7 +6887,93 @@ def kitchen_recipe_page(request: Request, meal_id: int):
                                      bake_error=request.query_params.get("bake_error", ""),
                                      bake_done=request.query_params.get("bake_done", ""),
                                      related_recipes=bakes.related_for_user("meal", meal_id, user_id),
-                                     forks=shares.shared_forks(meal_id))
+                                     forks=shares.shared_forks(meal_id), community=community,
+                                     community_error=request.query_params.get("community_error", ""),
+                                     community_done=request.query_params.get("community_done", ""))
+
+
+def _community_back(meal_id, *, error="", done=""):
+    value = quote(error or done)
+    key = "community_error" if error else "community_done"
+    return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}?{key}={value}#community", status_code=303)
+
+
+def _recipe_community():
+    cookbook = CookbookStore(db)
+    return RecipeCommunity(db, cookbook, PublicRecipeShares(db), BakePosts(db, cookbook, media_connector.store()))
+
+
+@app.post("/apps/recipes/meals/{meal_id}/community/tips")
+def create_recipe_tip(request: Request, meal_id: int, text: str = Form(""), show_public: bool = Form(False)):
+    try:
+        service = _recipe_community()
+        tip = service.create_tip("meal", meal_id, text, request.state.current_user["id"])
+        if show_public:
+            service.set_tip_visibility(tip["id"], "public", request.state.current_user["id"])
+    except CommunityError as exc:
+        return _community_back(meal_id, error=str(exc))
+    return _community_back(meal_id, done="Author tip saved.")
+
+
+@app.post("/apps/recipes/meals/{meal_id}/community/tips/{tip_id}/visibility")
+def set_recipe_tip_visibility(request: Request, meal_id: int, tip_id: str, visibility: str = Form(...)):
+    try:
+        _recipe_community().set_tip_visibility(tip_id, visibility, request.state.current_user["id"])
+    except CommunityError as exc:
+        return _community_back(meal_id, error=str(exc))
+    return _community_back(meal_id, done="Author tip visibility updated.")
+
+
+@app.post("/apps/recipes/meals/{meal_id}/community/proposals")
+def create_recipe_proposal(request: Request, meal_id: int, field: str = Form(...), after_text: str = Form(""),
+                           reason: str = Form(""), bake_post_id: str = Form("")):
+    try:
+        _recipe_community().create_proposal("meal", meal_id, field, after_text, reason,
+                                            request.state.current_user["id"], bake_post_id or None)
+    except CommunityError as exc:
+        return _community_back(meal_id, error=str(exc))
+    return _community_back(meal_id, done="Improvement proposed privately.")
+
+
+@app.post("/apps/recipes/meals/{meal_id}/community/proposals/{proposal_id}/react")
+def react_recipe_proposal(request: Request, meal_id: int, proposal_id: str,
+                          reaction: str = Form(...)):
+    try:
+        kwargs = {"endorsed": True} if reaction == "support" else {"helped": reaction == "helped"}
+        _recipe_community().react(proposal_id, request.state.current_user["id"], **kwargs)
+    except CommunityError as exc:
+        return _community_back(meal_id, error=str(exc))
+    return _community_back(meal_id, done="Your result was recorded.")
+
+
+@app.post("/apps/recipes/meals/{meal_id}/community/proposals/{proposal_id}/reply")
+def reply_recipe_proposal(request: Request, meal_id: int, proposal_id: str, text: str = Form("")):
+    try:
+        _recipe_community().add_reply("proposal", proposal_id, text, request.state.current_user["id"])
+    except CommunityError as exc:
+        return _community_back(meal_id, error=str(exc))
+    return _community_back(meal_id, done="Reply added.")
+
+
+@app.post("/apps/recipes/meals/{meal_id}/community/proposals/{proposal_id}/visibility")
+def set_recipe_proposal_visibility(request: Request, meal_id: int, proposal_id: str,
+                                   visibility: str = Form(...)):
+    try:
+        _recipe_community().publish_proposal(proposal_id, visibility, request.state.current_user["id"])
+    except CommunityError as exc:
+        return _community_back(meal_id, error=str(exc))
+    return _community_back(meal_id, done="Proposal visibility updated.")
+
+
+@app.post("/apps/recipes/meals/{meal_id}/community/proposals/{proposal_id}/decision")
+def decide_recipe_proposal(request: Request, meal_id: int, proposal_id: str, decision: str = Form(...),
+                           reason: str = Form(""), update_public: bool = Form(False)):
+    try:
+        _recipe_community().decide(proposal_id, decision, reason, request.state.current_user["id"],
+                                   update_public=update_public)
+    except (CommunityError, CommunityConflict) as exc:
+        return _community_back(meal_id, error=str(exc))
+    return _community_back(meal_id, done="Proposal decision saved.")
 
 
 def _bake_back(meal_id, *, error="", done=""):

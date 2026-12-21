@@ -129,6 +129,51 @@
     {% endif %}
   </section>
 
+  <section class="card gap-above" id="community" aria-labelledby="community-title">
+    <h2 id="community-title">Community improvements</h2>
+    <p class="small muted">Suggest one specific change. Support and test results never edit the recipe automatically.</p>
+    {% if community_error %}{% call ui.banner("bad") %}{{ community_error }}{% endcall %}{% endif %}
+    {% if community_done %}{% call ui.banner("ok") %}{{ community_done }}{% endcall %}{% endif %}
+    {% if community.is_owner %}
+    <details class="gap-above"><summary class="button">Add an author tip</summary>
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/community/tips" class="stack gap-above">
+        <label>Tip<textarea name="text" maxlength="600" rows="3" required></textarea></label>
+        <label><input type="checkbox" name="show_public" value="true"> Show on public recipe</label>
+        <div><button type="submit">Save author tip</button></div>
+      </form>
+    </details>
+    {% for tip in community.tips %}<article class="gap-above"><p>{{ tip.text }}</p>
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/community/tips/{{ tip.id }}/visibility">
+        <input type="hidden" name="visibility" value="{{ 'private' if tip.visibility == 'public' else 'public' }}">
+        <button type="submit" class="quiet">{{ 'Remove from public recipe' if tip.visibility == 'public' else 'Show on public recipe' }}</button>
+      </form>
+    </article>{% endfor %}
+    {% endif %}
+    <details class="gap-above"><summary class="button">Propose an improvement</summary>
+      <form method="post" action="/apps/recipes/meals/{{ meal.id }}/community/proposals" class="stack gap-above">
+        <label>Change<select name="field"><option value="ingredients_text">Ingredients</option><option value="instructions_text">Instructions</option><option value="title">Title</option></select></label>
+        <label>Proposed replacement<textarea name="after_text" rows="5" maxlength="8000" required></textarea></label>
+        <label>Why this helps<textarea name="reason" rows="3" maxlength="600" required></textarea></label>
+        {% set my_bakes = bake_posts|selectattr('is_author')|list %}{% if my_bakes %}<label>Attach one of my bakes <span class="small muted">(optional)</span><select name="bake_post_id"><option value="">No bake attached</option>{% for post in my_bakes %}<option value="{{ post.id }}">{{ post.caption or 'My bake' }}</option>{% endfor %}</select></label>{% endif %}
+        <div><button type="submit">Propose privately</button></div>
+      </form>
+    </details>
+    {% for proposal in community.proposals %}
+    <article class="card gap-above" id="proposal-{{ proposal.id }}">
+      <div class="section-head"><h3>{{ proposal.diff.label }}</h3><span class="small muted">{{ proposal.status|capitalize }} · {{ proposal.visibility|capitalize }}</span></div>
+      <p>{{ proposal.reason }}</p>
+      <details><summary>Exact proposed change</summary>{% for line in proposal.diff.lines %}<div class="diff-line diff-{{ line.op }}">{{ '+' if line.op == 'added' else ('−' if line.op == 'removed' else '') }} {{ line.text }}</div>{% endfor %}</details>
+      <p class="small muted">{{ proposal.counts.endorsements }} support · {{ proposal.counts.helped }} of {{ proposal.counts.tried }} tests helped</p>
+      {% if proposal.status == 'open' %}<form method="post" action="/apps/recipes/meals/{{ meal.id }}/community/proposals/{{ proposal.id }}/react" class="row"><button name="reaction" value="support">Support</button><button name="reaction" value="helped">Tried · helped</button><button name="reaction" value="not_helped">Tried · did not help</button></form>{% endif %}
+      {% for reply in proposal.replies %}<p class="small"><strong>{{ 'Recipe owner' if reply.author_user_id != proposal.author_user_id else 'Contributor' }}:</strong> {{ reply.text }}</p>{% endfor %}
+      {% if proposal.is_author or proposal.is_owner %}<form method="post" action="/apps/recipes/meals/{{ meal.id }}/community/proposals/{{ proposal.id }}/reply" class="row gap-above"><input name="text" maxlength="600" required aria-label="Reply"><button type="submit">Reply</button></form>{% endif %}
+      {% if proposal.is_author or proposal.is_owner %}<form method="post" action="/apps/recipes/meals/{{ meal.id }}/community/proposals/{{ proposal.id }}/visibility" class="gap-above"><input type="hidden" name="visibility" value="{{ 'private' if proposal.visibility == 'public' else 'public' }}"><button class="quiet">{{ 'Unpublish' if proposal.visibility == 'public' else 'Publish on public recipe' }}</button></form>{% endif %}
+      {% if proposal.is_owner and proposal.status == 'open' %}<details class="gap-above"><summary>Owner decision</summary>{% if proposal.acceptance.stale %}{% call ui.banner("bad") %}The recipe changed since this proposal was made. Nothing can be applied until the proposal is revised.{% endcall %}{% else %}<p class="small muted">Review the exact change above before applying it.</p>{% endif %}<form method="post" action="/apps/recipes/meals/{{ meal.id }}/community/proposals/{{ proposal.id }}/decision" class="stack gap-above"><label>Reason<input name="reason" maxlength="600" required></label><label><input type="checkbox" name="update_public" value="true"> Update public recipe too</label><div class="row"><button name="decision" value="accepted"{% if proposal.acceptance.stale %} disabled{% endif %}>Apply to my recipe</button><button name="decision" value="declined" class="quiet">Decline</button></div></form></details>{% endif %}
+    </article>
+    {% else %}<p class="muted gap-above">No community improvements yet.</p>{% endfor %}
+    {% if history and community.is_owner %}<details class="small gap-above"><summary>Recipe history and undo</summary><p><a href="#history">View {{ history|length }} saved change{{ '' if history|length == 1 else 's' }}</a></p></details>{% endif %}
+  </section>
+
   <section class="card gap-above" id="my-note" aria-labelledby="my-note-title">
     <h2 id="my-note-title">My cooking note</h2>
     <p class="small muted">Private to you, even when this recipe is shared.</p>
@@ -143,9 +188,9 @@
     {% endif %}
   </section>
 
-  {% if history %}
+  {% if history and community.is_owner %}
   <section class="card gap-above" id="history" aria-labelledby="history-title">
-    <h2 id="history-title">Recipe history</h2>
+    <h2 id="history-title" class="visually-hidden">Recipe history</h2>
     {% for v in history %}
     <div class="history-row">
       <div class="history-what">
