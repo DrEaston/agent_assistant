@@ -196,6 +196,46 @@ class RecipeBakeContractTests(unittest.TestCase):
 
         self.assertEqual("/recipes/shared/olive-token", self.bakes.related_for_public("meal", 74605, Shares())[0]["url"])
 
+    def test_complete_public_lifecycle_reauthorizes_every_change(self):
+        first = self.bakes.create(
+            "meal", 74605, self.kept(metadata=True)["id"], 2, "First loaf", "public"
+        )
+        replacement = self.bakes.create(
+            "meal", 74605, self.kept((90, 40, 10))["id"], 2, "Second loaf", "public"
+        )
+        self.bakes.select_header(first["id"], 1)
+
+        public_gallery = self.bakes.public_gallery("meal", 74605, "public-token")
+        self.assertEqual([first["id"]], [post["id"] for post in public_gallery if post["is_header"]])
+        public_bytes, _ = self.bakes.image(first["id"], public_share_active=True)
+        self.assertNotIn(b"private camera metadata", public_bytes)
+
+        self.bakes.edit(first["id"], 2, "Now private", "private")
+        self.assertFalse(
+            any(post["is_header"] for post in self.bakes.public_gallery("meal", 74605, "public-token"))
+        )
+        with self.assertRaises(BakeError):
+            self.bakes.image(first["id"], public_share_active=True)
+
+        self.bakes.select_header(replacement["id"], 1)
+        public_gallery = self.bakes.public_gallery("meal", 74605, "public-token")
+        self.assertEqual(
+            [replacement["id"]], [post["id"] for post in public_gallery if post["is_header"]]
+        )
+        with self.assertRaises(BakeError):
+            self.bakes.image(replacement["id"], public_share_active=False)
+
+        self.bakes.moderate(replacement["id"], 1)
+        self.assertFalse(
+            any(post["is_header"] for post in self.bakes.public_gallery("meal", 74605, "public-token"))
+        )
+        with self.assertRaises(BakeError):
+            self.bakes.image(replacement["id"], public_share_active=True)
+
+        self.bakes.delete(first["id"], 2)
+        with self.assertRaises(BakeError):
+            self.bakes.image(first["id"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
