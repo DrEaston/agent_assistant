@@ -24,7 +24,8 @@ TASK_TERMS = {
 }
 NON_CONSUMER_TASK = re.compile(
     r"\b(code|coding|software|developer|development|studio|build|deploy|pull request|repository|debug|programming|"
-    r"website|database|script|python|javascript|typescript|html|css|sql|api|application|automation|computer program)\w*\b",
+    r"website|database|script|python|javascript|typescript|html|css|sql|api|application|automation|algorithm|"
+    r"organizer|server|cloud|technical design|computer program)\w*\b",
     re.IGNORECASE,
 )
 INPUT_TOKEN_LIMIT = 4_000
@@ -81,14 +82,19 @@ class IncludedProvider:
             )
             answer = str(response.choices[0].message.content or "").strip()
             usage = getattr(response, "usage", None)
-            input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-            output_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+            if (usage is None or getattr(usage, "prompt_tokens", None) is None
+                    or getattr(usage, "completion_tokens", None) is None):
+                raise RuntimeError("The included provider did not report usable billing data.")
+            input_tokens = int(usage.prompt_tokens)
+            output_tokens = int(usage.completion_tokens)
+            if input_tokens < 0 or output_tokens < 0:
+                raise RuntimeError("The included provider reported invalid billing data.")
+            if not answer:
+                raise RuntimeError("The included provider returned no text.")
             actual = self._cost(input_tokens, output_tokens)
             # Never clamp a provider's reported cost: an unexpected price/usage increase
             # fails closed and consumes the full reservation conservatively.
             self.allowance.reconcile(reservation_id, actual)
-            if not answer:
-                raise RuntimeError("The included provider returned no text.")
             return {"text": answer, "provider": "included", "model": MODEL,
                     "input_units": input_tokens, "output_units": output_tokens,
                     "billing": "included_api"}

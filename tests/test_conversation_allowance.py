@@ -201,6 +201,7 @@ class IncludedAllowanceTests(unittest.TestCase):
         provider = IncludedProvider(self.db, client_factory=lambda: self.fail("provider must not run"))
         for prompt in ("Write software for my recipe collection",
                        "Create a Python script that organizes my recipes",
+                       "Design an algorithm that organizes my recipes",
                        "Explain quantum mechanics"):
             with self.subTest(prompt=prompt), self.assertRaises(AllowanceDenied):
                 provider.answer(1, {"capability": "kitchen.assistance"},
@@ -213,6 +214,22 @@ class IncludedAllowanceTests(unittest.TestCase):
         IncludedProvider.admit(thread, history, "How much slower?")
         with self.assertRaises(AllowanceDenied):
             IncludedProvider.admit(thread, history, "Now write software for it")
+
+    def test_missing_provider_usage_consumes_reservation_fail_closed(self):
+        class Response:
+            usage = None
+            choices = [type("Choice", (), {"message": type("Message", (), {"content": "answer"})()})()]
+        class Client:
+            chat = type("Chat", (), {"completions": type("Completions", (), {
+                "create": staticmethod(lambda **kwargs: Response())})()})()
+        provider = IncludedProvider(self.db, client_factory=Client, clock=lambda: self.now[0])
+        with self.assertRaisesRegex(RuntimeError, "billing data"):
+            provider.answer(1, {"capability": "kitchen.assistance"},
+                            [{"role": "user", "text": "Help with dinner"}], "Kitchen page")
+        row = self.db.connect().execute(
+            "SELECT actual_units,status FROM conversation_allowance_reservations").fetchone()
+        self.assertEqual(650, row["actual_units"])
+        self.assertEqual("consumed_uncertain", row["status"])
 
 
 if __name__ == "__main__":

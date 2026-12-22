@@ -64,6 +64,7 @@ _ask_answer = None  # Phase 2 installs a verified provider adapter here; tests m
 _ask_companion = None
 _ask_companion_auth = None
 _ask_included = None
+_ask_included_context = None
 
 # Dieter's chat model can hand a request to Claude Code (builds.py) with this tool, on the Chat page only.
 BUILD_TOOL = {"name": "hand_to_claude_code",
@@ -131,6 +132,12 @@ def configure_included_provider(provider=None):
     _ask_included = provider
 
 
+def configure_included_context(builder=None):
+    """Install bounded read-only Kitchen/Trainer context assembled by the host app."""
+    global _ask_included_context
+    _ask_included_context = builder
+
+
 def issue_ask_context_grant(source, source_path):
     """Sign the authenticated page's app binding; browser labels are never billing authority."""
     user_id = get_current_user_id()
@@ -174,11 +181,15 @@ def _authorized_included_thread(thread):
                 and grant["source"] in INCLUDED_CONTEXTS)
 
 
-def _included_context(thread):
+def _included_context(thread, text):
     grant = _ask_context_grant(thread.get("context_grant")) or {}
     label = "Kitchen" if grant.get("source") == "kitchen" else "Trainer"
     path = str(grant.get("path") or "")[:300]
-    return f"Authorized Deeter app: {label}. Authorized page: {path}."
+    header = f"Authorized Deeter app: {label}. Authorized page: {path}."
+    if not _ask_included_context:
+        return header
+    context = str(_ask_included_context(thread["capability"], path, text) or "")[:3500]
+    return f"{header}\n{context}"
 
 
 def _included_owner():
@@ -356,7 +367,8 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
                 raise AllowanceDenied("Included API credits are limited to the owner pilot.")
             if not _authorized_included_thread(thread):
                 raise AllowanceDenied("This conversation does not have an authorized Kitchen or Trainer grant.")
-            result = _ask_included.answer(get_current_user_id(), thread, history, _included_context(thread))
+            result = _ask_included.answer(get_current_user_id(), thread, history,
+                                          _included_context(thread, text))
         elif _ask_answer is not None:
             result = _ask_answer(thread, history, text)
         elif _ask_companion is not None:

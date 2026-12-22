@@ -150,6 +150,7 @@ class AskDeeterConversationTests(unittest.TestCase):
             sent = client.post(f"/ask/api/threads/{kitchen}/send", json={"text": "Help with a recipe"})
             self.assertEqual("included_api", sent.json()["metadata"]["route"])
             self.assertIn("Authorized Deeter app: Kitchen", routes._ask_included.authorized_context)
+            self.assertIn("Current recipe app page", routes._ask_included.authorized_context)
             studio = self.new_thread(client, "studio")
             forged = client.post(f"/ask/api/threads/{studio}/route",
                                  json={"provider": "included", "model": "gpt-6-luna"})
