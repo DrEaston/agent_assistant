@@ -759,21 +759,21 @@ a.link-row:hover { background: var(--hover); }
 
 /* ---------- askdieter.ai/trainer: Dieter Trainer's landing page (dark, like the share card) ---------- */
 .landing {
-  --ink: #f4f5f7; --muted: #9aa3ae; --line: #262b33; --line-strong: #3a414c; --panel: #15181d;
+  --ink: #f4f5f7; --muted: #aeb7c4; --line: #263446; --line-strong: #3b526d; --panel: #121923;
+  --landing-blue: #77b7ff; --accent: var(--landing-blue);
   min-height: 100vh; background: #0b0d10; color: var(--ink);
   padding: var(--s6) var(--s4); display: flex; flex-direction: column; gap: var(--s6);
 }
 .landing > * { width: 100%; max-width: 34rem; margin: 0 auto; }
-.landing a { color: var(--ink); }
+.landing a { color: var(--landing-blue); }
 .landing-kicker { margin: 0; font-size: var(--text-xs); font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
-  background: linear-gradient(90deg, var(--heat-0), var(--heat-4), var(--heat-8)); -webkit-background-clip: text;
-  background-clip: text; color: transparent; }
+  color: var(--landing-blue); }
 .landing-hero h1 { margin: .3rem 0 .6rem; font-size: 2.6rem; line-height: 1.02; letter-spacing: -.02em; }
 .landing-lead { margin: 0; font-size: 1.15rem; line-height: 1.5; color: var(--muted); }
 .landing-actions { margin-top: var(--s5); display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); }
-.landing .landing-cta { padding-inline: var(--s5); background: var(--ink); border-color: var(--ink); color: #0b0d10;
+.landing .landing-cta { padding-inline: var(--s5); background: var(--landing-blue); border-color: var(--landing-blue); color: #07111d;
   font-weight: 700; }
-.landing .landing-cta:hover { background: #ffffff; border-color: #ffffff; }
+.landing .landing-cta:hover { background: #a7d0ff; border-color: #a7d0ff; }
 .landing-note { margin: 0; color: var(--muted); font-size: var(--text-sm); }
 .landing-features h2 { margin: 0 0 var(--s4); font-size: 1.4rem; }
 .landing-features ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s4); }
@@ -820,6 +820,11 @@ a.link-row:hover { background: var(--hover); }
 .landing-memory { padding: var(--s5); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--panel); }
 .landing-memory h2 { margin: var(--s2) 0; }
 .landing-memory > p:last-child { margin: 0; color: var(--muted); line-height: 1.5; }
+.landing h2, .landing h3 { color: var(--ink); }
+.landing-privacy { display: grid; gap: var(--s3); line-height: 1.6; }
+.landing-privacy h2 { margin: var(--s4) 0 0; color: var(--landing-blue); }
+.landing-privacy p, .landing-privacy ul { margin: 0; color: var(--muted); }
+.landing-privacy ul { display: flex; flex-wrap: wrap; gap: var(--s3); padding: 0; list-style: none; }
 .landing:has(.landing-showcase) > * { max-width: 72rem; }
 .landing-section-head, .product-demo > header { display: flex; justify-content: space-between; align-items: end; gap: var(--s5); }
 .landing-section-head h2, .product-demo h3 { margin: var(--s1) 0 0; }

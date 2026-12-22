@@ -11,7 +11,10 @@ from core import ui
 PREFIX = "/product-preview"
 PUBLISHED_PREFIX = "/_public-site"
 PUBLIC_HOSTS = frozenset({"deeter.ai", "www.deeter.ai"})
-PUBLIC_PATHS = {"/": "home", "/kitchen": "kitchen", "/trainer": "trainer", "/studio": "studio"}
+PUBLIC_PATHS = {
+    "/": "home", "/kitchen": "kitchen", "/trainer": "trainer",
+    "/studio": "studio", "/privacy": "privacy",
+}
 NOINDEX = "noindex, nofollow, noarchive"
 router = APIRouter(prefix=PREFIX)
 published_router = APIRouter(prefix=PUBLISHED_PREFIX, include_in_schema=False)
@@ -69,6 +72,7 @@ PAGES = {
         ("Queue the work", "Work starts in the right order when an AI has room, with blockers and decisions kept visible.", None),
         ("Pick up later", "See what is running, blocked, and done, with a record the next conversation can check.", None),),
         "note": "Standalone Studio is a private pilot in development and is not open for access."},
+    "privacy": {"title": "Privacy", "kicker": "Deeter", "lead": "What the public Deeter site does, and where to find privacy details for the services you can use."},
 }
 
 
@@ -106,7 +110,7 @@ def home(request: Request):
 
 @router.get("/{page}")
 def product(request: Request, page: str):
-    if page not in {"kitchen", "trainer", "studio"}:
+    if page not in {"kitchen", "trainer", "studio", "privacy"}:
         raise HTTPException(status_code=404)
     return _response(request, page)
 
@@ -118,6 +122,6 @@ def published_home(request: Request):
 
 @published_router.get("/{page}")
 def published_product(request: Request, page: str):
-    if page not in {"kitchen", "trainer", "studio"}:
+    if page not in {"kitchen", "trainer", "studio", "privacy"}:
         raise HTTPException(status_code=404)
     return _response(request, page, preview=False)
