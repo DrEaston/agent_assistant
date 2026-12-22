@@ -542,8 +542,6 @@ DIETER_CHAT.log_for_later = _dieter_chat_log_unless_private
 
 # The Chat page (core/chat, docs/chat_plan.md): Dieter's chat with room, saved conversations. Household only.
 from core.chat import routes as chat_routes  # noqa: E402
-core_ui.configure_ask_grant(chat_routes.issue_ask_context_grant)
-jinja_env.globals["ask_context_grant"] = core_ui.ask_context_grant
 
 
 def _chat_page_answer(text, history, page_url, unlock, extra=None):
@@ -594,9 +592,7 @@ def _conversation_companion_identity(authorization):
 
 
 chat_routes.configure_conversation_companion(CompanionBroker(), _conversation_companion_identity)
-chat_routes.configure_included_provider(IncludedProvider(db))
-chat_routes.configure_included_context(lambda capability, path, text: included_conversation_context(
-    capability, path, text))
+chat_routes.configure_included_provider(IncludedProvider(db, enabled=False))
 app.include_router(chat_routes.router)
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",
@@ -1920,25 +1916,6 @@ def build_recipe_chat_context(user_message, page_url=""):
         lines.append(f"- {meal.get('display_title') or meal.get('title')}")
 
     return "\n".join(lines)
-
-
-def included_conversation_context(capability, page_url, user_message):
-    """Small, read-only app context for the guarded included route."""
-    if capability == "kitchen.assistance":
-        return build_recipe_chat_context(user_message, page_url)[:3500]
-    if capability == "trainer.assistance":
-        rows = db.get_trainer_imported_workouts(user_id=get_current_user_id(), limit=8)
-        lines = [f"Current Trainer page: {page_url}", "Recent authorized workouts:"]
-        for row in rows:
-            item = dict(row)
-            lines.append(f"- {item.get('started_at_local') or item.get('started_at') or ''}: "
-                         f"{item.get('name') or item.get('workout_title') or 'Workout'}; "
-                         f"distance meters {item.get('distance_meters') or 0}; "
-                         f"moving seconds {item.get('moving_time_seconds') or 0}")
-        if not rows:
-            lines.append("- No recent workouts are recorded.")
-        return "\n".join(lines)[:3500]
-    return ""
 
 RECIPE_CHAT_SYSTEM_PROMPT = """You are Dieter, the user's recipe app assistant.
 

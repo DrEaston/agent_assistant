@@ -165,12 +165,10 @@ class IncludedAllowance:
                 if supplied != expected:
                     raise AllowanceDenied("That included-credit result was already reconciled.")
                 return self._reservation(row)
-
             actual = row["reserved_units"] if actual_units is None else int(actual_units)
-            if actual < 0:
-                raise AllowanceDenied("Provider usage was invalid.")
-            status = ("overage_recorded" if actual > row["reserved_units"] else "reconciled") \
-                if outcome == "completed" else "consumed_uncertain"
+            if actual < 0 or actual > row["reserved_units"]:
+                raise AllowanceDenied("Provider usage exceeded the reserved allowance.")
+            status = "reconciled" if outcome == "completed" else "consumed_uncertain"
             if outcome != "completed" and actual_units is None:
                 actual = row["reserved_units"]
             conn.execute(
@@ -182,28 +180,6 @@ class IncludedAllowance:
             return self._reservation(conn.execute(
                 "SELECT * FROM conversation_allowance_reservations WHERE id=?", (str(reservation_id),)
             ).fetchone())
-
-    def status(self, user_id):
-        """Return authoritative current-period limits without exposing another user's ledger."""
-        now = float(self.clock())
-        period_start = (float(self.period_start(now)) if self.period_start else
-                        now - (now % self.period_seconds) if self.period_seconds else 0)
-        conn = self._conn()
-        used = self._total(conn, "WHERE user_id=? AND created_at>=?", (int(user_id), period_start))
-        turns = conn.execute(
-            "SELECT COUNT(*) FROM conversation_allowance_reservations WHERE user_id=? AND created_at>=?",
-            (int(user_id), period_start),
-        ).fetchone()[0]
-        return {"remaining_units": max(0, self.per_user_units - used),
-                "remaining_turns": max(0, self.max_turns_per_user - turns),
-                "reset_at": self._next_period_start(now), "enabled": self.enabled}
-
-    def _next_period_start(self, now):
-        if not self.period_start:
-            return None
-        start = float(self.period_start(now))
-        probe = start + 32 * 24 * 60 * 60
-        return float(self.period_start(probe))
 
     @staticmethod
     def _total(conn, where="", params=()):

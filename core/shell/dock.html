@@ -4,7 +4,6 @@
     review card, reload. core/ui/static/dieter-actions.js carries them out, and the conversation follows to the next
     page. -#}
 {% set here = app.id if app else "today" %}
-{% set ask_grant = ask_context_grant(here, page_url) %}
 <div class="dock">
   <a class="dock-brand" href="/">Deeter</a>
   <a class="dock-count" id="dock-count" href="/notifications" hidden aria-label="Waiting for you"></a>
@@ -241,7 +240,7 @@
   $("ask-close").addEventListener("click", () => sheet.close());
   // The reusable conversation surface is separate from legacy metered chat and build jobs.
   if ($("ask-to-chat")) $("ask-to-chat").addEventListener("click", () => {
-    location.href = "/ask?grant={{ ask_grant | urlencode }}&return_to=" + encodeURIComponent(location.pathname + location.search);
+    location.href = "/ask?source={{ here | urlencode }}&return_to=" + encodeURIComponent(location.pathname + location.search);
   });
   $("ask-lock-button").addEventListener("click", toggleLock);
   sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.close(); });

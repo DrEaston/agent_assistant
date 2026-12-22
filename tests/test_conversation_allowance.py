@@ -154,86 +154,17 @@ class IncludedAllowanceTests(unittest.TestCase):
         self.assertEqual(1_000_000, policy.aggregate_units)
         self.assertEqual(4_000, policy.max_input_chars)
 
-    def test_status_reports_authoritative_remaining_allowance_and_reset(self):
-        service = self.allowance(per_user_units=100, aggregate_units=500, max_turn_units=20,
-                                 max_turns_per_user=5, period_start=lambda now: 0 if now < 2000 else 2000)
-        service.reserve("shown", 1, "kitchen.assistance", input_chars=10,
-                        requested_output_units=20)
-        status = service.status(1)
-        self.assertEqual(80, status["remaining_units"])
-        self.assertEqual(4, status["remaining_turns"])
-        self.assertEqual(2000, status["reset_at"])
-
-    def test_provider_does_not_clamp_reported_cost_above_reservation(self):
-        class Usage:
-            prompt_tokens = 0
-            completion_tokens = 1000
-        class Response:
-            usage = Usage()
-            choices = [type("Choice", (), {"message": type("Message", (), {"content": "answer"})()})()]
-        class Client:
-            chat = type("Chat", (), {"completions": type("Completions", (), {
-                "create": staticmethod(lambda **kwargs: Response())})()})()
-        provider = IncludedProvider(self.db, client_factory=Client, clock=lambda: self.now[0])
-        provider.answer(1, {"capability": "kitchen.assistance"},
-                        [{"role": "user", "text": "Help with dinner ingredients"}], "Kitchen page")
-        row = self.db.connect().execute(
-            "SELECT actual_units,status FROM conversation_allowance_reservations").fetchone()
-        self.assertEqual(900, row["actual_units"])
-        self.assertEqual("overage_recorded", row["status"])
-
-    def test_provider_context_is_server_derived_and_pilot_has_kill_switch(self):
-        kitchen = IncludedProvider._messages([{"role": "user", "text": "hello"}],
-                                             "kitchen.assistance", "Authorized recipe page")
-        self.assertIn("cooking, recipes, meals, and shopping", kitchen[0]["content"])
-        self.assertIn("Authorized recipe page", kitchen[0]["content"])
-        provider = IncludedProvider(self.db, client_factory=lambda: object())
-        with mock.patch.dict("os.environ", {"INCLUDED_API_PILOT_ENABLED": "0"}):
+    def test_provider_stays_disabled_when_api_key_is_set(self):
+        with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "configured"}):
+            provider = IncludedProvider(
+                self.db,
+                client_factory=lambda: self.fail("disabled provider must not create a client"),
+                clock=lambda: self.now[0],
+            )
             self.assertFalse(provider.available)
-
-    def test_relabelled_development_request_is_denied_before_provider_call(self):
-        provider = IncludedProvider(self.db, client_factory=lambda: self.fail("provider must not run"))
-        with self.assertRaisesRegex(AllowanceDenied, "Kitchen or Trainer"):
-            provider.answer(1, {"capability": "kitchen.assistance"},
-                            [{"role": "user", "text": "Debug my code and deploy this build"}])
-
-    def test_mixed_and_relabelled_tasks_fail_before_any_paid_call(self):
-        provider = IncludedProvider(self.db, client_factory=lambda: self.fail("provider must not run"))
-        for prompt in ("Write software for my recipe collection",
-                       "Create a Python script that organizes my recipes",
-                       "Design an algorithm that organizes my recipes",
-                       "Explain quantum mechanics"):
-            with self.subTest(prompt=prompt), self.assertRaises(AllowanceDenied):
+            with self.assertRaisesRegex(AllowanceDenied, "disabled"):
                 provider.answer(1, {"capability": "kitchen.assistance"},
-                                [{"role": "user", "text": prompt}], "Kitchen page")
-
-    def test_bounded_follow_up_is_allowed_but_development_follow_up_is_not(self):
-        thread = {"capability": "trainer.assistance"}
-        history = [{"role": "user", "text": "Help with my running pace"},
-                   {"role": "assistant", "text": "Start a little slower."}]
-        IncludedProvider.admit(thread, history, "How much slower for my run?")
-        with self.assertRaises(AllowanceDenied):
-            IncludedProvider.admit(thread, history, "Now write software for it")
-        with self.assertRaises(AllowanceDenied):
-            IncludedProvider.admit(thread, history, "Explain quantum mechanics")
-        with self.assertRaises(AllowanceDenied):
-            IncludedProvider.admit(thread, history, "Draft a legal contract")
-
-    def test_missing_provider_usage_consumes_reservation_fail_closed(self):
-        class Response:
-            usage = None
-            choices = [type("Choice", (), {"message": type("Message", (), {"content": "answer"})()})()]
-        class Client:
-            chat = type("Chat", (), {"completions": type("Completions", (), {
-                "create": staticmethod(lambda **kwargs: Response())})()})()
-        provider = IncludedProvider(self.db, client_factory=Client, clock=lambda: self.now[0])
-        with self.assertRaisesRegex(RuntimeError, "billing data"):
-            provider.answer(1, {"capability": "kitchen.assistance"},
-                            [{"role": "user", "text": "Help with dinner"}], "Kitchen page")
-        row = self.db.connect().execute(
-            "SELECT actual_units,status FROM conversation_allowance_reservations").fetchone()
-        self.assertEqual(650, row["actual_units"])
-        self.assertEqual("consumed_uncertain", row["status"])
+                                [{"role": "user", "text": "Help with dinner"}])
 
 
 if __name__ == "__main__":

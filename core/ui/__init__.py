@@ -36,7 +36,6 @@ def templates(*app_template_dirs):
     env.globals["asset_url"] = asset_url
     env.globals["preview_label"] = os.getenv("PREVIEW_LABEL", "")
     env.globals["nav_apps"] = nav_apps
-    env.globals["ask_context_grant"] = ask_context_grant
     return env
 
 
@@ -51,17 +50,6 @@ NAV_APPS = (
 )
 
 _VISIBLE_APPS = ContextVar("dieter_visible_apps", default=None)
-_ASK_GRANT = lambda source, path: ""
-
-
-def configure_ask_grant(make_grant):
-    """Install the server-side issuer used by the shared dock's conversation link."""
-    global _ASK_GRANT
-    _ASK_GRANT = make_grant
-
-
-def ask_context_grant(source, path):
-    return _ASK_GRANT(str(source or ""), str(path or ""))
 
 
 def set_visible_apps(app_ids=None):

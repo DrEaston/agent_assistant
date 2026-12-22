@@ -10,7 +10,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 
 from core.chat import routes
-from core.conversation import AllowanceDenied, ThreadStore
+from core.conversation import ThreadStore
 from database import reset_current_user_id, set_current_user_id
 
 
@@ -49,16 +49,10 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.db.create_session(self.users[who], self.api.hash_session_token(session),
                                (datetime.utcnow() + timedelta(days=1)).isoformat())
         client.cookies.set(self.api.SESSION_COOKIE_NAME, session)
-        client.test_user_id = self.users[who]
         return client
 
     def new_thread(self, client, source="studio"):
-        token = set_current_user_id(client.test_user_id)
-        try:
-            grant = routes.issue_ask_context_grant(source, "/apps/recipes" if source == "kitchen" else "/apps/trainer")
-        finally:
-            reset_current_user_id(token)
-        made = client.post("/ask/api/threads", json={"context_grant": grant})
+        made = client.post("/ask/api/threads", json={"source": source, "source_path": "/apps/issues"})
         self.assertEqual(200, made.status_code, made.text)
         return made.json()["id"]
 
@@ -126,77 +120,50 @@ class AskDeeterConversationTests(unittest.TestCase):
     def test_dock_open_no_longer_warms_a_paid_route(self):
         dock = (routes.Path(__file__).parents[1] / "core" / "shell" / "dock.html").read_text(encoding="utf-8")
         self.assertNotIn('fetch("/api/dieter/warm"', dock)
-        self.assertIn('location.href = "/ask?grant=', dock)
+        self.assertIn('location.href = "/ask?source=', dock)
 
-    def test_included_route_is_visible_only_to_server_eligible_scopes(self):
+    def test_included_route_cannot_send_even_when_adapter_reports_available(self):
         class Pilot:
             available = True
 
-            def status(self, user_id):
-                return {"remaining_turns": 49, "remaining_units": 49000, "reset_at": 1800000000}
-
-            def answer(self, user_id, thread, history, authorized_context):
-                self.authorized_context = authorized_context
+            def answer(self, user_id, thread, history):
                 return {"text": "Included answer", "provider": "included", "model": "gpt-6-luna"}
 
         with mock.patch.object(routes, "_ask_included", Pilot()):
             client = self.browser()
-            self.db.connect().execute("UPDATE users SET role='admin' WHERE id=?", (self.users[0],))
-            self.db.connect().commit()
             kitchen = self.new_thread(client, "kitchen")
             allowed = client.post(f"/ask/api/threads/{kitchen}/route",
                                   json={"provider": "included", "model": "gpt-6-luna"})
             self.assertEqual(200, allowed.status_code, allowed.text)
-            sent = client.post(f"/ask/api/threads/{kitchen}/send", json={"text": "Help with a recipe"})
-            self.assertEqual("included_api", sent.json()["metadata"]["route"])
-            self.assertIn("Authorized Deeter app: Kitchen", routes._ask_included.authorized_context)
-            self.assertIn("Current recipe app page", routes._ask_included.authorized_context)
+            sent = client.post(f"/ask/api/threads/{kitchen}/send", json={"text": "Help"})
+            self.assertEqual(409, sent.status_code)
+            self.assertIn("turned off", sent.json()["error"])
             studio = self.new_thread(client, "studio")
             forged = client.post(f"/ask/api/threads/{studio}/route",
                                  json={"provider": "included", "model": "gpt-6-luna"})
             self.assertEqual(409, forged.status_code)
 
-            member = self.browser(1)
-            member_kitchen = self.new_thread(member, "kitchen")
-            denied = member.post(f"/ask/api/threads/{member_kitchen}/route",
-                                 json={"provider": "included", "model": "gpt-6-luna"})
-            self.assertEqual(409, denied.status_code)
-
-    def test_browser_labels_cannot_mint_an_included_thread(self):
-        client = self.browser()
-        self.db.connect().execute("UPDATE users SET role='admin' WHERE id=?", (self.users[0],))
-        self.db.connect().commit()
-        forged = client.post("/ask/api/threads", json={
-            "source": "kitchen", "source_path": "/apps/recipes", "context_grant": "forged",
-        })
-        thread = forged.json()["id"]
-        saved = client.get(f"/ask/api/threads/{thread}").json()["thread"]
-        self.assertEqual("general.ask", saved["capability"])
-
-    def test_denied_included_task_is_not_saved_to_thread_history(self):
+    def test_existing_included_thread_is_refused_before_provider_call(self):
         class Pilot:
             available = True
-            def status(self, user_id):
-                return {"remaining_turns": 50, "remaining_units": 50000, "reset_at": 1800000000}
-            def admit(self, thread, history, text):
-                raise AllowanceDenied("Kitchen or Trainer only")
 
+            def answer(self, user_id, thread, history):
+                self.fail("included provider must not be called")
+
+        client = self.browser()
+        thread_id = self.new_thread(client, "kitchen")
+        token = set_current_user_id(self.users[0])
+        try:
+            ThreadStore(self.db).update_route(thread_id, "included", "gpt-6-luna")
+        finally:
+            reset_current_user_id(token)
         with mock.patch.object(routes, "_ask_included", Pilot()):
-            client = self.browser()
-            self.db.connect().execute("UPDATE users SET role='admin' WHERE id=?", (self.users[0],))
-            self.db.connect().commit()
-            thread = self.new_thread(client, "kitchen")
-            chosen = client.post(f"/ask/api/threads/{thread}/route",
-                                 json={"provider": "included", "model": "gpt-6-luna"})
-            self.assertEqual(200, chosen.status_code)
-            denied = client.post(f"/ask/api/threads/{thread}/send", json={"text": "Write software"})
-            self.assertEqual(409, denied.status_code)
-            self.assertEqual([], client.get(f"/ask/api/threads/{thread}").json()["messages"])
-
-    def test_dock_issues_server_grant_instead_of_browser_source_label(self):
-        dock = (routes.Path(__file__).parents[1] / "core" / "shell" / "dock.html").read_text(encoding="utf-8")
-        self.assertIn("ask_context_grant(here, page_url)", dock)
-        self.assertNotIn("/ask?source={{ here", dock)
+            with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "configured"}):
+                sent = client.post(f"/ask/api/threads/{thread_id}/send", json={"text": "Help"})
+        self.assertEqual(409, sent.status_code)
+        self.assertEqual("unavailable", sent.json()["state"])
+        self.assertIn("turned off", sent.json()["error"])
+        self.assertEqual([], client.get(f"/ask/api/threads/{thread_id}").json()["messages"])
 
 
 if __name__ == "__main__":

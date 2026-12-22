@@ -14,7 +14,6 @@ CREATE TABLE IF NOT EXISTS ask_threads (
     capability TEXT NOT NULL,
     source_app TEXT NOT NULL,
     source_path TEXT DEFAULT '',
-    context_grant TEXT DEFAULT '',
     provider TEXT DEFAULT '',
     model TEXT DEFAULT '',
     title TEXT DEFAULT '',
@@ -53,9 +52,6 @@ class ThreadStore:
     def _conn(self):
         conn = self.db.connect()
         conn.executescript(SCHEMA)
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(ask_threads)").fetchall()}
-        if "context_grant" not in columns:
-            conn.execute("ALTER TABLE ask_threads ADD COLUMN context_grant TEXT DEFAULT ''")
         return conn
 
     @staticmethod
@@ -69,14 +65,14 @@ class ThreadStore:
     def _dict(row):
         return dict(row) if row else None
 
-    def create(self, capability, source_app, source_path, provider="", model="", context_grant=""):
+    def create(self, capability, source_app, source_path, provider="", model=""):
         owner, now = self._owner(), time.time()
         thread_id = secrets.token_urlsafe(18)
         conn = self._conn()
         conn.execute(
-            "INSERT INTO ask_threads (id,user_id,capability,source_app,source_path,context_grant,provider,model,created_at,updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (thread_id, owner, capability, source_app, source_path[:500], context_grant[:1000], provider, model, now, now),
+            "INSERT INTO ask_threads (id,user_id,capability,source_app,source_path,provider,model,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (thread_id, owner, capability, source_app, source_path[:500], provider, model, now, now),
         )
         old = conn.execute(
             "SELECT id FROM ask_threads WHERE user_id=? AND deleted=0 ORDER BY updated_at DESC LIMIT -1 OFFSET ?",
