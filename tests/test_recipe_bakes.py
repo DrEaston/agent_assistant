@@ -60,6 +60,18 @@ class RecipeBakeContractTests(unittest.TestCase):
         self.assertEqual([], self.bakes.list_public("meal", 74605, False))
         self.assertEqual([post["id"]], [p["id"] for p in self.bakes.list_public("meal", 74605, True)])
 
+    def test_daily_post_cap_blocks_members_but_not_recipe_owner(self):
+        self.bakes.DAILY_LIMIT = 1
+        self.bakes.create("meal", 74605, self.kept()["id"], 2)
+        with self.assertRaisesRegex(BakeError, "today's bake post limit"):
+            self.bakes.create("meal", 74605, self.kept((30, 40, 50))["id"], 2)
+        owner_token = set_current_user_id(1)
+        try:
+            owner_media = self.kept((60, 70, 80))["id"]
+        finally:
+            reset_current_user_id(owner_token)
+        self.bakes.create("meal", 74605, owner_media, 1)
+
     def test_pending_cross_account_and_guessed_ids_are_denied(self):
         pending = self.media.add(photo((1, 2, 3)), "Pending", "chatgpt")
         with self.assertRaises(BakeError):

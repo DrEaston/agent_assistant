@@ -39,6 +39,14 @@ class Studio317CommunityTests(unittest.TestCase):
         self.assertEqual("private", proposal["visibility"])
         self.assertEqual({"tips": [], "proposals": []}, self.community.public_for_recipe("meal", self.recipe_id, True))
 
+    def test_daily_proposal_and_reply_cap_blocks_member_but_not_owner(self):
+        self.community.DAILY_LIMIT = 1
+        proposal = self.community.create_proposal(
+            "meal", self.recipe_id, "title", "Better soup", "Clearer", self.cook)
+        with self.assertRaisesRegex(CommunityError, "today's community post limit"):
+            self.community.add_reply("proposal", proposal["id"], "One more thought", self.cook)
+        self.community.add_reply("proposal", proposal["id"], "Owner reply", self.owner)
+
     def test_owner_contributor_and_guessed_id_boundaries(self):
         with self.assertRaises(CommunityError): self.community.create_tip("meal", self.recipe_id, "No", self.cook)
         with self.assertRaises(CommunityError): self.community.create_proposal("meal", self.recipe_id, "title", "X", "Why", self.other)

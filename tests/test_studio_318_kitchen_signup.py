@@ -96,6 +96,49 @@ class KitchenSelfSignupTests(unittest.TestCase):
         self.assertEqual(["/apps/recipes"] * 4, paths)
         self.assertEqual("/apps/recipes", safe_return_path("/admin/members"))
 
+    def test_global_daily_delivery_cap_fails_closed(self):
+        with patch.dict("os.environ", {"KITCHEN_SIGNUP_DAILY_LIMIT": "2"}):
+            self.request("one@example.com", "one")
+            self.request("two@example.com", "two")
+            with self.assertRaisesRegex(RuntimeError, "temporarily unavailable"):
+                self.request("three@example.com", "three")
+        self.assertEqual(2, len(self.delivery.sent))
+
+    def test_verification_initializes_membership_schema_before_transaction(self):
+        self.request()
+        states = []
+        original = Invitations._conn
+
+        def observed(service):
+            states.append(service.db.connect().in_transaction)
+            return original(service)
+
+        with patch.object(Invitations, "_conn", observed):
+            verified = self.signup.verify(self.token(), now=self.now + timedelta(minutes=1))
+        self.assertEqual([False], states)
+        self.assertIsNotNone(self.db.get_user_by_id(verified["user_id"]))
+        self.assertTrue(self.db.connect().execute(
+            "SELECT consumed_at FROM kitchen_signup_requests"
+        ).fetchone()[0])
+
+    def test_rotating_user_agent_cannot_bypass_same_ip_limit(self):
+        import api
+
+        client = TestClient(api.app)
+        with (patch.object(api, "db", self.db),
+              patch.object(api, "kitchen_signup_service", return_value=self.signup)):
+            for index in range(4):
+                response = client.post("/kitchen/signup", headers={
+                    "x-forwarded-for": "203.0.113.7", "user-agent": f"rotated-{index}",
+                }, data={"email": f"route{index}@example.com", "display_name": "Cook",
+                         "password": "long-enough-password", "return_to": self.recipe_path})
+                self.assertIn("Check your email", response.text)
+            blocked = client.post("/kitchen/signup", headers={
+                "x-forwarded-for": "203.0.113.7", "user-agent": "another-agent",
+            }, data={"email": "blocked@example.com", "display_name": "Cook",
+                     "password": "long-enough-password", "return_to": self.recipe_path})
+        self.assertIn("Too many signup attempts", blocked.text)
+
     def test_unavailable_delivery_fails_closed_without_account(self):
         delivery = FakeDelivery()
         delivery.available = False

@@ -29,20 +29,23 @@ CREATE INDEX IF NOT EXISTS kitchen_friend_recipe_shares_owner
 """
 
 
+class FriendsError(ValueError):
+    pass
+
+
 class KitchenFriends:
     """The single policy boundary for Kitchen's social recipe features."""
+    DAILY_REQUEST_LIMIT = 15
 
     def __init__(self, db):
         self.db = db
         self._ready = False
 
     def _conn(self):
-        conn = self.db.connect()
         if not self._ready:
-            conn.executescript(SCHEMA)
-            self.db._commit()
+            self.db.run_schema_once("kitchen_friends", SCHEMA)
             self._ready = True
-        return conn
+        return self.db.connect()
 
     @staticmethod
     def _pair(one, two):
@@ -55,6 +58,14 @@ class KitchenFriends:
         email = str(email or "").strip().lower()
         if not user_id or not email:
             return False
+        role = self._conn().execute("SELECT role FROM users WHERE id=?", (user_id,)).fetchone()
+        if not (role and role["role"] == "admin"):
+            count = self._conn().execute(
+                "SELECT COUNT(*) FROM kitchen_friendships WHERE requester_user_id=? AND created_at>=datetime('now','-1 day')",
+                (user_id,),
+            ).fetchone()[0]
+            if count >= self.DAILY_REQUEST_LIMIT:
+                raise FriendsError("You've reached today's friend request limit. Try again tomorrow.")
         target = self._conn().execute(
             "SELECT id FROM users WHERE lower(email) = ? AND status = 'active'", (email,)
         ).fetchone()

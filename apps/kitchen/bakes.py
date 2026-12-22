@@ -58,17 +58,29 @@ class BakeError(Exception):
 
 class BakePosts:
     VISIBILITIES = {"private", "public"}
+    DAILY_LIMIT = 20
 
     def __init__(self, db, cookbooks, media):
         self.db, self.cookbooks, self.media, self._ready = db, cookbooks, media, False
 
     def _conn(self):
-        conn = self.db.connect()
         if not self._ready:
-            conn.executescript(SCHEMA)
-            self.db._commit()
+            self.db.run_schema_once("kitchen_bakes", SCHEMA)
             self._ready = True
-        return conn
+        return self.db.connect()
+
+    def _limited(self, user_id, recipe_kind, recipe_id):
+        if self.cookbooks.is_owner(recipe_kind, recipe_id, user_id):
+            return False
+        row = self.db.connect().execute("SELECT role FROM users WHERE id=?", (user_id,)).fetchone()
+        if row and row["role"] == "admin":
+            return False
+        cutoff = time.time() - 86400
+        count = self._conn().execute(
+            "SELECT COUNT(*) FROM recipe_bake_posts WHERE author_user_id=? AND created_at>=?",
+            (user_id, cutoff),
+        ).fetchone()[0]
+        return count >= self.DAILY_LIMIT
 
     def ensure_sourdough_setup(self):
         """Idempotently add the approved relation and only currently kept real photos."""
@@ -186,6 +198,8 @@ class BakePosts:
             raise BakeError("Choose private or public visibility.")
         if not self.cookbooks.can_view(recipe_kind, recipe_id, author_user_id):
             raise BakeError("You cannot post to that recipe.")
+        if self._limited(author_user_id, recipe_kind, recipe_id):
+            raise BakeError("You've reached today's bake post limit. Try again tomorrow.")
         post_id = f"bake-{secrets.token_urlsafe(12)}"
         try:
             self.media.retain(media_id, "recipe_bake", post_id, author_user_id)

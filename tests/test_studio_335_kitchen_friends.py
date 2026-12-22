@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from apps.kitchen.cookbooks import CookbookStore
-from apps.kitchen.friends import KitchenFriends
+from apps.kitchen.friends import FriendsError, KitchenFriends
 from database import Database, reset_current_user_id, set_current_user_id
 
 
@@ -55,6 +55,12 @@ class KitchenFriendsTests(unittest.TestCase):
         self.assertTrue(self.service.accept(self.owner, self.friend))
         self.assertTrue(self.service.accepted(self.owner, self.friend))
         self.assertEqual("Friend & Cook", self.service.relationships(self.owner)["friends"][0]["name"])
+
+    def test_daily_request_cap_blocks_members(self):
+        self.service.DAILY_REQUEST_LIMIT = 1
+        self.service.request_by_email("friend@example.com", self.owner)
+        with self.assertRaisesRegex(FriendsError, "today's friend request limit"):
+            self.service.request_by_email("second@example.com", self.owner)
 
     def test_decline_cancel_and_remove_enforce_the_correct_actor(self):
         self.service.request_by_email("friend@example.com", self.owner)

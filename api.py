@@ -57,7 +57,7 @@ from apps.trainer.strava import (  # noqa: E402
 from apps.kitchen import data_rights as kitchen_data_rights, onboarding as kitchen_onboarding, pages as kitchen_pages
 from apps.kitchen.planner import store as kitchen_planner
 from apps.kitchen.cookbooks import CookbookStore, MaintenanceConflict, MaintenanceError
-from apps.kitchen.friends import KitchenFriends
+from apps.kitchen.friends import FriendsError, KitchenFriends
 from apps.kitchen.bakes import BakeError, BakePosts
 from apps.kitchen.community import CommunityConflict, CommunityError, RecipeCommunity
 from apps.kitchen.public_sharing import PublicRecipeShares, shared_recipe_pdf
@@ -5535,14 +5535,27 @@ def kitchen_signup_page(request: Request, return_to: str = ""):
     return render_kitchen_signup(request, return_to)
 
 
+def kitchen_signup_client_ip(request):
+    """Use the proxy's first valid forwarded address, never attacker-controlled user-agent data."""
+    import ipaddress
+    forwarded = request.headers.get("x-forwarded-for", "")
+    candidates = [part.strip() for part in forwarded.split(",") if part.strip()]
+    if request.client:
+        candidates.append(request.client.host)
+    for candidate in candidates:
+        try:
+            return str(ipaddress.ip_address(candidate))
+        except ValueError:
+            continue
+    return "unknown"
+
+
 @app.post("/kitchen/signup")
 def kitchen_signup_form(request: Request, email: str = Form(...), display_name: str = Form(""),
                         password: str = Form(...), return_to: str = Form("")):
     if len(password) < 10:
         return render_kitchen_signup(request, return_to, "Use a password with at least 10 characters.")
-    fingerprint = kitchen_signup.KitchenSignup.client_fingerprint(
-        f"{request.client.host if request.client else '?'}|{request.headers.get('user-agent', '')[:160]}"
-    )
+    fingerprint = kitchen_signup.KitchenSignup.client_fingerprint(kitchen_signup_client_ip(request))
     try:
         kitchen_signup_service().request(
             email, display_name, hash_password(password), return_to, fingerprint, str(request.base_url)
@@ -6773,7 +6786,10 @@ def kitchen_friends_page(request: Request):
 
 @app.post("/apps/recipes/friends/request")
 def kitchen_friend_request(request: Request, email: str = Form("")):
-    KitchenFriends(db).request_by_email(email, request.state.current_user["id"])
+    try:
+        KitchenFriends(db).request_by_email(email, request.state.current_user["id"])
+    except FriendsError as exc:
+        return RedirectResponse(url=f"/apps/recipes/friends?error={quote(str(exc))}", status_code=303)
     return RedirectResponse(url="/apps/recipes/friends?message=Friend+request+processed", status_code=303)
 
 
