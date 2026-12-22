@@ -167,9 +167,10 @@ class IncludedAllowance:
                 return self._reservation(row)
 
             actual = row["reserved_units"] if actual_units is None else int(actual_units)
-            if actual < 0 or actual > row["reserved_units"]:
-                raise AllowanceDenied("Provider usage exceeded the reserved allowance.")
-            status = "reconciled" if outcome == "completed" else "consumed_uncertain"
+            if actual < 0:
+                raise AllowanceDenied("Provider usage was invalid.")
+            status = ("overage_recorded" if actual > row["reserved_units"] else "reconciled") \
+                if outcome == "completed" else "consumed_uncertain"
             if outcome != "completed" and actual_units is None:
                 actual = row["reserved_units"]
             conn.execute(

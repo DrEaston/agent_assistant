@@ -175,8 +175,11 @@ class IncludedAllowanceTests(unittest.TestCase):
             chat = type("Chat", (), {"completions": type("Completions", (), {
                 "create": staticmethod(lambda **kwargs: Response())})()})()
         provider = IncludedProvider(self.db, client_factory=Client, clock=lambda: self.now[0])
-        with self.assertRaisesRegex(AllowanceDenied, "exceeded"):
-            provider.answer(1, {"capability": "kitchen.assistance"}, [{"role": "user", "text": "hi"}])
+        provider.answer(1, {"capability": "kitchen.assistance"}, [{"role": "user", "text": "hi"}])
+        row = self.db.connect().execute(
+            "SELECT actual_units,status FROM conversation_allowance_reservations").fetchone()
+        self.assertEqual(900, row["actual_units"])
+        self.assertEqual("overage_recorded", row["status"])
 
     def test_provider_context_is_server_derived_and_pilot_has_kill_switch(self):
         kitchen = IncludedProvider._messages([{"role": "user", "text": "hello"}], "kitchen.assistance")
@@ -184,6 +187,12 @@ class IncludedAllowanceTests(unittest.TestCase):
         provider = IncludedProvider(self.db, client_factory=lambda: object())
         with mock.patch.dict("os.environ", {"INCLUDED_API_PILOT_ENABLED": "0"}):
             self.assertFalse(provider.available)
+
+    def test_relabelled_development_request_is_denied_before_provider_call(self):
+        provider = IncludedProvider(self.db, client_factory=lambda: self.fail("provider must not run"))
+        with self.assertRaisesRegex(AllowanceDenied, "development"):
+            provider.answer(1, {"capability": "kitchen.assistance"},
+                            [{"role": "user", "text": "Debug my code and deploy this build"}])
 
 
 if __name__ == "__main__":

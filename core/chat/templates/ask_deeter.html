@@ -91,6 +91,13 @@
     if (metadata) { const foot = document.createElement("footer"); foot.className = "small muted"; foot.textContent = [metadata.provider, metadata.model, metadata.route].filter(Boolean).join(" · "); item.appendChild(foot); }
     log.appendChild(item); item.scrollIntoView({block: "end"}); return item;
   }
+  function updateAllowance(metadata) {
+    const el = document.getElementById("ask-allowance-status"), a = metadata && metadata.allowance;
+    if (!el || !a) return;
+    const dollars = (Number(a.remaining_units || 0) / 1000000).toFixed(2);
+    const reset = a.reset_at ? new Date(Number(a.reset_at) * 1000).toLocaleDateString(undefined, {month:"long", day:"numeric", timeZone:"UTC"}) : "the next period";
+    el.textContent = `Included: ${a.remaining_turns} turns and $${dollars} left; resets ${reset} UTC. No automatic top-up.`;
+  }
   document.querySelectorAll('[data-role="assistant"]').forEach((item) => { const footer = item.querySelector("footer"); item.insertAdjacentHTML("afterbegin", format(item.dataset.text)); if (footer) item.appendChild(footer); });
   async function createThread() {
     const r = await fetch("/ask/api/threads", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({source: root.dataset.source, source_path: location.pathname})});
@@ -105,7 +112,7 @@
     try {
       const r = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/send`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text}), signal:controller.signal});
       const data = await r.json(); waiting.remove();
-      if (r.ok) bubble("assistant", data.text, data.metadata); else { const failed = bubble("assistant", data.error || "That did not go through."); failed.classList.add("failed"); }
+      if (r.ok) { bubble("assistant", data.text, data.metadata); updateAllowance(data.metadata); } else { const failed = bubble("assistant", data.error || "That did not go through."); failed.classList.add("failed"); }
     } catch (e) { waiting.remove(); if (e.name !== "AbortError") bubble("assistant", "The connection was interrupted.").classList.add("failed"); }
     finally { controller = null; send.disabled = false; stop.hidden = true; input.focus(); }
   });
