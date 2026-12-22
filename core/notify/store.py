@@ -89,6 +89,22 @@ def human_actionable(item):
     return kind in HUMAN_ONLY_KINDS or not kind
 
 
+def action_url(item):
+    """Return the authoritative tap target for an actionable item.
+
+    Studio questions always open their answer card.  Their optional destination is
+    reference material rendered inside that card, never the notification action.
+    Other action kinds retain the route chosen by their owning app.
+    """
+    item = item or {}
+    key = str(item.get("key") or "")
+    if item.get("kind") == "question" and key.startswith("studio-q:"):
+        question_id = key.removeprefix("studio-q:")
+        if question_id.isdigit():
+            return f"/apps/issues/questions?first={int(question_id)}"
+    return str(item.get("url") or "")
+
+
 APPS = {"trainer": "Trainer", "studio": "Studio", "logbook": "Logbook", "media": "Media", "memory": "Memory",
         "assistant": "Assistant", "kitchen": "Kitchen"}
 
@@ -207,6 +223,7 @@ class NotifyStore:
         if not user_id:
             return None
         owner = owner if owner in ("curtis", "agents") else ""
+        url = action_url({"kind": kind, "key": key, "url": url})
         now = time.time()
         conn = self._conn()
         if kind == "usage_warning":
@@ -413,7 +430,10 @@ class NotifyStore:
         rows = self._conn().execute(
             "SELECT * FROM dieter_notifications WHERE push = 1 AND pushed_at IS NULL AND done_at IS NULL "
             "AND dismissed_at IS NULL AND due_at <= ? ORDER BY due_at", (now or time.time(),)).fetchall()
-        return [dict(r) for r in rows if human_actionable(dict(r))]
+        items = [dict(r) for r in rows if human_actionable(dict(r))]
+        for item in items:
+            item["url"] = action_url(item)
+        return items
 
     def mark_pushed(self, item_id):
         conn = self._conn()
@@ -422,6 +442,7 @@ class NotifyStore:
 
     @staticmethod
     def _view(item):
+        item["url"] = action_url(item)
         item["app_label"] = APPS.get(item["app"], item["app"].title())
         item["posted"] = True
         try:

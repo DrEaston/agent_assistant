@@ -532,7 +532,7 @@ def build(number, model, pool="gemini", runner=run, token=None, repo="", local_r
 
     worktree = HOME / f"antigravity-build-{number}"
     env = {
-        **os.environ,
+        **{k: v for k, v in os.environ.items() if not k.upper().endswith("_API_KEY")},
         "BUILD_ID": str(number),
         "DIETER_BUILD_TOKEN": token,
         "DIETER_URL": DIETER,
