@@ -51,12 +51,14 @@ with a note); a session on one of his projects ends with `assistant_log_session`
    `risk-normal` or `risk-high` from its diff (`.github/scripts/merge_risk.py`). Low is docs, tests and Markdown only;
    high is `core/chat/`, `core/connector/`, `apps/pipeline.py`, `.github/`, `database.py`, any `store.py`, a diff that adds
    CREATE/ALTER/DROP TABLE, or paths about usage, credit, spend, billing, payment, checkout, orders or Instacart;
-   normal is everything else. Low and normal merge on green as above. High merges only after an independent review of
-   its exact head commit, recorded with `pr_review_submit`, by an agent from a different provider than the builder
-   (Anthropic: Claude, Duet; OpenAI: Codex, ChatGPT); a failing review holds it and is written on the report. Never
-   merge a `risk-high` pull request yourself: leave it to `automerge`. `pr_review_queue` lists the ones you may
-   review. A push makes a new head commit that needs its own review, except for a conflict-free merge of `main` when
-   the pull request's own diff is unchanged; Dieter verifies both before carrying the passing review forward.
+   normal is everything else. Low and normal merge on green CI; they do not acquire a review gate merely because a
+   different AI provider is unavailable. High is labelled `hold` and waits for Curtis to review and merge it. Never
+   merge a `risk-high` pull request yourself. When a report or approved plan separately calls for independent review,
+   the reviewer must be a fresh non-builder session reviewing the exact current head and its evidence; it may use the
+   same provider as the builder unless that report or plan explicitly requires provider diversity. Provider diversity
+   is preferred for a wider high-risk rollout, but it never replaces Curtis's approval, CI, or another named safety
+   gate. A push after review requires the new head to be reviewed again. Do not revive the retired PR-review queue or
+   provenance ledger to enforce this guidance.
    A build that pushes work in progress opens its pull request as a draft and marks it ready (`gh pr ready`) only
    when finished. When many pull requests or answers pile up, clear them as docs/claude_runs.md, "When work piles
    up", says.

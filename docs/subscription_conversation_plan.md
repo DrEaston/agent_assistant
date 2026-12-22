@@ -147,9 +147,12 @@ second choice, and still answer the original question only through its existing 
   adapter does not satisfy this phase's second-provider goal.
 - Measure median and worst observed latency, returned token/allowance data, cancellation behavior, and billing
   evidence for bounded synthetic and real-subscription checks. Keep private account results out of the repository.
-- Have an independent provider review the exact implementation against the isolation and no-action suite before
-  wider rollout. Document verification limits and a small next roadmap: app context registration, local inference,
-  approved hosted OAuth, retention controls, and explicit action handoff as separate future work.
+- For the owner-local, read-only pilot only, have a fresh non-builder session review the exact implementation against
+  the isolation and no-action suite before acceptance. A Codex-built implementation may be reviewed by a different
+  Codex session; do not add spend or change authentication or eligibility to obtain provider diversity. Wider hosted
+  rollout still needs its own independent gate, where provider diversity is preferred, plus every named security and
+  owner-approval gate. Document verification limits and a small next roadmap: app context registration, local
+  inference, approved hosted OAuth, retention controls, and explicit action handoff as separate future work.
 
 Acceptance: the first route has independent acceptance; a second route is either verified and selectable or clearly
 recorded as blocked with no simulated availability. Wider apps, remote hosting, commercial launch, provider account

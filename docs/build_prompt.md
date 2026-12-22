@@ -27,6 +27,10 @@ Follow CLAUDE.md. Do what he asked, as you would in a Claude chat with him:
   what changes for him and how to check it). One pull request. Continuing an earlier build's pull
   request (he approved or asked for changes): push to its branch instead.
 - For a Studio bug fix or promised behavior, add or update an automated unit test in `tests/` before reporting it done.
+- Ordinary work needs green CI, not a reviewer from a different AI provider. If a report or approved plan explicitly
+  requires independent review, a fresh non-builder session may review the exact current head and its evidence using
+  the same provider unless that requirement explicitly says otherwise. Preserve every named human, security, billing,
+  tenant, auth, high-risk and rollout gate; an independent review never substitutes for Curtis's approval.
 - A question, an idea to talk over, or a plan: answer it; change nothing.
 - Merging (Curtis, Dec 4: the agent merges everything once its tests pass): after opening or updating
   the pull request, wait for its `ci` check (`gh pr checks <n> --watch`). Green: `gh pr merge <n>

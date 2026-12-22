@@ -30,13 +30,10 @@ When Claude's plan is out, Codex (or any agent) can do a run by these same steps
      viewer): the usual way in CLAUDE.md: a branch, tests, a pull request, and you merge it
      once the `ci` check passes (CLAUDE.md, steps 4-5; the `automerge` workflow also merges it if you can't).
      Except: never merge a pull request labelled `risk-high` or `hold` yourself, even when `gh pr merge` works;
-     leave it open for `automerge` (risk-high merges only after an independent review; CLAUDE.md, Merge risk).
+     leave it for Curtis. Ordinary green-CI work has no cross-provider review gate. When a report or plan explicitly
+     requires independent review, use a fresh non-builder session on the exact head; the same provider is acceptable
+     unless that report or plan explicitly says otherwise (CLAUDE.md, Merge risk).
      One pull request per run.
-     If this scheduled session opens a pull request outside a Dieter Chat build, wait for its risk-label check, then
-     call `pr_review_register_builder` with its number, exact head commit, your
-     worker id and the Studio report number (when it has one). Register every later head separately. Chat builds are
-     linked automatically. The risk gate's exact-head record plus the signed-in builder makes this evidence auditable;
-     never infer its builder from a branch name, pull request body or commit text.
    - Research and writing (CCT, the OpenAI Residency, plans): the work is a note on the project
      (`assistant_add_project_note`) or a document in `docs/` through a pull request: findings with sources, a
      draft, a plan. Mark what's yours to check.
