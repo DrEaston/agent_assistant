@@ -183,7 +183,7 @@ class IncludedAllowanceTests(unittest.TestCase):
 
     def test_provider_context_is_server_derived_and_pilot_has_kill_switch(self):
         kitchen = IncludedProvider._messages([{"role": "user", "text": "hello"}], "kitchen.assistance")
-        self.assertIn("Kitchen assistance", kitchen[0]["content"])
+        self.assertIn("cooking, recipes, meals, and shopping", kitchen[0]["content"])
         provider = IncludedProvider(self.db, client_factory=lambda: object())
         with mock.patch.dict("os.environ", {"INCLUDED_API_PILOT_ENABLED": "0"}):
             self.assertFalse(provider.available)
