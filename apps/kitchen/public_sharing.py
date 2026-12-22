@@ -17,6 +17,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from database import get_current_user_id
 
 from .cookbooks import CookbookStore
+from .recipe_content import parse_instructions
 
 
 SCHEMA = """
@@ -138,8 +139,14 @@ def shared_recipe_pdf(recipe):
         if line.strip():
             write_line(f"- {line.strip()}", indent=8)
     y += 10
+    parsed = parse_instructions(recipe.instructions)
+    if parsed.tips:
+        write_line(parsed.tip_title, size=13, bold=True, gap=3)
+        for tip in parsed.tips:
+            write_line(f"- {tip}", indent=8)
+        y += 10
     write_line("Steps", size=15, bold=True, gap=3)
-    for number, line in enumerate((line.strip() for line in recipe.instructions.splitlines() if line.strip()), 1):
+    for number, line in enumerate(parsed.steps, 1):
         write_line(f"{number}. {line}", indent=8, gap=2)
 
     output = io.BytesIO()

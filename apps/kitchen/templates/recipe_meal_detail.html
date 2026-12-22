@@ -175,11 +175,17 @@
 
     <div class="recipe-meal-preview recipe-detail-grid">
         <section class="recipe-steps-section">
+            {% if recipe_tips.tips %}
+                <details>
+                    <summary>{{ recipe_tips.tip_title }}</summary>
+                    <ul>{% for tip in recipe_tips.tips %}<li>{{ tip }}</li>{% endfor %}</ul>
+                </details>
+            {% endif %}
             <h2>Steps</h2>
-            {% if meal.display_instructions_text %}
+            {% if recipe_tips.steps %}
                 <ul class="recipe-steps-list">
-                    {% for step in meal.display_instructions_text.splitlines() if step.strip() %}
-                        <li>{{ step.strip() }}</li>
+                    {% for step in recipe_tips.steps %}
+                        <li>{{ step }}</li>
                     {% endfor %}
                 </ul>
             {% else %}

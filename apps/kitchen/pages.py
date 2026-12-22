@@ -12,6 +12,7 @@ from markupsafe import Markup, escape
 
 from apps.kitchen.manifest import APP as KITCHEN_APP
 from apps.kitchen import onboarding
+from apps.kitchen.recipe_content import parse_instructions
 from core import ai_usage, ui
 
 _templates = ui.templates(Path(__file__).parent / "templates")
@@ -190,7 +191,7 @@ def step_html(text):
 
 def steps(instructions_text):
     out = []
-    for line in (instructions_text or "").splitlines():
+    for line in parse_instructions(instructions_text).steps:
         line = STEP_NUMBER.sub("", line.strip())
         if line:
             out.append({"html": step_html(line), "text": line})
@@ -210,6 +211,7 @@ def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pen
         pantry += staples
         if rows:
             groups.append({"heading": heading, "rows": rows})
+    instructions = parse_instructions(meal.get("display_instructions_text"))
     step_list = steps(meal.get("display_instructions_text"))
     return render(
         "kitchen_recipe.html",
@@ -223,6 +225,7 @@ def recipe_page(*, meal, sections, plan_item=None, cooked=False, history=(), pen
         if bake_header else "",
         quick_stats=recipe_stats(meal, has_servings),
         steps=step_list,
+        recipe_tips=instructions,
         plan_item=plan_item,
         cooked=cooked,
         history=list(history),
@@ -252,6 +255,7 @@ def public_recipe_manage_page(*, meal, preview, active_snapshot=None, public_url
     return render(
         "public_recipe_manage.html",
         title=f"Share {preview.title}", meal=meal, preview=preview,
+        recipe_tips=parse_instructions(preview.instructions),
         active_snapshot=active_snapshot, public_url=public_url, attribution=attribution,
         share_state=share_state,
         friend_shared=friend_shared,
@@ -263,7 +267,8 @@ def public_recipe_manage_page(*, meal, preview, active_snapshot=None, public_url
 def public_recipe_page(recipe, token, bake_posts=(), related_recipes=(), forks=(), community=None):
     """Render the anonymous, read-only output without Dieter's signed-in shell."""
     response = render(
-        "public_recipe.html", title=recipe.title, recipe=recipe, bake_posts=list(bake_posts),
+        "public_recipe.html", title=recipe.title, recipe=recipe,
+        recipe_tips=parse_instructions(recipe.instructions), bake_posts=list(bake_posts),
         bake_header=next((post for post in bake_posts if post.get("is_header")), None),
         related_recipes=list(related_recipes), forks=list(forks), token=token,
         community=community or {"tips": [], "proposals": []},
