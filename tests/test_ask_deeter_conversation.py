@@ -72,6 +72,21 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertEqual(200, client.get(f"/ask/api/threads/{thread}").status_code)
         self.assertEqual([], self.calls)
 
+    def test_unavailable_routes_explain_setup_and_send_stays_disabled(self):
+        unavailable = ({"id": "chatgpt", "label": "ChatGPT / Codex", "models": (), "available": False,
+                        "reason": "The laptop companion is offline. Start the Ask Deeter companion."},)
+        with mock.patch.object(routes, "ASK_PROVIDERS", unavailable):
+            page = self.browser().get("/ask?source=studio").text
+        self.assertIn("The laptop companion is offline", page)
+        self.assertIn('id="ask-conversation-send" disabled', page)
+        self.assertIn("Choose a provider to see its connection status", page)
+
+    def test_full_conversation_has_only_its_own_composer(self):
+        page = self.browser().get("/ask?source=studio").text
+        self.assertEqual(1, page.count('id="ask-conversation-form"'))
+        self.assertNotIn('id="ask-open"', page)
+        self.assertNotIn('id="ask-sheet"', page)
+
     def test_send_is_the_only_provider_operation_and_records_actual_route(self):
         client = self.browser()
         thread = self.new_thread(client)
