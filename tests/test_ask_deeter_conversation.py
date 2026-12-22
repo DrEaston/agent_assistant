@@ -122,6 +122,26 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertNotIn('fetch("/api/dieter/warm"', dock)
         self.assertIn('location.href = "/ask?source=', dock)
 
+    def test_included_route_is_visible_only_to_server_eligible_scopes(self):
+        class Pilot:
+            available = True
+
+            def answer(self, user_id, thread, history):
+                return {"text": "Included answer", "provider": "included", "model": "gpt-6-luna"}
+
+        with mock.patch.object(routes, "_ask_included", Pilot()):
+            client = self.browser()
+            kitchen = self.new_thread(client, "kitchen")
+            allowed = client.post(f"/ask/api/threads/{kitchen}/route",
+                                  json={"provider": "included", "model": "gpt-6-luna"})
+            self.assertEqual(200, allowed.status_code, allowed.text)
+            sent = client.post(f"/ask/api/threads/{kitchen}/send", json={"text": "Help"})
+            self.assertEqual("included_api", sent.json()["metadata"]["route"])
+            studio = self.new_thread(client, "studio")
+            forged = client.post(f"/ask/api/threads/{studio}/route",
+                                 json={"provider": "included", "model": "gpt-6-luna"})
+            self.assertEqual(409, forged.status_code)
+
 
 if __name__ == "__main__":
     unittest.main()

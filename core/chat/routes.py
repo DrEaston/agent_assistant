@@ -18,7 +18,7 @@ from database import get_current_user_id
 
 from . import builds as chat_builds
 from .store import ChatStore, NotFound
-from core.conversation import CompanionError, ThreadNotFound, ThreadStore
+from core.conversation import AllowanceDenied, CompanionError, ThreadNotFound, ThreadStore
 
 APP = {"id": "chat", "title": "Chat", "nav_label": "Chat", "accent": "today"}
 HISTORY = 30  # messages the model sees
@@ -48,9 +48,12 @@ ASK_PROVIDERS = (
     {"id": "antigravity", "label": "Antigravity", "models": (), "available": False,
      "reason": "Provider eligibility has not been verified."},
 )
+INCLUDED_PROVIDER = {"id": "included", "label": "Included credits", "models": ("gpt-6-luna",),
+                     "available": True, "reason": ""}
 _ask_answer = None  # Phase 2 installs a verified provider adapter here; tests may supply a deterministic fake.
 _ask_companion = None
 _ask_companion_auth = None
+_ask_included = None
 
 # Dieter's chat model can hand a request to Claude Code (builds.py) with this tool, on the Chat page only.
 BUILD_TOOL = {"name": "hand_to_claude_code",
@@ -112,12 +115,23 @@ def configure_conversation_companion(companion=None, authenticate=None):
     _ask_companion_auth = authenticate
 
 
-def _ask_providers():
+def configure_included_provider(provider=None):
+    """Install the approved Kitchen/Trainer-only capped provider."""
+    global _ask_included
+    _ask_included = provider
+
+
+def _ask_providers(capability=""):
     providers = [dict(item) for item in ASK_PROVIDERS]
     if _ask_companion:
-        capability = _ask_companion.capability(get_current_user_id(), "chatgpt")
-        if capability:
-            providers[0].update(models=capability["models"], available=True, reason="")
+        companion_capability = _ask_companion.capability(get_current_user_id(), "chatgpt")
+        if companion_capability:
+            providers[0].update(models=companion_capability["models"], available=True, reason="")
+    if capability in {"kitchen.assistance", "trainer.assistance"}:
+        included = dict(INCLUDED_PROVIDER)
+        if not _ask_included or not _ask_included.available:
+            included.update(available=False, reason="Included credits are temporarily unavailable.")
+        providers.append(included)
     return tuple(providers)
 
 
@@ -149,8 +163,8 @@ def _ask_source(source):
     return source if source in ASK_CONTEXTS else "today"
 
 
-def _ask_provider(provider):
-    return next((item for item in _ask_providers() if item["id"] == provider), None)
+def _ask_provider(provider, capability=""):
+    return next((item for item in _ask_providers(capability) if item["id"] == provider), None)
 
 
 @router.get("/ask")
@@ -167,9 +181,11 @@ def ask_page(request: Request, thread: str = "", source: str = "today", return_t
         except ThreadNotFound:
             return RedirectResponse("/ask", status_code=303)
     safe_return = return_to if return_to.startswith("/") and not return_to.startswith("//") else "/"
+    source = selected["source_app"] if selected else _ask_source(source)
+    capability = selected["capability"] if selected else ASK_CONTEXTS[source]
     return _render("ask_deeter.html", request, selected=selected, messages=messages,
-                   threads=thread_store().list(), providers=_ask_providers(),
-                   source=_ask_source(source), return_to=safe_return, ask_only=True)
+                   threads=thread_store().list(), providers=_ask_providers(capability),
+                   source=source, return_to=safe_return, ask_only=True)
 
 
 @router.post("/ask/api/threads")
@@ -178,7 +194,7 @@ def ask_create(request: Request, body: dict = Body(default={})):
         return JSONResponse({"error": "Not available here."}, status_code=403)
     source = _ask_source(body.get("source"))
     provider = str(body.get("provider") or "")
-    selected = _ask_provider(provider)
+    selected = _ask_provider(provider, ASK_CONTEXTS[source])
     if not selected:
         provider = ""
     thread = thread_store().create(ASK_CONTEXTS[source], source, str(body.get("source_path") or ""), provider)
@@ -200,7 +216,11 @@ def ask_route(thread_id: str, request: Request, body: dict = Body(default={})):
     """Remember a verified catalog choice locally; selecting it never invokes a provider."""
     if not _setup["allowed"](request):
         return JSONResponse({"error": "Not available here."}, status_code=403)
-    selected = _ask_provider(str(body.get("provider") or ""))
+    try:
+        thread = thread_store().get(thread_id)
+    except ThreadNotFound:
+        return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
+    selected = _ask_provider(str(body.get("provider") or ""), thread["capability"])
     model = str(body.get("model") or "")
     if not selected or model not in selected["models"]:
         reason = selected["reason"] if selected else "That provider is unavailable."
@@ -225,7 +245,7 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         thread = threads.get(thread_id)
         if thread["status"] == "pending":
             return JSONResponse({"error": "A response is already in progress."}, status_code=409)
-        selected = _ask_provider(thread["provider"])
+        selected = _ask_provider(thread["provider"], thread["capability"])
         if not selected or not selected["available"] or not thread["model"]:
             return JSONResponse({"error": (selected or {}).get("reason", "Choose an available provider first."),
                                  "state": "unavailable"}, status_code=409)
@@ -233,7 +253,9 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         threads.set_status(thread_id, "pending")
         before = threads.get(thread_id)["version"]
         history = threads.messages(thread_id)
-        if _ask_answer is not None:
+        if thread["provider"] == "included" and _ask_included is not None:
+            result = _ask_included.answer(get_current_user_id(), thread, history)
+        elif _ask_answer is not None:
             result = _ask_answer(thread, history, text)
         elif _ask_companion is not None:
             result = _ask_companion.submit(get_current_user_id(), thread["provider"], thread["model"], history)
@@ -248,8 +270,9 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         actual_model = str(result.get("model") or "")
         if not answer or actual_provider != thread["provider"] or actual_model != thread["model"]:
             raise ValueError("Provider response did not match the admitted route.")
+        route = "included_api" if actual_provider == "included" else "subscription"
         metadata = {"provider": actual_provider, "model": actual_model,
-                    "route": "subscription", "status": "ready"}
+                    "route": route, "status": "ready"}
         threads.add(thread_id, "assistant", answer, metadata)
         threads.set_status(thread_id, "ready")
         return {"text": answer, "metadata": metadata}
@@ -258,6 +281,9 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
     except CompanionError as exc:
         threads.set_status(thread_id, "unavailable")
         return JSONResponse({"error": str(exc), "state": "unavailable"}, status_code=503)
+    except AllowanceDenied as exc:
+        threads.set_status(thread_id, "unavailable")
+        return JSONResponse({"error": str(exc), "state": "unavailable"}, status_code=409)
     except Exception as exc:
         _log("/ask (send)", exc)
         try:
