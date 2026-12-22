@@ -245,9 +245,6 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         thread = threads.get(thread_id)
         if thread["status"] == "pending":
             return JSONResponse({"error": "A response is already in progress."}, status_code=409)
-        if thread["provider"] == "included":
-            return JSONResponse({"error": "Included credits are turned off.", "state": "unavailable"},
-                                status_code=409)
         selected = _ask_provider(thread["provider"], thread["capability"])
         if not selected or not selected["available"] or not thread["model"]:
             return JSONResponse({"error": (selected or {}).get("reason", "Choose an available provider first."),

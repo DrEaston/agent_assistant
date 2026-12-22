@@ -10,7 +10,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 
 from core.chat import routes
-from core.conversation import ThreadStore
+from core.conversation import IncludedProvider, ThreadStore
 from database import reset_current_user_id, set_current_user_id
 
 
@@ -122,7 +122,7 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertNotIn('fetch("/api/dieter/warm"', dock)
         self.assertIn('location.href = "/ask?source=', dock)
 
-    def test_included_route_cannot_send_even_when_adapter_reports_available(self):
+    def test_included_route_is_visible_only_to_server_eligible_scopes(self):
         class Pilot:
             available = True
 
@@ -136,20 +136,13 @@ class AskDeeterConversationTests(unittest.TestCase):
                                   json={"provider": "included", "model": "gpt-6-luna"})
             self.assertEqual(200, allowed.status_code, allowed.text)
             sent = client.post(f"/ask/api/threads/{kitchen}/send", json={"text": "Help"})
-            self.assertEqual(409, sent.status_code)
-            self.assertIn("turned off", sent.json()["error"])
+            self.assertEqual("included_api", sent.json()["metadata"]["route"])
             studio = self.new_thread(client, "studio")
             forged = client.post(f"/ask/api/threads/{studio}/route",
                                  json={"provider": "included", "model": "gpt-6-luna"})
             self.assertEqual(409, forged.status_code)
 
     def test_existing_included_thread_is_refused_before_provider_call(self):
-        class Pilot:
-            available = True
-
-            def answer(self, user_id, thread, history):
-                self.fail("included provider must not be called")
-
         client = self.browser()
         thread_id = self.new_thread(client, "kitchen")
         token = set_current_user_id(self.users[0])
@@ -157,12 +150,15 @@ class AskDeeterConversationTests(unittest.TestCase):
             ThreadStore(self.db).update_route(thread_id, "included", "gpt-6-luna")
         finally:
             reset_current_user_id(token)
-        with mock.patch.object(routes, "_ask_included", Pilot()):
+        disabled = IncludedProvider(
+            self.db, client_factory=lambda: self.fail("included provider must not be called")
+        )
+        with mock.patch.object(routes, "_ask_included", disabled):
             with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "configured"}):
                 sent = client.post(f"/ask/api/threads/{thread_id}/send", json={"text": "Help"})
         self.assertEqual(409, sent.status_code)
         self.assertEqual("unavailable", sent.json()["state"])
-        self.assertIn("turned off", sent.json()["error"])
+        self.assertIn("temporarily unavailable", sent.json()["error"])
         self.assertEqual([], client.get(f"/ask/api/threads/{thread_id}").json()["messages"])
 
 
