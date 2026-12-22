@@ -9,7 +9,7 @@ from . import coaching, plan
 VERSION = "multiweek-v2"
 BLOCKS = ("base", "threshold", "speed", "race")
 MODES = ("self_coached", "coached")
-PROFILES = ("800_mile", "5k_10k", "half_marathon", "general")
+PROFILES = ("800_mile", "5k_10k", "half_marathon", "marathon", "general")
 READINESS = ("fresh", "tired", "improving_niggle", "pain_flare")
 PERMITTED_SOURCES = ("coros", "fit", "manual", "stimulus-v1")
 RECOVERY_WORDS = ("pain", "sore", "injury", "injured", "sick", "ill", "exhausted", "fatigue")

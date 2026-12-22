@@ -121,10 +121,13 @@ class Studio345PlannerContrastTest(unittest.TestCase):
         speed = multiweek.draft(profile="800_mile", athlete_profile="speed", **common)
         endurance = multiweek.draft(profile="800_mile", athlete_profile="endurance", **common)
         five_k = multiweek.draft(profile="5k_10k", athlete_profile="endurance", **common)
-        marathon = multiweek.draft(profile="general", athlete_profile="endurance", **common)
-        titles = [x["weeks"][0]["workouts"][0]["title"] for x in (speed, endurance, five_k, marathon)]
+        marathon = multiweek.draft(profile="marathon", athlete_profile="endurance", **common)
+        general = multiweek.draft(profile="general", athlete_profile="balanced", **common)
+        titles = [x["weeks"][0]["workouts"][0]["title"]
+                  for x in (speed, endurance, five_k, marathon, general)]
         self.assertEqual(titles, ["Aerobic support", "Aerobic power", "Controlled aerobic power",
-                                  "General aerobic development"])
+                                  "Aerobic durability", "General aerobic development"])
+        self.assertEqual((marathon["profile"], general["profile"]), ("marathon", "general"))
         self.assertFalse(speed["automatic_plan_change"])
 
     def test_held_out_800_week_has_concrete_conditional_one_lever_progression(self):
