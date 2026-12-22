@@ -38,6 +38,7 @@ class DecisionCardTests(unittest.TestCase):
     def test_richer_question_round_trip_and_safe_links(self):
         question = self.store.ask(
             self.report_id, "Approve PR #812?", ["Approve", "Change"], "Approve", "It passed CI.", "claude",
+            action_label="Approve after review",
             what_you_need_to_do=["Open the pull request", "Review the change"],
             review_links=[{"label": "Pull request", "url": "https://github.com/example/repo/pull/812"}],
             recommended_why="It is tested.", needs_upload=True)
@@ -52,12 +53,19 @@ class DecisionCardTests(unittest.TestCase):
     def test_card_renders_context_links_steps_help_and_upload(self):
         self.db.append_app_feedback_report_action(self.report_id, "note", "Review pull request #812 before deciding.")
         self.store.ask(self.report_id, "Approve PR #812?", context="Check the preview", asked_by="claude",
-                       what_you_need_to_do=["Open it"], recommended_why="CI passed", needs_upload=True)
+                       options=["Reviewed", "Defer"], recommended="Reviewed", action_label="I reviewed it",
+                       what_you_need_to_do=["On this phone, open the preview", "Return here after checking it"],
+                       recommended_why="CI passed", needs_upload=True)
         page = self.client.get("/apps/issues/questions")
-        for text in ("Why recommended", "Steps for you", "Recent report context",
+        for text in ("Why recommended", "External task — do this outside Dieter", "Recent report context",
+                     "These buttons only record your answer. They do not run the external task.",
                      "Explain this / help me do this", "Attach a screenshot or file",
                      "https://github.com/DrEaston/agent_assistant/pull/812"):
             self.assertIn(text, page.text)
+
+    def test_external_task_requires_actionable_context(self):
+        with self.assertRaisesRegex(Invalid, "external task needs"):
+            self.store.ask(self.report_id, "Sign in?", what_you_need_to_do=["Open PowerShell", "Sign in"])
 
     def test_upload_media_reference_is_saved_with_answer(self):
         question = self.store.ask(self.report_id, "Show me the screenshot", needs_upload=True)
