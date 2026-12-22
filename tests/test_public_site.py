@@ -112,13 +112,14 @@ class PublicSitePreviewTests(unittest.TestCase):
             "Save, edit, and share recipes. Plan your meals and build a shopping list from what you’ll cook.",
             "See how you ran.",
             "Review your pace, splits, and strides, then plan your next workout.",
-            "Save the recipes you actually cook, turn a meal plan into a shopping list",
-            "See the work inside every run, from the whole effort down to each fast split",
+            "Keep AI work on track across chats. Queue requests, see what’s running, and track what gets done.",
             "Want to build something of your own? Meet Studio, the tool we used to build these apps.",
             "It keeps AI work on track across conversations by recording requests, queuing tasks, and showing what’s done and what still needs you.",
         )
         for copy in approved_visible_copy:
             self.assertIn(copy, home)
+        self.assertNotIn("<strong>Trainer:</strong>", home)
+        self.assertNotIn("<strong>Kitchen:</strong>", home)
         for product in ("Kitchen", "Trainer", "Studio"):
             self.assertIn(f"Show {product} demo", home)
             self.assertIn(f"Hide {product} demo", home)
