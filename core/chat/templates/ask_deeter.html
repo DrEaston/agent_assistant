@@ -30,6 +30,9 @@
       <select id="ask-model" disabled><option value="">No verified models</option></select>
     </label>
     <p class="small muted" id="ask-route-status" role="status">No provider request is made until you send.</p>
+    {% if allowance %}<p class="small muted" id="ask-allowance-status">
+      Included: {{ allowance.remaining_turns }} turns and ${{ "%.2f" | format(allowance.remaining_units / 1000000) }} left; resets {{ allowance.reset_label }} UTC. No automatic top-up.
+    </p>{% endif %}
   </section>
 
   <div class="ask-conversation-log" id="ask-conversation-log" aria-live="polite" aria-relevant="additions">

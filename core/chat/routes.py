@@ -8,6 +8,7 @@ dropped signal); a message already answered gets the same answer back, one alrea
 
 import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Body, Header, Request
@@ -121,13 +122,35 @@ def configure_included_provider(provider=None):
     _ask_included = provider
 
 
+def _included_owner():
+    """The paid pilot is deliberately restricted to the signed-in owner/admin."""
+    user_id = get_current_user_id()
+    if not user_id or not _setup["db"]:
+        return False
+    row = _setup["db"].connect().execute("SELECT role FROM users WHERE id=?", (user_id,)).fetchone()
+    return bool(row and row["role"] == "admin")
+
+
+def _included_status():
+    if not _included_owner() or not _ask_included or not _ask_included.available:
+        return None
+    status = dict(_ask_included.status(get_current_user_id()))
+    reset = status.get("reset_at")
+    if reset:
+        reset_date = datetime.fromtimestamp(reset, tz=timezone.utc)
+        status["reset_label"] = f"{reset_date.strftime('%B')} {reset_date.day}"
+    else:
+        status["reset_label"] = ""
+    return status
+
+
 def _ask_providers(capability=""):
     providers = [dict(item) for item in ASK_PROVIDERS]
     if _ask_companion:
         companion_capability = _ask_companion.capability(get_current_user_id(), "chatgpt")
         if companion_capability:
             providers[0].update(models=companion_capability["models"], available=True, reason="")
-    if capability in {"kitchen.assistance", "trainer.assistance"}:
+    if _included_owner() and capability in {"kitchen.assistance", "trainer.assistance"}:
         included = dict(INCLUDED_PROVIDER)
         if not _ask_included or not _ask_included.available:
             included.update(available=False, reason="Included credits are temporarily unavailable.")
@@ -185,6 +208,7 @@ def ask_page(request: Request, thread: str = "", source: str = "today", return_t
     capability = selected["capability"] if selected else ASK_CONTEXTS[source]
     return _render("ask_deeter.html", request, selected=selected, messages=messages,
                    threads=thread_store().list(), providers=_ask_providers(capability),
+                   allowance=_included_status() if capability in {"kitchen.assistance", "trainer.assistance"} else None,
                    source=source, return_to=safe_return, ask_only=True)
 
 
@@ -254,6 +278,8 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         before = threads.get(thread_id)["version"]
         history = threads.messages(thread_id)
         if thread["provider"] == "included" and _ask_included is not None:
+            if not _included_owner():
+                raise AllowanceDenied("Included API credits are limited to the owner pilot.")
             result = _ask_included.answer(get_current_user_id(), thread, history)
         elif _ask_answer is not None:
             result = _ask_answer(thread, history, text)
@@ -273,6 +299,8 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         route = "included_api" if actual_provider == "included" else "subscription"
         metadata = {"provider": actual_provider, "model": actual_model,
                     "route": route, "status": "ready"}
+        if actual_provider == "included":
+            metadata["allowance"] = _ask_included.status(get_current_user_id())
         threads.add(thread_id, "assistant", answer, metadata)
         threads.set_status(thread_id, "ready")
         return {"text": answer, "metadata": metadata}

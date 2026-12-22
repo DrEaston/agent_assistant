@@ -3,6 +3,7 @@
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from core.conversation import AllowanceDenied, IncludedAllowance
 from core.conversation.included_provider import IncludedProvider, MODEL
@@ -152,6 +153,37 @@ class IncludedAllowanceTests(unittest.TestCase):
         self.assertEqual(50_000, policy.per_user_units)
         self.assertEqual(1_000_000, policy.aggregate_units)
         self.assertEqual(4_000, policy.max_input_chars)
+
+    def test_status_reports_authoritative_remaining_allowance_and_reset(self):
+        service = self.allowance(per_user_units=100, aggregate_units=500, max_turn_units=20,
+                                 max_turns_per_user=5, period_start=lambda now: 0 if now < 2000 else 2000)
+        service.reserve("shown", 1, "kitchen.assistance", input_chars=10,
+                        requested_output_units=20)
+        status = service.status(1)
+        self.assertEqual(80, status["remaining_units"])
+        self.assertEqual(4, status["remaining_turns"])
+        self.assertEqual(2000, status["reset_at"])
+
+    def test_provider_does_not_clamp_reported_cost_above_reservation(self):
+        class Usage:
+            prompt_tokens = 0
+            completion_tokens = 1000
+        class Response:
+            usage = Usage()
+            choices = [type("Choice", (), {"message": type("Message", (), {"content": "answer"})()})()]
+        class Client:
+            chat = type("Chat", (), {"completions": type("Completions", (), {
+                "create": staticmethod(lambda **kwargs: Response())})()})()
+        provider = IncludedProvider(self.db, client_factory=Client, clock=lambda: self.now[0])
+        with self.assertRaisesRegex(AllowanceDenied, "exceeded"):
+            provider.answer(1, {"capability": "kitchen.assistance"}, [{"role": "user", "text": "hi"}])
+
+    def test_provider_context_is_server_derived_and_pilot_has_kill_switch(self):
+        kitchen = IncludedProvider._messages([{"role": "user", "text": "hello"}], "kitchen.assistance")
+        self.assertIn("Kitchen assistance", kitchen[0]["content"])
+        provider = IncludedProvider(self.db, client_factory=lambda: object())
+        with mock.patch.dict("os.environ", {"INCLUDED_API_PILOT_ENABLED": "0"}):
+            self.assertFalse(provider.available)
 
 
 if __name__ == "__main__":

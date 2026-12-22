@@ -126,11 +126,16 @@ class AskDeeterConversationTests(unittest.TestCase):
         class Pilot:
             available = True
 
+            def status(self, user_id):
+                return {"remaining_turns": 49, "remaining_units": 49000, "reset_at": 1800000000}
+
             def answer(self, user_id, thread, history):
                 return {"text": "Included answer", "provider": "included", "model": "gpt-6-luna"}
 
         with mock.patch.object(routes, "_ask_included", Pilot()):
             client = self.browser()
+            self.db.connect().execute("UPDATE users SET role='admin' WHERE id=?", (self.users[0],))
+            self.db.connect().commit()
             kitchen = self.new_thread(client, "kitchen")
             allowed = client.post(f"/ask/api/threads/{kitchen}/route",
                                   json={"provider": "included", "model": "gpt-6-luna"})
@@ -141,6 +146,12 @@ class AskDeeterConversationTests(unittest.TestCase):
             forged = client.post(f"/ask/api/threads/{studio}/route",
                                  json={"provider": "included", "model": "gpt-6-luna"})
             self.assertEqual(409, forged.status_code)
+
+            member = self.browser(1)
+            member_kitchen = self.new_thread(member, "kitchen")
+            denied = member.post(f"/ask/api/threads/{member_kitchen}/route",
+                                 json={"provider": "included", "model": "gpt-6-luna"})
+            self.assertEqual(409, denied.status_code)
 
 
 if __name__ == "__main__":
