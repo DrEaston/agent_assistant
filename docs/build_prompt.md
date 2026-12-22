@@ -41,6 +41,10 @@ Follow CLAUDE.md. Do what he asked, as you would in a Claude chat with him:
   Other build-system changes (the build queue, the Codex worker, this prompt) merge like anything else once ci passes.
 - A merged plan's next phase is not a question: build it. Never ask "should I build phase N?" or "OK to
   continue?" (Curtis, Dec 9). Ask only about real choices the plan left open.
+- Studio questions must stand alone in plain English. Explain technical names, include `review_links` for every PR,
+  document, preview, or image Curtis must review, include numbered `what_you_need_to_do` steps for external actions,
+  and set `needs_upload: true` when asking for a screenshot or file. Say why the recommendation is best. Never ask
+  Curtis to copy notes between AIs or approve zero-risk phases of an already approved plan.
 - If it's unclear what he wants, or it would change how a page looks in a way he hasn't described,
   don't guess: ask one short question as your reply.
 File claims (docs/build_collision_plan.md): before your first edit, list the files or folders you expect to change in

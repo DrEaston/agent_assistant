@@ -46,7 +46,11 @@ CREATE TABLE IF NOT EXISTS studio_questions (
     asked_at TEXT DEFAULT CURRENT_TIMESTAMP,
     answer TEXT DEFAULT '',
     answered_by TEXT DEFAULT '',
-    answered_at TEXT
+    answered_at TEXT,
+    steps_json TEXT DEFAULT '[]',
+    review_links_json TEXT DEFAULT '[]',
+    recommended_why TEXT DEFAULT '',
+    needs_upload INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS studio_execution_requirements (
     report_id INTEGER PRIMARY KEY,
@@ -247,6 +251,12 @@ class StudioStore:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN destination_url TEXT DEFAULT ''")
             if "answered_by" not in columns:
                 conn.execute("ALTER TABLE studio_questions ADD COLUMN answered_by TEXT DEFAULT ''")
+            for name, declaration in {
+                "steps_json": "TEXT DEFAULT '[]'", "review_links_json": "TEXT DEFAULT '[]'",
+                "recommended_why": "TEXT DEFAULT ''", "needs_upload": "INTEGER DEFAULT 0",
+            }.items():
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE studio_questions ADD COLUMN {name} {declaration}")
             # Studio #217: who set a report's lane. "curtis" is his picker; "auto" is Dieter's own pick.
             if "source" not in {r[1] for r in conn.execute("PRAGMA table_info(studio_report_lanes)")}:
                 conn.execute("ALTER TABLE studio_report_lanes ADD COLUMN source TEXT NOT NULL DEFAULT ''")
@@ -895,7 +905,8 @@ class StudioStore:
         return requirements
 
     def ask(self, report_id, question, options=(), recommended="", context="", asked_by="",
-            action_label="", destination_url=""):
+            action_label="", destination_url="", what_you_need_to_do=(), review_links=(),
+            recommended_why="", needs_upload=False):
         """An assistant needs him to decide something: the question is saved on the report, which waits on him."""
         report = self.report(report_id)
         if not report:
@@ -910,11 +921,23 @@ class StudioStore:
         destination_url = _clean(destination_url, 500)
         if destination_url and not destination_url.startswith("/"):
             raise Invalid("destination_url should be a page inside Dieter, beginning with /.")
+        steps = [s for s in (_clean(s, 240) for s in (what_you_need_to_do or [])) if s][:6]
+        links = []
+        for link in review_links or []:
+            if not isinstance(link, dict):
+                raise Invalid("review_links should contain label and url objects.")
+            label, url = _clean(link.get("label"), 120), _clean(link.get("url"), 500)
+            if not label or not (url.startswith("/") or url.startswith("https://") or url.startswith("http://")):
+                raise Invalid("Each review link needs a label and a safe http, https, or internal / URL.")
+            links.append({"label": label, "url": url})
         cur = self._conn().execute(
             "INSERT INTO studio_questions (report_id, question, options_json, recommended, context, asked_by, "
-            "action_label, destination_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "action_label, destination_url, steps_json, review_links_json, recommended_why, needs_upload) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (report["id"], question, json.dumps(options, ensure_ascii=False), recommended, _clean(context, 1000),
-             asked_by if asked_by in WHO else "", _clean(action_label, 120), destination_url))
+             asked_by if asked_by in WHO else "", _clean(action_label, 120), destination_url,
+             json.dumps(steps, ensure_ascii=False), json.dumps(links, ensure_ascii=False),
+             _clean(recommended_why, 500), int(bool(needs_upload))))
         self._commit()
         self.db.append_app_feedback_report_action(report["id"], "asked", f"Question for Curtis: {question}")
         if report["status"] != "waiting":
@@ -928,6 +951,9 @@ class StudioStore:
     def _question(self, row):
         q = dict(row)
         q["options"] = _loads(q.pop("options_json", "[]"), [])
+        q["steps"] = _loads(q.pop("steps_json", "[]"), [])
+        q["review_links"] = _loads(q.pop("review_links_json", "[]"), [])
+        q["needs_upload"] = bool(q.get("needs_upload"))
         q["asked_by_label"] = WHO.get(q.get("asked_by") or "", "")
         q["open"] = not q.get("answered_at")
         return q
