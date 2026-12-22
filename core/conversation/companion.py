@@ -1,0 +1,94 @@
+"""User-scoped bridge between Ask Deeter and a local subscription companion.
+
+The bridge carries bounded text and operational metadata only. Authentication is
+supplied by the host app; consumer subscription credentials never cross it.
+"""
+
+from __future__ import annotations
+
+import secrets
+import threading
+import time
+
+
+class CompanionError(RuntimeError):
+    pass
+
+
+class CompanionBroker:
+    def __init__(self, *, clock=time.time, wait_seconds=90, evidence_ttl=300):
+        self.clock = clock
+        self.wait_seconds = wait_seconds
+        self.evidence_ttl = evidence_ttl
+        self._workers = {}
+        self._jobs = {}
+        self._condition = threading.Condition()
+
+    def heartbeat(self, user_id, worker_id, models, evidence, *, provider="chatgpt"):
+        models = tuple(m for m in models if isinstance(m, str) and m.strip())
+        if not user_id or not worker_id or not models or not evidence:
+            raise CompanionError("Incomplete companion eligibility evidence.")
+        with self._condition:
+            self._workers[(str(user_id), provider)] = {
+                "worker_id": worker_id, "models": models, "evidence": evidence,
+                "checked_at": self.clock(),
+            }
+            self._condition.notify_all()
+
+    def capability(self, user_id, provider="chatgpt"):
+        worker = self._workers.get((str(user_id), provider))
+        if not worker or self.clock() - worker["checked_at"] > self.evidence_ttl:
+            return None
+        return dict(worker)
+
+    def submit(self, user_id, provider, model, messages):
+        capability = self.capability(user_id, provider)
+        if not capability or model not in capability["models"]:
+            raise CompanionError("The selected subscription route is unavailable or stale.")
+        if sum(len(str(item.get("text", ""))) for item in messages) > 12_000:
+            raise CompanionError("The bounded conversation input is too large.")
+        job_id = secrets.token_urlsafe(18)
+        job = {"id": job_id, "user_id": str(user_id), "provider": provider, "model": model,
+               "messages": messages, "state": "queued", "result": None,
+               "worker_id": capability["worker_id"]}
+        with self._condition:
+            if any(j["user_id"] == str(user_id) and j["state"] in ("queued", "claimed")
+                   for j in self._jobs.values()):
+                raise CompanionError("A subscription response is already in progress.")
+            self._jobs[job_id] = job
+            self._condition.notify_all()
+            deadline = self.clock() + self.wait_seconds
+            while job["state"] in ("queued", "claimed") and self.clock() < deadline:
+                self._condition.wait(min(0.25, max(0, deadline - self.clock())))
+            if job["state"] != "completed":
+                job["state"] = "expired"
+                raise CompanionError("The paired subscription companion did not answer in time.")
+            return dict(job["result"])
+
+    def claim(self, user_id, worker_id):
+        with self._condition:
+            for job in self._jobs.values():
+                if job["state"] == "queued" and job["user_id"] == str(user_id) and job["worker_id"] == worker_id:
+                    job["state"] = "claimed"
+                    return {key: job[key] for key in ("id", "provider", "model", "messages")}
+        return None
+
+    def complete(self, user_id, worker_id, job_id, result):
+        with self._condition:
+            job = self._jobs.get(job_id)
+            if (not job or job["state"] != "claimed" or job["user_id"] != str(user_id)
+                    or job["worker_id"] != worker_id):
+                raise CompanionError("That companion lease is unavailable.")
+            if result.get("provider") != job["provider"] or result.get("model") != job["model"]:
+                job["state"] = "failed"
+                self._condition.notify_all()
+                raise CompanionError("The companion returned a different provider or model.")
+            text = str(result.get("text") or "").strip()
+            if not text or len(text) > 12_000 or result.get("tools_used"):
+                job["state"] = "failed"
+                self._condition.notify_all()
+                raise CompanionError("The companion response violated the read-only contract.")
+            job["result"] = {**result, "text": text}
+            job["state"] = "completed"
+            self._condition.notify_all()
+

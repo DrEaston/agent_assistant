@@ -1,0 +1,55 @@
+"""Pair a local official Codex client with Ask Deeter's read-only route."""
+
+import argparse
+import json
+import time
+import urllib.request
+
+from local_conversation_worker import TransportError, run_turn
+
+
+def post(base, path, token, body=None):
+    request = urllib.request.Request(
+        base.rstrip("/") + path,
+        data=json.dumps(body or {}).encode(),
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.loads(response.read())
+
+
+def work_once(base, token, model, evidence):
+    post(base, "/ask/api/companion/heartbeat", token, {"models": [model], "evidence": evidence})
+    job = post(base, "/ask/api/companion/claim", token).get("job")
+    if not job:
+        return False
+    try:
+        result = run_turn(job["messages"], expected_model=job["model"])
+        payload = {"provider": job["provider"], "model": result.model, "text": result.text,
+                   "input_units": result.input_units, "output_units": result.output_units,
+                   "latency_ms": result.latency_ms, "tools_used": False}
+        post(base, f"/ask/api/companion/{job['id']}/complete", token, payload)
+    except TransportError:
+        # The cloud request times out fail-closed; no account or prompt details are printed.
+        return False
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run the paired Ask Deeter subscription companion.")
+    parser.add_argument("--url", required=True)
+    parser.add_argument("--token", required=True)
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--billing-evidence", required=True)
+    parser.add_argument("--once", action="store_true")
+    args = parser.parse_args()
+    while True:
+        work_once(args.url, args.token, args.model, args.billing_evidence)
+        if args.once:
+            return
+        time.sleep(2)
+
+
+if __name__ == "__main__":
+    main()
