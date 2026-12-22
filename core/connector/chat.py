@@ -38,6 +38,16 @@ short line on what they wanted, then tell them kindly that you can't do that yet
 Don't log questions you answered or things you did."""
 
 
+# Applies to every Ask Dieter surface. App notes can be more specific, but routine tool-backed work should not
+# turn into a recap or coaching monologue. This costs no additional model call: it is part of the existing prompt.
+TRANSACTION_NOTE = """Keep transactional replies short, casual, and actionable. After saving or recording something,
+acknowledge only what was actually saved, normally in one short sentence and occasionally two. Don't repeat their
+whole message, add unsolicited advice, or ask again for information they already supplied. If a material field is
+truly missing or ambiguous, ask exactly one concise question; otherwise ask none. Preserve material uncertainty,
+safety warnings, and confirmation or approval requirements. When they explicitly ask for analysis, explanation,
+planning, or coaching, answer usefully at the length the request needs."""
+
+
 # The Chat page (core/chat): room to think. Added after the persona, so it wins over its short-reply rules.
 ROOM_NOTE = """On the Chat page (not the pop-up): this is a full conversation he'll scroll and come back to, not
 read aloud. Answer at whatever length the question needs and no longer: lead with the answer, then the detail.
@@ -96,7 +106,7 @@ def _schemas(setup):
 
 
 def _system(setup, room=False, more=()):
-    notes = list(setup.notes) + ([LOG_NOTE] if setup.log_for_later else []) + ([ROOM_NOTE] if room else []) + list(more)
+    notes = [TRANSACTION_NOTE] + list(setup.notes) + ([LOG_NOTE] if setup.log_for_later else []) + ([ROOM_NOTE] if room else []) + list(more)
     return agent.cached_system(setup.persona + "".join("\n\n" + n.strip() for n in notes if n))
 
 
