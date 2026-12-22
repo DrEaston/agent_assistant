@@ -139,14 +139,21 @@ class AntigravityWorkerTests(unittest.TestCase):
                 posted_usage.append(body)
             return {}
 
-        with mock.patch.object(worker, "build_api", side_effect=fake_build_api):
+        with mock.patch.dict(os.environ, {
+            "OPENAI_API_KEY": "sk-test-openai",
+            "ANTHROPIC_API_KEY": "sk-test-anthropic",
+            "GEMINI_API_KEY": "AIza-test-gemini",
+        }), mock.patch.object(worker, "build_api", side_effect=fake_build_api):
             outcome = worker.build(42, model="claude-sonnet-5-5-high", pool="3p",
                                    runner=fake_runner, token="tok", attempt="att-1")
 
         self.assertEqual(outcome, "replied")
         agy_calls = [c for c in calls if c[0][0] == "agy"]
         self.assertEqual(len(agy_calls), 1)
-        agy_cmd = agy_calls[0][0]
+        agy_cmd, _, agy_env = agy_calls[0]
+        self.assertNotIn("OPENAI_API_KEY", agy_env)
+        self.assertNotIn("ANTHROPIC_API_KEY", agy_env)
+        self.assertNotIn("GEMINI_API_KEY", agy_env)
         self.assertIn("--model", agy_cmd)
         self.assertEqual(agy_cmd[agy_cmd.index("--model") + 1], "claude-sonnet-5-5-high")
         self.assertIn("--settings", agy_cmd)
