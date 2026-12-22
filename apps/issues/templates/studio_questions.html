@@ -47,7 +47,35 @@
       {% for item in card.recent_history %}<p class="small">{{ item.summary }}</p>{% endfor %}
     </div></details>
     {% endif %}
-    <button type="button" class="quiet" onclick='window.dieterAsk ? window.dieterAsk.ask({{ ("Help me with Studio report #" ~ card.report_id ~ ". Question: " ~ card.question ~ ". Context: " ~ (card.context or "None") ~ ". Steps: " ~ (card.steps|join("; ")))|tojson }}) : (location.href="/chat?dieter_asks=" + encodeURIComponent({{ ("Help me with Studio report #" ~ card.report_id ~ ": " ~ card.question)|tojson }}))'>Explain this / help me do this</button>
+    <details class="card" data-question-help data-question-id="{{ card.id }}">
+      <summary>Explain this / help me do this</summary>
+      <div class="stack gap-above">
+        <p class="small muted" data-help-state>The explanation is local and deterministic. Opening this panel does not contact a model.</p>
+        <div class="small" data-help-explanation hidden></div>
+        <div class="field">
+          <label for="help-provider-{{ card.id }}">Provider</label>
+          <select id="help-provider-{{ card.id }}" data-help-provider>
+            {% for provider in card.conversation_providers %}
+            <option value="{{ provider.id }}">{{ provider.label }} — {{ provider.status }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="card small" data-provider-status>
+          {% for provider in card.conversation_providers %}
+          <div data-provider="{{ provider.id }}"{% if not loop.first %} hidden{% endif %}>
+            <strong>{{ provider.label }}</strong> · {{ provider.model }}<br>
+            {{ provider.billing }} · {{ provider.status }}<br>{{ provider.reason }}
+          </div>
+          {% endfor %}
+        </div>
+        <div data-help-messages class="stack"></div>
+        <div class="field"><label for="help-text-{{ card.id }}">Ask a follow-up</label>
+          <textarea class="short" id="help-text-{{ card.id }}" data-help-text maxlength="2000"></textarea>
+        </div>
+        <div class="row"><button type="button" data-help-send>Send read-only question</button></div>
+        <p class="small muted">This cannot answer the Studio question or perform an action. Use the form below for your decision.</p>
+      </div>
+    </details>
     {% for number in card.merge_numbers %}
     <form method="post" action="/apps/issues/merges/{{ number }}">
       <button type="submit" class="primary">Merge #{{ number }} now</button>
@@ -106,4 +134,46 @@
   {% endcall %}
   {% endif %}
 </main>
+{% if card %}
+<script>
+(() => {
+  const panel = document.querySelector('[data-question-help]');
+  if (!panel) return;
+  const id = panel.dataset.questionId;
+  const state = panel.querySelector('[data-help-state]');
+  const explanation = panel.querySelector('[data-help-explanation]');
+  const provider = panel.querySelector('[data-help-provider]');
+  let conversationId = '';
+  provider.addEventListener('change', () => {
+    panel.querySelectorAll('[data-provider]').forEach(item => item.hidden = item.dataset.provider !== provider.value);
+  });
+  panel.addEventListener('toggle', async () => {
+    if (!panel.open || conversationId) return;
+    const response = await fetch(`/apps/issues/questions/${id}/conversation/open`, {method: 'POST'});
+    const data = await response.json();
+    if (!data.ok) { state.textContent = data.reason; return; }
+    conversationId = data.conversation_id;
+    explanation.textContent = data.explanation;
+    explanation.hidden = false;
+    state.textContent = 'Ready. No provider was contacted.';
+  });
+  panel.querySelector('[data-help-send]').addEventListener('click', async () => {
+    const text = panel.querySelector('[data-help-text]').value.trim();
+    if (!conversationId || !text) return;
+    state.textContent = 'Checking the selected read-only route…';
+    const response = await fetch(`/apps/issues/questions/${id}/conversation`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({conversation_id: conversationId, provider: provider.value, text})
+    });
+    const data = await response.json();
+    state.textContent = data.ok ? `${data.provider} · ${data.model} · ${data.billing}` : data.reason;
+    if (data.ok) {
+      const message = document.createElement('p');
+      message.textContent = data.text;
+      panel.querySelector('[data-help-messages]').appendChild(message);
+    }
+  });
+})();
+</script>
+{% endif %}
 {% endblock %}
