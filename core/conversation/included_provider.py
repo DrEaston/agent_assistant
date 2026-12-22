@@ -27,10 +27,11 @@ HOUSEHOLD_MICRODOLLARS = 1_000_000
 class IncludedProvider:
     """Text-only OpenAI route; admission and worst-case cost happen before the call."""
 
-    def __init__(self, db, *, client_factory=None, clock=time.time):
+    def __init__(self, db, *, enabled=False, client_factory=None, clock=time.time):
+        self.enabled = bool(enabled)
         self.client_factory = client_factory
         self.allowance = IncludedAllowance(
-            db, enabled=True, allowed_capabilities=ELIGIBLE_CAPABILITIES,
+            db, enabled=self.enabled, allowed_capabilities=ELIGIBLE_CAPABILITIES,
             per_user_units=PER_USER_MICRODOLLARS, aggregate_units=HOUSEHOLD_MICRODOLLARS,
             max_turn_units=MAX_TURN_MICRODOLLARS, max_input_chars=INPUT_TOKEN_LIMIT,
             max_output_units=MAX_TURN_MICRODOLLARS, requests_per_window=10,
@@ -42,7 +43,7 @@ class IncludedProvider:
 
     @property
     def available(self):
-        return bool((os.getenv("OPENAI_API_KEY") or "").strip())
+        return self.enabled and bool((os.getenv("OPENAI_API_KEY") or "").strip())
 
     def answer(self, user_id, thread, history):
         capability = str(thread.get("capability") or "")

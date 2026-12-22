@@ -592,7 +592,7 @@ def _conversation_companion_identity(authorization):
 
 
 chat_routes.configure_conversation_companion(CompanionBroker(), _conversation_companion_identity)
-chat_routes.configure_included_provider(IncludedProvider(db))
+chat_routes.configure_included_provider(IncludedProvider(db, enabled=False))
 app.include_router(chat_routes.router)
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",

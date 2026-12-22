@@ -10,7 +10,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 
 from core.chat import routes
-from core.conversation import ThreadStore
+from core.conversation import IncludedProvider, ThreadStore
 from database import reset_current_user_id, set_current_user_id
 
 
@@ -141,6 +141,25 @@ class AskDeeterConversationTests(unittest.TestCase):
             forged = client.post(f"/ask/api/threads/{studio}/route",
                                  json={"provider": "included", "model": "gpt-6-luna"})
             self.assertEqual(409, forged.status_code)
+
+    def test_existing_included_thread_is_refused_before_provider_call(self):
+        client = self.browser()
+        thread_id = self.new_thread(client, "kitchen")
+        token = set_current_user_id(self.users[0])
+        try:
+            ThreadStore(self.db).update_route(thread_id, "included", "gpt-6-luna")
+        finally:
+            reset_current_user_id(token)
+        disabled = IncludedProvider(
+            self.db, client_factory=lambda: self.fail("included provider must not be called")
+        )
+        with mock.patch.object(routes, "_ask_included", disabled):
+            with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "configured"}):
+                sent = client.post(f"/ask/api/threads/{thread_id}/send", json={"text": "Help"})
+        self.assertEqual(409, sent.status_code)
+        self.assertEqual("unavailable", sent.json()["state"])
+        self.assertIn("temporarily unavailable", sent.json()["error"])
+        self.assertEqual([], client.get(f"/ask/api/threads/{thread_id}").json()["messages"])
 
 
 if __name__ == "__main__":

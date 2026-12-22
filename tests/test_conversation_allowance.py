@@ -3,6 +3,7 @@
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from core.conversation import AllowanceDenied, IncludedAllowance
 from core.conversation.included_provider import IncludedProvider, MODEL
@@ -152,6 +153,18 @@ class IncludedAllowanceTests(unittest.TestCase):
         self.assertEqual(50_000, policy.per_user_units)
         self.assertEqual(1_000_000, policy.aggregate_units)
         self.assertEqual(4_000, policy.max_input_chars)
+
+    def test_provider_stays_disabled_when_api_key_is_set(self):
+        with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "configured"}):
+            provider = IncludedProvider(
+                self.db,
+                client_factory=lambda: self.fail("disabled provider must not create a client"),
+                clock=lambda: self.now[0],
+            )
+            self.assertFalse(provider.available)
+            with self.assertRaisesRegex(AllowanceDenied, "disabled"):
+                provider.answer(1, {"capability": "kitchen.assistance"},
+                                [{"role": "user", "text": "Help with dinner"}])
 
 
 if __name__ == "__main__":
