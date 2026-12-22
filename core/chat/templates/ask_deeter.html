@@ -1,0 +1,115 @@
+{% extends "layout.html" %}
+{% block title %}Ask Deeter{% endblock %}
+{% block content %}
+<main class="ask-conversation" data-source="{{ source }}" data-thread="{{ selected.id if selected else '' }}">
+  <header class="ask-conversation-head">
+    <a class="quiet button" href="{{ return_to }}" aria-label="Back to the app">Back</a>
+    <div>
+      <h1>Ask Deeter</h1>
+      <p class="small muted">{{ selected.capability if selected else source ~ " context" }}</p>
+    </div>
+    <div class="row">
+      <details class="ask-history">
+        <summary class="button quiet">History</summary>
+        <nav aria-label="Conversation history">
+          {% for item in threads %}<a href="/ask?thread={{ item.id }}">{{ item.title or "New conversation" }}</a>{% else %}<span class="muted small">No saved conversations</span>{% endfor %}
+        </nav>
+      </details>
+      <button type="button" class="quiet" id="ask-new-thread">New</button>
+    </div>
+  </header>
+
+  <section class="ask-route-bar" aria-label="Provider and model">
+    <label>Provider
+      <select id="ask-provider">
+        <option value="">Choose a provider</option>
+        {% for provider in providers %}<option value="{{ provider.id }}"{% if selected and selected.provider == provider.id %} selected{% endif %}{% if not provider.available %} disabled{% endif %}>{{ provider.label }}{% if not provider.available %} — unavailable{% endif %}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Model
+      <select id="ask-model" disabled><option value="">No verified models</option></select>
+    </label>
+    <p class="small muted" id="ask-route-status" role="status">No provider request is made until you send.</p>
+  </section>
+
+  <div class="ask-conversation-log" id="ask-conversation-log" aria-live="polite" aria-relevant="additions">
+    <div class="ask-conversation-empty" id="ask-conversation-empty"{% if messages %} hidden{% endif %}>
+      <h2>What can I help with?</h2>
+      <p>Choose an available subscription route, then ask about what you were doing.</p>
+    </div>
+    {% for message in messages %}
+    <article class="chat-msg {{ 'me' if message.role == 'user' else 'dieter' }}" data-role="{{ message.role }}" data-text="{{ message.text | e }}">
+      {% if message.role == "user" %}{{ message.text }}{% endif %}
+      {% if message.metadata %}<footer class="small muted">{{ message.metadata.provider }} {{ message.metadata.model }}{% if message.metadata.route %} · {{ message.metadata.route }}{% endif %}</footer>{% endif %}
+    </article>
+    {% endfor %}
+  </div>
+
+  <form class="ask-conversation-compose" id="ask-conversation-form">
+    <label class="visually-hidden" for="ask-conversation-input">Message to Deeter</label>
+    <textarea id="ask-conversation-input" rows="1" maxlength="12000" placeholder="Message Deeter…"></textarea>
+    <button type="button" class="quiet icon-button" disabled title="Voice will use the same guarded route when available" aria-label="Voice unavailable">Mic</button>
+    <button type="submit" class="primary" id="ask-conversation-send">Send</button>
+    <button type="button" id="ask-conversation-stop" hidden>Stop</button>
+  </form>
+</main>
+{% endblock %}
+{% block report %}{% endblock %}
+{% block after %}
+<script>
+(function () {
+  const root = document.querySelector(".ask-conversation"), log = document.getElementById("ask-conversation-log");
+  const form = document.getElementById("ask-conversation-form"), input = document.getElementById("ask-conversation-input");
+  const send = document.getElementById("ask-conversation-send"), stop = document.getElementById("ask-conversation-stop");
+  let thread = root.dataset.thread, controller = null;
+  const esc = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  function inline(s) {
+    return s.replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\[([^\]]+)\]\(((?:https?:\/\/|\/)[^)\s]+)\)/g, (m,t,u) => `<a href="${u}"${u.startsWith("/") ? "" : ' target="_blank" rel="noopener"'}>${t}</a>`);
+  }
+  function format(text) {
+    const out = [], lines = esc(text).split("\n"); let code = null, list = null, para = [];
+    const fp = () => { if (para.length) out.push("<p>" + inline(para.join("<br>")) + "</p>"); para = []; };
+    const fl = () => { if (list) out.push(`<${list.tag}>` + list.items.map((x) => "<li>" + inline(x) + "</li>").join("") + `</${list.tag}>`); list = null; };
+    for (const line of lines) {
+      if (code !== null) { if (/^```/.test(line)) { out.push("<pre><code>" + code.join("\n") + "</code></pre>"); code = null; } else code.push(line); continue; }
+      if (/^```/.test(line)) { fp(); fl(); code = []; continue; }
+      const bullet = line.match(/^\s*[-*]\s+(.*)$/), num = line.match(/^\s*\d+[.)]\s+(.*)$/), head = line.match(/^#{1,4}\s+(.*)$/);
+      if (bullet || num) { fp(); const tag = bullet ? "ul" : "ol"; if (!list || list.tag !== tag) { fl(); list = {tag, items: []}; } list.items.push((bullet || num)[1]); }
+      else if (head) { fp(); fl(); out.push("<h3>" + inline(head[1]) + "</h3>"); }
+      else if (!line.trim()) { fp(); fl(); } else { fl(); para.push(line); }
+    }
+    if (code !== null) out.push("<pre><code>" + code.join("\n") + "</code></pre>"); fp(); fl(); return out.join("");
+  }
+  function bubble(role, text, metadata) {
+    document.getElementById("ask-conversation-empty").hidden = true;
+    const item = document.createElement("article"); item.className = "chat-msg " + (role === "user" ? "me" : "dieter");
+    if (role === "user") item.textContent = text; else item.innerHTML = format(text);
+    if (metadata) { const foot = document.createElement("footer"); foot.className = "small muted"; foot.textContent = [metadata.provider, metadata.model, metadata.route].filter(Boolean).join(" · "); item.appendChild(foot); }
+    log.appendChild(item); item.scrollIntoView({block: "end"}); return item;
+  }
+  document.querySelectorAll('[data-role="assistant"]').forEach((item) => { const footer = item.querySelector("footer"); item.insertAdjacentHTML("afterbegin", format(item.dataset.text)); if (footer) item.appendChild(footer); });
+  async function createThread() {
+    const r = await fetch("/ask/api/threads", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({source: root.dataset.source, source_path: location.pathname})});
+    const data = await r.json(); if (!r.ok) throw new Error(data.error); thread = data.id; root.dataset.thread = thread; history.replaceState({}, "", "/ask?thread=" + encodeURIComponent(thread)); return thread;
+  }
+  document.getElementById("ask-new-thread").addEventListener("click", () => { location.href = "/ask?source=" + encodeURIComponent(root.dataset.source); });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault(); const text = input.value.trim(); if (!text) return;
+    try { if (!thread) await createThread(); } catch (e) { document.getElementById("ask-route-status").textContent = e.message; return; }
+    bubble("user", text); input.value = ""; send.disabled = true; stop.hidden = false; controller = new AbortController();
+    const waiting = bubble("assistant", "Thinking…"); waiting.classList.add("waiting");
+    try {
+      const r = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/send`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text}), signal:controller.signal});
+      const data = await r.json(); waiting.remove();
+      if (r.ok) bubble("assistant", data.text, data.metadata); else { const failed = bubble("assistant", data.error || "That did not go through."); failed.classList.add("failed"); }
+    } catch (e) { waiting.remove(); if (e.name !== "AbortError") bubble("assistant", "The connection was interrupted.").classList.add("failed"); }
+    finally { controller = null; send.disabled = false; stop.hidden = true; input.focus(); }
+  });
+  stop.addEventListener("click", async () => { if (!controller) return; controller.abort(); await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/cancel`, {method:"POST"}).catch(() => {}); });
+  input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 192) + "px"; });
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && matchMedia("(min-width: 900px)").matches) { event.preventDefault(); form.requestSubmit(); } });
+  if (!thread) input.focus(); log.scrollTop = log.scrollHeight;
+})();
+</script>
+{% endblock %}

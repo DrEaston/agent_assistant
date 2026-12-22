@@ -1,6 +1,7 @@
 """Provider-neutral, read-only conversation infrastructure."""
 
 from .service import ConversationService
+from .store import ThreadNotFound, ThreadStore
 from .types import Capability, ConversationError, ProviderResult, ResponseState
 
 __all__ = [
@@ -9,4 +10,6 @@ __all__ = [
     "ConversationService",
     "ProviderResult",
     "ResponseState",
+    "ThreadNotFound",
+    "ThreadStore",
 ]

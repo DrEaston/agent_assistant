@@ -28,7 +28,7 @@
   <div class="ask-head">
     <h2 id="ask-title">Ask Deeter</h2>
     <div class="row">
-      {% if not runner_view %}<button type="button" class="quiet small" id="ask-to-chat">Open as a chat</button>{% endif %}
+      {% if not runner_view %}<button type="button" class="quiet small" id="ask-to-chat">Open conversation</button>{% endif %}
       <button type="button" class="quiet icon-button" id="ask-close" aria-label="Close">✕</button>
     </div>
   </div>
@@ -126,7 +126,6 @@
   let recorder = null, chunks = [], stream = null;
 
   function open(startListening) {
-    if (!sheet.open) fetch("/api/dieter/warm", { method: "POST" }).catch(() => {});  // get Deeter ready
     if (!sheet.open) sheet.showModal();
     checkMemory();
     if (startListening) toggleMic(); else input.focus();
@@ -239,15 +238,9 @@
 
   if ($("ask-open")) $("ask-open").addEventListener("click", () => open(false));
   $("ask-close").addEventListener("click", () => sheet.close());
-  // "Open as a chat": this conversation moves to the Chat page (core/chat), where it's kept and has room.
-  if ($("ask-to-chat")) $("ask-to-chat").addEventListener("click", async () => {
-    try {
-      const r = await fetch("/chat/api/from-sheet", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: shown.filter((m) => m.role && m.text), private: !!unlockGrant() }) });
-      const data = await r.json();
-      if (r.ok && data.url) { try { sessionStorage.removeItem("dieter-chat-resume"); } catch (e) {} location.href = data.url; return; }
-    } catch (e) {}
-    location.href = "/chat";
+  // The reusable conversation surface is separate from legacy metered chat and build jobs.
+  if ($("ask-to-chat")) $("ask-to-chat").addEventListener("click", () => {
+    location.href = "/ask?source={{ here | urlencode }}&return_to=" + encodeURIComponent(location.pathname + location.search);
   });
   $("ask-lock-button").addEventListener("click", toggleLock);
   sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.close(); });
