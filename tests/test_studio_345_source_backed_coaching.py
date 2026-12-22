@@ -57,15 +57,28 @@ class Studio345DecisionRulesTest(unittest.TestCase):
         self.assertEqual(result["conversation"]["references"], result["references"])
         self.assertEqual(result["rule_version"], coaching.VERSION)
 
+    def test_guidance_uses_canonical_rules_for_every_acceptance_gate(self):
+        common = dict(planned_load=10, completed_load=10, prior_week_load=10, consistent_weeks=3)
+        cases = (({"mode": "coached", "coach_conflict": True}, "review"),
+                 ({"tolerance": "poor"}, "modify"),
+                 ({"missed_reason": "logistical"}, "maintain"),
+                 ({"taper_ready": True}, "modify"))
+        for changes, expected in cases:
+            with self.subTest(changes=changes):
+                result = guidance.recommend(inputs(**common, **changes))
+                self.assertEqual(result["decision"], expected)
+                self.assertEqual(result["conversation"]["decision"], expected)
+
 
 class Studio345PlannerContrastTest(unittest.TestCase):
     def test_event_and_800_profile_contrasts(self):
-        cases = [coaching.stimulus_slots(event) for event in
+        cases = [coaching.stimulus_slots(event, threshold_minutes=40, speed_points=12,
+                                         near_sprint_metres=400) for event in
                  ("800_mile", "5k_10k", "half_marathon", "marathon")]
         self.assertEqual(len({case["destination"] for case in cases}), 4)
         self.assertEqual(len({case["workouts"][0]["title"] for case in cases}), 4)
-        speed = coaching.stimulus_slots("800_mile", "speed")
-        endurance = coaching.stimulus_slots("800_mile", "endurance")
+        speed = coaching.stimulus_slots("800_mile", "speed", threshold_minutes=40)
+        endurance = coaching.stimulus_slots("800_mile", "endurance", threshold_minutes=40)
         self.assertEqual((speed["workouts"][0]["title"], endurance["workouts"][0]["title"]),
                          ("Aerobic support", "Aerobic power"))
 
@@ -76,16 +89,42 @@ class Studio345PlannerContrastTest(unittest.TestCase):
         self.assertTrue(selected["double_threshold_available"])
         self.assertTrue(any("double-threshold" in x["title"] for x in selected["workouts"]))
 
+    def test_contrast_cases_change_real_dose_and_general_is_not_marathon(self):
+        common = dict(threshold_minutes=48, speed_points=16, near_sprint_metres=500)
+        speed = coaching.stimulus_slots("800_mile", "speed", **common)
+        endurance = coaching.stimulus_slots("800_mile", "endurance", **common)
+        five_k = coaching.stimulus_slots("5k_10k", "endurance", **common)
+        marathon = coaching.stimulus_slots("marathon", "endurance", **common)
+        general = coaching.stimulus_slots("general", "balanced", **common)
+        self.assertNotEqual(speed["workouts"][0]["details"], endurance["workouts"][0]["details"])
+        self.assertEqual([x["workouts"][0]["dose"]["minutes"] for x in (speed, five_k, marathon)], [24, 32, 48])
+        self.assertNotEqual(general["destination"], marathon["destination"])
+
+    def test_zero_budget_and_active_injury_suppress_fast_prescriptions(self):
+        novice = coaching.stimulus_slots("800_mile", threshold_minutes=0, speed_points=0,
+                                         near_sprint_metres=0)
+        self.assertEqual([w["title"] for w in novice["workouts"]], ["Easy aerobic familiarization"])
+        injured = multiweek.draft(start=date(2027, 1, 4), goal="Return safely", baseline_miles=20,
+                                  available_days=multiweek.plan.DAYS, profile="800_mile",
+                                  threshold_minutes=60, speed_points=20, safe_speed_limit=20,
+                                  near_sprint_limit=500, injury_trend="active")
+        self.assertEqual(injured["weeks"][0]["threshold_minutes"], 0)
+        self.assertEqual([w["title"] for w in injured["weeks"][0]["workouts"]],
+                         ["Easy aerobic familiarization"])
+
     def test_held_out_800_goal_is_individualized_not_a_universal_template(self):
         common = dict(start=date(2027, 1, 4), goal="Progress repeated 400 m quality", race_date="2027-02-08",
                       baseline_miles=36, trailing_4=34, trailing_12=32,
-                      available_days=multiweek.plan.DAYS, threshold_pace="controlled")
+                      available_days=multiweek.plan.DAYS, threshold_pace="controlled",
+                      threshold_minutes=120, speed_points=24, safe_speed_limit=20,
+                      near_sprint_limit=600)
         speed = multiweek.draft(profile="800_mile", athlete_profile="speed", **common)
         endurance = multiweek.draft(profile="800_mile", athlete_profile="endurance", **common)
         five_k = multiweek.draft(profile="5k_10k", athlete_profile="endurance", **common)
         marathon = multiweek.draft(profile="general", athlete_profile="endurance", **common)
         titles = [x["weeks"][0]["workouts"][0]["title"] for x in (speed, endurance, five_k, marathon)]
-        self.assertEqual(titles, ["Aerobic support", "Aerobic power", "Controlled aerobic power", "Aerobic durability"])
+        self.assertEqual(titles, ["Aerobic support", "Aerobic power", "Controlled aerobic power",
+                                  "General aerobic development"])
         self.assertFalse(speed["automatic_plan_change"])
 
     def test_age_alone_changes_no_rule_but_recovery_does(self):

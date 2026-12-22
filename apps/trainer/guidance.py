@@ -54,49 +54,20 @@ def recommend(inputs):
         row["ai_eligible"] = source in PERMITTED_AI_SOURCES
         (evidence if row["ai_eligible"] else restricted).append(row)
 
-    reasons = []
-    alternatives = []
-    decision = "maintain"
-    confidence = "high"
-
-    # Safety gates have precedence over training optimization.
-    if symptoms:
-        decision, confidence = "review", "high"
-        reasons.append("Symptoms were reported; reduce or stop the session and seek qualified review if needed.")
-        alternatives = ["Rest or choose symptom-free easy movement", "Ask a qualified professional before progressing"]
-    elif recovery == "poor":
-        decision = "modify"
-        reasons.append("Recovery feedback is poor, so the conservative option takes priority.")
-        alternatives = ["Reduce duration or intensity", "Replace the session with recovery"]
-    elif int(_number(data.get("interrupted_days"))) >= 4:
-        decision = "modify"
-        reasons.append("Training was interrupted; resume familiar work before progressing.")
-        alternatives = ["Repeat the last familiar week", "Start with an easy session"]
-    elif prior and planned > prior * 1.10:
-        decision = "modify"
-        reasons.append("Planned load is more than 10% above the prior week.")
-        alternatives = ["Cap the week at a 10% increase", "Repeat the prior week's load"]
-    elif mode == "coached" and data.get("coach_change_pending"):
-        decision = "review"
-        reasons.append("The suggestion conflicts with a coach plan and needs explicit athlete/coach acceptance.")
-        alternatives = ["Keep the coach's current session", "Discuss and accept a change together"]
-    elif missing or recovery == "unknown" or not evidence:
-        # No permitted evidence (for example only Strava-derived rows) counts as missing data: never progress on it.
-        decision, confidence = "maintain", "low"
-        reasons.append("There is not enough current evidence to justify progression.")
-        alternatives = ["Repeat a familiar session", "Add recovery feedback before changing the plan"]
-    elif int(_number(data.get("consistent_weeks"))) >= 3 and recovery == "good" and completed >= planned * 0.9:
-        decision, confidence = "progress", "medium"
-        reasons.append("At least three consistent weeks, good recovery and near-complete planned work support a small progression.")
-        alternatives = ["Increase one familiar stimulus by no more than 5%", "Maintain the current week"]
-    else:
-        reasons.append("Current evidence supports repeating familiar work rather than adding novelty.")
-        alternatives = ["Maintain the planned session", "Repeat a familiar stimulus"]
-
-    if not evidence:
-        if decision != "review":
-            confidence = "low"
-        missing = sorted(set(missing + ["permitted_evidence"]))
+    canonical = coaching.decide({**data, "symptoms": symptoms, "evidence": evidence + restricted,
+                                 "missing": missing, "recovery": recovery,
+                                 "coach_conflict": bool(data.get("coach_conflict") or
+                                                        (mode == "coached" and data.get("coach_change_pending"))),
+                                 "tolerance": data.get("tolerance") or
+                                              ("as_intended" if completed >= planned * .9 else "unknown"),
+                                 "comparable_exposures": data.get("comparable_exposures",
+                                                                  data.get("consistent_weeks", 0))})
+    decision, confidence = canonical["decision"], canonical["confidence"]
+    reasons, alternatives = [canonical["reason"]], canonical["alternatives"]
+    missing, evidence, restricted = canonical["missing"], canonical["evidence"], canonical["restricted_evidence"]
+    # Preserve the original guidance API name while the canonical engine uses
+    # the more descriptive internal term.
+    missing = ["permitted_evidence" if item == "permitted_recent_history" else item for item in missing]
     result = {
         "version": VERSION, "decision": decision, "confidence": confidence,
         "goal": data.get("goal", ""), "block_purpose": data.get("block_purpose", ""),
@@ -108,22 +79,9 @@ def recommend(inputs):
     # Keep the existing public contract while exposing the reviewed methodology
     # and a renderer-safe conversation payload. The renderer receives no plan
     # write capability and can cite only the references supplied here.
-    rule_id = {
-        ("review", True): "safety.symptom",
-        ("review", False): "authority.coach_conflict",
-        ("modify", False): "response.poor_tolerance",
-        ("progress", False): "response.stable",
-        ("maintain", False): "response.familiar" if confidence != "low" else "evidence.missing",
-    }.get((decision, bool(symptoms)), "response.familiar")
-    reference_ids = {
-        "safety.symptom": ("E6",), "authority.coach_conflict": ("E7",),
-        "response.poor_tolerance": ("E6", "E7"), "response.stable": ("E6", "E7", "E13"),
-        "evidence.missing": ("E6", "E7"), "response.familiar": ("E6", "E7"),
-    }[rule_id]
     result.update({
-        "rule_id": rule_id, "rule_version": coaching.VERSION,
-        "references": [{"id": key, "class": coaching.SOURCES[key][0], "claim": coaching.SOURCES[key][1]}
-                       for key in reference_ids],
+        "rule_id": canonical["rule_id"], "rule_version": coaching.VERSION,
+        "references": canonical["references"],
         "provisional_constants": coaching.PROVISIONAL,
     })
     result["decision_id"] = _decision_id(data, decision)

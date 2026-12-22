@@ -4,7 +4,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 
-VERSION = "coaching-methodology-v1"
+VERSION = "coaching-methodology-v2"
 PERMITTED = frozenset(("coros", "fit", "manual", "trainer_plan", "stimulus-v1"))
 SOURCES = {
     "E1": ("empirical", "Most running remains low intensity; hard sessions are purposeful."),
@@ -40,7 +40,10 @@ def decide(inputs):
         "authority.coach_conflict": bool(data.get("coach_conflict")),
         "evidence.missing": bool(missing or data.get("recovery", "unknown") == "unknown" or not evidence),
         "response.poor_tolerance": data.get("tolerance") in ("poor", "worse") or data.get("recovery") in ("poor", "worsening"),
+        "interruption.return": int(data.get("interrupted_days") or 0) >= 4,
         "interruption.logistical": data.get("missed_reason") == "logistical",
+        "load.above_prior": bool(float(data.get("prior_week_load") or 0) and
+                                 float(data.get("planned_load") or 0) > float(data.get("prior_week_load")) * 1.10),
         "transition.taper": bool(data.get("taper_ready")),
         "transition.block_exit": bool(data.get("block_exit_met")),
         "response.stable": (int(data.get("comparable_exposures") or 0) >= 2 and data.get("recovery") == "good"
@@ -52,10 +55,12 @@ def decide(inputs):
         "authority.coach_conflict": ("review", "high", "The coach instruction is preserved until explicit review.", ["Keep the coach plan", "Review the alternative together"], ["E7"]),
         "evidence.missing": ("maintain", "low", "Permitted evidence is incomplete, so familiar work is safest.", ["Repeat a familiar session", "Supply the smallest missing input"], ["E6", "E7"]),
         "response.poor_tolerance": ("modify", "medium", "Poor tolerance calls for reducing one lever; missed work is not repaid.", ["Reduce volume, intensity or density", "Use a familiar recovery substitute"], ["E6", "E7"]),
+        "interruption.return": ("modify", "medium", "After an interruption, resume familiar work without catch-up loading.", ["Repeat the last familiar week", "Start with easy running"], ["E6", "E7"]),
         "interruption.logistical": ("maintain", "medium", "A logistical miss does not justify catch-up loading.", ["Keep the sequence if spacing remains", "Drop the missed session"], ["E7"]),
+        "load.above_prior": ("modify", "medium", "The proposed load exceeds the conservative prior-load guardrail.", ["Cap the increase at 10%", "Repeat the prior load"], ["E4", "E7"]),
         "transition.taper": ("modify", "medium", "Reduce volume while retaining a familiar intensity signal.", ["Reduce volume progressively", "Retain familiar intensity and usual frequency where tolerated"], ["E3"]),
         "transition.block_exit": ("progress", "medium", "Block exit evidence supports greater event specificity.", ["Change one specificity lever", "Repeat the current stimulus"], ["E1", "E13"]),
-        "response.stable": ("progress", "medium", "Comparable exposures and stable recovery allow one small progression.", ["Progress exactly one familiar lever", "Maintain the exposure"], ["E6", "E7", "E13"]),
+        "response.stable": ("progress", "medium", "Comparable exposures and stable recovery allow one small progression.", ["Progress exactly one familiar lever by no more than 5%", "Maintain the exposure"], ["E6", "E7", "E13"]),
         "response.familiar": ("maintain", "medium", "The response supports familiar work but not added novelty.", ["Repeat the stimulus", "Add response feedback"], ["E6", "E7"]),
     }
     decision, confidence, reason, alternatives, refs = choices[rule]
@@ -82,28 +87,55 @@ def progress_one_lever(session, lever, amount):
 
 
 def stimulus_slots(event, profile="balanced", phase="base", threshold_pace="", *, advanced=False,
-                   controlled=False, double_threshold_selected=False):
+                   controlled=False, double_threshold_selected=False, threshold_minutes=0,
+                   speed_points=0, near_sprint_metres=0, week_index=0, conservative=False):
     pace = threshold_pace or "current controlled threshold effort"
-    event = event if event in ("800_mile", "5k_10k", "half_marathon", "marathon") else "marathon"
+    event = event if event in ("800_mile", "5k_10k", "half_marathon", "marathon", "general") else "general"
+    threshold_minutes = max(0.0, float(threshold_minutes or 0))
+    speed_points = max(0.0, float(speed_points or 0))
+    near_sprint_metres = max(0.0, float(near_sprint_metres or 0))
     primary = {
         "800_mile": "Aerobic support" if profile == "speed" else "Aerobic power",
         "5k_10k": "Controlled aerobic power", "half_marathon": "Aerobic strength", "marathon": "Aerobic durability",
+        "general": "General aerobic development",
     }[event]
     destination = {
         "800_mile": "Repeated race-rhythm fractions", "5k_10k": "Accumulated 5K/10K-rhythm work",
         "half_marathon": "Longer broken or continuous event-demand work",
         "marathon": "Fueled long-run segments near marathon demand",
+        "general": "Familiar varied aerobic work",
     }[event]
-    workouts = [{"title": primary, "intent": destination.lower(),
-                 "details": f"Familiar controlled work using {pace}; change only one lever next time."}]
-    workouts.append({"title": "Alactic speed" if event == "800_mile" else "Neuromuscular maintenance",
-                     "intent": "maintain speed and mechanics", "details": "Relaxed repetitions with full recovery."})
-    if phase == "race_specific":
+    threshold_dose = min(threshold_minutes, {"800_mile": 24, "5k_10k": 32, "half_marathon": 40,
+                                             "marathon": 48, "general": 30}[event])
+    if week_index and phase != "taper":
+        threshold_dose = min(threshold_minutes, threshold_dose + 2 * week_index)
+    formats = {
+        "800_mile": "short controlled repetitions" if profile == "speed" else "longer aerobic-power repetitions",
+        "5k_10k": "cruise repetitions", "half_marathon": "long blocks", "marathon": "continuous or long blocks",
+        "general": "familiar intervals or steady running",
+    }
+    workouts = []
+    if threshold_dose and not conservative:
+        workouts.append({"title": primary, "intent": destination.lower(), "dose": {"minutes": round(threshold_dose)},
+                         "details": f"{round(threshold_dose)} minutes as {formats[event]} at {pace}; keep the effort controlled."})
+    if (speed_points or near_sprint_metres) and not conservative:
+        metres = min(near_sprint_metres, 600 if event == "800_mile" else 400)
+        details = (f"Up to {round(metres)} m total as relaxed short repetitions with full recovery."
+                   if metres else f"Up to {round(speed_points, 1)} recent-load speed points with full recovery.")
+        workouts.append({"title": "Alactic speed" if event == "800_mile" else "Neuromuscular maintenance",
+                         "intent": "maintain speed and mechanics", "dose": {"metres": round(metres)}, "details": details})
+    if phase == "race_specific" and speed_points and not conservative:
         workouts.append({"title": "Race-specific progression", "intent": destination.lower(),
-                         "details": "Change rep length, pace or recovery, not all three."})
+                         "dose": {"speed_points": round(speed_points, 1)},
+                         "details": f"Use no more than {round(speed_points, 1)} recent-load speed points; change rep length, pace or recovery, not all three."})
+    if not workouts:
+        workouts.append({"title": "Easy aerobic familiarization", "intent": "establish a safe training baseline",
+                         "dose": {"minutes": 0},
+                         "details": "No supported intensity dose is available; use easy conversational running only and collect response data."})
     available = advanced and controlled and double_threshold_selected
     if available:
         workouts.append({"title": "Selected double-threshold option", "intent": "advanced controlled accumulation",
+                         "dose": {"minutes": round(threshold_dose)},
                          "details": "Requires explicit selection and reliable internal-load feedback."})
     return {"event": event, "profile": profile, "destination": destination, "workouts": workouts[:3],
             "double_threshold_available": available, "references": ["E1", "E9", "E13"]}
