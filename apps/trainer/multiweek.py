@@ -43,20 +43,6 @@ def periodization(start, race_date=""):
     return "rebuild_base", weeks
 
 
-def _legacy_workouts(profile, phase, threshold_pace):
-    pace = threshold_pace or "current controlled threshold effort"
-    items = [{"title": "Broken sub-threshold", "details": f"6–10 × 1 km or 4–6 × 6 min at {pace}; 60 s easy recovery."}]
-    if profile == "800_mile":
-        items.append({"title": "Alactic speed", "details": "6–8 short hill sprints or relaxed strides with full recovery."})
-    elif profile == "half_marathon":
-        items.append({"title": "Aerobic strength", "details": f"2–3 longer controlled blocks at {pace}; keep the finish relaxed."})
-    else:
-        items.append({"title": "Neuromuscular maintenance", "details": "6 relaxed strides with full recovery; never sprint through fatigue."})
-    if phase == "race_specific":
-        items.append({"title": "Race-specific sharpening", "details": "A small amount at goal-race rhythm with generous recovery."})
-    return items[:3]
-
-
 def _workouts(profile, phase, threshold_pace, athlete_profile="balanced", prerequisites=None):
     prerequisites = prerequisites or {}
     return coaching.stimulus_slots(
