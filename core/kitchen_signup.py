@@ -15,6 +15,7 @@ from core.invitations import Invitations, normalize_email
 TOKEN_MINUTES = 30
 REQUEST_LIMIT = 4
 REQUEST_WINDOW_MINUTES = 60
+GLOBAL_DAILY_LIMIT = 40
 PUBLIC_RECIPE_PATH = re.compile(r"^/recipes/shared/[A-Za-z0-9_-]{32,128}$")
 RESEND_USER_AGENT = "Deeter-Kitchen/1.0 (+https://askdieter.ai)"
 
@@ -108,11 +109,21 @@ class KitchenSignup:
     def __init__(self, db, delivery=None):
         self.db = db
         self.delivery = delivery or ResendDelivery()
+        self._ready = False
 
     def _conn(self):
-        conn = self.db.connect()
-        conn.executescript(SCHEMA)
-        return conn
+        if not self._ready:
+            self.db.run_schema_once("kitchen_signup", SCHEMA)
+            self._ready = True
+        return self.db.connect()
+
+    @staticmethod
+    def global_daily_limit():
+        try:
+            value = int(os.getenv("KITCHEN_SIGNUP_DAILY_LIMIT", GLOBAL_DAILY_LIMIT))
+        except (TypeError, ValueError):
+            value = GLOBAL_DAILY_LIMIT
+        return max(0, value)
 
     @staticmethod
     def client_fingerprint(value):
@@ -128,25 +139,32 @@ class KitchenSignup:
         if not self.delivery.available:
             raise RuntimeError("Kitchen signup is temporarily unavailable.")
         conn = self._conn()
-        cutoff = _stamp(current - timedelta(minutes=REQUEST_WINDOW_MINUTES))
-        for column, value in (("normalized_email", email), ("client_hash", client_fingerprint)):
-            count = conn.execute(
-                f"SELECT COUNT(*) FROM kitchen_signup_requests WHERE {column} = ? AND created_at >= ?",
-                (value, cutoff),
+        with self.db._write_lock:
+            daily_cutoff = _stamp(current - timedelta(hours=24))
+            reserved = conn.execute(
+                "SELECT COUNT(*) FROM kitchen_signup_requests WHERE created_at >= ?", (daily_cutoff,)
             ).fetchone()[0]
-            if count >= REQUEST_LIMIT:
-                raise ValueError("Too many signup attempts. Wait an hour and try again.")
-        if self.db.get_user_by_email(email):
-            return None
-        token = secrets.token_urlsafe(32)
-        cursor = conn.execute(
-            "INSERT INTO kitchen_signup_requests "
-            "(normalized_email,display_name,password_hash,token_hash,return_path,client_hash,created_at,expires_at) "
-            "VALUES (?,?,?,?,?,?,?,?)",
-            (email, name, password_hash, _hash(token), safe_return_path(return_path), client_fingerprint,
-             _stamp(current), _stamp(current + timedelta(minutes=TOKEN_MINUTES))),
-        )
-        self.db._commit()
+            if reserved >= self.global_daily_limit():
+                raise RuntimeError("Kitchen signup is temporarily unavailable.")
+            cutoff = _stamp(current - timedelta(minutes=REQUEST_WINDOW_MINUTES))
+            for column, value in (("normalized_email", email), ("client_hash", client_fingerprint)):
+                count = conn.execute(
+                    f"SELECT COUNT(*) FROM kitchen_signup_requests WHERE {column} = ? AND created_at >= ?",
+                    (value, cutoff),
+                ).fetchone()[0]
+                if count >= REQUEST_LIMIT:
+                    raise ValueError("Too many signup attempts. Wait an hour and try again.")
+            if self.db.get_user_by_email(email):
+                return None
+            token = secrets.token_urlsafe(32)
+            cursor = conn.execute(
+                "INSERT INTO kitchen_signup_requests "
+                "(normalized_email,display_name,password_hash,token_hash,return_path,client_hash,created_at,expires_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (email, name, password_hash, _hash(token), safe_return_path(return_path), client_fingerprint,
+                 _stamp(current), _stamp(current + timedelta(minutes=TOKEN_MINUTES))),
+            )
+            self.db._commit()
         verify_url = f"{str(base_url).rstrip('/')}/kitchen/signup/verify/{token}"
         try:
             self.delivery.send_verification(email, name, verify_url)
@@ -165,8 +183,10 @@ class KitchenSignup:
         """Consume a single-use token and create a least-privileged pending Kitchen member."""
         current = _now(now)
         conn = self._conn()
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+        Invitations(self.db)._conn()
+        with self.db._write_lock:
+          conn.execute("BEGIN IMMEDIATE")
+          try:
             row = conn.execute(
                 "SELECT * FROM kitchen_signup_requests WHERE token_hash=?", (_hash(token),)
             ).fetchone()
@@ -182,7 +202,6 @@ class KitchenSignup:
                 (row["normalized_email"], row["display_name"], row["password_hash"]),
             )
             user_id = user.lastrowid
-            Invitations(self.db)._conn()
             conn.execute(
                 "INSERT INTO app_memberships "
                 "(app,normalized_email,user_id,status,created_at,activated_at,deactivated_at) "
@@ -193,15 +212,13 @@ class KitchenSignup:
                          (_stamp(current), row["id"]))
             conn.execute("UPDATE kitchen_signup_requests SET consumed_at=? WHERE normalized_email=? AND consumed_at=''",
                          (_stamp(current), row["normalized_email"]))
-            conn.commit()
-            if self.db.after_commit:
-                self.db.after_commit()
+            self.db._commit()
             return {"user_id": user_id, "email": row["normalized_email"],
                     "display_name": row["display_name"], "return_path": row["return_path"]}
-        except Exception:
-            if conn.in_transaction:
-                conn.rollback()
-            raise
+          except Exception:
+              if conn.in_transaction:
+                  conn.rollback()
+              raise
 
     def is_self_service_member(self, user_id):
         row = self._conn().execute(

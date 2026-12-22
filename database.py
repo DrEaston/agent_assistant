@@ -33,6 +33,8 @@ class Database:
         self.db_path = db_path
         self.conn = None
         self._connection_lock = threading.RLock()
+        self._write_lock = threading.RLock()
+        self._schema_ready = set()
         self.after_commit = None
 
     def connect(self):
@@ -56,12 +58,27 @@ class Database:
 
     def _commit(self):
         """Commit and notify optional persistence hooks."""
-        self.conn.commit()
+        with self._write_lock:
+            if self.conn is not None and self.conn.in_transaction:
+                self.conn.commit()
         if self.after_commit:
             try:
                 self.after_commit()
             except Exception as exc:
                 print(f"Warning: after-commit hook failed: {exc}")
+
+    def run_schema_once(self, key, ddl, setup=None):
+        """Initialize one lazy schema exactly once on the shared connection."""
+        with self._write_lock:
+            conn = self.connect()
+            if key not in self._schema_ready:
+                conn.executescript(ddl)
+                if setup:
+                    setup(conn)
+                if conn.in_transaction:
+                    conn.commit()
+                self._schema_ready.add(key)
+            return conn
 
     @staticmethod
     def _normalized_recipe_title(title):

@@ -74,13 +74,10 @@ class CookbookStore:
         self._ready = False
 
     def _conn(self):
-        conn = self.db.connect()
         if not self._ready:
-            conn.executescript(SCHEMA)
-            self._backfill(conn)
-            self.db._commit()
+            self.db.run_schema_once("kitchen_cookbooks", SCHEMA, self._backfill)
             self._ready = True
-        return conn
+        return self.db.connect()
 
     @staticmethod
     def _backfill(conn):

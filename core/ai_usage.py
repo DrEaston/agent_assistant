@@ -22,18 +22,31 @@ DIETER_TIME_ZONE = ZoneInfo("America/Phoenix")
 _db = None
 _admitted = contextvars.ContextVar("ai_usage_admitted", default=None)
 _admission_lock = threading.RLock()
+_ready_db = None
 
 class DailyAILimitReached(RuntimeError): pass
 class ProviderUnavailable(RuntimeError): pass
 
 def configure(db):
-    global _db
+    global _db, _ready_db
     _db = db
+    _ready_db = None
     _admitted.set(None)
 
 def _conn():
+    global _ready_db
     if _db is None: return None
     conn = _db.connect()
+    if _ready_db is conn:
+        return conn
+    with _admission_lock:
+        if _ready_db is conn:
+            return conn
+        _initialize_schema(conn)
+        _ready_db = conn
+        return conn
+
+def _initialize_schema(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS ai_daily_usage (
         user_id INTEGER NOT NULL, usage_date TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0,
         input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
@@ -69,7 +82,6 @@ def _conn():
         conn.execute("ALTER TABLE ai_daily_denials ADD COLUMN feature_key TEXT NOT NULL DEFAULT 'kitchen_ai'")
     conn.execute("""CREATE TABLE IF NOT EXISTS ai_provider_incidents (
         provider TEXT PRIMARY KEY, unavailable_since REAL, recovered_at REAL, alert_key TEXT DEFAULT '')""")
-    return conn
 
 def _today():
     return datetime.now(DIETER_TIME_ZONE).date().isoformat()

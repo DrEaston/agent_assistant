@@ -65,6 +65,7 @@ class CommunityConflict(CommunityError):
 
 class RecipeCommunity:
     """One authorization boundary for tips, proposals, reactions and replies."""
+    DAILY_LIMIT = 20
 
     def __init__(self, db, cookbooks, public_shares=None, bakes=None, notifications=None):
         self.db, self.cookbooks, self.public_shares, self.bakes = db, cookbooks, public_shares, bakes
@@ -72,12 +73,28 @@ class RecipeCommunity:
         self._ready = False
 
     def _conn(self):
-        conn = self.db.connect()
         if not self._ready:
-            conn.executescript(SCHEMA)
-            self.db._commit()
+            self.db.run_schema_once("kitchen_community", SCHEMA)
             self._ready = True
-        return conn
+        return self.db.connect()
+
+    def _check_daily_limit(self, user_id, kind, recipe_id):
+        if self.cookbooks.is_owner(kind, recipe_id, user_id):
+            return
+        row = self.db.connect().execute("SELECT role FROM users WHERE id=?", (user_id,)).fetchone()
+        if row and row["role"] == "admin":
+            return
+        cutoff = time.time() - 86400
+        proposals = self._conn().execute(
+            "SELECT COUNT(*) FROM recipe_improvement_proposals WHERE author_user_id=? AND created_at>=?",
+            (user_id, cutoff),
+        ).fetchone()[0]
+        replies = self._conn().execute(
+            "SELECT COUNT(*) FROM recipe_community_replies WHERE author_user_id=? AND created_at>=?",
+            (user_id, cutoff),
+        ).fetchone()[0]
+        if proposals + replies >= self.DAILY_LIMIT:
+            raise CommunityError("You've reached today's community post limit. Try again tomorrow.")
 
     @staticmethod
     def _id(prefix):
@@ -181,6 +198,7 @@ class RecipeCommunity:
 
     def create_proposal(self, kind, recipe_id, field, after_text, reason, user_id, bake_post_id=None):
         self._require_view(kind, recipe_id, user_id)
+        self._check_daily_limit(user_id, kind, recipe_id)
         if kind != "meal" or field not in FIELDS:
             raise CommunityError("Choose one recipe title, ingredient, or instruction change.")
         recipe = self._recipe(recipe_id)
@@ -257,6 +275,7 @@ class RecipeCommunity:
         if parent_kind != "proposal":
             raise CommunityError("That contribution cannot receive replies yet.")
         parent = self.proposal(parent_id, user_id)
+        self._check_daily_limit(user_id, parent["recipe_kind"], parent["recipe_id"])
         if user_id not in {parent["author_user_id"], self._owner_id(parent["recipe_kind"], parent["recipe_id"])}:
             raise CommunityError("Only the contributor and recipe owner can reply.")
         text = self._text(text, 600)

@@ -251,13 +251,23 @@ CREATE TABLE IF NOT EXISTS tr_multiweek_reviews (
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"""
 
 
+def _review_conn(db):
+    def migrate(conn):
+        have = {row[1] for row in conn.execute("PRAGMA table_info(tr_multiweek_review_access)")}
+        if "draft_json" not in have:
+            conn.execute("ALTER TABLE tr_multiweek_review_access ADD COLUMN draft_json TEXT NOT NULL DEFAULT ''")
+    if hasattr(db, "run_schema_once"):
+        return db.run_schema_once("trainer_multiweek_review", REVIEW_SCHEMA, migrate)
+    conn = db.connect()
+    conn.executescript(REVIEW_SCHEMA)
+    migrate(conn)
+    return conn
+
+
 def grant_review(db, user_id, draft_plan, coach_id, coach_label):
     if draft_plan.get("mode") != "self_coached" or int(coach_id) == int(user_id):
         raise Invalid("Review access is for a separate coach on a self-coached block.")
-    conn = db.connect(); conn.executescript(REVIEW_SCHEMA)
-    have = {row[1] for row in conn.execute("PRAGMA table_info(tr_multiweek_review_access)")}
-    if "draft_json" not in have:
-        conn.execute("ALTER TABLE tr_multiweek_review_access ADD COLUMN draft_json TEXT NOT NULL DEFAULT ''")
+    conn = _review_conn(db)
     conn.execute("INSERT INTO tr_multiweek_review_access (user_id,draft_id,coach_id,coach_label,draft_json) VALUES (?,?,?,?,?) "
                  "ON CONFLICT(user_id,draft_id,coach_id) DO UPDATE SET coach_label=excluded.coach_label,draft_json=excluded.draft_json,revoked_at=''",
                  (user_id, draft_id(draft_plan), int(coach_id), str(coach_label).strip()[:80], serialize(draft_plan)))
@@ -265,7 +275,7 @@ def grant_review(db, user_id, draft_plan, coach_id, coach_label):
 
 
 def revoke_review(db, user_id, draft_plan, coach_id):
-    conn = db.connect(); conn.executescript(REVIEW_SCHEMA)
+    conn = _review_conn(db)
     conn.execute("UPDATE tr_multiweek_review_access SET revoked_at=CURRENT_TIMESTAMP WHERE user_id=? AND draft_id=? AND coach_id=?",
                  (user_id, draft_id(draft_plan), int(coach_id))); db._commit()
 
@@ -273,7 +283,7 @@ def revoke_review(db, user_id, draft_plan, coach_id):
 def add_review(db, user_id, draft_plan, coach_id, status, note):
     if status not in ("approved", "suggested_edits"):
         raise Invalid("A review is Approved or Suggested edits.")
-    conn = db.connect(); conn.executescript(REVIEW_SCHEMA)
+    conn = _review_conn(db)
     access = conn.execute("SELECT 1 FROM tr_multiweek_review_access WHERE user_id=? AND draft_id=? AND coach_id=? AND revoked_at=''",
                           (user_id, draft_id(draft_plan), int(coach_id))).fetchone()
     if not access:
@@ -283,7 +293,7 @@ def add_review(db, user_id, draft_plan, coach_id, status, note):
 
 
 def review_thread(db, user_id, draft_plan, coach_id):
-    conn = db.connect(); conn.executescript(REVIEW_SCHEMA)
+    conn = _review_conn(db)
     access = conn.execute("SELECT coach_label,revoked_at FROM tr_multiweek_review_access WHERE user_id=? AND draft_id=? AND coach_id=?",
                           (user_id, draft_id(draft_plan), int(coach_id))).fetchone()
     if not access or access["revoked_at"]:
@@ -294,7 +304,7 @@ def review_thread(db, user_id, draft_plan, coach_id):
 
 
 def active_reviews(db, user_id, coach_id=None):
-    conn = db.connect(); conn.executescript(REVIEW_SCHEMA)
+    conn = _review_conn(db)
     sql = "SELECT * FROM tr_multiweek_review_access WHERE user_id=? AND revoked_at=''"
     params = [user_id]
     if coach_id is not None:
