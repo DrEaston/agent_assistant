@@ -4,7 +4,7 @@
 {% block dock %}{% endblock %}
 {% block report %}{% endblock %}
 {% block content %}
-<main class="landing">
+<main class="landing{% if page == 'home' %} landing-home{% endif %}">
   <nav class="landing-foot" aria-label="Deeter products">
     <a href="{{ prefix }}/">Deeter</a><a href="{{ prefix }}/kitchen">Kitchen</a>
     <a href="{{ prefix }}/trainer">Trainer</a><a href="{{ prefix }}/studio">Studio</a><a href="{{ prefix }}/privacy">Privacy</a><a href="/login">Log in</a>

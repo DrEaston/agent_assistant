@@ -80,14 +80,21 @@ class PublicSitePreviewTests(unittest.TestCase):
             for product in ("kitchen", "trainer", "studio"):
                 self.assertIn(f'href="/{product}"', response.text)
 
-    def test_home_branding_is_plain_blue_and_privacy_is_public(self):
+    def test_home_branding_uses_original_gradient_and_privacy_is_public(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertNotIn("Built from the real products", home)
         self.assertIn('href="/privacy">Privacy</a>', home)
+        self.assertIn('<main class="landing landing-home">', home)
         css_path = routes.Path(__file__).parents[1] / "core" / "ui" / "static" / "dieter.css"
-        kicker_rule = css_path.read_text().split(".landing-kicker", 1)[1].split("}", 1)[0]
-        self.assertIn("var(--landing-blue)", kicker_rule)
-        self.assertNotIn("linear-gradient", kicker_rule)
+        css = css_path.read_text()
+        kicker_rule = css.split(".landing-home .landing-hero .landing-kicker", 1)[1].split("}", 1)[0]
+        self.assertIn("linear-gradient(90deg, var(--heat-0), var(--heat-4), var(--heat-8))", kicker_rule)
+        self.assertIn("-webkit-background-clip: text", kicker_rule)
+        self.assertIn("background-clip: text", kicker_rule)
+        self.assertIn("color: transparent", kicker_rule)
+
+        kitchen = self.client.get(routes.PUBLISHED_PREFIX + "/kitchen").text
+        self.assertIn('<main class="landing">', kitchen)
 
         privacy = self.client.get(routes.PUBLISHED_PREFIX + "/privacy")
         self.assertEqual(privacy.status_code, 200)
