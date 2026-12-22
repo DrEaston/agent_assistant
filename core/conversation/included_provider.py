@@ -107,9 +107,8 @@ class IncludedProvider:
         """Fail closed before saving a message or reserving any paid allowance."""
         capability = str(thread.get("capability") or "")
         text = str(text or "")
-        continuing = any(item.get("role") == "assistant" for item in history[-4:])
         if (capability not in TASK_TERMS or NON_CONSUMER_TASK.search(text)
-                or (not continuing and not TASK_TERMS[capability].search(text))):
+                or not TASK_TERMS[capability].search(text)):
             raise AllowanceDenied("Included credits can only answer a clearly Kitchen or Trainer request.")
 
     def status(self, user_id):

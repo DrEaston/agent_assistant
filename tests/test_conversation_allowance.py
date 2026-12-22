@@ -211,9 +211,13 @@ class IncludedAllowanceTests(unittest.TestCase):
         thread = {"capability": "trainer.assistance"}
         history = [{"role": "user", "text": "Help with my running pace"},
                    {"role": "assistant", "text": "Start a little slower."}]
-        IncludedProvider.admit(thread, history, "How much slower?")
+        IncludedProvider.admit(thread, history, "How much slower for my run?")
         with self.assertRaises(AllowanceDenied):
             IncludedProvider.admit(thread, history, "Now write software for it")
+        with self.assertRaises(AllowanceDenied):
+            IncludedProvider.admit(thread, history, "Explain quantum mechanics")
+        with self.assertRaises(AllowanceDenied):
+            IncludedProvider.admit(thread, history, "Draft a legal contract")
 
     def test_missing_provider_usage_consumes_reservation_fail_closed(self):
         class Response:
