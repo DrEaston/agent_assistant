@@ -120,6 +120,13 @@ class JsonLinesProcess:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=3)
+        # On Windows an open pipe can keep the app-server's temporary cwd locked
+        # even after the process has exited. Close both ends and let the reader
+        # release stdout before removing the isolated workspace.
+        for stream in (self.process.stdin, self.process.stdout):
+            if stream:
+                stream.close()
+        self._reader.join(timeout=3)
         self._folder.cleanup()
 
 
