@@ -125,9 +125,33 @@ def stimulus_slots(event, profile="balanced", phase="base", threshold_pace="", *
         workouts.append({"title": "Alactic speed" if event == "800_mile" else "Neuromuscular maintenance",
                          "intent": "maintain speed and mechanics", "dose": {"metres": round(metres)}, "details": details})
     if phase == "race_specific" and speed_points and not conservative:
-        workouts.append({"title": "Race-specific progression", "intent": destination.lower(),
-                         "dose": {"speed_points": round(speed_points, 1)},
-                         "details": f"Use no more than {round(speed_points, 1)} recent-load speed points; change rep length, pace or recovery, not all three."})
+        prescriptions = {
+            ("800_mile", "speed"): (6, 400, "controlled 800 m-support rhythm"),
+            ("800_mile", "endurance"): (4, 600, "controlled mile-support rhythm"),
+            ("800_mile", "balanced"): (5, 400, "controlled middle-distance rhythm"),
+            ("5k_10k", "default"): (5, 1000, "controlled 5K/10K-support rhythm"),
+            ("half_marathon", "default"): (3, 2000, "controlled half-marathon-support rhythm"),
+            ("marathon", "default"): (3, 3000, "controlled marathon-support rhythm"),
+            ("general", "default"): (5, 600, "familiar controlled aerobic rhythm"),
+        }
+        prescription = prescriptions.get((event, profile)) or prescriptions.get((event, "default"))
+        if prescription is None:
+            prescription = prescriptions[(event, "balanced")]
+        reps, metres, rhythm = prescription
+        step = min(max(int(week_index), 0), 2)
+        recovery = "full recovery" if step == 0 else "moderately shorter recovery"
+        effort = rhythm if step < 2 else f"slightly faster than the prior {rhythm}"
+        lever = "familiar" if week_index == 0 else ("recovery" if week_index == 1 else
+                 ("pace" if week_index == 2 else "hold"))
+        condition = ("Repeat this familiar version first."
+                     if step == 0 else
+                     "Use this version only after the prior version was completed as intended with stable recovery; otherwise repeat or reduce it.")
+        workouts.append({"title": "Race-specific progression" if event != "general" else "Varied aerobic progression",
+                         "intent": destination.lower(),
+                         "dose": {"reps": reps, "metres": metres, "speed_points": round(speed_points, 1),
+                                  "progressed_lever": lever},
+                         "details": f"{reps} x {metres} m at {effort} with {recovery}. {condition} "
+                                    f"Stay within {round(speed_points, 1)} recent-load speed points."})
     if not workouts:
         workouts.append({"title": "Easy aerobic familiarization", "intent": "establish a safe training baseline",
                          "dose": {"minutes": 0},
