@@ -247,13 +247,25 @@ def post_question(question, user_id=None):
     if not notify or not user_id:
         return
     try:
+        detail = (question.get("context") or question.get("recommended_why") or
+                  ((question.get("steps") or [""])[0]))
+        body = _clean_notification(detail) if detail else (
+            f"{question.get('asked_by_label') or 'An assistant'} needs your decision. Tap to see options.")
         notify.post(user_id, "studio", question_key(question["id"]),
                     (question.get("action_label") or f"#{question['report_id']}: {question['question']}")[:200],
                     url=(question.get("destination_url") or f"{BASE}/questions?first={question['id']}"),
                     kind="question", push=True,
-                    body="Claude is waiting on this. Tap to answer.")
+                    body=body)
     except Exception as exc:
         print(f"Warning: could not post a Studio question to For you: {exc!r}")
+
+
+def _clean_notification(text, limit=160):
+    text = " ".join(str(text or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit + 1].rsplit(" ", 1)[0].rstrip(".,;: ")
+    return cut + "…"
 
 
 def answer_question(question_id, answer, user_id=None, by="curtis"):
@@ -364,8 +376,21 @@ def studio_questions(request: Request, skip: str = "", first: int = 0, answered:
     if card:
         from core.preview_links import question_preview
 
-        card = dict(card, preview=question_preview(card["question"]),
-                    merge_numbers=_held_merge_numbers(card["question"]))
+        report = store().report(card["report_id"])
+        searchable = "\n".join([card.get("question", ""), card.get("context", "")] +
+                               [h.get("summary", "") for h in report.get("history", [])[-3:]])
+        links = list(card.get("review_links") or [])
+        if card.get("destination_url"):
+            links.append({"label": "Open the page", "url": card["destination_url"]})
+        preview = question_preview(card["question"])
+        if preview:
+            links.append({"label": "Open preview", "url": preview})
+        for number in re.findall(r"(?:PR|pull request)\s*#(\d+)", searchable, re.I):
+            links.append({"label": f"Pull request #{number}",
+                          "url": f"https://github.com/DrEaston/agent_assistant/pull/{number}"})
+        unique = {link["url"]: link for link in links}
+        card = dict(card, preview=preview, review_links=list(unique.values()),
+                    recent_history=report.get("history", [])[-3:], merge_numbers=_held_merge_numbers(card["question"]))
     for_you = _for_you(request) if not card and not skipped else []
     return render("studio_questions.html", request, card=card, position=len(waiting) - len(fresh) + 1,
                   total=len(waiting), skip=",".join(str(n) for n in skipped), skipped=len(waiting) - len(fresh),
@@ -375,11 +400,22 @@ def studio_questions(request: Request, skip: str = "", first: int = 0, answered:
 
 
 @router.post(BASE + "/questions/{question_id}/answer")
-def studio_answer(request: Request, question_id: int, choice: str = Form(""), text: str = Form(""),
+async def studio_answer(request: Request, question_id: int, choice: str = Form(""), text: str = Form(""),
+                  attachment: UploadFile | None = File(None),
                   skip: str = Form(""), back: str = Form(""), answered: int = Form(0)):
     admin(request)
     choice, text = choice.strip(), text.strip()
     answer = f"{choice} ({text})" if choice and text else (choice or text)
+    if attachment and attachment.filename:
+        from core.media import routes as media_routes
+        try:
+            item = media_routes.connector.store().add(await attachment.read(), f"Studio question #{question_id} attachment",
+                                          "you", source=f"Studio question #{question_id}",
+                                          file_name=attachment.filename)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        reference = f"Media {item['id']} ({item['page']})"
+        answer = f"{answer}\n{reference}" if answer else reference
     try:
         saved = answer_question(question_id, answer)
     except Invalid as exc:

@@ -5101,12 +5101,12 @@ class Database:
         if isinstance(details, dict):
             for key, value in details.items():
                 clean_key = str(key).strip()[:80]
-                clean_value = str(value).strip()[:500]
+                clean_value = str(value).strip()[:3000]
                 if clean_key and clean_value:
                     clean_details[clean_key] = clean_value
         entry = {
             "action": str(action or "updated").strip()[:80],
-            "summary": str(summary or "").strip()[:500],
+            "summary": str(summary or "").strip()[:3000],
             "created_at": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
         }
         if clean_details:

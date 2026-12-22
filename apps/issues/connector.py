@@ -37,7 +37,8 @@ def _brief(report):
 
 def _question_view(q):
     view = {"question_id": q["id"], "report_id": q["report_id"], "question": q["question"]}
-    for name in ("options", "recommended", "context", "action_label", "destination_url"):
+    for name in ("options", "recommended", "context", "action_label", "destination_url", "steps",
+                 "review_links", "recommended_why", "needs_upload"):
         if q.get(name):
             view[name] = q[name]
     if q.get("report_title"):
@@ -113,7 +114,9 @@ def ask(args):
         raise ToolError("options is a list of short answers he can tap.")
     q = _store_call(lambda: routes.store().ask(report["id"], args.get("question"), options,
                                                args.get("recommended") or "", args.get("context") or "", who,
-                                               args.get("action_label") or "", args.get("destination_url") or ""))
+                                               args.get("action_label") or "", args.get("destination_url") or "",
+                                               args.get("what_you_need_to_do") or (), args.get("review_links") or (),
+                                               args.get("recommended_why") or "", args.get("needs_upload", False)))
     routes.post_question(q)
     return {"asked": True, "question_id": q["id"], "report": _brief(routes.store().report(report["id"])),
             "message": "Saved on the report, which now shows Waiting on you. It's in his For you list with a push and "
@@ -640,6 +643,13 @@ def tools():
                   context={"type": "string", "description": "Optional: one or two sentences he needs to decide."},
                   action_label={"type": "string", "description": "Optional: the one action shown in For you."},
                   destination_url={"type": "string", "description": "Optional Dieter page opened for that action."},
+                  what_you_need_to_do={"type": "array", "items": {"type": "string"},
+                                           "description": "1-6 plain-English steps for an external action."},
+                  review_links={"type": "array", "items": {"type": "object", "properties": {
+                      "label": {"type": "string"}, "url": {"type": "string"}}, "required": ["label", "url"]},
+                                "description": "Direct PR, document, preview, image, or setup links."},
+                  recommended_why={"type": "string", "description": "Why the recommendation is best and what follows."},
+                  needs_upload={"type": "boolean", "description": "True when his answer needs a screenshot or image."},
                   assistant={"type": "string", "enum": list(ASSISTANTS), "description": "Who is asking: you."}),
              ("report_id", "question", "assistant")),
         Tool("studio_open_questions", "Questions waiting on Curtis",

@@ -33,14 +33,28 @@
     </div>
     <p class="title">{{ card.question }}</p>
     {% if card.context %}<p class="muted small">{{ card.context }}</p>{% endif %}
-    {% if card.preview %}<p><a href="{{ card.preview }}">Open preview</a></p>{% endif %}
+    {% if card.recommended_why %}<p class="muted small"><strong>Why recommended:</strong> {{ card.recommended_why }}</p>{% endif %}
+    {% if card.review_links %}
+    <div class="stack"><strong>What to look at</strong><div class="row">
+      {% for link in card.review_links %}<a class="button quiet" href="{{ link.url }}">{{ link.label }}</a>{% endfor %}
+    </div></div>
+    {% endif %}
+    {% if card.steps %}
+    <div class="card"><strong>Steps for you</strong><ol>{% for step in card.steps %}<li>{{ step }}</li>{% endfor %}</ol></div>
+    {% endif %}
+    {% if card.recent_history %}
+    <details><summary>Recent report context</summary><div class="stack gap-above">
+      {% for item in card.recent_history %}<p class="small">{{ item.summary }}</p>{% endfor %}
+    </div></details>
+    {% endif %}
+    <button type="button" class="quiet" onclick='window.dieterAsk ? window.dieterAsk.ask({{ ("Help me with Studio report #" ~ card.report_id ~ ". Question: " ~ card.question ~ ". Context: " ~ (card.context or "None") ~ ". Steps: " ~ (card.steps|join("; ")))|tojson }}) : (location.href="/chat?dieter_asks=" + encodeURIComponent({{ ("Help me with Studio report #" ~ card.report_id ~ ": " ~ card.question)|tojson }}))'>Explain this / help me do this</button>
     {% for number in card.merge_numbers %}
     <form method="post" action="/apps/issues/merges/{{ number }}">
       <button type="submit" class="primary">Merge #{{ number }} now</button>
       <a class="button quiet" href="/apps/issues/merges/{{ number }}">See what it changes</a>
     </form>
     {% endfor %}
-    <form method="post" action="/apps/issues/questions/{{ card.id }}/answer" class="stack">
+    <form method="post" enctype="multipart/form-data" action="/apps/issues/questions/{{ card.id }}/answer" class="stack">
       <input type="hidden" name="skip" value="{{ skip }}">
       <input type="hidden" name="answered" value="{{ answered }}">
       {% for option in card.options %}
@@ -52,6 +66,9 @@
         <label for="answer-text">{{ "Or say it your way" if card.options else "Your answer" }}</label>
         <textarea class="short" id="answer-text" name="text" maxlength="2000"></textarea>
       </div>
+      <details{% if card.needs_upload %} open{% endif %}><summary>Attach a screenshot or file</summary>
+        <div class="field gap-above"><label for="answer-attachment">Image or file</label><input id="answer-attachment" type="file" name="attachment" accept="image/*"></div>
+      </details>
       <div class="row">
         <button type="submit" class="{{ '' if card.options else 'primary' }}">Send</button>
         <a class="button quiet" href="/apps/issues/questions?skip={{ (skip ~ ',' if skip else '') ~ card.id }}&answered={{ answered }}">Skip for now</a>
