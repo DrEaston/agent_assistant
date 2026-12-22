@@ -30,6 +30,18 @@ class BuildPromptTests(unittest.TestCase):
             self.assertIn("automated unit test", text, path)
             self.assertNotIn("tests/studio_reports/NNN.json", text, path)
 
+    def test_review_guidance_requires_independence_not_provider_diversity(self):
+        prompt = (ROOT / "docs/build_prompt.md").read_text()
+        runs = (ROOT / "docs/claude_runs.md").read_text()
+        instructions = (ROOT / "CLAUDE.md").read_text()
+        for text in (prompt, runs, instructions):
+            self.assertIn("fresh non-builder session", text)
+            self.assertIn("exact", text)
+            self.assertIn("same provider", text)
+        self.assertNotIn("pr_review_register_builder", runs)
+        self.assertNotIn("pr_review_submit", instructions)
+        self.assertNotIn("pr_review_queue", instructions)
+
     def test_the_claude_workflow_follows_the_shared_prompt(self):
         workflow = (ROOT / ".github/workflows/claude-chat.yml").read_text()
         self.assertIn("docs/build_prompt.md", workflow)
