@@ -127,6 +127,34 @@ class Studio345PlannerContrastTest(unittest.TestCase):
                                   "General aerobic development"])
         self.assertFalse(speed["automatic_plan_change"])
 
+    def test_held_out_800_week_has_concrete_conditional_one_lever_progression(self):
+        plan = multiweek.draft(
+            start=date(2027, 1, 4), goal="Progress repeated 400 m quality", race_date="2027-02-08",
+            baseline_miles=36, trailing_4=34, trailing_12=32, available_days=multiweek.plan.DAYS,
+            profile="800_mile", athlete_profile="speed", threshold_pace="controlled",
+            threshold_minutes=120, speed_points=24, safe_speed_limit=20, near_sprint_limit=600,
+        )
+        specific = [week["workouts"][2] for week in plan["weeks"]]
+        self.assertEqual([(item["dose"]["reps"], item["dose"]["metres"]) for item in specific],
+                         [(6, 400)] * 4)
+        self.assertEqual([item["dose"]["progressed_lever"] for item in specific],
+                         ["familiar", "recovery", "pace", "hold"])
+        self.assertIn("only after the prior version", specific[1]["details"])
+        self.assertIn("otherwise repeat or reduce", specific[2]["details"])
+        self.assertIn("slightly faster", specific[2]["details"])
+
+    def test_race_specific_prescriptions_differ_by_event_and_profile(self):
+        common = dict(phase="race_specific", threshold_minutes=40, speed_points=16,
+                      near_sprint_metres=400)
+        speed = coaching.stimulus_slots("800_mile", "speed", **common)["workouts"][2]
+        endurance = coaching.stimulus_slots("800_mile", "endurance", **common)["workouts"][2]
+        five_k = coaching.stimulus_slots("5k_10k", "endurance", **common)["workouts"][2]
+        general = coaching.stimulus_slots("general", "balanced", **common)["workouts"][2]
+        self.assertEqual([(item["dose"]["reps"], item["dose"]["metres"])
+                          for item in (speed, endurance, five_k, general)],
+                         [(6, 400), (4, 600), (5, 1000), (5, 600)])
+        self.assertEqual(general["title"], "Varied aerobic progression")
+
     def test_age_alone_changes_no_rule_but_recovery_does(self):
         younger = coaching.decide(inputs(age=30)); masters = coaching.decide(inputs(age=61))
         self.assertEqual((younger["rule_id"], younger["decision"]),
