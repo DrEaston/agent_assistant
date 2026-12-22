@@ -91,6 +91,27 @@ class LocalConversationWorkerTests(unittest.TestCase):
         self.assertNotIn("OPENAI_API_KEY", env)
         self.assertNotIn("DIETER_BUILD_TOKEN", env)
 
+    def test_close_releases_windows_pipes_before_workspace_cleanup(self):
+        calls = []
+        class Stream:
+            def close(self):
+                calls.append("pipe")
+        class Process:
+            stdin = Stream()
+            stdout = Stream()
+            def poll(self):
+                return 0
+        class Reader:
+            def join(self, timeout):
+                calls.append("reader")
+        class Folder:
+            def cleanup(self):
+                calls.append("folder")
+        client = object.__new__(worker.JsonLinesProcess)
+        client.process, client._reader, client._folder = Process(), Reader(), Folder()
+        client.close()
+        self.assertEqual(["pipe", "pipe", "reader", "folder"], calls)
+
     def test_timeout_malformed_interruption_quota_and_cleanup_fail_closed(self):
         cases = [
             worker.TransportError("timeout"),
