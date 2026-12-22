@@ -43,13 +43,14 @@ def periodization(start, race_date=""):
     return "rebuild_base", weeks
 
 
-def _workouts(profile, phase, threshold_pace, athlete_profile="balanced", prerequisites=None):
+def _workouts(profile, phase, threshold_pace, athlete_profile="balanced", prerequisites=None, **loads):
     prerequisites = prerequisites or {}
     return coaching.stimulus_slots(
         profile, athlete_profile, phase, threshold_pace,
         advanced=bool(prerequisites.get("advanced_history")),
         controlled=bool(prerequisites.get("reliable_control")),
         double_threshold_selected=bool(prerequisites.get("double_threshold_selected")),
+        **loads,
     )["workouts"]
 
 
@@ -170,11 +171,16 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
         threshold_target = round(max(0, float(threshold_minutes)) / 6 * (.6 if phase == "taper" else 1), 1)
         speed_target = min(max(0, float(speed_points)), max(0, float(safe_speed_limit))) if safe_speed_limit else 0
         sprint_target = max(0, float(near_sprint_limit)) * .8
+        if conservative:
+            threshold_target = speed_target = sprint_target = 0
         result.append({"start": week_start.isoformat(), "target_miles": target, "sessions": sessions,
                        "phase": phase, "weeks_to_race": weeks_to_race, "baseline_4": trailing_4,
                        "baseline_12": trailing_12, "threshold_minutes": threshold_target,
                        "speed_points": round(speed_target, 1), "near_sprint_metres": round(sprint_target, 1),
-                       "workouts": _workouts(profile, phase, threshold_pace, athlete_profile, prerequisites),
+                       "workouts": _workouts(profile, phase, threshold_pace, athlete_profile, prerequisites,
+                                             threshold_minutes=threshold_target, speed_points=speed_target,
+                                             near_sprint_metres=sprint_target, week_index=index,
+                                             conservative=conservative),
                        "methodology_version": coaching.VERSION})
         prior = target
     return {"version": VERSION, "goal": str(goal).strip()[:160], "race_date": race.isoformat() if race else "",
