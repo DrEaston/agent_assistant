@@ -105,21 +105,19 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertNotIn('<details class="product-demo-details" open', home)
         approved_visible_copy = (
             "We’ve got the deets!",
-            "Plan a week of meals with Kitchen or a month of training with Trainer.",
-            "Deeter keeps your data in one place.",
-            "Through MCP, connected AI assistants can use that shared memory to pick up where you left off.",
+            "Deeter keeps your data in one place, so connected AI assistants can pick up where you left off through MCP.",
             "Your recipes, ready to cook.",
             "Save, edit, and share recipes. Plan your meals and build a shopping list from what you’ll cook.",
             "See how you ran.",
             "Review your pace, splits, and strides, then plan your next workout.",
             "Keep AI work on track across chats. Queue requests, see what’s running, and track what gets done.",
-            "Want to build something of your own? Meet Studio, the tool we used to build these apps.",
-            "It keeps AI work on track across conversations by recording requests, queuing tasks, and showing what’s done and what still needs you.",
         )
         for copy in approved_visible_copy:
             self.assertIn(copy, home)
         self.assertNotIn("<strong>Trainer:</strong>", home)
         self.assertNotIn("<strong>Kitchen:</strong>", home)
+        self.assertNotIn("Plan a week of meals", home)
+        self.assertNotIn("Want to build something of your own?", home)
         for product in ("Kitchen", "Trainer", "Studio"):
             self.assertIn(f"Show {product} demo", home)
             self.assertIn(f"Hide {product} demo", home)
