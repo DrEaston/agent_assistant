@@ -49,10 +49,16 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.db.create_session(self.users[who], self.api.hash_session_token(session),
                                (datetime.utcnow() + timedelta(days=1)).isoformat())
         client.cookies.set(self.api.SESSION_COOKIE_NAME, session)
+        client.test_user_id = self.users[who]
         return client
 
     def new_thread(self, client, source="studio"):
-        made = client.post("/ask/api/threads", json={"source": source, "source_path": "/apps/issues"})
+        token = set_current_user_id(client.test_user_id)
+        try:
+            grant = routes.issue_ask_context_grant(source, "/apps/recipes" if source == "kitchen" else "/apps/trainer")
+        finally:
+            reset_current_user_id(token)
+        made = client.post("/ask/api/threads", json={"context_grant": grant})
         self.assertEqual(200, made.status_code, made.text)
         return made.json()["id"]
 
@@ -120,7 +126,7 @@ class AskDeeterConversationTests(unittest.TestCase):
     def test_dock_open_no_longer_warms_a_paid_route(self):
         dock = (routes.Path(__file__).parents[1] / "core" / "shell" / "dock.html").read_text(encoding="utf-8")
         self.assertNotIn('fetch("/api/dieter/warm"', dock)
-        self.assertIn('location.href = "/ask?source=', dock)
+        self.assertIn('location.href = "/ask?grant=', dock)
 
     def test_included_route_is_visible_only_to_server_eligible_scopes(self):
         class Pilot:
@@ -129,7 +135,8 @@ class AskDeeterConversationTests(unittest.TestCase):
             def status(self, user_id):
                 return {"remaining_turns": 49, "remaining_units": 49000, "reset_at": 1800000000}
 
-            def answer(self, user_id, thread, history):
+            def answer(self, user_id, thread, history, authorized_context):
+                self.authorized_context = authorized_context
                 return {"text": "Included answer", "provider": "included", "model": "gpt-6-luna"}
 
         with mock.patch.object(routes, "_ask_included", Pilot()):
@@ -140,8 +147,9 @@ class AskDeeterConversationTests(unittest.TestCase):
             allowed = client.post(f"/ask/api/threads/{kitchen}/route",
                                   json={"provider": "included", "model": "gpt-6-luna"})
             self.assertEqual(200, allowed.status_code, allowed.text)
-            sent = client.post(f"/ask/api/threads/{kitchen}/send", json={"text": "Help"})
+            sent = client.post(f"/ask/api/threads/{kitchen}/send", json={"text": "Help with a recipe"})
             self.assertEqual("included_api", sent.json()["metadata"]["route"])
+            self.assertIn("Authorized Deeter app: Kitchen", routes._ask_included.authorized_context)
             studio = self.new_thread(client, "studio")
             forged = client.post(f"/ask/api/threads/{studio}/route",
                                  json={"provider": "included", "model": "gpt-6-luna"})
@@ -152,6 +160,22 @@ class AskDeeterConversationTests(unittest.TestCase):
             denied = member.post(f"/ask/api/threads/{member_kitchen}/route",
                                  json={"provider": "included", "model": "gpt-6-luna"})
             self.assertEqual(409, denied.status_code)
+
+    def test_browser_labels_cannot_mint_an_included_thread(self):
+        client = self.browser()
+        self.db.connect().execute("UPDATE users SET role='admin' WHERE id=?", (self.users[0],))
+        self.db.connect().commit()
+        forged = client.post("/ask/api/threads", json={
+            "source": "kitchen", "source_path": "/apps/recipes", "context_grant": "forged",
+        })
+        thread = forged.json()["id"]
+        saved = client.get(f"/ask/api/threads/{thread}").json()["thread"]
+        self.assertEqual("general.ask", saved["capability"])
+
+    def test_dock_issues_server_grant_instead_of_browser_source_label(self):
+        dock = (routes.Path(__file__).parents[1] / "core" / "shell" / "dock.html").read_text(encoding="utf-8")
+        self.assertIn("ask_context_grant(here, page_url)", dock)
+        self.assertNotIn("/ask?source={{ here", dock)
 
 
 if __name__ == "__main__":

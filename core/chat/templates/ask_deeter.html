@@ -1,7 +1,7 @@
 {% extends "layout.html" %}
 {% block title %}Ask Deeter{% endblock %}
 {% block content %}
-<main class="ask-conversation" data-source="{{ source }}" data-thread="{{ selected.id if selected else '' }}">
+<main class="ask-conversation" data-source="{{ source }}" data-context-grant="{{ context_grant }}" data-thread="{{ selected.id if selected else '' }}">
   <header class="ask-conversation-head">
     <a class="quiet button" href="{{ return_to }}" aria-label="Back to the app">Back</a>
     <div>
@@ -100,7 +100,7 @@
   }
   document.querySelectorAll('[data-role="assistant"]').forEach((item) => { const footer = item.querySelector("footer"); item.insertAdjacentHTML("afterbegin", format(item.dataset.text)); if (footer) item.appendChild(footer); });
   async function createThread() {
-    const r = await fetch("/ask/api/threads", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({source: root.dataset.source, source_path: location.pathname})});
+    const r = await fetch("/ask/api/threads", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({context_grant: root.dataset.contextGrant})});
     const data = await r.json(); if (!r.ok) throw new Error(data.error); thread = data.id; root.dataset.thread = thread; history.replaceState({}, "", "/ask?thread=" + encodeURIComponent(thread)); return thread;
   }
   document.getElementById("ask-new-thread").addEventListener("click", () => { location.href = "/ask?source=" + encodeURIComponent(root.dataset.source); });

@@ -175,24 +175,34 @@ class IncludedAllowanceTests(unittest.TestCase):
             chat = type("Chat", (), {"completions": type("Completions", (), {
                 "create": staticmethod(lambda **kwargs: Response())})()})()
         provider = IncludedProvider(self.db, client_factory=Client, clock=lambda: self.now[0])
-        provider.answer(1, {"capability": "kitchen.assistance"}, [{"role": "user", "text": "hi"}])
+        provider.answer(1, {"capability": "kitchen.assistance"},
+                        [{"role": "user", "text": "Help with dinner ingredients"}], "Kitchen page")
         row = self.db.connect().execute(
             "SELECT actual_units,status FROM conversation_allowance_reservations").fetchone()
         self.assertEqual(900, row["actual_units"])
         self.assertEqual("overage_recorded", row["status"])
 
     def test_provider_context_is_server_derived_and_pilot_has_kill_switch(self):
-        kitchen = IncludedProvider._messages([{"role": "user", "text": "hello"}], "kitchen.assistance")
+        kitchen = IncludedProvider._messages([{"role": "user", "text": "hello"}],
+                                             "kitchen.assistance", "Authorized recipe page")
         self.assertIn("cooking, recipes, meals, and shopping", kitchen[0]["content"])
+        self.assertIn("Authorized recipe page", kitchen[0]["content"])
         provider = IncludedProvider(self.db, client_factory=lambda: object())
         with mock.patch.dict("os.environ", {"INCLUDED_API_PILOT_ENABLED": "0"}):
             self.assertFalse(provider.available)
 
     def test_relabelled_development_request_is_denied_before_provider_call(self):
         provider = IncludedProvider(self.db, client_factory=lambda: self.fail("provider must not run"))
-        with self.assertRaisesRegex(AllowanceDenied, "development"):
+        with self.assertRaisesRegex(AllowanceDenied, "Kitchen or Trainer"):
             provider.answer(1, {"capability": "kitchen.assistance"},
                             [{"role": "user", "text": "Debug my code and deploy this build"}])
+
+    def test_mixed_and_relabelled_tasks_fail_before_any_paid_call(self):
+        provider = IncludedProvider(self.db, client_factory=lambda: self.fail("provider must not run"))
+        for prompt in ("Write software for my recipe collection", "Explain quantum mechanics"):
+            with self.subTest(prompt=prompt), self.assertRaises(AllowanceDenied):
+                provider.answer(1, {"capability": "kitchen.assistance"},
+                                [{"role": "user", "text": prompt}], "Kitchen page")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,12 @@ dropped signal); a message already answered gets the same answer back, one alrea
 
 import re
 import time
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -41,6 +47,9 @@ ASK_CONTEXTS = {
     "today": "general.ask",
     "chat": "general.ask",
 }
+ASK_SOURCE_ALIASES = {"recipes": "kitchen", "issues": "studio"}
+INCLUDED_CONTEXTS = frozenset({"kitchen", "trainer"})
+_ask_grant_secret = (os.getenv("DIETER_INTERNAL_KEY") or secrets.token_urlsafe(32)).encode()
 ASK_PROVIDERS = (
     {"id": "chatgpt", "label": "ChatGPT / Codex", "models": (), "available": False,
      "reason": "No verified subscription route is connected yet."},
@@ -122,6 +131,56 @@ def configure_included_provider(provider=None):
     _ask_included = provider
 
 
+def issue_ask_context_grant(source, source_path):
+    """Sign the authenticated page's app binding; browser labels are never billing authority."""
+    user_id = get_current_user_id()
+    source = ASK_SOURCE_ALIASES.get(str(source or "").lower(), str(source or "").lower())
+    if not user_id or source not in ASK_CONTEXTS:
+        return ""
+    path = str(source_path or "")[:500]
+    payload = base64.urlsafe_b64encode(json.dumps(
+        {"user_id": int(user_id), "source": source, "path": path, "issued": int(time.time())},
+        separators=(",", ":"), sort_keys=True,
+    ).encode()).decode().rstrip("=")
+    signature = hmac.new(_ask_grant_secret, payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{signature}"
+
+
+def _ask_context_grant(value, *, max_age=None):
+    if not value or "." not in value:
+        return None
+    payload, supplied = value.rsplit(".", 1)
+    expected = hmac.new(_ask_grant_secret, payload.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(supplied, expected):
+        return None
+    try:
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return None
+    if int(data.get("user_id") or 0) != int(get_current_user_id() or 0):
+        return None
+    source = str(data.get("source") or "")
+    if source not in ASK_CONTEXTS:
+        return None
+    if max_age is not None and abs(time.time() - int(data.get("issued") or 0)) > max_age:
+        return None
+    return data
+
+
+def _authorized_included_thread(thread):
+    grant = _ask_context_grant(thread.get("context_grant"))
+    return bool(grant and grant["source"] == thread.get("source_app")
+                and ASK_CONTEXTS[grant["source"]] == thread.get("capability")
+                and grant["source"] in INCLUDED_CONTEXTS)
+
+
+def _included_context(thread):
+    grant = _ask_context_grant(thread.get("context_grant")) or {}
+    label = "Kitchen" if grant.get("source") == "kitchen" else "Trainer"
+    path = str(grant.get("path") or "")[:300]
+    return f"Authorized Deeter app: {label}. Authorized page: {path}."
+
+
 def _included_owner():
     """The paid pilot is deliberately restricted to the signed-in owner/admin."""
     user_id = get_current_user_id()
@@ -144,13 +203,13 @@ def _included_status():
     return status
 
 
-def _ask_providers(capability=""):
+def _ask_providers(capability="", included_authorized=False):
     providers = [dict(item) for item in ASK_PROVIDERS]
     if _ask_companion:
         companion_capability = _ask_companion.capability(get_current_user_id(), "chatgpt")
         if companion_capability:
             providers[0].update(models=companion_capability["models"], available=True, reason="")
-    if _included_owner() and capability in {"kitchen.assistance", "trainer.assistance"}:
+    if _included_owner() and included_authorized and capability in {"kitchen.assistance", "trainer.assistance"}:
         included = dict(INCLUDED_PROVIDER)
         if not _ask_included or not _ask_included.available:
             included.update(available=False, reason="Included credits are temporarily unavailable.")
@@ -186,12 +245,12 @@ def _ask_source(source):
     return source if source in ASK_CONTEXTS else "today"
 
 
-def _ask_provider(provider, capability=""):
-    return next((item for item in _ask_providers(capability) if item["id"] == provider), None)
+def _ask_provider(provider, capability="", included_authorized=False):
+    return next((item for item in _ask_providers(capability, included_authorized) if item["id"] == provider), None)
 
 
 @router.get("/ask")
-def ask_page(request: Request, thread: str = "", source: str = "today", return_to: str = ""):
+def ask_page(request: Request, thread: str = "", source: str = "today", grant: str = "", return_to: str = ""):
     """Reusable full conversation view. Loading it performs no provider work."""
     if (no := _blocked(request)):
         return no
@@ -204,24 +263,32 @@ def ask_page(request: Request, thread: str = "", source: str = "today", return_t
         except ThreadNotFound:
             return RedirectResponse("/ask", status_code=303)
     safe_return = return_to if return_to.startswith("/") and not return_to.startswith("//") else "/"
-    source = selected["source_app"] if selected else _ask_source(source)
+    entry = _ask_context_grant(grant, max_age=600) if not selected else None
+    source = selected["source_app"] if selected else (entry["source"] if entry else _ask_source(source))
     capability = selected["capability"] if selected else ASK_CONTEXTS[source]
+    creation_grant = selected.get("context_grant", "") if selected else (grant if entry else "")
+    included_authorized = _authorized_included_thread(selected) if selected else bool(
+        entry and entry["source"] in INCLUDED_CONTEXTS)
     return _render("ask_deeter.html", request, selected=selected, messages=messages,
-                   threads=thread_store().list(), providers=_ask_providers(capability),
+                   threads=thread_store().list(), providers=_ask_providers(capability, included_authorized),
                    allowance=_included_status() if capability in {"kitchen.assistance", "trainer.assistance"} else None,
-                   source=source, return_to=safe_return, ask_only=True)
+                   source=source, context_grant=creation_grant, return_to=safe_return, ask_only=True)
 
 
 @router.post("/ask/api/threads")
 def ask_create(request: Request, body: dict = Body(default={})):
     if not _setup["allowed"](request):
         return JSONResponse({"error": "Not available here."}, status_code=403)
-    source = _ask_source(body.get("source"))
+    grant = str(body.get("context_grant") or "")
+    entry = _ask_context_grant(grant, max_age=600)
+    source = entry["source"] if entry else "today"
     provider = str(body.get("provider") or "")
-    selected = _ask_provider(provider, ASK_CONTEXTS[source])
+    selected = _ask_provider(provider, ASK_CONTEXTS[source], bool(entry and source in INCLUDED_CONTEXTS))
     if not selected:
         provider = ""
-    thread = thread_store().create(ASK_CONTEXTS[source], source, str(body.get("source_path") or ""), provider)
+    source_path = str(entry.get("path") or "") if entry else ""
+    thread = thread_store().create(ASK_CONTEXTS[source], source, source_path, provider,
+                                   context_grant=grant if entry else "")
     return {"id": thread["id"], "url": f"/ask?thread={thread['id']}"}
 
 
@@ -244,7 +311,8 @@ def ask_route(thread_id: str, request: Request, body: dict = Body(default={})):
         thread = thread_store().get(thread_id)
     except ThreadNotFound:
         return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
-    selected = _ask_provider(str(body.get("provider") or ""), thread["capability"])
+    selected = _ask_provider(str(body.get("provider") or ""), thread["capability"],
+                             _authorized_included_thread(thread))
     model = str(body.get("model") or "")
     if not selected or model not in selected["models"]:
         reason = selected["reason"] if selected else "That provider is unavailable."
@@ -269,7 +337,8 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         thread = threads.get(thread_id)
         if thread["status"] == "pending":
             return JSONResponse({"error": "A response is already in progress."}, status_code=409)
-        selected = _ask_provider(thread["provider"], thread["capability"])
+        selected = _ask_provider(thread["provider"], thread["capability"],
+                                 _authorized_included_thread(thread))
         if not selected or not selected["available"] or not thread["model"]:
             return JSONResponse({"error": (selected or {}).get("reason", "Choose an available provider first."),
                                  "state": "unavailable"}, status_code=409)
@@ -280,7 +349,9 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         if thread["provider"] == "included" and _ask_included is not None:
             if not _included_owner():
                 raise AllowanceDenied("Included API credits are limited to the owner pilot.")
-            result = _ask_included.answer(get_current_user_id(), thread, history)
+            if not _authorized_included_thread(thread):
+                raise AllowanceDenied("This conversation does not have an authorized Kitchen or Trainer grant.")
+            result = _ask_included.answer(get_current_user_id(), thread, history, _included_context(thread))
         elif _ask_answer is not None:
             result = _ask_answer(thread, history, text)
         elif _ask_companion is not None:

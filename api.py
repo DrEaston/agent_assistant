@@ -542,6 +542,8 @@ DIETER_CHAT.log_for_later = _dieter_chat_log_unless_private
 
 # The Chat page (core/chat, docs/chat_plan.md): Dieter's chat with room, saved conversations. Household only.
 from core.chat import routes as chat_routes  # noqa: E402
+core_ui.configure_ask_grant(chat_routes.issue_ask_context_grant)
+jinja_env.globals["ask_context_grant"] = core_ui.ask_context_grant
 
 
 def _chat_page_answer(text, history, page_url, unlock, extra=None):
