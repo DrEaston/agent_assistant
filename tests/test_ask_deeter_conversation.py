@@ -10,7 +10,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 
 from core.chat import routes
-from core.conversation import ThreadStore
+from core.conversation import AllowanceDenied, ThreadStore
 from database import reset_current_user_id, set_current_user_id
 
 
