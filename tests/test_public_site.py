@@ -106,11 +106,13 @@ class PublicSitePreviewTests(unittest.TestCase):
     def test_home_has_accessible_synthetic_product_demos(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertEqual(home.count('<article class="product-demo '), 3)
-        self.assertIn("Illustrative samples built in the products' real interface styles.", home)
+        self.assertIn("Meet the Deeter products", home)
+        self.assertIn('class="landing-nav"', home)
+        self.assertIn('class="landing-pillars"', home)
         self.assertIn('aria-label="Synthetic running route with six detected stride segments highlighted"', home)
         self.assertIn('aria-label="Illustrative six-hour workflow timeline for five AI worker lanes"', home)
         self.assertIn("Your life, connected.", home)
-        self.assertIn("A shared memory you control", home)
+        self.assertIn("A shared memory you actually control", home)
         self.assertNotIn("Curtis", home)
         for product in ("Kitchen", "Studio", "Trainer"):
             self.assertIn(f"Explore {product}", home)
@@ -119,38 +121,34 @@ class PublicSitePreviewTests(unittest.TestCase):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertNotIn("public-site/trainer-run-cropped.png", home)
         self.assertNotIn("public-site/studio-cropped.png", home)
-        self.assertIn("Illustrative workout · sample data", home)
-        self.assertIn("Illustrative workflow · sample statuses", home)
+        self.assertIn("Interactive sample · synthetic workout data", home)
+        self.assertIn("Interactive sample · tap a range chip to inspect lanes", home)
         self.assertIn('<div class="trainer-demo-grid">', home)
-        self.assertIn('<div class="studio-sample">', home)
+        self.assertIn('<div class="studio-sample" data-studio-demo>', home)
+        self.assertIn('data-demo-serves="2"', home)
+        self.assertIn('data-demo-serves="4"', home)
 
     def test_home_product_demos_start_collapsed_with_visible_links(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertEqual(3, home.count('<details class="product-demo-details">'))
         self.assertNotIn('<details class="product-demo-details" open', home)
-        approved_visible_copy = (
-            "Connected context",
-            "Deeter keeps your data in one place, so connected AI assistants can pick up where you left off through MCP.",
-            "Share recipes, make them your own, and cook together.",
-            "Pass along a recipe, save an adapted copy, exchange cooking notes, and turn the week into one shopping list.",
-            "Understand every interval and the big picture.",
-            "Break down pace, splits, and strides, then follow how your training develops over time.",
-            "Turn ideas into working software across AI agents.",
-        )
-        for copy in approved_visible_copy:
+        for copy in (
+            "One shared memory",
+            "Real actions, zero guesswork",
+            "Private by default",
+            "See the speed hiding inside every mile.",
+            "Recipes you actually cook. Groceries in one tap.",
+            "Turn messy ideas into shipped software — without babysitting AI.",
+        ):
             self.assertIn(copy, home)
-        self.assertNotIn("<strong>Trainer:</strong>", home)
-        self.assertNotIn("<strong>Kitchen:</strong>", home)
-        self.assertNotIn("Plan a week of meals", home)
-        self.assertNotIn("Want to build something of your own?", home)
         for product in ("Kitchen", "Trainer", "Studio"):
-            self.assertIn(f"Open {product} sample", home)
-            self.assertIn(f"Close {product} sample", home)
+            self.assertIn(f"Open interactive {product} demo", home)
+            self.assertIn(f"Hide {product} demo", home)
             link = f'href="/{product.lower()}">Explore {product}'
             self.assertIn(link, home)
-            self.assertLess(home.index(link), home.index(f"Open {product} sample"))
+            self.assertLess(home.index(link), home.index(f"Open interactive {product} demo"))
 
-    def test_home_copy_does_not_repeat_see_openings(self):
+    def test_home_copy_is_clean_and_distinct(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertNotIn(">See how", home)
         self.assertNotIn(". See ", home)
@@ -159,7 +157,7 @@ class PublicSitePreviewTests(unittest.TestCase):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         demo = routes.TRAINER_DEMO
         self.assertIn(demo["title"], home)
-        self.assertIn("See all 6 strides", home)
+        self.assertIn("See all 6 detected strides", home)
         self.assertIn("Duration · distance · pace", home)
         self.assertIn('aria-label="Synthetic running route with six detected stride segments highlighted"', home)
         self.assertEqual(6, home.count('class="demo-route-stride"'))
@@ -176,8 +174,8 @@ class PublicSitePreviewTests(unittest.TestCase):
 
     def test_product_pages_use_approved_positioning(self):
         studio = self.client.get(routes.PUBLISHED_PREFIX + "/studio").text
-        self.assertIn("Keep AI on track", studio)
-        self.assertIn("records each request", studio)
+        self.assertIn("Parallel agent lanes", studio)
+        self.assertIn("Capture every idea", studio)
         self.assertIn("private pilot in development", studio)
 
     def test_live_app_dispatches_only_the_new_host_to_the_public_home(self):
