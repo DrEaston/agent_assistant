@@ -57,7 +57,7 @@ class DecisionCardTests(unittest.TestCase):
                        what_you_need_to_do=["On this phone, open the preview", "Return here after checking it"],
                        recommended_why="CI passed", needs_upload=True)
         page = self.client.get("/apps/issues/questions")
-        for text in ("Why recommended", "External task — do this outside Dieter", "Recent report context",
+        for text in ("Why recommended", "External task — do this outside Deeter", "Recent report context",
                      "These buttons only record your answer. They do not run the external task.",
                      "Explain this / help me do this", "Attach a screenshot or file",
                      "https://github.com/DrEaston/agent_assistant/pull/812"):
