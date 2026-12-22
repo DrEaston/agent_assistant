@@ -7,6 +7,8 @@ dependency, so a connector, coach view, or self-coached planner can reuse the sa
 from hashlib import sha256
 import json
 
+from . import coaching
+
 
 VERSION = "guidance-v1"
 DECISIONS = ("maintain", "progress", "modify", "review")
@@ -103,5 +105,30 @@ def recommend(inputs):
         "restricted_evidence": restricted, "requires_acceptance": decision != "maintain",
         "automatic_plan_change": False, "clinical": False,
     }
+    # Keep the existing public contract while exposing the reviewed methodology
+    # and a renderer-safe conversation payload. The renderer receives no plan
+    # write capability and can cite only the references supplied here.
+    rule_id = {
+        ("review", True): "safety.symptom",
+        ("review", False): "authority.coach_conflict",
+        ("modify", False): "response.poor_tolerance",
+        ("progress", False): "response.stable",
+        ("maintain", False): "response.familiar" if confidence != "low" else "evidence.missing",
+    }.get((decision, bool(symptoms)), "response.familiar")
+    reference_ids = {
+        "safety.symptom": ("E6",), "authority.coach_conflict": ("E7",),
+        "response.poor_tolerance": ("E6", "E7"), "response.stable": ("E6", "E7", "E13"),
+        "evidence.missing": ("E6", "E7"), "response.familiar": ("E6", "E7"),
+    }[rule_id]
+    result.update({
+        "rule_id": rule_id, "rule_version": coaching.VERSION,
+        "references": [{"id": key, "class": coaching.SOURCES[key][0], "claim": coaching.SOURCES[key][1]}
+                       for key in reference_ids],
+        "provisional_constants": coaching.PROVISIONAL,
+    })
     result["decision_id"] = _decision_id(data, decision)
+    result["conversation"] = coaching.explain({
+        "decision_id": result["decision_id"], "decision": decision,
+        "reason": reasons[0], "alternatives": alternatives, "references": result["references"],
+    })
     return result

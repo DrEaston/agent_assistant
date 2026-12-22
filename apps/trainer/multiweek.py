@@ -4,7 +4,7 @@ import hashlib
 import json
 from datetime import date, timedelta
 
-from . import plan
+from . import coaching, plan
 
 VERSION = "multiweek-v2"
 BLOCKS = ("base", "threshold", "speed", "race")
@@ -43,7 +43,7 @@ def periodization(start, race_date=""):
     return "rebuild_base", weeks
 
 
-def _workouts(profile, phase, threshold_pace):
+def _legacy_workouts(profile, phase, threshold_pace):
     pace = threshold_pace or "current controlled threshold effort"
     items = [{"title": "Broken sub-threshold", "details": f"6–10 × 1 km or 4–6 × 6 min at {pace}; 60 s easy recovery."}]
     if profile == "800_mile":
@@ -55,6 +55,16 @@ def _workouts(profile, phase, threshold_pace):
     if phase == "race_specific":
         items.append({"title": "Race-specific sharpening", "details": "A small amount at goal-race rhythm with generous recovery."})
     return items[:3]
+
+
+def _workouts(profile, phase, threshold_pace, athlete_profile="balanced", prerequisites=None):
+    prerequisites = prerequisites or {}
+    return coaching.stimulus_slots(
+        profile, athlete_profile, phase, threshold_pace,
+        advanced=bool(prerequisites.get("advanced_history")),
+        controlled=bool(prerequisites.get("reliable_control")),
+        double_threshold_selected=bool(prerequisites.get("double_threshold_selected")),
+    )["workouts"]
 
 
 def adjust_week(week, readiness="fresh", pain=None, swap_impact=False):
@@ -118,7 +128,8 @@ def _days(value):
 def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), minutes_per_day=60,
           block="base", mode="self_coached", constraints="", weeks=4, settings=None, profile="general",
           trailing_4=None, trailing_12=None, threshold_minutes=0, speed_points=0, safe_speed_limit=0,
-          near_sprint_limit=0, threshold_pace="", injury_trend="", sources=PERMITTED_SOURCES):
+          near_sprint_limit=0, threshold_pace="", injury_trend="", sources=PERMITTED_SOURCES,
+          athlete_profile="balanced", prerequisites=None):
     """Return a versioned draft. It never writes to the athlete's plan."""
     try:
         start = plan.week_start(start)
@@ -177,12 +188,14 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
                        "phase": phase, "weeks_to_race": weeks_to_race, "baseline_4": trailing_4,
                        "baseline_12": trailing_12, "threshold_minutes": threshold_target,
                        "speed_points": round(speed_target, 1), "near_sprint_metres": round(sprint_target, 1),
-                       "workouts": _workouts(profile, phase, threshold_pace)})
+                       "workouts": _workouts(profile, phase, threshold_pace, athlete_profile, prerequisites),
+                       "methodology_version": coaching.VERSION})
         prior = target
     return {"version": VERSION, "goal": str(goal).strip()[:160], "race_date": race.isoformat() if race else "",
             "block": block, "mode": mode, "profile": profile, "available_days": list(days), "minutes_per_day": minutes,
             "constraints": constraint_text, "weeks": result, "notes": notes,
-            "sources": list(sources), "requires_approval": True, "can_accept": mode == "self_coached"}
+            "sources": list(sources), "athlete_profile": athlete_profile,
+            "requires_approval": True, "can_accept": mode == "self_coached", "automatic_plan_change": False}
 
 
 def history_anchors(db, user_id, start, races=None):
