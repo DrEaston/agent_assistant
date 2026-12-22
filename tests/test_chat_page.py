@@ -61,6 +61,15 @@ class ChatPageTests(unittest.TestCase):
         self.assertEqual(made.status_code, 303)
         return int(made.headers["location"].rsplit("/", 1)[1])
 
+    def test_transactional_reply_guidance_is_shared_by_ask_dieter_and_chat(self):
+        setup = chat.ChatSetup([], [])
+        for room in (False, True):
+            prompt = chat._system(setup, room=room)[0]["text"]
+            for expected in ("one short sentence", "repeat their",
+                             "exactly one concise question", "safety warnings",
+                             "explicitly ask for analysis"):
+                self.assertIn(expected, prompt)
+
     def test_a_conversation_is_kept_and_carries_on(self):
         me = self.browser(0)
         self.assertIn("No conversations yet", me.get("/chat").text)

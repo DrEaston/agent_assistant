@@ -26,6 +26,14 @@ class PaceScoringTests(unittest.TestCase):
                      "one phone screen"):
             self.assertIn(must, notes)
 
+    def test_studio_350_run_intake_is_a_short_acknowledgment_without_duplicate_questions(self):
+        from apps.trainer import connector
+        notes = connector.CHAT_NOTES
+        for must in ("transactional", "short sentence", "every supplied field", "at most one concise follow-up",
+                     "field he already supplied", "sharp, getting worse or changing how he runs"):
+            self.assertIn(must, notes)
+        self.assertIn("analysis or coaching", notes)
+
 
 if __name__ == "__main__":
     unittest.main()

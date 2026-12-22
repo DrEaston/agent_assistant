@@ -10,9 +10,11 @@ from database import get_current_user_id
 
 from . import activity_history, aerobic_history, clock, coach, injuries, labels, plan, race_result, recovery, routes, runpage, sessions, shoes, source_policy, speed, sprint_load, stimulus, strava
 
-CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools). Recovery check-ins: when you've asked how he's recovering
-(your first message in the conversation) and he answers, reply like a training partner: brief, warm, and ask one
-follow-up only if something sounds off (sore, a niggle, unusually tired), then save it with trainer_save_recovery.
+CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools). Run reflections and recovery check-ins are transactional
+unless he asks for analysis or coaching. Save every supplied field, then acknowledge only what was recorded in one
+short sentence (for example, "Logged — legs felt good, RPE 4."). Don't recap the run, invent a value, coach him
+without being asked, or ask about a field he already supplied. Ask at most one concise follow-up, and only when a
+material detail is missing or ambiguous or something sounds off (sore, a niggle, unusually tired).
 If he mentions pain that's sharp, getting worse or changing how he runs, say plainly that it's worth easing off and
 getting it looked at. Don't turn it into a form or ask for a number. trainer_run is one run (by run_id, or every run on a
 date: a race day often has a warm-up, the race and a cool-down), trainer_speed his speed picture over the weeks. Use
