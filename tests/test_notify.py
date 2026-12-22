@@ -69,6 +69,19 @@ class NotifyStoreTests(unittest.TestCase):
         self.assertEqual([item["key"] for item in self.store.for_you(1)], ["question:310"])
         self.assertEqual([item["key"] for item in self.store.to_push()], ["question:310"])
 
+    def test_studio_question_route_is_repaired_for_list_and_push(self):
+        self.store.post(1, "studio", "studio-q:152", "Choose a budget", url="/apps/issues/355",
+                        kind="question", push=True)
+        expected = "/apps/issues/questions?first=152"
+        self.assertEqual(self.store.for_you(1)[0]["url"], expected)
+        self.assertEqual(self.store.to_push()[0]["url"], expected)
+
+        conn = self.db.connect()
+        conn.execute("UPDATE dieter_notifications SET url = '/apps/issues/355' WHERE key = 'studio-q:152'")
+        self.db._commit()
+        self.assertEqual(self.store.for_you(1)[0]["url"], expected)
+        self.assertEqual(self.store.to_push()[0]["url"], expected)
+
     def test_direct_notes_and_explicit_reminders_stay_actionable(self):
         self.store.post(1, "assistant", "note:status", "The installer needs Enter", kind="note", push=True)
         self.store.post(1, "assistant", "note:choice", "Choose one", kind="note", push=True,

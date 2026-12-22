@@ -89,6 +89,31 @@ class DecisionCardTests(unittest.TestCase):
         self.store.add_note(self.report_id, note)
         self.assertEqual(self.store.report(self.report_id)["history"][-1]["summary"], note)
 
+    def test_question_notification_opens_answer_card_not_reference_destination(self):
+        notify = mock.Mock()
+        question = self.store.ask(
+            self.report_id, "Choose a budget", context="Review the report before deciding.",
+            destination_url="/apps/issues/355")
+        with mock.patch.object(routes, "_notify", return_value=notify):
+            routes.post_question(question, user_id=1)
+
+        posted = notify.post.call_args
+        self.assertEqual(posted.kwargs["url"], f"/apps/issues/questions?first={question['id']}")
+        page = self.client.get(f"/apps/issues/questions?first={question['id']}")
+        self.assertIn('href="/apps/issues/355"', page.text)
+        self.assertIn("Choose a budget", page.text)
+
+    def test_completed_deep_link_explains_that_no_action_is_needed(self):
+        question = self.store.ask(self.report_id, "Choose a budget", options=["Small", "Large"])
+        self.store.answer(question["id"], "Small")
+        self.store.ask(self.report_id, "A different open question")
+
+        page = self.client.get(f"/apps/issues/questions?first={question['id']}")
+        self.assertIn("No action is needed for this question", page.text)
+        self.assertIn("It was answered: Small", page.text)
+        self.assertNotIn("Question 1 of", page.text)
+        self.assertNotIn("A different open question", page.text)
+
 
 if __name__ == "__main__":
     unittest.main()
