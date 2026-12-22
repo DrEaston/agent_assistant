@@ -29,6 +29,22 @@ class RecipeParsingTests(unittest.TestCase):
         self.assertIn("&lt;covered&gt;", str(steps[1]["html"]))  # recipe text is escaped
         self.assertIn("<strong>5 min</strong>", str(steps[1]["html"]))
 
+    def test_tip_block_is_expandable_and_not_numbered_as_steps(self):
+        instructions = (
+            "Tips for fluffy, tender rolls:\n"
+            "- Weigh the flour for consistent results.\n"
+            "- Let the dough become soft and tacky.\n\n"
+            "1. Mix the dough.\n2. Shape and bake the rolls."
+        )
+        meal = {"id": 7, "display_title": "Rolls", "display_instructions_text": instructions}
+        html = pages.recipe_page(meal=meal, sections=[]).body.decode()
+
+        self.assertIn("<summary>Tips for fluffy, tender rolls</summary>", html)
+        self.assertNotIn("<details class=\"card\" aria-label=\"Tips for fluffy, tender rolls\" open", html)
+        self.assertEqual([step["text"] for step in pages.steps(instructions)],
+                         ["Mix the dough.", "Shape and bake the rolls."])
+        self.assertIn("2 steps", html)
+
     def test_chips_only_for_common_kinds(self):
         rows = pages.library_rows([
             {"id": 1, "display_title": "Chicken bowls"}, {"id": 2, "display_title": "Chicken soup"},

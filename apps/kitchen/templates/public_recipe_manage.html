@@ -68,7 +68,8 @@
     <h2>Ingredients</h2>
     <ul class="recipe-steps-list">{% for line in preview.ingredients.splitlines() if line.strip() %}<li>{{ line }}</li>{% endfor %}</ul>
     <h2>Steps</h2>
-    <ol class="recipe-steps-list">{% for line in preview.instructions.splitlines() if line.strip() %}<li>{{ line }}</li>{% endfor %}</ol>
+    {% if recipe_tips.tips %}<details><summary>{{ recipe_tips.tip_title }}</summary><ul>{% for tip in recipe_tips.tips %}<li>{{ tip }}</li>{% endfor %}</ul></details>{% endif %}
+    <ol class="recipe-steps-list">{% for line in recipe_tips.steps %}<li>{{ line }}</li>{% endfor %}</ol>
   </section>
 
   <section class="card stack gap-above" aria-labelledby="publish-title">

@@ -61,6 +61,7 @@ from apps.kitchen.friends import FriendsError, KitchenFriends
 from apps.kitchen.bakes import BakeError, BakePosts
 from apps.kitchen.community import CommunityConflict, CommunityError, RecipeCommunity
 from apps.kitchen.public_sharing import PublicRecipeShares, shared_recipe_pdf
+from apps.kitchen.recipe_content import parse_instructions
 from core.media.store import Invalid as MediaInvalid, inspect_recipe_photo
 from apps.kitchen.taste import TasteStore
 from apps.launcher import today as today_page
@@ -7424,6 +7425,7 @@ def recipe_meal_detail_page(request: Request, meal_id: int):
         lineage["source_url"] = shares.source_url(lineage["parent_id"])
     context = recipe_app_page_context(request, recipe_app, {
         "meal": meal,
+        "recipe_tips": parse_instructions(meal.get("display_instructions_text")),
         "ingredient_sections": ingredient_sections,
         "sectioned_ingredient_values": {
             section["key"]: "\n".join(section["items"])

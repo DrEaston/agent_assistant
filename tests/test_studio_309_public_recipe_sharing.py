@@ -14,7 +14,7 @@ from PIL import Image
 from apps.kitchen.bakes import BakePosts
 from apps.kitchen.cookbooks import CookbookStore
 from apps.kitchen.community import RecipeCommunity
-from apps.kitchen.public_sharing import PublicRecipeShares
+from apps.kitchen.public_sharing import PublicRecipeShares, SharedRecipe, shared_recipe_pdf
 from core.media.store import Blobs, MediaStore
 from database import Database, reset_current_user_id, set_current_user_id
 from fastapi.testclient import TestClient
@@ -194,6 +194,30 @@ class Studio309PublicRecipeSharingTests(unittest.TestCase):
         self.assertNotIn('class="dock', page.text)
         self.assertNotIn("Ask Deeter", page.text)
         self.assertNotIn("public-share/revoke", page.text)
+
+    def test_shared_page_and_pdf_keep_tips_out_of_numbered_steps(self):
+        import api
+
+        instructions = (
+            "Tips for fluffy, tender rolls:\n- Weigh the flour.\n- Use ripe starter.\n\n"
+            "1. Mix the dough.\n2. Bake the rolls."
+        )
+        with AsUser(self.owner):
+            self.db.update_recipe_complete_meal_edits(self.recipe_id, instructions_text=instructions)
+            token = self.shares.publish(self.recipe_id, "Synthetic Baker")
+        client = TestClient(api.app, follow_redirects=False)
+        with patch.object(api, "db", self.db):
+            page = client.get(f"/recipes/shared/{token}")
+        self.assertIn("<summary>Tips for fluffy, tender rolls</summary>", page.text)
+        self.assertNotIn("<li>Tips for fluffy, tender rolls:</li>", page.text)
+
+        recipe = SharedRecipe("Rolls", "Flour", instructions, "", "", "", "")
+        document = fitz.open(stream=shared_recipe_pdf(recipe), filetype="pdf")
+        text = "\n".join(page.get_text() for page in document)
+        document.close()
+        self.assertIn("Tips for fluffy, tender rolls", text)
+        self.assertIn("1. Mix the dough.", text)
+        self.assertNotIn("1. Tips for fluffy, tender rolls:", text)
 
     def test_public_page_escapes_hostile_snapshot_text_and_does_not_write(self):
         import api
