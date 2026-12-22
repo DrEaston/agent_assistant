@@ -34,7 +34,7 @@ class RecipeParsingTests(unittest.TestCase):
             "Tips for fluffy, tender rolls:\n"
             "- Weigh the flour for consistent results.\n"
             "- Let the dough become soft and tacky.\n\n"
-            "1. Mix the dough.\n2. Shape and bake the rolls."
+            "Directions:\n1. Mix the dough.\n2. Shape and bake the rolls."
         )
         meal = {"id": 7, "display_title": "Rolls", "display_instructions_text": instructions}
         html = pages.recipe_page(meal=meal, sections=[]).body.decode()
@@ -44,6 +44,7 @@ class RecipeParsingTests(unittest.TestCase):
         self.assertEqual([step["text"] for step in pages.steps(instructions)],
                          ["Mix the dough.", "Shape and bake the rolls."])
         self.assertIn("2 steps", html)
+        self.assertNotIn(">Directions:</span>", html)
 
     def test_chips_only_for_common_kinds(self):
         rows = pages.library_rows([

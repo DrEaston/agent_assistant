@@ -7,6 +7,7 @@ import re
 TIP_HEADING = re.compile(r"^tips\s+for\s+(.+?):\s*$", re.I)
 LIST_ITEM = re.compile(r"^\s*[-*\u2022]\s+")
 NUMBERED_STEP = re.compile(r"^\s*(?:step\s*)?\d+\s*[.):-]\s+", re.I)
+METHOD_HEADING = re.compile(r"^(?:directions|instructions|method):\s*$", re.I)
 
 
 @dataclass(frozen=True)
@@ -40,7 +41,11 @@ def parse_instructions(value):
     if not tips:
         return RecipeInstructions(tuple(line.strip() for line in lines if line.strip()))
 
-    remaining = lines[:heading_at] + lines[cursor:]
+    after_tips = lines[cursor:]
+    first_content = next((index for index, line in enumerate(after_tips) if line.strip()), None)
+    if first_content is not None and METHOD_HEADING.match(after_tips[first_content].strip()):
+        after_tips.pop(first_content)
+    remaining = lines[:heading_at] + after_tips
     return RecipeInstructions(
         tuple(line.strip() for line in remaining if line.strip()),
         tip_title=f"Tips for {heading.group(1).strip()}",
