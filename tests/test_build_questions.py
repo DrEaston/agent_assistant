@@ -13,7 +13,21 @@ class StuckQuestionTests(unittest.TestCase):
             {"question": "Where should I start?", "options": ["All", "Reports first", " "], "recommended": "All",
              "context": "It's big."})
         self.assertEqual(ask, {"question": "Where should I start?", "options": ["All", "Reports first"],
-                               "recommended": "All", "context": "It's big."})
+                               "recommended": "All", "context": "It's big.", "action_label": "",
+                               "destination_url": "", "what_you_need_to_do": [], "review_links": [],
+                               "recommended_why": "", "needs_upload": False})
+
+    def test_external_action_details_survive_the_build_reply(self):
+        ask = chat_routes.stuck_question({}, "", {
+            "question": "Have you signed in?", "options": ["I have signed in", "Wait for reset"],
+            "recommended": "I have signed in", "context": "The worker needs the existing subscription.",
+            "action_label": "I have signed in", "destination_url": "/apps/issues/questions",
+            "what_you_need_to_do": ["On the laptop, open PowerShell.", "Run the sign-in command, then confirm it succeeds."],
+            "review_links": [{"label": "Provider help", "url": "https://example.com/help"}],
+            "recommended_why": "This unblocks the worker without API billing.", "needs_upload": True})
+        self.assertEqual(ask["action_label"], "I have signed in")
+        self.assertEqual(len(ask["what_you_need_to_do"]), 2)
+        self.assertTrue(ask["needs_upload"])
 
     def test_a_recommendation_that_isnt_an_option_is_dropped(self):
         ask = chat_routes.stuck_question({}, "", {"question": "Which?", "options": ["A", "B"], "recommended": "C"})
@@ -53,7 +67,9 @@ class AskFromReplyTests(unittest.TestCase):
         q = chat_routes._ask_from_report_reply(self.build(), "Where should I start?",
                                                {"question": "Where should I start?", "options": ["A", "B"]})
         self.assertEqual(q["id"], 9)
-        self.store.ask.assert_called_once_with(74, "Where should I start?", ["A", "B"], "", "", "claude")
+        self.store.ask.assert_called_once_with(
+            74, "Where should I start?", ["A", "B"], "", "", "claude", action_label="",
+            destination_url="", what_you_need_to_do=[], review_links=[], recommended_why="", needs_upload=False)
         self.issues.post_question.assert_called_once_with(self.store.ask.return_value, 1)
 
     def test_the_same_open_question_isnt_asked_twice(self):

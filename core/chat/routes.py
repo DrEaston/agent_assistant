@@ -529,9 +529,25 @@ def stuck_question(build, reply, question):
         options = question.get("options") if isinstance(question.get("options"), list) else []
         options = [str(o).strip()[:200] for o in options if str(o).strip()][:4]
         recommended = str(question.get("recommended") or "").strip()[:200]
+        steps = question.get("what_you_need_to_do")
+        steps = [str(step).strip()[:240] for step in steps if str(step).strip()][:6] \
+            if isinstance(steps, list) else []
+        links = []
+        if isinstance(question.get("review_links"), list):
+            for link in question["review_links"][:6]:
+                if isinstance(link, dict):
+                    label = str(link.get("label") or "").strip()[:120]
+                    url = str(link.get("url") or "").strip()[:500]
+                    if label and (url.startswith("/") or url.startswith("https://") or url.startswith("http://")):
+                        links.append({"label": label, "url": url})
         return {"question": str(question["question"]).strip()[:600], "options": options,
                 "recommended": recommended if recommended in options else "",
-                "context": str(question.get("context") or "").strip()[:1000]}
+                "context": str(question.get("context") or "").strip()[:1000],
+                "action_label": str(question.get("action_label") or "").strip()[:120],
+                "destination_url": str(question.get("destination_url") or "").strip()[:500],
+                "what_you_need_to_do": steps, "review_links": links,
+                "recommended_why": str(question.get("recommended_why") or "").strip()[:500],
+                "needs_upload": bool(question.get("needs_upload"))}
     if build.get("pull_request") or build.get("nothing_built"):
         return None
     asked = [q.strip() for q in QUESTION_LINE.findall(str(reply or "")) if len(q.strip()) > 8]
@@ -557,7 +573,12 @@ def _ask_from_report_reply(build, reply, question):
             if any(q["open"] and q["question"] == ask["question"] for q in store.questions(build["report_id"])):
                 return None
             q = store.ask(build["report_id"], ask["question"], ask["options"], ask["recommended"], ask["context"],
-                          "claude")
+                          "claude", action_label=ask.get("action_label", ""),
+                          destination_url=ask.get("destination_url", ""),
+                          what_you_need_to_do=ask.get("what_you_need_to_do", ()),
+                          review_links=ask.get("review_links", ()),
+                          recommended_why=ask.get("recommended_why", ""),
+                          needs_upload=ask.get("needs_upload", False))
             issues_routes.post_question(q, build["user_id"])
             return q
         finally:

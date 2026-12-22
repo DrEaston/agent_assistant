@@ -907,7 +907,7 @@ class StudioStore:
     def ask(self, report_id, question, options=(), recommended="", context="", asked_by="",
             action_label="", destination_url="", what_you_need_to_do=(), review_links=(),
             recommended_why="", needs_upload=False):
-        """An assistant needs him to decide something: the question is saved on the report, which waits on him."""
+        """Save a decision or external task on its report, which waits until he answers or explicitly defers it."""
         report = self.report(report_id)
         if not report:
             raise Invalid(f"There's no report {report_id}.")
@@ -922,6 +922,12 @@ class StudioStore:
         if destination_url and not destination_url.startswith("/"):
             raise Invalid("destination_url should be a page inside Dieter, beginning with /.")
         steps = [s for s in (_clean(s, 240) for s in (what_you_need_to_do or [])) if s][:6]
+        if steps:
+            if not context or not action_label or len(options) < 2 or not recommended_why:
+                raise Invalid("An external task needs why it is needed, an action label, at least two completion "
+                              "choices, steps, and why the recommendation is best.")
+            if len(steps) < 2:
+                raise Invalid("An external task needs numbered steps that name where to do it and how to confirm it.")
         links = []
         for link in review_links or []:
             if not isinstance(link, dict):

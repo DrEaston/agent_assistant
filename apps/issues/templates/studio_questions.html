@@ -40,7 +40,10 @@
     </div></div>
     {% endif %}
     {% if card.steps %}
-    <div class="card"><strong>Steps for you</strong><ol>{% for step in card.steps %}<li>{{ step }}</li>{% endfor %}</ol></div>
+    <div class="card"><strong>External task — do this outside Deeter</strong>
+      <p class="small muted">Deeter cannot perform this task. Follow these steps on the device or site named below, then record what happened.</p>
+      <ol>{% for step in card.steps %}<li>{{ step }}</li>{% endfor %}</ol>
+    </div>
     {% endif %}
     {% if card.recent_history %}
     <details><summary>Recent report context</summary><div class="stack gap-above">
@@ -90,6 +93,7 @@
         {{ option }}{% if option == card.recommended %} (recommended){% endif %}
       </button>
       {% endfor %}
+      {% if card.steps %}<p class="small muted">These buttons only record your answer. They do not run the external task.</p>{% endif %}
       <div class="field">
         <label for="answer-text">{{ "Or say it your way" if card.options else "Your answer" }}</label>
         <textarea class="short" id="answer-text" name="text" maxlength="2000"></textarea>

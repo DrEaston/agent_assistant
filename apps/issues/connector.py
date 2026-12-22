@@ -641,10 +641,13 @@ def tools():
                            "description": "Optional: 2-4 short answers he can tap."},
                   recommended={"type": "string", "description": "Optional: the option you'd pick, word for word."},
                   context={"type": "string", "description": "Optional: one or two sentences he needs to decide."},
-                  action_label={"type": "string", "description": "Optional: the one action shown in For you."},
+                  action_label={"type": "string", "description": "For an external task, the completion action shown "
+                                      "in For you, such as 'I have signed in'. It records completion; it does not run the task."},
                   destination_url={"type": "string", "description": "Optional Dieter page opened for that action."},
                   what_you_need_to_do={"type": "array", "items": {"type": "string"},
-                                           "description": "1-6 plain-English steps for an external action."},
+                                           "description": "For an external task, 2-6 numbered plain-English steps: "
+                                           "name the device/location, exact command or trustworthy link, and how to verify completion. "
+                                           "Also give a completion option and an explicit defer/wait option; never imply a tap runs the task."},
                   review_links={"type": "array", "items": {"type": "object", "properties": {
                       "label": {"type": "string"}, "url": {"type": "string"}}, "required": ["label", "url"]},
                                 "description": "Direct PR, document, preview, image, or setup links."},
