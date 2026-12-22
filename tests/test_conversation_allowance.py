@@ -5,6 +5,7 @@ import threading
 import unittest
 
 from core.conversation import AllowanceDenied, IncludedAllowance
+from core.conversation.included_provider import IncludedProvider, MODEL
 from database import Database
 
 
@@ -127,6 +128,30 @@ class IncludedAllowanceTests(unittest.TestCase):
         for thread in threads:
             thread.join()
         self.assertCountEqual(["reserved", "denied"], outcomes)
+
+    def test_calendar_period_resets_turn_and_money_caps(self):
+        service = self.allowance(per_user_units=20, aggregate_units=100, max_turn_units=10,
+                                 max_turns_per_user=2, period_start=lambda now: 0 if now < 2000 else 2000)
+        for index in range(2):
+            service.reserve(f"old-{index}", 1, "kitchen.assistance", input_chars=10,
+                            requested_output_units=10)
+            service.reconcile(f"old-{index}", 10)
+        with self.assertRaisesRegex(AllowanceDenied, "turn allowance"):
+            service.reserve("blocked", 1, "kitchen.assistance", input_chars=10,
+                            requested_output_units=1)
+        self.now[0] = 2000
+        service.reserve("new-period", 1, "kitchen.assistance", input_chars=10,
+                        requested_output_units=10)
+
+    def test_approved_pilot_policy_has_exact_hard_limits(self):
+        provider = IncludedProvider(self.db, client_factory=lambda: None, clock=lambda: self.now[0])
+        policy = provider.allowance
+        self.assertEqual({"kitchen.assistance", "trainer.assistance"}, policy.allowed_capabilities)
+        self.assertEqual((MODEL,), policy.approved_models["kitchen.assistance"])
+        self.assertEqual(50, policy.max_turns_per_user)
+        self.assertEqual(50_000, policy.per_user_units)
+        self.assertEqual(1_000_000, policy.aggregate_units)
+        self.assertEqual(4_000, policy.max_input_chars)
 
 
 if __name__ == "__main__":

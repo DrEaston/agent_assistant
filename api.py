@@ -580,7 +580,7 @@ chat_routes.configure(db, _chat_page_answer, allowed=_chat_page_allowed,
                       private=lambda unlock: memory_connector.store().is_unlocked(unlock), after=_chat_page_logged,
                       post_ready=_chat_build_ready)
 from apps.assistant.repos import Repos  # noqa: E402
-from core.conversation import CompanionBroker  # noqa: E402
+from core.conversation import CompanionBroker, IncludedProvider  # noqa: E402
 
 
 def _conversation_companion_identity(authorization):
@@ -592,6 +592,7 @@ def _conversation_companion_identity(authorization):
 
 
 chat_routes.configure_conversation_companion(CompanionBroker(), _conversation_companion_identity)
+chat_routes.configure_included_provider(IncludedProvider(db))
 app.include_router(chat_routes.router)
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",

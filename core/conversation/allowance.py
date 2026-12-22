@@ -50,7 +50,8 @@ class IncludedAllowance:
     def __init__(self, db, *, enabled=False, allowed_capabilities=(), per_user_units=0,
                  aggregate_units=0, max_turn_units=0, max_input_chars=4000,
                  max_output_units=1000, requests_per_window=0, window_seconds=3600,
-                 max_concurrent=1, approved_models=None, clock=time.time):
+                 max_concurrent=1, approved_models=None, period_seconds=0,
+                 max_turns_per_user=0, period_start=None, clock=time.time):
         self.db = db
         self.enabled = bool(enabled)
         self.allowed_capabilities = frozenset(str(item) for item in allowed_capabilities)
@@ -64,6 +65,9 @@ class IncludedAllowance:
         self.max_concurrent = max(1, int(max_concurrent))
         self.approved_models = {str(scope): tuple(str(model) for model in models)
                                 for scope, models in (approved_models or {}).items()}
+        self.period_seconds = max(0, int(period_seconds))
+        self.max_turns_per_user = max(0, int(max_turns_per_user))
+        self.period_start = period_start
         self.clock = clock
         self._lock = threading.RLock()
 
@@ -107,6 +111,8 @@ class IncludedAllowance:
                     return self._reservation(existing)
                 raise AllowanceDenied("That included-credit request conflicts with an earlier request.")
             since = now - self.window_seconds
+            period_start = (float(self.period_start(now)) if self.period_start else
+                            now - (now % self.period_seconds) if self.period_seconds else 0)
             recent = conn.execute(
                 "SELECT COUNT(*) FROM conversation_allowance_reservations WHERE user_id=? AND created_at>=?",
                 (int(user_id), since),
@@ -117,10 +123,18 @@ class IncludedAllowance:
             ).fetchone()[0]
             if self.requests_per_window <= 0 or recent >= self.requests_per_window:
                 raise AllowanceDenied("The included-credit rate limit has been reached.")
+            turns = conn.execute(
+                "SELECT COUNT(*) FROM conversation_allowance_reservations WHERE user_id=? AND created_at>=?",
+                (int(user_id), period_start),
+            ).fetchone()[0]
+            if self.max_turns_per_user and turns >= self.max_turns_per_user:
+                raise AllowanceDenied("The included turn allowance has been exhausted.")
             if active >= self.max_concurrent:
                 raise AllowanceDenied("An included-credit response is already in progress.")
-            user_total = self._total(conn, "WHERE user_id=?", (int(user_id),))
-            aggregate_total = self._total(conn)
+            period_where = "created_at>=?"
+            user_total = self._total(conn, f"WHERE user_id=? AND {period_where}",
+                                     (int(user_id), period_start))
+            aggregate_total = self._total(conn, f"WHERE {period_where}", (period_start,))
             if user_total + units > self.per_user_units or aggregate_total + units > self.aggregate_units:
                 raise AllowanceDenied("The included API allowance has been exhausted.")
             conn.execute(
