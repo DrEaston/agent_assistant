@@ -16,7 +16,7 @@ from urllib.parse import quote
 from typing import List
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from core import ui
 from core.reviews import Invalid as ReviewInvalid, ReviewStore
@@ -374,6 +374,7 @@ def studio_questions(request: Request, skip: str = "", first: int = 0, answered:
     fresh = [q for q in waiting if q["id"] not in skipped]
     card = fresh[0] if fresh else None
     if card:
+        from .conversation import provider_statuses
         from core.preview_links import question_preview
 
         report = store().report(card["report_id"])
@@ -390,13 +391,61 @@ def studio_questions(request: Request, skip: str = "", first: int = 0, answered:
                           "url": f"https://github.com/DrEaston/agent_assistant/pull/{number}"})
         unique = {link["url"]: link for link in links}
         card = dict(card, preview=preview, review_links=list(unique.values()),
-                    recent_history=report.get("history", [])[-3:], merge_numbers=_held_merge_numbers(card["question"]))
+                    recent_history=report.get("history", [])[-3:], merge_numbers=_held_merge_numbers(card["question"]),
+                    conversation_providers=provider_statuses())
     for_you = _for_you(request) if not card and not skipped else []
     return render("studio_questions.html", request, card=card, position=len(waiting) - len(fresh) + 1,
                   total=len(waiting), skip=",".join(str(n) for n in skipped), skipped=len(waiting) - len(fresh),
                   answered=answered, projects=_project_questions(_user_id()),
                   ready=store().report(ready) if ready else None, began=bool(began),
                   next_item=for_you[0] if for_you else None)
+
+
+def _conversation_error(exc):
+    state = getattr(exc.state, "value", exc.state)
+    return JSONResponse({"ok": False, "state": state, "reason": exc.reason}, status_code=409)
+
+
+@router.post(BASE + "/questions/{question_id}/conversation/open")
+def studio_conversation_open(request: Request, question_id: int):
+    """Open a local bounded conversation and return a deterministic explanation only."""
+    admin(request)
+    from core.conversation import ConversationError
+    from .conversation import service
+
+    question = store().question(question_id)
+    if not question or not question.get("open"):
+        raise HTTPException(status_code=404, detail="Question not found")
+    try:
+        conversation = service.open(str(_user_id()), "issues", str(question_id), "codex")
+        explanation = service.explain(conversation.id, str(_user_id()), "issues")
+        return {"ok": True, "conversation_id": conversation.id, "explanation": explanation,
+                "state": "ready", "provider": "codex"}
+    except ConversationError as exc:
+        return _conversation_error(exc)
+
+
+@router.post(BASE + "/questions/{question_id}/conversation")
+async def studio_conversation_send(request: Request, question_id: int):
+    """Explicit Send is the only Studio surface that may ask the read-only service for inference."""
+    admin(request)
+    from core.conversation import ConversationError
+    from .conversation import service
+
+    body = await request.json()
+    conversation_id = str(body.get("conversation_id") or "")
+    provider = str(body.get("provider") or "codex")
+    try:
+        service.switch_provider(conversation_id, str(_user_id()), "issues", provider)
+        reply = service.send(conversation_id, str(_user_id()), "issues", str(body.get("text") or ""),
+                             retry=bool(body.get("retry")))
+        return {"ok": True, "state": reply.state.value, "text": reply.text,
+                "provider": reply.actual_provider, "model": reply.actual_model,
+                "billing": reply.billing_status, "evidence": reply.billing_evidence,
+                "input_units": reply.input_units, "output_units": reply.output_units,
+                "latency_ms": reply.latency_ms}
+    except ConversationError as exc:
+        return _conversation_error(exc)
 
 
 @router.post(BASE + "/questions/{question_id}/answer")
