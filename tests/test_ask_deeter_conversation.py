@@ -172,6 +172,26 @@ class AskDeeterConversationTests(unittest.TestCase):
         saved = client.get(f"/ask/api/threads/{thread}").json()["thread"]
         self.assertEqual("general.ask", saved["capability"])
 
+    def test_denied_included_task_is_not_saved_to_thread_history(self):
+        class Pilot:
+            available = True
+            def status(self, user_id):
+                return {"remaining_turns": 50, "remaining_units": 50000, "reset_at": 1800000000}
+            def admit(self, thread, history, text):
+                raise AllowanceDenied("Kitchen or Trainer only")
+
+        with mock.patch.object(routes, "_ask_included", Pilot()):
+            client = self.browser()
+            self.db.connect().execute("UPDATE users SET role='admin' WHERE id=?", (self.users[0],))
+            self.db.connect().commit()
+            thread = self.new_thread(client, "kitchen")
+            chosen = client.post(f"/ask/api/threads/{thread}/route",
+                                 json={"provider": "included", "model": "gpt-6-luna"})
+            self.assertEqual(200, chosen.status_code)
+            denied = client.post(f"/ask/api/threads/{thread}/send", json={"text": "Write software"})
+            self.assertEqual(409, denied.status_code)
+            self.assertEqual([], client.get(f"/ask/api/threads/{thread}").json()["messages"])
+
     def test_dock_issues_server_grant_instead_of_browser_source_label(self):
         dock = (routes.Path(__file__).parents[1] / "core" / "shell" / "dock.html").read_text(encoding="utf-8")
         self.assertIn("ask_context_grant(here, page_url)", dock)

@@ -342,6 +342,11 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         if not selected or not selected["available"] or not thread["model"]:
             return JSONResponse({"error": (selected or {}).get("reason", "Choose an available provider first."),
                                  "state": "unavailable"}, status_code=409)
+        if thread["provider"] == "included" and _ask_included is not None:
+            if not _included_owner() or not _authorized_included_thread(thread):
+                raise AllowanceDenied("This conversation is not authorized for included credits.")
+            if hasattr(_ask_included, "admit"):
+                _ask_included.admit(thread, threads.messages(thread_id), text)
         threads.add(thread_id, "user", text)
         threads.set_status(thread_id, "pending")
         before = threads.get(thread_id)["version"]

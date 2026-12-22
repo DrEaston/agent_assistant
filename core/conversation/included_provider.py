@@ -23,7 +23,8 @@ TASK_TERMS = {
     "trainer.assistance": re.compile(r"\b(workout|training|trainer|run|running|race|exercise|recovery|pace|mile|fitness|strength|cardio)\w*\b", re.I),
 }
 NON_CONSUMER_TASK = re.compile(
-    r"\b(code|coding|software|developer|development|studio|build|deploy|pull request|repository|debug|programming|website|database)\w*\b",
+    r"\b(code|coding|software|developer|development|studio|build|deploy|pull request|repository|debug|programming|"
+    r"website|database|script|python|javascript|typescript|html|css|sql|api|application|automation|computer program)\w*\b",
     re.IGNORECASE,
 )
 INPUT_TOKEN_LIMIT = 4_000
@@ -62,9 +63,7 @@ class IncludedProvider:
     def answer(self, user_id, thread, history, authorized_context=""):
         capability = str(thread.get("capability") or "")
         latest = str((history[-1] if history else {}).get("text") or "")
-        if (capability not in TASK_TERMS or NON_CONSUMER_TASK.search(latest)
-                or not TASK_TERMS[capability].search(latest)):
-            raise AllowanceDenied("Included credits can only answer a clearly Kitchen or Trainer request.")
+        self.admit(thread, history[:-1], latest)
         text = "\n".join(str(item.get("text") or "") for item in history)
         input_bytes = len(text.encode("utf-8"))
         if input_bytes > INPUT_TOKEN_LIMIT:
@@ -96,6 +95,16 @@ class IncludedProvider:
         except Exception:
             self.allowance.reconcile(reservation_id, outcome="failed")
             raise
+
+    @staticmethod
+    def admit(thread, history, text):
+        """Fail closed before saving a message or reserving any paid allowance."""
+        capability = str(thread.get("capability") or "")
+        text = str(text or "")
+        continuing = any(item.get("role") == "assistant" for item in history[-4:])
+        if (capability not in TASK_TERMS or NON_CONSUMER_TASK.search(text)
+                or (not continuing and not TASK_TERMS[capability].search(text))):
+            raise AllowanceDenied("Included credits can only answer a clearly Kitchen or Trainer request.")
 
     def status(self, user_id):
         return self.allowance.status(user_id)

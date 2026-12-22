@@ -199,10 +199,20 @@ class IncludedAllowanceTests(unittest.TestCase):
 
     def test_mixed_and_relabelled_tasks_fail_before_any_paid_call(self):
         provider = IncludedProvider(self.db, client_factory=lambda: self.fail("provider must not run"))
-        for prompt in ("Write software for my recipe collection", "Explain quantum mechanics"):
+        for prompt in ("Write software for my recipe collection",
+                       "Create a Python script that organizes my recipes",
+                       "Explain quantum mechanics"):
             with self.subTest(prompt=prompt), self.assertRaises(AllowanceDenied):
                 provider.answer(1, {"capability": "kitchen.assistance"},
                                 [{"role": "user", "text": prompt}], "Kitchen page")
+
+    def test_bounded_follow_up_is_allowed_but_development_follow_up_is_not(self):
+        thread = {"capability": "trainer.assistance"}
+        history = [{"role": "user", "text": "Help with my running pace"},
+                   {"role": "assistant", "text": "Start a little slower."}]
+        IncludedProvider.admit(thread, history, "How much slower?")
+        with self.assertRaises(AllowanceDenied):
+            IncludedProvider.admit(thread, history, "Now write software for it")
 
 
 if __name__ == "__main__":
