@@ -1,0 +1,127 @@
+"""Studio #355 Phase 1: shared Ask Deeter view and bounded, owner-bound threads."""
+
+import secrets
+import unittest
+import uuid
+import warnings
+from datetime import datetime, timedelta
+from unittest import mock
+
+from fastapi.testclient import TestClient
+
+from core.chat import routes
+from core.conversation import ThreadStore
+from database import reset_current_user_id, set_current_user_id
+
+
+class AskDeeterConversationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import api
+        cls.api, cls.db = api, api.db
+
+    def setUp(self):
+        self.users = []
+        for label in ("owner", "other"):
+            user_id = self.db.create_user(f"ask-{label}-{uuid.uuid4().hex[:8]}@example.com", label, "x", "member")
+            self.db.connect().execute("UPDATE users SET status='active' WHERE id=?", (user_id,))
+            self.db.connect().commit()
+            self.users.append(user_id)
+        self.calls = []
+        self.provider = ({"id": "fake", "label": "Deterministic test", "models": ("fake-1",),
+                          "available": True, "reason": ""},)
+
+        def answer(thread, history, text):
+            self.calls.append((dict(thread), list(history), text))
+            return {"text": "A **bounded** answer with `code` and [help](https://example.com).",
+                    "provider": "fake", "model": "fake-1"}
+
+        providers = mock.patch.object(routes, "ASK_PROVIDERS", self.provider)
+        adapter = mock.patch.object(routes, "_ask_answer", answer)
+        providers.start(); adapter.start()
+        self.addCleanup(providers.stop); self.addCleanup(adapter.stop)
+
+    def browser(self, who=0):
+        client = TestClient(self.api.app)
+        session = secrets.token_urlsafe(16)
+        self.db.create_session(self.users[who], self.api.hash_session_token(session),
+                               (datetime.utcnow() + timedelta(days=1)).isoformat())
+        client.cookies.set(self.api.SESSION_COOKIE_NAME, session)
+        return client
+
+    def new_thread(self, client, source="studio"):
+        made = client.post("/ask/api/threads", json={"source": source, "source_path": "/apps/issues"})
+        self.assertEqual(200, made.status_code, made.text)
+        return made.json()["id"]
+
+    def choose_fake(self, client, thread):
+        chosen = client.post(f"/ask/api/threads/{thread}/route", json={"provider": "fake", "model": "fake-1"})
+        self.assertEqual(200, chosen.status_code, chosen.text)
+
+    def test_open_list_model_choice_and_status_make_no_provider_request(self):
+        client = self.browser()
+        page = client.get("/ask?source=studio")
+        self.assertEqual(200, page.status_code)
+        for text in ("Ask Deeter", "Conversation history", "No provider request is made until you send"):
+            self.assertIn(text, page.text)
+        thread = self.new_thread(client)
+        self.choose_fake(client, thread)
+        self.assertEqual([], self.calls)
+        self.assertEqual(200, client.get(f"/ask/api/threads/{thread}").status_code)
+        self.assertEqual([], self.calls)
+
+    def test_send_is_the_only_provider_operation_and_records_actual_route(self):
+        client = self.browser()
+        thread = self.new_thread(client)
+        self.choose_fake(client, thread)
+        sent = client.post(f"/ask/api/threads/{thread}/send", json={"text": "Show me code"})
+        self.assertEqual(200, sent.status_code, sent.text)
+        self.assertEqual("fake-1", sent.json()["metadata"]["model"])
+        self.assertEqual(1, len(self.calls))
+        saved = client.get(f"/ask/api/threads/{thread}").json()["messages"]
+        self.assertEqual(["user", "assistant"], [item["role"] for item in saved])
+        page = client.get(f"/ask?thread={thread}").text
+        self.assertIn("Show me code", page)
+        self.assertIn("fake-1", page)
+
+    def test_threads_are_owner_bound_and_forged_models_fail_closed(self):
+        owner, other = self.browser(0), self.browser(1)
+        thread = self.new_thread(owner, "kitchen")
+        self.assertEqual(404, other.get(f"/ask/api/threads/{thread}").status_code)
+        forged = owner.post(f"/ask/api/threads/{thread}/route", json={"provider": "fake", "model": "expensive-id"})
+        self.assertEqual(409, forged.status_code)
+        self.assertEqual([], self.calls)
+
+    def test_unavailable_provider_fails_before_message_or_adapter(self):
+        client = self.browser()
+        thread = self.new_thread(client)
+        failed = client.post(f"/ask/api/threads/{thread}/send", json={"text": "hello"})
+        self.assertEqual(409, failed.status_code)
+        self.assertEqual("unavailable", failed.json()["state"])
+        self.assertEqual([], self.calls)
+        self.assertEqual([], client.get(f"/ask/api/threads/{thread}").json()["messages"])
+
+    def test_history_is_bounded_and_source_capability_is_server_registered(self):
+        token = set_current_user_id(self.users[0])
+        try:
+            store = ThreadStore(self.db)
+            thread = store.create("general.ask", "studio", "/apps/issues")
+            for index in range(70):
+                store.add(thread["id"], "user", f"message {index}")
+            self.assertEqual(60, len(store.messages(thread["id"])))
+        finally:
+            reset_current_user_id(token)
+        client = self.browser()
+        unknown = self.new_thread(client, "forged-development-label")
+        self.assertEqual("general.ask", client.get(f"/ask/api/threads/{unknown}").json()["thread"]["capability"])
+
+    def test_dock_open_no_longer_warms_a_paid_route(self):
+        dock = (routes.Path(__file__).parents[1] / "core" / "shell" / "dock.html").read_text(encoding="utf-8")
+        self.assertNotIn('fetch("/api/dieter/warm"', dock)
+        self.assertIn('location.href = "/ask?source=', dock)
+
+
+if __name__ == "__main__":
+    unittest.main()

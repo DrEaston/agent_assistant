@@ -1070,6 +1070,30 @@ body:has(.public-recipe) { padding-bottom: 0; }
 body.has-dock.chat-docked { padding-bottom: calc(9.5rem + env(safe-area-inset-bottom, 0px)); }
 @media (min-width: 900px), (hover: hover) and (pointer: fine) { .dock-compose { display: none; } body.has-dock.chat-docked { padding-bottom: 0; } }
 
+/* ---------- Shared Ask Deeter conversation ---------- */
+.ask-conversation { min-height: 100dvh; display: grid; grid-template-rows: auto auto 1fr auto; background: var(--bg); }
+.ask-conversation-head { display: grid; grid-template-columns: auto 1fr auto; gap: var(--s3); align-items: center; padding: var(--s3); border-bottom: 1px solid var(--line); }
+.ask-conversation-head h1, .ask-conversation-head p { margin: 0; }
+.ask-history { position: relative; }
+.ask-history summary { list-style: none; }
+.ask-history nav { position: absolute; right: 0; z-index: 10; width: min(20rem, 80vw); max-height: 60vh; overflow: auto; padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r-card); background: var(--panel); box-shadow: var(--shadow); }
+.ask-history nav a, .ask-history nav span { display: block; padding: var(--s2); }
+.ask-route-bar { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: end; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); background: var(--panel); }
+.ask-route-bar label { display: grid; gap: .2rem; font-size: .78rem; color: var(--muted); }
+.ask-route-bar select { min-width: 10rem; }
+.ask-route-bar p { margin: 0 0 .65rem; }
+.ask-conversation-log { width: min(52rem, 100%); margin: 0 auto; padding: var(--s4) var(--s3) 8rem; overflow-y: auto; display: flex; flex-direction: column; gap: var(--s3); }
+.ask-conversation-empty { margin: auto; max-width: 30rem; text-align: center; color: var(--muted); }
+.ask-conversation-log .chat-msg { width: fit-content; }
+.ask-conversation-log .chat-msg footer { margin-top: var(--s2); padding-top: var(--s2); border-top: 1px solid var(--line); }
+.ask-conversation-compose { position: sticky; bottom: 0; width: min(54rem, 100%); margin: 0 auto; display: flex; gap: var(--s2); align-items: end; padding: var(--s3) max(var(--s3), env(safe-area-inset-right)) calc(var(--s3) + env(safe-area-inset-bottom)) max(var(--s3), env(safe-area-inset-left)); background: color-mix(in srgb, var(--bg) 94%, transparent); backdrop-filter: blur(12px); }
+.ask-conversation-compose textarea { flex: 1; min-height: 2.8rem; max-height: 12rem; resize: none; }
+@media (min-width: 900px) {
+  .ask-conversation { min-height: calc(100dvh - 4.5rem); }
+  .ask-conversation-head, .ask-route-bar { padding-inline: max(var(--s4), calc((100vw - 70rem) / 2)); }
+  .ask-conversation-log .chat-msg { max-width: 80%; }
+}
+
 /* Clip editor (core/mascot): one row per step of the clip */
 .step-row { display: grid; grid-template-columns: 1fr 5.5rem auto; gap: var(--s2); align-items: center; }
 

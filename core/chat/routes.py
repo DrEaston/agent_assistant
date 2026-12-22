@@ -18,6 +18,7 @@ from database import get_current_user_id
 
 from . import builds as chat_builds
 from .store import ChatStore, NotFound
+from core.conversation import ThreadNotFound, ThreadStore
 
 APP = {"id": "chat", "title": "Chat", "nav_label": "Chat", "accent": "today"}
 HISTORY = 30  # messages the model sees
@@ -27,6 +28,27 @@ router = APIRouter()
 _templates = ui.templates(Path(__file__).parent / "templates")
 _setup = {"db": None, "answer": None, "allowed": lambda request: True, "private": lambda unlock: False,
           "after": None, "post_ready": None, "dispatch": None}
+
+# Phase 1 registration point for the shared conversation surface. These values are
+# server-owned policy labels, not billing authority supplied by the browser.
+ASK_CONTEXTS = {
+    "kitchen": "kitchen.assistance",
+    "trainer": "trainer.assistance",
+    "studio": "general.ask",
+    "assistant": "general.ask",
+    "music": "general.ask",
+    "today": "general.ask",
+    "chat": "general.ask",
+}
+ASK_PROVIDERS = (
+    {"id": "chatgpt", "label": "ChatGPT / Codex", "models": (), "available": False,
+     "reason": "No verified subscription route is connected yet."},
+    {"id": "claude", "label": "Claude Code", "models": (), "available": False,
+     "reason": "No verified read-only chat route is connected yet."},
+    {"id": "antigravity", "label": "Antigravity", "models": (), "available": False,
+     "reason": "Provider eligibility has not been verified."},
+)
+_ask_answer = None  # Phase 2 installs a verified provider adapter here; tests may supply a deterministic fake.
 
 # Dieter's chat model can hand a request to Claude Code (builds.py) with this tool, on the Chat page only.
 BUILD_TOOL = {"name": "hand_to_claude_code",
@@ -71,6 +93,16 @@ def store():
     return ChatStore(_setup["db"])
 
 
+def thread_store():
+    return ThreadStore(_setup["db"])
+
+
+def configure_conversation_answer(answer=None):
+    """Install the verified read-only adapter. Opening, listing and route changes never call it."""
+    global _ask_answer
+    _ask_answer = answer
+
+
 def builds():
     return chat_builds.Builds(_setup["db"], store(), dispatch=_setup["dispatch"], pr_state=_setup.get("pr_state"),
                               cancel=_setup.get("cancel"), find_branch=_setup.get("find_branch"))
@@ -92,6 +124,137 @@ def _log(where, exc):
     from core import errors
 
     errors.record(where, exc)
+
+
+def _ask_source(source):
+    source = str(source or "today").strip().lower()
+    return source if source in ASK_CONTEXTS else "today"
+
+
+def _ask_provider(provider):
+    return next((item for item in ASK_PROVIDERS if item["id"] == provider), None)
+
+
+@router.get("/ask")
+def ask_page(request: Request, thread: str = "", source: str = "today", return_to: str = ""):
+    """Reusable full conversation view. Loading it performs no provider work."""
+    if (no := _blocked(request)):
+        return no
+    selected = None
+    messages = []
+    if thread:
+        try:
+            selected = thread_store().get(thread)
+            messages = thread_store().messages(thread)
+        except ThreadNotFound:
+            return RedirectResponse("/ask", status_code=303)
+    safe_return = return_to if return_to.startswith("/") and not return_to.startswith("//") else "/"
+    return _render("ask_deeter.html", request, selected=selected, messages=messages,
+                   threads=thread_store().list(), providers=ASK_PROVIDERS,
+                   source=_ask_source(source), return_to=safe_return, ask_only=True)
+
+
+@router.post("/ask/api/threads")
+def ask_create(request: Request, body: dict = Body(default={})):
+    if not _setup["allowed"](request):
+        return JSONResponse({"error": "Not available here."}, status_code=403)
+    source = _ask_source(body.get("source"))
+    provider = str(body.get("provider") or "")
+    selected = _ask_provider(provider)
+    if not selected:
+        provider = ""
+    thread = thread_store().create(ASK_CONTEXTS[source], source, str(body.get("source_path") or ""), provider)
+    return {"id": thread["id"], "url": f"/ask?thread={thread['id']}"}
+
+
+@router.get("/ask/api/threads/{thread_id}")
+def ask_read(thread_id: str, request: Request):
+    if not _setup["allowed"](request):
+        return JSONResponse({"error": "Not available here."}, status_code=403)
+    try:
+        return {"thread": thread_store().get(thread_id), "messages": thread_store().messages(thread_id)}
+    except ThreadNotFound:
+        return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
+
+
+@router.post("/ask/api/threads/{thread_id}/route")
+def ask_route(thread_id: str, request: Request, body: dict = Body(default={})):
+    """Remember a verified catalog choice locally; selecting it never invokes a provider."""
+    if not _setup["allowed"](request):
+        return JSONResponse({"error": "Not available here."}, status_code=403)
+    selected = _ask_provider(str(body.get("provider") or ""))
+    model = str(body.get("model") or "")
+    if not selected or model not in selected["models"]:
+        reason = selected["reason"] if selected else "That provider is unavailable."
+        return JSONResponse({"error": reason}, status_code=409)
+    try:
+        thread_store().update_route(thread_id, selected["id"], model)
+    except ThreadNotFound:
+        return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
+    return {"ok": True}
+
+
+@router.post("/ask/api/threads/{thread_id}/send")
+def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
+    """The only Phase 1 operation allowed to reach a provider adapter."""
+    if not _setup["allowed"](request):
+        return JSONResponse({"error": "Not available here."}, status_code=403)
+    text = str(body.get("text") or "").strip()
+    if not text or len(text) > 12_000:
+        return JSONResponse({"error": "Enter a shorter message first."}, status_code=400)
+    threads = thread_store()
+    try:
+        thread = threads.get(thread_id)
+        if thread["status"] == "pending":
+            return JSONResponse({"error": "A response is already in progress."}, status_code=409)
+        selected = _ask_provider(thread["provider"])
+        if not selected or not selected["available"] or not thread["model"]:
+            return JSONResponse({"error": (selected or {}).get("reason", "Choose an available provider first."),
+                                 "state": "unavailable"}, status_code=409)
+        threads.add(thread_id, "user", text)
+        threads.set_status(thread_id, "pending")
+        before = threads.get(thread_id)["version"]
+        history = threads.messages(thread_id)
+        if _ask_answer is None:
+            threads.set_status(thread_id, "unavailable")
+            return JSONResponse({"error": "That provider route is not connected.", "state": "unavailable"}, status_code=503)
+        result = _ask_answer(thread, history, text)
+        current = threads.get(thread_id)
+        if current["status"] == "cancelled" or current["version"] != before:
+            return JSONResponse({"error": "The response was cancelled.", "state": "cancelled"}, status_code=409)
+        answer = str(result.get("text") or "").strip()
+        actual_provider = str(result.get("provider") or "")
+        actual_model = str(result.get("model") or "")
+        if not answer or actual_provider != thread["provider"] or actual_model != thread["model"]:
+            raise ValueError("Provider response did not match the admitted route.")
+        metadata = {"provider": actual_provider, "model": actual_model,
+                    "route": "subscription", "status": "ready"}
+        threads.add(thread_id, "assistant", answer, metadata)
+        threads.set_status(thread_id, "ready")
+        return {"text": answer, "metadata": metadata}
+    except ThreadNotFound:
+        return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
+    except Exception as exc:
+        _log("/ask (send)", exc)
+        try:
+            threads.set_status(thread_id, "failed")
+        except Exception:
+            pass
+        return JSONResponse({"error": "The provider could not complete this response.", "state": "failed"}, status_code=502)
+
+
+@router.post("/ask/api/threads/{thread_id}/cancel")
+def ask_cancel(thread_id: str, request: Request):
+    if not _setup["allowed"](request):
+        return JSONResponse({"error": "Not available here."}, status_code=403)
+    try:
+        thread = thread_store().get(thread_id)
+        if thread["status"] != "pending":
+            return {"cancelled": False}
+        thread_store().set_status(thread_id, "cancelled")
+        return {"cancelled": True}
+    except ThreadNotFound:
+        return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
 
 
 @router.get("/chat")
