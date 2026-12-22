@@ -58,6 +58,7 @@ class PublicSitePreviewTests(unittest.TestCase):
             "/kitchen": routes.PUBLISHED_PREFIX + "/kitchen",
             "/trainer": routes.PUBLISHED_PREFIX + "/trainer",
             "/studio": routes.PUBLISHED_PREFIX + "/studio",
+            "/privacy": routes.PUBLISHED_PREFIX + "/privacy",
         }
         for path, target in expected.items():
             self.assertEqual(routes.published_target("deeter.ai", path), target)
@@ -69,7 +70,7 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertIsNone(routes.published_target("deeter.ai", "/trainer", method="POST"))
 
     def test_published_pages_are_linked_and_indexable(self):
-        for page in ("home", "kitchen", "trainer", "studio"):
+        for page in ("home", "kitchen", "trainer", "studio", "privacy"):
             path = "/" if page == "home" else f"/{page}"
             response = self.client.get(routes.PUBLISHED_PREFIX + path)
             self.assertEqual(response.status_code, 200)
@@ -78,6 +79,22 @@ class PublicSitePreviewTests(unittest.TestCase):
             self.assertNotIn("Unpublished preview", response.text)
             for product in ("kitchen", "trainer", "studio"):
                 self.assertIn(f'href="/{product}"', response.text)
+
+    def test_home_branding_is_plain_blue_and_privacy_is_public(self):
+        home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
+        self.assertNotIn("Built from the real products", home)
+        self.assertIn('href="/privacy">Privacy</a>', home)
+        css_path = routes.Path(__file__).parents[1] / "core" / "ui" / "static" / "dieter.css"
+        kicker_rule = css_path.read_text().split(".landing-kicker", 1)[1].split("}", 1)[0]
+        self.assertIn("var(--landing-blue)", kicker_rule)
+        self.assertNotIn("linear-gradient", kicker_rule)
+
+        privacy = self.client.get(routes.PUBLISHED_PREFIX + "/privacy")
+        self.assertEqual(privacy.status_code, 200)
+        self.assertIn("The public site", privacy.text)
+        self.assertIn('href="/kitchen/privacy"', privacy.text)
+        self.assertIn('href="/trainer/privacy"', privacy.text)
+        self.assertIn("access, correction, export, or deletion", privacy.text)
 
     def test_home_has_accessible_synthetic_product_demos(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
@@ -104,7 +121,7 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertEqual(3, home.count('<details class="product-demo-details">'))
         self.assertNotIn('<details class="product-demo-details" open', home)
         approved_visible_copy = (
-            "We’ve got the deets!",
+            "Connected context",
             "Deeter keeps your data in one place, so connected AI assistants can pick up where you left off through MCP.",
             "Your recipes, ready to cook.",
             "Save, edit, and share recipes. Plan your meals and build a shopping list from what you’ll cook.",
