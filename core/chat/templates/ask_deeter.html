@@ -1,5 +1,6 @@
 {% extends "layout.html" %}
 {% block title %}Ask Deeter{% endblock %}
+{% block dock %}{% endblock %}
 {% block content %}
 <main class="ask-conversation" data-source="{{ source }}" data-thread="{{ selected.id if selected else '' }}">
   <header class="ask-conversation-head">
@@ -23,13 +24,13 @@
     <label>Provider
       <select id="ask-provider">
         <option value="">Choose a provider</option>
-        {% for provider in providers %}<option value="{{ provider.id }}"{% if selected and selected.provider == provider.id %} selected{% endif %}{% if not provider.available %} disabled{% endif %}>{{ provider.label }}{% if not provider.available %} — unavailable{% endif %}</option>{% endfor %}
+        {% for provider in providers %}<option value="{{ provider.id }}"{% if selected and selected.provider == provider.id %} selected{% endif %}>{{ provider.label }}{% if not provider.available %} — unavailable{% endif %}</option>{% endfor %}
       </select>
     </label>
     <label>Model
       <select id="ask-model" disabled><option value="">No verified models</option></select>
     </label>
-    <p class="small muted" id="ask-route-status" role="status">No provider request is made until you send.</p>
+    <p class="small muted" id="ask-route-status" role="status">Choose a provider to see its connection status. No provider request is made until you send.</p>
   </section>
 
   <div class="ask-conversation-log" id="ask-conversation-log" aria-live="polite" aria-relevant="additions">
@@ -49,7 +50,7 @@
     <label class="visually-hidden" for="ask-conversation-input">Message to Deeter</label>
     <textarea id="ask-conversation-input" rows="1" maxlength="12000" placeholder="Message Deeter…"></textarea>
     <button type="button" class="quiet icon-button" disabled title="Voice will use the same guarded route when available" aria-label="Voice unavailable">Mic</button>
-    <button type="submit" class="primary" id="ask-conversation-send">Send</button>
+    <button type="submit" class="primary" id="ask-conversation-send" disabled>Send</button>
     <button type="button" id="ask-conversation-stop" hidden>Stop</button>
   </form>
 </main>
@@ -61,6 +62,9 @@
   const root = document.querySelector(".ask-conversation"), log = document.getElementById("ask-conversation-log");
   const form = document.getElementById("ask-conversation-form"), input = document.getElementById("ask-conversation-input");
   const send = document.getElementById("ask-conversation-send"), stop = document.getElementById("ask-conversation-stop");
+  const provider = document.getElementById("ask-provider"), model = document.getElementById("ask-model");
+  const routeStatus = document.getElementById("ask-route-status");
+  const providers = {{ providers | tojson }};
   let thread = root.dataset.thread, controller = null;
   const esc = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   function inline(s) {
@@ -93,6 +97,32 @@
     const r = await fetch("/ask/api/threads", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({source: root.dataset.source, source_path: location.pathname})});
     const data = await r.json(); if (!r.ok) throw new Error(data.error); thread = data.id; root.dataset.thread = thread; history.replaceState({}, "", "/ask?thread=" + encodeURIComponent(thread)); return thread;
   }
+  function providerInfo() { return providers.find((item) => item.id === provider.value); }
+  function refreshRoute() {
+    const info = providerInfo(), chosen = {{ (selected.model if selected else '') | tojson }};
+    model.replaceChildren();
+    if (!info || !info.available || !info.models.length) {
+      const option = new Option("No verified models", ""); model.appendChild(option); model.disabled = true;
+      routeStatus.textContent = info ? info.reason : "Choose a provider to see its connection status.";
+      send.disabled = true; return;
+    }
+    model.appendChild(new Option("Choose a model", ""));
+    for (const name of info.models) model.appendChild(new Option(name, name, false, name === chosen));
+    model.disabled = false; routeStatus.textContent = "Connected through your verified subscription companion. No request is made until you send.";
+    send.disabled = !model.value;
+  }
+  async function saveRoute() {
+    if (!providerInfo()?.available || !model.value) { send.disabled = true; return; }
+    send.disabled = true;
+    try {
+      if (!thread) await createThread();
+      const r = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/route`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({provider:provider.value, model:model.value})});
+      const data = await r.json(); if (!r.ok) throw new Error(data.error || "That route is unavailable.");
+      routeStatus.textContent = "Ready. No provider request is made until you send."; send.disabled = false;
+    } catch (e) { routeStatus.textContent = e.message; send.disabled = true; }
+  }
+  provider.addEventListener("change", refreshRoute);
+  model.addEventListener("change", saveRoute);
   document.getElementById("ask-new-thread").addEventListener("click", () => { location.href = "/ask?source=" + encodeURIComponent(root.dataset.source); });
   form.addEventListener("submit", async (event) => {
     event.preventDefault(); const text = input.value.trim(); if (!text) return;
@@ -104,11 +134,12 @@
       const data = await r.json(); waiting.remove();
       if (r.ok) bubble("assistant", data.text, data.metadata); else { const failed = bubble("assistant", data.error || "That did not go through."); failed.classList.add("failed"); }
     } catch (e) { waiting.remove(); if (e.name !== "AbortError") bubble("assistant", "The connection was interrupted.").classList.add("failed"); }
-    finally { controller = null; send.disabled = false; stop.hidden = true; input.focus(); }
+    finally { controller = null; send.disabled = !providerInfo()?.available || !model.value; stop.hidden = true; input.focus(); }
   });
   stop.addEventListener("click", async () => { if (!controller) return; controller.abort(); await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/cancel`, {method:"POST"}).catch(() => {}); });
   input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 192) + "px"; });
   input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && matchMedia("(min-width: 900px)").matches) { event.preventDefault(); form.requestSubmit(); } });
+  refreshRoute();
   if (!thread) input.focus(); log.scrollTop = log.scrollHeight;
 })();
 </script>

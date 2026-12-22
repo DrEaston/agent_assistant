@@ -42,11 +42,11 @@ ASK_CONTEXTS = {
 }
 ASK_PROVIDERS = (
     {"id": "chatgpt", "label": "ChatGPT / Codex", "models": (), "available": False,
-     "reason": "No verified subscription route is connected yet."},
+     "reason": "The laptop companion is offline. Start the Ask Deeter companion on your laptop to use its signed-in ChatGPT plan."},
     {"id": "claude", "label": "Claude Code", "models": (), "available": False,
-     "reason": "No verified read-only chat route is connected yet."},
+     "reason": "Claude Code is not connected to the read-only Ask Deeter companion."},
     {"id": "antigravity", "label": "Antigravity", "models": (), "available": False,
-     "reason": "Provider eligibility has not been verified."},
+     "reason": "Antigravity has no verified subscription-chat route."},
 )
 INCLUDED_PROVIDER = {"id": "included", "label": "Included credits", "models": ("gpt-6-luna",),
                      "available": True, "reason": ""}
