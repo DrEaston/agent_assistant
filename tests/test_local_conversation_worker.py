@@ -90,6 +90,7 @@ class LocalConversationWorkerTests(unittest.TestCase):
         self.assertEqual("official-auth", env["CODEX_HOME"])
         self.assertNotIn("OPENAI_API_KEY", env)
         self.assertNotIn("DIETER_BUILD_TOKEN", env)
+        self.assertFalse(any(name.upper().endswith("_API_KEY") for name in env))
 
     def test_close_releases_windows_pipes_before_workspace_cleanup(self):
         calls = []

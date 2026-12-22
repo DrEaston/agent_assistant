@@ -18,7 +18,7 @@ from database import get_current_user_id
 
 from . import builds as chat_builds
 from .store import ChatStore, NotFound
-from core.conversation import ThreadNotFound, ThreadStore
+from core.conversation import CompanionError, ThreadNotFound, ThreadStore
 
 APP = {"id": "chat", "title": "Chat", "nav_label": "Chat", "accent": "today"}
 HISTORY = 30  # messages the model sees
@@ -49,6 +49,8 @@ ASK_PROVIDERS = (
      "reason": "Provider eligibility has not been verified."},
 )
 _ask_answer = None  # Phase 2 installs a verified provider adapter here; tests may supply a deterministic fake.
+_ask_companion = None
+_ask_companion_auth = None
 
 # Dieter's chat model can hand a request to Claude Code (builds.py) with this tool, on the Chat page only.
 BUILD_TOOL = {"name": "hand_to_claude_code",
@@ -103,6 +105,22 @@ def configure_conversation_answer(answer=None):
     _ask_answer = answer
 
 
+def configure_conversation_companion(companion=None, authenticate=None):
+    """Install a user-scoped companion broker without exposing its credentials to Deeter."""
+    global _ask_companion, _ask_companion_auth
+    _ask_companion = companion
+    _ask_companion_auth = authenticate
+
+
+def _ask_providers():
+    providers = [dict(item) for item in ASK_PROVIDERS]
+    if _ask_companion:
+        capability = _ask_companion.capability(get_current_user_id(), "chatgpt")
+        if capability:
+            providers[0].update(models=capability["models"], available=True, reason="")
+    return tuple(providers)
+
+
 def builds():
     return chat_builds.Builds(_setup["db"], store(), dispatch=_setup["dispatch"], pr_state=_setup.get("pr_state"),
                               cancel=_setup.get("cancel"), find_branch=_setup.get("find_branch"))
@@ -132,7 +150,7 @@ def _ask_source(source):
 
 
 def _ask_provider(provider):
-    return next((item for item in ASK_PROVIDERS if item["id"] == provider), None)
+    return next((item for item in _ask_providers() if item["id"] == provider), None)
 
 
 @router.get("/ask")
@@ -150,7 +168,7 @@ def ask_page(request: Request, thread: str = "", source: str = "today", return_t
             return RedirectResponse("/ask", status_code=303)
     safe_return = return_to if return_to.startswith("/") and not return_to.startswith("//") else "/"
     return _render("ask_deeter.html", request, selected=selected, messages=messages,
-                   threads=thread_store().list(), providers=ASK_PROVIDERS,
+                   threads=thread_store().list(), providers=_ask_providers(),
                    source=_ask_source(source), return_to=safe_return, ask_only=True)
 
 
@@ -215,10 +233,13 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         threads.set_status(thread_id, "pending")
         before = threads.get(thread_id)["version"]
         history = threads.messages(thread_id)
-        if _ask_answer is None:
+        if _ask_answer is not None:
+            result = _ask_answer(thread, history, text)
+        elif _ask_companion is not None:
+            result = _ask_companion.submit(get_current_user_id(), thread["provider"], thread["model"], history)
+        else:
             threads.set_status(thread_id, "unavailable")
             return JSONResponse({"error": "That provider route is not connected.", "state": "unavailable"}, status_code=503)
-        result = _ask_answer(thread, history, text)
         current = threads.get(thread_id)
         if current["status"] == "cancelled" or current["version"] != before:
             return JSONResponse({"error": "The response was cancelled.", "state": "cancelled"}, status_code=409)
@@ -234,6 +255,9 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         return {"text": answer, "metadata": metadata}
     except ThreadNotFound:
         return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
+    except CompanionError as exc:
+        threads.set_status(thread_id, "unavailable")
+        return JSONResponse({"error": str(exc), "state": "unavailable"}, status_code=503)
     except Exception as exc:
         _log("/ask (send)", exc)
         try:
@@ -241,6 +265,45 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         except Exception:
             pass
         return JSONResponse({"error": "The provider could not complete this response.", "state": "failed"}, status_code=502)
+
+
+def _companion_identity(authorization):
+    if not _ask_companion or not _ask_companion_auth:
+        return None
+    return _ask_companion_auth(str(authorization or ""))
+
+
+@router.post("/ask/api/companion/heartbeat")
+def ask_companion_heartbeat(body: dict = Body(default={}), authorization: str = Header(default="")):
+    identity = _companion_identity(authorization)
+    if not identity:
+        return JSONResponse({"error": "Companion authentication failed."}, status_code=401)
+    try:
+        _ask_companion.heartbeat(identity["user_id"], identity["worker_id"], body.get("models") or (),
+                                 str(body.get("evidence") or ""), provider="chatgpt")
+        return {"ok": True}
+    except CompanionError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+
+
+@router.post("/ask/api/companion/claim")
+def ask_companion_claim(authorization: str = Header(default="")):
+    identity = _companion_identity(authorization)
+    if not identity:
+        return JSONResponse({"error": "Companion authentication failed."}, status_code=401)
+    return {"job": _ask_companion.claim(identity["user_id"], identity["worker_id"])}
+
+
+@router.post("/ask/api/companion/{job_id}/complete")
+def ask_companion_complete(job_id: str, body: dict = Body(default={}), authorization: str = Header(default="")):
+    identity = _companion_identity(authorization)
+    if not identity:
+        return JSONResponse({"error": "Companion authentication failed."}, status_code=401)
+    try:
+        _ask_companion.complete(identity["user_id"], identity["worker_id"], job_id, body)
+        return {"ok": True}
+    except CompanionError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
 
 
 @router.post("/ask/api/threads/{thread_id}/cancel")
