@@ -6,6 +6,22 @@
     sub="What Claude and ChatGPT are waiting on you for, one at a time.") %}
 {% endcall %}
 <main class="wrap">
+  {% if unavailable %}
+  {% call ui.section() %}
+  {% call ui.banner("ok") %}
+    <div class="stack">
+      <div class="title">No action is needed for this question.</div>
+      {% if unavailable.answer %}
+      <div>It was answered: {{ unavailable.answer }}</div>
+      {% else %}
+      <div>The report is {{ unavailable.report_status or "no longer active" }}, so this question is no longer waiting for an answer.</div>
+      {% endif %}
+      <a href="/apps/issues/{{ unavailable.report_id }}">View #{{ unavailable.report_id }} {{ unavailable.report_title }}</a>
+    </div>
+  {% endcall %}
+  {% endcall %}
+  {% endif %}
+
   {% if ready %}
   {% call ui.section() %}
   {% call ui.banner("ok") %}

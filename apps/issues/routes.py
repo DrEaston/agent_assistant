@@ -253,7 +253,7 @@ def post_question(question, user_id=None):
             f"{question.get('asked_by_label') or 'An assistant'} needs your decision. Tap to see options.")
         notify.post(user_id, "studio", question_key(question["id"]),
                     (question.get("action_label") or f"#{question['report_id']}: {question['question']}")[:200],
-                    url=(question.get("destination_url") or f"{BASE}/questions?first={question['id']}"),
+                    url=f"{BASE}/questions?first={question['id']}",
                     kind="question", push=True,
                     body=body)
     except Exception as exc:
@@ -369,9 +369,16 @@ def studio_questions(request: Request, skip: str = "", first: int = 0, answered:
     admin(request)
     skipped = _skipped(skip)
     waiting = store().open_questions()
+    unavailable = None
     if first:  # opened from a push: that one first
         waiting.sort(key=lambda q: q["id"] != first)
-    fresh = [q for q in waiting if q["id"] not in skipped]
+        if not any(q["id"] == first for q in waiting):
+            question = store().question(first)
+            if question:
+                report = store().report(question["report_id"])
+                unavailable = dict(question, report_title=(report or {}).get("title", ""),
+                                   report_status=(report or {}).get("status", ""))
+    fresh = [] if unavailable else [q for q in waiting if q["id"] not in skipped]
     card = fresh[0] if fresh else None
     if card:
         from .conversation import provider_statuses
@@ -398,7 +405,7 @@ def studio_questions(request: Request, skip: str = "", first: int = 0, answered:
                   total=len(waiting), skip=",".join(str(n) for n in skipped), skipped=len(waiting) - len(fresh),
                   answered=answered, projects=_project_questions(_user_id()),
                   ready=store().report(ready) if ready else None, began=bool(began),
-                  next_item=for_you[0] if for_you else None)
+                  next_item=for_you[0] if for_you else None, unavailable=unavailable)
 
 
 def _conversation_error(exc):
