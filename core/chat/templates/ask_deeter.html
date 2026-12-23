@@ -47,6 +47,10 @@
   </div>
 
   {% if source == "development" %}
+  <section class="card" id="ask-development-status" aria-live="polite">
+    <div class="row-between"><h2>Linked Studio work</h2><button type="button" class="quiet" id="ask-status-refresh">Refresh</button></div>
+    <p class="small muted" id="ask-status-content">Create or resume a thread to see fresh status.</p>
+  </section>
   <details class="card" id="ask-request-draft">
     <summary>Review a Studio request</summary>
     <form id="ask-request-form">
@@ -218,10 +222,45 @@
         const response = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/actions/confirm`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({token:previewToken})});
         const data = await response.json(); if (!response.ok) throw new Error(data.error);
         status.innerHTML = `Studio report <a href="${data.url}">#${data.report_id}</a> is linked to this conversation.`;
-        requestForm.hidden = true; confirm.hidden = true;
+        requestForm.hidden = true; confirm.hidden = true; await refreshDevelopmentStatus();
       } catch (error) { status.textContent = error.message; confirm.disabled = false; }
     });
   }
+  const statusContent = document.getElementById("ask-status-content");
+  async function previewDevelopmentAction(proposal) {
+    const response = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/actions/preview`, {method:"POST",
+      headers:{"Content-Type":"application/json"}, body:JSON.stringify({proposal})});
+    const data = await response.json(); if (!response.ok) throw new Error(data.error);
+    if (!confirm(data.summary + "\n\n" + data.notice)) return;
+    const applied = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/actions/confirm`, {method:"POST",
+      headers:{"Content-Type":"application/json"}, body:JSON.stringify({token:data.token})});
+    const result = await applied.json(); if (!applied.ok) throw new Error(result.error);
+    await refreshDevelopmentStatus();
+  }
+  async function refreshDevelopmentStatus() {
+    if (!statusContent || !thread) return;
+    statusContent.textContent = "Refreshing without a provider call…";
+    try {
+      const response = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/development-status`, {cache:"no-store"});
+      const data = await response.json(); if (!response.ok) throw new Error(data.error);
+      if (!data.linked) { statusContent.textContent = "No Studio request is linked yet."; return; }
+      let html = `<p><a href="${data.report.url}"><strong>#${data.report.id} ${esc(data.report.title)}</strong></a> · ${esc(data.report.status)}</p>`;
+      for (const q of data.questions) {
+        const choices = (q.options || []).map((choice) => `<button type="button" class="quiet ask-answer" data-question="${q.id}" data-answer="${esc(choice)}">${esc(choice)}</button>`).join(" ");
+        html += `<div class="card"><strong>${esc(q.question)}</strong>${q.context ? `<p>${esc(q.context)}</p>` : ""}<p>${choices}</p></div>`;
+      }
+      for (const build of data.builds) {
+        html += `<p>Build #${build.id}: ${esc(build.status)}${["queued","starting","working"].includes(build.status) ? ` <button type="button" class="quiet ask-cancel-build" data-build="${build.id}">Cancel</button>` : ""}</p>`;
+      }
+      statusContent.innerHTML = html;
+      statusContent.querySelectorAll(".ask-answer").forEach((button) => button.addEventListener("click", () =>
+        previewDevelopmentAction({version:1,type:"answer_question",question_id:Number(button.dataset.question),answer:button.dataset.answer}).catch((e) => { statusContent.textContent = e.message; })));
+      statusContent.querySelectorAll(".ask-cancel-build").forEach((button) => button.addEventListener("click", () =>
+        previewDevelopmentAction({version:1,type:"cancel_build",build_id:Number(button.dataset.build)}).catch((e) => { statusContent.textContent = e.message; })));
+    } catch (error) { statusContent.textContent = error.message; }
+  }
+  document.getElementById("ask-status-refresh")?.addEventListener("click", refreshDevelopmentStatus);
+  refreshDevelopmentStatus();
 })();
 </script>
 {% endblock %}
