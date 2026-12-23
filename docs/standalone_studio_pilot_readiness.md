@@ -11,8 +11,8 @@ The repository proves the local boundary in four layers:
 |---|---|---|---|
 | Composition | `apps/studio_demo/app.py`, `tests/test_studio_311_demo.py` | Only the local Studio route allowlist is mounted; household and operational routes are absent. | Internet-facing authentication, rate limiting, or production hardening. |
 | Workspace policy | `apps/studio_demo/policy.py`, `tests/test_studio_311_workspace_kernel.py` | Actor/workspace roles, limits, emergency stop, revocation, export/removal, and append-only audit rules fail closed. | Multi-process or hostile-host isolation. |
-| Repository runner | `apps/studio_demo/runner.py`, `tests/test_studio_311_byo_repo_runner.py` | A signed, one-time local job is constrained to one canonical disposable checkout and returns a reviewable diff. | Arbitrary agent execution, remote runners, GitHub access, or host sandboxing. |
-| Provider and budget | `apps/studio_demo/providers.py`, `tests/test_studio_311_provider_adapters.py` | Deterministic fake-provider usage is workspace-scoped and atomically budgeted. | Real-provider terms, secret storage, billing, or model behavior. |
+| Repository runner | `apps/studio_demo/local_runner.py`, `tests/test_studio_311_byo_repo_runner.py` | A signed, one-time local job is constrained to one canonical disposable checkout and returns a reviewable diff. | Arbitrary agent execution, remote runners, GitHub access, or host sandboxing. |
+| Provider and budget | `apps/studio_demo/provider.py`, `tests/test_studio_311_provider_adapters.py` | Deterministic fake-provider usage is workspace-scoped and atomically budgeted. | Real-provider terms, secret storage, billing, or model behavior. |
 
 The optional local pilot profile now has a single-owner password boundary, short signed sessions, failed-login
 throttling, emergency-stop enforcement, and a separately authenticated, concealed operator health route. Verifiers

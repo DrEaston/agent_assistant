@@ -10,10 +10,13 @@ class Studio311ReviewEvidenceTests(unittest.TestCase):
         evidence = build_review_evidence()
 
         self.assertRegex(evidence["commit"], r"^[0-9a-f]{40}$")
-        self.assertIn("/now", evidence["mounted_routes"])
-        self.assertIn("/reports/{report_id}", evidence["mounted_routes"])
-        self.assertNotIn("/kitchen", evidence["mounted_routes"])
-        self.assertNotIn("/assistant", evidence["mounted_routes"])
+        unauthenticated = evidence["mounted_routes"]["authentication_disabled"]
+        authenticated = evidence["mounted_routes"]["authentication_enabled"]
+        self.assertIn("/now", unauthenticated)
+        self.assertIn("/reports/{report_id}", authenticated)
+        self.assertIn("/operator/stop", authenticated)
+        self.assertNotIn("/kitchen", authenticated)
+        self.assertNotIn("/login", unauthenticated)
 
     def test_inventory_records_fail_closed_external_boundaries(self):
         evidence = build_review_evidence()
