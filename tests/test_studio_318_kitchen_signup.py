@@ -79,6 +79,21 @@ class KitchenSelfSignupTests(unittest.TestCase):
         count = self.db.connect().execute("SELECT COUNT(*) FROM kitchen_signup_requests").fetchone()[0]
         self.assertEqual(0, count)
 
+    def test_duplicate_email_route_points_to_login_instead_of_claiming_email_was_sent(self):
+        import api
+
+        client = TestClient(api.app)
+        with (patch.object(api, "db", self.db),
+              patch.object(api, "kitchen_signup_service", return_value=self.signup)):
+            response = client.post("/kitchen/signup", data={
+                "email": "owner@example.com", "display_name": "Owner",
+                "password": "long-enough-password", "confirm_password": "long-enough-password",
+                "return_to": self.recipe_path,
+            })
+        self.assertIn("already exists", response.text)
+        self.assertNotIn("Check your email", response.text)
+        self.assertEqual([], self.delivery.sent)
+
     def test_rate_limits_email_and_client_and_rejects_unsafe_return(self):
         for index in range(4):
             self.signup.request(
@@ -213,6 +228,31 @@ class KitchenSelfSignupTests(unittest.TestCase):
             replay = client.get(f"/kitchen/signup/verify/{token}")
             self.assertEqual(400, replay.status_code)
             self.assertEqual(1, len(notices.posts))
+
+    def test_general_registration_notifies_admin_and_recipe_login_uses_kitchen_signup(self):
+        import api
+
+        notices = FakeNotifications()
+        client = TestClient(api.app, follow_redirects=False)
+        with (patch.object(api, "db", self.db),
+              patch.object(api.notify_routes, "store", return_value=notices)):
+            login = client.get("/login", params={"next": self.recipe_path})
+            with patch.object(api, "SIGNUPS_OPEN", True):
+                registered = client.post("/register", data={
+                    "email": "pending@example.com", "display_name": "Pending Cook",
+                    "password": "long-enough-password", "trainer_mode_request": "athlete",
+                })
+
+        self.assertIn(f'href="/kitchen/signup?return_to={self.recipe_path}"', login.text)
+        self.assertNotIn('href="/register">Create an account', login.text)
+        self.assertEqual(303, registered.status_code)
+        self.assertEqual("/registration-pending", registered.headers["location"])
+        self.assertEqual(1, len(notices.posts))
+        args, kwargs = notices.posts[0]
+        self.assertEqual(self.owner, args[0])
+        self.assertTrue(args[2].startswith("registration:"))
+        self.assertEqual("review", kwargs["kind"])
+        self.assertTrue(kwargs["push"])
 
 
 if __name__ == "__main__":

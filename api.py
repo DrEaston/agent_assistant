@@ -5709,11 +5709,16 @@ def kitchen_signup_form(request: Request, email: str = Form(...), display_name: 
         return render_kitchen_signup(request, return_to, "Use a password with at least 10 characters.")
     fingerprint = kitchen_signup.KitchenSignup.client_fingerprint(kitchen_signup_client_ip(request))
     try:
-        kitchen_signup_service().request(
+        signup_request_id = kitchen_signup_service().request(
             email, display_name, hash_password(password), return_to, fingerprint, str(request.base_url)
         )
     except (ValueError, RuntimeError) as exc:
         return render_kitchen_signup(request, return_to, str(exc))
+    if signup_request_id is None:
+        return render_kitchen_signup(
+            request, return_to,
+            "An account with that email already exists. Log in or reset its password."
+        )
     return render_kitchen_signup(request, return_to, sent=True)
 
 
@@ -5774,6 +5779,14 @@ def register_form(
         db.update_trainer_mode_for_user(user_id, requested_trainer_mode)
         db.share_recipe_library_with_all_users()
         return create_login_response(user_id)
+    for admin in dicts_from_rows(db.get_users_for_admin()):
+        if admin.get("role") == "admin" and admin.get("status") == "active":
+            notify_routes.store().post(
+                admin["id"], "assistant", f"registration:{user_id}",
+                f"Approve account for {display_name}",
+                url=f"/admin/members#member-{user_id}", body=email,
+                kind="review", push=True, owner="curtis",
+            )
     return RedirectResponse(url="/registration-pending", status_code=303)
 
 
