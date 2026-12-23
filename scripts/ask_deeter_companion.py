@@ -20,13 +20,14 @@ def post(base, path, token, body=None):
         return json.loads(response.read())
 
 
-def work_once(base, token, model, evidence):
+def work_once(base, token, model, evidence, codex_path=""):
     post(base, "/ask/api/companion/heartbeat", token, {"models": [model], "evidence": evidence})
     job = post(base, "/ask/api/companion/claim", token).get("job")
     if not job:
         return False
     try:
-        result = run_turn(job["messages"], expected_model=job["model"])
+        command = [codex_path, "app-server"] if codex_path else None
+        result = run_turn(job["messages"], expected_model=job["model"], command=command)
         payload = {"provider": job["provider"], "model": result.model, "text": result.text,
                    "input_units": result.input_units, "output_units": result.output_units,
                    "latency_ms": result.latency_ms, "tools_used": False}
@@ -44,12 +45,13 @@ def main():
                         help="Device token (defaults to DIETER_DEVICE_TOKEN).")
     parser.add_argument("--model", required=True)
     parser.add_argument("--billing-evidence", required=True)
+    parser.add_argument("--codex-path", default="", help="Path to the signed-in official Codex executable.")
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
     if not args.token:
         parser.error("a device token is required")
     while True:
-        work_once(args.url, args.token, args.model, args.billing_evidence)
+        work_once(args.url, args.token, args.model, args.billing_evidence, args.codex_path)
         if args.once:
             return
         time.sleep(2)

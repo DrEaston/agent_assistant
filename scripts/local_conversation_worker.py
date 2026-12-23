@@ -209,6 +209,7 @@ def verify(args):
     result = run_turn(
         [{"role": "user", "text": "Reply with exactly: read-only verification complete"}],
         expected_model=args.model, timeout=args.timeout,
+        command=[args.codex_path, "app-server"] if args.codex_path else None,
     )
     if result.text.strip().lower() != "read-only verification complete":
         raise TransportError("The bounded verification response did not match the synthetic request.")
@@ -223,7 +224,8 @@ def main(argv=None):
     parser.add_argument("--verify", action="store_true", required=True)
     parser.add_argument("--eligible-local-host", action="store_true")
     parser.add_argument("--billing-evidence", default="")
-    parser.add_argument("--model", required=True)
+    parser.add_argument("--model", default="", help="Expected model; omit to detect the signed-in client's model.")
+    parser.add_argument("--codex-path", default="", help="Path to the official Codex executable.")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
     args = parser.parse_args(argv)
     try:

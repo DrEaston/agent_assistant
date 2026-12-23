@@ -1,35 +1,64 @@
 # Installs the subscription-only Ask Deeter companion for the signed-in Windows user.
-# The device credential stays in Windows Credential Manager and is never placed on a process command line.
-param(
-  [string]$Model = "gpt-5.6-sol",
-  [string]$BillingEvidence = "verified-chatgpt-subscription"
-)
+# Run: powershell -ExecutionPolicy Bypass -File scripts\install_ask_deeter_companion.ps1
+param([string]$BillingEvidence = "")
 $ErrorActionPreference = "Stop"
+$taskName = "Dieter Ask companion"
 $homeDir = Join-Path $env:LOCALAPPDATA "Dieter"
 $python = (Get-Command python -ErrorAction Stop).Source
 $companion = Join-Path $homeDir "ask_deeter_companion.py"
 $transport = Join-Path $homeDir "local_conversation_worker.py"
 $reader = Join-Path $homeDir "read_device_token.ps1"
+
+$codexCommand = Get-Command codex -ErrorAction SilentlyContinue
+if ($codexCommand) {
+  $codex = $codexCommand.Source
+} else {
+  $codexPackage = Get-AppxPackage OpenAI.Codex -ErrorAction SilentlyContinue
+  $codex = if ($codexPackage) { Join-Path $codexPackage.InstallLocation "app\resources\codex.exe" } else { "" }
+}
+if (-not $codex -or -not (Test-Path $codex)) {
+  throw "Codex wasn't found on PATH or in the Codex desktop app. Install Codex, sign in with ChatGPT, then rerun this installer."
+}
 if (-not (Test-Path $reader)) {
   throw "Dieter's device credential is not installed. Install the Codex worker with a device token first."
 }
+if (-not $BillingEvidence) {
+  $BillingEvidence = (Read-Host "Which ChatGPT plan pays for this companion? (short note, for example: ChatGPT Plus)").Trim()
+}
+if (-not $BillingEvidence) { throw "A short ChatGPT plan note is required; no provider request was made." }
 
+New-Item -ItemType Directory -Force $homeDir | Out-Null
 Copy-Item (Join-Path $PSScriptRoot "ask_deeter_companion.py") $companion -Force
 Copy-Item (Join-Path $PSScriptRoot "local_conversation_worker.py") $transport -Force
+
+Write-Host "Checking the ChatGPT sign-in and detecting the model with one bounded read-only turn..."
+$verifyText = & $python $transport --verify --eligible-local-host --billing-evidence $BillingEvidence --codex-path $codex 2>&1 | Out-String
+if ($LASTEXITCODE -ne 0) {
+  try { $reason = ($verifyText | ConvertFrom-Json).reason } catch { $reason = "Codex verification failed." }
+  throw "$reason Sign in to the Codex desktop app with ChatGPT, then rerun this installer."
+}
+try { $verification = $verifyText | ConvertFrom-Json } catch { throw "Codex verification returned an unreadable result." }
+if ($verification.status -ne "verified" -or -not $verification.model) { throw "Codex did not report a verified model." }
+$model = $verification.model
+
 $launcher = Join-Path $homeDir "run_ask_deeter_companion.ps1"
 @"
 `$env:DIETER_DEVICE_TOKEN = (& "$reader")
 if (-not `$env:DIETER_DEVICE_TOKEN) { throw "Dieter's device credential is unavailable." }
-& "$python" "$companion" --url https://askdieter.ai --model "$Model" --billing-evidence "$BillingEvidence"
+& "$python" "$companion" --url https://askdieter.ai --model "$model" --billing-evidence "$BillingEvidence" --codex-path "$codex"
 "@ | Set-Content $launcher -Encoding UTF8
 
+Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
 $action = New-ScheduledTaskAction -Execute "powershell.exe" `
   -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$launcher`""
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Days 0) `
-  -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-Stop-ScheduledTask -TaskName "Dieter Ask Deeter companion" -ErrorAction SilentlyContinue
-Register-ScheduledTask -TaskName "Dieter Ask Deeter companion" -Action $action -Trigger $trigger `
-  -Settings $settings -Force | Out-Null
-Start-ScheduledTask -TaskName "Dieter Ask Deeter companion"
-Write-Host "Installed the subscription-only Ask Deeter companion. It starts when you sign in."
+  -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+  -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
+Start-ScheduledTask -TaskName $taskName
+
+Write-Host "Installed $taskName with model $model. It starts now and whenever you sign in."
+Write-Host "Check: Get-ScheduledTask -TaskName '$taskName' | Get-ScheduledTaskInfo"
+Write-Host "Stop:  Stop-ScheduledTask -TaskName '$taskName'"

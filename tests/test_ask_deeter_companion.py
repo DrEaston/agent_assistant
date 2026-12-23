@@ -24,6 +24,25 @@ class AskDeeterCompanionTests(unittest.TestCase):
         self.assertNotIn("--token", installer)
         self.assertIn("read_device_token.ps1", installer)
 
+    def test_companion_uses_installer_selected_codex_path(self):
+        with patch.object(ask_deeter_companion, "post", side_effect=[{}, {"job": {
+            "id": 4, "provider": "chatgpt", "model": "gpt-test", "messages": [{"text": "hello"}]
+        }}, {}]), patch.object(ask_deeter_companion, "run_turn") as run:
+            run.return_value = type("Result", (), {
+                "model": "gpt-test", "text": "reply", "input_units": 1,
+                "output_units": 1, "latency_ms": 2,
+            })()
+            ask_deeter_companion.work_once("https://example.test", "token", "gpt-test", "plan", "C:/Codex/codex.exe")
+        self.assertEqual(["C:/Codex/codex.exe", "app-server"], run.call_args.kwargs["command"])
+
+    def test_installer_discovers_and_verifies_codex_before_registering_task(self):
+        installer = Path("scripts/install_ask_deeter_companion.ps1").read_text(encoding="utf-8")
+        self.assertIn("Get-AppxPackage OpenAI.Codex", installer)
+        self.assertIn("--verify --eligible-local-host", installer)
+        self.assertIn('$model = $verification.model', installer)
+        self.assertIn('$taskName = "Dieter Ask companion"', installer)
+        self.assertIn("Unregister-ScheduledTask", installer)
+
 
 if __name__ == "__main__":
     unittest.main()
