@@ -142,6 +142,15 @@ class LocalConversationWorkerTests(unittest.TestCase):
             self.assertEqual(2, code)
             run.assert_not_called()
 
+    def test_verification_can_detect_model_and_use_explicit_codex_path(self):
+        result = worker.TurnResult("gpt-detected", "read-only verification complete", 1, 1, 3, None)
+        with patch.object(worker, "run_turn", return_value=result) as run, patch("builtins.print"):
+            code = worker.main(["--verify", "--eligible-local-host", "--billing-evidence", "subscription",
+                                "--codex-path", "C:/Codex/codex.exe"])
+        self.assertEqual(0, code)
+        self.assertEqual("", run.call_args.kwargs["expected_model"])
+        self.assertEqual(["C:/Codex/codex.exe", "app-server"], run.call_args.kwargs["command"])
+
 
 if __name__ == "__main__":
     unittest.main()
