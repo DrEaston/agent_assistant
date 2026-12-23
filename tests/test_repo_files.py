@@ -84,7 +84,8 @@ class RepoFilesTests(unittest.TestCase):
                          "docs/passwords.md", "scripts/token.py", "apps/client_secret.py", "core/secrets_local.py",
                          "scripts/github_token.py", "apps/service_account.py", "apps/clientsecret.py", "core/apikey.py",
                          "scripts/githubtoken.py", "apps/serviceaccount.py", "core/privatekey.py", "core/oauth.py",
-                         "docs/secrets-guide.md"):
+                         "docs/secrets-guide.md", "apps/jwt_secret.py", "core/database_password.py",
+                         "scripts/deploy_token.py", "core/ssh_key.py", "apps/auth.py"):
                 with self.subTest(path=path), self.assertRaises(repo_files.Refused):
                     repo_files.read_file(self.allowed, "someone/made-up-repo", path)
         get.assert_not_called()

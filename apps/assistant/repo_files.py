@@ -18,7 +18,8 @@ ALLOWED_SOURCE_ROOTS = ("apps", "core", "docs", "helper", "scripts", "tests")
 ALLOWED_TEXT_SUFFIXES = (".py", ".md", ".html", ".css", ".js", ".ts", ".tsx", ".toml")
 SAFE_CREDENTIAL_DOC_STEMS = ("credentials-guide", "credentials-overview", "credentials-reference")
 BLOCKED_CREDENTIAL_COMPOUNDS = ("apikey", "privatekey", "clientsecret", "serviceaccount", "githubtoken",
-                                "accesstoken", "accesskey", "authtoken", "oauth")
+                                "accesstoken", "accesskey", "authtoken", "oauth", "sshkey", "jwt", "auth",
+                                "secret", "token", "password", "credential", "passphrase", "passwd", "keystore")
 BLOCKED_SUFFIXES = (".pt", ".pth", ".ckpt", ".safetensors", ".onnx", ".h5", ".npy", ".npz", ".pkl", ".pickle", ".bin",
                     ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".gif", ".zip", ".gz", ".tar", ".mp4", ".avi", ".mov",
                     ".pdf", ".parquet", ".mat", ".nwb", ".czi", ".lif")
@@ -39,8 +40,7 @@ def _allowed_file_path(parts):
     stem = parts[-1].rsplit(".", 1)[0].lower()
     normalized = stem.replace("-", "_")
     compact = re.sub(r"[^a-z0-9]", "", normalized)
-    credential_name = (compact.startswith(("secret", "token", "password", "credential")) or
-                       any(term in compact for term in BLOCKED_CREDENTIAL_COMPOUNDS))
+    credential_name = any(term in compact for term in BLOCKED_CREDENTIAL_COMPOUNDS)
     safe_explanation = parts[0].lower() == "docs" and stem in SAFE_CREDENTIAL_DOC_STEMS
     if credential_name and not safe_explanation:
         return False
