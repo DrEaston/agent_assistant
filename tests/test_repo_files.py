@@ -77,7 +77,9 @@ class RepoFilesTests(unittest.TestCase):
     def test_refuses_credential_shaped_files_without_requesting_github(self):
         with mock.patch("httpx.get") as get:
             for path in (".env", ".env.production", "config/credentials.json", "config/service-account.json",
-                         "keys/deploy.pem", "keys/app.key", ".npmrc"):
+                         "keys/deploy.pem", "keys/app.key", ".npmrc", ".git-credentials",
+                         "config/client_secret.json", ".docker/config.json", "config/github_token.txt",
+                         "application_default_credentials.json"):
                 with self.subTest(path=path), self.assertRaises(repo_files.Refused):
                     repo_files.read_file(self.allowed, "someone/made-up-repo", path)
         get.assert_not_called()

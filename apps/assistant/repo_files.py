@@ -13,9 +13,12 @@ import httpx
 
 MAX_BYTES = 200_000
 BLOCKED_FOLDERS = ("data", "runs")
+BLOCKED_PRIVATE_FOLDERS = (".git", ".ssh", ".aws", ".azure", ".config", ".docker", ".kube")
 BLOCKED_FILENAMES = (".env", ".netrc", ".npmrc", "credentials.json", "secrets.json",
-                     "id_rsa", "id_ed25519")
+                     ".git-credentials", ".pypirc", "auth.json", "id_rsa", "id_ed25519")
 BLOCKED_CREDENTIAL_SUFFIXES = (".key", ".pem", ".p12", ".pfx")
+BLOCKED_CREDENTIAL_TERMS = ("credential", "secret", "private_key", "private-key", "access_token", "access-token",
+                            "auth_token", "auth-token", "api_token", "api-token", "github_token", "github-token")
 BLOCKED_SUFFIXES = (".pt", ".pth", ".ckpt", ".safetensors", ".onnx", ".h5", ".npy", ".npz", ".pkl", ".pickle", ".bin",
                     ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".gif", ".zip", ".gz", ".tar", ".mp4", ".avi", ".mov",
                     ".pdf", ".parquet", ".mat", ".nwb", ".czi", ".lif")
@@ -28,7 +31,8 @@ class Refused(ValueError):
 def _private_name(name):
     """Return whether one path component is data storage or likely credential material."""
     lowered = name.lower()
-    return (lowered in BLOCKED_FOLDERS or lowered in BLOCKED_FILENAMES or
+    return (lowered in BLOCKED_FOLDERS or lowered in BLOCKED_PRIVATE_FOLDERS or
+            lowered in BLOCKED_FILENAMES or any(term in lowered for term in BLOCKED_CREDENTIAL_TERMS) or
             lowered.startswith(".env.") or lowered.endswith(BLOCKED_CREDENTIAL_SUFFIXES) or
             re.fullmatch(r"(?:service[-_]?account|credentials?|secrets?)(?:[-_.].*)?", lowered) is not None)
 
