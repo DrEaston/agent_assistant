@@ -1030,6 +1030,39 @@ class Database:
         self.close()
         return users
 
+    def delete_user_and_data(self, user_id, email):
+        """Permanently remove an account and rows directly owned by that account."""
+        self.connect()
+        user_columns = {
+            "user_id", "owner_user_id", "shared_with_user_id", "created_by_user_id",
+            "athlete_user_id", "coach_user_id", "assigned_by_coach_user_id",
+            "assigned_athlete_user_id", "requested_by_user_id", "recipient_user_id",
+            "granted_by_user_id", "actor_user_id",
+        }
+        normalized_email = (email or "").strip().lower()
+        with self._write_lock:
+            tables = [row["name"] for row in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            )]
+            for table in tables:
+                if table == "users":
+                    continue
+                columns = {row["name"] for row in self.conn.execute(f'PRAGMA table_info("{table}")')}
+                linked = sorted(columns & user_columns)
+                clauses = [f'"{column}" = ?' for column in linked]
+                values = [user_id] * len(linked)
+                if "normalized_email" in columns:
+                    clauses.append('lower("normalized_email") = ?')
+                    values.append(normalized_email)
+                elif "email" in columns:
+                    clauses.append('lower("email") = ?')
+                    values.append(normalized_email)
+                if clauses:
+                    self.conn.execute(f'DELETE FROM "{table}" WHERE ' + " OR ".join(clauses), values)
+            self.conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+            self._commit()
+        self.close()
+
     def update_user_status(self, user_id, status):
         """Update membership status for a user."""
         safe_status = status if status in {"pending", "active", "rejected", "disabled"} else "pending"

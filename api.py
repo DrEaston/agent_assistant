@@ -5823,6 +5823,40 @@ def admin_members_page(request: Request):
     return HTMLResponse(template.render(_members_template_context(request)))
 
 
+@app.get("/admin/members/{user_id}/delete")
+def admin_delete_member_page(request: Request, user_id: int):
+    """Show the deliberately separate, destructive account deletion screen."""
+    current_user = require_admin(request)
+    member = dict_from_row(db.get_user_by_id(user_id))
+    if not member:
+        raise HTTPException(status_code=404, detail="Member not found.")
+    if current_user and current_user.get("id") == user_id:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account.")
+    template = jinja_env.get_template("admin_member_delete.html")
+    return HTMLResponse(template.render({"request": request, "member": member, "error": ""}))
+
+
+@app.post("/admin/members/{user_id}/delete")
+def admin_delete_member(request: Request, user_id: int, confirm_email: str = Form(...)):
+    """Permanently remove one member only after an exact email confirmation."""
+    current_user = require_admin(request)
+    member = dict_from_row(db.get_user_by_id(user_id))
+    if not member:
+        raise HTTPException(status_code=404, detail="Member not found.")
+    if current_user and current_user.get("id") == user_id:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account.")
+    if member.get("role") == "admin" and len(db.get_users_by_role("admin")) <= 1:
+        raise HTTPException(status_code=400, detail="You cannot delete the last admin account.")
+    if confirm_email.strip().lower() != member["email"].strip().lower():
+        template = jinja_env.get_template("admin_member_delete.html")
+        return HTMLResponse(template.render({
+            "request": request, "member": member,
+            "error": "The email did not match. Nothing was deleted.",
+        }), status_code=400)
+    db.delete_user_and_data(user_id, member["email"])
+    return RedirectResponse(url="/admin/members", status_code=303)
+
+
 @app.post("/admin/invitations")
 def admin_create_invitation(request: Request, app_name: str = Form(...), name: str = Form(...),
                             email: str = Form(...)):

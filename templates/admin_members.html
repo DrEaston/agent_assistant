@@ -17,18 +17,19 @@
         <div class="feedback-card-list">
             {% for member in members %}
                 <article class="app-feedback-card" id="member-{{ member.id }}">
-                    <div class="feedback-card-header">
+                    <details>
+                    <summary class="feedback-card-header">
                         <div>
                             <h3>{{ member.display_name or member.email }}</h3>
-                            <small>{{ member.email }} - {{ member.role }} - {{ member.status }} - Trainer: {{ (member.trainer_mode or "not set")|title }} - Requested: {{ (member.requested_trainer_mode or "athlete")|title }}</small>
+                            <small>{{ member.email }} · {{ member.role|title }} · {{ member.status|title }}</small>
                         </div>
                         <div class="feedback-header-actions">
-                            <span class="feedback-status-pill">Trainer: {{ (member.trainer_mode or "not set")|title }}</span>
-                            <span class="feedback-status-pill">Requested: {{ (member.requested_trainer_mode or "athlete")|title }}</span>
+                            <span class="feedback-status-pill">{{ (member.trainer_mode or member.requested_trainer_mode or "Member")|title }}</span>
+                            {% if member.kitchen_self_signup %}<span class="feedback-status-pill">Kitchen</span>{% endif %}
                         </div>
-                    </div>
+                    </summary>
                     <p class="section-subtitle">
-                        Created {{ member.created_at or "unknown" }}.
+                        Created {{ member.created_at or "unknown" }}. Requested Trainer role: {{ (member.requested_trainer_mode or "athlete")|title }}.
                     </p>
                     {% if member.role != "admin" %}
                         <form method="post" action="/admin/members/{{ member.id }}/ai-limit" class="inline-form">
@@ -116,6 +117,13 @@
                             </form>
                         {% endif %}
                     </div>
+                    {% if member.role != "admin" and member.id != request.state.current_user.id %}
+                        <hr>
+                        <p><strong>Danger zone</strong></p>
+                        <p class="section-subtitle">Need a reversible option? Disable this member instead.</p>
+                        <a class="button danger" href="/admin/members/{{ member.id }}/delete">Delete member…</a>
+                    {% endif %}
+                    </details>
                 </article>
             {% endfor %}
         </div>
