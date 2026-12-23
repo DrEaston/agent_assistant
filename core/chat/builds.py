@@ -664,39 +664,62 @@ class Builds:
                 recovered.append(build["id"])
         return recovered
 
-    def duet_claim(self, worker_id, model=""):
-        """Atomically lease one queued Duet attempt for the signed-in owner."""
+    def duet_claim(self, worker_id, model="", report_id=None):
+        """Atomically lease one queued Duet attempt, optionally naming its Studio report."""
         user_id, now = get_current_user_id(), time.time()
         worker_id = str(worker_id or "").strip()[:100]
         if not user_id or not worker_id:
             return None
         conn = self._conn()
+        if report_id:
+            if (self.failed_twice(report_id=report_id)
+                    or self._count("report_id = ?", (int(report_id),)) >= REPORT_MAX_PER_DAY
+                    or self._report_non_progress_count(report_id) >= REPORT_PER_DAY
+                    or self._recent_empty("report_id", report_id) >= EMPTY_PER_HOUR):
+                return None
+            held = conn.execute(
+                "SELECT report_id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
+                "AND status='working' AND claimed_by_worker=? AND lease_until>? ORDER BY id LIMIT 1",
+                (user_id, lanes.CLAUDE_DUET, worker_id, now)).fetchone()
+            if held and int(held["report_id"] or 0) != int(report_id):
+                return None
         if not self.duet_available(user_id):
             # Unknown or ended credit: no new Duet work, but a worker keeps the live lease it already holds.
+            target_sql = " AND report_id=?" if report_id else ""
+            target_params = (report_id,) if report_id else ()
             active = conn.execute(
                 "SELECT id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? AND status='working' "
-                "AND claimed_by_worker=? AND lease_until>? ORDER BY id LIMIT 1",
-                (user_id, lanes.CLAUDE_DUET, worker_id, now)).fetchone()
+                "AND claimed_by_worker=? AND lease_until>?" + target_sql + " ORDER BY id LIMIT 1",
+                (user_id, lanes.CLAUDE_DUET, worker_id, now, *target_params)).fetchone()
             return self._row(active["id"]) if active else None
         # Studio #217 (ChatGPT's review 68 of #590): Duet chooses and takes its build under the same lock the laptop's
         # claim and Claude Code's share_backlog take, and checks collisions again against a fresh list of what's
         # going right before the write, so a build another lane started meanwhile can't end up beside one that
         # shares its files, area, repo or conversation.
         with self._reservation_lock:
-            return self._duet_claim_locked(conn, user_id, worker_id, now, model)
+            return self._duet_claim_locked(conn, user_id, worker_id, now, model, report_id)
 
-    def _duet_claim_locked(self, conn, user_id, worker_id, now, model):
+    def _duet_claim_locked(self, conn, user_id, worker_id, now, model, report_id=None):
+        report_id = int(report_id) if report_id else None
+        report_filter = " AND report_id=?" if report_id else ""
+        params = (user_id, lanes.CLAUDE_DUET, now, report_id) if report_id else (
+            user_id, lanes.CLAUDE_DUET, now)
         candidates = conn.execute(
             "SELECT * FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
-            "AND (status='queued' OR (status='working' AND lease_until<=?)) ORDER BY rank, id",
-            (user_id, lanes.CLAUDE_DUET, now)).fetchall()
+            "AND (status='queued' OR (status='working' AND lease_until<=?))" + report_filter +
+            " ORDER BY rank, id", params).fetchall()
+        if report_id and not candidates:
+            candidates = conn.execute(
+                "SELECT * FROM dieter_chat_builds WHERE user_id=? AND report_id=? "
+                "AND (status='queued' OR (status='working' AND lease_until<=?)) ORDER BY id DESC LIMIT 1",
+                (user_id, report_id, now)).fetchall()
         eligible = [dict(row) for row in candidates
-                    if self.report_lane(row["report_id"]) == lanes.CLAUDE_DUET
+                    if (report_id or self.report_lane(row["report_id"]) == lanes.CLAUDE_DUET)
                     and self.can_run(dict(row), lanes.CLAUDE_DUET, user_id)
                     and self._report_may_start(dict(row), lanes.CLAUDE_DUET)
                     and not self.claim_blockers(user_id, self._claims_for(dict(row)), exclude=row["id"])]
         # Studio #196: with nothing assigned to Duet, a ready build waiting behind a busy Codex comes to Duet.
-        spill = [] if eligible else self._duet_spill_candidates(user_id, worker_id, now)
+        spill = [] if eligible or report_id else self._duet_spill_candidates(user_id, worker_id, now)
         if spill:
             going = self.running(user_id)
             spill = [build for build in spill if not self._blocked(build, going)]
@@ -704,22 +727,30 @@ class Builds:
         claimed = False
         conn.execute("BEGIN IMMEDIATE")
         try:
+            active_target_sql = " AND report_id=?" if report_id else ""
+            active_target_params = (report_id,) if report_id else ()
             active = conn.execute(
                 "SELECT id FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
-                "AND status='working' AND claimed_by_worker=? AND lease_until>? ORDER BY id LIMIT 1",
-                (user_id, lanes.CLAUDE_DUET, worker_id, now)).fetchone()
+                "AND status='working' AND claimed_by_worker=? AND lease_until>?" + active_target_sql +
+                " ORDER BY id LIMIT 1",
+                (user_id, lanes.CLAUDE_DUET, worker_id, now, *active_target_params)).fetchone()
             if active:
                 build_id = active["id"]
             else:
                 build_id = None
                 for candidate in eligible:
                     token = secrets.token_urlsafe(24)
+                    lane_guard = "" if report_id else "builder_lane=? AND "
+                    values = (lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, worker_id, token,
+                              now + self.DUET_LEASE_SECONDS, now, candidate["id"])
+                    if not report_id:
+                        values += (lanes.CLAUDE_DUET,)
+                    values += (now,)
                     changed = conn.execute(
                         "UPDATE dieter_chat_builds SET status='working', model=?, builder_lane=?, claimed_by_worker=?, "
                         "lease_token=?, lease_until=?, updated_at=? WHERE id=? AND "
-                        "builder_lane=? AND (status='queued' OR (status='working' AND lease_until<=?))",
-                        (lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, worker_id, token,
-                         now + self.DUET_LEASE_SECONDS, now, candidate["id"], lanes.CLAUDE_DUET, now)).rowcount
+                        + lane_guard + "(status='queued' OR (status='working' AND lease_until<=?))",
+                        values).rowcount
                     if changed:
                         build_id = candidate["id"]
                         claimed = True
@@ -755,6 +786,31 @@ class Builds:
         self.record_runner(build_id, lanes.CLAUDE_DUET, model)
         if moved:
             self.add_progress(build_id, "Moved from Codex's queue to Claude Duet: Codex had no free slot for it.")
+        return self._row(build_id)
+
+    def record_duet_review(self, chat_id, report_id, worker_id, result, started_at, ended_at, model=""):
+        """Record review-only Duet work as a completed execution on the existing timeline."""
+        user_id = get_current_user_id()
+        started_at, ended_at = float(started_at), float(ended_at)
+        if not user_id or ended_at < started_at:
+            return None
+        result = " ".join(str(result or "").split())[:200]
+        worker_id = str(worker_id or "").strip()[:100]
+        if not result or not worker_id:
+            return None
+        progress = json.dumps([{"at": ended_at, "line": result}])
+        cur = self._conn().execute(
+            "INSERT INTO dieter_chat_builds "
+            "(chat_id,user_id,request,status,created_at,updated_at,report_id,model,builder_lane,"
+            "claimed_by_worker,progress,progress_at,started_at,finished_at,outcome,runner_model) "
+            "VALUES (?,?,?,'replied',?,?,?,?,?,?,?,?,?,?,?,?)",
+            (int(chat_id), int(user_id), "Review-only work", started_at, ended_at, int(report_id),
+             lanes.CLAUDE_DUET, lanes.CLAUDE_DUET, worker_id, progress, ended_at, started_at, ended_at,
+             "checked", " ".join(str(model or "").split())[:60]))
+        self.db._commit()
+        build_id = cur.lastrowid
+        self._start_execution(build_id, lanes.CLAUDE_DUET, worker_id, "review-only", started_at)
+        self._finish_execution(build_id, "checked", ended_at)
         return self._row(build_id)
 
     def provider(self, user_id, provider_key):
