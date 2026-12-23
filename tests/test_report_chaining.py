@@ -90,6 +90,42 @@ class ChainingTests(unittest.TestCase):
         self.builds.update(build["id"], status="failed", reply="Broke.", merged_pull_request=71)
         self.assertIsNone(self.builds._row(build["id"])["pull_request"])
 
+    def test_explicit_agent_owner_chains_without_a_pull_request(self):
+        build = self.report_build(14)
+        self.builds.update(build["id"], reply="Instrumentation is next.", next_owner="agent")
+        started = []
+        self.assertEqual(self.builds.chain_sweep(1, lambda row: started.append(row["report_id"]) or True), 1)
+        self.assertEqual(started, [14])
+        self.assertEqual(self.builds.chain_sweep(1, lambda row: True), 0)
+
+    def test_curtis_and_external_owners_do_not_chain(self):
+        for report_id, owner in ((15, "curtis"), (16, "external")):
+            build = self.report_build(report_id)
+            self.builds.update(build["id"], reply="Someone else owns the next step.", next_owner=owner)
+        self.assertEqual(self.builds.chain_sweep(1, lambda row: True), 0)
+
+    def test_agent_followups_stop_after_three_replies_without_progress(self):
+        for _ in range(self.builds.AGENT_NO_PROGRESS_CAP):
+            build = self.report_build(17, chained=True)
+            self.builds.update(build["id"], reply="More agent work remains.", next_owner="agent")
+            self.builds._set(build["id"], chain_done=1)
+        candidate = self.builds._latest_for("report_id", 17)
+        self.builds._set(candidate["id"], chain_done=0)
+        paused = []
+        self.assertEqual(self.builds.chain_sweep(1, lambda row: True, paused.append), 0)
+        self.assertEqual(paused[0]["report_id"], 17)
+        self.assertIn("without a pull request", self.builds.chain_pause_reason(17))
+
+    def test_a_pull_request_resets_the_no_progress_streak(self):
+        for _ in range(2):
+            build = self.report_build(18, chained=True)
+            self.builds.update(build["id"], reply="More agent work remains.", next_owner="agent")
+            self.builds._set(build["id"], chain_done=1)
+        progress = self.report_build(18, chained=True)
+        self.builds.update(progress["id"], reply="Shipped a step.", pull_request=80, next_owner="agent")
+        self.states[80] = "merged"
+        self.assertFalse(self.builds.chain_paused(18))
+
     def test_failed_build_and_daily_limit_stop_the_chain(self):
         failed = self.report_build(9)
         self.builds.update(failed["id"], status="failed", reply="Broke.", pull_request=60)

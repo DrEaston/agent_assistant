@@ -275,6 +275,9 @@ FOLLOW_UP_NOTE = (
     "PC or connector capabilities (keep it \"in_progress\" and add \"execution_requirements\" containing "
     "\"pc_repo\", \"dieter_connector\", or both) or another build (use \"in_progress\"). Do not use "
     "\"needs_session\" for new replies. Never leave a report Waiting on him without a question. "
+    "For every Studio reply also set \"next_owner\" to \"agent\" when another coding build can act now, \"curtis\" "
+    "when the open question or required action is his, or \"external\" when a dependency outside the coding agents "
+    "must happen first. Use the field instead of relying on prose such as 'next agent step'. "
     "For a report with structured plan progress, .dieter-chat.json includes plan_progress. Return plan_phases "
     "(ordered key/title objects on the first structured reply), phases_completed (ordered keys completed in this "
     "build), and next_phase (the first unfinished key or null). Completing one phase is progress, not a reason to "
@@ -389,6 +392,7 @@ class Builds:
             for column, kind in (("question", "TEXT DEFAULT ''"), ("answer", "TEXT DEFAULT ''"),
                                  ("report_id", "INTEGER"), ("area", "TEXT DEFAULT ''"), ("rank", "INTEGER DEFAULT 1"),
                                  ("chained", "INTEGER DEFAULT 0"), ("chain_done", "INTEGER DEFAULT 0"),
+                                 ("next_owner", "TEXT DEFAULT ''"),
                                  ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0"),
                                  ("nothing_built", "INTEGER DEFAULT 0"), ("project_state", "TEXT DEFAULT ''"),
                                  ("model", "TEXT DEFAULT 'claude'"),
@@ -3122,12 +3126,14 @@ class Builds:
     # --- Chaining: a merged step starts the report's next one (docs/answer_restarts_plan.md, step 5) ---
 
     CHAIN_PER_DAY = 8  # successful multi-phase reports may keep flowing; total report ceiling still applies
+    AGENT_NO_PROGRESS_CAP = 3
 
-    def chain_sweep(self, user_id, next_step):
-        """Look at finished report builds whose pull request has gone in. next_step(report_id) starts that report's
-        next step (queued like any build) and returns the new build or None. A merged pull request chains once; a
-        closed one, a failed build or a build with no pull request never does. A report that has started 6 chained
-        builds in a day stops (it shows as paused). Returns how many it started."""
+    def chain_sweep(self, user_id, next_step, paused=None):
+        """Start explicit agent-owned report follow-ups, after the current pull request merges when it has one.
+
+        next_step(build) applies the normal report gates and queues the build. Each reply is handled once. The daily
+        cap prevents empty agent loops; paused(build) may surface the one deduplicated To do for that report.
+        """
         from database import reset_current_user_id, set_current_user_id
 
         token = set_current_user_id(user_id)
@@ -3135,16 +3141,23 @@ class Builds:
         try:
             rows = self._conn().execute(
                 "SELECT * FROM dieter_chat_builds WHERE user_id = ? AND report_id IS NOT NULL AND status = 'replied' "
-                "AND chain_done = 0 AND pull_request IS NOT NULL AND updated_at > ? ORDER BY id",
+                "AND chain_done = 0 AND (pull_request IS NOT NULL OR next_owner = 'agent') "
+                "AND updated_at > ? ORDER BY id",
                 (user_id, time.time() - 3 * 86400)).fetchall()
             for build in (dict(r) for r in rows):
-                state = self._pr_for_build(build)
-                if state == "open" or state is None:
-                    continue  # not decided yet
-                if state != "merged":
+                if build.get("pull_request"):
+                    state = self._pr_for_build(build)
+                    if state == "open" or state is None:
+                        continue  # not decided yet
+                    if state != "merged":
+                        self._set(build["id"], chain_done=1)
+                        continue
+                elif build.get("next_owner") != "agent":
                     self._set(build["id"], chain_done=1)
                     continue
-                if self.chain_paused(build["report_id"]):
+                if self.chain_pause_reason(build["report_id"]):
+                    if paused:
+                        paused(build)
                     self._set(build["id"], chain_done=1)
                     continue
                 try:
@@ -3172,10 +3185,26 @@ class Builds:
             return None
 
     def chain_paused(self, report_id):
-        """True once this report has had CHAIN_PER_DAY chained builds in the last day."""
+        """Whether an automatic report follow-up reached either safety cap."""
+        return bool(self.chain_pause_reason(report_id))
+
+    def chain_pause_reason(self, report_id):
+        """Why automatic follow-ups are paused, or an empty string.
+
+        A merged pull request is concrete progress and resets the short no-progress streak. The daily ceiling remains
+        a backstop for reports making progress through many small phases.
+        """
         row = self._conn().execute("SELECT count(*) AS n FROM dieter_chat_builds WHERE report_id = ? AND chained = 1 "
                                    "AND created_at > ?", (int(report_id), time.time() - 86400)).fetchone()
-        return row["n"] >= self.CHAIN_PER_DAY
+        if row["n"] >= self.CHAIN_PER_DAY:
+            return f"{self.CHAIN_PER_DAY} automatic follow-ups in 24 hours"
+        recent = self._conn().execute(
+            "SELECT pull_request, next_owner FROM dieter_chat_builds WHERE report_id = ? AND status = 'replied' "
+            "ORDER BY id DESC LIMIT ?", (int(report_id), self.AGENT_NO_PROGRESS_CAP)).fetchall()
+        if len(recent) == self.AGENT_NO_PROGRESS_CAP and all(
+                not r["pull_request"] and r["next_owner"] == "agent" for r in recent):
+            return f"{self.AGENT_NO_PROGRESS_CAP} agent follow-ups ended without a pull request"
+        return ""
 
     def active(self, chat_id):
         rows = self._conn().execute(
@@ -3851,7 +3880,8 @@ class Builds:
 
     def update(self, build_id, status="", reply="", pull_request=None, run_url="", title="", what="",
                post_ready=None, branch="", notes="", progress="", plan_limit=False, limit_reset=None,
-               merged_pull_request=None, completed=False, worker_id="", attempt="", failure=None):
+               merged_pull_request=None, completed=False, worker_id="", attempt="", failure=None,
+               next_owner=""):
         """The workflow calling back: progress, or its reply (added to the conversation as Dieter's). A pull request
         whose tests passed goes in his For you list (post_ready(user_id, number, title, what))."""
         build = self._row(build_id)
@@ -3877,6 +3907,8 @@ class Builds:
             self.add_progress(build_id, progress)
             build = self._row(build_id) or build  # the line may have named its pull request (Studio #197)
         fields = {}
+        if reply and str(next_owner or "").strip().lower() in {"agent", "curtis", "external"}:
+            fields["next_owner"] = str(next_owner).strip().lower()
         if run_url:
             fields["run_url"] = str(run_url)[:300]
         if pull_request:
