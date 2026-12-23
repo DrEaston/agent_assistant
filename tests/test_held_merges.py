@@ -36,7 +36,7 @@ class Notifications:
 def held(number=42, conclusion="success"):
     return {"number": number, "title": "Let builds continue (Studio #81)",
             "body": "Adds the missing approval step.", "state": "open", "html_url": "https://example/pr",
-            "labels": [{"name": "hold"}], "head": {"sha": "abc", "ref": "chat/work"},
+            "labels": [{"name": "hold"}], "head": {"sha": "abc", "ref": "chat/work"}, "mergeable": True,
             "_conclusion": conclusion}
 
 
@@ -122,11 +122,42 @@ class HeldMergeTests(unittest.TestCase):
         def request(method, path, **kwargs):
             if path == "/pulls":
                 return Response(data=[])
-            return Response(data={"number": 8, "state": "open", "merged": False})
+            return Response(data={"number": 8, "state": "open", "merged": False, "mergeable": True})
 
         merges.sync(notify, 1, request)
 
         self.assertNotIn("merge:8", notify.done_keys)
+
+    def test_studio_368_draft_pull_is_not_posted_as_ready_to_merge(self):
+        notify = Notifications()
+        pull = held()
+        pull.update(draft=True, labels=[{"name": "risk-normal"}])
+
+        def request(method, path, **kwargs):
+            return Response(data=pull)
+
+        self.assertFalse(merges.post_ready(notify, 1, 42, "Draft change", request=request))
+        self.assertEqual([], notify.items)
+
+    def test_studio_368_ready_item_clears_when_pull_returns_to_draft(self):
+        notify = Notifications()
+        notify.post(1, "studio", "merge:8", "Ready", kind="merge",
+                    url="https://github.com/example/pull/8")
+
+        merges.watch(notify, 1, state=lambda number, repo: "ineligible")
+
+        self.assertIn("merge:8", notify.done_keys)
+
+    def test_studio_368_unmergeable_pull_is_not_posted_as_ready(self):
+        notify = Notifications()
+        pull = held()
+        pull.update(mergeable=False, labels=[{"name": "risk-normal"}])
+
+        def request(method, path, **kwargs):
+            return Response(data=pull)
+
+        self.assertFalse(merges.post_ready(notify, 1, 42, "Conflicting change", request=request))
+        self.assertEqual([], notify.items)
 
     def test_summary_skips_markdown_heading_and_uses_first_prose_paragraph(self):
         pull = held()
