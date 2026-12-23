@@ -20,8 +20,9 @@
       {% endif %}
     </header>
     <input class="visually-hidden public-recipe-signup-toggle" type="checkbox" id="dismiss-signup">
-    <aside class="banner public-recipe-signup row spread" aria-label="Kitchen signup">
-      <p><strong>Keep recipes in Deeter Kitchen.</strong> <a href="/kitchen/signup?return_to={{ page_url|urlencode }}">Sign up</a> to request access; the owner approves new members.</p>
+    <aside class="banner info public-recipe-signup" aria-label="Kitchen signup">
+      <div><p><strong>Keep recipes in Deeter Kitchen.</strong></p><p>Sign up with your email, or log in to your Kitchen.</p></div>
+      <div class="row public-recipe-signup-actions"><a class="button compact" href="/kitchen/signup?return_to={{ page_url|urlencode }}">Sign up</a><a class="button secondary compact" href="/login?next={{ page_url|urlencode }}">Log in</a><a href="/forgot-password">Forgot password?</a></div>
       <label class="button quiet compact" for="dismiss-signup">Dismiss<span class="visually-hidden"> signup message</span></label>
     </aside>
     <p class="row"><a class="button quiet" href="{{ page_url }}.pdf">Download PDF</a><a class="button" href="/apps/recipes/fork/{{ token }}">Fork recipe — create your own editable version</a></p>

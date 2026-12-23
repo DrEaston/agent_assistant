@@ -104,6 +104,31 @@ class ResendDelivery:
             if response.status not in (200, 201):
                 raise RuntimeError("Verification email was not accepted.")
 
+    def send_password_reset(self, email, reset_url):
+        if not self.available:
+            raise RuntimeError("Password reset email is not configured.")
+        payload = json.dumps({
+            "from": self.sender,
+            "to": [email],
+            "subject": "Reset your Deeter password",
+            "html": (
+                "<p>Use this single-use link to choose a new Deeter password.</p>"
+                f'<p><a href="{reset_url}">Reset password</a></p>'
+                "<p>This link expires in 30 minutes. If you did not request it, ignore this email.</p>"
+            ),
+        }).encode("utf-8")
+        request = urllib.request.Request(
+            "https://api.resend.com/emails", data=payload, method="POST",
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": RESEND_USER_AGENT,
+            },
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            if response.status not in (200, 201):
+                raise RuntimeError("Password reset email was not accepted.")
+
 
 class KitchenSignup:
     def __init__(self, db, delivery=None):

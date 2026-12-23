@@ -1114,9 +1114,16 @@ body:has(.landing), body:has(.share-page) { background: #090c11; padding-bottom:
 .public-recipe h1 { margin: var(--s1) 0 var(--s2); }
 .public-recipe h2 { margin-bottom: var(--s3); }
 .public-recipe-head { border-bottom: 1px solid var(--line); padding-bottom: var(--s5); }
-.public-recipe-signup { align-items: center; gap: var(--s3); }
+.public-recipe-signup { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); border: 1px solid var(--info); }
 .public-recipe-signup p { margin: 0; }
 .public-recipe-signup > label { flex: 0 0 auto; }
+.public-recipe-signup-actions { align-items: center; flex-wrap: wrap; }
+.auth-panel .stack .form-group { width: 100%; margin: 0; }
+.auth-panel .stack .form-group input { width: 100%; }
+.field-error { color: var(--warn); min-height: 1.25em; margin: var(--s1) 0 0; }
+@media (max-width: 640px) {
+  .public-recipe-signup { align-items: flex-start; flex-direction: column; }
+}
 .public-recipe-signup-toggle:checked + .public-recipe-signup { display: none; }
 .public-recipe-foot { border-top: 1px solid var(--line); padding-top: var(--s4); color: var(--muted); }
 .public-recipe-foot p { margin-bottom: var(--s2); }

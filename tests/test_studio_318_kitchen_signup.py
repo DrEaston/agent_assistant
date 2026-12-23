@@ -131,12 +131,14 @@ class KitchenSelfSignupTests(unittest.TestCase):
                 response = client.post("/kitchen/signup", headers={
                     "x-forwarded-for": "203.0.113.7", "user-agent": f"rotated-{index}",
                 }, data={"email": f"route{index}@example.com", "display_name": "Cook",
-                         "password": "long-enough-password", "return_to": self.recipe_path})
+                         "password": "long-enough-password", "confirm_password": "long-enough-password",
+                         "return_to": self.recipe_path})
                 self.assertIn("Check your email", response.text)
             blocked = client.post("/kitchen/signup", headers={
                 "x-forwarded-for": "203.0.113.7", "user-agent": "another-agent",
             }, data={"email": "blocked@example.com", "display_name": "Cook",
-                     "password": "long-enough-password", "return_to": self.recipe_path})
+                     "password": "long-enough-password", "confirm_password": "long-enough-password",
+                     "return_to": self.recipe_path})
         self.assertIn("Too many signup attempts", blocked.text)
 
     def test_unavailable_delivery_fails_closed_without_account(self):
@@ -192,7 +194,8 @@ class KitchenSelfSignupTests(unittest.TestCase):
               patch.object(api.notify_routes, "store", return_value=notices)):
             response = client.post("/kitchen/signup", data={
                 "email": "route@example.com", "display_name": "Route Cook",
-                "password": "long-enough-password", "return_to": self.recipe_path,
+                "password": "long-enough-password", "confirm_password": "long-enough-password",
+                "return_to": self.recipe_path,
             })
             self.assertEqual(200, response.status_code)
             self.assertIn("Check your email", response.text)
