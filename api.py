@@ -593,6 +593,37 @@ def _conversation_companion_identity(authorization):
 
 chat_routes.configure_conversation_companion(CompanionBroker(), _conversation_companion_identity)
 chat_routes.configure_included_provider(IncludedProvider(db, enabled=False))
+
+
+def _conversation_page_context(request, page):
+    path = page.split("?", 1)[0].split("#", 1)[0]
+    recipe = re.fullmatch(r"/apps/recipes/(meals|components)/(\d{1,12})", path)
+    if recipe:
+        kind = "meal" if recipe[1] == "meals" else "component"
+        recipe_id = int(recipe[2])
+        if not CookbookStore(db).can_view(kind, recipe_id, get_current_user_id()):
+            return ""
+        read = db.get_recipe_complete_meal if kind == "meal" else db.get_recipe_component
+        row = dict_from_row(read(recipe_id))
+        if row:
+            title = row.get("edited_title") or row.get("title") or row.get("name") or "Recipe"
+            ingredients = row.get("edited_ingredients_text") or row.get("ingredients_text") or ""
+            steps = row.get("edited_instructions_text") or row.get("instructions_text") or ""
+            return f"Kitchen recipe: {title[:300]}\nDirections:\n{steps[:4800]}\nIngredients:\n{ingredients[:1500]}"
+    report_path = re.fullmatch(r"/apps/issues/(\d{1,12})", path)
+    if report_path:
+        try:
+            studio_routes.admin(request)
+        except HTTPException:
+            return ""
+        report = studio_routes.store().report(int(report_path[1]))
+        if report:
+            details = {key: report[key] for key in ("id", "title", "status", "text", "blocked_by", "after") if key in report}
+            return "Studio report:\n" + json.dumps(details, ensure_ascii=False)
+    return ""
+
+
+chat_routes.configure_conversation_page_context(_conversation_page_context)
 app.include_router(chat_routes.router)
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",
