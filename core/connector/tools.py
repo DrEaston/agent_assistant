@@ -22,6 +22,11 @@ class ToolError(Exception):
 
 def site_url(path):
     """A full link to a Dieter page, for Claude to hand to the person."""
+    path = str(path or "")
+    if path.startswith(("http://", "https://")):
+        return path
+    if not path.startswith("/"):
+        path = "/" + path if path else ""
     return (os.getenv("DIETER_PUBLIC_URL") or "https://askdieter.ai").rstrip("/") + path
 
 

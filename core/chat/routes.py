@@ -1017,6 +1017,12 @@ def _note_idle(build_store, user_id, candidates, why_not, now=None):
     if not candidates:
         build_store.set_setting(user_id, "idle_warning_since", "")
         build_store.set_setting(user_id, "idle_warning", "")
+        try:
+            from core.notify import routes as notify_routes
+            if notify_routes.store():
+                _clear_runner_item(notify_routes.store(), user_id)
+        except Exception as exc:
+            _log("clear laptop offline item", exc)
         return ""
     text = "; ".join(why_not[:6]) or "nothing ready to start"
     since = float(build_store.setting(user_id, "idle_warning_since", "0") or 0)
@@ -1037,45 +1043,50 @@ def _note_idle(build_store, user_id, candidates, why_not, now=None):
     return ""
 
 
+RUNNER_KEY = "missing-runner:laptop"
+RUNNER_STEPS = ("Wake the laptop and sign in to it. If it is still offline after a few minutes, restart the "
+                "scheduled tasks 'Dieter Codex worker' and 'Dieter Ask Deeter companion'. This clears by "
+                "itself once the laptop checks in.")
+
+
 def _notify_missing_runner(build_store, user_id, candidates, why_not, now):
-    """Put one actionable For you item per report that has lacked a capable runner for an hour."""
+    """One For you item (not one per report) while work has lacked a capable runner for an hour."""
     from core.notify import routes as notify_routes
 
     reports = {int(item["id"]): item for item in candidates if "id" in item and "area" in item}
-    blocked = set()
+    blocked = []
     for reason in why_not:
         match = re.fullmatch(r"report (\d+): needs something no available runner has", reason)
-        if not match or int(match.group(1)) not in reports:
-            continue
-        report_id = int(match.group(1))
-        blocked.add(report_id)
+        if match and int(match.group(1)) in reports:
+            blocked.append(int(match.group(1)))
+    waiting = []
+    for report_id in blocked:
         setting = f"missing_runner_since:{report_id}"
-        notified = f"missing_runner_notified:{report_id}"
         since = float(build_store.setting(user_id, setting, "0") or 0)
         if not since:
             build_store.set_setting(user_id, setting, now)
-            continue
-        if now - since < 3600 or build_store.setting(user_id, notified, ""):
-            continue
-        report = reports[report_id]
-        requirements = set(report.get("execution_requirements") or [])
-        if "pc_repo" in requirements and "dieter_connector" in requirements:
-            missing = "the laptop runner with Dieter access"
-        elif "dieter_connector" in requirements:
-            missing = "a runner with Dieter access"
-        else:
-            missing = "the laptop runner"
-        store = notify_routes.store()
-        if store:
-            title = report.get("title") or f"Studio report #{report_id}"
-            item_id = store.post(user_id, "studio", "missing-runner:report:" + str(report_id),
-                                 f"#{report_id} {title} is waiting for {missing}.",
-                                 f"Start the Codex worker on the laptop to continue #{report_id}.",
-                                 f"/apps/issues/{report_id}", kind="note", push=True)
-            if item_id:
-                build_store.set_setting(user_id, notified, now)
-    for report_id in reports.keys() - blocked:
+        elif now - since >= 3600:
+            waiting.append(report_id)
+    for report_id in reports.keys() - set(blocked):
         build_store.set_setting(user_id, f"missing_runner_since:{report_id}", "")
+    store = notify_routes.store()
+    if not store:
+        return
+    if not waiting:
+        if not blocked:
+            _clear_runner_item(store, user_id)
+        return
+    ids = ", ".join(f"#{i}" for i in sorted(waiting))
+    first = sorted(waiting)[0]
+    store.post(user_id, "studio", RUNNER_KEY, "The laptop worker is offline.", f"/apps/issues/{first}",
+               f"Waiting on it: {ids}. {RUNNER_STEPS}", kind="note", push=True)
+
+
+def _clear_runner_item(store, user_id):
+    store.done(user_id, RUNNER_KEY)
+    done_prefix = getattr(store, "done_prefix", None)
+    if done_prefix:
+        done_prefix(user_id, "missing-runner:report:")
 
 
 def _clear_missing_runner_notification(build_store, user_id, report_id):
