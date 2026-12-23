@@ -174,7 +174,8 @@ class SocialStoreTests(unittest.TestCase):
                       ('Still being built', 'test', 'in_progress', 1, '2026-12-17 12:00:00')""")
         self.db._commit()
 
-        candidates = WeeklyCandidates(self.db)(1, "2026-12-14")
+        fixed_today = lambda: date(2026, 12, 21)
+        candidates = WeeklyCandidates(self.db, today_fn=fixed_today)(1, "2026-12-14")
 
         self.assertEqual({"running", "milestone"}, {candidate.kind for candidate in candidates})
         self.assertEqual(["coros", "studio"], [candidate.source_kind for candidate in candidates])
@@ -185,7 +186,9 @@ class SocialStoreTests(unittest.TestCase):
             {"caption": "A sourced owned-run update.", "claim_indexes": [0]},
             {"caption": "A sourced Dieter milestone.", "claim_indexes": [0]},
         ])
-        drafts = WeeklyDraftService(self.store, provider, WeeklyCandidates(self.db)).run(1, "2026-12-14")
+        drafts = WeeklyDraftService(
+            self.store, provider, WeeklyCandidates(self.db, today_fn=fixed_today)
+        ).run(1, "2026-12-14")
         self.assertEqual({"running", "milestone"}, {draft["kind"] for draft in drafts})
         self.assertEqual(2, len(provider.calls))
 
