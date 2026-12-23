@@ -7,28 +7,45 @@ import sys
 import time
 import urllib.request
 
-from local_conversation_worker import TransportError, run_turn
+from local_conversation_worker import TransportError, WarmCodex, run_turn
 
 
-def post(base, path, token, body=None):
+def post(base, path, token, body=None, *, timeout=30):
     request = urllib.request.Request(
         base.rstrip("/") + path,
         data=json.dumps(body or {}).encode(),
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read())
 
 
-def work_once(base, token, model, evidence, codex_path=""):
+def work_once(base, token, model, evidence, codex_path="", *, warm=None):
     post(base, "/ask/api/companion/heartbeat", token, {"models": [model], "evidence": evidence})
     job = post(base, "/ask/api/companion/claim", token).get("job")
     if not job:
         return False
+    endpoint = f"/ask/api/companion/{job['id']}/complete"
+    identity = {"provider": job["provider"], "model": job["model"]}
+    preview, last_sent = "", 0
+
+    def stream(delta):
+        nonlocal preview, last_sent
+        preview += delta
+        if time.monotonic() - last_sent < 0.35:
+            return
+        last_sent = time.monotonic()
+        try:
+            post(base, endpoint, token, {**identity, "preview": preview}, timeout=2)
+        except OSError:
+            # A preview is best-effort; completion still owns the saved reply.
+            pass
+
     try:
         command = [codex_path, "app-server"] if codex_path else None
-        result = run_turn(job["messages"], expected_model=job["model"], timeout=75, command=command)
+        result = run_turn(job["messages"], expected_model=job["model"], timeout=75, command=command,
+                          warm=warm, on_delta=stream if job.get("stream") else None)
         payload = {"provider": job["provider"], "model": result.model, "text": result.text,
                    "input_units": result.input_units, "output_units": result.output_units,
                    "latency_ms": result.latency_ms, "tools_used": False}
@@ -37,7 +54,7 @@ def work_once(base, token, model, evidence, codex_path=""):
         print(f"Codex subscription turn failed: {exc}", file=sys.stderr, flush=True)
         payload = {"provider": job["provider"], "model": job["model"],
                    "failure": "codex_timeout" if "timeout" in str(exc) else "codex_failed"}
-    post(base, f"/ask/api/companion/{job['id']}/complete", token, payload)
+    post(base, endpoint, token, payload)
     return True
 
 
@@ -53,11 +70,16 @@ def main():
     args = parser.parse_args()
     if not args.token:
         parser.error("a device token is required")
-    while True:
-        work_once(args.url, args.token, args.model, args.billing_evidence, args.codex_path)
-        if args.once:
-            return
-        time.sleep(2)
+    warm = WarmCodex()
+    try:
+        while True:
+            warm.expire()
+            work_once(args.url, args.token, args.model, args.billing_evidence, args.codex_path, warm=warm)
+            if args.once:
+                return
+            time.sleep(2)
+    finally:
+        warm.close()
 
 
 if __name__ == "__main__":
