@@ -78,7 +78,9 @@ def post_ready(notify, user_id, number, title, what="", minutes=None, repo=REPO,
         pr = pull(number, request=request, repo=repo)
         labels = {str(label.get("name") or "") for label in (pr or {}).get("labels") or []}
         risk = labels & {"risk-low", "risk-normal", "risk-high"}
-        if not pr or pr.get("state") != "open" or risk not in ({"risk-low"}, {"risk-normal"}):
+        if (not pr or pr.get("state") != "open" or pr.get("draft")
+                or pr.get("mergeable") is not True
+                or risk not in ({"risk-low"}, {"risk-normal"})):
             return False
     return bool(post(notify, user_id, number, title, what, minutes, repo=repo, project=project))
 
@@ -196,7 +198,14 @@ def merge(number, request=_request, repo=REPO):
 
 def _state(number, repo=REPO, request=_request):
     pr = pull(number, request=request, repo=repo)
-    return None if not pr else ("merged" if pr.get("merged") else pr.get("state"))
+    if not pr:
+        return None
+    if pr.get("merged"):
+        return "merged"
+    if (repo.lower() == REPO.lower() and pr.get("state") == "open"
+            and (pr.get("draft") or pr.get("mergeable") is False)):
+        return "ineligible"
+    return pr.get("state")
 
 
 def watch(notify, user_id, state=None):
@@ -212,7 +221,8 @@ def watch(notify, user_id, state=None):
             status = state(number, repo)
         except TypeError:  # older injected test/state callbacks accepted only the number
             status = state(number)
-        if status in ("merged", "closed"):
+        held_page = str(item.get("url") or "").startswith("/apps/issues/merges/")
+        if status in ("merged", "closed") or (status == "ineligible" and not held_page):
             notify.done(user_id, item["key"])
             closed += 1
     return closed
