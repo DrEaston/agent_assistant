@@ -2,12 +2,12 @@
 {% block title %}Ask Deeter{% endblock %}
 {% block dock %}{% endblock %}
 {% block content %}
-<main class="ask-conversation" data-source="{{ source }}" data-surface="{{ selected.surface if selected else surface }}" data-thread="{{ selected.id if selected else '' }}">
+<main class="ask-conversation" data-source="{{ source }}" data-surface="{{ selected.surface if selected else surface }}" data-thread="{{ selected.id if selected else '' }}" data-page="{{ return_to }}">
   <header class="ask-conversation-head">
     <a class="quiet button" href="{{ return_to }}" aria-label="Back to the app">Back</a>
     <div>
       <h1>Ask Deeter</h1>
-      <p class="small muted">{{ selected.capability if selected else source ~ " context" }}</p>
+      <p class="small muted">{{ source }} context</p>
     </div>
     <div class="row">
       <details class="ask-history">
@@ -66,6 +66,8 @@
   const routeStatus = document.getElementById("ask-route-status");
   const providers = {{ providers | tojson }};
   let thread = root.dataset.thread, controller = null;
+  if (thread) sessionStorage.setItem("ask-deeter-thread", thread);
+  else sessionStorage.removeItem("ask-deeter-thread");
   const esc = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   function inline(s) {
     return s.replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
@@ -94,8 +96,11 @@
   }
   document.querySelectorAll('[data-role="assistant"]').forEach((item) => { const footer = item.querySelector("footer"); item.insertAdjacentHTML("afterbegin", format(item.dataset.text)); if (footer) item.appendChild(footer); });
   async function createThread() {
-    const r = await fetch("/ask/api/threads", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({source: root.dataset.source, source_path: location.pathname, surface: root.dataset.surface})});
-    const data = await r.json(); if (!r.ok) throw new Error(data.error); thread = data.id; root.dataset.thread = thread; history.replaceState({}, "", "/ask?thread=" + encodeURIComponent(thread)); return thread;
+    const r = await fetch("/ask/api/threads", {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({source: root.dataset.source, source_path: root.dataset.page, surface: root.dataset.surface})});
+    const data = await r.json(); if (!r.ok) throw new Error(data.error); thread = data.id; root.dataset.thread = thread;
+    sessionStorage.setItem("ask-deeter-thread", thread);
+    const url = new URL(location.href); url.searchParams.set("thread", thread); history.replaceState({}, "", url);
+    return thread;
   }
   function providerInfo() { return providers.find((item) => item.id === provider.value); }
   function refreshRoute() {
@@ -123,14 +128,16 @@
   }
   provider.addEventListener("change", refreshRoute);
   model.addEventListener("change", saveRoute);
-  document.getElementById("ask-new-thread").addEventListener("click", () => { location.href = "/ask?source=" + encodeURIComponent(root.dataset.source); });
+  document.getElementById("ask-new-thread").addEventListener("click", () => {
+    const url = new URL(location.href); url.searchParams.delete("thread"); location.href = url;
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault(); const text = input.value.trim(); if (!text) return;
     try { if (!thread) await createThread(); } catch (e) { document.getElementById("ask-route-status").textContent = e.message; return; }
     bubble("user", text); input.value = ""; send.disabled = true; stop.hidden = false; controller = new AbortController();
     const waiting = bubble("assistant", "Thinking…"); waiting.classList.add("waiting");
     try {
-      const r = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/send`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text}), signal:controller.signal});
+      const r = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/send`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text, page: root.dataset.page}), signal:controller.signal});
       const data = await r.json(); waiting.remove();
       if (r.ok) bubble("assistant", data.text, data.metadata); else { const failed = bubble("assistant", data.error || "That did not go through."); failed.classList.add("failed"); }
     } catch (e) { waiting.remove(); if (e.name !== "AbortError") bubble("assistant", "The connection was interrupted.").classList.add("failed"); }
