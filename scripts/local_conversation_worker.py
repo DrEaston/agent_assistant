@@ -139,7 +139,25 @@ def _model(value):
     return ""
 
 
-def run_turn(messages, *, expected_model="", timeout=DEFAULT_TIMEOUT, command=None, client_factory=JsonLinesProcess):
+class WarmCodex:
+    """Reuse one signed-in transport while giving each turn its own ephemeral thread."""
+
+    def __init__(self):
+        self.client = None
+        self.last_used = 0
+
+    def expire(self):
+        if self.client and time.monotonic() - self.last_used > 300:
+            self.close()
+
+    def close(self):
+        if self.client:
+            client, self.client = self.client, None
+            client.close()
+
+
+def run_turn(messages, *, expected_model="", timeout=DEFAULT_TIMEOUT, command=None, client_factory=JsonLinesProcess,
+             warm=None, on_delta=None):
     """Run one bounded turn with explicit history, no continuation id and no tools."""
     if not messages or sum(len(str(m.get("text", ""))) for m in messages) > MAX_INPUT_CHARS:
         raise TransportError("The bounded conversation input is invalid or too large.")
@@ -148,20 +166,33 @@ def run_turn(messages, *, expected_model="", timeout=DEFAULT_TIMEOUT, command=No
     if not command:
         raise TransportError("The official Codex client is not installed on this PC.")
     started = time.monotonic()
-    client = client_factory(command, timeout=timeout)
     deadline = started + timeout
+    if warm:
+        warm.expire()
+    existing = warm.client if warm else None
+    client = existing or client_factory(command, timeout=timeout)
+    if warm:
+        warm.client = client
     try:
-        init_id = client.send("initialize", {"clientInfo": {"name": "dieter-readonly", "version": "1"}})
-        client.response(init_id, deadline)
+        if not existing:
+            init_id = client.send("initialize", {"clientInfo": {"name": "dieter-readonly", "version": "1"}})
+            client.response(init_id, deadline)
+        if warm:
+            account = client.response(client.send("account/read", {"refreshToken": False}), deadline).get("account")
+            if not account or account.get("type") != "chatgpt":
+                raise TransportError("Codex is not signed in using a ChatGPT subscription.")
         thread_id = client.send("thread/start", {
             "cwd": client._folder.name, "approvalPolicy": "never", "sandbox": "read-only",
-            "tools": [], "mcpServers": [], "store": False,
+            "tools": [], "mcpServers": [], "store": False, "ephemeral": True,
+            **({"model": expected_model, "modelProvider": "openai"} if warm else {}),
         })
         thread = client.response(thread_id, deadline)
         actual_model = _model(thread)
         identifier = (thread.get("thread") or {}).get("id") or thread.get("threadId")
         if not identifier:
             raise TransportError("Codex did not create an isolated local thread.")
+        if warm and (not actual_model or actual_model != expected_model):
+            raise TransportError("Codex did not verify the expected model for this turn.")
         prompt = "\n".join(f"{m.get('role', 'user')}: {m.get('text', '')}" for m in messages)
         turn_id = client.send("turn/start", {
             "threadId": identifier, "input": [{"type": "text", "text": prompt}],
@@ -169,10 +200,18 @@ def run_turn(messages, *, expected_model="", timeout=DEFAULT_TIMEOUT, command=No
         })
         client.response(turn_id, deadline)
         text_parts, usage, allowance = [], {}, None
+        streamed = 0
         while True:
             event = client.event(deadline)
             method, params = event.get("method", ""), event.get("params") or {}
+            if params.get("threadId") not in (None, identifier):
+                continue
             actual_model = _model(params) or actual_model
+            if on_delta and method == "item/agentMessage/delta" and actual_model == expected_model:
+                delta = str(params.get("delta") or "")[:MAX_OUTPUT_CHARS - streamed]
+                if delta:
+                    on_delta(delta)
+                    streamed += len(delta)
             if method in {"item/completed", "item/updated"}:
                 item = params.get("item") or {}
                 if item.get("type") in {"agentMessage", "message"}:
@@ -195,10 +234,22 @@ def run_turn(messages, *, expected_model="", timeout=DEFAULT_TIMEOUT, command=No
             raise TransportError("Codex returned an empty or oversized response.")
         if not actual_model or (expected_model and actual_model != expected_model):
             raise TransportError("Codex did not verify the expected model for this turn.")
-        return TurnResult(actual_model, answer, usage.get("inputTokens"), usage.get("outputTokens"),
-                          round((time.monotonic() - started) * 1000), allowance)
+        result = TurnResult(actual_model, answer, usage.get("inputTokens"), usage.get("outputTokens"),
+                            round((time.monotonic() - started) * 1000), allowance)
+        if warm:
+            try:
+                client.response(client.send("thread/unsubscribe", {"threadId": identifier}), deadline)
+                warm.last_used = time.monotonic()
+            except (TransportError, OSError):
+                warm.close()
+        return result
+    except Exception:
+        if warm:
+            warm.close()
+        raise
     finally:
-        client.close()
+        if not warm:
+            client.close()
 
 
 def verify(args):
