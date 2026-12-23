@@ -16,7 +16,9 @@ BLOCKED_FOLDERS = ("data", "runs")
 BLOCKED_PRIVATE_FOLDERS = (".git", ".ssh", ".aws", ".azure", ".config", ".docker", ".kube", "config", "secrets")
 ALLOWED_SOURCE_ROOTS = ("apps", "core", "docs", "helper", "scripts", "tests")
 ALLOWED_TEXT_SUFFIXES = (".py", ".md", ".html", ".css", ".js", ".ts", ".tsx", ".toml")
-SAFE_CREDENTIAL_DOC_SUFFIXES = ("-guide", "_guide", "-overview", "_overview", "-reference", "_reference")
+SAFE_CREDENTIAL_DOC_STEMS = ("credentials-guide", "credentials-overview", "credentials-reference")
+BLOCKED_CREDENTIAL_COMPOUNDS = ("apikey", "privatekey", "clientsecret", "serviceaccount", "githubtoken",
+                                "accesstoken", "accesskey", "authtoken", "oauth")
 BLOCKED_SUFFIXES = (".pt", ".pth", ".ckpt", ".safetensors", ".onnx", ".h5", ".npy", ".npz", ".pkl", ".pickle", ".bin",
                     ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".gif", ".zip", ".gz", ".tar", ".mp4", ".avi", ".mov",
                     ".pdf", ".parquet", ".mat", ".nwb", ".czi", ".lif")
@@ -36,11 +38,10 @@ def _allowed_file_path(parts):
         return False
     stem = parts[-1].rsplit(".", 1)[0].lower()
     normalized = stem.replace("-", "_")
-    credential_name = (re.search(r"(?:^|_)(?:secret|secrets|token|tokens|password|passwords|credential|credentials)(?:_|$)",
-                                 normalized) is not None or
-                       re.search(r"(?:^|_)(?:api_key|private_key|client_secret|service_account|github_token)(?:_|$)",
-                                 normalized) is not None)
-    safe_explanation = (parts[0].lower() == "docs" and stem.endswith(SAFE_CREDENTIAL_DOC_SUFFIXES))
+    compact = re.sub(r"[^a-z0-9]", "", normalized)
+    credential_name = (compact.startswith(("secret", "token", "password", "credential")) or
+                       any(term in compact for term in BLOCKED_CREDENTIAL_COMPOUNDS))
+    safe_explanation = parts[0].lower() == "docs" and stem in SAFE_CREDENTIAL_DOC_STEMS
     if credential_name and not safe_explanation:
         return False
     return len(parts) == 1 or parts[0].lower() in ALLOWED_SOURCE_ROOTS
