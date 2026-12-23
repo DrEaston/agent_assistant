@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 import urllib.request
 
@@ -28,24 +29,36 @@ def work_once(base, token, model, evidence, codex_path="", *, warm=None):
         return False
     endpoint = f"/ask/api/companion/{job['id']}/complete"
     identity = {"provider": job["provider"], "model": job["model"]}
-    preview, last_sent = "", 0
+    preview = ""
+    changed = threading.Event()
+    finished = threading.Event()
 
     def stream(delta):
-        nonlocal preview, last_sent
+        nonlocal preview
         preview += delta
-        if time.monotonic() - last_sent < 0.35:
-            return
-        last_sent = time.monotonic()
-        try:
-            post(base, endpoint, token, {**identity, "preview": preview}, timeout=2)
-        except OSError:
-            # A preview is best-effort; completion still owns the saved reply.
-            pass
+        changed.set()
+
+    def publish():
+        while not finished.is_set():
+            changed.wait()
+            changed.clear()
+            if finished.is_set():
+                return
+            try:
+                post(base, endpoint, token, {**identity, "preview": preview}, timeout=2)
+            except OSError:
+                # A preview is best-effort; never stall Codex or its final reply.
+                pass
+            finished.wait(0.35)
+
+    streaming = bool(job.get("stream"))
+    if streaming:
+        threading.Thread(target=publish, daemon=True, name="ask-preview").start()
 
     try:
         command = [codex_path, "app-server"] if codex_path else None
         result = run_turn(job["messages"], expected_model=job["model"], timeout=75, command=command,
-                          warm=warm, on_delta=stream if job.get("stream") else None)
+                          warm=warm, on_delta=stream if streaming else None)
         payload = {"provider": job["provider"], "model": result.model, "text": result.text,
                    "input_units": result.input_units, "output_units": result.output_units,
                    "latency_ms": result.latency_ms, "tools_used": False}
@@ -54,6 +67,9 @@ def work_once(base, token, model, evidence, codex_path="", *, warm=None):
         print(f"Codex subscription turn failed: {exc}", file=sys.stderr, flush=True)
         payload = {"provider": job["provider"], "model": job["model"],
                    "failure": "codex_timeout" if "timeout" in str(exc) else "codex_failed"}
+    finally:
+        finished.set()
+        changed.set()
     post(base, endpoint, token, payload)
     return True
 
