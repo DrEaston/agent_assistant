@@ -676,9 +676,10 @@ def ready_reports():
 
 
 def idle_reports():
-    """What the always-on picker may start, in order ([{id, area}]): ready_reports without any that wait on a
-    question for him."""
-    return [{"id": r["id"], "area": r.get("area") or ""} for r in ready_reports() if not r.get("open_questions")]
+    """What the always-on picker may start, including details used to explain a missing runner."""
+    return [{"id": r["id"], "title": r.get("title") or "", "area": r.get("area") or "",
+             "execution_requirements": r.get("execution_requirements") or []}
+            for r in ready_reports() if not r.get("open_questions")]
 
 
 def start_ready(everything=False):

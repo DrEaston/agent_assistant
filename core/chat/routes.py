@@ -947,7 +947,7 @@ def sweep_chain(user_id):
 
 
 def _note_idle(build_store, user_id, candidates, why_not, now=None):
-    """After two idle hours with candidates, put the skip diagnosis on Now and in recent diagnostics."""
+    """Notify once after an hour without a capable runner; diagnose every idle cause after two hours."""
     from core import errors
 
     now = float(now or time.time())
@@ -960,6 +960,8 @@ def _note_idle(build_store, user_id, candidates, why_not, now=None):
     if not since:
         build_store.set_setting(user_id, "idle_warning_since", now)
         build_store.set_setting(user_id, "idle_warning_reasons", text)
+    _notify_missing_runner(build_store, user_id, candidates, why_not, now)
+    if not since:
         return ""
     if now - since >= 2 * 3600:
         line = "Always on skipped buildable work: " + text
@@ -970,6 +972,58 @@ def _note_idle(build_store, user_id, candidates, why_not, now=None):
             errors.note("always on: started nothing for 2 hours", text)
         return line
     return ""
+
+
+def _notify_missing_runner(build_store, user_id, candidates, why_not, now):
+    """Put one actionable For you item per report that has lacked a capable runner for an hour."""
+    from core.notify import routes as notify_routes
+
+    reports = {int(item["id"]): item for item in candidates if "id" in item and "area" in item}
+    blocked = set()
+    for reason in why_not:
+        match = re.fullmatch(r"report (\d+): needs something no available runner has", reason)
+        if not match or int(match.group(1)) not in reports:
+            continue
+        report_id = int(match.group(1))
+        blocked.add(report_id)
+        setting = f"missing_runner_since:{report_id}"
+        notified = f"missing_runner_notified:{report_id}"
+        since = float(build_store.setting(user_id, setting, "0") or 0)
+        if not since:
+            build_store.set_setting(user_id, setting, now)
+            continue
+        if now - since < 3600 or build_store.setting(user_id, notified, ""):
+            continue
+        report = reports[report_id]
+        requirements = set(report.get("execution_requirements") or [])
+        if "pc_repo" in requirements and "dieter_connector" in requirements:
+            missing = "the laptop runner with Dieter access"
+        elif "dieter_connector" in requirements:
+            missing = "a runner with Dieter access"
+        else:
+            missing = "the laptop runner"
+        store = notify_routes.store()
+        if store:
+            title = report.get("title") or f"Studio report #{report_id}"
+            item_id = store.post(user_id, "studio", "missing-runner:report:" + str(report_id),
+                                 f"#{report_id} {title} is waiting for {missing}.",
+                                 f"Start the Codex worker on the laptop to continue #{report_id}.",
+                                 f"/apps/issues/{report_id}", kind="note", push=True)
+            if item_id:
+                build_store.set_setting(user_id, notified, now)
+    for report_id in reports.keys() - blocked:
+        build_store.set_setting(user_id, f"missing_runner_since:{report_id}", "")
+
+
+def _clear_missing_runner_notification(build_store, user_id, report_id):
+    """A report has started, so its stale runner alert is no longer actionable."""
+    from core.notify import routes as notify_routes
+
+    build_store.set_setting(user_id, f"missing_runner_since:{report_id}", "")
+    build_store.set_setting(user_id, f"missing_runner_notified:{report_id}", "")
+    store = notify_routes.store()
+    if store:
+        store.done(user_id, f"missing-runner:report:{report_id}")
 
 
 def sweep_idle(user_id):
@@ -1003,7 +1057,10 @@ def sweep_idle(user_id):
 
         def start_report(report_id):
             result = issues_routes.start_report(report_id, idle=True)
-            return bool(result.get("started") or result.get("queued"))
+            started = bool(result.get("started") or result.get("queued"))
+            if started:
+                _clear_missing_runner_notification(b, user_id, report_id)
+            return started
 
         def start_project(project_id, name, note):
             selected = next((p for p in projects if p["id"] == project_id), {})
