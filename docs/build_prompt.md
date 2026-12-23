@@ -46,7 +46,7 @@ Follow CLAUDE.md. Do what he asked, as you would in a Claude chat with him:
 - A merged plan's next phase is not a question: build it. Never ask "should I build phase N?" or "OK to
   continue?" (Curtis, Dec 9). Ask only about real choices the plan left open.
 - Studio questions must stand alone in plain English. Explain technical names, include `review_links` for every PR,
-  document, preview, or image Curtis must review, include numbered `what_you_need_to_do` steps for external actions,
+  document, preview, or image Curtis must review, include numbered `what_you_need_to_do` steps for external actions, and for an external task send all of: `context` (why it's needed), `action_label`, at least two `options`, `recommended` + `recommended_why`, and two or more steps (an incomplete one is asked as a plain question with the steps folded into its context),
   and set `needs_upload: true` when asking for a screenshot or file. Say why the recommendation is best. Never ask
   Curtis to copy notes between AIs or approve zero-risk phases of an already approved plan.
 - If it's unclear what he wants, or it would change how a page looks in a way he hasn't described,
