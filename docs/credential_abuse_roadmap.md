@@ -39,13 +39,16 @@ in a separate report after its named decision.
 ### D1 — Provider-enforced API spend containment
 
 - **Scope:** the currently configured production OpenAI and Anthropic API credential boundaries only.
-- **Choice:** whether separate follow-ups should require enforced provider limits for both, for one, or alerts only.
+- **Decision (Curtis, 2026-12-23):** require enforced provider limits for both OpenAI and Anthropic in the separate
+  follow-up work. This selects the scope, not the limit values and not permission to change either account.
 - **Cost:** no new service is expected; an undersized limit can interrupt Dieter, while an oversized limit weakens
   containment. Exact values require read-only current-usage evidence before a change is proposed.
 - **Permission:** an authorized organization/project/workspace owner. Dieter runtime access is insufficient.
 - **Rollback:** raise or disable the provider limit through the same owner control; document who can recover service.
-- **Recommendation:** require enforceable limits for both providers, sized from normal usage plus a recovery margin,
-  with lower alerts and per-key/project/workspace isolation where supported.
+- **Implementation gate:** first verify the current limits and normal usage without changing either account. Then
+  propose exact values sized from normal usage plus a recovery margin, with lower alerts and
+  per-key/project/workspace isolation where supported. The follow-up must preserve a named recovery owner and must
+  obtain Curtis's approval for the exact values before changing a provider setting.
 - **Evidence:** `docs/credential_abuse_provider_research.md`, especially the P0 matrix rows.
 
 ### D2 — Independent alert recipients
