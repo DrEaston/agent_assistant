@@ -990,8 +990,7 @@ def _apply_report_status(build, report_status, note, asked, merged_pull_request=
 
 
 def sweep_chain(user_id):
-    """Start the next step of any Studio report whose build's pull request has merged (apps/issues chain_next).
-    Never raises."""
+    """Start explicit agent-owned Studio follow-ups, waiting for their pull request when they have one."""
     try:
         from apps.issues import routes as issues_routes
 
@@ -1004,7 +1003,20 @@ def sweep_chain(user_id):
                 return False
             return issues_routes.chain_next(build["report_id"])
 
-        builds().chain_sweep(user_id, after_merge)
+        def at_cap(build):
+            from core.notify import routes as notify_routes
+
+            report = issues_routes.store().report(build["report_id"]) or {}
+            reason = builds().chain_pause_reason(build["report_id"])
+            notify_routes.store().post(
+                user_id, "issues", f"agent-followup-cap:{build['report_id']}",
+                f"Studio #{build['report_id']} stopped after repeated agent follow-ups",
+                url=f"/apps/issues/{build['report_id']}",
+                body=(report.get("title") or "This report") +
+                     f" stopped because it reached {reason}. Review it before starting again.",
+                kind="todo", push=True, owner="curtis")
+
+        builds().chain_sweep(user_id, after_merge, at_cap)
     except Exception as exc:
         _log("chain next step", exc)
 
@@ -1222,7 +1234,7 @@ def build_update(build_id: int, body: dict = Body(...), x_dieter_build: str = He
                            completed=any(key in body for key in ("reply", "report_status", "project")),
                            worker_id=body.get("worker_id") or x_dieter_worker,
                            attempt=body.get("attempt") or x_dieter_attempt,
-                           failure=body.get("failure"))
+                           failure=body.get("failure"), next_owner=body.get("next_owner"))
     if done and body.get("runner_model"):
         # Every runner reports the model that ran when it finishes (Studio #215): Codex learns it only from its own
         # run, after the check-in that claimed the build.
