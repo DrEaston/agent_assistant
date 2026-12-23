@@ -76,8 +76,11 @@
     </form>
     {% endif %}
 
+    {% set next_path = request.query_params.get('next', '') %}
     {% if mode == "register" and has_users and signups_open %}
         <p class="section-subtitle"><a href="/login">Already have an account?</a></p>
+    {% elif mode == "login" and next_path.startswith('/recipes/shared/') %}
+        <p class="section-subtitle"><a href="/kitchen/signup?return_to={{ next_path|urlencode }}">Sign up for Kitchen</a></p>
     {% elif mode == "login" and signups_open %}
         <p class="section-subtitle"><a href="/register">Create an account</a></p>
     {% elif mode == "login" %}
