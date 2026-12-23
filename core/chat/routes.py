@@ -56,6 +56,7 @@ _ask_companion = None
 _ask_companion_auth = None
 _ask_included = None
 _ask_page_context = None
+_ask_action_submit = None
 
 # Dieter's chat model can hand a request to Claude Code (builds.py) with this tool, on the Chat page only.
 BUILD_TOOL = {"name": "hand_to_claude_code",
@@ -126,6 +127,27 @@ def configure_included_provider(provider=None):
 def configure_conversation_page_context(resolve):
     global _ask_page_context
     _ask_page_context = resolve
+
+
+def configure_conversation_actions(submit=None):
+    global _ask_action_submit
+    _ask_action_submit = submit
+
+
+def _draft_request(value):
+    """Accept only the small, versioned Development action contract."""
+    if not isinstance(value, dict) or set(value) != {"version", "type", "title", "area", "goal", "checks", "constraints"}:
+        raise ValueError("That request format is not supported.")
+    if value.get("version") != 1 or value.get("type") != "draft_request":
+        raise ValueError("That request format is not supported.")
+    clean = {"version": 1, "type": "draft_request"}
+    limits = {"title": 120, "area": 60, "goal": 6000, "checks": 2000, "constraints": 4000}
+    for key, limit in limits.items():
+        text = str(value.get(key) or "").strip()
+        if (key in {"title", "goal", "checks"} and not text) or len(text) > limit:
+            raise ValueError(f"Enter a valid {key}.")
+        clean[key] = text
+    return clean
 
 
 def _ask_providers(capability=""):
@@ -389,6 +411,52 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
             pass
         finish("error", type(exc).__name__)
         return JSONResponse({"error": "The provider could not complete this response.", "state": "failed"}, status_code=502)
+
+
+@router.post("/ask/api/threads/{thread_id}/actions/preview")
+def ask_action_preview(thread_id: str, request: Request, body: dict = Body(default={})):
+    """Validate and preview an inert typed action. This never invokes a provider or builder."""
+    if not _setup["allowed"](request):
+        return JSONResponse({"error": "Not available here."}, status_code=403)
+    try:
+        threads = thread_store()
+        thread = threads.get(thread_id)
+        if thread["capability"] != "studio.development":
+            return JSONResponse({"error": "Actions are unavailable in this conversation."}, status_code=403)
+        if not _ask_page_context or not _ask_page_context(request, thread["source_path"]):
+            return JSONResponse({"error": "That Studio context is unavailable."}, status_code=403)
+        proposal = _draft_request(body.get("proposal"))
+        token = threads.create_action_preview(thread_id, "draft_request", proposal)
+        return {"token": token, "proposal": proposal,
+                "summary": f"Create one Studio request: {proposal['title']}",
+                "notice": "Nothing has been submitted. Confirm this fresh preview to create one report."}
+    except ThreadNotFound:
+        return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@router.post("/ask/api/threads/{thread_id}/actions/confirm")
+def ask_action_confirm(thread_id: str, request: Request, body: dict = Body(default={})):
+    """Freshly authorize and submit one preview; retries return the same linked report."""
+    if not _setup["allowed"](request):
+        return JSONResponse({"error": "Not available here."}, status_code=403)
+    if not _ask_action_submit:
+        return JSONResponse({"error": "Studio submission is unavailable."}, status_code=503)
+    try:
+        threads = thread_store()
+        thread = threads.get(thread_id)
+        if thread["capability"] != "studio.development" or not _ask_page_context or not _ask_page_context(request, thread["source_path"]):
+            return JSONResponse({"error": "That Studio context is unavailable."}, status_code=403)
+        result, created = threads.confirm_action(
+            thread_id, str(body.get("token") or ""),
+            lambda fresh, payload, key: _ask_action_submit(request, fresh, payload, key),
+        )
+        return {**result, "created": created}
+    except ThreadNotFound:
+        return JSONResponse({"error": "That preview is unavailable."}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc), "state": "stale"}, status_code=409)
 
 
 def _companion_identity(authorization):

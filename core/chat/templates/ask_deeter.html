@@ -46,6 +46,27 @@
     {% endfor %}
   </div>
 
+  {% if source == "development" %}
+  <details class="card" id="ask-request-draft">
+    <summary>Review a Studio request</summary>
+    <form id="ask-request-form">
+      <label>Title <input name="title" maxlength="120" required></label>
+      <label>Area <input name="area" maxlength="60" value="Not sure"></label>
+      <label>What should change? <textarea name="goal" maxlength="6000" required></textarea></label>
+      <label>How will you know it works? <textarea name="checks" maxlength="2000" required></textarea></label>
+      <label>Constraints (optional) <textarea name="constraints" maxlength="4000"></textarea></label>
+      <button type="submit">Review request</button>
+    </form>
+    <section id="ask-request-preview" hidden aria-live="polite">
+      <h2>Review before submitting</h2>
+      <div id="ask-request-summary"></div>
+      <p class="small muted">Nothing has been submitted yet. Confirming creates one Studio report; it does not call a provider or start a build.</p>
+      <button type="button" class="primary" id="ask-request-confirm">Confirm and submit once</button>
+    </section>
+    <p id="ask-request-status" class="small" role="status"></p>
+  </details>
+  {% endif %}
+
   <form class="ask-conversation-compose" id="ask-conversation-form">
     <label class="visually-hidden" for="ask-conversation-input">Message to Deeter</label>
     <textarea id="ask-conversation-input" rows="1" maxlength="12000" placeholder="Message Deeter…"></textarea>
@@ -173,6 +194,34 @@
   input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey && matchMedia("(min-width: 900px)").matches) { event.preventDefault(); form.requestSubmit(); } });
   refreshRoute();
   if (!thread) input.focus(); log.scrollTop = log.scrollHeight;
+  const requestForm = document.getElementById("ask-request-form");
+  if (requestForm) {
+    const preview = document.getElementById("ask-request-preview"), summary = document.getElementById("ask-request-summary");
+    const status = document.getElementById("ask-request-status"), confirm = document.getElementById("ask-request-confirm");
+    let previewToken = "";
+    requestForm.addEventListener("submit", async (event) => {
+      event.preventDefault(); status.textContent = "Reviewing locallyâ€¦"; preview.hidden = true;
+      try {
+        if (!thread) await createThread();
+        const fields = new FormData(requestForm);
+        const proposal = {version:1, type:"draft_request", title:fields.get("title"), area:fields.get("area"),
+          goal:fields.get("goal"), checks:fields.get("checks"), constraints:fields.get("constraints")};
+        const response = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/actions/preview`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({proposal})});
+        const data = await response.json(); if (!response.ok) throw new Error(data.error);
+        previewToken = data.token; summary.innerHTML = `<p><strong>${esc(data.proposal.title)}</strong></p><p>${esc(data.proposal.goal)}</p><p><strong>Checks:</strong> ${esc(data.proposal.checks)}</p>`;
+        preview.hidden = false; status.textContent = data.notice;
+      } catch (error) { status.textContent = error.message; }
+    });
+    confirm.addEventListener("click", async () => {
+      confirm.disabled = true; status.textContent = "Submitting onceâ€¦";
+      try {
+        const response = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/actions/confirm`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({token:previewToken})});
+        const data = await response.json(); if (!response.ok) throw new Error(data.error);
+        status.innerHTML = `Studio report <a href="${data.url}">#${data.report_id}</a> is linked to this conversation.`;
+        requestForm.hidden = true; confirm.hidden = true;
+      } catch (error) { status.textContent = error.message; confirm.disabled = false; }
+    });
+  }
 })();
 </script>
 {% endblock %}

@@ -666,6 +666,55 @@ def _conversation_page_context(request, page):
 
 
 chat_routes.configure_conversation_page_context(_conversation_page_context)
+
+
+def _submit_development_request(request, thread, proposal, idempotency_key):
+    """File one confirmed Development draft through Studio's report store, atomically with its retry key."""
+    if not _conversation_page_context(request, thread["source_path"]):
+        raise ValueError("That Studio context is no longer available.")
+    from core.studio_areas import canonical_area
+
+    conn = db.connect()
+    conn.execute("""CREATE TABLE IF NOT EXISTS studio_development_submissions (
+        idempotency_key TEXT PRIMARY KEY, user_id INTEGER NOT NULL, thread_id TEXT NOT NULL,
+        report_id INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+    conn.commit()
+    prior = conn.execute(
+        "SELECT report_id FROM studio_development_submissions WHERE idempotency_key=? AND user_id=?",
+        (idempotency_key, get_current_user_id()),
+    ).fetchone()
+    if prior:
+        return {"report_id": prior[0], "url": f"/apps/issues/{prior[0]}"}
+    detail = "\n".join((proposal["goal"], "", "How Curtis will know it works:", proposal["checks"],
+                         *(('', "Constraints:", proposal["constraints"]) if proposal["constraints"] else ())))
+    project_id = None
+    query = dict(parse_qsl(thread["source_path"].partition("?")[2], keep_blank_values=True))
+    project = query.get("project", "")
+    if project.isdigit() and db.get_project_by_id(int(project)):
+        project_id = int(project)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        cursor = conn.execute(
+            """INSERT INTO app_feedback_reports
+            (title,area,page_url,page_title,reporter_name,reporter_email,raw_feedback,
+             destination_project_id,user_id,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)""",
+            (proposal["title"], canonical_area(proposal["area"] or "Not sure"), thread["source_path"],
+             "Studio Development", "Studio Development", "", detail, project_id, get_current_user_id()),
+        )
+        report_id = cursor.lastrowid
+        conn.execute(
+            "INSERT INTO studio_development_submissions (idempotency_key,user_id,thread_id,report_id) VALUES (?,?,?,?)",
+            (idempotency_key, get_current_user_id(), thread["id"], report_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return {"report_id": report_id, "url": f"/apps/issues/{report_id}"}
+
+
+chat_routes.configure_conversation_actions(_submit_development_request)
 app.include_router(chat_routes.router)
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",
