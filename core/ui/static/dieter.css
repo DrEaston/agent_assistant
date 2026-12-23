@@ -649,7 +649,8 @@ a.link-row:hover { background: var(--hover); }
 .bake-card-body { padding: var(--s3); }
 .recipe-card-placeholder { background-color: var(--accent-soft); background-image: radial-gradient(circle at 18% 28%, color-mix(in srgb, var(--accent) 22%, transparent) 0 .55rem, transparent .6rem), linear-gradient(135deg, transparent 42%, color-mix(in srgb, var(--accent) 14%, transparent) 43% 48%, transparent 49%); background-size: 4rem 4rem, 6rem 6rem; }
 .recipe-card-body { display: flex; align-items: center; gap: var(--s3); min-height: 4rem; padding: var(--s3); }
-.recipe-card-title { flex: 1; color: var(--ink); font-family: Georgia, "Times New Roman", serif; font-size: var(--text-lg); font-weight: 700; line-height: 1.2; text-decoration: none; }
+.recipe-card-copy { display: flex; flex: 1 1 12rem; min-width: 0; flex-direction: column; gap: var(--s1); }
+.recipe-card-title { overflow-wrap: anywhere; color: var(--ink); font-family: Georgia, "Times New Roman", serif; font-size: var(--text-lg); font-weight: 700; line-height: 1.2; text-decoration: none; }
 .recipe-quick-stats { display: flex; flex-wrap: wrap; gap: var(--s2); margin: 0 0 var(--s4); }
 .recipe-quick-stats > div { min-width: 6rem; padding: .55rem .85rem; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--panel); }
 .recipe-quick-stats dt { color: var(--muted); font-size: var(--text-xs); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }

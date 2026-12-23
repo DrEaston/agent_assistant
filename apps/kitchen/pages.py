@@ -138,6 +138,9 @@ TIME = re.compile(r"\b(\d+(?:\s*(?:-|–|to)\s*\d+)?\s*(?:min(?:ute)?s?|hours?|h
 
 def recipe_image_url(meal):
     """Prefer the lazy cropped photo, falling back to an image upload but never a PDF preview."""
+    bake_header_url = (meal.get("bake_header_image_url") or "").strip()
+    if bake_header_url:
+        return bake_header_url
     thumbnail_url = (meal.get("thumbnail_url") or "").strip()
     if thumbnail_url:
         return thumbnail_url

@@ -24,8 +24,10 @@
       <article class="recipe-card" id="recipe-{{ meal.id }}" data-search="{{ meal.search }}">
         <a class="recipe-card-cover{% if not meal.image_url %} recipe-card-placeholder{% endif %}" href="{{ meal.url }}" aria-label="Open {{ meal.title }}">{% if meal.image_url %}<img src="{{ meal.image_url }}" alt="" loading="lazy" decoding="async">{% endif %}</a>
         <div class="recipe-card-body">
-          <a class="recipe-card-title grow" href="{{ meal.url }}">{{ meal.title }}</a>
-          {% if meal.maintenance %}<span class="small muted">{% if meal.maintenance.status == "maintained" %}Maintained by {{ meal.maintenance.maintainer_name }}{% else %}Unclaimed recipe{% endif %} · Source: {{ meal.source_label }}</span>{% endif %}
+          <div class="recipe-card-copy">
+            <a class="recipe-card-title" href="{{ meal.url }}">{{ meal.title }}</a>
+            {% if meal.maintenance %}<span class="small muted">{% if meal.maintenance.status == "maintained" %}Maintained by {{ meal.maintenance.maintainer_name }}{% else %}Unclaimed recipe{% endif %} · Source: {{ meal.source_label }}</span>{% endif %}
+          </div>
           {% if meal.id in planned_ids %}
           <span class="tag accent">On the plan</span>
           {% else %}
