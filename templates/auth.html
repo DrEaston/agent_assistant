@@ -30,6 +30,9 @@
             <p>{{ error }}</p>
         </div>
     {% endif %}
+    {% if mode == "login" and request.query_params.get('reset') %}
+        <p class="banner ok" role="status">Your password has been changed. Log in with the new password.</p>
+    {% endif %}
 
     {% if mode == "register" and not signups_open %}
         <p class="section-subtitle"><a href="/login">Log in</a> if you already have an account.</p>
@@ -80,6 +83,7 @@
     {% elif mode == "login" %}
         <p class="section-subtitle">New sign-ups aren't open right now.</p>
     {% endif %}
+    {% if mode == "login" %}<p class="section-subtitle"><a href="/forgot-password">Forgot password?</a></p>{% endif %}
 </section>
 </main>
 {% endblock %}

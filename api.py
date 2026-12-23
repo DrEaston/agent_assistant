@@ -47,7 +47,7 @@ from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normaliz
 from apps.kitchen import thanksgiving_archive
 from core import (internal as core_internal, proxy as core_proxy, ui as core_ui,
                   invitations as named_invitations, ai_usage)
-from core import kitchen_signup
+from core import kitchen_signup, password_reset
 from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, connector as trainer_connector, routes as trainer_routes
 from apps.trainer import invites as trainer_invites
@@ -767,6 +767,10 @@ def kitchen_signup_service(delivery=None):
     return kitchen_signup.KitchenSignup(db, delivery=delivery)
 
 
+def password_reset_service(delivery=None):
+    return password_reset.PasswordReset(db, delivery=delivery)
+
+
 def create_coach_login_response(coach_id, redirect_to="/coach"):
     """Sign in the passcode coach account under its own cookie, leaving any other sign-in in this browser alone."""
     token = secrets.token_urlsafe(32)
@@ -885,6 +889,8 @@ async def load_authenticated_user(request: Request, call_next):
     )
     public_prefixes = (
         "/login",
+        "/forgot-password",
+        "/reset-password/",
         "/join/",  # a runner's invite link (apps/trainer/invites.py)
         "/register",
         "/registration-pending",
@@ -5374,6 +5380,57 @@ def login_page(request: Request):
     return render_auth_page(request, "login")
 
 
+def render_password_reset(request, mode, error="", sent=False, token=""):
+    template = jinja_env.get_template("password_reset.html")
+    return HTMLResponse(template.render({
+        "request": request, "mode": mode, "error": error, "sent": sent, "token": token,
+    }))
+
+
+@app.get("/forgot-password")
+def forgot_password_page(request: Request):
+    return render_password_reset(request, "request")
+
+
+@app.post("/forgot-password")
+def forgot_password_form(request: Request, email: str = Form(...)):
+    fingerprint = kitchen_signup.KitchenSignup.client_fingerprint(kitchen_signup_client_ip(request))
+    try:
+        password_reset_service().request(email, fingerprint, str(request.base_url))
+    except ValueError as exc:
+        if "Too many" in str(exc):
+            return render_password_reset(request, "request", str(exc))
+        return render_password_reset(request, "request", str(exc))
+    except RuntimeError:
+        return render_password_reset(request, "request", "Password reset is temporarily unavailable.")
+    return render_password_reset(request, "request", sent=True)
+
+
+@app.get("/reset-password/{token}")
+def reset_password_page(request: Request, token: str):
+    try:
+        password_reset_service().inspect(token)
+    except ValueError as exc:
+        return render_password_reset(request, "reset", str(exc), token=token)
+    return render_password_reset(request, "reset", token=token)
+
+
+@app.post("/reset-password/{token}")
+def reset_password_form(request: Request, token: str, password: str = Form(...),
+                        confirm_password: str = Form(...)):
+    if password != confirm_password:
+        return render_password_reset(request, "reset", "Passwords do not match.", token=token)
+    if len(password) < 10:
+        return render_password_reset(
+            request, "reset", "Use a password with at least 10 characters.", token=token
+        )
+    try:
+        password_reset_service().reset(token, hash_password(password))
+    except ValueError as exc:
+        return render_password_reset(request, "reset", str(exc), token=token)
+    return RedirectResponse(url="/login?reset=1", status_code=303)
+
+
 def kitchen_contact():
     return os.getenv("DIETER_CONTACT_EMAIL", "").strip() or "privacy@askdieter.ai"
 
@@ -5602,7 +5659,10 @@ def kitchen_signup_client_ip(request):
 
 @app.post("/kitchen/signup")
 def kitchen_signup_form(request: Request, email: str = Form(...), display_name: str = Form(""),
-                        password: str = Form(...), return_to: str = Form("")):
+                        password: str = Form(...), confirm_password: str = Form(...),
+                        return_to: str = Form("")):
+    if password != confirm_password:
+        return render_kitchen_signup(request, return_to, "Passwords do not match.")
     if len(password) < 10:
         return render_kitchen_signup(request, return_to, "Use a password with at least 10 characters.")
     fingerprint = kitchen_signup.KitchenSignup.client_fingerprint(kitchen_signup_client_ip(request))
@@ -5784,6 +5844,20 @@ def admin_update_member_status(
             db.update_trainer_mode_for_user(user_id, safe_trainer_mode if safe_trainer_mode in {"athlete", "coach"} else "athlete")
             db.share_recipe_library_with_all_users()
     return RedirectResponse(url="/admin/members", status_code=303)
+
+
+@app.post("/admin/members/{user_id}/send-password-reset")
+def admin_send_password_reset(request: Request, user_id: int):
+    require_admin(request)
+    member = db.get_user_by_id(user_id)
+    if not member:
+        raise HTTPException(status_code=404, detail="Member not found.")
+    fingerprint = kitchen_signup.KitchenSignup.client_fingerprint(kitchen_signup_client_ip(request))
+    try:
+        password_reset_service().request(member["email"], fingerprint, str(request.base_url))
+    except (ValueError, RuntimeError):
+        return RedirectResponse(url=f"/admin/members#member-{user_id}", status_code=303)
+    return RedirectResponse(url=f"/admin/members#member-{user_id}", status_code=303)
 
 
 @app.post("/admin/members/{user_id}/ai-limit")

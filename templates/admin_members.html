@@ -64,6 +64,9 @@
                         <p class="section-subtitle">AI requests are unlimited for administrators.</p>
                     {% endif %}
                     <div class="feedback-card-actions">
+                        <form method="post" action="/admin/members/{{ member.id }}/send-password-reset" class="inline-form">
+                            <button type="submit" class="secondary compact">Send reset link</button>
+                        </form>
                         {% if member.status != "active" %}
                             <form method="post" action="/admin/members/{{ member.id }}/status" class="inline-form">
                                 <input type="hidden" name="status" value="active">
