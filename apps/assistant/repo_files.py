@@ -7,6 +7,7 @@ Only a repo named in some project's `lives_in` (github:owner/repo) can be read. 
 import base64
 import os
 import re
+from datetime import UTC, datetime
 
 import httpx
 
@@ -58,6 +59,24 @@ def _get(repo, path):
     return r.json()
 
 
+def _api_get(repo, suffix, accept="application/vnd.github+json"):
+    """Read one allowlisted GitHub API resource without ever returning the credential."""
+    token = os.getenv("DIETER_GITHUB_TOKEN", "").strip()
+    if not token:
+        raise Refused("Dieter has no GitHub token set.")
+    try:
+        response = httpx.get(f"https://api.github.com/repos/{repo}/{suffix}", timeout=15,
+                             headers={"Authorization": f"Bearer {token}", "Accept": accept,
+                                      "X-GitHub-Api-Version": "2022-11-28"})
+    except httpx.HTTPError:
+        raise Refused("GitHub didn't answer.") from None
+    if response.status_code in (401, 403, 404):
+        raise Refused("GitHub can't see that repository evidence.")
+    if response.status_code != 200:
+        raise Refused(f"GitHub said {response.status_code}.")
+    return response.json()
+
+
 def _repo(allowed, repo):
     wanted = re.sub(r"^github:", "", (repo or "").strip(), flags=re.I).lower()
     if wanted not in allowed:
@@ -92,4 +111,38 @@ def read_file(allowed, repo, path):
         raise Refused("That file isn't text.") from None
     if "\x00" in text:
         raise Refused("That file isn't text.")
-    return {"repo": repo, "path": path, "bytes": len(raw), "text": text}
+    return {"repo": repo, "path": path, "bytes": len(raw), "text": text,
+            "sha": str(data.get("sha") or ""), "url": str(data.get("html_url") or "")}
+
+
+def pull_request_evidence(allowed, repo, number):
+    """Return bounded PR and check metadata, never patches, logs, comments, or credentials."""
+    repo = _repo(allowed, repo)
+    try:
+        number = int(number)
+    except (TypeError, ValueError):
+        raise Refused("Give a valid pull request number.") from None
+    if number < 1:
+        raise Refused("Give a valid pull request number.")
+    pull = _api_get(repo, f"pulls/{number}")
+    sha = str((pull.get("head") or {}).get("sha") or "")
+    files = _api_get(repo, f"pulls/{number}/files?per_page=100")
+    checks = _api_get(repo, f"commits/{sha}/check-runs?per_page=100") if sha else {"check_runs": []}
+    return {
+        "repo": repo,
+        "number": number,
+        "title": str(pull.get("title") or "")[:300],
+        "state": str(pull.get("state") or ""),
+        "draft": bool(pull.get("draft")),
+        "head_sha": sha,
+        "url": str(pull.get("html_url") or ""),
+        "files": [{"path": str(item.get("filename") or "")[:500],
+                   "status": str(item.get("status") or ""),
+                   "additions": int(item.get("additions") or 0),
+                   "deletions": int(item.get("deletions") or 0)} for item in (files or [])[:100]],
+        "checks": [{"name": str(item.get("name") or "")[:200],
+                    "status": str(item.get("status") or ""),
+                    "conclusion": str(item.get("conclusion") or ""),
+                    "url": str(item.get("html_url") or "")} for item in (checks.get("check_runs") or [])[:100]],
+        "fresh_at": datetime.now(UTC).isoformat(),
+    }
