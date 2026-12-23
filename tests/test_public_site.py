@@ -109,7 +109,7 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertIn("Meet the Deeter products", home)
         self.assertIn('class="landing-nav"', home)
         self.assertIn('class="landing-pillars"', home)
-        self.assertIn('aria-label="Synthetic running route with six detected stride segments highlighted"', home)
+        self.assertIn("/static/ui/public-site/trainer-route-real.png", home)
         self.assertIn('aria-label="Illustrative six-hour workflow timeline for five AI worker lanes"', home)
         self.assertIn("Your life, connected.", home)
         self.assertIn("A shared memory you actually control", home)
@@ -121,7 +121,9 @@ class PublicSitePreviewTests(unittest.TestCase):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertNotIn("public-site/trainer-run-cropped.png", home)
         self.assertNotIn("public-site/studio-cropped.png", home)
-        self.assertIn("Interactive sample · synthetic workout data", home)
+        self.assertIn("/static/ui/public-site/trainer-route-real.png", home)
+        self.assertIn("40 mi goal", home)
+        self.assertIn("Interactive sample · real GPS route &amp; pace telemetry", home)
         self.assertIn("Interactive sample · tap a range chip to inspect lanes", home)
         self.assertIn('<div class="trainer-demo-grid">', home)
         self.assertIn('<div class="studio-sample" data-studio-demo>', home)
@@ -157,10 +159,11 @@ class PublicSitePreviewTests(unittest.TestCase):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         demo = routes.TRAINER_DEMO
         self.assertIn(demo["title"], home)
-        self.assertIn("See all 6 detected strides", home)
+        self.assertIn(f"See all {len(demo['strides'])} detected strides", home)
         self.assertIn("Duration · distance · pace", home)
-        self.assertIn('aria-label="Synthetic running route with six detected stride segments highlighted"', home)
-        self.assertEqual(6, home.count('class="demo-route-stride"'))
+        self.assertIn(demo["route_image"], home)
+        self.assertIn("40 mi goal", home)
+        self.assertEqual(7, len(demo["strides"]))
         for stride in demo["strides"]:
             with self.subTest(stride=stride["number"]):
                 expected_pace_seconds = round(stride["seconds"] / stride["miles"])
@@ -168,7 +171,7 @@ class PublicSitePreviewTests(unittest.TestCase):
                     f"{expected_pace_seconds // 60}:{expected_pace_seconds % 60:02d}/mi",
                     stride["pace"],
                 )
-                self.assertEqual(2, home.count(f'data-stride="{stride["number"]}"'))
+                self.assertEqual(1, home.count(f'data-stride="{stride["number"]}"'))
                 for value in (stride["duration"], stride["distance"], stride["pace"]):
                     self.assertIn(value, home)
 

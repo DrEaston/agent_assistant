@@ -27,31 +27,32 @@ def _pace_per_mile(seconds, miles):
 
 
 _STRIDE_INPUTS = (
-    (20, 0.09, "M112 67 C118 54 129 45 143 42"),
-    (21, 0.09, "M164 47 C178 54 181 69 190 77"),
-    (19, 0.09, "M219 78 C235 76 250 75 263 82"),
-    (20, 0.10, "M290 103 C299 116 296 132 287 143"),
-    (19, 0.10, "M258 160 C241 166 221 160 207 155"),
-    (18, 0.10, "M174 157 C155 161 136 170 119 174"),
+    (11, 0.05),
+    (12, 0.05),
+    (11, 0.05),
+    (11, 0.05),
+    (12, 0.05),
+    (11, 0.05),
+    (10, 0.05),
 )
 
 TRAINER_DEMO = {
-    "title": "Easy Run + 6 Strides",
-    "subtitle": "Saturday morning · 1 Hz GPS",
-    "distance": "5.31",
-    "time": "44:36",
-    "pace": "8:24",
-    "speed_points": 168,
+    "title": "Afternoon Run",
+    "subtitle": "Easy run + 7 fast strides · 1 Hz GPS",
+    "distance": "4.36",
+    "time": "39:18",
+    "pace": "9:01",
+    "strides_avg_pace": "3:44/mi",
+    "speed_points": 193,
+    "threshold_pace": "5:50",
     "weekly_speed_load": 195,
-    "weekly_speed_limit": 760,
+    "weekly_speed_limit": 763,
     "weekly_speed_pct": 26,
-    "threshold_pace": "6:04",
-    "route_path": "M68 180 C62 132 92 123 81 82 S127 20 171 43 S165 89 213 80 S293 72 294 120 S244 167 199 153 S129 181 68 180",
+    "route_image": "/static/ui/public-site/trainer-route-real.png",
     "strides": tuple(
         {"number": number, "seconds": seconds, "duration": f"0:{seconds:02d}",
-         "miles": miles, "distance": f"{miles:.2f} mi", "pace": _pace_per_mile(seconds, miles),
-         "route_path": route_path}
-        for number, (seconds, miles, route_path) in enumerate(_STRIDE_INPUTS, 1)
+         "miles": miles, "distance": f"{miles:.2f} mi", "pace": _pace_per_mile(seconds, miles)}
+        for number, (seconds, miles) in enumerate(_STRIDE_INPUTS, 1)
     ),
 }
 
