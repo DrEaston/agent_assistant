@@ -16,6 +16,8 @@ BLOCKED_FOLDERS = ("data", "runs")
 BLOCKED_PRIVATE_FOLDERS = (".git", ".ssh", ".aws", ".azure", ".config", ".docker", ".kube", "config", "secrets")
 ALLOWED_SOURCE_ROOTS = ("apps", "core", "docs", "helper", "scripts", "tests")
 ALLOWED_TEXT_SUFFIXES = (".py", ".md", ".html", ".css", ".js", ".ts", ".tsx", ".toml")
+BLOCKED_CREDENTIAL_STEMS = ("secret", "secrets", "api_key", "api-key", "apikey", "token", "tokens",
+                            "password", "passwords", "credential", "credentials", "private_key", "private-key")
 BLOCKED_SUFFIXES = (".pt", ".pth", ".ckpt", ".safetensors", ".onnx", ".h5", ".npy", ".npz", ".pkl", ".pickle", ".bin",
                     ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".gif", ".zip", ".gz", ".tar", ".mp4", ".avi", ".mov",
                     ".pdf", ".parquet", ".mat", ".nwb", ".czi", ".lif")
@@ -32,6 +34,9 @@ def _private_folder(name):
 def _allowed_file_path(parts):
     """Allow only code/docs in known source roots; arbitrary repo text remains unavailable."""
     if not parts or parts[-1].startswith(".") or not parts[-1].lower().endswith(ALLOWED_TEXT_SUFFIXES):
+        return False
+    stem = parts[-1].rsplit(".", 1)[0].lower()
+    if stem in BLOCKED_CREDENTIAL_STEMS:
         return False
     return len(parts) == 1 or parts[0].lower() in ALLOWED_SOURCE_ROOTS
 
