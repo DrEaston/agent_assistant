@@ -226,6 +226,14 @@ def ask_read(thread_id: str, request: Request):
         return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
 
 
+@router.get("/ask/api/threads/{thread_id}/preview")
+def ask_preview(thread_id: str, request: Request):
+    if not _setup["allowed"](request):
+        return JSONResponse({"error": "Not available here."}, status_code=403)
+    text = _ask_companion.preview(get_current_user_id(), thread_id) if _ask_companion else ""
+    return JSONResponse({"text": text}, headers={"Cache-Control": "no-store"})
+
+
 @router.post("/ask/api/threads/{thread_id}/route")
 def ask_route(thread_id: str, request: Request, body: dict = Body(default={})):
     """Remember a verified catalog choice locally; selecting it never invokes a provider."""
@@ -311,7 +319,8 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
                 history.pop(1 if context else 0)
             if context and sum(len(item["text"]) for item in history) > 12_000:
                 history.pop(0)
-            result = _ask_companion.submit(get_current_user_id(), thread["provider"], thread["model"], history)
+            result = _ask_companion.submit(get_current_user_id(), thread["provider"], thread["model"], history,
+                                           thread_id=thread_id)
         else:
             threads.set_status(thread_id, "unavailable")
             finish("no_route", "That provider route is not connected.")

@@ -136,12 +136,30 @@
     try { if (!thread) await createThread(); } catch (e) { document.getElementById("ask-route-status").textContent = e.message; return; }
     bubble("user", text); input.value = ""; send.disabled = true; stop.hidden = false; controller = new AbortController();
     const waiting = bubble("assistant", "Thinking…"); waiting.classList.add("waiting");
+    const signal = controller.signal;
+    const turnUrl = `/ask/api/threads/${encodeURIComponent(thread)}`;
+    let poll, finished = false;
+    async function showPreview() {
+      try {
+        const response = await fetch(`${turnUrl}/preview`, {signal, cache: "no-store"});
+        if (response.ok) {
+          const {text} = await response.json();
+          if (text && !finished && !signal.aborted) {
+            waiting.textContent = text;
+            waiting.classList.remove("waiting");
+            waiting.scrollIntoView({block: "end"});
+          }
+        }
+      } catch (_) { /* The completed answer is delivered independently. */ }
+      if (!finished && !signal.aborted) poll = setTimeout(showPreview, 600);
+    }
+    if (provider.value === "chatgpt") poll = setTimeout(showPreview, 600);
     try {
       const r = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/send`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text, page: root.dataset.page}), signal:controller.signal});
       const data = await r.json(); waiting.remove();
       if (r.ok) bubble("assistant", data.text, data.metadata); else { const failed = bubble("assistant", data.error || "That did not go through."); failed.classList.add("failed"); }
     } catch (e) { waiting.remove(); if (e.name !== "AbortError") bubble("assistant", "The connection was interrupted.").classList.add("failed"); }
-    finally { controller = null; send.disabled = !providerInfo()?.available || !model.value; stop.hidden = true; input.focus(); }
+    finally { finished = true; clearTimeout(poll); controller = null; send.disabled = !providerInfo()?.available || !model.value; stop.hidden = true; input.focus(); }
   });
   stop.addEventListener("click", async () => { if (!controller) return; controller.abort(); await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/cancel`, {method:"POST"}).catch(() => {}); });
   input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 192) + "px"; });

@@ -14,7 +14,7 @@ class AskDeeterCompanionTests(unittest.TestCase):
         with patch.dict(os.environ, {"DIETER_DEVICE_TOKEN": "device-secret"}), patch.object(
             sys, "argv", ["ask_deeter_companion.py", "--url", "https://example.test", "--model", "gpt-test",
                          "--billing-evidence", "subscription", "--once"]
-        ), patch.object(ask_deeter_companion, "work_once", side_effect=lambda *args: captured.setdefault("args", args)):
+        ), patch.object(ask_deeter_companion, "work_once", side_effect=lambda *args, **_: captured.setdefault("args", args)):
             ask_deeter_companion.main()
         self.assertEqual("device-secret", captured["args"][1])
 

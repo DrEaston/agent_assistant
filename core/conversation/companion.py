@@ -41,7 +41,7 @@ class CompanionBroker:
             return None
         return dict(worker)
 
-    def submit(self, user_id, provider, model, messages):
+    def submit(self, user_id, provider, model, messages, *, thread_id=None):
         capability = self.capability(user_id, provider)
         if not capability or model not in capability["models"]:
             raise CompanionError("The selected subscription route is unavailable or stale.")
@@ -50,7 +50,7 @@ class CompanionBroker:
         job_id = secrets.token_urlsafe(18)
         job = {"id": job_id, "user_id": str(user_id), "provider": provider, "model": model,
                "messages": messages, "state": "queued", "result": None,
-               "worker_id": capability["worker_id"]}
+               "worker_id": capability["worker_id"], "thread_id": thread_id, "preview": ""}
         with self._condition:
             if any(j["user_id"] == str(user_id) and j["state"] in ("queued", "claimed")
                    for j in self._jobs.values()):
@@ -76,8 +76,15 @@ class CompanionBroker:
             for job in self._jobs.values():
                 if job["state"] == "queued" and job["user_id"] == str(user_id) and job["worker_id"] == worker_id:
                     job["state"] = "claimed"
-                    return {key: job[key] for key in ("id", "provider", "model", "messages")}
+                    return {**{key: job[key] for key in ("id", "provider", "model", "messages")},
+                            "stream": bool(job.get("thread_id"))}
         return None
+
+    def preview(self, user_id, thread_id):
+        with self._condition:
+            return next((job["preview"] for job in self._jobs.values()
+                         if job["user_id"] == str(user_id) and job.get("thread_id") == thread_id
+                         and job["state"] == "claimed"), "")
 
     def complete(self, user_id, worker_id, job_id, result):
         with self._condition:
@@ -89,6 +96,13 @@ class CompanionBroker:
                 job["state"] = "failed"
                 self._condition.notify_all()
                 raise CompanionError("The companion returned a different provider or model.")
+            if "preview" in result:
+                preview = result["preview"]
+                if not job.get("thread_id") or not isinstance(preview, str) or len(preview) > 12_000:
+                    raise CompanionError("The companion preview was invalid.")
+                if preview.startswith(job["preview"]):
+                    job["preview"] = preview
+                return
             failure = result.get("failure")
             if failure in ("codex_timeout", "codex_failed"):
                 job["error"] = ("Codex on the laptop did not finish in time." if failure == "codex_timeout"

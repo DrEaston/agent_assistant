@@ -69,6 +69,41 @@ class LocalConversationWorkerTests(unittest.TestCase):
         self.assertIsNotNone(result.allowance)
         self.assertTrue(FakeClient.closed)
 
+    def test_warm_client_reuses_process_and_streams_from_fresh_threads(self):
+        clients = []
+
+        class SubscribedClient(FakeClient):
+            transcript = ([{"method": "item/agentMessage/delta", "params": {"delta": "read-only"}}]
+                          + success_events()) * 2
+
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                clients.append(self)
+
+            def response(self, request_id, deadline):
+                if self.sent[request_id - 1][0] == "account/read":
+                    return {"account": {"type": "chatgpt"}}
+                return super().response(request_id, deadline)
+
+        warm, deltas = worker.WarmCodex(), []
+        try:
+            for page in ("Kitchen context", "Studio context"):
+                self.run_turn(warm=warm, client_factory=SubscribedClient, on_delta=deltas.append,
+                              messages=[{"role": "system", "text": page}, {"role": "user", "text": "What about this?"}])
+            self.assertEqual(len(clients), 1)
+            methods = [method for method, _ in clients[0].sent]
+            self.assertEqual(methods, ["initialize"] + ["account/read", "thread/start", "turn/start", "thread/unsubscribe"] * 2)
+            self.assertEqual(deltas, ["read-only", "read-only"])
+            self.assertFalse(FakeClient.closed)
+        finally:
+            warm.close()
+
+    def test_warm_client_rejects_a_non_subscription_account_before_starting_a_turn(self):
+        warm = worker.WarmCodex()
+        with self.assertRaisesRegex(worker.TransportError, "ChatGPT subscription"):
+            self.run_turn(warm=warm)
+        self.assertIsNone(warm.client)
+
     def test_request_exposes_no_tools_workspace_or_continuation(self):
         clients = []
         class InspectClient(FakeClient):

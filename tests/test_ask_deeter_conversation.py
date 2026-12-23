@@ -137,6 +137,27 @@ class AskDeeterConversationTests(unittest.TestCase):
                 turn.result(timeout=1)
         self.assertEqual({}, broker._jobs)
 
+    def test_subscription_preview_is_only_visible_to_the_owner_in_the_active_thread(self):
+        owner, other = self.browser(0), self.browser(1)
+        thread = self.new_thread(owner, "kitchen")
+        broker = CompanionBroker(wait_seconds=5)
+        broker.heartbeat(self.users[0], "laptop", ["gpt-test"], "test evidence")
+        result = {"provider": "chatgpt", "model": "gpt-test"}
+        with ThreadPoolExecutor(max_workers=1) as executor, mock.patch.object(routes, "_ask_companion", broker):
+            with broker._condition:
+                pending = executor.submit(broker.submit, self.users[0], "chatgpt", "gpt-test", [], thread_id=thread)
+                self.assertTrue(broker._condition.wait_for(lambda: bool(broker._jobs), timeout=1))
+                job = broker.claim(self.users[0], "laptop")
+            self.assertTrue(job["stream"])
+            broker.complete(self.users[0], "laptop", job["id"], {**result, "preview": "First words"})
+            endpoint = f"/ask/api/threads/{thread}/preview"
+            self.assertEqual("First words", owner.get(endpoint).json()["text"])
+            self.assertEqual("", other.get(endpoint).json()["text"])
+            self.assertFalse(pending.done())
+            broker.complete(self.users[0], "laptop", job["id"], {**result, "text": "First words and the rest"})
+            self.assertEqual("First words and the rest", pending.result(timeout=1)["text"])
+            self.assertEqual("", owner.get(endpoint).json()["text"])
+
     def test_full_conversation_has_only_its_own_composer(self):
         page = self.browser().get("/ask?source=studio").text
         self.assertEqual(1, page.count('id="ask-conversation-form"'))
