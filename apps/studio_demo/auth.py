@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import sqlite3
 import time
 from dataclasses import dataclass, field
 
@@ -36,43 +37,86 @@ class PilotAuth:
     signing_key: bytes = field(repr=False)
     session_seconds: int = 900
     max_failures: int = 5
+    max_global_failures: int = 12
     failure_window_seconds: int = 300
-    emergency_stopped: bool = False
+    state_path: str | None = None
     now: callable = time.time
     _failures: dict[str, list[float]] = field(default_factory=dict, init=False, repr=False)
 
     @classmethod
     def local(cls, owner_password: str, operator_token: str, **kwargs) -> "PilotAuth":
+        if len(operator_token.encode()) < 32:
+            raise ValueError("Operator token must be at least 32 bytes")
         return cls(hash_password(owner_password), hashlib.sha256(operator_token.encode()).hexdigest(),
                    secrets.token_bytes(32), **kwargs)
 
+    def bind_state(self, path: str) -> None:
+        self.state_path = path
+        with sqlite3.connect(path) as conn:
+            conn.executescript("""
+            CREATE TABLE IF NOT EXISTS demo_auth_failures (
+              client TEXT NOT NULL, happened_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS demo_auth_state (
+              id INTEGER PRIMARY KEY CHECK (id = 1), session_generation INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO demo_auth_state (id) VALUES (1);
+            """)
+
+    def _state(self) -> sqlite3.Connection:
+        if not self.state_path:
+            raise RuntimeError("Pilot auth must be bound to durable state")
+        return sqlite3.connect(self.state_path)
+
     def login(self, password: str, client: str) -> str | None:
         current = self.now()
-        failures = [stamp for stamp in self._failures.get(client, [])
-                    if current - stamp < self.failure_window_seconds]
-        self._failures[client] = failures
-        if self.emergency_stopped or len(failures) >= self.max_failures:
-            return None
-        if not verify_password(password, self.owner_password_hash):
-            failures.append(current)
-            return None
-        self._failures.pop(client, None)
+        with self._state() as conn:
+            conn.execute("DELETE FROM demo_auth_failures WHERE happened_at < ?",
+                         (current - self.failure_window_seconds,))
+            client_failures = conn.execute(
+                "SELECT COUNT(*) FROM demo_auth_failures WHERE client = ?", (client,)
+            ).fetchone()[0]
+            global_failures = conn.execute("SELECT COUNT(*) FROM demo_auth_failures").fetchone()[0]
+            if ((client != "global" and client_failures >= self.max_failures)
+                    or global_failures >= self.max_global_failures):
+                return None
+            if not verify_password(password, self.owner_password_hash):
+                conn.execute("INSERT INTO demo_auth_failures VALUES (?, ?)", (client, current))
+                # Keep the durable store bounded even under rotating client keys.
+                conn.execute("DELETE FROM demo_auth_failures WHERE rowid NOT IN "
+                             "(SELECT rowid FROM demo_auth_failures ORDER BY happened_at DESC LIMIT ?)",
+                             (self.max_global_failures,))
+                return None
+            conn.execute("DELETE FROM demo_auth_failures WHERE client = ?", (client,))
+            generation = conn.execute(
+                "SELECT session_generation FROM demo_auth_state WHERE id = 1"
+            ).fetchone()[0]
         expires = int(current + self.session_seconds)
         nonce = secrets.token_hex(12)
-        payload = f"pilot-owner:{expires}:{nonce}"
+        payload = f"pilot-owner:{expires}:{generation}:{nonce}"
         signature = hmac.new(self.signing_key, payload.encode(), hashlib.sha256).hexdigest()
         return f"{payload}:{signature}"
 
     def session_valid(self, token: str | None) -> bool:
-        if not token or self.emergency_stopped:
+        if not token:
             return False
         try:
-            identity, expires, nonce, signature = token.split(":", 3)
-            payload = f"{identity}:{expires}:{nonce}"
+            identity, expires, generation, nonce, signature = token.split(":", 4)
+            payload = f"{identity}:{expires}:{generation}:{nonce}"
             expected = hmac.new(self.signing_key, payload.encode(), hashlib.sha256).hexdigest()
-            return identity == "pilot-owner" and int(expires) >= self.now() and hmac.compare_digest(signature, expected)
+            with self._state() as conn:
+                current_generation = conn.execute(
+                    "SELECT session_generation FROM demo_auth_state WHERE id = 1"
+                ).fetchone()[0]
+            return (identity == "pilot-owner" and int(expires) >= self.now()
+                    and int(generation) == current_generation
+                    and hmac.compare_digest(signature, expected))
         except (ValueError, TypeError):
             return False
+
+    def revoke_sessions(self) -> None:
+        with self._state() as conn:
+            conn.execute("UPDATE demo_auth_state SET session_generation = session_generation + 1 WHERE id = 1")
 
     def operator_valid(self, token: str | None) -> bool:
         if not token:

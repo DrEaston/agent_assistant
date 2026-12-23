@@ -27,7 +27,10 @@ class LocalRepositoryRunnerTests(unittest.TestCase):
         self.runner_store = DemoStore(self.db, WorkspaceContext("sample-runner", 1))
         self.repository_id = self.owner.add_repository("Disposable", str(self.repo.resolve()), ["protected.txt"])
         self.signer = JobSigner(b"synthetic-test-key-not-a-real-secret!!")
-        self.runner = LocalRepositoryRunner(self.repo, root / "worktrees", self.signer)
+        self.clock = [1_000.0]
+        self.runner = LocalRepositoryRunner(
+            self.repo, root / "worktrees", self.signer, 1, self.db,
+            emergency_stopped=self.owner.emergency_stopped, now=lambda: self.clock[0])
 
     def tearDown(self): self.tmp.cleanup()
 
@@ -35,6 +38,7 @@ class LocalRepositoryRunnerTests(unittest.TestCase):
         values = {"job_id": 1, "workspace_id": 1, "repository_path": str(self.repo.resolve()),
                   "relative_path": "README.md", "expected_text": "Hello demo",
                   "replacement_text": "Hello isolated Studio", "nonce": "one-time-job-1",
+                  "issued_at": 990, "expires_at": 1_010,
                   "allow_egress": False, "protected_paths": ["protected.txt"]}
         values.update(updates)
         return values
@@ -69,6 +73,24 @@ class LocalRepositoryRunnerTests(unittest.TestCase):
         result = self.runner.execute(good, self.signer.sign(good))
         self.runner.cleanup(result.worktree)
         with self.assertRaises(RunnerRejected): self.runner.execute(good, self.signer.sign(good))
+
+    def test_replay_after_restart_expiry_foreign_workspace_and_stop_fail_before_worktree(self):
+        good = self.payload()
+        result = self.runner.execute(good, self.signer.sign(good))
+        self.runner.cleanup(result.worktree)
+        restarted = LocalRepositoryRunner(
+            self.repo, Path(self.tmp.name) / "worktrees", self.signer, 1, self.db,
+            emergency_stopped=self.owner.emergency_stopped, now=lambda: self.clock[0])
+        cases = [good, self.payload(nonce="expired", expires_at=999),
+                 self.payload(nonce="foreign", workspace_id=2)]
+        for payload in cases:
+            with self.assertRaises(RunnerRejected):
+                restarted.execute(payload, self.signer.sign(payload))
+        self.owner.set_emergency_stop(True)
+        stopped = self.payload(nonce="stopped")
+        with self.assertRaises(RunnerRejected):
+            restarted.execute(stopped, self.signer.sign(stopped))
+        self.assertEqual([], list((Path(self.tmp.name) / "worktrees").glob("job-*")))
 
     def test_symlink_escape_is_rejected_when_supported(self):
         outside = Path(self.tmp.name) / "outside.txt"

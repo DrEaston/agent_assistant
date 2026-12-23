@@ -176,6 +176,13 @@ class DemoStore:
             conn.execute("UPDATE demo_workspaces SET emergency_stop = ? WHERE id = ?", (int(enabled), self.workspace_id))
             self._audit(conn, "policy.emergency_stop", "enabled" if enabled else "disabled")
 
+    def emergency_stopped(self) -> bool:
+        with self._conn() as conn:
+            self._authorize(conn)
+            row = conn.execute("SELECT emergency_stop FROM demo_workspaces WHERE id = ?",
+                               (self.workspace_id,)).fetchone()
+        return not row or bool(row[0])
+
     def admit_job(self, report_id: int, cost_cents: int = 0, requests_egress: bool = False) -> int:
         with self._conn() as conn:
             self._authorize(conn, ("owner", "reviewer"))

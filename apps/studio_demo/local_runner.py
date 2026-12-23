@@ -5,7 +5,9 @@ import hmac
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -42,12 +44,20 @@ class RunnerResult:
 class LocalRepositoryRunner:
     """Applies one declared text replacement without a shell, network, or host traversal."""
 
-    def __init__(self, checkout_root: str | Path, worktree_root: str | Path, signer: JobSigner):
+    def __init__(self, checkout_root: str | Path, worktree_root: str | Path, signer: JobSigner,
+                 workspace_id: int, state_path: str | Path, emergency_stopped=lambda: False,
+                 now=time.time):
         self.checkout_root = Path(checkout_root).resolve(strict=True)
         self.worktree_root = Path(worktree_root).resolve()
         self.worktree_root.mkdir(parents=True, exist_ok=True)
         self.signer = signer
-        self._used_nonces: set[str] = set()
+        self.workspace_id = workspace_id
+        self.state_path = str(state_path)
+        self.emergency_stopped = emergency_stopped
+        self.now = now
+        with sqlite3.connect(self.state_path) as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS runner_used_nonces "
+                         "(nonce TEXT PRIMARY KEY, used_at REAL NOT NULL)")
 
     @staticmethod
     def _git(*args: str, cwd: Path) -> str:
@@ -62,11 +72,21 @@ class LocalRepositoryRunner:
     def execute(self, payload: dict[str, Any], signature: str) -> RunnerResult:
         self.signer.verify(payload, signature)
         required = {"job_id", "workspace_id", "repository_path", "relative_path", "expected_text",
-                    "replacement_text", "nonce", "allow_egress", "protected_paths"}
+                    "replacement_text", "nonce", "issued_at", "expires_at", "allow_egress",
+                    "protected_paths"}
         if set(payload) != required:
             raise RunnerRejected("Unexpected job payload fields")
         nonce = str(payload["nonce"])
-        if nonce in self._used_nonces:
+        if int(payload["workspace_id"]) != self.workspace_id:
+            raise RunnerRejected("Job belongs to another workspace")
+        if self.emergency_stopped():
+            raise RunnerRejected("Workspace emergency stop is enabled")
+        current = self.now()
+        if float(payload["issued_at"]) > current or float(payload["expires_at"]) < current:
+            raise RunnerRejected("Job signature has expired")
+        with sqlite3.connect(self.state_path) as conn:
+            replayed = conn.execute("SELECT 1 FROM runner_used_nonces WHERE nonce = ?", (nonce,)).fetchone()
+        if replayed:
             raise RunnerRejected("Replayed job payload")
         if payload["allow_egress"]:
             raise RunnerRejected("Network egress is disabled")
@@ -95,7 +115,11 @@ class LocalRepositoryRunner:
             diff = self._git("diff", "--", relative.as_posix(), cwd=worktree)
             if not diff:
                 raise RunnerRejected("Job produced no reviewable diff")
-            self._used_nonces.add(nonce)
+            with sqlite3.connect(self.state_path) as conn:
+                try:
+                    conn.execute("INSERT INTO runner_used_nonces VALUES (?, ?)", (nonce, current))
+                except sqlite3.IntegrityError as exc:
+                    raise RunnerRejected("Replayed job payload") from exc
             return RunnerResult(diff, worktree)
         except Exception:
             self.cleanup(worktree)

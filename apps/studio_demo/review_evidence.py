@@ -5,9 +5,18 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import tempfile
 from pathlib import Path
 
-from .app import BASE_ROUTE_PATHS, PILOT_AUTH_ROUTE_PATHS
+from .app import create_app
+from .auth import PilotAuth
+
+
+def _mounted_routes(authenticated: bool) -> list[str]:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+        kwargs = {"auth": PilotAuth.local("review-owner", "x" * 32)} if authenticated else {}
+        app = create_app(Path(directory) / "evidence.db", **kwargs)
+        return sorted({route.path for route in app.routes})
 
 
 def _git(*args: str) -> str:
@@ -29,7 +38,10 @@ def build_review_evidence() -> dict:
         "commit": _git("rev-parse", "HEAD"),
         "tracked_checkout_clean": _tracked_checkout_clean(),
         "profile": "standalone-studio-local-pilot",
-        "mounted_routes": sorted((*BASE_ROUTE_PATHS, *PILOT_AUTH_ROUTE_PATHS)),
+        "mounted_routes": {
+            "authentication_disabled": _mounted_routes(False),
+            "authentication_enabled": _mounted_routes(True),
+        },
         "outbound_destinations": [],
         "service_identities": {
             "owner": "configured at composition time",
