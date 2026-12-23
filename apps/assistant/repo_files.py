@@ -13,6 +13,9 @@ import httpx
 
 MAX_BYTES = 200_000
 BLOCKED_FOLDERS = ("data", "runs")
+BLOCKED_FILENAMES = (".env", ".netrc", ".npmrc", "credentials.json", "secrets.json",
+                     "id_rsa", "id_ed25519")
+BLOCKED_CREDENTIAL_SUFFIXES = (".key", ".pem", ".p12", ".pfx")
 BLOCKED_SUFFIXES = (".pt", ".pth", ".ckpt", ".safetensors", ".onnx", ".h5", ".npy", ".npz", ".pkl", ".pickle", ".bin",
                     ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".gif", ".zip", ".gz", ".tar", ".mp4", ".avi", ".mov",
                     ".pdf", ".parquet", ".mat", ".nwb", ".czi", ".lif")
@@ -20,6 +23,14 @@ BLOCKED_SUFFIXES = (".pt", ".pth", ".ckpt", ".safetensors", ".onnx", ".h5", ".np
 
 class Refused(ValueError):
     """The message is safe to show: it never contains file contents."""
+
+
+def _private_name(name):
+    """Return whether one path component is data storage or likely credential material."""
+    lowered = name.lower()
+    return (lowered in BLOCKED_FOLDERS or lowered in BLOCKED_FILENAMES or
+            lowered.startswith(".env.") or lowered.endswith(BLOCKED_CREDENTIAL_SUFFIXES) or
+            re.fullmatch(r"(?:service[-_]?account|credentials?|secrets?)(?:[-_.].*)?", lowered) is not None)
 
 
 def allowed_repos(repo_store, projects):
@@ -37,8 +48,8 @@ def _clean_path(path):
     parts = path.split("/") if path else []
     if any(p in ("", ".", "..") for p in parts) or "\\" in path:
         raise Refused("That isn't a path inside the repo.")
-    if parts and parts[0].lower() in BLOCKED_FOLDERS:
-        raise Refused("Dieter doesn't read data/ or runs/.")
+    if any(_private_name(part) for part in parts):
+        raise Refused("Dieter doesn't read data folders or private credential files.")
     return "/".join(parts)
 
 
@@ -90,7 +101,7 @@ def list_folder(allowed, repo, path=""):
     if not isinstance(data, list):
         raise Refused("That's a file, not a folder. Use repo_read.")
     return [{"name": e["name"], "type": "folder" if e["type"] == "dir" else "file", "size": e.get("size", 0)}
-            for e in data if not (e["type"] == "dir" and not path and e["name"].lower() in BLOCKED_FOLDERS)]
+            for e in data if not _private_name(e["name"])]
 
 
 def read_file(allowed, repo, path):

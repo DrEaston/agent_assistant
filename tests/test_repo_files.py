@@ -65,7 +65,7 @@ class RepoFilesTests(unittest.TestCase):
 
     def test_refuses_data_runs_weights_big_and_binary_files(self):
         with mock.patch("httpx.get") as get:
-            for path in ("data/a.csv", "runs/x/log.txt", "a/../data/x", "model.pt"):
+            for path in ("data/a.csv", "runs/x/log.txt", "nested/data/private.csv", "a/../data/x", "model.pt"):
                 with self.assertRaises(repo_files.Refused):
                     repo_files.read_file(self.allowed, "someone/made-up-repo", path)
         get.assert_not_called()
@@ -74,8 +74,18 @@ class RepoFilesTests(unittest.TestCase):
         with self.assertRaises(repo_files.Refused):
             self.read("someone/made-up-repo", "odd.txt", file_resp(b"\xff\xfe\x00"))
 
+    def test_refuses_credential_shaped_files_without_requesting_github(self):
+        with mock.patch("httpx.get") as get:
+            for path in (".env", ".env.production", "config/credentials.json", "config/service-account.json",
+                         "keys/deploy.pem", "keys/app.key", ".npmrc"):
+                with self.subTest(path=path), self.assertRaises(repo_files.Refused):
+                    repo_files.read_file(self.allowed, "someone/made-up-repo", path)
+        get.assert_not_called()
+
     def test_folder_listing_hides_data_and_runs(self):
         listing = Resp([{"name": "data", "type": "dir"}, {"name": "metadata", "type": "dir"},
+                        {"name": ".env", "type": "file", "size": 20},
+                        {"name": "credentials.json", "type": "file", "size": 20},
                         {"name": "README.md", "type": "file", "size": 5}])
         with mock.patch("httpx.get", return_value=listing):
             out = repo_files.list_folder(self.allowed, "someone/made-up-repo")
