@@ -4,6 +4,8 @@ Admins only, like the Studio pages."""
 
 import os
 import re
+import time
+from datetime import datetime
 
 from core import conversations
 from core.reviews import Invalid as ReviewInvalid
@@ -311,18 +313,73 @@ def duet_claim(args):
     _admin()
     worker_id = str(args.get("worker_id") or "").strip()
     model = str(args.get("model") or "")
-    build = _duet_builds().duet_claim(worker_id, model)
+    report_id = whole_number(args.get("report_id"), "report_id") if args.get("report_id") is not None else None
+    report = _report(report_id) if report_id else None
+    if report and report.get("status") not in ("open", "in_progress"):
+        return {"claimed": False, "message": f"Report #{report_id} is {report['status_label']} and cannot be claimed."}
+    build = _duet_builds().duet_claim(worker_id, model, report_id)
     if not build:
         # The same test the always-on picker uses (report_eligible): a report whose pull request still waits to be
         # decided, or that said it's blocked or has nothing to build, isn't started again just because Duet asked
         # for work (Studio #217: four empty #217 runs on Dec 16).
-        for report in routes.ready_reports():
-            if report.get("builder_lane") == "claude_duet" and _duet_builds().report_eligible(report["id"]):
-                routes.start_report(report["id"])
-                break
-        build = _duet_builds().duet_claim(worker_id, model)
+        if report_id:
+            active = _duet_builds()._conn().execute(
+                "SELECT builder_lane FROM dieter_chat_builds WHERE user_id=? AND report_id=? "
+                "AND status IN ('starting','working') AND updated_at>? ORDER BY id DESC LIMIT 1",
+                (get_current_user_id(), report_id, time.time() - 3600)).fetchone()
+            if active:
+                lane = active["builder_lane"] or "another runner"
+                return {"claimed": False, "message": f"Report #{report_id} is already being built by {lane}."}
+            lanes_conn = _duet_builds()._lanes_table()
+            previous = lanes_conn.execute(
+                "SELECT lane,source FROM studio_report_lanes WHERE report_id=?", (report_id,)).fetchone()
+            lanes_conn.execute(
+                "INSERT INTO studio_report_lanes (report_id,lane,source) VALUES (?,'claude_duet','auto') "
+                "ON CONFLICT(report_id) DO UPDATE SET lane='claude_duet',source='auto'", (report_id,))
+            _duet_builds().db._commit()
+            try:
+                routes.start_report(report_id)
+            finally:
+                if previous:
+                    lanes_conn.execute("UPDATE studio_report_lanes SET lane=?,source=? WHERE report_id=?",
+                                       (previous["lane"], previous["source"], report_id))
+                else:
+                    lanes_conn.execute("DELETE FROM studio_report_lanes WHERE report_id=?", (report_id,))
+                _duet_builds().db._commit()
+        else:
+            for ready in routes.ready_reports():
+                if ready.get("builder_lane") == "claude_duet" and _duet_builds().report_eligible(ready["id"]):
+                    routes.start_report(ready["id"])
+                    break
+        build = _duet_builds().duet_claim(worker_id, model, report_id)
     return ({"claimed": True, **_duet_packet(build)} if build else
-            {"claimed": False, "message": "No eligible Claude Duet work is ready."})
+            {"claimed": False, "message": (f"Report #{report_id} is not eligible or conflicts with active work."
+                                             if report_id else "No eligible Claude Duet work is ready.")})
+
+
+def duet_record_review(args):
+    _admin()
+    report = _report(args.get("report_id"))
+    worker_id = str(args.get("worker_id") or "").strip()
+    result = " ".join(str(args.get("result") or "").split())
+    try:
+        started_value = datetime.fromisoformat(str(args.get("started_at") or "").replace("Z", "+00:00"))
+        ended_value = datetime.fromisoformat(str(args.get("ended_at") or "").replace("Z", "+00:00"))
+        if started_value.utcoffset() is None or ended_value.utcoffset() is None:
+            raise ValueError("timezone required")
+        started, ended = started_value.timestamp(), ended_value.timestamp()
+    except (TypeError, ValueError) as exc:
+        raise ToolError("started_at and ended_at must be ISO 8601 times with a timezone.") from exc
+    if ended < started:
+        raise ToolError("ended_at must be at or after started_at.")
+    from core.chat import routes as chat_routes
+    chats = chat_routes.store()
+    chat = chats.create(f"Studio #{report['id']} review: {result[:120]}")
+    build = _duet_builds().record_duet_review(
+        chat["id"], report["id"], worker_id, result, started, ended, args.get("model") or "")
+    if not build:
+        raise ToolError("Give a worker_id and a one-line result.")
+    return {"recorded": True, "build_id": build["id"], "report_id": report["id"]}
 
 
 def duet_progress(args):
@@ -518,9 +575,17 @@ def tools():
               "reason": {"type": "string"}, "capability": {"type": "boolean"}},
              ("provider", "build_id", "lease_token", "worker_id", "reason")),
         Tool("studio_duet_claim", "Claim Claude Duet work",
-             "Claude Duet only: atomically lease the next eligible assigned Studio report and return its normal "
-             "build packet. Retrying returns that worker's active lease.", duet_claim,
-             {"worker_id": {"type": "string"}, "model": {"type": "string"}}, ("worker_id",)),
+             "Claude Duet only: atomically lease the named open report, or the next eligible assigned report, and "
+             "return its normal build packet. Retrying returns that worker's active lease.", duet_claim,
+             {"worker_id": {"type": "string"}, "model": {"type": "string"},
+              "report_id": {"type": "integer"}}, ("worker_id",)),
+        Tool("studio_duet_record_review", "Record Claude Duet review work",
+             "Record review-only work as a completed Claude Duet timeline bar without starting a code build.",
+             duet_record_review,
+             {"report_id": {"type": "integer"}, "worker_id": {"type": "string"},
+              "model": {"type": "string"}, "started_at": {"type": "string"},
+              "ended_at": {"type": "string"}, "result": {"type": "string"}},
+             ("report_id", "worker_id", "started_at", "ended_at", "result")),
         Tool("studio_duet_progress", "Renew Claude Duet work",
              "Claude Duet only: renew an active lease and optionally append one short progress line.", duet_progress,
              {"build_id": {"type": "integer"}, "lease_token": {"type": "string"},
