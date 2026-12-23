@@ -6926,9 +6926,17 @@ def kitchen_library_page(request: Request):
     planned_ids = [row["source_id"] for row in planned_meal_rows() if row["source_id"]]
     meals = kitchen_library_meals(recipe_app, request.state.current_user["id"])
     cookbook = CookbookStore(db)
+    bakes = BakePosts(db, cookbook, media_connector.store())
     for meal in meals:
         lineage = cookbook.lineage("meal", meal["id"], request.state.current_user["id"])
         meal["source_label"] = (lineage or {}).get("parent_owner_name") or "Unknown"
+        try:
+            bake_header = bakes.header_for_user("meal", meal["id"], request.state.current_user["id"])
+        except BakeError:
+            # The library filter remains authoritative if cookbook ownership changes mid-request.
+            bake_header = None
+        if bake_header:
+            meal["bake_header_image_url"] = bake_header["image_url"]
     return kitchen_pages.library_page(meals=meals, planned_ids=planned_ids)
 
 
