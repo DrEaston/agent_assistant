@@ -59,6 +59,7 @@ _ask_page_context = None
 _ask_action_submit = None
 _ask_action_validate = None
 _ask_action_status = None
+_ask_repository_evidence = None
 
 # Dieter's chat model can hand a request to Claude Code (builds.py) with this tool, on the Chat page only.
 BUILD_TOOL = {"name": "hand_to_claude_code",
@@ -136,6 +137,12 @@ def configure_conversation_actions(submit=None, validate=None, status=None):
     _ask_action_submit = submit
     _ask_action_validate = validate
     _ask_action_status = status
+
+
+def configure_repository_evidence(resolve=None):
+    """Install a server-authorized, read-only evidence adapter for Development threads."""
+    global _ask_repository_evidence
+    _ask_repository_evidence = resolve
 
 
 def _draft_request(value):
@@ -475,6 +482,24 @@ def ask_development_status(thread_id: str, request: Request):
         return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
     except ValueError as exc:
         return JSONResponse({"error": str(exc), "state": "stale"}, status_code=409)
+
+
+@router.get("/ask/api/threads/{thread_id}/repository-evidence")
+def ask_repository_evidence(thread_id: str, request: Request, path: str = "", pull: int = 0):
+    """Fetch bounded evidence from only the repository authorized for this thread's project."""
+    if not _setup["allowed"](request):
+        return JSONResponse({"error": "Not available here."}, status_code=403)
+    try:
+        thread = thread_store().get(thread_id)
+        if thread["capability"] != "studio.development" or not _ask_repository_evidence:
+            return JSONResponse({"error": "Repository evidence is unavailable here."}, status_code=403)
+        if not _ask_page_context or not _ask_page_context(request, thread["source_path"]):
+            return JSONResponse({"error": "That Studio context is unavailable."}, status_code=403)
+        return _ask_repository_evidence(request, thread, path=path, pull=pull)
+    except ThreadNotFound:
+        return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 @router.post("/ask/api/threads/{thread_id}/actions/confirm")

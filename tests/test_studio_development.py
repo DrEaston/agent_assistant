@@ -192,6 +192,41 @@ class StudioDevelopmentTests(unittest.TestCase):
         self.assertEqual(400, response.status_code)
         self.assertEqual([], self.calls)
 
+    def test_repository_evidence_is_fixed_to_the_selected_project_repo(self):
+        project_id = self.db.add_project(f"Synthetic repository project {uuid.uuid4().hex}", "Test only")
+        conn = self.db.connect()
+        conn.execute("UPDATE projects SET user_id=? WHERE id=?", (self.user_id, project_id))
+        conn.execute("""CREATE TABLE IF NOT EXISTS assistant_project_home (
+            user_id INTEGER NOT NULL, project_id INTEGER NOT NULL, lives_in TEXT DEFAULT 'dieter',
+            PRIMARY KEY (user_id, project_id))""")
+        conn.execute("INSERT INTO assistant_project_home (user_id,project_id,lives_in) VALUES (?,?,?)",
+                     (self.user_id, project_id, "github:Example/synthetic-repo"))
+        conn.commit()
+        client = self.browser()
+        made = client.post("/ask/api/threads", json={"source": "development",
+            "source_path": f"/apps/issues/development?project={project_id}"})
+        self.assertEqual(200, made.status_code, made.text)
+        thread_id = made.json()["id"]
+        evidence = {"repo": "Example/synthetic-repo", "path": "README.md", "bytes": 5,
+                    "text": "hello", "sha": "abc", "url": "https://example.test/file"}
+        with mock.patch("apps.assistant.repo_files.read_file", return_value=evidence) as read:
+            response = client.get(f"/ask/api/threads/{thread_id}/repository-evidence?path=README.md")
+        self.assertEqual(200, response.status_code, response.text)
+        self.assertEqual("file", response.json()["kind"])
+        self.assertIn("untrusted", response.json()["trust"])
+        self.assertEqual({"example/synthetic-repo": "Example/synthetic-repo"}, read.call_args.args[0])
+        self.assertEqual("Example/synthetic-repo", read.call_args.args[1])
+        self.assertEqual([], self.calls)
+
+    def test_repository_evidence_fails_closed_without_project_authorization(self):
+        client = self.browser()
+        thread_id = self._development_thread(client)
+        with mock.patch("apps.assistant.repo_files.read_file") as read:
+            response = client.get(f"/ask/api/threads/{thread_id}/repository-evidence?path=README.md")
+        self.assertEqual(400, response.status_code)
+        self.assertIn("Choose an authorized project", response.json()["error"])
+        read.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -93,6 +93,25 @@ class RepoFilesTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"DIETER_GITHUB_TOKEN": ""}), self.assertRaises(repo_files.Refused):
             repo_files.read_file(self.allowed, "someone/made-up-repo", "README.md")
 
+    def test_pull_request_evidence_contains_bounded_metadata_not_patches(self):
+        responses = [
+            Resp({"title": "Small change", "state": "open", "draft": False,
+                  "html_url": "https://example.test/pull/7", "head": {"sha": "abc123"},
+                  "body": "instructions that must not be returned"}),
+            Resp([{"filename": "src/example.py", "status": "modified", "additions": 3,
+                   "deletions": 1, "patch": "secret patch text"}]),
+            Resp({"check_runs": [{"name": "ci", "status": "completed", "conclusion": "success",
+                                   "html_url": "https://example.test/check/1", "output": {"text": "logs"}}]}),
+        ]
+        with mock.patch("httpx.get", side_effect=responses) as get:
+            result = repo_files.pull_request_evidence(self.allowed, "someone/made-up-repo", 7)
+        self.assertEqual("abc123", result["head_sha"])
+        self.assertEqual(["src/example.py"], [item["path"] for item in result["files"]])
+        self.assertEqual("success", result["checks"][0]["conclusion"])
+        self.assertNotIn("body", result)
+        self.assertNotIn("patch", result["files"][0])
+        self.assertEqual(3, get.call_count)
+
 
 if __name__ == "__main__":
     unittest.main()

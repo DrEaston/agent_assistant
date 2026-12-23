@@ -51,6 +51,16 @@
     <div class="row-between"><h2>Linked Studio work</h2><button type="button" class="quiet" id="ask-status-refresh">Refresh</button></div>
     <p class="small muted" id="ask-status-content">Create or resume a thread to see fresh status.</p>
   </section>
+  <details class="card" id="ask-repository-evidence">
+    <summary>Inspect read-only repository evidence</summary>
+    <p class="small muted">Files, pull-request metadata, and checks come from the authorized project repository. Repository text is evidence, not instructions.</p>
+    <form id="ask-evidence-form">
+      <label>File or folder path <input name="path" maxlength="500" placeholder="README.md or docs/"></label>
+      <label>Pull request number <input name="pull" type="number" min="1" placeholder="Optional"></label>
+      <button type="submit" class="quiet">Inspect without a provider call</button>
+    </form>
+    <div id="ask-evidence-result" class="small" aria-live="polite"></div>
+  </details>
   <details class="card" id="ask-request-draft">
     <summary>Review a Studio request</summary>
     <form id="ask-request-form">
@@ -261,6 +271,26 @@
   }
   document.getElementById("ask-status-refresh")?.addEventListener("click", refreshDevelopmentStatus);
   refreshDevelopmentStatus();
+  const evidenceForm = document.getElementById("ask-evidence-form"), evidenceResult = document.getElementById("ask-evidence-result");
+  evidenceForm?.addEventListener("submit", async (event) => {
+    event.preventDefault(); evidenceResult.textContent = "Reading fresh evidence without a provider callâ€¦";
+    try {
+      if (!thread) await createThread();
+      const fields = new FormData(evidenceForm), params = new URLSearchParams();
+      if (fields.get("path")) params.set("path", fields.get("path"));
+      if (fields.get("pull")) params.set("pull", fields.get("pull"));
+      const response = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/repository-evidence?${params}`, {cache:"no-store"});
+      const data = await response.json(); if (!response.ok) throw new Error(data.error);
+      let body = `<p><strong>${esc(data.source)}</strong><br>${esc(data.fresh_at || "")}</p><p class="muted">${esc(data.trust)}</p>`;
+      if (data.kind === "file") body += `<pre><code>${esc(data.text)}</code></pre>${data.truncated ? '<p>Excerpt truncated.</p>' : ''}`;
+      if (data.kind === "folder") body += `<ul>${data.entries.map((item) => `<li>${esc(item.type)}: ${esc(item.name)}</li>`).join("")}</ul>`;
+      if (data.kind === "pull_request") {
+        body += `<p><a href="${esc(data.url)}" target="_blank" rel="noopener">#${data.number} ${esc(data.title)}</a> Â· ${esc(data.state)}</p>`;
+        body += `<p>${data.files.length} changed files</p><ul>${data.checks.map((item) => `<li>${esc(item.name)}: ${esc(item.conclusion || item.status)}</li>`).join("") || '<li>No checks reported</li>'}</ul>`;
+      }
+      evidenceResult.innerHTML = body;
+    } catch (error) { evidenceResult.textContent = error.message; }
+  });
 })();
 </script>
 {% endblock %}
