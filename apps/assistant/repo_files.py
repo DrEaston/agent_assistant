@@ -16,8 +16,7 @@ BLOCKED_FOLDERS = ("data", "runs")
 BLOCKED_PRIVATE_FOLDERS = (".git", ".ssh", ".aws", ".azure", ".config", ".docker", ".kube", "config", "secrets")
 ALLOWED_SOURCE_ROOTS = ("apps", "core", "docs", "helper", "scripts", "tests")
 ALLOWED_TEXT_SUFFIXES = (".py", ".md", ".html", ".css", ".js", ".ts", ".tsx", ".toml")
-BLOCKED_CREDENTIAL_STEMS = ("secret", "secrets", "api_key", "api-key", "apikey", "token", "tokens",
-                            "password", "passwords", "credential", "credentials", "private_key", "private-key")
+SAFE_CREDENTIAL_DOC_SUFFIXES = ("-guide", "_guide", "-overview", "_overview", "-reference", "_reference")
 BLOCKED_SUFFIXES = (".pt", ".pth", ".ckpt", ".safetensors", ".onnx", ".h5", ".npy", ".npz", ".pkl", ".pickle", ".bin",
                     ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".gif", ".zip", ".gz", ".tar", ".mp4", ".avi", ".mov",
                     ".pdf", ".parquet", ".mat", ".nwb", ".czi", ".lif")
@@ -36,7 +35,13 @@ def _allowed_file_path(parts):
     if not parts or parts[-1].startswith(".") or not parts[-1].lower().endswith(ALLOWED_TEXT_SUFFIXES):
         return False
     stem = parts[-1].rsplit(".", 1)[0].lower()
-    if stem in BLOCKED_CREDENTIAL_STEMS:
+    normalized = stem.replace("-", "_")
+    credential_name = (re.search(r"(?:^|_)(?:secret|secrets|token|tokens|password|passwords|credential|credentials)(?:_|$)",
+                                 normalized) is not None or
+                       re.search(r"(?:^|_)(?:api_key|private_key|client_secret|service_account|github_token)(?:_|$)",
+                                 normalized) is not None)
+    safe_explanation = (parts[0].lower() == "docs" and stem.endswith(SAFE_CREDENTIAL_DOC_SUFFIXES))
+    if credential_name and not safe_explanation:
         return False
     return len(parts) == 1 or parts[0].lower() in ALLOWED_SOURCE_ROOTS
 

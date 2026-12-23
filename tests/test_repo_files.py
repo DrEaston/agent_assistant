@@ -81,7 +81,8 @@ class RepoFilesTests(unittest.TestCase):
                          "config/client_secret.json", ".docker/config.json", "config/github_token.txt",
                          "application_default_credentials.json", "token.txt", "api_key.txt", "passwords.txt",
                          "config/oauth.json", "config/firebase-adminsdk.json", "apps/secrets.py", "core/api_key.py",
-                         "docs/passwords.md", "scripts/token.py"):
+                         "docs/passwords.md", "scripts/token.py", "apps/client_secret.py", "core/secrets_local.py",
+                         "scripts/github_token.py", "apps/service_account.py"):
                 with self.subTest(path=path), self.assertRaises(repo_files.Refused):
                     repo_files.read_file(self.allowed, "someone/made-up-repo", path)
         get.assert_not_called()
