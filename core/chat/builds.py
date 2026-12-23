@@ -571,6 +571,7 @@ class Builds:
         return ""
 
     DUET_LEASE_SECONDS = 15 * 60
+    STARTING_LEASE_SECONDS = 3 * 60  # unacknowledged /claim responses expire quickly; first heartbeat extends to 15m
     DUET_WAKE_MINUTE_UTC = 33
     DUET_WAKE_GRACE_SECONDS = 5 * 60
 
@@ -1692,6 +1693,24 @@ class Builds:
     def _someone_can_run(self, build, user_id):
         return any(item["can_run"] for item in self.provider_options(build, user_id))
 
+    @staticmethod
+    def _capability_tokens(values):
+        """Translate raw worker capability flags into requirement tokens (`pc_repo`, `needs_gpu`, etc.)."""
+        if not isinstance(values, dict):
+            return set()
+        tokens = set()
+        if values.get("dieter_repo"):
+            tokens.add("dieter_repo")
+        if values.get("on_pc"):
+            tokens.add("on_pc")
+        if (values.get("on_pc") and values.get("dieter_repo")) or values.get("local_repos"):
+            tokens.add("pc_repo")
+        if values.get("dieter_connector"):
+            tokens.add("dieter_connector")
+        if values.get("gpu"):
+            tokens.add("needs_gpu")
+        return tokens
+
     def provider_options(self, build, user_id, now=None, claiming=False, claiming_capabilities=None):
         """Clean deterministic admission check per lane: pause state, free slots, capabilities."""
         now = float(now or time.time())
@@ -1729,8 +1748,17 @@ class Builds:
                 if not self.codex_alive(user_id):
                     reasons.append("worker offline")
                 free = free_codex
-                capabilities = {name for _, values in self._recent_workers() for name, value in values.items()
-                                if value is True} or set(record.get("capabilities") or ())
+                recent = self._recent_workers()
+                if recent:
+                    capabilities = set().union(*(self._capability_tokens(values) for _, values in recent))
+                else:
+                    try:
+                        saved = json.loads(self.setting(user_id, "codex_capabilities", "") or "{}")
+                    except (TypeError, ValueError):
+                        saved = {}
+                    capabilities = self._capability_tokens(self._clean_capabilities(saved)) if saved else set(record.get("capabilities") or ())
+                    if {"on_pc", "dieter_repo"} <= capabilities:
+                        capabilities.add("pc_repo")
             else:
                 if not claiming and explicit_lane != key:
                     reasons.append("pull-only lane")
@@ -1741,15 +1769,7 @@ class Builds:
                 free = max(0, int(record.get("slots") or 1) - int(active))
                 capabilities = set(record.get("capabilities") or ())
                 if claiming and isinstance(claiming_capabilities, dict):
-                    capabilities = set()
-                    if claiming_capabilities.get("dieter_repo"):
-                        capabilities.add("dieter_repo")
-                    if claiming_capabilities.get("on_pc") and claiming_capabilities.get("dieter_repo"):
-                        capabilities.update(("on_pc", "pc_repo"))
-                    if claiming_capabilities.get("dieter_connector"):
-                        capabilities.add("dieter_connector")
-                    if claiming_capabilities.get("gpu"):
-                        capabilities.add("needs_gpu")
+                    capabilities = self._capability_tokens(claiming_capabilities)
             if free < 1:
                 reasons.append("no free slot")
             missing = sorted(required - capabilities)
@@ -1840,9 +1860,12 @@ class Builds:
             "slots=excluded.slots",
             (worker_id, time.time(), json.dumps(capabilities, sort_keys=True), machine, slot, slots))
         self.db._commit()
+        now = time.time()
         if self._conn().execute(
             "SELECT 1 FROM dieter_chat_builds WHERE claimed_by_worker = ? AND model = 'codex' "
-            "AND status IN ('starting', 'working') AND updated_at > ?", (worker_id, time.time() - STALE_SECONDS)
+            "AND status IN ('starting', 'working') AND updated_at > ? "
+            "AND (lease_until = 0 OR lease_until > ?)",
+            (worker_id, now - STALE_SECONDS, now)
         ).fetchone():
             return None  # one build per slot (a worker without slots is one slot: one lane per machine)
         users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
@@ -1909,7 +1932,7 @@ class Builds:
                 "progress_at=?, narration_at=? "
                 "WHERE id=? AND status='queued'",
                 (work["id"] if work else None, now, now, worker_id, attempt,
-                 now + self.DUET_LEASE_SECONDS if attempts else 0, now, now, build_id))
+                 now + self.STARTING_LEASE_SECONDS if attempts else 0, now, now, build_id))
             self.db._commit()
             if cur.rowcount == 1:
                 self._start_execution(build_id, lanes.CODEX, worker_id, attempt, now)
@@ -2627,10 +2650,12 @@ class Builds:
 
     def _machine_builds(self, user_id, machine):
         """[(worker_id, build id)] for every fresh build of this PC's slots, one entry per build."""
+        now = time.time()
         rows = self._conn().execute(
             "SELECT id, claimed_by_worker FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' "
-            "AND status IN ('starting', 'working') AND updated_at > ? AND claimed_by_worker != '' ORDER BY id",
-            (user_id, time.time() - STALE_SECONDS)).fetchall()
+            "AND status IN ('starting', 'working') AND updated_at > ? "
+            "AND (lease_until = 0 OR lease_until > ?) AND claimed_by_worker != '' ORDER BY id",
+            (user_id, now - STALE_SECONDS, now)).fetchall()
         return [(r["claimed_by_worker"], r["id"]) for r in rows
                 if slot_identity(r["claimed_by_worker"] or "")[0] == machine]
 
