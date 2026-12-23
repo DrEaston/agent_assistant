@@ -867,6 +867,29 @@ def stuck_question(build, reply, question):
             "context": "Claude stopped on this. Its full reply, with the choices, is in the chat linked on the report."}
 
 
+def plain_question(ask):
+    """An external task Studio rejected (missing why, action label, two choices or steps), as a plain question:
+    the steps and the reason for the recommendation move into the context so nothing he needs is lost."""
+    options = list(ask.get("options") or [])
+    recommended = ask.get("recommended") or ""
+    parts = [str(ask.get("context") or "").strip()]
+    steps = [s for s in ask.get("what_you_need_to_do") or [] if s]
+    if steps:
+        parts.append("To do: " + " ".join(f"{i}. {s}" for i, s in enumerate(steps, 1)))
+    if ask.get("recommended_why"):
+        parts.append(f"Why {recommended or 'this'}: {ask['recommended_why']}")
+    if ask.get("destination_url"):
+        parts.append(f"Where: {ask['destination_url']}")
+    parts.append("(Sent as a plain question: the build's task details were incomplete.)")
+    context = " ".join(p for p in parts if p)
+    if len(context) > 1000:
+        note = parts[-1]
+        context = context[:1000 - len(note) - 2].rstrip() + "… " + note
+    return {"question": ask["question"], "options": options, "recommended": recommended if recommended in options else "",
+            "context": context, "review_links": ask.get("review_links") or [],
+            "needs_upload": bool(ask.get("needs_upload"))}
+
+
 def _ask_from_report_reply(build, reply, question):
     """A report build stopped on a question for him: put it on the report (Waiting on you) and in For you with a
     push, as studio_ask does. Skips it when the report already has that question open. Never raises."""
@@ -882,13 +905,20 @@ def _ask_from_report_reply(build, reply, question):
             store = issues_routes.store()
             if any(q["open"] and q["question"] == ask["question"] for q in store.questions(build["report_id"])):
                 return None
-            q = store.ask(build["report_id"], ask["question"], ask["options"], ask["recommended"], ask["context"],
-                          "claude", action_label=ask.get("action_label", ""),
-                          destination_url=ask.get("destination_url", ""),
-                          what_you_need_to_do=ask.get("what_you_need_to_do", ()),
-                          review_links=ask.get("review_links", ()),
-                          recommended_why=ask.get("recommended_why", ""),
-                          needs_upload=ask.get("needs_upload", False))
+            try:
+                q = store.ask(build["report_id"], ask["question"], ask["options"], ask["recommended"], ask["context"],
+                              "claude", action_label=ask.get("action_label", ""),
+                              destination_url=ask.get("destination_url", ""),
+                              what_you_need_to_do=ask.get("what_you_need_to_do", ()),
+                              review_links=ask.get("review_links", ()),
+                              recommended_why=ask.get("recommended_why", ""),
+                              needs_upload=ask.get("needs_upload", False))
+            except ValueError as exc:  # Studio's checks (an incomplete external task): ask it plainly, never drop it
+                _log("report question from build, asked plainly", exc)
+                plain = plain_question(ask)
+                q = store.ask(build["report_id"], plain["question"], plain["options"], plain["recommended"],
+                              plain["context"], "claude", review_links=plain["review_links"],
+                              needs_upload=plain["needs_upload"])
             issues_routes.post_question(q, build["user_id"])
             return q
         finally:

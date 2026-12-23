@@ -81,6 +81,28 @@ class AskFromReplyTests(unittest.TestCase):
         self.assertIsNone(chat_routes._ask_from_report_reply(self.build(pull_request=5), "Done. More?", None))
         self.store.ask.assert_not_called()
 
+    def test_a_rejected_external_task_is_asked_plainly(self):
+        from apps.issues.store import Invalid
+        self.store.ask.side_effect = [Invalid("An external task needs ..."), self.store.ask.return_value]
+        q = chat_routes._ask_from_report_reply(self.build(), "", {
+            "question": "Which limits?", "options": ["Hard cap"],
+            "what_you_need_to_do": ["Open the console.", "Set the cap."]})
+        self.assertEqual(q["id"], 9)
+        self.assertEqual(self.store.ask.call_count, 2)
+        args, kwargs = self.store.ask.call_args
+        self.assertEqual(args[1], "Which limits?")
+        self.assertIn("1. Open the console. 2. Set the cap.", args[4])
+        self.assertNotIn("what_you_need_to_do", kwargs)
+        self.assertNotIn("action_label", kwargs)
+        self.issues.post_question.assert_called_once()
+
+    def test_plain_question_keeps_context_within_the_limit(self):
+        ask = {"question": "Q?", "options": ["A", "B"], "recommended": "A", "context": "c" * 990,
+               "what_you_need_to_do": ["step"], "recommended_why": "because"}
+        out = chat_routes.plain_question(ask)
+        self.assertLessEqual(len(out["context"]), 1000)
+        self.assertIn("plain question", out["context"])
+
 
 if __name__ == "__main__":
     unittest.main()
