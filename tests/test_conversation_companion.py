@@ -26,6 +26,8 @@ class CompanionBrokerTests(unittest.TestCase):
                              {"provider": "chatgpt", "model": "gpt-test", "text": "bounded", "tools_used": False})
         thread.join()
         self.assertEqual("bounded", outcome[0]["text"])
+        self.assertIn("claim_wait", job["stage_ms"])
+        self.assertGreater(job["stage_ms"]["context_chars"], 0)
 
     def test_stale_worker_unknown_model_and_tool_response_fail_closed(self):
         self.now[0] += 31

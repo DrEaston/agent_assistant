@@ -38,6 +38,8 @@ class TurnResult:
     output_units: int | None
     latency_ms: int
     allowance: dict | None = None
+    first_delta_ms: int | None = None
+    stage_ms: dict | None = None
 
 
 def clean_environment(source=None):
@@ -168,6 +170,14 @@ def run_turn(messages, *, expected_model="", timeout=DEFAULT_TIMEOUT, command=No
     if not command:
         raise TransportError("The official Codex client is not installed on this PC.")
     started = time.monotonic()
+    mark = started
+    stage_ms = {}
+
+    def stage(name):
+        nonlocal mark
+        now = time.monotonic()
+        stage_ms[name] = round((now - mark) * 1000)
+        mark = now
     deadline = started + timeout
     if warm:
         warm.expire()
@@ -179,16 +189,21 @@ def run_turn(messages, *, expected_model="", timeout=DEFAULT_TIMEOUT, command=No
         if not existing:
             init_id = client.send("initialize", {"clientInfo": {"name": "dieter-readonly", "version": "1"}})
             client.response(init_id, deadline)
+            stage("process_init")
+        else:
+            stage("process_reuse")
         if warm:
             account = client.response(client.send("account/read", {"refreshToken": False}), deadline).get("account")
             if not account or account.get("type") != "chatgpt":
                 raise TransportError("Codex is not signed in using a ChatGPT subscription.")
+            stage("account_verify")
         thread_id = client.send("thread/start", {
             "cwd": client._folder.name, "approvalPolicy": "never", "sandbox": "read-only",
             "tools": [], "mcpServers": [], "store": False, "ephemeral": True,
             **({"model": expected_model, "modelProvider": "openai"} if warm else {}),
         })
         thread = client.response(thread_id, deadline)
+        stage("thread_start")
         actual_model = _model(thread)
         identifier = (thread.get("thread") or {}).get("id") or thread.get("threadId")
         if not identifier:
@@ -202,8 +217,10 @@ def run_turn(messages, *, expected_model="", timeout=DEFAULT_TIMEOUT, command=No
             **({"effort": WARM_REASONING_EFFORT} if warm else {}),
         })
         client.response(turn_id, deadline)
+        stage("turn_start")
         text_parts, usage, allowance = [], {}, None
         streamed = 0
+        first_delta_ms = None
         while True:
             event = client.event(deadline)
             method, params = event.get("method", ""), event.get("params") or {}
@@ -213,6 +230,8 @@ def run_turn(messages, *, expected_model="", timeout=DEFAULT_TIMEOUT, command=No
             if on_delta and method == "item/agentMessage/delta" and actual_model == expected_model:
                 delta = str(params.get("delta") or "")[:MAX_OUTPUT_CHARS - streamed]
                 if delta:
+                    if first_delta_ms is None:
+                        first_delta_ms = round((time.monotonic() - started) * 1000)
                     on_delta(delta)
                     streamed += len(delta)
             if method in {"item/completed", "item/updated"}:
@@ -232,13 +251,15 @@ def run_turn(messages, *, expected_model="", timeout=DEFAULT_TIMEOUT, command=No
                         raise TransportError("The ChatGPT plan allowance is unavailable or exhausted.")
                     raise TransportError("Codex did not complete the read-only turn.")
                 break
+        stage("model_completion")
         answer = "\n".join(text_parts).strip()
         if not answer or len(answer) > MAX_OUTPUT_CHARS:
             raise TransportError("Codex returned an empty or oversized response.")
         if not actual_model or (expected_model and actual_model != expected_model):
             raise TransportError("Codex did not verify the expected model for this turn.")
         result = TurnResult(actual_model, answer, usage.get("inputTokens"), usage.get("outputTokens"),
-                            round((time.monotonic() - started) * 1000), allowance)
+                            round((time.monotonic() - started) * 1000), allowance,
+                            first_delta_ms, stage_ms)
         if warm:
             try:
                 client.response(client.send("thread/unsubscribe", {"threadId": identifier}), deadline)

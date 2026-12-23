@@ -23,8 +23,12 @@ def post(base, path, token, body=None, *, timeout=30):
 
 
 def work_once(base, token, model, evidence, codex_path="", *, warm=None):
+    cycle_started = time.monotonic()
     post(base, "/ask/api/companion/heartbeat", token, {"models": [model], "evidence": evidence})
+    heartbeat_ms = round((time.monotonic() - cycle_started) * 1000)
+    claim_started = time.monotonic()
     job = post(base, "/ask/api/companion/claim", token).get("job")
+    claim_post_ms = round((time.monotonic() - claim_started) * 1000)
     if not job:
         return False
     endpoint = f"/ask/api/companion/{job['id']}/complete"
@@ -61,7 +65,10 @@ def work_once(base, token, model, evidence, codex_path="", *, warm=None):
                           warm=warm, on_delta=stream if streaming else None)
         payload = {"provider": job["provider"], "model": result.model, "text": result.text,
                    "input_units": result.input_units, "output_units": result.output_units,
-                   "latency_ms": result.latency_ms, "tools_used": False}
+                   "latency_ms": result.latency_ms, "first_token_ms": getattr(result, "first_delta_ms", None),
+                   "stage_ms": {**(job.get("stage_ms") or {}), "heartbeat_post": heartbeat_ms,
+                                "claim_post": claim_post_ms, **(getattr(result, "stage_ms", None) or {})},
+                   "tools_used": False}
     except TransportError as exc:
         # TransportError messages are fixed strings and carry no prompt or account data.
         print(f"Codex subscription turn failed: {exc}", file=sys.stderr, flush=True)

@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS ask_turn_log (
     at REAL NOT NULL, surface TEXT NOT NULL, source_app TEXT NOT NULL,
     chosen_provider TEXT DEFAULT '', route TEXT DEFAULT 'none', actual_model TEXT DEFAULT '',
     companion_reachable INTEGER DEFAULT 0, first_token_ms INTEGER, total_ms INTEGER NOT NULL,
-    outcome TEXT NOT NULL, reason TEXT DEFAULT ''
+    full_render_ms INTEGER, stage_ms TEXT DEFAULT '{}', outcome TEXT NOT NULL, reason TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS ask_turn_log_owner ON ask_turn_log (user_id, id DESC);
 CREATE TABLE IF NOT EXISTS ask_thread_messages (
@@ -63,6 +63,11 @@ class ThreadStore:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(ask_threads)").fetchall()}
         if "surface" not in columns:
             conn.execute("ALTER TABLE ask_threads ADD COLUMN surface TEXT DEFAULT 'full_page'")
+        turn_columns = {row[1] for row in conn.execute("PRAGMA table_info(ask_turn_log)").fetchall()}
+        if "full_render_ms" not in turn_columns:
+            conn.execute("ALTER TABLE ask_turn_log ADD COLUMN full_render_ms INTEGER")
+        if "stage_ms" not in turn_columns:
+            conn.execute("ALTER TABLE ask_turn_log ADD COLUMN stage_ms TEXT DEFAULT '{}'")
         return conn
 
     @staticmethod
@@ -159,28 +164,41 @@ class ThreadStore:
         self.db._commit()
 
     def record_turn(self, thread, *, route="none", actual_model="", companion_reachable=False,
-                    first_token_ms=None, total_ms=0, outcome, reason=""):
+                    first_token_ms=None, total_ms=0, stage_ms=None, outcome, reason=""):
         """Save operational metadata only; prompts and answers never enter this table."""
         owner = self._owner()
         conn = self._conn()
-        conn.execute(
+        cursor = conn.execute(
             "INSERT INTO ask_turn_log (user_id,thread_id,at,surface,source_app,chosen_provider,route,"
-            "actual_model,companion_reachable,first_token_ms,total_ms,outcome,reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "actual_model,companion_reachable,first_token_ms,total_ms,stage_ms,outcome,reason) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (owner, thread["id"], time.time(), thread.get("surface") or "full_page",
              thread.get("source_app") or "", thread.get("provider") or "", route, actual_model,
-             int(bool(companion_reachable)), first_token_ms, max(0, int(total_ms)), outcome,
+             int(bool(companion_reachable)), first_token_ms, max(0, int(total_ms)),
+             json.dumps(stage_ms or {}, sort_keys=True), outcome,
              str(reason or "")[:200]),
         )
         conn.execute("DELETE FROM ask_turn_log WHERE user_id=? AND id <= "
                      "(SELECT MAX(id) FROM ask_turn_log WHERE user_id=?) - 200", (owner, owner))
         self.db._commit()
+        return cursor.lastrowid
+
+    def record_render(self, thread_id, turn_id, full_render_ms):
+        cursor = self._conn().execute(
+            "UPDATE ask_turn_log SET full_render_ms=? WHERE id=? AND thread_id=? AND user_id=? AND outcome='answered'",
+            (max(0, int(full_render_ms)), int(turn_id), thread_id, self._owner()),
+        )
+        self.db._commit()
+        return cursor.rowcount == 1
 
     def recent_turns(self, limit=30):
         rows = self._conn().execute(
             "SELECT at,surface,source_app,chosen_provider,route,actual_model,companion_reachable,"
-            "first_token_ms,total_ms,outcome,reason FROM ask_turn_log WHERE user_id=? ORDER BY id DESC LIMIT ?",
+            "first_token_ms,total_ms,full_render_ms,stage_ms,outcome,reason FROM ask_turn_log "
+            "WHERE user_id=? ORDER BY id DESC LIMIT ?",
             (self._owner(), max(1, min(int(limit), 200))),
         ).fetchall()
-        return [{**dict(row), "when": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(row["at"])) + " UTC",
+        return [{**dict(row), "stage_ms": json.loads(row["stage_ms"] or "{}"),
+                 "when": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(row["at"])) + " UTC",
                  "companion_reachable": bool(row["companion_reachable"])} for row in rows]
 

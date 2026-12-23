@@ -67,6 +67,7 @@ class LocalConversationWorkerTests(unittest.TestCase):
         result = self.run_turn()
         self.assertEqual(("gpt-test", 7, 4), (result.model, result.input_units, result.output_units))
         self.assertIsNotNone(result.allowance)
+        self.assertIn("model_completion", result.stage_ms)
         self.assertTrue(FakeClient.closed)
 
     def test_warm_client_reuses_process_and_streams_from_fresh_threads(self):
@@ -88,12 +89,14 @@ class LocalConversationWorkerTests(unittest.TestCase):
         warm, deltas = worker.WarmCodex(), []
         try:
             for page in ("Kitchen context", "Studio context"):
-                self.run_turn(warm=warm, client_factory=SubscribedClient, on_delta=deltas.append,
-                              messages=[{"role": "system", "text": page}, {"role": "user", "text": "What about this?"}])
+                result = self.run_turn(warm=warm, client_factory=SubscribedClient, on_delta=deltas.append,
+                                       messages=[{"role": "system", "text": page},
+                                                 {"role": "user", "text": "What about this?"}])
             self.assertEqual(len(clients), 1)
             methods = [method for method, _ in clients[0].sent]
             self.assertEqual(methods, ["initialize"] + ["account/read", "thread/start", "turn/start", "thread/unsubscribe"] * 2)
             self.assertEqual(deltas, ["read-only", "read-only"])
+            self.assertIsNotNone(result.first_delta_ms)
             turns = [params for method, params in clients[0].sent if method == "turn/start"]
             self.assertTrue(all(t.get("effort") == "low" for t in turns))
             self.assertFalse(FakeClient.closed)
