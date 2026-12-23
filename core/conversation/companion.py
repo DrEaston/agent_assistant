@@ -60,10 +60,16 @@ class CompanionBroker:
             deadline = self.clock() + self.wait_seconds
             while job["state"] in ("queued", "claimed") and self.clock() < deadline:
                 self._condition.wait(min(0.25, max(0, deadline - self.clock())))
-            if job["state"] != "completed":
-                job["state"] = "expired"
-                raise CompanionError("The paired subscription companion did not answer in time.")
-            return dict(job["result"])
+            try:
+                if job["state"] == "failed":
+                    raise CompanionError(job.get("error", "The subscription companion returned an invalid response."))
+                if job["state"] != "completed":
+                    if job["state"] == "queued":
+                        raise CompanionError("The laptop companion did not claim the question in time.")
+                    raise CompanionError("The laptop claimed the question but did not return a result in time.")
+                return dict(job["result"])
+            finally:
+                self._jobs.pop(job_id, None)
 
     def claim(self, user_id, worker_id):
         with self._condition:
@@ -83,6 +89,13 @@ class CompanionBroker:
                 job["state"] = "failed"
                 self._condition.notify_all()
                 raise CompanionError("The companion returned a different provider or model.")
+            failure = result.get("failure")
+            if failure in ("codex_timeout", "codex_failed"):
+                job["error"] = ("Codex on the laptop did not finish in time." if failure == "codex_timeout"
+                                else "Codex on the laptop could not complete the subscription turn.")
+                job["state"] = "failed"
+                self._condition.notify_all()
+                return
             text = str(result.get("text") or "").strip()
             if not text or len(text) > 12_000 or result.get("tools_used"):
                 job["state"] = "failed"
