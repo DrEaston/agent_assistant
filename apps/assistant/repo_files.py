@@ -13,12 +13,9 @@ import httpx
 
 MAX_BYTES = 200_000
 BLOCKED_FOLDERS = ("data", "runs")
-BLOCKED_PRIVATE_FOLDERS = (".git", ".ssh", ".aws", ".azure", ".config", ".docker", ".kube")
-BLOCKED_FILENAMES = (".env", ".netrc", ".npmrc", "credentials.json", "secrets.json",
-                     ".git-credentials", ".pypirc", "auth.json", "id_rsa", "id_ed25519")
-BLOCKED_CREDENTIAL_SUFFIXES = (".key", ".pem", ".p12", ".pfx")
-BLOCKED_CREDENTIAL_TERMS = ("credential", "secret", "private_key", "private-key", "access_token", "access-token",
-                            "auth_token", "auth-token", "api_token", "api-token", "github_token", "github-token")
+BLOCKED_PRIVATE_FOLDERS = (".git", ".ssh", ".aws", ".azure", ".config", ".docker", ".kube", "config", "secrets")
+ALLOWED_SOURCE_ROOTS = ("apps", "core", "docs", "helper", "scripts", "tests")
+ALLOWED_TEXT_SUFFIXES = (".py", ".md", ".html", ".css", ".js", ".ts", ".tsx", ".toml")
 BLOCKED_SUFFIXES = (".pt", ".pth", ".ckpt", ".safetensors", ".onnx", ".h5", ".npy", ".npz", ".pkl", ".pickle", ".bin",
                     ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".gif", ".zip", ".gz", ".tar", ".mp4", ".avi", ".mov",
                     ".pdf", ".parquet", ".mat", ".nwb", ".czi", ".lif")
@@ -28,13 +25,15 @@ class Refused(ValueError):
     """The message is safe to show: it never contains file contents."""
 
 
-def _private_name(name):
-    """Return whether one path component is data storage or likely credential material."""
-    lowered = name.lower()
-    return (lowered in BLOCKED_FOLDERS or lowered in BLOCKED_PRIVATE_FOLDERS or
-            lowered in BLOCKED_FILENAMES or any(term in lowered for term in BLOCKED_CREDENTIAL_TERMS) or
-            lowered.startswith(".env.") or lowered.endswith(BLOCKED_CREDENTIAL_SUFFIXES) or
-            re.fullmatch(r"(?:service[-_]?account|credentials?|secrets?)(?:[-_.].*)?", lowered) is not None)
+def _private_folder(name):
+    return name.lower() in BLOCKED_FOLDERS or name.lower() in BLOCKED_PRIVATE_FOLDERS
+
+
+def _allowed_file_path(parts):
+    """Allow only code/docs in known source roots; arbitrary repo text remains unavailable."""
+    if not parts or parts[-1].startswith(".") or not parts[-1].lower().endswith(ALLOWED_TEXT_SUFFIXES):
+        return False
+    return len(parts) == 1 or parts[0].lower() in ALLOWED_SOURCE_ROOTS
 
 
 def allowed_repos(repo_store, projects):
@@ -52,8 +51,8 @@ def _clean_path(path):
     parts = path.split("/") if path else []
     if any(p in ("", ".", "..") for p in parts) or "\\" in path:
         raise Refused("That isn't a path inside the repo.")
-    if any(_private_name(part) for part in parts):
-        raise Refused("Dieter doesn't read data folders or private credential files.")
+    if any(_private_folder(part) for part in parts):
+        raise Refused("Dieter doesn't read data, configuration, or private credential folders.")
     return "/".join(parts)
 
 
@@ -104,14 +103,19 @@ def list_folder(allowed, repo, path=""):
     data = _get(repo, path)
     if not isinstance(data, list):
         raise Refused("That's a file, not a folder. Use repo_read.")
+    parent = path.split("/") if path else []
     return [{"name": e["name"], "type": "folder" if e["type"] == "dir" else "file", "size": e.get("size", 0)}
-            for e in data if not _private_name(e["name"])]
+            for e in data if not _private_folder(e["name"]) and not e["name"].startswith(".") and
+            ((e["type"] == "dir" and (parent or e["name"].lower() in ALLOWED_SOURCE_ROOTS)) or
+             (e["type"] != "dir" and _allowed_file_path(parent + [e["name"]])))]
 
 
 def read_file(allowed, repo, path):
     repo, path = _repo(allowed, repo), _clean_path(path)
     if not path:
         raise Refused("Give a file path.")
+    if not _allowed_file_path(path.split("/")):
+        raise Refused("Dieter reads only allowlisted source and documentation files.")
     if path.lower().endswith(BLOCKED_SUFFIXES):
         raise Refused("That kind of file isn't text.")
     data = _get(repo, path)

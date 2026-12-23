@@ -51,9 +51,9 @@ class RepoFilesTests(unittest.TestCase):
             return repo_files.read_file(self.allowed, repo, path), get
 
     def test_reads_a_text_file_of_a_listed_repo(self):
-        out, get = self.read("someone/made-up-repo", "metadata/results.csv", file_resp("id,drift\n1,0.2\n"))
-        self.assertEqual(out["text"], "id,drift\n1,0.2\n")
-        self.assertIn("Someone/made-up-repo/contents/metadata/results.csv", get.call_args[0][0])
+        out, get = self.read("someone/made-up-repo", "apps/viewer/results.py", file_resp("RESULT = 1\n"))
+        self.assertEqual(out["text"], "RESULT = 1\n")
+        self.assertIn("Someone/made-up-repo/contents/apps/viewer/results.py", get.call_args[0][0])
 
     def test_refuses_a_repo_no_project_lives_in(self):
         with mock.patch("httpx.get") as get:
@@ -79,7 +79,18 @@ class RepoFilesTests(unittest.TestCase):
             for path in (".env", ".env.production", "config/credentials.json", "config/service-account.json",
                          "keys/deploy.pem", "keys/app.key", ".npmrc", ".git-credentials",
                          "config/client_secret.json", ".docker/config.json", "config/github_token.txt",
-                         "application_default_credentials.json"):
+                         "application_default_credentials.json", "token.txt", "api_key.txt", "passwords.txt",
+                         "config/oauth.json", "config/firebase-adminsdk.json"):
+                with self.subTest(path=path), self.assertRaises(repo_files.Refused):
+                    repo_files.read_file(self.allowed, "someone/made-up-repo", path)
+        get.assert_not_called()
+
+    def test_allowlist_keeps_source_and_docs_but_rejects_arbitrary_text(self):
+        for path in ("api.py", "docs/credentials-guide.md", "core/chat/routes.py", "apps/viewer/page.html"):
+            with self.subTest(path=path):
+                self.read("someone/made-up-repo", path, file_resp("safe example"))
+        with mock.patch("httpx.get") as get:
+            for path in ("metadata/results.csv", "notes.txt", "other/source.py", "config/settings.py"):
                 with self.subTest(path=path), self.assertRaises(repo_files.Refused):
                     repo_files.read_file(self.allowed, "someone/made-up-repo", path)
         get.assert_not_called()
@@ -91,12 +102,12 @@ class RepoFilesTests(unittest.TestCase):
                         {"name": "README.md", "type": "file", "size": 5}])
         with mock.patch("httpx.get", return_value=listing):
             out = repo_files.list_folder(self.allowed, "someone/made-up-repo")
-        self.assertEqual([e["name"] for e in out], ["metadata", "README.md"])
+        self.assertEqual([e["name"] for e in out], ["README.md"])
 
     def test_tools_use_the_project_repos_and_never_log_contents(self):
         with mock.patch("httpx.get", return_value=file_resp("secret-looking,values\n")), \
                 self.assertNoLogs(level="DEBUG"):
-            out = connector.repo_read({"repo": "Someone/made-up-repo", "path": "metadata/results.csv"})
+            out = connector.repo_read({"repo": "Someone/made-up-repo", "path": "apps/viewer/results.py"})
         self.assertIn("secret-looking", out["text"])
         with self.assertRaises(ToolError):
             connector.repo_read({"repo": "other/private", "path": "README.md"})
