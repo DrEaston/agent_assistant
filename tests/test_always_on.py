@@ -66,6 +66,37 @@ class AlwaysOnTests(unittest.TestCase):
         self.assertIn("report 6", warning)
         self.assertEqual(self.builds.always_on(1)["idle_warning"], warning)
 
+    def test_studio_364_notifies_once_after_an_hour_without_a_capable_runner(self):
+        from core.chat import routes
+
+        candidates = [{"id": 364, "title": "Made-up blocked work", "area": "Build system",
+                       "execution_requirements": ["pc_repo", "dieter_connector"]}]
+        reasons = ["report 364: needs something no available runner has"]
+        notifications = mock.Mock()
+        with mock.patch("core.notify.routes.store", return_value=notifications):
+            routes._note_idle(self.builds, 1, candidates, reasons, now=1000)
+            routes._note_idle(self.builds, 1, candidates, reasons, now=4599)
+            notifications.post.assert_not_called()
+            routes._note_idle(self.builds, 1, candidates, reasons, now=4600)
+            routes._note_idle(self.builds, 1, candidates, reasons, now=8200)
+
+        notifications.post.assert_called_once()
+        args = notifications.post.call_args.args
+        self.assertEqual(args[2], "missing-runner:report:364")
+        self.assertIn("Made-up blocked work", args[3])
+        self.assertIn("laptop runner with Dieter access", args[3])
+        self.assertIn("Start the Codex worker", args[4])
+
+    def test_studio_364_starting_report_clears_its_notification(self):
+        from core.chat import routes
+
+        notifications = mock.Mock()
+        with mock.patch("core.notify.routes.store", return_value=notifications):
+            routes._clear_missing_runner_notification(self.builds, 1, 364)
+
+        notifications.done.assert_called_once_with(1, "missing-runner:report:364")
+        self.assertEqual(self.builds.setting(1, "missing_runner_since:364", "missing"), "")
+
     def test_studio_069_reports_first_then_projects_with_three_slots(self):
         reports = [{"id": 5, "area": "A"}, {"id": 6, "area": "B"}]
         projects = [{"id": 1, "name": "P1"}, {"id": 2, "name": "P2"}]
@@ -264,7 +295,8 @@ class PickerSourcesTests(unittest.TestCase):
 
         with mock.patch.object(routes, "ready_reports", return_value=[{"id": 1, "area": "A", "open_questions": 1},
                                                                        {"id": 2, "area": "B", "open_questions": 0}]):
-            self.assertEqual(routes.idle_reports(), [{"id": 2, "area": "B"}])
+            self.assertEqual(routes.idle_reports(), [{"id": 2, "title": "", "area": "B",
+                                                       "execution_requirements": []}])
 
     def test_projects_waiting_on_claude_come_before_ready_ones_and_never_waiting_on_him(self):
         from apps.assistant import project_builds
