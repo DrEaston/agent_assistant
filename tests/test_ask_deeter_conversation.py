@@ -9,6 +9,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
+from apps.assistant.repos import Repos
 from core.chat import routes
 from core.conversation import IncludedProvider, ThreadStore
 from database import reset_current_user_id, set_current_user_id
@@ -51,6 +52,13 @@ class AskDeeterConversationTests(unittest.TestCase):
         client.cookies.set(self.api.SESSION_COOKIE_NAME, session)
         return client
 
+    def device_token(self, who=0):
+        token = set_current_user_id(self.users[who])
+        try:
+            return Repos(self.db).create_token("Ask Deeter test companion")
+        finally:
+            reset_current_user_id(token)
+
     def new_thread(self, client, source="studio"):
         made = client.post("/ask/api/threads", json={"source": source, "source_path": "/apps/issues"})
         self.assertEqual(200, made.status_code, made.text)
@@ -80,6 +88,39 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertIn("The laptop companion is offline", page)
         self.assertIn('id="ask-conversation-send" disabled', page)
         self.assertIn("Choose a provider to see its connection status", page)
+
+    def test_companion_device_routes_use_bearer_auth_without_browser_cookies(self):
+        client = TestClient(self.api.app, follow_redirects=False)
+        invalid = client.post("/ask/api/companion/heartbeat", headers={"Authorization": "Bearer wrong"},
+                              json={"models": ["gpt-test"], "evidence": "verified locally"})
+        self.assertEqual(401, invalid.status_code, invalid.text)
+        self.assertNotEqual("/login", invalid.headers.get("location"))
+
+        device = self.device_token()
+        headers = {"Authorization": f"Bearer {device}"}
+        heartbeat = client.post("/ask/api/companion/heartbeat", headers=headers,
+                                json={"models": ["gpt-test"], "evidence": "verified locally"})
+        self.assertEqual(200, heartbeat.status_code, heartbeat.text)
+        claimed = client.post("/ask/api/companion/claim", headers=headers)
+        self.assertEqual(200, claimed.status_code, claimed.text)
+
+    def test_foreign_device_cannot_complete_another_users_job(self):
+        client = TestClient(self.api.app, follow_redirects=False)
+        owner_token = self.device_token(0)
+        foreign_token = self.device_token(1)
+        owner = self.api._conversation_companion_identity(f"Bearer {owner_token}")
+        broker = routes._ask_companion
+        job_id = "foreign-device-test"
+        broker._jobs[job_id] = {"id": job_id, "user_id": str(self.users[0]), "provider": "chatgpt",
+                                "model": "gpt-test", "messages": [], "state": "claimed", "result": None,
+                                "worker_id": owner["worker_id"]}
+        self.addCleanup(broker._jobs.pop, job_id, None)
+
+        response = client.post(f"/ask/api/companion/{job_id}/complete",
+                               headers={"Authorization": f"Bearer {foreign_token}"},
+                               json={"provider": "chatgpt", "model": "gpt-test", "text": "No access"})
+        self.assertEqual(409, response.status_code, response.text)
+        self.assertEqual("claimed", broker._jobs[job_id]["state"])
 
     def test_full_conversation_has_only_its_own_composer(self):
         page = self.browser().get("/ask?source=studio").text

@@ -848,6 +848,10 @@ async def load_authenticated_user(request: Request, call_next):
         except Exception as exc:
             print(f"Warning: pending backup failed: {exc}")
     path = request.url.path
+    companion_device_path = request.method == "POST" and (
+        path in {"/ask/api/companion/heartbeat", "/ask/api/companion/claim"}
+        or re.fullmatch(r"/ask/api/companion/[^/]+/complete", path)
+    )
     public_prefixes = (
         "/login",
         "/join/",  # a runner's invite link (apps/trainer/invites.py)
@@ -927,7 +931,7 @@ async def load_authenticated_user(request: Request, call_next):
         shared_recipe = shared_recipe or (re.fullmatch(r"/trainer-calendar/[A-Za-z0-9_-]{20,}\.ics", path)
                                           and request.method in ("GET", "HEAD"))
         if (not user and not published_path and path not in public_exact_paths
-                and not path.startswith(public_prefixes) and not shared_recipe):
+                and not path.startswith(public_prefixes) and not shared_recipe and not companion_device_path):
             if db.get_user_count() == 0:
                 return RedirectResponse(url="/register", status_code=303)
             return redirect_or_unauthorized(request)
