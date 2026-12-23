@@ -39,6 +39,7 @@ ASK_CONTEXTS = {
     "music": "general.ask",
     "today": "general.ask",
     "chat": "general.ask",
+    "development": "studio.development",
 }
 ASK_PROVIDERS = (
     {"id": "chatgpt", "label": "ChatGPT / Codex", "models": (), "available": False,
@@ -171,6 +172,16 @@ def _ask_source(source):
     return source if source in ASK_CONTEXTS else "today"
 
 
+def _development_status_answer(text, context):
+    """Answer narrow status questions from fresh Studio records without an inference call."""
+    if not context or not re.fullmatch(
+            r"\s*(?:what(?:'s| is) (?:the )?status\??|status\??|where (?:does|is) (?:this|it) stand\??)\s*",
+            text, re.IGNORECASE):
+        return ""
+    lines = [line.strip() for line in context.splitlines() if line.strip()]
+    return "Current Studio status (fresh server data):\n\n" + "\n".join(lines[:8])
+
+
 def _ask_provider(provider, capability=""):
     return next((item for item in _ask_providers(capability) if item["id"] == provider), None)
 
@@ -186,6 +197,7 @@ def ask_page(request: Request, thread: str = "", source: str = "today", return_t
         try:
             selected = thread_store().get(thread)
             messages = thread_store().messages(thread)
+            source = selected["source_app"]
         except ThreadNotFound:
             return RedirectResponse("/ask", status_code=303)
     safe_return = return_to if return_to.startswith("/") and not return_to.startswith("//") and "\\" not in return_to else "/"
@@ -195,11 +207,13 @@ def ask_page(request: Request, thread: str = "", source: str = "today", return_t
         if stored_path.startswith("/") and not stored_path.startswith("//") and "\\" not in stored_path:
             safe_return = stored_path
     source = _ask_source(source)
-    capability = ASK_CONTEXTS[source]
+    capability = selected["capability"] if selected else ASK_CONTEXTS[source]
+    context = _ask_page_context(request, safe_return) if source == "development" and _ask_page_context else ""
     return _render("ask_deeter.html", request, selected=selected, messages=messages,
-                   threads=thread_store().list(), providers=_ask_providers(capability),
+                   threads=thread_store().list(capability), providers=_ask_providers(capability),
                    source=source, return_to=safe_return, surface="dock" if surface == "dock" else "full_page",
-                   ask_only=True)
+                   ask_only=True, conversation_title="Development" if source == "development" else "Ask Deeter",
+                   context_label=(context.splitlines()[0] if context else "Studio development"))
 
 
 @router.post("/ask/api/threads")
@@ -207,11 +221,16 @@ def ask_create(request: Request, body: dict = Body(default={})):
     if not _setup["allowed"](request):
         return JSONResponse({"error": "Not available here."}, status_code=403)
     source = _ask_source(body.get("source"))
+    source_path = str(body.get("source_path") or "")[:500]
+    if source == "development":
+        if (source_path.split("?", 1)[0] != "/apps/issues/development" or
+                not _ask_page_context or not _ask_page_context(request, source_path)):
+            return JSONResponse({"error": "That Studio context is unavailable."}, status_code=403)
     provider = str(body.get("provider") or "")
     selected = _ask_provider(provider, ASK_CONTEXTS[source])
     if not selected:
         provider = ""
-    thread = thread_store().create(ASK_CONTEXTS[source], source, str(body.get("source_path") or ""), provider,
+    thread = thread_store().create(ASK_CONTEXTS[source], source, source_path, provider,
                                    surface=str(body.get("surface") or "full_page"))
     return {"id": thread["id"], "url": f"/ask?thread={thread['id']}"}
 
@@ -294,6 +313,15 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         if thread["status"] == "pending":
             return JSONResponse({"error": "A response is already in progress."}, status_code=409)
         selected = _ask_provider(thread["provider"], thread["capability"])
+        if thread["capability"] == "studio.development":
+            context = _ask_page_context(request, thread["source_path"]) if _ask_page_context else ""
+            deterministic = _development_status_answer(text, context)
+            if deterministic:
+                threads.add(thread_id, "user", text)
+                metadata = {"provider": "Deeter", "model": "Studio status", "route": "local", "status": "ready"}
+                threads.add(thread_id, "assistant", deterministic, metadata)
+                turn_id = finish("answered", result={**metadata, "model": "Studio status", "route": "local"})
+                return {"text": deterministic, "metadata": {**metadata, "turn_id": turn_id}}
         if not selected or not selected["available"] or not thread["model"]:
             reason = (selected or {}).get("reason", "Choose an available provider first.")
             finish("no_route", reason)

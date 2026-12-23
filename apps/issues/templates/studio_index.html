@@ -7,6 +7,7 @@
     tabs=[("Open (" ~ counts.active ~ ")", "/apps/issues"), ("Done (" ~ counts.done ~ ")", "/apps/issues?show=done"),
           ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now"), ("Morning", "/apps/issues/morning")],
     current="/apps/issues" if show == "active" else "/apps/issues?show=" ~ show) %}
+  <a class="button" href="/apps/issues/development">Development</a>
   <a class="button primary" href="/apps/issues/new">New request</a>
 {% endcall %}
 <main class="wrap">

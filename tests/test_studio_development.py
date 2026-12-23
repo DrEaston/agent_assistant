@@ -1,0 +1,101 @@
+"""Studio #356 Phase 1: bounded Development conversations."""
+
+import secrets
+import unittest
+import uuid
+import warnings
+from datetime import datetime, timedelta
+from unittest import mock
+
+from fastapi.testclient import TestClient
+
+from core.chat import routes as chat_routes
+
+
+class StudioDevelopmentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import api
+        cls.api, cls.db = api, api.db
+
+    def setUp(self):
+        self.user_id = self.db.create_user(f"development-{uuid.uuid4().hex}@example.com", "owner", "x", "admin")
+        self.db.connect().execute("UPDATE users SET status='active' WHERE id=?", (self.user_id,))
+        self.db.connect().commit()
+        self.calls = []
+        provider = ({"id": "fake", "label": "Test subscription", "models": ("fake-1",),
+                     "available": True, "reason": ""},)
+        self.patches = [mock.patch.object(chat_routes, "ASK_PROVIDERS", provider),
+                        mock.patch.object(chat_routes, "_ask_answer", self._answer)]
+        for patch in self.patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _answer(self, thread, history, text):
+        self.calls.append((thread, history, text))
+        return {"text": "Discussion only", "provider": "fake", "model": "fake-1"}
+
+    def browser(self):
+        client = TestClient(self.api.app)
+        session = secrets.token_urlsafe(16)
+        self.db.create_session(self.user_id, self.api.hash_session_token(session),
+                               (datetime.utcnow() + timedelta(days=1)).isoformat())
+        client.cookies.set(self.api.SESSION_COOKIE_NAME, session)
+        return client
+
+    def test_studio_entry_reuses_full_view_and_server_owned_capability(self):
+        client = self.browser()
+        page = client.get("/apps/issues/development")
+        self.assertEqual(200, page.status_code)
+        self.assertIn("Development", page.text)
+        self.assertEqual(1, page.text.count('id="ask-conversation-form"'))
+        made = client.post("/ask/api/threads", json={"source": "development",
+                                                      "source_path": "/apps/issues/development"})
+        thread = client.get(f"/ask/api/threads/{made.json()['id']}").json()["thread"]
+        self.assertEqual("studio.development", thread["capability"])
+
+    def test_development_never_offers_or_accepts_included_credits(self):
+        client = self.browser()
+        made = client.post("/ask/api/threads", json={"source": "development",
+                                                      "source_path": "/apps/issues/development"})
+        thread_id = made.json()["id"]
+        denied = client.post(f"/ask/api/threads/{thread_id}/route",
+                             json={"provider": "included", "model": "gpt-6-luna"})
+        self.assertEqual(409, denied.status_code)
+        self.assertEqual([], self.calls)
+
+    def test_status_is_local_but_discussion_uses_selected_subscription(self):
+        client = self.browser()
+        made = client.post("/ask/api/threads", json={"source": "development",
+                                                      "source_path": "/apps/issues/development"})
+        thread_id = made.json()["id"]
+        status = client.post(f"/ask/api/threads/{thread_id}/send", json={"text": "Status?"})
+        self.assertEqual(200, status.status_code, status.text)
+        self.assertEqual("local", status.json()["metadata"]["route"])
+        self.assertEqual([], self.calls)
+        chosen = client.post(f"/ask/api/threads/{thread_id}/route",
+                             json={"provider": "fake", "model": "fake-1"})
+        self.assertEqual(200, chosen.status_code)
+        discussed = client.post(f"/ask/api/threads/{thread_id}/send", json={"text": "Help refine this"})
+        self.assertEqual(200, discussed.status_code, discussed.text)
+        self.assertEqual("studio.development", self.calls[0][0]["capability"])
+
+    def test_forged_report_context_is_rejected_before_thread_creation(self):
+        response = self.browser().get("/apps/issues/development?report=999999", follow_redirects=False)
+        self.assertEqual(404, response.status_code)
+
+    def test_forged_project_context_is_rejected(self):
+        response = self.browser().get("/apps/issues/development?project=999999", follow_redirects=False)
+        self.assertEqual(404, response.status_code)
+
+    def test_browser_cannot_relabel_non_studio_context_as_development(self):
+        forged = self.browser().post("/ask/api/threads", json={
+            "source": "development", "source_path": "/apps/recipes/meals/1"})
+        self.assertEqual(403, forged.status_code)
+        self.assertEqual([], self.calls)
+
+
+if __name__ == "__main__":
+    unittest.main()

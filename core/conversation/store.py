@@ -109,10 +109,16 @@ class ThreadStore:
             raise ThreadNotFound()
         return self._dict(row)
 
-    def list(self):
+    def list(self, capability=None):
+        where = "user_id=? AND deleted=0"
+        params = [self._owner()]
+        if capability:
+            where += " AND capability=?"
+            params.append(str(capability))
+        params.append(MAX_THREADS)
         rows = self._conn().execute(
-            "SELECT * FROM ask_threads WHERE user_id=? AND deleted=0 ORDER BY updated_at DESC LIMIT ?",
-            (self._owner(), MAX_THREADS),
+            f"SELECT * FROM ask_threads WHERE {where} ORDER BY updated_at DESC LIMIT ?",
+            params,
         ).fetchall()
         return [self._dict(row) for row in rows]
 

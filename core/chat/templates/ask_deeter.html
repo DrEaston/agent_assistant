@@ -1,13 +1,13 @@
 {% extends "layout.html" %}
-{% block title %}Ask Deeter{% endblock %}
+{% block title %}{{ conversation_title }}{% endblock %}
 {% block dock %}{% endblock %}
 {% block content %}
 <main class="ask-conversation" data-source="{{ source }}" data-surface="{{ selected.surface if selected else surface }}" data-thread="{{ selected.id if selected else '' }}" data-page="{{ return_to }}">
   <header class="ask-conversation-head">
     <a class="quiet button" href="{{ return_to }}" aria-label="Back to the app">Back</a>
     <div>
-      <h1>Ask Deeter</h1>
-      <p class="small muted">{{ source }} context</p>
+      <h1>{{ conversation_title }}</h1>
+      <p class="small muted">{{ context_label }}</p>
     </div>
     <div class="row">
       <details class="ask-history">
@@ -36,7 +36,7 @@
   <div class="ask-conversation-log" id="ask-conversation-log" aria-live="polite" aria-relevant="additions">
     <div class="ask-conversation-empty" id="ask-conversation-empty"{% if messages %} hidden{% endif %}>
       <h2>What can I help with?</h2>
-      <p>Choose an available subscription route, then ask about what you were doing.</p>
+      <p>Choose an available subscription route, then ask about {{ "this Studio work" if source == "development" else "what you were doing" }}.</p>
     </div>
     {% for message in messages %}
     <article class="chat-msg {{ 'me' if message.role == 'user' else 'dieter' }}" data-role="{{ message.role }}" data-text="{{ message.text | e }}">

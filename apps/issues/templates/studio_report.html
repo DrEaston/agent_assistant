@@ -15,6 +15,7 @@
     sub=(report.area or "Deeter") ~ " · " ~ report.created ~ (" · " ~ report.reporter_name if report.reporter_name else "")) %}
   {{ ui.tag(report.status_label, "ok" if report.status == "done" else "warn" if report.status == "waiting" else None) }}
   {% if report.priority != "normal" %}{{ ui.tag(report.priority_label ~ " priority", "warn" if report.priority == "high" else None) }}{% endif %}
+  <a class="button" href="/apps/issues/development?report={{ report.id }}">Discuss</a>
 {% endcall %}
 <main class="wrap">
   {% call ui.section("Builder") %}
