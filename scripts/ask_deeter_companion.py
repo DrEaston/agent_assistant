@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sys
 import time
 import urllib.request
 
@@ -27,14 +28,16 @@ def work_once(base, token, model, evidence, codex_path=""):
         return False
     try:
         command = [codex_path, "app-server"] if codex_path else None
-        result = run_turn(job["messages"], expected_model=job["model"], command=command)
+        result = run_turn(job["messages"], expected_model=job["model"], timeout=75, command=command)
         payload = {"provider": job["provider"], "model": result.model, "text": result.text,
                    "input_units": result.input_units, "output_units": result.output_units,
                    "latency_ms": result.latency_ms, "tools_used": False}
-        post(base, f"/ask/api/companion/{job['id']}/complete", token, payload)
-    except TransportError:
-        # The cloud request times out fail-closed; no account or prompt details are printed.
-        return False
+    except TransportError as exc:
+        # TransportError messages are fixed strings and carry no prompt or account data.
+        print(f"Codex subscription turn failed: {exc}", file=sys.stderr, flush=True)
+        payload = {"provider": job["provider"], "model": job["model"],
+                   "failure": "codex_timeout" if "timeout" in str(exc) else "codex_failed"}
+    post(base, f"/ask/api/companion/{job['id']}/complete", token, payload)
     return True
 
 

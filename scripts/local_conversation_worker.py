@@ -58,7 +58,7 @@ class JsonLinesProcess:
         self._folder = tempfile.TemporaryDirectory(prefix="dieter-readonly-")
         try:
             self.process = popen(
-                command, cwd=self._folder.name, env=clean_environment(), text=True,
+                command, cwd=self._folder.name, env=clean_environment(), text=True, encoding="utf-8",
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 bufsize=1, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
             )

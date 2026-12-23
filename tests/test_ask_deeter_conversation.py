@@ -4,6 +4,7 @@ import secrets
 import unittest
 import uuid
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from unittest import mock
 
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from apps.assistant.repos import Repos
 from core.chat import routes
-from core.conversation import IncludedProvider, ThreadStore
+from core.conversation import CompanionBroker, CompanionError, IncludedProvider, ThreadStore
 from database import reset_current_user_id, set_current_user_id
 
 
@@ -122,6 +123,20 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertEqual(409, response.status_code, response.text)
         self.assertEqual("claimed", broker._jobs[job_id]["state"])
 
+    def test_reported_codex_timeout_releases_the_pending_turn(self):
+        broker = CompanionBroker(wait_seconds=3)
+        broker.heartbeat("owner", "laptop", ["gpt-test"], "test evidence")
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with broker._condition:
+                turn = executor.submit(broker.submit, "owner", "chatgpt", "gpt-test", [])
+                self.assertTrue(broker._condition.wait_for(lambda: bool(broker._jobs), timeout=1))
+                job = broker.claim("owner", "laptop")
+                broker.complete("owner", "laptop", job["id"],
+                                {"provider": "chatgpt", "model": "gpt-test", "failure": "codex_timeout"})
+            with self.assertRaisesRegex(CompanionError, "Codex on the laptop did not finish in time"):
+                turn.result(timeout=1)
+        self.assertEqual({}, broker._jobs)
+
     def test_full_conversation_has_only_its_own_composer(self):
         page = self.browser().get("/ask?source=studio").text
         self.assertEqual(1, page.count('id="ask-conversation-form"'))
@@ -154,6 +169,28 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertGreaterEqual(turn["total_ms"], turn["first_token_ms"])
         self.assertNotIn("Show me code", str(turn))
         self.assertNotIn("bounded", str(turn))
+
+    def test_subscription_thread_resolves_the_current_page_on_each_turn(self):
+        client = self.browser()
+        thread = self.new_thread(client, "kitchen")
+        self.choose_fake(client, thread)
+        broker = mock.Mock()
+        broker.capability.return_value = None
+        broker.submit.return_value = {"provider": "fake", "model": "fake-1", "text": "Answer"}
+        paths = ("/apps/recipes/meals/12", "/apps/issues/34")
+        contexts = ("Recipe with bake directions", "Studio report with status")
+        with mock.patch.object(routes, "_ask_answer", None), mock.patch.object(routes, "_ask_companion", broker), \
+             mock.patch.object(routes, "_ask_page_context", side_effect=contexts) as resolve:
+            for path in paths:
+                page = client.get("/ask", params={"thread": thread, "return_to": path, "source": "issues"})
+                self.assertIn(f'data-page="{path}"', page.text)
+                response = client.post(f"/ask/api/threads/{thread}/send", json={"text": "What about this?", "page": path})
+                self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([call.args[1] for call in resolve.call_args_list], list(paths))
+        for call, context in zip(broker.submit.call_args_list, contexts):
+            self.assertIn(context, call.args[3][0]["text"])
+        saved = client.get(f"/ask/api/threads/{thread}").json()["messages"]
+        self.assertEqual([item["role"] for item in saved], ["user", "assistant"] * 2)
 
     def test_threads_are_owner_bound_and_forged_models_fail_closed(self):
         owner, other = self.browser(0), self.browser(1)
@@ -196,7 +233,8 @@ class AskDeeterConversationTests(unittest.TestCase):
     def test_dock_open_no_longer_warms_a_paid_route(self):
         dock = (routes.Path(__file__).parents[1] / "core" / "shell" / "dock.html").read_text(encoding="utf-8")
         self.assertNotIn('fetch("/api/dieter/warm"', dock)
-        self.assertIn('location.href = "/ask?surface=dock&source=', dock)
+        self.assertIn('target.searchParams.set("surface", "dock")', dock)
+        self.assertIn('target.searchParams.set("thread", thread)', dock)
 
     def test_dock_origin_is_preserved_in_metadata_only_turn_log(self):
         client = self.browser()
