@@ -57,6 +57,8 @@ _ask_companion_auth = None
 _ask_included = None
 _ask_page_context = None
 _ask_action_submit = None
+_ask_action_validate = None
+_ask_action_status = None
 
 # Dieter's chat model can hand a request to Claude Code (builds.py) with this tool, on the Chat page only.
 BUILD_TOOL = {"name": "hand_to_claude_code",
@@ -129,9 +131,11 @@ def configure_conversation_page_context(resolve):
     _ask_page_context = resolve
 
 
-def configure_conversation_actions(submit=None):
-    global _ask_action_submit
+def configure_conversation_actions(submit=None, validate=None, status=None):
+    global _ask_action_submit, _ask_action_validate, _ask_action_status
     _ask_action_submit = submit
+    _ask_action_validate = validate
+    _ask_action_status = status
 
 
 def _draft_request(value):
@@ -148,6 +152,24 @@ def _draft_request(value):
             raise ValueError(f"Enter a valid {key}.")
         clean[key] = text
     return clean
+
+
+def _development_action(value):
+    if not isinstance(value, dict) or value.get("version") != 1:
+        raise ValueError("That action format is not supported.")
+    action_type = value.get("type")
+    if action_type == "draft_request":
+        return _draft_request(value)
+    if action_type == "answer_question" and set(value) == {"version", "type", "question_id", "answer"}:
+        answer = str(value.get("answer") or "").strip()
+        if not str(value.get("question_id") or "").isdigit() or not answer or len(answer) > 2000:
+            raise ValueError("Choose a valid answer for that question.")
+        return {"version": 1, "type": action_type, "question_id": int(value["question_id"]), "answer": answer}
+    if action_type == "cancel_build" and set(value) == {"version", "type", "build_id"}:
+        if not str(value.get("build_id") or "").isdigit():
+            raise ValueError("Choose a valid active build.")
+        return {"version": 1, "type": action_type, "build_id": int(value["build_id"])}
+    raise ValueError("That action format is not supported.")
 
 
 def _ask_providers(capability=""):
@@ -425,15 +447,34 @@ def ask_action_preview(thread_id: str, request: Request, body: dict = Body(defau
             return JSONResponse({"error": "Actions are unavailable in this conversation."}, status_code=403)
         if not _ask_page_context or not _ask_page_context(request, thread["source_path"]):
             return JSONResponse({"error": "That Studio context is unavailable."}, status_code=403)
-        proposal = _draft_request(body.get("proposal"))
-        token = threads.create_action_preview(thread_id, "draft_request", proposal)
-        return {"token": token, "proposal": proposal,
-                "summary": f"Create one Studio request: {proposal['title']}",
-                "notice": "Nothing has been submitted. Confirm this fresh preview to create one report."}
+        proposal = _development_action(body.get("proposal"))
+        if proposal["type"] == "draft_request":
+            summary = f"Create one Studio request: {proposal['title']}"
+            notice = "Nothing has been submitted. Confirm this fresh preview to create one report."
+        else:
+            if not _ask_action_validate:
+                return JSONResponse({"error": "That Studio action is unavailable."}, status_code=503)
+            summary, notice = _ask_action_validate(request, thread, proposal)
+        token = threads.create_action_preview(thread_id, proposal["type"], proposal)
+        return {"token": token, "proposal": proposal, "summary": summary, "notice": notice}
     except ThreadNotFound:
         return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+@router.get("/ask/api/threads/{thread_id}/development-status")
+def ask_development_status(thread_id: str, request: Request):
+    """Fresh linked Studio state; reading it never invokes a provider or sends a notification."""
+    try:
+        thread = thread_store().get(thread_id)
+        if thread["capability"] != "studio.development" or not _ask_action_status:
+            return JSONResponse({"error": "Status is unavailable here."}, status_code=403)
+        return _ask_action_status(request, thread)
+    except ThreadNotFound:
+        return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc), "state": "stale"}, status_code=409)
 
 
 @router.post("/ask/api/threads/{thread_id}/actions/confirm")

@@ -668,10 +668,76 @@ def _conversation_page_context(request, page):
 chat_routes.configure_conversation_page_context(_conversation_page_context)
 
 
+def _linked_development_report(thread):
+    conn = db.connect()
+    conn.execute("""CREATE TABLE IF NOT EXISTS studio_development_submissions (
+        idempotency_key TEXT PRIMARY KEY, user_id INTEGER NOT NULL, thread_id TEXT NOT NULL,
+        report_id INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+    row = conn.execute(
+        "SELECT report_id FROM studio_development_submissions WHERE thread_id=? AND user_id=? ORDER BY created_at DESC LIMIT 1",
+        (thread["id"], get_current_user_id()),
+    ).fetchone()
+    return studio_routes.store().report(row[0]) if row else None
+
+
+def _development_status(request, thread):
+    if not _conversation_page_context(request, thread["source_path"]):
+        raise ValueError("That Studio context is no longer available.")
+    report = _linked_development_report(thread)
+    if not report:
+        return {"linked": False}
+    questions = studio_routes.store().questions(report["id"])
+    conn = db.connect()
+    has_builds = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dieter_chat_builds'"
+    ).fetchone()
+    builds_rows = (conn.execute(
+        "SELECT id,status,pull_request,run_url,updated_at FROM dieter_chat_builds WHERE report_id=? ORDER BY id DESC LIMIT 5",
+        (report["id"],),
+    ).fetchall() if has_builds else [])
+    builds_status = [dict(row) for row in builds_rows]
+    return {"linked": True, "report": {"id": report["id"], "title": report["title"],
+            "status": report["status"], "url": f"/apps/issues/{report['id']}"},
+            "questions": [{key: q.get(key) for key in ("id", "question", "options", "recommended",
+                            "context", "action_label", "steps", "review_links", "open")} for q in questions if q["open"]],
+            "builds": builds_status}
+
+
+def _validate_development_action(request, thread, proposal):
+    status = _development_status(request, thread)
+    if not status.get("linked"):
+        raise ValueError("Submit and link a Studio request first.")
+    report_id = status["report"]["id"]
+    if proposal["type"] == "answer_question":
+        question = studio_routes.store().question(proposal["question_id"])
+        if not question or question["report_id"] != report_id or not question["open"]:
+            raise ValueError("That question changed or is no longer open. Refresh its status.")
+        if question["options"] and proposal["answer"] not in question["options"]:
+            raise ValueError("Choose one of the question's current options.")
+        return (f"Answer: {question['question']} — {proposal['answer']}",
+                "Nothing has been answered. Confirm this fresh preview to save Curtis's answer.")
+    build = next((item for item in status["builds"] if item["id"] == proposal["build_id"]), None)
+    if not build or build["status"] not in ("queued", "starting", "working"):
+        raise ValueError("That build changed or is no longer active. Refresh its status.")
+    return (f"Cancel active build #{build['id']}",
+            "Nothing has been cancelled. Confirm this fresh preview to stop only this build.")
+
+
 def _submit_development_request(request, thread, proposal, idempotency_key):
     """File one confirmed Development draft through Studio's report store, atomically with its retry key."""
     if not _conversation_page_context(request, thread["source_path"]):
         raise ValueError("That Studio context is no longer available.")
+    if proposal["type"] != "draft_request":
+        _validate_development_action(request, thread, proposal)
+        if proposal["type"] == "answer_question":
+            saved = studio_routes.answer_question(proposal["question_id"], proposal["answer"])
+            return {"report_id": saved["report_id"], "url": f"/apps/issues/{saved['report_id']}", "answered": True}
+        stopped, message = chat_routes.builds().stop(proposal["build_id"])
+        if not stopped:
+            raise ValueError(message)
+        return {"report_id": stopped["report_id"], "url": f"/apps/issues/{stopped['report_id']}",
+                "cancelled": True, "message": message}
+
     from core.studio_areas import canonical_area
 
     conn = db.connect()
@@ -714,7 +780,8 @@ def _submit_development_request(request, thread, proposal, idempotency_key):
     return {"report_id": report_id, "url": f"/apps/issues/{report_id}"}
 
 
-chat_routes.configure_conversation_actions(_submit_development_request)
+chat_routes.configure_conversation_actions(_submit_development_request, _validate_development_action,
+                                            _development_status)
 app.include_router(chat_routes.router)
 # Pages whose Ask Dieter goes to Dieter's chat (the rest still use the older handlers in api_dieter_action).
 DIETER_CHAT_PATHS = ("/apps/recipes", "/apps/assistant", "/projects", "/apps/trainer", "/apps/music", "/apps/playlists",

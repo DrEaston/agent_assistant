@@ -153,6 +153,45 @@ class StudioDevelopmentTests(unittest.TestCase):
         self.assertEqual(409, response.status_code)
         self.assertEqual("stale", response.json()["state"])
 
+    def test_linked_status_and_question_answer_are_local_and_fresh(self):
+        client = self.browser()
+        thread_id = self._development_thread(client)
+        request_preview = client.post(f"/ask/api/threads/{thread_id}/actions/preview",
+                                      json={"proposal": self._proposal()}).json()
+        report_id = client.post(f"/ask/api/threads/{thread_id}/actions/confirm",
+                                json={"token": request_preview["token"]}).json()["report_id"]
+        question = self.api.studio_routes.store().ask(
+            report_id, "Which version?", ["Small", "Large"], "Small", context="Choose the scope.")
+
+        status = client.get(f"/ask/api/threads/{thread_id}/development-status")
+        self.assertEqual(report_id, status.json()["report"]["id"])
+        self.assertEqual(question["id"], status.json()["questions"][0]["id"])
+        self.assertEqual([], self.calls)
+
+        bad = client.post(f"/ask/api/threads/{thread_id}/actions/preview", json={"proposal": {
+            "version": 1, "type": "answer_question", "question_id": question["id"], "answer": "Other"}})
+        self.assertEqual(400, bad.status_code)
+        preview = client.post(f"/ask/api/threads/{thread_id}/actions/preview", json={"proposal": {
+            "version": 1, "type": "answer_question", "question_id": question["id"], "answer": "Small"}})
+        self.assertEqual(200, preview.status_code, preview.text)
+        answered = client.post(f"/ask/api/threads/{thread_id}/actions/confirm",
+                               json={"token": preview.json()["token"]})
+        self.assertTrue(answered.json()["answered"])
+        stale = client.post(f"/ask/api/threads/{thread_id}/actions/preview", json={"proposal": {
+            "version": 1, "type": "answer_question", "question_id": question["id"], "answer": "Small"}})
+        self.assertEqual(400, stale.status_code)
+        self.assertEqual([], self.calls)
+
+    def test_status_rejects_an_unlinked_or_foreign_question(self):
+        client = self.browser()
+        thread_id = self._development_thread(client)
+        self.assertEqual({"linked": False}, client.get(
+            f"/ask/api/threads/{thread_id}/development-status").json())
+        response = client.post(f"/ask/api/threads/{thread_id}/actions/preview", json={"proposal": {
+            "version": 1, "type": "answer_question", "question_id": 999999, "answer": "Yes"}})
+        self.assertEqual(400, response.status_code)
+        self.assertEqual([], self.calls)
+
 
 if __name__ == "__main__":
     unittest.main()
