@@ -24,6 +24,14 @@ CREATE TABLE IF NOT EXISTS ask_threads (
     version INTEGER DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS ask_threads_owner ON ask_threads (user_id, deleted, updated_at);
+CREATE TABLE IF NOT EXISTS ask_turn_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, thread_id TEXT NOT NULL,
+    at REAL NOT NULL, surface TEXT NOT NULL, source_app TEXT NOT NULL,
+    chosen_provider TEXT DEFAULT '', route TEXT DEFAULT 'none', actual_model TEXT DEFAULT '',
+    companion_reachable INTEGER DEFAULT 0, first_token_ms INTEGER, total_ms INTEGER NOT NULL,
+    outcome TEXT NOT NULL, reason TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ask_turn_log_owner ON ask_turn_log (user_id, id DESC);
 CREATE TABLE IF NOT EXISTS ask_thread_messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     thread_id TEXT NOT NULL,
@@ -52,6 +60,9 @@ class ThreadStore:
     def _conn(self):
         conn = self.db.connect()
         conn.executescript(SCHEMA)
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(ask_threads)").fetchall()}
+        if "surface" not in columns:
+            conn.execute("ALTER TABLE ask_threads ADD COLUMN surface TEXT DEFAULT 'full_page'")
         return conn
 
     @staticmethod
@@ -65,14 +76,15 @@ class ThreadStore:
     def _dict(row):
         return dict(row) if row else None
 
-    def create(self, capability, source_app, source_path, provider="", model=""):
+    def create(self, capability, source_app, source_path, provider="", model="", surface="full_page"):
         owner, now = self._owner(), time.time()
         thread_id = secrets.token_urlsafe(18)
         conn = self._conn()
         conn.execute(
-            "INSERT INTO ask_threads (id,user_id,capability,source_app,source_path,provider,model,created_at,updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?)",
-            (thread_id, owner, capability, source_app, source_path[:500], provider, model, now, now),
+            "INSERT INTO ask_threads (id,user_id,capability,source_app,source_path,provider,model,surface,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (thread_id, owner, capability, source_app, source_path[:500], provider, model,
+             "dock" if surface == "dock" else "full_page", now, now),
         )
         old = conn.execute(
             "SELECT id FROM ask_threads WHERE user_id=? AND deleted=0 ORDER BY updated_at DESC LIMIT -1 OFFSET ?",
@@ -145,4 +157,30 @@ class ThreadStore:
         self._conn().execute("UPDATE ask_threads SET status=?,updated_at=? WHERE id=? AND user_id=?",
                              (status, time.time(), thread["id"], owner))
         self.db._commit()
+
+    def record_turn(self, thread, *, route="none", actual_model="", companion_reachable=False,
+                    first_token_ms=None, total_ms=0, outcome, reason=""):
+        """Save operational metadata only; prompts and answers never enter this table."""
+        owner = self._owner()
+        conn = self._conn()
+        conn.execute(
+            "INSERT INTO ask_turn_log (user_id,thread_id,at,surface,source_app,chosen_provider,route,"
+            "actual_model,companion_reachable,first_token_ms,total_ms,outcome,reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (owner, thread["id"], time.time(), thread.get("surface") or "full_page",
+             thread.get("source_app") or "", thread.get("provider") or "", route, actual_model,
+             int(bool(companion_reachable)), first_token_ms, max(0, int(total_ms)), outcome,
+             str(reason or "")[:200]),
+        )
+        conn.execute("DELETE FROM ask_turn_log WHERE user_id=? AND id <= "
+                     "(SELECT MAX(id) FROM ask_turn_log WHERE user_id=?) - 200", (owner, owner))
+        self.db._commit()
+
+    def recent_turns(self, limit=30):
+        rows = self._conn().execute(
+            "SELECT at,surface,source_app,chosen_provider,route,actual_model,companion_reachable,"
+            "first_token_ms,total_ms,outcome,reason FROM ask_turn_log WHERE user_id=? ORDER BY id DESC LIMIT ?",
+            (self._owner(), max(1, min(int(limit), 200))),
+        ).fetchall()
+        return [{**dict(row), "when": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(row["at"])) + " UTC",
+                 "companion_reachable": bool(row["companion_reachable"])} for row in rows]
 

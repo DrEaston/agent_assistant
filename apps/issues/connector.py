@@ -551,6 +551,14 @@ def recent_errors(args):
     return {"errors": errors.recent(max(1, min(int(args.get("limit") or 30), 200)))}
 
 
+def recent_ask_turns(args):
+    """Operational metadata for Ask Deeter turns; never prompts or answers."""
+    _admin()
+    from core.chat import routes as chat_routes
+
+    return {"turns": chat_routes.thread_store().recent_turns(args.get("limit") or 30)}
+
+
 def tools():
     return ToolSet("studio", [
         Tool("studio_runner_claim", "Claim runner work",
@@ -614,6 +622,10 @@ def tools():
              "Errors on the live site (pages and tools), newest first: when, where, the kind of error, a code-level "
              "message, and the lines of code it went through. Use it to find why something failed.", recent_errors,
              {"limit": {"type": "integer", "minimum": 1, "maximum": 200}}, read_only=True),
+        Tool("studio_recent_ask_turns", "Recent Ask Deeter turns",
+             "Metadata-only Ask Deeter turn history: time, surface, selected route and actual model, companion "
+             "reachability, first-token and total timing, outcome, and failure reason. It never includes messages.",
+             recent_ask_turns, {"limit": {"type": "integer", "minimum": 1, "maximum": 200}}, read_only=True),
         Tool("studio_ready_to_merge", "Tell him a change is ready to merge",
              "Claude Code: after a pull request you opened passes its tests, tell Curtis it's ready to merge. It goes "
              "in For you with a push to his phone, and leaves by itself once merged or closed. pull_request: its "

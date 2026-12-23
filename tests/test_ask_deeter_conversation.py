@@ -100,6 +100,19 @@ class AskDeeterConversationTests(unittest.TestCase):
         page = client.get(f"/ask?thread={thread}").text
         self.assertIn("Show me code", page)
         self.assertIn("fake-1", page)
+        token = set_current_user_id(self.users[0])
+        try:
+            turns = ThreadStore(self.db).recent_turns()
+        finally:
+            reset_current_user_id(token)
+        turn = turns[0]
+        self.assertEqual("answered", turn["outcome"])
+        self.assertEqual("fake-1", turn["actual_model"])
+        self.assertEqual("subscription", turn["route"])
+        self.assertIsInstance(turn["first_token_ms"], int)
+        self.assertGreaterEqual(turn["total_ms"], turn["first_token_ms"])
+        self.assertNotIn("Show me code", str(turn))
+        self.assertNotIn("bounded", str(turn))
 
     def test_threads_are_owner_bound_and_forged_models_fail_closed(self):
         owner, other = self.browser(0), self.browser(1)
@@ -117,6 +130,13 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertEqual("unavailable", failed.json()["state"])
         self.assertEqual([], self.calls)
         self.assertEqual([], client.get(f"/ask/api/threads/{thread}").json()["messages"])
+        token = set_current_user_id(self.users[0])
+        try:
+            turn = ThreadStore(self.db).recent_turns()[0]
+        finally:
+            reset_current_user_id(token)
+        self.assertEqual("no_route", turn["outcome"])
+        self.assertEqual("none", turn["route"])
 
     def test_history_is_bounded_and_source_capability_is_server_registered(self):
         token = set_current_user_id(self.users[0])
@@ -135,7 +155,21 @@ class AskDeeterConversationTests(unittest.TestCase):
     def test_dock_open_no_longer_warms_a_paid_route(self):
         dock = (routes.Path(__file__).parents[1] / "core" / "shell" / "dock.html").read_text(encoding="utf-8")
         self.assertNotIn('fetch("/api/dieter/warm"', dock)
-        self.assertIn('location.href = "/ask?source=', dock)
+        self.assertIn('location.href = "/ask?surface=dock&source=', dock)
+
+    def test_dock_origin_is_preserved_in_metadata_only_turn_log(self):
+        client = self.browser()
+        made = client.post("/ask/api/threads", json={"source": "studio", "surface": "dock"})
+        thread = made.json()["id"]
+        self.choose_fake(client, thread)
+        self.assertEqual(200, client.post(f"/ask/api/threads/{thread}/send", json={"text": "Hello"}).status_code)
+        token = set_current_user_id(self.users[0])
+        try:
+            turn = ThreadStore(self.db).recent_turns()[0]
+        finally:
+            reset_current_user_id(token)
+        self.assertEqual("dock", turn["surface"])
+        self.assertEqual("studio", turn["source_app"])
 
     def test_included_route_is_visible_only_to_server_eligible_scopes(self):
         class Pilot:
