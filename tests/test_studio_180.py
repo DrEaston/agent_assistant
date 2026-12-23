@@ -198,6 +198,31 @@ class FenceTests(_Setup):
         self.assertIsNone(self.builds.codex_checkin({"worker_id": "pc/slot-2", "dieter_repo": True}))
         self.assertEqual(self.builds.codex_status(1)["machines"][0]["capacity"], 1)
 
+    def test_unacknowledged_starting_claim_expires_fast_and_frees_same_slot(self):
+        self.assertIsNone(self.work("pc/slot-1")["build"])
+        first = self.start()
+        got = self.work("pc/slot-1")
+        self.assertEqual(got["build"], first["id"])
+        row = self.builds._row(first["id"])
+        self.assertEqual(row["status"], "starting")
+        self.assertLessEqual(row["lease_until"] - row["updated_at"], self.builds.STARTING_LEASE_SECONDS + 5)
+
+        # Simulate a timed-out /claim response: the slot never sends working, so the short starting lease expires
+        # well before STALE_SECONDS, and the same slot's next check-in reclaims it and picks up the next build.
+        now = time.time()
+        self.builds._set(first["id"], updated_at=now - 200, lease_until=now - 10)
+        second = self.start()
+        next_got = self.work("pc/slot-1")
+        self.assertEqual(next_got["build"], second["id"])
+        self.assertEqual(self.builds._row(first["id"])["status"], "stopped")
+        self.assertEqual(self.builds._row(first["id"])["outcome"], LEASE_LOST)
+
+        # Once the worker sends a working heartbeat, the lease extends to the full 15-minute window.
+        self.assertIsNotNone(self.builds.update(second["id"], status="working", worker_id="pc/slot-1",
+                                                attempt=next_got["attempt"]))
+        working_row = self.builds._row(second["id"])
+        self.assertGreater(working_row["lease_until"] - working_row["updated_at"], self.builds.STARTING_LEASE_SECONDS)
+
     def test_studio_180_simultaneous_checkins_never_raise(self):
         self.two_slots()
         errors, results = [], []
