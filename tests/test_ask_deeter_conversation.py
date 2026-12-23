@@ -4,6 +4,7 @@ import secrets
 import unittest
 import uuid
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from unittest import mock
 
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from apps.assistant.repos import Repos
 from core.chat import routes
-from core.conversation import IncludedProvider, ThreadStore
+from core.conversation import CompanionBroker, CompanionError, IncludedProvider, ThreadStore
 from database import reset_current_user_id, set_current_user_id
 
 
@@ -121,6 +122,20 @@ class AskDeeterConversationTests(unittest.TestCase):
                                json={"provider": "chatgpt", "model": "gpt-test", "text": "No access"})
         self.assertEqual(409, response.status_code, response.text)
         self.assertEqual("claimed", broker._jobs[job_id]["state"])
+
+    def test_reported_codex_timeout_releases_the_pending_turn(self):
+        broker = CompanionBroker(wait_seconds=3)
+        broker.heartbeat("owner", "laptop", ["gpt-test"], "test evidence")
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with broker._condition:
+                turn = executor.submit(broker.submit, "owner", "chatgpt", "gpt-test", [])
+                self.assertTrue(broker._condition.wait_for(lambda: bool(broker._jobs), timeout=1))
+                job = broker.claim("owner", "laptop")
+                broker.complete("owner", "laptop", job["id"],
+                                {"provider": "chatgpt", "model": "gpt-test", "failure": "codex_timeout"})
+            with self.assertRaisesRegex(CompanionError, "Codex on the laptop did not finish in time"):
+                turn.result(timeout=1)
+        self.assertEqual({}, broker._jobs)
 
     def test_full_conversation_has_only_its_own_composer(self):
         page = self.browser().get("/ask?source=studio").text
