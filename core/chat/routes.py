@@ -168,7 +168,7 @@ def _ask_provider(provider, capability=""):
 
 
 @router.get("/ask")
-def ask_page(request: Request, thread: str = "", source: str = "today", return_to: str = ""):
+def ask_page(request: Request, thread: str = "", source: str = "today", return_to: str = "", surface: str = "full_page"):
     """Reusable full conversation view. Loading it performs no provider work."""
     if (no := _blocked(request)):
         return no
@@ -185,7 +185,8 @@ def ask_page(request: Request, thread: str = "", source: str = "today", return_t
     capability = selected["capability"] if selected else ASK_CONTEXTS[source]
     return _render("ask_deeter.html", request, selected=selected, messages=messages,
                    threads=thread_store().list(), providers=_ask_providers(capability),
-                   source=source, return_to=safe_return, ask_only=True)
+                   source=source, return_to=safe_return, surface="dock" if surface == "dock" else "full_page",
+                   ask_only=True)
 
 
 @router.post("/ask/api/threads")
@@ -197,7 +198,8 @@ def ask_create(request: Request, body: dict = Body(default={})):
     selected = _ask_provider(provider, ASK_CONTEXTS[source])
     if not selected:
         provider = ""
-    thread = thread_store().create(ASK_CONTEXTS[source], source, str(body.get("source_path") or ""), provider)
+    thread = thread_store().create(ASK_CONTEXTS[source], source, str(body.get("source_path") or ""), provider,
+                                   surface=str(body.get("surface") or "full_page"))
     return {"id": thread["id"], "url": f"/ask?thread={thread['id']}"}
 
 
@@ -241,13 +243,40 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
     if not text or len(text) > 12_000:
         return JSONResponse({"error": "Enter a shorter message first."}, status_code=400)
     threads = thread_store()
+    started = time.monotonic()
+    thread = None
+    companion_reachable = False
+
+    def finish(outcome, reason="", result=None):
+        if not thread:
+            return
+        elapsed = max(0, round((time.monotonic() - started) * 1000))
+        result = result or {}
+        route = str(result.get("route") or ("included_api" if thread.get("provider") == "included" else
+                                            "subscription" if thread.get("provider") else "none"))
+        first = result.get("first_token_ms")
+        first = elapsed if outcome == "answered" and first is None else first
+        try:
+            threads.record_turn(thread, route=route, actual_model=str(result.get("model") or ""),
+                                companion_reachable=companion_reachable, first_token_ms=first,
+                                total_ms=elapsed, outcome=outcome, reason=reason)
+        except Exception as exc:
+            _log("/ask (turn log)", exc)
+        if outcome != "answered" or elapsed >= 10_000:
+            from core import errors
+            errors.note("/ask turn", f"{outcome}; route={route}; model={result.get('model') or thread.get('model') or 'none'}; "
+                        f"surface={thread.get('surface') or 'full_page'}; total_ms={elapsed}; reason={reason or 'slow'}")
     try:
         thread = threads.get(thread_id)
+        companion_reachable = bool(_ask_companion and
+                                   _ask_companion.capability(get_current_user_id(), "chatgpt"))
         if thread["status"] == "pending":
             return JSONResponse({"error": "A response is already in progress."}, status_code=409)
         selected = _ask_provider(thread["provider"], thread["capability"])
         if not selected or not selected["available"] or not thread["model"]:
-            return JSONResponse({"error": (selected or {}).get("reason", "Choose an available provider first."),
+            reason = (selected or {}).get("reason", "Choose an available provider first.")
+            finish("no_route", reason)
+            return JSONResponse({"error": reason,
                                  "state": "unavailable"}, status_code=409)
         threads.add(thread_id, "user", text)
         threads.set_status(thread_id, "pending")
@@ -261,6 +290,7 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
             result = _ask_companion.submit(get_current_user_id(), thread["provider"], thread["model"], history)
         else:
             threads.set_status(thread_id, "unavailable")
+            finish("no_route", "That provider route is not connected.")
             return JSONResponse({"error": "That provider route is not connected.", "state": "unavailable"}, status_code=503)
         current = threads.get(thread_id)
         if current["status"] == "cancelled" or current["version"] != before:
@@ -275,14 +305,17 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
                     "route": route, "status": "ready"}
         threads.add(thread_id, "assistant", answer, metadata)
         threads.set_status(thread_id, "ready")
+        finish("answered", result={**metadata, "first_token_ms": result.get("first_token_ms")})
         return {"text": answer, "metadata": metadata}
     except ThreadNotFound:
         return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
     except CompanionError as exc:
         threads.set_status(thread_id, "unavailable")
+        finish("timed_out" if "time" in str(exc).lower() else "error", str(exc))
         return JSONResponse({"error": str(exc), "state": "unavailable"}, status_code=503)
     except AllowanceDenied as exc:
         threads.set_status(thread_id, "unavailable")
+        finish("no_route", str(exc))
         return JSONResponse({"error": str(exc), "state": "unavailable"}, status_code=409)
     except Exception as exc:
         _log("/ask (send)", exc)
@@ -290,6 +323,7 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
             threads.set_status(thread_id, "failed")
         except Exception:
             pass
+        finish("error", type(exc).__name__)
         return JSONResponse({"error": "The provider could not complete this response.", "state": "failed"}, status_code=502)
 
 
