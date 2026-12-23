@@ -96,6 +96,63 @@ class StudioDevelopmentTests(unittest.TestCase):
         self.assertEqual(403, forged.status_code)
         self.assertEqual([], self.calls)
 
+    def _development_thread(self, client):
+        made = client.post("/ask/api/threads", json={"source": "development",
+                                                      "source_path": "/apps/issues/development"})
+        self.assertEqual(200, made.status_code)
+        return made.json()["id"]
+
+    @staticmethod
+    def _proposal(**changes):
+        value = {"version": 1, "type": "draft_request", "title": "Make the list clearer",
+                 "area": "Dieter", "goal": "Show the important item first.",
+                 "checks": "The important item appears first.", "constraints": "Keep mobile usable."}
+        value.update(changes)
+        return value
+
+    def test_preview_is_inert_and_confirmation_is_exactly_once(self):
+        client = self.browser()
+        thread_id = self._development_thread(client)
+        preview = client.post(f"/ask/api/threads/{thread_id}/actions/preview",
+                              json={"proposal": self._proposal()})
+        self.assertEqual(200, preview.status_code, preview.text)
+        self.assertEqual([], self.calls)
+        before = self.db.connect().execute("SELECT COUNT(*) FROM app_feedback_reports").fetchone()[0]
+        first = client.post(f"/ask/api/threads/{thread_id}/actions/confirm",
+                            json={"token": preview.json()["token"]})
+        retry = client.post(f"/ask/api/threads/{thread_id}/actions/confirm",
+                            json={"token": preview.json()["token"]})
+        self.assertEqual(200, first.status_code, first.text)
+        self.assertEqual(200, retry.status_code, retry.text)
+        self.assertTrue(first.json()["created"])
+        self.assertFalse(retry.json()["created"])
+        self.assertEqual(first.json()["report_id"], retry.json()["report_id"])
+        after = self.db.connect().execute("SELECT COUNT(*) FROM app_feedback_reports").fetchone()[0]
+        self.assertEqual(before + 1, after)
+        self.assertEqual([], self.calls)
+
+    def test_unknown_or_malicious_action_shape_is_rejected(self):
+        client = self.browser()
+        thread_id = self._development_thread(client)
+        proposal = self._proposal(type="cancel_build")
+        proposal["shell"] = "deploy now"
+        response = client.post(f"/ask/api/threads/{thread_id}/actions/preview", json={"proposal": proposal})
+        self.assertEqual(400, response.status_code)
+        self.assertEqual([], self.calls)
+
+    def test_confirmation_requires_fresh_unchanged_thread(self):
+        client = self.browser()
+        thread_id = self._development_thread(client)
+        preview = client.post(f"/ask/api/threads/{thread_id}/actions/preview",
+                              json={"proposal": self._proposal()}).json()
+        changed = client.post(f"/ask/api/threads/{thread_id}/route",
+                              json={"provider": "fake", "model": "fake-1"})
+        self.assertEqual(200, changed.status_code)
+        response = client.post(f"/ask/api/threads/{thread_id}/actions/confirm",
+                               json={"token": preview["token"]})
+        self.assertEqual(409, response.status_code)
+        self.assertEqual("stale", response.json()["state"])
+
 
 if __name__ == "__main__":
     unittest.main()

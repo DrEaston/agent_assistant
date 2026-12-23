@@ -2,6 +2,7 @@
 
 import json
 import secrets
+import threading
 import time
 
 from database import get_current_user_id
@@ -42,11 +43,18 @@ CREATE TABLE IF NOT EXISTS ask_thread_messages (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ask_messages_thread ON ask_thread_messages (thread_id, user_id, id);
+CREATE TABLE IF NOT EXISTS ask_action_previews (
+    token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, thread_id TEXT NOT NULL,
+    thread_version INTEGER NOT NULL, action_type TEXT NOT NULL, payload TEXT NOT NULL,
+    source_path TEXT NOT NULL, expires_at REAL NOT NULL, result TEXT DEFAULT '', created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ask_action_previews_owner ON ask_action_previews (user_id, thread_id, created_at DESC);
 """
 
 MAX_THREADS = 30
 MAX_MESSAGES = 60
 MAX_TEXT = 12_000
+_action_lock = threading.Lock()
 
 
 class ThreadNotFound(LookupError):
@@ -207,4 +215,49 @@ class ThreadStore:
         return [{**dict(row), "stage_ms": json.loads(row["stage_ms"] or "{}"),
                  "when": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(row["at"])) + " UTC",
                  "companion_reachable": bool(row["companion_reachable"])} for row in rows]
+
+    def create_action_preview(self, thread_id, action_type, payload, ttl=600):
+        thread, owner, now = self.get(thread_id), self._owner(), time.time()
+        token = secrets.token_urlsafe(24)
+        self._conn().execute(
+            "INSERT INTO ask_action_previews "
+            "(token,user_id,thread_id,thread_version,action_type,payload,source_path,expires_at,created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (token, owner, thread["id"], thread["version"], action_type,
+             json.dumps(payload, sort_keys=True), thread["source_path"], now + ttl, now),
+        )
+        self.db._commit()
+        return token
+
+    def action_preview(self, thread_id, token):
+        thread, owner = self.get(thread_id), self._owner()
+        row = self._conn().execute(
+            "SELECT * FROM ask_action_previews WHERE token=? AND thread_id=? AND user_id=?",
+            (str(token), thread["id"], owner),
+        ).fetchone()
+        if not row:
+            raise ThreadNotFound()
+        item = self._dict(row)
+        item["payload"] = json.loads(item["payload"])
+        item["result"] = json.loads(item["result"]) if item["result"] else None
+        return thread, item
+
+    def confirm_action(self, thread_id, token, apply):
+        """Serialize confirmation; retries return the first result and never call apply twice."""
+        with _action_lock:
+            thread, preview = self.action_preview(thread_id, token)
+            if preview["result"]:
+                return preview["result"], False
+            if preview["expires_at"] < time.time():
+                raise ValueError("That preview expired. Review the request again.")
+            if (thread["version"] != preview["thread_version"] or
+                    thread["source_path"] != preview["source_path"]):
+                raise ValueError("That conversation changed. Review the request again.")
+            result = apply(thread, preview["payload"], preview["token"])
+            self._conn().execute(
+                "UPDATE ask_action_previews SET result=? WHERE token=? AND user_id=? AND result=''",
+                (json.dumps(result, sort_keys=True), preview["token"], self._owner()),
+            )
+            self.db._commit()
+            return result, True
 
