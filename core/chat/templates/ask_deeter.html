@@ -133,6 +133,7 @@
   });
   form.addEventListener("submit", async (event) => {
     event.preventDefault(); const text = input.value.trim(); if (!text) return;
+    const sentAt = performance.now();
     try { if (!thread) await createThread(); } catch (e) { document.getElementById("ask-route-status").textContent = e.message; return; }
     bubble("user", text); input.value = ""; send.disabled = true; stop.hidden = false; controller = new AbortController();
     const waiting = bubble("assistant", "Thinking…"); waiting.classList.add("waiting");
@@ -157,7 +158,13 @@
     try {
       const r = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/send`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text, page: root.dataset.page}), signal:controller.signal});
       const data = await r.json(); waiting.remove();
-      if (r.ok) bubble("assistant", data.text, data.metadata); else { const failed = bubble("assistant", data.error || "That did not go through."); failed.classList.add("failed"); }
+      if (r.ok) {
+        bubble("assistant", data.text, data.metadata);
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          fetch(`${turnUrl}/rendered`, {method:"POST", headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({turn_id:data.metadata.turn_id, full_render_ms:Math.round(performance.now() - sentAt)})}).catch(() => {});
+        }));
+      } else { const failed = bubble("assistant", data.error || "That did not go through."); failed.classList.add("failed"); }
     } catch (e) { waiting.remove(); if (e.name !== "AbortError") bubble("assistant", "The connection was interrupted.").classList.add("failed"); }
     finally { finished = true; clearTimeout(poll); controller = null; send.disabled = !providerInfo()?.available || !model.value; stop.hidden = true; input.focus(); }
   });

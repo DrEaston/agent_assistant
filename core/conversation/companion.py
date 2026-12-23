@@ -50,7 +50,8 @@ class CompanionBroker:
         job_id = secrets.token_urlsafe(18)
         job = {"id": job_id, "user_id": str(user_id), "provider": provider, "model": model,
                "messages": messages, "state": "queued", "result": None,
-               "worker_id": capability["worker_id"], "thread_id": thread_id, "preview": ""}
+               "worker_id": capability["worker_id"], "thread_id": thread_id, "preview": "",
+               "queued_at": self.clock()}
         with self._condition:
             if any(j["user_id"] == str(user_id) and j["state"] in ("queued", "claimed")
                    for j in self._jobs.values()):
@@ -77,7 +78,9 @@ class CompanionBroker:
                 if job["state"] == "queued" and job["user_id"] == str(user_id) and job["worker_id"] == worker_id:
                     job["state"] = "claimed"
                     return {**{key: job[key] for key in ("id", "provider", "model", "messages")},
-                            "stream": bool(job.get("thread_id"))}
+                            "stream": bool(job.get("thread_id")),
+                            "stage_ms": {"claim_wait": max(0, round((self.clock() - job["queued_at"]) * 1000)),
+                                         "context_chars": sum(len(str(m.get("text", ""))) for m in job["messages"])}}
         return None
 
     def preview(self, user_id, thread_id):

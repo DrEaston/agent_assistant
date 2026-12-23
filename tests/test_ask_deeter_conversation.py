@@ -186,10 +186,20 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertEqual("answered", turn["outcome"])
         self.assertEqual("fake-1", turn["actual_model"])
         self.assertEqual("subscription", turn["route"])
-        self.assertIsInstance(turn["first_token_ms"], int)
-        self.assertGreaterEqual(turn["total_ms"], turn["first_token_ms"])
+        self.assertIsNone(turn["first_token_ms"])
+        self.assertEqual({}, turn["stage_ms"])
         self.assertNotIn("Show me code", str(turn))
         self.assertNotIn("bounded", str(turn))
+
+        turn_id = sent.json()["metadata"]["turn_id"]
+        rendered = client.post(f"/ask/api/threads/{thread}/rendered",
+                               json={"turn_id": turn_id, "full_render_ms": 321})
+        self.assertEqual(200, rendered.status_code, rendered.text)
+        token = set_current_user_id(self.users[0])
+        try:
+            self.assertEqual(321, ThreadStore(self.db).recent_turns()[0]["full_render_ms"])
+        finally:
+            reset_current_user_id(token)
 
     def test_subscription_thread_resolves_the_current_page_on_each_turn(self):
         client = self.browser()

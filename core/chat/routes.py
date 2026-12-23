@@ -270,17 +270,17 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
 
     def finish(outcome, reason="", result=None):
         if not thread:
-            return
+            return None
         elapsed = max(0, round((time.monotonic() - started) * 1000))
         result = result or {}
         route = str(result.get("route") or ("included_api" if thread.get("provider") == "included" else
                                             "subscription" if thread.get("provider") else "none"))
         first = result.get("first_token_ms")
-        first = elapsed if outcome == "answered" and first is None else first
         try:
-            threads.record_turn(thread, route=route, actual_model=str(result.get("model") or ""),
-                                companion_reachable=companion_reachable, first_token_ms=first,
-                                total_ms=elapsed, outcome=outcome, reason=reason)
+            return threads.record_turn(thread, route=route, actual_model=str(result.get("model") or ""),
+                                       companion_reachable=companion_reachable, first_token_ms=first,
+                                       total_ms=elapsed, stage_ms=result.get("stage_ms"),
+                                       outcome=outcome, reason=reason)
         except Exception as exc:
             _log("/ask (turn log)", exc)
         if outcome != "answered" or elapsed >= 10_000:
@@ -319,8 +319,10 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
                 history.pop(1 if context else 0)
             if context and sum(len(item["text"]) for item in history) > 12_000:
                 history.pop(0)
+            admitted_ms = round((time.monotonic() - started) * 1000)
             result = _ask_companion.submit(get_current_user_id(), thread["provider"], thread["model"], history,
                                            thread_id=thread_id)
+            result["stage_ms"] = {"server_admission_context": admitted_ms, **(result.get("stage_ms") or {})}
         else:
             threads.set_status(thread_id, "unavailable")
             finish("no_route", "That provider route is not connected.")
@@ -338,8 +340,9 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
                     "route": route, "status": "ready"}
         threads.add(thread_id, "assistant", answer, metadata)
         threads.set_status(thread_id, "ready")
-        finish("answered", result={**metadata, "first_token_ms": result.get("first_token_ms")})
-        return {"text": answer, "metadata": metadata}
+        turn_id = finish("answered", result={**metadata, "first_token_ms": result.get("first_token_ms"),
+                                              "stage_ms": result.get("stage_ms")})
+        return {"text": answer, "metadata": {**metadata, "turn_id": turn_id}}
     except ThreadNotFound:
         return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)
     except CompanionError as exc:
@@ -397,6 +400,19 @@ def ask_companion_complete(job_id: str, body: dict = Body(default={}), authoriza
         return {"ok": True}
     except CompanionError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
+
+
+@router.post("/ask/api/threads/{thread_id}/rendered")
+def ask_rendered(thread_id: str, request: Request, body: dict = Body(default={})):
+    """Record owner-bound browser completion timing without storing conversation text."""
+    if not _setup["allowed"](request):
+        return JSONResponse({"error": "Not available here."}, status_code=403)
+    try:
+        thread_store().get(thread_id)
+        ok = thread_store().record_render(thread_id, body.get("turn_id"), body.get("full_render_ms"))
+        return {"ok": ok}
+    except (ThreadNotFound, TypeError, ValueError):
+        return JSONResponse({"error": "That turn is unavailable."}, status_code=404)
 
 
 @router.post("/ask/api/threads/{thread_id}/cancel")
