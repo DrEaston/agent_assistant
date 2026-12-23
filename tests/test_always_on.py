@@ -118,12 +118,27 @@ class AlwaysOnTests(unittest.TestCase):
             routes._note_idle(self.builds, 1, candidates, reasons, now=4600)
             routes._note_idle(self.builds, 1, candidates, reasons, now=8200)
 
-        notifications.post.assert_called_once()
-        args = notifications.post.call_args.args
-        self.assertEqual(args[2], "missing-runner:report:364")
-        self.assertIn("Made-up blocked work", args[3])
-        self.assertIn("laptop runner with Dieter access", args[3])
-        self.assertIn("Start the Codex worker", args[4])
+        args = notifications.post.call_args.args  # later sweeps only refresh the same item
+        self.assertEqual({c.args[2] for c in notifications.post.call_args_list}, {"missing-runner:laptop"})
+        self.assertEqual(args[2], "missing-runner:laptop")
+        self.assertIn("laptop worker is offline", args[3])
+        self.assertEqual(args[4], "/apps/issues/364")
+        self.assertIn("#364", args[5])
+        self.assertIn("Dieter Codex worker", args[5])
+
+    def test_studio_368_one_item_for_many_reports_and_clears_on_check_in(self):
+        from core.chat import routes
+
+        candidates = [{"id": i, "title": "T", "area": "A"} for i in (351, 360)]
+        reasons = [f"report {i}: needs something no available runner has" for i in (351, 360)]
+        notifications = mock.Mock()
+        with mock.patch("core.notify.routes.store", return_value=notifications):
+            routes._note_idle(self.builds, 1, candidates, reasons, now=1000)
+            routes._note_idle(self.builds, 1, candidates, reasons, now=4700)
+            self.assertEqual(notifications.post.call_count, 1)
+            self.assertIn("#351, #360", notifications.post.call_args.args[5])
+            routes._note_idle(self.builds, 1, candidates, [], now=4800)
+        notifications.done.assert_any_call(1, "missing-runner:laptop")
 
     def test_studio_364_starting_report_clears_its_notification(self):
         from core.chat import routes

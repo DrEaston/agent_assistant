@@ -292,3 +292,18 @@ class ErrorLogTests(unittest.TestCase):
         self.assertEqual(logged[0]["message"], "")  # not a code-level error: its words aren't kept
         self.assertIn("missing_key", logged[1]["message"])
         self.assertIn("test_errors_are_kept_without_data", logged[1]["code"])
+
+
+class Studio368UrlTests(unittest.TestCase):
+    def test_only_real_addresses_survive(self):
+        from core.notify.store import clean_url
+        self.assertEqual(clean_url("/apps/issues/5"), "/apps/issues/5")
+        self.assertEqual(clean_url("https://github.com/x/y/pull/1"), "https://github.com/x/y/pull/1")
+        self.assertEqual(clean_url("Start the Codex worker on the laptop."), "")
+        self.assertEqual(clean_url("//evil.example"), "")
+
+    def test_site_url_leaves_full_links_alone(self):
+        from core.connector.tools import site_url
+        self.assertEqual(site_url("https://github.com/a/b/pull/838"), "https://github.com/a/b/pull/838")
+        self.assertTrue(site_url("/apps/issues/5").endswith("/apps/issues/5"))
+        self.assertNotIn("askdieter.aiStart", site_url("Start it"))

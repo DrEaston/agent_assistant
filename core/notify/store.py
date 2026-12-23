@@ -102,7 +102,18 @@ def action_url(item):
         question_id = key.removeprefix("studio-q:")
         if question_id.isdigit():
             return f"/apps/issues/questions?first={int(question_id)}"
-    return str(item.get("url") or "")
+    return clean_url(item.get("url"))
+
+
+def clean_url(url):
+    """Only a real address: a path starting with / or a full http(s) link. Anything else (such as instruction
+    text that was stored by mistake) becomes empty, so the list opens its default page."""
+    url = str(url or "").strip()
+    if url.startswith("/") and not url.startswith("//"):
+        return url
+    if url.startswith(("http://", "https://")) and " " not in url:
+        return url
+    return ""
 
 
 APPS = {"trainer": "Trainer", "studio": "Studio", "logbook": "Logbook", "media": "Media", "memory": "Memory",
@@ -211,9 +222,21 @@ class NotifyStore:
                                  ("owner", "TEXT DEFAULT ''")):
                 if column not in have:  # older tables
                     conn.execute(f"ALTER TABLE dieter_notifications ADD COLUMN {column} {kind}")
+            self._repair_urls(conn)
             self.db._commit()
             self._ready = True
         return conn
+
+    @staticmethod
+    def _repair_urls(conn):
+        """Studio #368: some rows stored instruction text in url. Keep real addresses, blank the rest, and retire
+        the one-per-report laptop notes (one 'laptop is offline' item replaces them)."""
+        conn.execute("UPDATE dieter_notifications SET done_at = ? WHERE key LIKE 'missing-runner:report:%' "
+                     "AND done_at IS NULL AND dismissed_at IS NULL", (time.time(),))
+        rows = conn.execute("SELECT id, url FROM dieter_notifications WHERE url != '' AND url NOT LIKE '/%' "
+                            "AND url NOT LIKE 'http://%' AND url NOT LIKE 'https://%'").fetchall()
+        for row in rows:
+            conn.execute("UPDATE dieter_notifications SET url = '' WHERE id = ?", (row["id"],))
 
     def post(self, user_id, app, key, title, url="", body="", kind="", push=False, due_at=None, minutes=None,
              options=None, reply_to="", owner=""):
