@@ -80,40 +80,42 @@
       <details class="product-demo-details">
         <summary><span class="show-label">Open interactive Trainer demo</span><span class="hide-label">Hide Trainer demo</span></summary>
         <div class="product-demo-content">
-          <p class="sample-label">Interactive sample · synthetic workout data</p>
+          <p class="sample-label">Interactive sample · real GPS route &amp; pace telemetry</p>
           <div class="trainer-demo-grid">
             <section class="run-card">
-              <div class="run-card-title">
-                <div>
-                  <span class="run-brand-tag">DEETER.AI/TRAINER</span>
-                  <h4>{{ trainer_demo.title }}</h4>
-                  <small>{{ trainer_demo.subtitle }}</small>
+              <div class="run-card-hero-split">
+                <div class="run-route-frame">
+                  <img class="route-map-real" src="{{ trainer_demo.route_image }}" alt="Real pace-colored GPS running route showing easy blue miles and bright yellow-magenta strides" loading="lazy" decoding="async">
                 </div>
-                <strong>{{ trainer_demo.distance }} <small>mi</small></strong>
+                <div class="run-card-side">
+                  <div class="run-card-title">
+                    <div>
+                      <span class="run-brand-tag">DEETER.AI/TRAINER</span>
+                      <h4>{{ trainer_demo.title }}</h4>
+                      <small>{{ trainer_demo.subtitle }}</small>
+                    </div>
+                  </div>
+                  <div class="run-stats run-stats-compact">
+                    <span><small>Distance</small><b>{{ trainer_demo.distance }}</b><em>miles</em></span>
+                    <span><small>Time</small><b>{{ trainer_demo.time }}</b><em>moving</em></span>
+                    <span><small>Pace</small><b>{{ trainer_demo.pace }}</b><em>per mile</em></span>
+                    <span><small>Speed pts</small><b>{{ trainer_demo.speed_points }}</b><em>{{ trainer_demo.threshold_pace }}/mi T</em></span>
+                  </div>
+                  <div class="run-strides-callout">
+                    <strong>{{ trainer_demo.strides|length }} strides</strong>
+                    <span>avg {{ trainer_demo.strides_avg_pace }}</span>
+                  </div>
+                  <div class="speed-load-meter">
+                    <div class="speed-load-head"><span>Weekly speed load</span><b>{{ trainer_demo.weekly_speed_load }} <small>of {{ trainer_demo.weekly_speed_limit }}</small></b></div>
+                    <div class="speed-load-track" aria-hidden="true"><i class="speed-load-fill"></i></div>
+                    <small>{{ trainer_demo.weekly_speed_pct }}% of safe weekly limit</small>
+                  </div>
+                </div>
               </div>
-              <svg class="route-map" viewBox="0 0 360 210" role="img" aria-label="Synthetic running route with six detected stride segments highlighted">
-                <path d="{{ trainer_demo.route_path }}" class="demo-route-base"/>
-                {% for stride in trainer_demo.strides %}
-                <path d="{{ stride.route_path }}" class="demo-route-stride" data-stride="{{ stride.number }}"><title>Stride {{ stride.number }}: {{ stride.duration }}, {{ stride.distance }}, {{ stride.pace }}</title></path>
-                {% endfor %}
-                <circle cx="68" cy="180" r="6" class="demo-route-marker"/>
-                <circle cx="171" cy="43" r="6" class="demo-route-marker"/>
-              </svg>
               <div class="pace-spectrum" aria-label="Pace per mile spectrum from slower to faster">
                 <div class="pace-spectrum-head"><span>◀ Slower</span><b>Pace per mile</b><span>Faster ▶</span></div>
                 <div class="pace-key" aria-hidden="true"></div>
-                <div class="pace-spectrum-ticks"><span>≥9:35</span><span>7:15</span><span>5:50 <em>threshold</em></span><span>4:58</span><span>≤4:19</span></div>
-              </div>
-              <div class="run-stats">
-                <span><small>Distance</small><b>{{ trainer_demo.distance }}</b><em>miles</em></span>
-                <span><small>Time</small><b>{{ trainer_demo.time }}</b><em>moving</em></span>
-                <span><small>Pace</small><b>{{ trainer_demo.pace }}</b><em>per mile</em></span>
-                <span><small>Speed pts</small><b>{{ trainer_demo.speed_points }}</b><em>{{ trainer_demo.strides|length }} strides</em></span>
-              </div>
-              <div class="speed-load-meter">
-                <div class="speed-load-head"><span>This week's speed load</span><b>{{ trainer_demo.weekly_speed_load }} <small>of {{ trainer_demo.weekly_speed_limit }}</small></b></div>
-                <div class="speed-load-track" aria-hidden="true"><i class="speed-load-fill"></i></div>
-                <small>{{ trainer_demo.weekly_speed_pct }}% of safe weekly limit</small>
+                <div class="pace-spectrum-ticks"><span>≥9:35</span><span>7:15</span><span>{{ trainer_demo.threshold_pace }} <em>threshold</em></span><span>4:58</span><span>≤4:19</span></div>
               </div>
               <details class="stride-breakdown">
                 <summary>See all {{ trainer_demo.strides|length }} detected strides <span>Duration · distance · pace</span></summary>
@@ -141,8 +143,11 @@
                 <span><small>Form</small><b>+18.2</b><em>fresh</em></span>
                 <span><small>Efficiency</small><b>1.214</b><em>improving</em></span>
               </div>
-              <div class="mileage-chart" role="img" aria-label="Twelve weekly mileage bars with a forty mile target"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-              <small>12-week mileage · dashed line is the 40 mi target</small>
+              <div class="mileage-chart" role="img" aria-label="Twelve weekly mileage bars crossing above and below a forty mile target">
+                <span class="mileage-goal-tag" aria-hidden="true">40 mi goal</span>
+                <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+              </div>
+              <small>12-week mileage · bars crossing the dashed line eclipse the 40 mi weekly goal</small>
             </section>
           </div>
         </div>
