@@ -596,7 +596,11 @@ chat_routes.configure_included_provider(IncludedProvider(db, enabled=False))
 
 
 def _conversation_page_context(request, page):
-    path = page.split("?", 1)[0].split("#", 1)[0]
+    from urllib.parse import parse_qs
+
+    clean_page = page.split("#", 1)[0]
+    path, _, query_text = clean_page.partition("?")
+    query = parse_qs(query_text)
     recipe = re.fullmatch(r"/apps/recipes/(meals|components)/(\d{1,12})", path)
     if recipe:
         kind = "meal" if recipe[1] == "meals" else "component"
@@ -620,6 +624,44 @@ def _conversation_page_context(request, page):
         if report:
             details = {key: report[key] for key in ("id", "title", "status", "text", "blocked_by", "after") if key in report}
             return "Studio report:\n" + json.dumps(details, ensure_ascii=False)
+    if path == "/apps/issues":
+        try:
+            studio_routes.admin(request)
+        except HTTPException:
+            return ""
+        active = studio_routes.store().reports("active")
+        summary = [{"id": item["id"], "title": item["title"], "status": item["status"]}
+                   for item in active[:20]]
+        return "Studio active reports:\n" + json.dumps(summary, ensure_ascii=False)
+    if path == "/apps/issues/development":
+        try:
+            studio_routes.admin(request)
+        except HTTPException:
+            return ""
+        sections = []
+        project_id = next(iter(query.get("project") or []), "")
+        report_id = next(iter(query.get("report") or []), "")
+        if project_id.isdigit():
+            project = db.get_project_by_id(int(project_id))
+            if not project:
+                return ""
+            project = dict(project)
+            sections.append("Authorized project:\n" + json.dumps(
+                {key: project.get(key) for key in ("id", "name", "description", "status", "next_action")},
+                ensure_ascii=False))
+        if report_id.isdigit():
+            report = studio_routes.store().report(int(report_id))
+            if not report:
+                return ""
+            sections.append("Authorized Studio report:\n" + json.dumps(
+                {key: report.get(key) for key in ("id", "title", "status", "text", "blocked_by", "after")},
+                ensure_ascii=False))
+        if sections:
+            return "\n".join(sections)
+        active = studio_routes.store().reports("active")
+        return "Studio active reports:\n" + json.dumps(
+            [{"id": item["id"], "title": item["title"], "status": item["status"]} for item in active[:20]],
+            ensure_ascii=False)
     return ""
 
 

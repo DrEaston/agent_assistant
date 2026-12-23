@@ -165,6 +165,25 @@ def studio_home(request: Request, show: str = "active"):
                   questions=len(store().open_questions()))
 
 
+@router.get(BASE + "/development")
+def studio_development(request: Request, project: int = 0, report: int = 0):
+    """Open the shared conversation view with server-checked Studio context."""
+    admin(request)
+    context = BASE + "/development"
+    query = []
+    if project:
+        if not _state["db"].get_project_by_id(project):
+            raise HTTPException(status_code=404, detail="Project not found")
+        query.append(f"project={project}")
+    if report:
+        require_report(report)
+        query.append(f"report={report}")
+    if query:
+        context += "?" + "&".join(query)
+    target = "/ask?source=development&return_to=" + quote(context, safe="/")
+    return RedirectResponse(target, status_code=303)
+
+
 @router.get(BASE + "/morning")
 def studio_morning(request: Request):
     admin(request)
