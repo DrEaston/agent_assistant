@@ -6,10 +6,9 @@
 # build system included, merges itself once ci passes (Curtis, Dec 8: turn off merge approvals; was Dec 6: hold all
 # build-system changes).
 # Risk (Studio #224, docs/merge_risk_plan.md): each pull request gets a risk-low/normal/high label from its diff
-# (.github/scripts/merge_risk.py). low and normal merge on green as before. high (build and routing system, saved
-# data, money) merges only after Dieter has a passing independent review of that exact commit from a different
-# provider than the builder (.github/scripts/risk_gate.py). Every 30 minutes, reviewed high-risk pull requests get
-# their ci re-run so this workflow merges them.
+# (.github/scripts/merge_risk.py). Low and normal merge on green. High-risk changes are limited to the safety
+# workflows and the sensitive persistence, security, approval, OAuth, billing, payment, checkout, Instacart, and
+# order paths checked there; they get `hold` and wait for Curtis to merge them.
 # workflow_run always runs this file as it is on main, never a pull request's copy of it.
 name: automerge
 
