@@ -240,7 +240,13 @@
   $("ask-close").addEventListener("click", () => sheet.close());
   // The reusable conversation surface is separate from legacy metered chat and build jobs.
   if ($("ask-to-chat")) $("ask-to-chat").addEventListener("click", () => {
-    location.href = "/ask?surface=dock&source={{ here | urlencode }}&return_to=" + encodeURIComponent(location.pathname + location.search);
+    const target = new URL("/ask", location.origin);
+    target.searchParams.set("surface", "dock");
+    target.searchParams.set("source", "{{ here | urlencode }}");
+    target.searchParams.set("return_to", location.pathname + location.search);
+    const thread = sessionStorage.getItem("ask-deeter-thread");
+    if (thread) target.searchParams.set("thread", thread);
+    location.href = target.href;
   });
   $("ask-lock-button").addEventListener("click", toggleLock);
   sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.close(); });
