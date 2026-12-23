@@ -48,6 +48,7 @@ class CredentialAbuseTabletopTests(unittest.TestCase):
             ledger_total=Decimal("8"),
             retries_or_adjustments=Decimal("2"),
             authorized_other_clients=Decimal("4"),
+            authorized_other_clients_source="invented approved-client register",
         )
         result = reconcile(observation, evaluated_at=datetime(2030, 1, 1, 10, 20, tzinfo=UTC))
         self.assertEqual(RECONCILED, result.status)
@@ -59,6 +60,18 @@ class CredentialAbuseTabletopTests(unittest.TestCase):
             self.observation(upstream_total=None),
             self.observation(attribution_available=False),
             self.observation(upstream_as_of=datetime(2030, 1, 1, 10, 4, tzinfo=UTC)),
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                result = reconcile(case, evaluated_at=evaluated)
+                self.assertEqual(TELEMETRY_UNAVAILABLE, result.status)
+                self.assertIsNone(result.unexplained_total)
+
+    def test_upstream_below_ledger_or_unnamed_other_client_is_not_reconciled(self):
+        evaluated = datetime(2030, 1, 1, 10, 20, tzinfo=UTC)
+        cases = [
+            self.observation(upstream_total=Decimal("4"), ledger_total=Decimal("5")),
+            self.observation(authorized_other_clients=Decimal("2")),
         ]
         for case in cases:
             with self.subTest(case=case):

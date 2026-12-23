@@ -24,6 +24,7 @@ class UsageObservation:
     publication_grace: timedelta
     retries_or_adjustments: Decimal = Decimal("0")
     authorized_other_clients: Decimal = Decimal("0")
+    authorized_other_clients_source: str | None = None
     attribution_available: bool = True
     upstream_as_of: datetime | None = None
 
@@ -46,6 +47,8 @@ def reconcile(observation: UsageObservation, *, evaluated_at: datetime) -> Recon
         return Reconciliation(TELEMETRY_UNAVAILABLE, None, "a required total is missing")
     if not observation.attribution_available:
         return Reconciliation(TELEMETRY_UNAVAILABLE, None, "provider cannot attribute this window")
+    if observation.authorized_other_clients and not observation.authorized_other_clients_source:
+        return Reconciliation(TELEMETRY_UNAVAILABLE, None, "authorized other-client usage has no named evidence source")
 
     ready_at = observation.window_end + observation.publication_grace
     if evaluated_at < ready_at:
@@ -61,7 +64,9 @@ def reconcile(observation: UsageObservation, *, evaluated_at: datetime) -> Recon
     )
     if unexplained > 0:
         return Reconciliation(SUSPECTED_DIRECT_USE, unexplained, "upstream use remains unexplained")
-    return Reconciliation(RECONCILED, max(unexplained, Decimal("0")), "known use explains upstream total")
+    if unexplained < 0:
+        return Reconciliation(TELEMETRY_UNAVAILABLE, None, "upstream total is below the ledger and documented adjustments")
+    return Reconciliation(RECONCILED, Decimal("0"), "known use exactly explains upstream total")
 
 
 @dataclass(frozen=True)

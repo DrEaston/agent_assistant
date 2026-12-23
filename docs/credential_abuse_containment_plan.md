@@ -22,9 +22,10 @@ as an API key, transferable entitlement, or upstream API spending control.
 - Store the reusable method, official links, invented fixtures, and pass/fail criteria in this repository. Store
   sanitized findings in one private Studio note: provider or system, evidence date, safeguard state, severity,
   recommendation, residual risk, effort, owner action, and evidence location. Do not store raw configuration output.
-- Use four evidence states only: **verified implemented**, **implemented but unverified**, **missing**, and **not
-  supported by provider**. A documentation claim is not configuration evidence; an absent permission is not proof
-  that a control is off; missing telemetry is not zero use.
+- Use five evidence states only: **verified implemented**, **implemented but unverified** (configuration evidence
+  exists but could not be independently confirmed), **unknown: not readable** (no configuration evidence was
+  available), **missing**, and **not supported by provider**. A documentation claim is not configuration evidence;
+  an absent permission is not proof that a control is off; missing telemetry is not zero use.
 - Discovering a likely active exposure is an incident: stop ordinary research, report it privately and promptly,
   and propose containment. Do not investigate by using the credential or make an account change under this report.
 - Any recommendation that costs money, changes an account, alters logging/IAM/billing, or rotates/revokes a live
@@ -141,7 +142,7 @@ state that plainly, keep the report in progress, and wait without a metered fall
 ## Definition of done
 
 The report is done when the current credential inventory is sanitized and dated; every relevant class has a
-four-state safeguard matrix and official evidence; hard ceilings and soft signals are unambiguously separated; the
+five-state safeguard matrix and official evidence; hard ceilings and soft signals are unambiguously separated; the
 synthetic direct-use scenario and mock tests pass; observation gaps, false positives, worst credible containment
 latency, and revocation/recovery steps are recorded; the minimal roadmap and all cost/permission decisions are in
 Curtis's queue; and the requested fresh Claude review is written and resolved. No live key, account, billing,

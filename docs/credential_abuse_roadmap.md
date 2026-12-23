@@ -11,8 +11,8 @@ in a separate report after its named decision.
    limits, rate limits, separate attribution, and a known disable/delete path. Record only state, scope, and redacted
    timestamps. This closes the most important evidence gap without changing an account.
 2. **Choose and configure provider-enforced containment (account change).** If a hard boundary is absent or too high,
-   create one follow-up for explicit per-key/project/workspace values, permissions, expected overage, rollback, and
-   recovery capacity. OpenAI documents enforced key/project/organization limits. Anthropic documents workspace and
+   create one follow-up for explicit project/organization or workspace/organization values, permissions, expected
+   overage, rollback, and recovery capacity. OpenAI documents enforced project/organization limits. Anthropic documents workspace and
    organization limiters, but exact behavior must be confirmed for the current organization. Do not substitute an
    email threshold or rate limit for a dollar boundary.
 3. **Verify independent alerts and reporting (free, read-only).** Confirm one recipient outside Dieter for provider
@@ -20,7 +20,9 @@ in a separate report after its named decision.
    missing, ask separately before changing recipients or notification rules.
 4. **Verify GitHub and runtime blast radius (free, read-only).** Record the worker/build credential type, repository
    scope, permissions, expiry, and revocation owner; inspect effective Cloud Run service-account roles and whether
-   deploy/build cloud authentication already uses OIDC. Do not rotate tokens or alter IAM in the audit.
+   deploy/build cloud authentication already uses OIDC. Do not rotate tokens or alter IAM in the audit. Also check
+   Cloud Run spend-cap eligibility and current scoped usage; any cap requires a separate cost, interruption, and
+   recovery decision.
 5. **Choose short-lived replacements where practical (auth/IAM change).** Prefer a GitHub App or built-in workflow
    token over a long-lived personal token, and GitHub Actions OIDC over a stored Google Cloud credential. Preserve
    every deploy, safety-workflow, human-approval, and recovery gate. This is medium effort and requires a staged,
@@ -47,7 +49,7 @@ in a separate report after its named decision.
 - **Rollback:** raise or disable the provider limit through the same owner control; document who can recover service.
 - **Implementation gate:** first verify the current limits and normal usage without changing either account. Then
   propose exact values sized from normal usage plus a recovery margin, with lower alerts and
-  per-key/project/workspace isolation where supported. The follow-up must preserve a named recovery owner and must
+  one-production-project-per-key or workspace isolation where supported. The follow-up must preserve a named recovery owner and must
   obtain Curtis's approval for the exact values before changing a provider setting.
 - **Evidence:** `docs/credential_abuse_provider_research.md`, especially the P0 matrix rows.
 
@@ -65,6 +67,12 @@ preserving deploy recovery and protected-workflow gates. This is an auth/build c
 
 Ask only after current logging state and estimated volume are known. Enabling it can create recurring log charges and
 requires private-log access; recommend it only with a bounded scope, retention plan, and independent alert purpose.
+
+### D5 — Google Cloud runtime spend containment
+
+Ask only after Cloud Run spend-cap eligibility and normal scoped usage are known. A cap can interrupt service and may
+not stop every persistent-resource charge, so propose it only with an expected-overage bound, recovery owner, rollback
+path, and explicit cost/billing approval.
 
 The fresh independent Claude review remains phase 6 and must review the exact final research head plus the sanitized
 private evidence. It does not approve any of these account changes and cannot replace Curtis's decisions.
