@@ -62,6 +62,27 @@ class LeanRefreshPrsTests(unittest.TestCase):
 
 
 class LeanMergeRiskAndGateTests(unittest.TestCase):
+    def test_agent_guide_high_risk_list_matches_the_gate(self):
+        guide = (SCRIPTS.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
+        documented = (
+            "high is one of the safety workflows (`deploy.yml`, `undo.yml` or `automerge.yml`), "
+            "`cloud_persistence.py`,\n   `core/security/`, `approval_flow.py`, "
+            "`core/connector/oauth.py`, or a path about billing, payment, checkout,\n   "
+            "Instacart or orders."
+        )
+        self.assertIn(documented, guide)
+        self.assertEqual(
+            tuple(pattern.pattern for pattern, _ in merge_risk.HIGH_PATHS),
+            (
+                r"^\.github/workflows/(deploy|undo|automerge)\.yml$",
+                r"^cloud_persistence\.py$",
+                r"^core/security/",
+                r"^approval_flow\.py$",
+                r"^core/connector/oauth\.py$",
+                r"billing|payment|checkout|instacart|(^|[/_.-])orders?([/_.-]|$)",
+            ),
+        )
+
     def test_docs_and_tests_are_low_ordinary_app_and_store_are_normal(self):
         self.assertEqual(merge_risk.classify(["docs/plan.md", "tests/test_x.py"])[0], "low")
         self.assertEqual(merge_risk.classify(["apps/kitchen/store.py", "api.py"])[0], "normal")
