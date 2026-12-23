@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import time
 import urllib.request
 
@@ -39,11 +40,14 @@ def work_once(base, token, model, evidence):
 def main():
     parser = argparse.ArgumentParser(description="Run the paired Ask Deeter subscription companion.")
     parser.add_argument("--url", required=True)
-    parser.add_argument("--token", required=True)
+    parser.add_argument("--token", default=os.environ.get("DIETER_DEVICE_TOKEN", ""),
+                        help="Device token (defaults to DIETER_DEVICE_TOKEN).")
     parser.add_argument("--model", required=True)
     parser.add_argument("--billing-evidence", required=True)
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
+    if not args.token:
+        parser.error("a device token is required")
     while True:
         work_once(args.url, args.token, args.model, args.billing_evidence)
         if args.once:
