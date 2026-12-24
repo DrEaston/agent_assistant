@@ -1,7 +1,9 @@
 """Studio #311 phase 3 local repository and authorized runner tests."""
 import subprocess
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from apps.studio_demo.local_runner import JobSigner, LocalRepositoryRunner, RunnerRejected
@@ -82,6 +84,8 @@ class LocalRepositoryRunnerTests(unittest.TestCase):
             self.repo, Path(self.tmp.name) / "worktrees", self.signer, 1, self.db,
             emergency_stopped=self.owner.emergency_stopped, now=lambda: self.clock[0])
         cases = [good, self.payload(nonce="expired", expires_at=999),
+                 self.payload(nonce="long-lived", issued_at=1_000, expires_at=1_301),
+                 self.payload(nonce="backwards", issued_at=1_000, expires_at=1_000),
                  self.payload(nonce="foreign", workspace_id=2)]
         for payload in cases:
             with self.assertRaises(RunnerRejected):
@@ -91,6 +95,34 @@ class LocalRepositoryRunnerTests(unittest.TestCase):
         with self.assertRaises(RunnerRejected):
             restarted.execute(stopped, self.signer.sign(stopped))
         self.assertEqual([], list((Path(self.tmp.name) / "worktrees").glob("job-*")))
+
+    def test_nonce_is_claimed_before_concurrent_repository_work(self):
+        start = threading.Barrier(2)
+        runners = [
+            LocalRepositoryRunner(
+                self.repo, Path(self.tmp.name) / f"worktrees-{index}", self.signer, 1, self.db,
+                emergency_stopped=self.owner.emergency_stopped, now=lambda: self.clock[0])
+            for index in range(2)
+        ]
+        payload = self.payload(nonce="concurrent-one-time-job")
+
+        def execute(runner):
+            start.wait()
+            try:
+                return runner.execute(payload, self.signer.sign(payload))
+            except RunnerRejected as exc:
+                return exc
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(execute, runners))
+        results = [outcome for outcome in outcomes if not isinstance(outcome, Exception)]
+        rejected = [outcome for outcome in outcomes if isinstance(outcome, RunnerRejected)]
+        self.assertEqual(1, len(results))
+        self.assertEqual(1, len(rejected))
+        self.assertIn("Replayed", str(rejected[0]))
+        for runner, outcome in zip(runners, outcomes):
+            if not isinstance(outcome, Exception):
+                runner.cleanup(outcome.worktree)
 
     def test_symlink_escape_is_rejected_when_supported(self):
         outside = Path(self.tmp.name) / "outside.txt"

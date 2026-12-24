@@ -44,6 +44,8 @@ class RunnerResult:
 class LocalRepositoryRunner:
     """Applies one declared text replacement without a shell, network, or host traversal."""
 
+    MAX_JOB_LIFETIME_SECONDS = 300
+
     def __init__(self, checkout_root: str | Path, worktree_root: str | Path, signer: JobSigner,
                  workspace_id: int, state_path: str | Path, emergency_stopped=lambda: False,
                  now=time.time):
@@ -82,12 +84,11 @@ class LocalRepositoryRunner:
         if self.emergency_stopped():
             raise RunnerRejected("Workspace emergency stop is enabled")
         current = self.now()
-        if float(payload["issued_at"]) > current or float(payload["expires_at"]) < current:
+        issued_at = float(payload["issued_at"])
+        expires_at = float(payload["expires_at"])
+        if (issued_at > current or expires_at < current or expires_at <= issued_at
+                or expires_at - issued_at > self.MAX_JOB_LIFETIME_SECONDS):
             raise RunnerRejected("Job signature has expired")
-        with sqlite3.connect(self.state_path) as conn:
-            replayed = conn.execute("SELECT 1 FROM runner_used_nonces WHERE nonce = ?", (nonce,)).fetchone()
-        if replayed:
-            raise RunnerRejected("Replayed job payload")
         if payload["allow_egress"]:
             raise RunnerRejected("Network egress is disabled")
         repository = Path(payload["repository_path"]).resolve(strict=True)
@@ -99,6 +100,13 @@ class LocalRepositoryRunner:
         protected = [PurePosixPath(item) for item in payload["protected_paths"]]
         if any(relative == item or item in relative.parents for item in protected):
             raise RunnerRejected("Protected path cannot be changed")
+        # Claim the signed job before any repository operation. The primary key makes
+        # this atomic across runner processes and failures remain fail-closed.
+        with sqlite3.connect(self.state_path) as conn:
+            try:
+                conn.execute("INSERT INTO runner_used_nonces VALUES (?, ?)", (nonce, current))
+            except sqlite3.IntegrityError as exc:
+                raise RunnerRejected("Replayed job payload") from exc
         worktree = (self.worktree_root / f"job-{int(payload['job_id'])}").resolve()
         if worktree.parent != self.worktree_root or worktree.exists():
             raise RunnerRejected("Job worktree is not clean")
@@ -115,11 +123,6 @@ class LocalRepositoryRunner:
             diff = self._git("diff", "--", relative.as_posix(), cwd=worktree)
             if not diff:
                 raise RunnerRejected("Job produced no reviewable diff")
-            with sqlite3.connect(self.state_path) as conn:
-                try:
-                    conn.execute("INSERT INTO runner_used_nonces VALUES (?, ?)", (nonce, current))
-                except sqlite3.IntegrityError as exc:
-                    raise RunnerRejected("Replayed job payload") from exc
             return RunnerResult(diff, worktree)
         except Exception:
             self.cleanup(worktree)
