@@ -106,6 +106,36 @@ class CookbookStore:
         KitchenFriends(self.db)._conn()
         conn = self._conn()
         self._backfill(conn)
+        # Unclaimed recipes belong in the shared searchable library, not in a
+        # person's Friends feed.  Remove now-redundant Kitchen-member shares
+        # when a maintainer releases a recipe.
+        has_memberships = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_memberships'"
+        ).fetchone()
+        if has_memberships:
+            conn.execute(
+                """DELETE FROM recipe_shares
+                   WHERE recipe_kind = 'meal'
+                     AND shared_with_user_id IN (
+                       SELECT user_id FROM app_memberships WHERE app = 'kitchen'
+                     )
+                     AND EXISTS (
+                       SELECT 1 FROM recipe_maintenance m
+                       WHERE m.recipe_kind = recipe_shares.recipe_kind
+                         AND m.recipe_id = recipe_shares.recipe_id
+                         AND m.maintainer_user_id IS NULL
+                     )"""
+            )
+        conn.execute(
+            """DELETE FROM kitchen_friend_recipe_shares
+               WHERE recipe_kind = 'meal'
+                 AND EXISTS (
+                   SELECT 1 FROM recipe_maintenance m
+                   WHERE m.recipe_kind = kitchen_friend_recipe_shares.recipe_kind
+                     AND m.recipe_id = kitchen_friend_recipe_shares.recipe_id
+                     AND m.maintainer_user_id IS NULL
+                 )"""
+        )
         self.db._commit()
 
     def owner(self, recipe_kind, recipe_id):
@@ -131,6 +161,16 @@ class CookbookStore:
         if user_id is None:
             return True  # Compatibility for trusted single-user jobs without request context.
         if self.is_owner(recipe_kind, recipe_id, user_id):
+            return True
+        maintenance = self._conn().execute(
+            """SELECT maintainer_user_id, claim_eligible FROM recipe_maintenance
+               WHERE recipe_kind = ? AND recipe_id = ?""",
+            (recipe_kind, recipe_id),
+        ).fetchone()
+        if maintenance and (
+            maintenance["maintainer_user_id"] == user_id
+            or (maintenance["maintainer_user_id"] is None and maintenance["claim_eligible"])
+        ):
             return True
         if self._conn().execute(
             """SELECT 1 FROM recipe_shares
@@ -165,10 +205,14 @@ class CookbookStore:
                LEFT JOIN kitchen_friendships f
                  ON f.user_low_id = MIN(?, e.owner_user_id)
                 AND f.user_high_id = MAX(?, e.owner_user_id) AND f.state = 'accepted'
+               JOIN recipe_maintenance m
+                 ON m.recipe_kind = e.recipe_kind AND m.recipe_id = e.recipe_id
                WHERE e.recipe_kind = 'meal'
                  AND (e.owner_user_id = ? OR s.shared_with_user_id IS NOT NULL
+                      OR m.maintainer_user_id = ?
+                      OR (m.maintainer_user_id IS NULL AND m.claim_eligible = 1)
                       OR (fs.recipe_id IS NOT NULL AND f.user_low_id IS NOT NULL))""",
-            (user_id, user_id, user_id, user_id),
+            (user_id, user_id, user_id, user_id, user_id),
         ).fetchall()
         return {row["recipe_id"] for row in rows}
 
@@ -192,8 +236,10 @@ class CookbookStore:
                  ON s.recipe_kind = e.recipe_kind AND s.recipe_id = e.recipe_id
                 AND s.shared_with_user_id = ?
                WHERE e.recipe_kind = 'meal'
-                 AND (e.owner_user_id = ? OR s.shared_with_user_id IS NOT NULL)""",
-            (user_id, user_id),
+                 AND (e.owner_user_id = ? OR s.shared_with_user_id IS NOT NULL
+                      OR m.maintainer_user_id = ?
+                      OR (m.maintainer_user_id IS NULL AND m.claim_eligible = 1))""",
+            (user_id, user_id, user_id),
         ).fetchall()
         states = {}
         for row in rows:

@@ -171,14 +171,21 @@ class KitchenFriends:
         if not self.accepted(viewer_user_id, owner_user_id):
             return False
         return self._conn().execute(
-            """SELECT 1 FROM kitchen_friend_recipe_shares
-               WHERE recipe_kind = ? AND recipe_id = ? AND owner_user_id = ?""",
+            """SELECT 1 FROM kitchen_friend_recipe_shares s
+               JOIN recipe_maintenance m
+                 ON m.recipe_kind = s.recipe_kind AND m.recipe_id = s.recipe_id
+               WHERE s.recipe_kind = ? AND s.recipe_id = ? AND s.owner_user_id = ?
+                 AND m.maintainer_user_id = s.owner_user_id""",
             (recipe_kind, recipe_id, owner_user_id),
         ).fetchone() is not None
 
     def set_friend_share(self, recipe_kind, recipe_id, enabled, owner_user_id):
         from apps.kitchen.cookbooks import CookbookStore
-        if not CookbookStore(self.db).is_owner(recipe_kind, recipe_id, owner_user_id):
+        cookbook = CookbookStore(self.db)
+        if not cookbook.is_owner(recipe_kind, recipe_id, owner_user_id):
+            return False
+        maintenance = cookbook.maintenance(recipe_kind, recipe_id, owner_user_id)
+        if enabled and (not maintenance or maintenance.get("status") != "maintained"):
             return False
         conn = self._conn()
         if enabled:
@@ -234,6 +241,10 @@ class KitchenFriends:
         Recipes an owner explicitly selected for all friends are featured first.
         A direct share remains visible here too, without creating a duplicate.
         """
+        # Older databases may reach this page before the maintenance schema has
+        # been initialized for the request.
+        from apps.kitchen.cookbooks import CookbookStore
+        CookbookStore(self.db).sync()
         rows = self._conn().execute(
             """SELECT shared.recipe_id, shared.owner_user_id,
                       u.display_name AS owner_name, MAX(shared.featured) AS featured,
@@ -247,6 +258,9 @@ class KitchenFriends:
                  FROM recipe_shares s
                  WHERE s.recipe_kind = 'meal' AND s.shared_with_user_id = ?
                ) shared
+               JOIN recipe_maintenance m
+                 ON m.recipe_kind = 'meal' AND m.recipe_id = shared.recipe_id
+                AND m.maintainer_user_id = shared.owner_user_id
                JOIN users u ON u.id = shared.owner_user_id
                JOIN kitchen_friendships f
                  ON f.user_low_id = MIN(?, shared.owner_user_id)
