@@ -808,8 +808,9 @@ def tick(user_id):
         print(f"Warning: pull request state could not sync: {type(exc).__name__}")
 
     try:
-        from core.cost_monitor import collect_if_due
+        from core.cost_monitor import CostStore, collect_if_due, evaluate_cost_alerts
         collect_if_due(_state["db"], user_id)
+        evaluate_cost_alerts(CostStore(_state["db"]), notify_routes.store(), user_id)
     except Exception as exc:
         print(f"Warning: cloud cost snapshot could not refresh: {type(exc).__name__}")
 

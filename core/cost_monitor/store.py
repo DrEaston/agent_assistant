@@ -52,6 +52,14 @@ class CostStore:
                                    [user_id]).fetchone()
         return float(row["at"] or 0)
 
+    def successful(self, user_id, limit=8):
+        """Newest successful snapshots, used to detect first threshold crossings."""
+        rows = self._conn().execute(
+            "SELECT * FROM cost_snapshots WHERE user_id=? AND status='current' "
+            "ORDER BY collected_at DESC, id DESC LIMIT ?", [user_id, int(limit)]
+        ).fetchall()
+        return [self._out(row) for row in rows]
+
     def view(self, user_id, now=None):
         result = self.current(user_id)
         snapshot = result["snapshot"]
