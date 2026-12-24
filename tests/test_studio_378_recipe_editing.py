@@ -19,7 +19,7 @@ class RecipeEditingTests(unittest.TestCase):
         ).body.decode()
 
         self.assertIn("Review this change", html)
-        self.assertIn(">Save this change</button>", html)
+        self.assertIn(">Save change now</button>", html)
         self.assertIn('action="/save"', html)
 
     def test_owner_details_page_edits_every_recipe_field(self):

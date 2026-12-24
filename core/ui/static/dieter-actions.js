@@ -65,7 +65,7 @@ window.DieterActions = (() => {
         data-discard-url="${esc(safeUrl(card.discard_url))}" data-open-url="${esc(safeUrl(card.open_url))}">
       <p class="p-review-label">Review this change</p><h4>${esc(card.title)}</h4>${card.reason ? `<p class="p-reason">${esc(card.reason)}</p>` : ""}
       ${diffs}${effects}${card.note ? `<div class="p-note">${esc(card.note)}</div>` : ""}
-      <div class="p-actions">${pending ? `<button type="button" class="p-save" data-proposal-save>Save this change</button>
+      <div class="p-actions">${pending ? `<button type="button" class="p-save" data-proposal-save>Save change now</button>
         <button type="button" data-proposal-discard>Discard</button><span class="p-note">Nothing is saved until you tap Save.</span>` : ""}
         <span class="p-status">${status}</span></div></div>`;
   }
