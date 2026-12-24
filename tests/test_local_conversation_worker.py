@@ -98,7 +98,7 @@ class LocalConversationWorkerTests(unittest.TestCase):
             self.assertEqual(deltas, ["read-only", "read-only"])
             self.assertIsNotNone(result.first_delta_ms)
             turns = [params for method, params in clients[0].sent if method == "turn/start"]
-            self.assertTrue(all(t.get("effort") == "low" for t in turns))
+            self.assertTrue(all("effort" not in t for t in turns))
             self.assertFalse(FakeClient.closed)
         finally:
             warm.close()

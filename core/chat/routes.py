@@ -552,6 +552,20 @@ def ask_companion_claim(authorization: str = Header(default="")):
     return {"job": _ask_companion.claim(identity["user_id"], identity["worker_id"])}
 
 
+@router.post("/ask/api/companion/wait")
+def ask_companion_wait(body: dict = Body(default={}), authorization: str = Header(default="")):
+    """Refresh eligibility and hold one authenticated request until work arrives."""
+    identity = _companion_identity(authorization)
+    if not identity:
+        return JSONResponse({"error": "Companion authentication failed."}, status_code=401)
+    try:
+        _ask_companion.heartbeat(identity["user_id"], identity["worker_id"], body.get("models") or (),
+                                 str(body.get("evidence") or ""), provider="chatgpt")
+        return {"job": _ask_companion.claim(identity["user_id"], identity["worker_id"], wait_seconds=25)}
+    except CompanionError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+
+
 @router.post("/ask/api/companion/{job_id}/complete")
 def ask_companion_complete(job_id: str, body: dict = Body(default={}), authorization: str = Header(default="")):
     identity = _companion_identity(authorization)

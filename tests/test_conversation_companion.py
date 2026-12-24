@@ -54,6 +54,23 @@ class CompanionBrokerTests(unittest.TestCase):
         thread.join()
         self.assertEqual("ok", outcome[0]["text"])
 
+    def test_waiting_claim_wakes_as_soon_as_work_is_submitted(self):
+        claimed = []
+        waiting = threading.Thread(target=lambda: claimed.append(
+            self.broker.claim("owner", "laptop", wait_seconds=1)))
+        waiting.start()
+        time.sleep(0.01)
+        outcome = []
+        turn = threading.Thread(target=lambda: self._capture(outcome))
+        turn.start()
+        waiting.join(timeout=0.5)
+        self.assertFalse(waiting.is_alive())
+        self.assertIsNotNone(claimed[0])
+        self.broker.complete("owner", "laptop", claimed[0]["id"],
+                             {"provider": "chatgpt", "model": "gpt-test", "text": "awake"})
+        turn.join()
+        self.assertEqual("awake", outcome[0]["text"])
+
     def _capture(self, outcome):
         outcome.append(self.broker.submit("owner", "chatgpt", "gpt-test", [{"role": "user", "text": "hi"}]))
 

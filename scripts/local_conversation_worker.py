@@ -22,10 +22,6 @@ from dataclasses import dataclass
 MAX_INPUT_CHARS = 12_000
 MAX_OUTPUT_CHARS = 12_000
 DEFAULT_TIMEOUT = 60
-# Warm interactive Ask Deeter turns are short chat answers: low reasoning effort finishes sooner.
-WARM_REASONING_EFFORT = "low"
-
-
 class TransportError(RuntimeError):
     """A safe reason the local provider must remain unavailable."""
 
@@ -214,7 +210,6 @@ def run_turn(messages, *, expected_model="", timeout=DEFAULT_TIMEOUT, command=No
         turn_id = client.send("turn/start", {
             "threadId": identifier, "input": [{"type": "text", "text": prompt}],
             "tools": [], "store": False,
-            **({"effort": WARM_REASONING_EFFORT} if warm else {}),
         })
         client.response(turn_id, deadline)
         stage("turn_start")

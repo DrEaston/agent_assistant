@@ -72,16 +72,25 @@ class CompanionBroker:
             finally:
                 self._jobs.pop(job_id, None)
 
-    def claim(self, user_id, worker_id):
+    def claim(self, user_id, worker_id, *, wait_seconds=0):
+        """Claim this worker's next job, waiting without polling when requested."""
+        deadline = time.monotonic() + max(0, min(float(wait_seconds), 30))
         with self._condition:
-            for job in self._jobs.values():
-                if job["state"] == "queued" and job["user_id"] == str(user_id) and job["worker_id"] == worker_id:
-                    job["state"] = "claimed"
-                    return {**{key: job[key] for key in ("id", "provider", "model", "messages")},
-                            "stream": bool(job.get("thread_id")),
-                            "stage_ms": {"claim_wait": max(0, round((self.clock() - job["queued_at"]) * 1000)),
-                                         "context_chars": sum(len(str(m.get("text", ""))) for m in job["messages"])}}
-        return None
+            while True:
+                for job in self._jobs.values():
+                    if (job["state"] == "queued" and job["user_id"] == str(user_id)
+                            and job["worker_id"] == worker_id):
+                        job["state"] = "claimed"
+                        return {**{key: job[key] for key in ("id", "provider", "model", "messages")},
+                                "stream": bool(job.get("thread_id")),
+                                "stage_ms": {
+                                    "claim_wait": max(0, round((self.clock() - job["queued_at"]) * 1000)),
+                                    "context_chars": sum(len(str(m.get("text", ""))) for m in job["messages"]),
+                                }}
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._condition.wait(remaining)
 
     def preview(self, user_id, thread_id):
         with self._condition:
