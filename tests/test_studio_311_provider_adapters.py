@@ -2,9 +2,10 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from apps.studio_demo.policy import WorkspaceContext, WorkspacePolicyBlocked
-from apps.studio_demo.provider import FakeProvider
+from apps.studio_demo.provider import FakeProvider, WorkspaceProvider
 from apps.studio_demo.store import DemoStore, seed
 
 
@@ -38,6 +39,14 @@ class ProviderAdapterTests(unittest.TestCase):
         self.store.set_emergency_stop(True)
         with self.assertRaises(WorkspacePolicyBlocked):
             self.store.record_provider_usage("deterministic-fake", 1, 1, 1)
+
+    def test_emergency_stop_blocks_the_provider_invocation_itself(self):
+        fake = Mock(wraps=FakeProvider())
+        provider = WorkspaceProvider(fake, self.store.emergency_stopped)
+        self.store.set_emergency_stop(True)
+        with self.assertRaises(WorkspacePolicyBlocked):
+            provider.complete("this must not reach the provider")
+        fake.complete.assert_not_called()
 
     def test_merge_deploy_spend_and_unknown_actions_need_explicit_policy(self):
         for action in ("merge", "deploy", "spend", "draft_pr"):

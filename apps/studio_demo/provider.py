@@ -1,6 +1,9 @@
 """Deterministic, credential-free provider used by isolated Studio tests."""
 
 from dataclasses import dataclass
+from typing import Callable, Protocol
+
+from .policy import WorkspacePolicyBlocked
 
 
 @dataclass(frozen=True)
@@ -21,3 +24,23 @@ class FakeProvider:
         input_units = len(normalized.split())
         text = f"Synthetic response for {input_units} input units"
         return ProviderResult(text=text, input_units=input_units, output_units=6, cost_cents=input_units + 6)
+
+
+class Provider(Protocol):
+    name: str
+
+    def complete(self, prompt: str) -> ProviderResult: ...
+
+
+class WorkspaceProvider:
+    """Enforce the saved workspace stop at the provider invocation boundary."""
+
+    def __init__(self, provider: Provider, emergency_stopped: Callable[[], bool]):
+        self.provider = provider
+        self.emergency_stopped = emergency_stopped
+        self.name = provider.name
+
+    def complete(self, prompt: str) -> ProviderResult:
+        if self.emergency_stopped():
+            raise WorkspacePolicyBlocked("Emergency stop is enabled")
+        return self.provider.complete(prompt)
