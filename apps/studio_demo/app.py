@@ -11,6 +11,7 @@ from .adapters import RecordingAdapters
 from .store import DemoStore, initialize, seed
 from .policy import WorkspaceContext
 from .auth import PilotAuth
+from .provider import FakeProvider, Provider, compose_workspace_provider
 
 PACKAGE = Path(__file__).parent
 BASE_ROUTE_PATHS = (
@@ -22,7 +23,8 @@ PILOT_AUTH_ROUTE_PATHS = ("/login", "/logout", "/operator/health", "/operator/st
 
 def create_app(database_path: str | Path, workspace_id: int = 1, seed_demo: bool = False,
                actor_id: str = "sample-owner", auth: PilotAuth | None = None,
-               trusted_proxy_header: str | None = None) -> FastAPI:
+               trusted_proxy_header: str | None = None,
+               provider: Provider | None = None) -> FastAPI:
     """Compose only local Studio routes, bound to exactly one workspace."""
     database_path = Path(database_path)
     if seed_demo:
@@ -35,6 +37,7 @@ def create_app(database_path: str | Path, workspace_id: int = 1, seed_demo: bool
     app = FastAPI(title="Standalone Studio demo", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store = store
     app.state.adapters = adapters
+    app.state.provider = compose_workspace_provider(provider or FakeProvider(), store.emergency_stopped)
     app.state.auth = auth
     app.state.trusted_proxy_header = trusted_proxy_header
     app.mount("/assets", StaticFiles(directory=str(PACKAGE / "assets")), name="assets")

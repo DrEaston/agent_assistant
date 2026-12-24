@@ -44,3 +44,8 @@ class WorkspaceProvider:
         if self.emergency_stopped():
             raise WorkspacePolicyBlocked("Emergency stop is enabled")
         return self.provider.complete(prompt)
+
+
+def compose_workspace_provider(provider: Provider, emergency_stopped: Callable[[], bool]) -> Provider:
+    """Return the only provider shape exposed by the Studio composition root."""
+    return WorkspaceProvider(provider, emergency_stopped)
