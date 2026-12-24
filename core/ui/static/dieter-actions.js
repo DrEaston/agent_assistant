@@ -32,6 +32,7 @@ window.DieterActions = (() => {
   const STYLE = `.dieter-proposal { border: 2px solid #d97706; border-radius: 12px; background: #fffbeb; color: #1f2937;
       padding: .7rem .8rem; margin: .4rem 0; font-size: .95rem; }
     .dieter-proposal h4 { margin: 0 0 .3rem; font-size: 1rem; }
+    .dieter-proposal .p-review-label { margin: 0 0 .2rem; color: #92400e; font-size: .78rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
     .dieter-proposal .p-reason { margin: 0 0 .4rem; }
     .dieter-proposal .p-label { font-weight: 700; margin-top: .35rem; font-size: .85rem; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; }
     .dieter-proposal .p-line { font-family: ui-monospace, Consolas, monospace; font-size: .85rem; white-space: pre-wrap; padding: 0 .3rem; }
@@ -62,9 +63,9 @@ window.DieterActions = (() => {
     const status = { saved: "Saved ✓", discarded: "Discarded", expired: "Expired. Ask again." }[card.status] || "";
     return `<div class="dieter-proposal" data-proposal-id="${esc(card.id)}" data-save-url="${esc(safeUrl(card.save_url))}"
         data-discard-url="${esc(safeUrl(card.discard_url))}" data-open-url="${esc(safeUrl(card.open_url))}">
-      <h4>${esc(card.title)}</h4>${card.reason ? `<p class="p-reason">${esc(card.reason)}</p>` : ""}
+      <p class="p-review-label">Review this change</p><h4>${esc(card.title)}</h4>${card.reason ? `<p class="p-reason">${esc(card.reason)}</p>` : ""}
       ${diffs}${effects}${card.note ? `<div class="p-note">${esc(card.note)}</div>` : ""}
-      <div class="p-actions">${pending ? `<button type="button" class="p-save" data-proposal-save>Save change</button>
+      <div class="p-actions">${pending ? `<button type="button" class="p-save" data-proposal-save>Save change now</button>
         <button type="button" data-proposal-discard>Discard</button><span class="p-note">Nothing is saved until you tap Save.</span>` : ""}
         <span class="p-status">${status}</span></div></div>`;
   }
