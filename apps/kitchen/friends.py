@@ -229,17 +229,34 @@ class KitchenFriends:
         ).fetchall()}
 
     def friend_shared_meals(self, user_id):
-        """Return currently authorized friend shares with a safe owner label."""
+        """Return friend-selected and direct meal shares from accepted friends.
+
+        Recipes an owner explicitly selected for all friends are featured first.
+        A direct share remains visible here too, without creating a duplicate.
+        """
         rows = self._conn().execute(
-            """SELECT s.recipe_id, s.owner_user_id, u.display_name AS owner_name
-               FROM kitchen_friend_recipe_shares s
-               JOIN users u ON u.id = s.owner_user_id
+            """SELECT shared.recipe_id, shared.owner_user_id,
+                      u.display_name AS owner_name, MAX(shared.featured) AS featured,
+                      MAX(shared.shared_at) AS shared_at
+               FROM (
+                 SELECT s.recipe_id, s.owner_user_id, 1 AS featured, s.created_at AS shared_at
+                 FROM kitchen_friend_recipe_shares s
+                 WHERE s.recipe_kind = 'meal'
+                 UNION ALL
+                 SELECT s.recipe_id, s.owner_user_id, 0 AS featured, s.created_at AS shared_at
+                 FROM recipe_shares s
+                 WHERE s.recipe_kind = 'meal' AND s.shared_with_user_id = ?
+               ) shared
+               JOIN users u ON u.id = shared.owner_user_id
                JOIN kitchen_friendships f
-                 ON f.user_low_id = MIN(?, s.owner_user_id)
-                AND f.user_high_id = MAX(?, s.owner_user_id)
+                 ON f.user_low_id = MIN(?, shared.owner_user_id)
+                AND f.user_high_id = MAX(?, shared.owner_user_id)
                 AND f.state = 'accepted'
-               WHERE s.recipe_kind = 'meal' AND s.owner_user_id != ?
-               ORDER BY s.created_at DESC, s.recipe_id DESC""", (user_id, user_id, user_id)
+               WHERE shared.owner_user_id != ?
+               GROUP BY shared.recipe_id, shared.owner_user_id, u.display_name
+               ORDER BY featured DESC, shared_at DESC, shared.recipe_id DESC""",
+            (user_id, user_id, user_id, user_id),
         ).fetchall()
         return [{"id": row["recipe_id"], "owner_id": row["owner_user_id"],
-                 "owner_name": row["owner_name"] or "Kitchen friend"} for row in rows]
+                 "owner_name": row["owner_name"] or "Kitchen friend",
+                 "featured": bool(row["featured"])} for row in rows]

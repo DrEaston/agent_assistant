@@ -7127,14 +7127,7 @@ def kitchen_week_page(request: Request):
     user_id = request.state.current_user["id"]
     favorite_ids = friends.favorite_ids("meal", user_id)
     favorites = kitchen_pages.library_rows([meal for meal in meals if meal["id"] in favorite_ids])
-    by_id = {meal["id"]: meal for meal in meals}
-    friend_shared = []
-    for shared in friends.friend_shared_meals(user_id):
-        meal = by_id.get(shared["id"])
-        if meal and CookbookStore(db).can_view("meal", shared["id"], user_id):
-            row = kitchen_pages.library_rows([meal])[0]
-            row["owner_name"] = shared["owner_name"]
-            friend_shared.append(row)
+    friend_shared = kitchen_friend_recipe_rows(meals, friends, user_id)
     return kitchen_pages.week_page(
         planned=planned_meal_rows(),
         shopping=shopping_lists[0] if shopping_lists else None,
@@ -7149,10 +7142,29 @@ def kitchen_week_page(request: Request):
 
 @app.get("/apps/recipes/friends")
 def kitchen_friends_page(request: Request):
+    user_id = request.state.current_user["id"]
+    friends = KitchenFriends(db)
+    meals = kitchen_library_meals(get_kitchen_meals_context(), user_id)
     return kitchen_pages.friends_page(
-        KitchenFriends(db).relationships(request.state.current_user["id"]),
+        friends.relationships(user_id),
         request.query_params.get("message", ""),
+        kitchen_friend_recipe_rows(meals, friends, user_id),
     )
+
+
+def kitchen_friend_recipe_rows(meals, friends, user_id):
+    """Build display rows for recipes shared by accepted Kitchen friends."""
+    by_id = {meal["id"]: meal for meal in meals}
+    rows = []
+    cookbook = CookbookStore(db)
+    for shared in friends.friend_shared_meals(user_id):
+        meal = by_id.get(shared["id"])
+        if meal and cookbook.can_view("meal", shared["id"], user_id):
+            row = kitchen_pages.library_rows([meal])[0]
+            row["owner_name"] = shared["owner_name"]
+            row["featured"] = shared["featured"]
+            rows.append(row)
+    return rows
 
 
 @app.post("/apps/recipes/friends/request")
