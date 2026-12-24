@@ -72,6 +72,19 @@ def pr_in_text(text, last=False):
     if not found:
         return None
     return found[-1] if last else found[0]
+
+
+def pull_request_builder(branch, body):
+    """Explicit PR attribution supplied by an external coding tool (Studio #380).
+
+    GitHub's author is Curtis for Antigravity's changes, so author identity is not evidence. Require the documented
+    branch prefix or the standalone PR-body label instead; neither grants the builder any additional authority.
+    """
+    if str(branch or "").lower().startswith("antigravity/"):
+        return lanes.ANTIGRAVITY
+    if re.search(r"(?im)^\s*Built by:\s*Antigravity\s*$", str(body or "")):
+        return lanes.ANTIGRAVITY
+    return ""
 REDIRECT_SECONDS = 180  # a message the running build hasn't picked up this long: stop it and start again with it
 STALE_SECONDS = 10 * 60  # a run that has not sent a heartbeat or progress update
 PROGRESS_STALE_SECONDS = 20 * 60  # a live worker cannot hold a slot forever without useful progress (#254)
@@ -3626,7 +3639,7 @@ class Builds:
         conn = self._conn()
         now = time.time()
         rows = conn.execute("SELECT id, pull_request, work_id, github_pr, github_pr_state, github_merge_sha, status, "
-                            "recovery_disposition FROM dieter_chat_builds WHERE user_id = ? AND "
+                            "builder_lane, recovery_disposition FROM dieter_chat_builds WHERE user_id = ? AND "
                             "created_at >= ?", (int(user_id), since or now - 7 * 86400)).fetchall()
         work_prs = {r["id"]: int(r["pull_request"] or 0) for r in conn.execute(
             "SELECT id, pull_request FROM dieter_build_work WHERE user_id = ?", (int(user_id),)).fetchall()}
@@ -3640,17 +3653,20 @@ class Builds:
             merge_sha = pull.get("merge_sha") or ""
             disposition = ("completed_elsewhere" if state == "merged" and row["status"] in ("failed", "stopped")
                            else row["recovery_disposition"])
+            builder_lane = pull.get("builder") or ""
             if (row["github_pr"] == number and (row["github_pr_state"] or "") == state
                     and (row["github_merge_sha"] or "") == merge_sha and row["pull_request"] == number
                     and disposition == row["recovery_disposition"]
+                    and (not builder_lane or row["builder_lane"] == builder_lane)
                     and (not row["work_id"] or work_prs.get(row["work_id"]) == number)):
                 continue  # GitHub says what we already hold: no write, no commit (Studio #301)
             conn.execute("UPDATE dieter_chat_builds SET github_pr = ?, github_pr_state = ?, github_merge_sha = ?, "
-                         "github_checked_at = ?, pull_request = ?, recovery_disposition = CASE "
+                         "github_checked_at = ?, pull_request = ?, builder_lane = CASE WHEN ? != '' THEN ? "
+                         "ELSE builder_lane END, recovery_disposition = CASE "
                          "WHEN ?='merged' AND status IN ('failed','stopped') THEN 'completed_elsewhere' "
                          "ELSE recovery_disposition END WHERE id = ?",
                          (number, pull.get("state") or "", pull.get("merge_sha") or "", now, number,
-                          pull.get("state") or "", row["id"]))
+                          builder_lane, builder_lane, pull.get("state") or "", row["id"]))
             if row["work_id"]:
                 conn.execute("UPDATE dieter_build_work SET pull_request = ? WHERE id = ? AND "
                              "COALESCE(pull_request, 0) != ?", (number, row["work_id"], number))
@@ -4197,7 +4213,8 @@ def all_pull_requests(now=None, ttl=120):
             {"state": "all", "sort": "updated", "direction": "desc", "per_page": 100},
             lambda p: {"number": p["number"], "branch": str((p.get("head") or {}).get("ref") or ""),
                        "state": "merged" if p.get("merged_at") else ("open" if p.get("state") == "open" else "closed"),
-                       "merge_sha": str(p.get("merge_commit_sha") or "") if p.get("merged_at") else ""},
+                       "merge_sha": str(p.get("merge_commit_sha") or "") if p.get("merged_at") else "",
+                       "builder": pull_request_builder((p.get("head") or {}).get("ref"), p.get("body"))},
             "pull requests"))
 
 
