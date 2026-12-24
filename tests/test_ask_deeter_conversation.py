@@ -104,6 +104,12 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertEqual(200, heartbeat.status_code, heartbeat.text)
         claimed = client.post("/ask/api/companion/claim", headers=headers)
         self.assertEqual(200, claimed.status_code, claimed.text)
+        with mock.patch.object(routes._ask_companion, "claim", return_value=None) as wait_claim:
+            waited = client.post("/ask/api/companion/wait", headers=headers,
+                                 json={"models": ["gpt-test"], "evidence": "verified locally"})
+        self.assertEqual(200, waited.status_code, waited.text)
+        self.assertEqual({"job": None}, waited.json())
+        wait_claim.assert_called_once_with(self.users[0], mock.ANY, wait_seconds=25)
 
     def test_foreign_device_cannot_complete_another_users_job(self):
         client = TestClient(self.api.app, follow_redirects=False)

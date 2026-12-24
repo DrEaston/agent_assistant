@@ -1084,7 +1084,8 @@ async def load_authenticated_user(request: Request, call_next):
             print(f"Warning: pending backup failed: {exc}")
     path = request.url.path
     companion_device_path = request.method == "POST" and (
-        path in {"/ask/api/companion/heartbeat", "/ask/api/companion/claim"}
+        path in {"/ask/api/companion/heartbeat", "/ask/api/companion/claim",
+                 "/ask/api/companion/wait"}
         or re.fullmatch(r"/ask/api/companion/[^/]+/complete", path)
     )
     public_prefixes = (
