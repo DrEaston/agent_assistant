@@ -173,6 +173,30 @@ class WaitingStateTests(unittest.TestCase):
             self.builds._set(build["id"], status="failed", plan_limit=1)
         self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
 
+    def test_studio_373_review_does_not_consume_report_build_limits(self):
+        report = self.report("in_progress")
+        now = time.time()
+        review = self.builds.record_duet_review(
+            self.chats.create("review")["id"], report, "duet-reviewer", "Review passed.", now - 60, now)
+        build = self.start(report)
+        self.builds.update(build["id"], reply="No pull request was merged.")
+        self.builds._set(build["id"], outcome="nothing_to_build")
+
+        self.assertEqual(review["outcome"], "checked")
+        self.assertEqual(self.builds._report_non_progress_count(report), 1)
+        self.assertEqual(self.builds._recent_empty("report_id", report), 1)
+        self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
+
+    def test_studio_373_reviews_do_not_consume_hard_daily_ceiling(self):
+        report = self.report("in_progress")
+        now = time.time()
+        for number in range(chat_builds.REPORT_MAX_PER_DAY):
+            self.builds.record_duet_review(
+                self.chats.create(f"review {number}")["id"], report, f"duet-reviewer-{number}",
+                "Review passed.", now - 60, now)
+
+        self.assertEqual(self.builds.report_wait_reason(report, live=False), "")
+
     def test_studio_303_no_code_project_reply_cools_down_until_state_changes(self):
         project = self.db.add_project("No-code project")
         self.builds.start_idle_project(project, "No-code project")
