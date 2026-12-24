@@ -188,11 +188,25 @@ def check(db, notify, user_id, today=None, now=None, races=None):
         if names & seen:
             continue
         seen |= names
-        if workouts & reflected:
-            continue
         touching = [c for c in checkins if c["ids"] & names]
         answered = [c for c in touching if c["answered_at"]]
         waiting = [c for c in touching if not c["answered_at"] and not c["closed_at"]]
+        reflected_here = workouts & reflected
+        if reflected_here:
+            reflection = conn.execute(
+                "SELECT notes FROM trainer_run_reflections WHERE user_id = ? "
+                "AND imported_workout_id IN (%s) AND COALESCE(notes, '') != '' "
+                "ORDER BY updated_at DESC, id DESC LIMIT 1" % ",".join("?" * len(reflected_here)),
+                (user_id, *reflected_here)).fetchone()
+            if reflection and waiting:
+                answer = " ".join(reflection["notes"].split())[:1000]
+                for stale in waiting:
+                    conn.execute("UPDATE tr_recovery_checkins SET answered_at = ?, answer = ? WHERE id = ?",
+                                 (now, answer, stale["id"]))
+                    if notify is not None:
+                        notify.done(user_id, f"recovery:{stale['id']}")
+                db._commit()
+            continue
         asked = set().union(*(c["ids"] for c in touching)) if touching else set()
         members = [by_id[i] for i in names if i in by_id] or [run]
         main = max(members, key=lambda r: (is_big(r.get("efforts") or [], r.get("points")), r.get("points") or 0))
@@ -283,6 +297,18 @@ def save(db, notify, user_id, answer, read="", where=""):
     if notify is not None:
         notify.done(user_id, f"recovery:{checkin_id}")
     return checkin_id
+
+
+def answer_open_for_runs(db, notify, user_id, run_ids, answer):
+    """Answer the open check-in only when it belongs to one of these runs."""
+    conn = ensure(db)
+    row = _open(conn, user_id)
+    if not row:
+        return None
+    asked_ids = {str(run_id) for run_id in json.loads(row["run_ids"] or "[]")}
+    if not asked_ids.intersection(str(run_id) for run_id in run_ids):
+        return None
+    return save(db, notify, user_id, answer)
 
 
 def recent(db, user_id, limit=10):

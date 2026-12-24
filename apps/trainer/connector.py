@@ -451,6 +451,8 @@ def recent_recovery(args):
 
 def save_run_reflection(args):
     """Create or edit the owner's note without returning provider-derived workout fields."""
+    from core.notify import routes as notify_routes
+
     user = _owner_user()
     day = str(args.get("date") or "").strip()[:10]
     try:
@@ -485,6 +487,10 @@ def save_run_reflection(args):
             shoes.ShoeStore(routes._state["db"]).save(run["id"], feel=feel, note=note)
     except shoes.Invalid as exc:
         raise ToolError(str(exc)) from None
+    if note:
+        recovery.answer_open_for_runs(
+            routes._state["db"], notify_routes.store(), user,
+            {run_id for run in groups[0] for run_id in sessions.ids(run)}, note)
     return {"saved": True, "date": day,
             "message": "Saved his reflection without sharing activity fields from its provider."}
 
