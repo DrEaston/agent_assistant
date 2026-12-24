@@ -1123,6 +1123,7 @@ body:has(.landing), body:has(.share-page) { background: #090c11; padding-bottom:
 .field-error { color: var(--warn); min-height: 1.25em; margin: var(--s1) 0 0; }
 @media (max-width: 640px) {
   .public-recipe-signup { align-items: flex-start; flex-direction: column; }
+  .dieter-proposal .p-actions form:first-child, .dieter-proposal .p-actions .p-save { width: 100%; }
 }
 .public-recipe-signup-toggle:checked + .public-recipe-signup { display: none; }
 .public-recipe-foot { border-top: 1px solid var(--line); padding-top: var(--s4); color: var(--muted); }

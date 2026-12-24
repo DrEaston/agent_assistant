@@ -7840,6 +7840,42 @@ def recipe_meal_detail_page(request: Request, meal_id: int):
     return HTMLResponse(html)
 
 
+@app.post("/apps/recipes/meals/{meal_id}/details")
+def save_recipe_meal_details_form(
+    meal_id: int,
+    title: str = Form(...),
+    ingredients_text: str = Form(...),
+    instructions_text: str = Form(...),
+):
+    """Save a complete owner-controlled recipe edit from the desktop details page."""
+    meal = dict_from_row(db.get_recipe_complete_meal(meal_id))
+    if not meal:
+        raise HTTPException(status_code=404, detail="Complete meal not found")
+    before_meal = prepare_recipe_complete_meals([meal])[0]
+    before = {
+        "title": before_meal.get("display_title") or before_meal.get("title") or "",
+        "ingredients_text": before_meal.get("display_ingredients_text") or "",
+        "instructions_text": before_meal.get("display_instructions_text") or "",
+    }
+    after = {
+        "title": title.strip(),
+        "ingredients_text": ingredients_text.strip(),
+        "instructions_text": instructions_text.strip(),
+    }
+    if not all(after.values()):
+        raise HTTPException(status_code=400, detail="Title, ingredients, and steps are required")
+    changed_fields = [field for field in after if after[field] != before[field]]
+    if changed_fields:
+        saved = db.update_recipe_complete_meal_edits(meal_id, **after)
+        if not saved:
+            raise HTTPException(status_code=403, detail="Only the recipe owner can edit this recipe")
+        db.add_recipe_change_log(
+            "meal", meal_id, "Manual recipe edit.", "Recipe edited on the details page.",
+            changed_fields, before, after, "manual-edit",
+        )
+    return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}", status_code=303)
+
+
 @app.post("/apps/recipes/meals/{meal_id}/ingredient-sections/save")
 def save_recipe_meal_ingredient_sections_form(
     meal_id: int,

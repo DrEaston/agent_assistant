@@ -21,6 +21,7 @@
   {% endif %}
   {% for card in pending_cards %}
   <div class="proposal-slot dieter-proposal" data-proposal-card='{{ card|tojson }}'>
+    <p class="p-review-label">Review this change</p>
     <h4>{{ card.title }}</h4>
     {% if card.reason %}<p class="p-reason">{{ card.reason }}</p>{% endif %}
     {% for diff in card.diffs %}
@@ -31,7 +32,7 @@
     <div class="p-actions">
       <form method="post" action="{{ card.save_url }}">
         <input type="hidden" name="return_to" value="/apps/recipes/meals/{{ meal.id }}">
-        <button type="submit" class="p-save">Save change</button>
+        <button type="submit" class="p-save">Save this change</button>
       </form>
       <form method="post" action="{{ card.discard_url }}">
         <input type="hidden" name="return_to" value="/apps/recipes/meals/{{ meal.id }}">

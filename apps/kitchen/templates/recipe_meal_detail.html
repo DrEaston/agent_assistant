@@ -43,6 +43,19 @@
 
     {% if forks %}<section class="card gap-above" aria-labelledby="forks-title"><h2 id="forks-title">Variations ({{ forks|length }})</h2><ul>{% for fork in forks %}<li><a href="{{ fork.url }}">{{ fork.title }}</a> by {{ fork.creator }}</li>{% endfor %}</ul></section>{% endif %}
 
+    {% if meal.is_owner %}
+    <details class="card gap-above" open>
+        <summary>Edit recipe</summary>
+        <p class="small muted">This computer form edits the whole recipe. On your phone, you can ask Deeter for a change and save its review card.</p>
+        <form method="post" action="/apps/recipes/meals/{{ meal.id }}/details" class="stack gap-above">
+            <label>Title<input type="text" name="title" maxlength="300" value="{{ meal.display_title or meal.title or '' }}" required></label>
+            <label>Ingredients<textarea name="ingredients_text" rows="12" required>{{ meal.display_ingredients_text or '' }}</textarea></label>
+            <label>Steps and make-ahead notes<textarea name="instructions_text" rows="16" required>{{ meal.display_instructions_text or '' }}</textarea></label>
+            <div><button type="submit">Save recipe</button></div>
+        </form>
+    </details>
+    {% endif %}
+
     {% if cooked_prompt %}
         <div class="meal-warning-panel cooked-feedback-panel">
             <strong>Meal marked cooked.</strong>
