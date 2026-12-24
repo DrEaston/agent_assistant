@@ -59,6 +59,7 @@ def render(name, request, **context):
     context.setdefault("app", APP)
     context.setdefault("page_url", str(request.url.path))
     if name == "studio_now.html":
+        context.setdefault("costs", {"snapshot": None, "latest_attempt": None})
         always = context.get("always_on") or {}
         always.setdefault("claude_capacity", {"current": False,
                                                "minimum_reserve": always.get("claude_weekly_floor", 10)})
