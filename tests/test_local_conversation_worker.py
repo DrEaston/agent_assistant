@@ -191,6 +191,14 @@ class LocalConversationWorkerTests(unittest.TestCase):
         self.assertEqual("", run.call_args.kwargs["expected_model"])
         self.assertEqual(["C:/Codex/codex.exe", "app-server"], run.call_args.kwargs["command"])
 
+    def test_stale_windowsapps_codex_path_falls_back_to_live_discovery(self):
+        stale = r"C:\Program Files\WindowsApps\OpenAI.Codex_old\app\resources\codex.exe"
+        fresh = r"C:\Program Files\WindowsApps\OpenAI.Codex_new\app\resources\codex.exe"
+        with patch.object(worker.os.path, "exists", return_value=False), \
+                patch.object(worker, "discover_codex_executable", return_value=fresh):
+            resolved = worker._resolve_command([stale, "app-server"])
+        self.assertEqual([fresh, "app-server"], resolved)
+
 
 if __name__ == "__main__":
     unittest.main()

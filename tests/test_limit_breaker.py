@@ -137,6 +137,23 @@ class LimitBreakerTests(unittest.TestCase):
         self.db.add_note(project, "The dependency changed.")
         self.assertTrue(self.b.project_eligible(project))
 
+    def test_token_authed_project_reply_preserves_waiting_state_for_cooldown(self):
+        from apps.assistant.board import Board
+        from database import reset_current_user_id, set_current_user_id
+
+        project = self.db.add_project("Prospective tracker")
+        Board(self.db).set_waiting(project, "nobody", "Ready to pick up.")
+        self.b.start_idle_project(project, "Prospective tracker")
+        build = self.b._latest_for("project_id", project)
+        self.b.update(build["id"], reply="Checked live evidence; two eligible pairs remain.")
+        # Simulate token-authenticated /chat/api/builds/{id}/update where no session user is set.
+        tok = set_current_user_id(None)
+        try:
+            self.b.remember_project_state(build["id"])
+        finally:
+            reset_current_user_id(tok)
+        self.assertFalse(self.b.project_eligible(project))
+
 
 class HoldBuildSystemTests(unittest.TestCase):
     def pattern(self):

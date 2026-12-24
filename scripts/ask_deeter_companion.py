@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 
 from local_conversation_worker import TransportError, WarmCodex, run_turn
@@ -92,10 +93,22 @@ def main():
     if not args.token:
         parser.error("a device token is required")
     warm = WarmCodex()
+    backoff = 2
     try:
         while True:
             warm.expire()
-            work_once(args.url, args.token, args.model, args.billing_evidence, args.codex_path, warm=warm)
+            try:
+                work_once(args.url, args.token, args.model, args.billing_evidence, args.codex_path, warm=warm)
+                backoff = 2
+            except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
+                if args.once:
+                    raise
+                delay = 60 if isinstance(exc, urllib.error.HTTPError) and exc.code in {401, 403} else backoff
+                print(f"Companion wait error ({type(exc).__name__}); retrying in {delay}s",
+                      file=sys.stderr, flush=True)
+                time.sleep(delay)
+                backoff = min(30, backoff * 2)
+                continue
             if args.once:
                 return
     finally:

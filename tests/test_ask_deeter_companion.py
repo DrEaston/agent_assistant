@@ -50,6 +50,29 @@ class AskDeeterCompanionTests(unittest.TestCase):
         self.assertIn('$model = $verification.model', installer)
         self.assertIn('$taskName = "Dieter Ask companion"', installer)
         self.assertIn("Unregister-ScheduledTask", installer)
+        self.assertNotIn('--codex-path "$codex"', installer)
+
+    def test_main_retries_transient_wait_errors_without_exiting(self):
+        calls = []
+
+        class StopLoop(BaseException):
+            pass
+
+        def flaky(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 1:
+                raise TimeoutError("deploy restart")
+            raise StopLoop()
+
+        with patch.dict(os.environ, {"DIETER_DEVICE_TOKEN": "device-secret"}), patch.object(
+            sys, "argv", ["ask_deeter_companion.py", "--url", "https://example.test", "--model", "gpt-test",
+                          "--billing-evidence", "subscription"]
+        ), patch.object(ask_deeter_companion, "work_once", side_effect=flaky), \
+                patch.object(ask_deeter_companion.time, "sleep") as sleep:
+            with self.assertRaises(StopLoop):
+                ask_deeter_companion.main()
+        self.assertEqual(len(calls), 2)
+        sleep.assert_called_once_with(2)
 
 
 if __name__ == "__main__":

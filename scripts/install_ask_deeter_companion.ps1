@@ -45,7 +45,7 @@ $launcher = Join-Path $homeDir "run_ask_deeter_companion.ps1"
 @"
 `$env:DIETER_DEVICE_TOKEN = (& "$reader")
 if (-not `$env:DIETER_DEVICE_TOKEN) { throw "Dieter's device credential is unavailable." }
-& "$python" "$companion" --url https://askdieter.ai --model "$model" --billing-evidence "$BillingEvidence" --codex-path "$codex"
+& "$python" "$companion" --url https://askdieter.ai --model "$model" --billing-evidence "$BillingEvidence"
 "@ | Set-Content $launcher -Encoding UTF8
 
 Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
