@@ -559,8 +559,28 @@ def recent_ask_turns(args):
     return {"turns": chat_routes.thread_store().recent_turns(args.get("limit") or 30)}
 
 
+def cloud_costs(args):
+    """The same cached, owner-only summary shown on Now; never triggers a paid query."""
+    _admin()
+    from core.cost_monitor import CostStore
+    current = CostStore(routes._state["db"]).view(get_current_user_id())
+    snapshot = current.get("snapshot")
+    if not snapshot:
+        attempt = current.get("latest_attempt") or {}
+        return {"status": attempt.get("source_status", "not_configured"),
+                "message": attempt.get("message", "No successful cloud cost snapshot is available yet.")}
+    allowed = ("source_status", "freshness", "currency", "invoice_month", "gross_cost", "credits", "net_cost",
+               "budget", "estimate", "estimate_complete_days", "daily", "services", "query_bytes",
+               "observed_through", "collected_at_iso", "data_latency_label")
+    return {key: snapshot[key] for key in allowed if key in snapshot}
+
+
 def tools():
     return ToolSet("studio", [
+        Tool("studio_cloud_costs", "Read Google Cloud costs",
+             "Read the cached Google Cloud month-to-date actual cost, budget, estimate, daily trend, leading services "
+             "and freshness shown on Studio Now. This never refreshes billing or exposes raw billing rows.",
+             cloud_costs, {}, read_only=True),
         Tool("studio_runner_claim", "Claim runner work",
              "Claim work through the shared provider-keyed runner path.", runner_claim,
              {"provider": {"type": "string"}, "worker_id": {"type": "string"},
