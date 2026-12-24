@@ -110,6 +110,32 @@ class KitchenFriendsTests(unittest.TestCase):
         self.service.remove(self.friend, self.owner)
         self.assertTrue(self.cookbook.can_view("meal", self.meal, self.friend))
 
+    def test_friend_recipe_list_includes_direct_shares_and_features_opt_in_first(self):
+        with AsUser(self.owner):
+            direct = self.db.create_saved_recipe_meal("Direct bread", "Flour", "Bake", "private")
+            CookbookStore(self.db).sync()
+            self.assertTrue(self.db.share_recipe("meal", direct, self.friend, "view"))
+        self.befriend(self.friend)
+        self.service.set_friend_share("meal", self.meal, True, self.owner)
+
+        shared = self.service.friend_shared_meals(self.friend)
+
+        self.assertEqual([self.meal, direct], [row["id"] for row in shared])
+        self.assertEqual([True, False], [row["featured"] for row in shared])
+        self.assertTrue(all(row["owner_name"] == "Owner <Cook>" for row in shared))
+
+    def test_friend_recipe_list_deduplicates_direct_and_featured_share(self):
+        with AsUser(self.owner):
+            self.assertTrue(self.db.share_recipe("meal", self.meal, self.friend, "view"))
+        self.befriend(self.friend)
+        self.service.set_friend_share("meal", self.meal, True, self.owner)
+
+        shared = self.service.friend_shared_meals(self.friend)
+
+        self.assertEqual(1, len(shared))
+        self.assertEqual(self.meal, shared[0]["id"])
+        self.assertTrue(shared[0]["featured"])
+
 
 if __name__ == "__main__":
     unittest.main()

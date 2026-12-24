@@ -27,5 +27,9 @@
   <section aria-labelledby="friends-title"><h2 id="friends-title">Friends</h2><div class="card flush">
     {% for friend in relationships.friends %}<div class="link-row"><span class="title grow">{{ friend.name }}</span><form method="post" action="/apps/recipes/friends/{{ friend.id }}/remove"><button type="submit" class="quiet">Remove</button></form></div>{% else %}<p class="empty">No Kitchen friends yet.</p>{% endfor %}
   </div></section>
+  <section aria-labelledby="friend-recipes-title"><h2 id="friend-recipes-title">Friends' recipes</h2><div class="card flush">
+    {% for meal in friend_shared %}<div class="link-row"><span class="label-stack grow"><a class="title" href="{{ meal.url }}">{{ meal.title }}</a><span class="small muted">Shared by {{ meal.owner_name }}</span></span>{% if meal.featured %}<span class="tag accent">Featured</span>{% endif %}</div>
+    {% else %}<p class="empty">Nothing shared by friends yet. Friends choose which recipes appear here.</p>{% endfor %}
+  </div></section>
 </main>
 {% endblock %}

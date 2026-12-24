@@ -298,9 +298,10 @@ def week_page(*, planned, shopping, recent, recipe_count=None, thanksgiving=None
                   page_url="/apps/recipes", current="/apps/recipes")
 
 
-def friends_page(relationships, message=""):
+def friends_page(relationships, message="", friend_shared=()):
     return render("kitchen_friends.html", title="Kitchen friends", relationships=relationships,
-                  message=message, page_url="/apps/recipes/friends", current="/apps/recipes/friends")
+                  message=message, friend_shared=list(friend_shared),
+                  page_url="/apps/recipes/friends", current="/apps/recipes/friends")
 
 
 def library_page(*, meals, planned_ids=()):
