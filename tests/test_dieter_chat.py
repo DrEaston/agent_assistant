@@ -229,6 +229,8 @@ class MainSiteChatTests(unittest.TestCase):
         html = self.client.get(page).text
         self.assertIn("data-proposal-card=", html)
         self.assertIn("dieter-actions.js", html)
+        self.assertIn(f'<form method="post" action="{card["save_url"]}">', html)
+        self.assertIn("Save change", html)
         saved = self.client.post(card["save_url"])
         self.assertEqual(saved.json()["card"]["status"], "saved")
         self.assertEqual(self.client.post(card["save_url"]).status_code, 409)
@@ -239,6 +241,25 @@ class MainSiteChatTests(unittest.TestCase):
         back = self.client.post(f"{page}/history/{change_id}/restore", follow_redirects=False)
         self.assertEqual(back.status_code, 303)
         self.assertIn('<span class="name">8 tortillas</span>', self.client.get(page).text)
+
+    def test_recipe_change_card_saves_without_javascript(self):
+        page = f"/apps/recipes/meals/{self.meal_id}"
+        token = set_current_user_id(self.user_id)
+        try:
+            card = self.api.kitchen_recipe_changes.propose(
+                self.db, self.meal_id, {"ingredients_text": "1 lb chicken\n10 tortillas"}, "More tortillas"
+            )
+        finally:
+            from database import reset_current_user_id
+            reset_current_user_id(token)
+
+        response = self.client.post(card["save_url"], data={"return_to": page}, follow_redirects=False)
+
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], page)
+        reloaded = self.client.get(page).text
+        self.assertIn('<span class="name">10 tortillas</span>', reloaded)
+        self.assertNotIn(card["id"], reloaded)
 
     def test_every_apps_pages_use_the_chat(self):
         claude = script("unused")
