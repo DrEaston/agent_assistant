@@ -776,6 +776,13 @@ class StudioStore:
     def sweep_regressions(self):
         """Seed the Dec 7-8 four, then check every report filed since REGRESSIONS_SINCE that hasn't been checked.
         Returns how many reports were newly checked."""
+        # A Database has one SQLite connection shared by request threads. Keep the
+        # sweep's reads, inserts and commit together so two simultaneous
+        # studio_get_report calls cannot commit across each other's live cursor.
+        with self.db._write_lock:
+            return self._sweep_regressions_locked()
+
+    def _sweep_regressions_locked(self):
         conn = self._conn()
         seen = {r[0] for r in conn.execute("SELECT report_id FROM studio_regressions")}
         exists = {r[0] for r in conn.execute("SELECT id FROM app_feedback_reports")}

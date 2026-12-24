@@ -1,7 +1,10 @@
 """Studio #113: reports about something that used to work are flagged as regressions and counted on Now."""
 
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -90,6 +93,38 @@ class RegressionTests(unittest.TestCase):
         self.assertTrue(saved["regression"])
         self.assertEqual(saved["note"], "Checked by the overlapping request.")
         self.assertFalse(any(item.get("action") == "regression" for item in self.store.report(report_id)["history"]))
+
+    def test_simultaneous_report_reads_serialize_the_regression_sweep(self):
+        first = self.add("The shopping list stopped working.")
+        second = self.add("The meal plan stopped working.")
+        start = threading.Barrier(2)
+        active = 0
+        most_active = 0
+        counter_lock = threading.Lock()
+        original = looks_like_regression
+
+        def slow_check(*args, **kwargs):
+            nonlocal active, most_active
+            with counter_lock:
+                active += 1
+                most_active = max(most_active, active)
+            time.sleep(0.03)
+            try:
+                return original(*args, **kwargs)
+            finally:
+                with counter_lock:
+                    active -= 1
+
+        def read(report_id):
+            start.wait()
+            return self.store.regression(report_id)
+
+        with patch("apps.issues.store.looks_like_regression", side_effect=slow_check):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(read, (first, second)))
+
+        self.assertEqual(most_active, 1)
+        self.assertTrue(all(result["regression"] for result in results))
 
     def test_the_dec_7_8_four_are_seeded(self):
         for number in (94, 99, 103, 106):
