@@ -156,13 +156,45 @@ class WarmCodex:
             client.close()
 
 
+def discover_codex_executable():
+    """Find the official Codex CLI on PATH or inside the current Windows Codex desktop package."""
+    found = shutil.which("codex")
+    if found:
+        return found
+    if sys.platform == "win32":
+        try:
+            folder = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "(Get-AppxPackage OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation"],
+                capture_output=True, text=True, timeout=30,
+            ).stdout.strip()
+            exe = os.path.join(folder, "app", "resources", "codex.exe") if folder else ""
+            if exe and os.path.exists(exe):
+                return exe
+        except Exception:
+            pass
+    return ""
+
+
+def _resolve_command(command):
+    """Use an explicit command when present, falling back to live discovery if an old WindowsApps path vanished."""
+    if command:
+        head = str(command[0] or "")
+        if "windowsapps" in head.lower() and not os.path.exists(head):
+            live = discover_codex_executable()
+            if live:
+                return [live, *command[1:]]
+        return list(command)
+    executable = discover_codex_executable()
+    return [executable, "app-server"] if executable else None
+
+
 def run_turn(messages, *, expected_model="", timeout=DEFAULT_TIMEOUT, command=None, client_factory=JsonLinesProcess,
              warm=None, on_delta=None):
     """Run one bounded turn with explicit history, no continuation id and no tools."""
     if not messages or sum(len(str(m.get("text", ""))) for m in messages) > MAX_INPUT_CHARS:
         raise TransportError("The bounded conversation input is invalid or too large.")
-    executable = shutil.which("codex") if command is None else None
-    command = command or ([executable, "app-server"] if executable else None)
+    command = _resolve_command(command)
     if not command:
         raise TransportError("The official Codex client is not installed on this PC.")
     started = time.monotonic()

@@ -3006,17 +3006,18 @@ class Builds:
         if self._recent_without_work(project_id) >= EMPTY_PER_HOUR:
             return False  # two finished runs this hour left no branch or pull request: wait (Studio #211)
         no_work = self._latest_idle_project_without_work(project_id)
-        if no_work and no_work.get("project_state") == self.project_state(project_id):
+        if no_work and no_work.get("project_state") == self.project_state(project_id, no_work.get("user_id")):
             return False  # one no-code reply cools down for 24h unless the project's state changes
         if (last and last["status"] == "replied" and last.get("nothing_built")
-                and last.get("project_state") == self.project_state(project_id)):
+                and last.get("project_state") == self.project_state(project_id, last.get("user_id"))):
             return False
         return (not self.failed_twice(project_id=project_id)
                 and self._count("project_id = ? AND idle = 1", (int(project_id),)) < IDLE_PER_PROJECT_DAY)
 
-    def project_state(self, project_id):
+    def project_state(self, project_id, user_id=None):
         """Fingerprint notes, actions and waiting state so a real change wakes an empty project run."""
         conn = self._conn()
+        uid = user_id if user_id is not None else get_current_user_id()
         note = conn.execute("SELECT COALESCE(MAX(id), 0) FROM notes WHERE project_id = ? "
                             "AND source_build_id IS NULL",
                             (int(project_id),)).fetchone()[0]
@@ -3026,7 +3027,7 @@ class Builds:
         have_board = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'assistant_board'").fetchone()
         waiting = (conn.execute("SELECT waiting_on, COALESCE(updated_at, 0) FROM assistant_board "
                                 "WHERE user_id = ? AND project_id = ?",
-                                (get_current_user_id(), int(project_id))).fetchone() if have_board else None)
+                                (uid, int(project_id))).fetchone() if (have_board and uid is not None) else None)
         return repr((note, tuple(actions), tuple(waiting) if waiting else ()))
 
     def remember_project_state(self, build_id):
@@ -3035,7 +3036,7 @@ class Builds:
             work = self._conn().execute("SELECT branch, pull_request FROM dieter_build_work WHERE id = ?",
                                         (build.get("work_id"),)).fetchone() if build.get("work_id") else None
             if not build.get("pull_request") and not (work and (work["branch"] or work["pull_request"])):
-                self._set(build_id, project_state=self.project_state(build["project_id"]))
+                self._set(build_id, project_state=self.project_state(build["project_id"], build.get("user_id")))
 
     def stuck(self, user_id):
         """Titles of the Studio reports and projects the picker skips until he looks: their last two builds failed."""
