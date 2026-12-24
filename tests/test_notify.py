@@ -1,8 +1,10 @@
 """Notifications (core/notify): one list of what's waiting on him, per person; posted items and live counts."""
 
+import os
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from core.notify import store as notify_store
@@ -307,3 +309,9 @@ class Studio368UrlTests(unittest.TestCase):
         self.assertEqual(site_url("https://github.com/a/b/pull/838"), "https://github.com/a/b/pull/838")
         self.assertTrue(site_url("/apps/issues/5").endswith("/apps/issues/5"))
         self.assertNotIn("askdieter.aiStart", site_url("Start it"))
+
+    def test_site_url_defaults_to_deeter(self):
+        from core.connector.tools import site_url
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual("https://deeter.ai/apps/recipes", site_url("/apps/recipes"))

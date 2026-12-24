@@ -106,6 +106,21 @@ class KitchenAuthPageTests(unittest.TestCase):
         members = Path("templates/admin_members.html").read_text(encoding="utf-8")
         self.assertIn("Send reset link", members)
 
+    def test_password_reset_email_uses_deeter_even_from_legacy_host(self):
+        import api
+
+        service = unittest.mock.Mock()
+        with patch.object(api, "db", self.db), patch.object(
+            api, "password_reset_service", return_value=service
+        ):
+            response = TestClient(api.app).post(
+                "/forgot-password",
+                data={"email": "owner@example.com"},
+                headers={"host": "askdieter.ai"},
+            )
+        self.assertEqual(200, response.status_code)
+        self.assertEqual("https://deeter.ai", service.request.call_args.args[2])
+
 
 if __name__ == "__main__":
     unittest.main()
