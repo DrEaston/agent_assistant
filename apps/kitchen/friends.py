@@ -241,6 +241,10 @@ class KitchenFriends:
         Recipes an owner explicitly selected for all friends are featured first.
         A direct share remains visible here too, without creating a duplicate.
         """
+        # Older databases may reach this page before the maintenance schema has
+        # been initialized for the request.
+        from apps.kitchen.cookbooks import CookbookStore
+        CookbookStore(self.db).sync()
         rows = self._conn().execute(
             """SELECT shared.recipe_id, shared.owner_user_id,
                       u.display_name AS owner_name, MAX(shared.featured) AS featured,
