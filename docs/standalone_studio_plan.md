@@ -205,6 +205,11 @@ Hosting-design status: `docs/standalone_studio_hosting_design.md` proposes a sep
 boundary with a seven-day window, $10 operating target, and $25 calendar-month ceiling. It excludes provisioning and
 invitation, and treats an unenforceable resource or cost path as a no-go rather than relying on a billing alert.
 
+Provisioning-package status: `docs/standalone_studio_provisioning_package.md` fixes the no-apply resource/SKU
+allowlist, identity and permission matrix, network and data flow, deterministic plan review, internal verification,
+and zero-inventory teardown proof. It contains no executable provisioning and changes no cloud setting. A human apply
+and an invitation remain separate gates.
+
 Pilot-authentication status: the optional local profile now requires the configured pilot owner for application
 routes, issues short-lived signed cookies, throttles failed logins, blocks new and existing sessions during emergency
 stop, and keeps operator authentication separate from owner sessions. No hosting or invitation is enabled.
