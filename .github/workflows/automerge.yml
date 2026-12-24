@@ -78,11 +78,26 @@ jobs:
           fi
           echo "#$n: $reason"
           gh pr merge "$n" --squash --delete-branch --match-head-commit "$SHA"
+          merge_sha=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha || true)
           echo "merged=$n" >> "$GITHUB_OUTPUT"
-      # A merge made with this workflow's token doesn't start the deploy on its own.
+          echo "merge_sha=$merge_sha" >> "$GITHUB_OUTPUT"
+      # A merge made with this workflow's token doesn't start the deploy on its own,
+      # but skip dispatching a duplicate if a deploy run for this exact main SHA already started.
       - name: Start the deploy
         if: steps.merge.outputs.merged
-        run: gh workflow run deploy.yml --ref main -f skip_eligible=true
+        env:
+          MERGE_SHA: ${{ steps.merge.outputs.merge_sha }}
+        run: |
+          if [ -n "$MERGE_SHA" ]; then
+            sleep 3
+            existing=$(gh run list --workflow deploy.yml --branch main --commit "$MERGE_SHA" --limit 1 \
+              --json databaseId --jq 'length' || echo 0)
+            if [ "$existing" -gt 0 ]; then
+              echo "deploy.yml already triggered for $MERGE_SHA; skipping duplicate dispatch."
+              exit 0
+            fi
+          fi
+          gh workflow run deploy.yml --ref main -f skip_eligible=true
 
   recheck:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
