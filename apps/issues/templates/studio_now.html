@@ -10,7 +10,7 @@
 {% endcall %}
 {% if always_on.idle_warning %}<div class="card stack"><strong>Always on needs attention</strong><div class="small">{{ always_on.idle_warning }}</div></div>{% endif %}
 
-{% call ui.section("Google Cloud cost") %}
+<div id="cloud-costs">{% call ui.section("Google Cloud cost") %}
 {% set cost = costs.snapshot %}
 {% if cost %}<div class="card stack" aria-label="Google Cloud cost summary">
   <div class="row"><div class="grow"><strong>{{ cost.currency }} {{ cost.net_cost }}</strong> month to date</div>{{ ui.tag(cost.freshness|capitalize, "warn" if cost.freshness == "stale" else "ok") }}</div>
@@ -21,7 +21,7 @@
   <div class="small muted">Observed through {{ cost.observed_through or "unknown" }} / refreshed {{ cost.collected_at_iso }} / America/Phoenix. {{ cost.data_latency_label }}.</div>
   <form method="post" action="/apps/issues/now/costs/refresh"><button type="submit" class="quiet">Refresh costs</button> <span class="small muted">Available once an hour</span></form>
 </div>{% else %}<div class="card stack"><strong>Cost data unavailable</strong><div class="small muted">{{ (costs.latest_attempt or {}).message or "The read-only billing sources have not been collected yet." }}</div></div>{% endif %}
-{% endcall %}
+{% endcall %}</div>
 
 {% call ui.section("Build timeline") %}
 <div class="timeline" data-timeline data-source="/apps/issues/now/timeline">
