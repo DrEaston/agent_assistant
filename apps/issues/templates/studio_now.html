@@ -10,6 +10,19 @@
 {% endcall %}
 {% if always_on.idle_warning %}<div class="card stack"><strong>Always on needs attention</strong><div class="small">{{ always_on.idle_warning }}</div></div>{% endif %}
 
+{% call ui.section("Google Cloud cost") %}
+{% set cost = costs.snapshot %}
+{% if cost %}<div class="card stack" aria-label="Google Cloud cost summary">
+  <div class="row"><div class="grow"><strong>{{ cost.currency }} {{ cost.net_cost }}</strong> month to date</div>{{ ui.tag(cost.freshness|capitalize, "warn" if cost.freshness == "stale" else "ok") }}</div>
+  <div class="stat-grid"><div><span class="small muted">Estimated at current daily pace</span><br><strong>{% if cost.estimate is not none %}{{ cost.currency }} {{ cost.estimate }}{% else %}Not enough complete days{% endif %}</strong></div><div><span class="small muted">Budget</span><br><strong>{{ cost.currency }} {{ cost.budget.amount }}</strong></div><div><span class="small muted">Remaining</span><br><strong>{{ cost.currency }} {{ cost.budget.remaining }}</strong></div></div>
+  <div class="small">Gross {{ cost.currency }} {{ cost.gross_cost }} / credits {{ cost.currency }} {{ cost.credits }}</div>
+  {% if cost.services %}<div><strong>Leading services</strong><ul>{% for service in cost.services[:3] %}<li>{{ service.service }}: {{ cost.currency }} {{ service.net_cost }}</li>{% endfor %}</ul></div>{% endif %}
+  {% if cost.daily %}<details><summary>Daily costs</summary><table><thead><tr><th>Date</th><th>Net cost</th></tr></thead><tbody>{% for day in cost.daily %}<tr><td>{{ day.date }}{% if day.partial %} (partial){% endif %}</td><td>{{ cost.currency }} {{ day.net_cost }}</td></tr>{% endfor %}</tbody></table></details>{% endif %}
+  <div class="small muted">Observed through {{ cost.observed_through or "unknown" }} / refreshed {{ cost.collected_at_iso }} / America/Phoenix. {{ cost.data_latency_label }}.</div>
+  <form method="post" action="/apps/issues/now/costs/refresh"><button type="submit" class="quiet">Refresh costs</button> <span class="small muted">Available once an hour</span></form>
+</div>{% else %}<div class="card stack"><strong>Cost data unavailable</strong><div class="small muted">{{ (costs.latest_attempt or {}).message or "The read-only billing sources have not been collected yet." }}</div></div>{% endif %}
+{% endcall %}
+
 {% call ui.section("Build timeline") %}
 <div class="timeline" data-timeline data-source="/apps/issues/now/timeline">
   <div class="chips timeline-ranges" aria-label="Timeline range">

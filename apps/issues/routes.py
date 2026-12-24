@@ -59,6 +59,7 @@ def render(name, request, **context):
     context.setdefault("app", APP)
     context.setdefault("page_url", str(request.url.path))
     if name == "studio_now.html":
+        context.setdefault("costs", {"snapshot": None, "latest_attempt": None})
         always = context.get("always_on") or {}
         always.setdefault("claude_capacity", {"current": False,
                                                "minimum_reserve": always.get("claude_weekly_floor", 10)})
@@ -806,6 +807,12 @@ def tick(user_id):
     except Exception as exc:
         print(f"Warning: pull request state could not sync: {type(exc).__name__}")
 
+    try:
+        from core.cost_monitor import collect_if_due
+        collect_if_due(_state["db"], user_id)
+    except Exception as exc:
+        print(f"Warning: cloud cost snapshot could not refresh: {type(exc).__name__}")
+
     if not push_module.available() or not core_now.due_slot(time.time(), push_module.ZONE):
         return
     user = _state["db"].get_user_by_id(user_id)
@@ -829,10 +836,25 @@ def studio_now(request: Request):
     except Exception as exc:  # never hides the rest of Now
         print(f"Warning: the Now screen couldn't load regressions: {exc!r}")
         regressions = None
-    return render("studio_now.html", request, title="Now", now=now_list(request), builds_ready=not chat_builds.ready(),
+    from core.cost_monitor import CostStore
+    costs = CostStore(_state["db"]).view(user)
+    return render("studio_now.html", request, title="Now", now=now_list(request), costs=costs,
+                  builds_ready=not chat_builds.ready(),
                   always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
                   codex_slots=_codex_slots(builds, user),
                   lanes=_lanes_status(builds, user), incidents=_incidents(user))
+
+
+@router.post(NOW + "/costs/refresh")
+def refresh_cloud_costs(request: Request):
+    admin(request)
+    import time
+    from core.cost_monitor import CostCollector, CostStore
+    user = _user_id()
+    costs = CostStore(_state["db"])
+    if time.time() - costs.last_attempt_at(user) >= 3600:
+        CostCollector(costs).collect(user)
+    return RedirectResponse(NOW, status_code=303)
 
 
 def _triage_reports():
