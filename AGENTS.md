@@ -104,6 +104,12 @@ Curtis decides the switch; nothing is removed from project #20 and it stays the 
 
 ## Working habits (from Curtis)
 
+### Antigravity pull request attribution
+
+When Antigravity makes a change, use a branch beginning with `antigravity/` and include a standalone
+`Built by: Antigravity` line in the pull request body. These labels are attribution only; they do not change
+Antigravity's permissions, review requirements, merge gates, or any other rule in this file.
+
 - In GCP, `recipes-442702` has project number `406739570356`; a NOT_FOUND message using that number means the
   resource does not exist, not that gcloud selected the wrong project.
 - Provision new GCP secrets, buckets, and service accounts before a workflow references them. Keep protected
