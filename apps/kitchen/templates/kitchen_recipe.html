@@ -20,7 +20,26 @@
   {% call ui.banner("ok") %}Recipe restored. That's in the history too, so you can undo it.{% endcall %}
   {% endif %}
   {% for card in pending_cards %}
-  <div class="proposal-slot" data-proposal-card='{{ card|tojson }}'></div>
+  <div class="proposal-slot dieter-proposal" data-proposal-card='{{ card|tojson }}'>
+    <h4>{{ card.title }}</h4>
+    {% if card.reason %}<p class="p-reason">{{ card.reason }}</p>{% endif %}
+    {% for diff in card.diffs %}
+    <div class="p-label">{{ diff.label }}</div>
+    {% for line in diff.lines %}<div class="p-line p-{{ line.op }}">{% if line.op == "removed" %}− {% elif line.op == "added" %}+ {% endif %}{{ line.text }}</div>{% endfor %}
+    {% endfor %}
+    {% if card.note %}<p class="p-note">{{ card.note }}</p>{% endif %}
+    <div class="p-actions">
+      <form method="post" action="{{ card.save_url }}">
+        <input type="hidden" name="return_to" value="/apps/recipes/meals/{{ meal.id }}">
+        <button type="submit" class="p-save">Save change</button>
+      </form>
+      <form method="post" action="{{ card.discard_url }}">
+        <input type="hidden" name="return_to" value="/apps/recipes/meals/{{ meal.id }}">
+        <button type="submit">Discard</button>
+      </form>
+      <span class="p-note">Nothing is saved until you tap Save.</span>
+    </div>
+  </div>
   {% endfor %}
 
   {% if maintenance %}

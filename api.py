@@ -5046,19 +5046,25 @@ def dieter_chat_reply(message):
 
 # A Kitchen recipe change's review card (apps/kitchen/recipe_changes.py): Save / Discard, and Restore from history.
 @app.post("/apps/recipes/api/proposals/{proposal_id}/save")
-def kitchen_proposal_save(proposal_id: str):
+def kitchen_proposal_save(proposal_id: str, return_to: str = Form("")):
     try:
-        return {"card": kitchen_recipe_changes.save(db, proposal_id)}
+        card = kitchen_recipe_changes.save(db, proposal_id)
     except ToolError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if return_to == card.get("open_url"):
+        return RedirectResponse(url=return_to, status_code=303)
+    return {"card": card}
 
 
 @app.post("/apps/recipes/api/proposals/{proposal_id}/discard")
-def kitchen_proposal_discard(proposal_id: str):
+def kitchen_proposal_discard(proposal_id: str, return_to: str = Form("")):
     try:
-        return {"card": kitchen_recipe_changes.discard(db, proposal_id)}
+        card = kitchen_recipe_changes.discard(db, proposal_id)
     except ToolError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if return_to == card.get("open_url"):
+        return RedirectResponse(url=return_to, status_code=303)
+    return {"card": card}
 
 
 @app.post("/apps/recipes/meals/{meal_id}/history/{change_id}/restore")
