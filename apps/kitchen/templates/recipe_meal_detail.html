@@ -29,7 +29,7 @@
         <div class="recipe-detail-actions">
             {% if not meal.is_owner %}
                 <form method="post" action="/apps/recipes/meals/{{ meal.id }}/variations" class="inline-form">
-                    <button type="submit">Fork recipe — create your own editable version</button>
+                    <button type="submit">Make my copy</button>
                 </form>
             {% endif %}
                 <form method="post" action="/apps/recipes/meal-plan/meals/{{ meal.id }}/add" class="inline-form">

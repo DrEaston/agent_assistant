@@ -101,7 +101,7 @@ class PageTests(unittest.TestCase):
             pages["kitchen.home"].url({"evil": "1"})
         tool = open_page_tool([nav.PAGES, kitchen_nav.PAGES])
         self.assertEqual(tool.handler({"page": "kitchen.recipe", "params": {"recipe_id": 12}}),
-                         {"title": "Recipe", "link": "https://askdieter.ai/apps/recipes/meals/12"})
+                         {"title": "Recipe", "link": "https://deeter.ai/apps/recipes/meals/12"})
         with self.assertRaisesRegex(ToolError, "no page called"):
             tool.handler({"page": "trainer.week"})
         self.assertIn("thanksgiving.timeline", tool.schema()["description"])

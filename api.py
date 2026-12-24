@@ -295,6 +295,7 @@ MEMORY_TOOLS = memory_connector.tools()
 CHAT_UPDATE_TOOLS = memory_connector.update_tools()
 # Notifications (core/notify, docs/notifications_plan.md): everything waiting on him, from every app.
 from core.notify import routes as notify_routes, store as notify_store  # noqa: E402
+from core.public_url import public_base_url  # noqa: E402
 
 notify_routes.configure(db, is_admin=lambda request: current_user_is_admin(request))
 from core import errors as core_errors  # noqa: E402
@@ -5595,7 +5596,7 @@ def forgot_password_page(request: Request):
 def forgot_password_form(request: Request, email: str = Form(...)):
     fingerprint = kitchen_signup.KitchenSignup.client_fingerprint(kitchen_signup_client_ip(request))
     try:
-        password_reset_service().request(email, fingerprint, str(request.base_url))
+        password_reset_service().request(email, fingerprint, public_base_url())
     except ValueError as exc:
         if "Too many" in str(exc):
             return render_password_reset(request, "request", str(exc))
@@ -5867,7 +5868,7 @@ def kitchen_signup_form(request: Request, email: str = Form(...), display_name: 
     fingerprint = kitchen_signup.KitchenSignup.client_fingerprint(kitchen_signup_client_ip(request))
     try:
         signup_request_id = kitchen_signup_service().request(
-            email, display_name, hash_password(password), return_to, fingerprint, str(request.base_url)
+            email, display_name, hash_password(password), return_to, fingerprint, public_base_url()
         )
     except (ValueError, RuntimeError) as exc:
         return render_kitchen_signup(request, return_to, str(exc))
@@ -6019,7 +6020,7 @@ def admin_create_invitation(request: Request, app_name: str = Form(...), name: s
                             email: str = Form(...)):
     admin = require_admin(request)
     made = named_invitations.Invitations(db).create(app_name, email, name, admin["id"])
-    link = f"{str(request.base_url).rstrip('/')}/join/{made['token']}"
+    link = f"{public_base_url()}/join/{made['token']}"
     template = jinja_env.get_template("admin_members.html")
     return HTMLResponse(template.render(_members_template_context(request, link)))
 
@@ -6100,7 +6101,7 @@ def admin_send_password_reset(request: Request, user_id: int):
         raise HTTPException(status_code=404, detail="Member not found.")
     fingerprint = kitchen_signup.KitchenSignup.client_fingerprint(kitchen_signup_client_ip(request))
     try:
-        password_reset_service().request(member["email"], fingerprint, str(request.base_url))
+        password_reset_service().request(member["email"], fingerprint, public_base_url())
     except (ValueError, RuntimeError):
         return RedirectResponse(url=f"/admin/members#member-{user_id}", status_code=303)
     return RedirectResponse(url=f"/admin/members#member-{user_id}", status_code=303)
@@ -7620,7 +7621,7 @@ def public_recipe_manage_page(request: Request, meal_id: int, attribution: str =
         shares.enable(meal_id, attribution)
         state = shares.owner_state(meal_id)
     recovered_token = token or (state.token if state and state.active else "")
-    public_url = str(request.base_url).rstrip("/") + f"/recipes/shared/{recovered_token}" if recovered_token else ""
+    public_url = public_base_url() + f"/recipes/shared/{recovered_token}" if recovered_token else ""
     return kitchen_pages.public_recipe_manage_page(
         meal=meal, preview=preview, active_snapshot=shares.active_snapshot(meal_id),
         public_url=public_url, attribution=attribution, share_state=state,

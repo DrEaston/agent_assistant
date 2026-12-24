@@ -160,12 +160,14 @@ class Database:
                 owner_user_id INTEGER NOT NULL,
                 shared_with_user_id INTEGER NOT NULL,
                 permission TEXT DEFAULT 'view',
+                share_source TEXT DEFAULT 'direct',
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(recipe_kind, recipe_id, shared_with_user_id),
                 FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
                 FOREIGN KEY (shared_with_user_id) REFERENCES users(id) ON DELETE CASCADE
             )
         """)
+        self._ensure_column(cursor, "recipe_shares", "share_source", "TEXT DEFAULT 'direct'")
 
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS recipe_favorites (
@@ -1316,32 +1318,41 @@ class Database:
         """Share the legacy household library, excluding app-scoped Kitchen pilot accounts."""
         self.connect()
         cursor = self.conn.cursor()
+        has_memberships = cursor.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_memberships'"
+        ).fetchone()
+        membership_filter = "" if not has_memberships else """
+              AND NOT EXISTS (
+                SELECT 1 FROM app_memberships
+                WHERE app_memberships.user_id = users.id AND app_memberships.app = 'kitchen'
+              )"""
         cursor.execute(
-            """
+            f"""
             INSERT OR IGNORE INTO recipe_shares
-                (recipe_kind, recipe_id, owner_user_id, shared_with_user_id, permission)
-            SELECT 'meal', recipe_complete_meals.id, recipe_complete_meals.user_id, users.id, 'view'
+                (recipe_kind, recipe_id, owner_user_id, shared_with_user_id, permission, share_source)
+            SELECT 'meal', recipe_complete_meals.id, recipe_complete_meals.user_id, users.id, 'view', 'household'
             FROM recipe_complete_meals
             JOIN users ON users.id != recipe_complete_meals.user_id
             WHERE recipe_complete_meals.user_id IS NOT NULL
+            {membership_filter}
             """
         )
         cursor.execute(
-            """
+            f"""
             INSERT OR IGNORE INTO recipe_shares
-                (recipe_kind, recipe_id, owner_user_id, shared_with_user_id, permission)
-            SELECT 'component', recipe_components.id, recipe_components.user_id, users.id, 'view'
+                (recipe_kind, recipe_id, owner_user_id, shared_with_user_id, permission, share_source)
+            SELECT 'component', recipe_components.id, recipe_components.user_id, users.id, 'view', 'household'
             FROM recipe_components
             JOIN users ON users.id != recipe_components.user_id
             WHERE recipe_components.user_id IS NOT NULL
+            {membership_filter}
             """
         )
-        if cursor.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_memberships'"
-        ).fetchone():
+        if has_memberships:
             cursor.execute(
                 """DELETE FROM recipe_shares
-                   WHERE shared_with_user_id IN (
+                   WHERE share_source = 'household'
+                     AND shared_with_user_id IN (
                      SELECT user_id FROM app_memberships WHERE app = 'kitchen'
                    )"""
             )

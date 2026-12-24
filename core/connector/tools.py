@@ -27,7 +27,7 @@ def site_url(path):
         return path
     if not path.startswith("/"):
         path = "/" + path if path else ""
-    return (os.getenv("DIETER_PUBLIC_URL") or "https://askdieter.ai").rstrip("/") + path
+    return (os.getenv("DIETER_PUBLIC_URL") or "https://deeter.ai").rstrip("/") + path
 
 
 def text_list(value, what, limit=100):
