@@ -2776,7 +2776,8 @@ class Builds:
 
     def _recent_empty(self, column, value):
         return self._conn().execute(f"SELECT count(*) AS n FROM dieter_chat_builds WHERE {column} = ? AND outcome != '' "
-                                    "AND updated_at > ?", (int(value), time.time() - 3600)).fetchone()["n"]
+                                    "AND outcome != 'checked' AND updated_at > ?",
+                                    (int(value), time.time() - 3600)).fetchone()["n"]
 
     def _recent_without_work(self, project_id):
         """Picker runs on this project that finished in the last hour with no branch or pull request (Studio #211).
@@ -2803,7 +2804,8 @@ class Builds:
         empty = ", ".join("?" for _ in EMPTY_OUTCOMES)
         return self._conn().execute(
             f"SELECT count(*) AS n FROM dieter_chat_builds WHERE report_id = ? AND created_at > ? "
-            "AND plan_limit = 0 AND (status IN ('failed', 'stopped') OR nothing_built = 1 "
+            "AND plan_limit = 0 AND outcome != 'checked' "
+            "AND (status IN ('failed', 'stopped') OR nothing_built = 1 "
             f"OR outcome IN ({empty}) OR (status = 'replied' AND COALESCE(github_pr_state, '') != 'merged' "
             "AND COALESCE(github_merge_sha, '') = ''))",
             (int(report_id), time.time() - 86400, *EMPTY_OUTCOMES)).fetchone()["n"]
@@ -2845,7 +2847,7 @@ class Builds:
 
         if self.failed_twice(report_id=report_id):
             return "its last two builds failed; it waits until you look at it"
-        if self._count("report_id = ?", (int(report_id),)) >= REPORT_MAX_PER_DAY:
+        if self._count("report_id = ? AND outcome != 'checked'", (int(report_id),)) >= REPORT_MAX_PER_DAY:
             return f"built {REPORT_MAX_PER_DAY} times today; it reached the hard safety ceiling until tomorrow"
         if self._report_non_progress_count(report_id) >= REPORT_PER_DAY:
             return f"had {REPORT_PER_DAY} non-progress builds today; it waits until tomorrow"
