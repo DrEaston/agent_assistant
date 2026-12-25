@@ -7420,7 +7420,7 @@ def kitchen_library_page(request: Request):
     bakes = BakePosts(db, cookbook, media_connector.store())
     for meal in meals:
         lineage = cookbook.lineage("meal", meal["id"], request.state.current_user["id"])
-        meal["source_label"] = (lineage or {}).get("parent_owner_name") or "Unknown"
+        meal["source_label"] = (lineage or {}).get("parent_owner_name") or meal.get("source_attribution") or "Unknown"
         try:
             bake_header = bakes.header_for_user("meal", meal["id"], request.state.current_user["id"])
         except BakeError:
@@ -7997,6 +7997,8 @@ def save_recipe_meal_details_form(
     title: str = Form(...),
     ingredients_text: str = Form(...),
     instructions_text: str = Form(...),
+    source_attribution: str = Form(""),
+    source_url: str = Form(""),
 ):
     """Save a complete owner-controlled recipe edit from the desktop details page."""
     meal = dict_from_row(db.get_recipe_complete_meal(meal_id))
@@ -8024,6 +8026,14 @@ def save_recipe_meal_details_form(
             "meal", meal_id, "Manual recipe edit.", "Recipe edited on the details page.",
             changed_fields, before, after, "manual-edit",
         )
+    clean_attr = " ".join(str(source_attribution or "").split())[:160]
+    raw_url = str(source_url or "").strip()[:500]
+    clean_url = raw_url if raw_url.lower().startswith(("http://", "https://")) and " " not in raw_url else ""
+    if (clean_attr != (meal.get("source_attribution") or "")
+            or clean_url != (meal.get("source_url") or "")):
+        saved_attr = db.update_recipe_complete_meal_attribution(meal_id, clean_attr, clean_url)
+        if not saved_attr:
+            raise HTTPException(status_code=403, detail="Only the recipe owner can edit this recipe")
     return RedirectResponse(url=f"/apps/recipes/meals/{meal_id}", status_code=303)
 
 
@@ -8516,6 +8526,7 @@ async def upload_recipe_images_form(
     action_id: int = Form(...),
     files: List[UploadFile] = File(...),
     import_mode: str = Form("single"),
+    source_attribution: str = Form(""),
 ):
     """Upload recipe image/PDF files to the recipe app import queue.
 
@@ -8582,6 +8593,7 @@ async def upload_recipe_images_form(
                 action_id,
                 Path(original_name).stem or f"PDF recipe {group_count}",
                 layout="pdf",
+                source_attribution=source_attribution,
             )
             stored_name = f"{uuid.uuid4().hex}.pdf"
             destination = recipe_uploads_dir / stored_name
@@ -8648,19 +8660,26 @@ async def upload_recipe_images_form(
                     project_id,
                     action_id,
                     f"Recipe pair {group_count}",
+                    source_attribution=source_attribution,
                 )
                 side = "front"
         elif import_mode == "pages":
             if pages_group_id is None:
                 group_count += 1
-                pages_group_id = db.create_recipe_image_group(project_id, action_id, recipe_label, layout="pages")
+                pages_group_id = db.create_recipe_image_group(
+                    project_id, action_id, recipe_label, layout="pages",
+                    source_attribution=source_attribution,
+                )
                 side = "front"
             else:
                 side = "extra"
             image_group_id = pages_group_id
         else:
             group_count += 1
-            image_group_id = db.create_recipe_image_group(project_id, action_id, recipe_label, layout="single")
+            image_group_id = db.create_recipe_image_group(
+                project_id, action_id, recipe_label, layout="single",
+                source_attribution=source_attribution,
+            )
             side = "front"
 
         stored_name = f"{uuid.uuid4().hex}{extension}"

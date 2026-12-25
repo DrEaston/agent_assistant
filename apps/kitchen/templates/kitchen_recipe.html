@@ -6,6 +6,9 @@
 {{ ui.page_header(title, crumbs=(("Kitchen", "/apps/recipes"), ("Recipes", "/apps/recipes/library")), sub=(steps|length ~ " steps") if steps else None, wide=True) }}
 <main class="wrap wide">
   <div class="recipe-hero{% if not image_url %} recipe-card-placeholder{% endif %}">{% if image_url %}<img src="{{ image_url }}" alt="{{ image_alt }}" decoding="async">{% endif %}</div>
+  {% if meal.source_attribution or meal.source_url %}
+  <p class="small muted gap-above">Source: {% if meal.source_url %}<a href="{{ meal.source_url }}" target="_blank" rel="noopener noreferrer">{{ meal.source_attribution or meal.source_url }}</a>{% else %}{{ meal.source_attribution }}{% endif %}</p>
+  {% endif %}
   {% if quick_stats %}
   <dl class="recipe-quick-stats" aria-label="Recipe quick stats">
     {% for stat in quick_stats %}<div><dt>{{ stat.label }}</dt><dd>{{ stat.value }}</dd></div>{% endfor %}
@@ -47,7 +50,7 @@
   <section class="card gap-above" aria-labelledby="recipe-maintenance-title">
     <h2 id="recipe-maintenance-title">Recipe stewardship</h2>
     <p><strong>{% if maintenance.status == "maintained" %}Maintained by {{ maintenance.maintainer_name }}{% else %}Unclaimed recipe{% endif %}</strong></p>
-    <p class="small muted">Source: {% if lineage %}Adapted from {{ lineage.parent_owner_name or "another cook" }}{% else %}Unknown{% endif %}. Maintenance does not change source credit, access, or sharing.</p>
+    <p class="small muted">Source: {% if lineage %}Adapted from {{ lineage.parent_owner_name or "another cook" }}{% elif meal.source_attribution %}{{ meal.source_attribution }}{% else %}Unknown{% endif %}. Maintenance does not change source credit, access, or sharing.</p>
     {% if maintenance_error %}{% call ui.banner("bad") %}{{ maintenance_error }}{% endcall %}{% endif %}
     {% if maintenance_done %}{% call ui.banner("ok") %}{{ maintenance_done }}{% endcall %}{% endif %}
     {% if maintenance.can_claim %}

@@ -42,6 +42,10 @@
                 <label for="files">Images or PDFs</label>
                 <input type="file" id="files" name="files" accept="image/*,.heic,.heif,application/pdf,.pdf" multiple required>
             </div>
+            <div class="form-group">
+                <label for="source_attribution">Recipe source / credit (optional)</label>
+                <input type="text" id="source_attribution" name="source_attribution" maxlength="160" placeholder="e.g. NYT Cooking, King Arthur Baking, or Grandma's card — leave blank to auto-detect">
+            </div>
             <button type="submit">Upload Recipes</button>
         </form>
     </div>
