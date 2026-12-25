@@ -89,7 +89,7 @@ class APITieringAndQuotasTests(unittest.TestCase):
             ai_usage.check("o1", feature_key="recipe_ocr")
             ai_usage.record("openai", "gpt-5.4-mini", 1000, 300)
             ai_usage.check("c1", feature_key="kitchen_chat")
-            ai_usage.record("anthropic", "claude-haiku-4-5", 1000, 200)
+            ai_usage.record("anthropic", "claude-haiku-5-5", 1000, 200)
             ai_usage.check("d1", feature_key="deep_chat")
             ai_usage.record("anthropic", "claude-sonnet-5-5", 1000, 200)
         finally:
@@ -100,7 +100,7 @@ class APITieringAndQuotasTests(unittest.TestCase):
         by_key = {r[0]: (r[1], r[2]) for r in rows}
         self.assertEqual((10_000, 3_000), by_key["v1"])
         self.assertEqual((30_000, 850), by_key["o1"])
-        self.assertEqual((50_000, 1_600), by_key["c1"])
+        self.assertEqual((50_000, 200), by_key["c1"])
         self.assertEqual((200_000, 6_000), by_key["d1"])
 
     def test_multi_round_tool_turn_consumes_one_credit_and_sums_tokens(self):
@@ -112,14 +112,14 @@ class APITieringAndQuotasTests(unittest.TestCase):
             SimpleNamespace(stop_reason="end_turn", content=[text_block],
                             usage=SimpleNamespace(input_tokens=600, output_tokens=150)),
         ]
-        seen_models = []
+        seen_calls = []
 
         class FakeMessages:
             def create(self, **kwargs):
-                seen_models.append(kwargs["model"])
+                seen_calls.append(kwargs)
                 return responses.pop(0)
 
-        fake_client = SimpleNamespace(beta=SimpleNamespace(messages=FakeMessages()))
+        fake_client = SimpleNamespace(messages=FakeMessages(), beta=SimpleNamespace(messages=FakeMessages()))
         token = set_current_user_id(self.cook)
         try:
             with patch.object(claude_agent, "_anthropic", return_value=fake_client):
@@ -131,13 +131,54 @@ class APITieringAndQuotasTests(unittest.TestCase):
             reset_current_user_id(token)
 
         self.assertEqual("All done.", reply)
-        self.assertEqual(["claude-haiku-4-5", "claude-haiku-4-5"], seen_models)
+        self.assertEqual(["claude-haiku-5-5", "claude-haiku-5-5"], [c["model"] for c in seen_calls])
         self.assertEqual(1, ai_usage.status(self.cook)["daily"]["used"])
         row = self.db.connect().execute(
             "SELECT calls, input_tokens, output_tokens FROM ai_daily_usage WHERE user_id=?",
             (self.cook,),
         ).fetchone()
         self.assertEqual((1, 1100, 250), tuple(row))
+
+    def test_claude_create_parameters_match_model_capabilities(self):
+        plain_calls, beta_calls = [], []
+
+        class PlainMessages:
+            def create(self, **kwargs):
+                plain_calls.append(kwargs)
+                return SimpleNamespace(stop_reason="end_turn", content=[], usage=None)
+
+        class BetaMessages:
+            def create(self, **kwargs):
+                beta_calls.append(kwargs)
+                return SimpleNamespace(stop_reason="end_turn", content=[], usage=None)
+
+        fake_client = SimpleNamespace(messages=PlainMessages(), beta=SimpleNamespace(messages=BetaMessages()))
+        token = set_current_user_id(self.owner)
+        try:
+            with patch.object(claude_agent, "_anthropic", return_value=fake_client):
+                claude_agent.create("sys", [{"role": "user", "content": "hi"}], [], model="claude-haiku-5-5")
+                claude_agent.create("sys", [{"role": "user", "content": "hi"}], [], model="claude-haiku-4-5")
+                claude_agent.create("sys", [{"role": "user", "content": "hi"}], [], model="claude-sonnet-5-5")
+        finally:
+            reset_current_user_id(token)
+
+        # Haiku 5.5: standard messages.create, keeps output_config.effort, no server-side fallback beta.
+        self.assertEqual(2, len(plain_calls))
+        self.assertEqual("claude-haiku-5-5", plain_calls[0]["model"])
+        self.assertEqual({"effort": "low"}, plain_calls[0]["output_config"])
+        self.assertNotIn("fallbacks", plain_calls[0])
+        self.assertNotIn("betas", plain_calls[0])
+
+        # Haiku 4.5: standard messages.create, omits output_config (4.5 rejects effort with HTTP 400).
+        self.assertEqual("claude-haiku-4-5", plain_calls[1]["model"])
+        self.assertNotIn("output_config", plain_calls[1])
+        self.assertNotIn("fallbacks", plain_calls[1])
+
+        # Sonnet 5.5: beta.messages.create with effort + server-side fallback.
+        self.assertEqual(1, len(beta_calls))
+        self.assertEqual("claude-sonnet-5-5", beta_calls[0]["model"])
+        self.assertEqual({"effort": "low"}, beta_calls[0]["output_config"])
+        self.assertEqual("default", beta_calls[0]["fallbacks"])
 
     def test_kitchen_dock_uses_haiku_by_default_and_deep_help_uses_scoped_sonnet(self):
         client = self._client_for(self.cook)
@@ -167,8 +208,8 @@ class APITieringAndQuotasTests(unittest.TestCase):
 
         self.assertEqual(200, res_everyday.status_code)
         self.assertEqual("everyday", res_everyday.json()["tier"])
-        self.assertEqual("claude-haiku-4-5", res_everyday.json()["model"])
-        self.assertEqual("claude-haiku-4-5", calls[0][1]["model"])
+        self.assertEqual("claude-haiku-5-5", res_everyday.json()["model"])
+        self.assertEqual("claude-haiku-5-5", calls[0][1]["model"])
         self.assertEqual("kitchen_chat", calls[0][1]["feature_key"])
 
         self.assertEqual(200, res_deep.status_code)
@@ -187,7 +228,7 @@ class APITieringAndQuotasTests(unittest.TestCase):
                 ai_usage.check("deep-4", feature_key="deep_chat")
             # Everyday Kitchen chat is still allowed!
             ai_usage.check("everyday-after-deep", feature_key="kitchen_chat")
-            ai_usage.record("anthropic", "claude-haiku-4-5", 200, 50)
+            ai_usage.record("anthropic", "claude-haiku-5-5", 200, 50)
         finally:
             reset_current_user_id(token)
         st = ai_usage.status(self.cook)
@@ -276,8 +317,8 @@ class APITieringAndQuotasTests(unittest.TestCase):
 
         self.assertEqual(200, res_everyday.status_code)
         self.assertEqual("everyday", res_everyday.json()["tier"])
-        self.assertEqual("claude-haiku-4-5", res_everyday.json()["model_id"])
-        self.assertEqual("claude-haiku-4-5", calls[0][1]["model"])
+        self.assertEqual("claude-haiku-5-5", res_everyday.json()["model_id"])
+        self.assertEqual("claude-haiku-5-5", calls[0][1]["model"])
 
         self.assertEqual(200, res_deep.status_code)
         self.assertEqual("deep", res_deep.json()["tier"])
