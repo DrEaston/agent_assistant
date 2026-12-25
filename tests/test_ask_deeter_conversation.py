@@ -307,6 +307,61 @@ class AskDeeterConversationTests(unittest.TestCase):
                                  json={"provider": "included", "model": "gpt-6-luna"})
             self.assertEqual(409, forged.status_code)
 
+    def test_new_eligible_thread_defaults_to_available_included_route(self):
+        class Pilot:
+            available = True
+
+            def answer(self, user_id, thread, history):
+                return {"text": "Included answer", "provider": "included", "model": "gpt-6-luna"}
+
+        client = self.browser()
+        with mock.patch.object(routes, "_ask_included", Pilot()):
+            kitchen = self.new_thread(client, "kitchen")
+            created = client.get(f"/ask/api/threads/{kitchen}").json()["thread"]
+            self.assertEqual(("included", "gpt-6-luna"), (created["provider"], created["model"]))
+            studio = self.new_thread(client, "studio")
+            general = client.get(f"/ask/api/threads/{studio}").json()["thread"]
+            self.assertEqual(("", ""), (general["provider"], general["model"]))
+
+    def test_existing_thread_keeps_route_and_included_context_is_scope_bound(self):
+        calls = []
+
+        class Pilot:
+            available = True
+
+            def answer(self, user_id, thread, history):
+                calls.append(history)
+                return {"text": "Included answer", "provider": "included", "model": "gpt-6-luna"}
+
+        client = self.browser()
+        with mock.patch.object(routes, "_ask_included", Pilot()), \
+             mock.patch.object(routes, "_ask_page_context", return_value="Authorized recipe") as context:
+            kitchen = client.post("/ask/api/threads", json={
+                "source": "kitchen", "source_path": "/apps/recipes/meals/12"
+            }).json()["id"]
+            sent = client.post(f"/ask/api/threads/{kitchen}/send", json={"text": "How long?"})
+            self.assertEqual(200, sent.status_code, sent.text)
+            self.assertIn("Authorized recipe", calls[0][0]["text"])
+            context.assert_called_once()
+
+            forged = client.post("/ask/api/threads", json={
+                "source": "kitchen", "source_path": "/apps/issues/381"
+            }).json()["id"]
+            self.assertEqual(200, client.post(
+                f"/ask/api/threads/{forged}/send", json={"text": "What is here?"}
+            ).status_code)
+            self.assertEqual("user", calls[1][0]["role"])
+            self.assertEqual(1, context.call_count)
+
+        token = set_current_user_id(self.users[0])
+        try:
+            old = ThreadStore(self.db).create("kitchen.assistance", "kitchen", "/apps/recipes", "fake", "fake-1")
+        finally:
+            reset_current_user_id(token)
+        with mock.patch.object(routes, "_ask_included", Pilot()):
+            unchanged = client.get(f"/ask/api/threads/{old['id']}").json()["thread"]
+        self.assertEqual(("fake", "fake-1"), (unchanged["provider"], unchanged["model"]))
+
     def test_existing_included_thread_is_refused_before_provider_call(self):
         client = self.browser()
         thread_id = self.new_thread(client, "kitchen")
