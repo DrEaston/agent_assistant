@@ -94,6 +94,13 @@ class ChatPageTests(unittest.TestCase):
         self.assertNotIn('data-app="music"', page)
         self.assertIn('href="/apps/issues" data-app="issues"', page)  # Studio is in it instead
 
+    def test_streaming_only_follows_when_the_reader_is_near_the_bottom(self):
+        page = self.browser(0).get("/ask").text
+        self.assertIn("function nearPageBottom()", page)
+        self.assertIn("const follow = nearPageBottom();", page)
+        self.assertIn('if (follow) waiting.scrollIntoView({block: "end"});', page)
+        self.assertIn('if (!matchMedia("(pointer: coarse), (max-width: 899px)").matches) input.focus();', page)
+
     def test_resending_a_message_never_answers_it_twice(self):
         me = self.browser(0)
         chat_id = self.new_chat(me)
