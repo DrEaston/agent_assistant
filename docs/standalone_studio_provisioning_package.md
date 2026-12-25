@@ -41,7 +41,7 @@ The apply is rejected if its plan contains anything outside this list or more th
 | 1 | Ingress firewall rule | TCP 443 from the internet to the reverse proxy only |
 | 1 | Operator ingress rule | TCP 22 only from Google's IAP TCP-forwarding range `35.235.240.0/20`; never public SSH |
 | 1 | Backup bucket | At most 5 GiB, uniform access, versioning/retention fixed to the pilot record |
-| 1 | Log sink and bucket | Pilot-only, less than 1 GiB target, redaction and retention configured |
+| 1 | Audit sink and bucket | Pilot-only, 256 MiB enforced upload ceiling, redaction and retention configured; no public-request logs enter cloud logging |
 | 2 | Service identities | One backup/audit writer and one teardown verifier; no broad project role |
 | 4 | Monitoring alerts | Unexpected inventory, forecast above $20, admission stop, and service/backup failure |
 
@@ -68,7 +68,11 @@ Human operator access is fixed to IAP TCP forwarding to TCP 22 with OS Login. Th
 phishing-resistant MFA identity and a session no longer than 30 minutes. The firewall admits TCP 22 only from
 `35.235.240.0/20`; port 22 is denied from every other source and the VM has no reusable SSH key in project or
 instance metadata. The operator receives `iap.tunnelInstances.accessViaIAP`, `compute.instances.get`,
-`compute.instances.use`, `compute.projects.get`, and OS Login's `compute.osLogin` permissions only. Root elevation is
+`compute.instances.use`, `compute.projects.get`, and OS Login's `compute.osLogin` permissions for host access. On the
+backup/audit-writer service account, the same identity receives only `iam.serviceAccounts.getAccessToken` (the
+permission behind Service Account Token Creator), so it can mint the specified 15-minute token but cannot change the
+service account, its policy, or its keys. That binding is recorded before apply and is removed at admission stop,
+emergency stop, or teardown; a policy read-back must prove removal before the pilot can close. Root elevation is
 through one reviewed sudo command allowlist for install, backup/restore, recovery, evidence export, and teardown; it
 does not grant a general root shell. Recovery uses the same IAP/OS Login path with a separately named incident owner,
 not a serial console, public SSH, shared key, or pilot-owner session.
@@ -80,11 +84,21 @@ not a serial console, public SSH, shared key, or pilot-owner session.
 | Runner OS user | Read the one registered disposable checkout and its job worktrees | Cloud API, Studio database, sibling paths, inbound port, unrestricted egress |
 | Backup/audit writer | Create encrypted objects in the named backup and log buckets using a 15-minute impersonated token | Read/list/overwrite/delete objects, IAM, production resources |
 | Teardown verifier | List inventory, quotas, alerts, IAM bindings, and billing attachment | Create/update/delete resources |
-| Named operator | IAP/OS Login and the reviewed sudo command allowlist for installation, recovery, export, and teardown | Public SSH, serial console, shared key/login, application owner session, silent scope expansion |
-| Restore operator | The named operator receives a conditional 15-minute `objects.get` grant for one recorded object generation | List the bucket, read another generation, keep the grant, or write/delete objects |
+| Named operator | IAP/OS Login, `iam.serviceAccounts.getAccessToken` on only the backup/audit writer, and the reviewed sudo command allowlist for installation, recovery, export, and teardown | Service-account policy/key changes, public SSH, serial console, shared key/login, application owner session, silent scope expansion |
+| Restore grant administrator | The separately named incident owner may only get/set the backup bucket IAM policy, using its generation-match precondition, to add and remove the exact restore binding | Read objects, alter retention, grant any other principal or permission, or leave the restore binding in place |
+| Restore operator | The named operator receives a conditional 15-minute `storage.objects.get` grant for one recorded object generation | List the bucket, read another generation, keep the grant, or write/delete objects |
 
 Every grant is created explicitly. Primitive project-wide Owner, Editor, and Viewer roles are forbidden. The
 reviewer must compare the planned IAM bindings with this table and record every underlying permission.
+
+Restore authority has a fail-closed grant and revocation path. The incident owner reads and records the backup
+bucket's policy and generation, adds only the conditional `storage.objects.get` binding for the named operator and
+one object generation with a 15-minute expiry, and records the new policy generation. After the stream finishes—or
+on any error—the incident owner removes that exact binding with a generation-match precondition. The services stay
+stopped until a policy read-back proves the binding absent. A changed generation, unavailable incident owner,
+failed removal, or broader effective permission is a blocker that activates emergency stop; it never authorizes a
+retry with project Owner, Editor, Storage Admin, a service-account key, or a persistent grant. The independent review
+must expand the incident owner's bucket-policy permissions as well as the operator's token-creation permission.
 
 ## Network and process boundary
 
@@ -125,6 +139,24 @@ IAP operator traffic and the two bucket uploads are separately allowlisted and c
 plan and verification evidence must show both byte ceilings and a worst-case transfer calculation within the $25
 ceiling; inability to enforce either counter is a no-go.
 
+### Public-request logging ceiling
+
+Public traffic cannot create an unbounded cloud-log charge. Firewall logging is disabled on the public TCP 443 rule,
+the reverse proxy does not emit per-request access logs, and rejected packets are not copied to a cloud log sink.
+Security events use fixed-size local counters rather than one event per request. The application, reverse proxy,
+system journal, and security-event files share a boot-persistent 64 MiB local quota with rotation and no remote
+forwarder. Reaching 48 MiB disables admission; reaching 64 MiB installs a higher-priority host rule that drops new
+and established public TCP 443 traffic before the reverse proxy and application, while leaving IAP recovery access.
+A missing, stale, unreadable, reset, or over-limit log counter leaves public TCP 443 disabled at boot.
+
+Only closed audit segments—not firewall, proxy, application-request, or system logs—may enter the pilot audit
+bucket. The one-shot uploader has a separate boot-persistent 256 MiB cumulative counter, refuses the next object
+that would exceed it, and triggers admission stop. A missing or invalid upload counter prevents token minting. Thus
+continuous or distributed requests can consume at most 1 GiB of response traffic, 64 MiB of local logs, and zero
+request-generated cloud-log ingestion; audit uploads can consume at most 256 MiB. The saved plan must price those
+maxima plus the separately capped backup traffic and fixed resources at worst published regional rates. If their
+sum, including billing-reporting delay through automatic stop, is not at or below $25, the apply is no-go.
+
 ## Data flow and storage
 
 ```text
@@ -144,11 +176,13 @@ locally until its exact object generation and SHA-256 digest are verified; an up
 admission rather than dropping audit history.
 
 Restore is a recorded, operator-only recovery action while Studio and the runner are stopped. For one explicitly
-named backup generation, the operator receives a conditional grant that permits `objects.get` on that generation for
+named backup generation, the incident owner uses the generation-matched procedure above to give the operator a
+conditional grant that permits `storage.objects.get` on that generation for
 at most 15 minutes. The encrypted object is streamed into the reviewed restore command, scanned,
-restored to a new file, and the credential and temporary input are erased before services restart. The independent
-review must expand and compare the writer, restore, IAP, OS Login, and verifier permissions; any persistent key or VM
-cloud credential is a blocker.
+restored to a new file, and the credential and temporary input are erased before services restart. Services remain
+stopped until the incident owner removes the grant and a policy read-back proves it absent. The independent review
+must expand and compare the writer, restore, restore-administrator, token-creation, IAP, OS Login, and verifier
+permissions; any persistent key or VM cloud credential is a blocker.
 
 The SQLite database, audit export, logs, and backups contain only the pilot workspace. The repository contains no
 personal or production data. Secret verifiers are injected during installation, never committed or written to the
@@ -165,8 +199,9 @@ reviewer checks that plan against this document and records:
 2. The full IAM permission expansion and effective firewall routes, with no default or inherited production access.
 3. No secret values, personal names, production identifiers, or credentials in source, state, plan, or logs.
 4. A destroy preview that removes every listed resource after evidence export and the approved retention window.
-5. The 1 GiB public-response ceiling, 1 GiB combined upload ceiling, and worst plausible cost during
-   billing-reporting delay remain within $25 even if the HTTPS endpoint is continuously attacked.
+5. The 1 GiB public-response ceiling, 1 GiB combined operator/backup ceiling, 64 MiB local-log ceiling, 256 MiB audit
+   upload ceiling, zero public-request cloud-log ingestion, and worst plausible cost during billing-reporting delay
+   remain within $25 even if the HTTPS endpoint is continuously attacked.
 
 State and plan artifacts are private operational evidence and must never be committed to this public repository. An
 apply is permitted only for the reviewed digests. Drift, a changed commit, a changed plan digest, or a missing field

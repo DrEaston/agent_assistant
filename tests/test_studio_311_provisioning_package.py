@@ -80,11 +80,37 @@ class Studio311ProvisioningPackageTests(unittest.TestCase):
             "session no longer than 30 minutes",
             "maximum 15-minute lifetime",
             "root-readable anonymous pipe",
-            "conditional 15-minute `objects.get` grant",
+            "conditional 15-minute `storage.objects.get` grant",
             "append-only, hash-chained audit spool",
             "1 gib of cumulative non-iap internet response bytes",
             "missing, stale, unreadable, or reset counter leaves tcp 443 disabled",
             "even if the https endpoint is continuously attacked",
+        ):
+            with self.subTest(control=control):
+                self.assertIn(control, self.text)
+
+    def test_package_closes_writer_and_restore_authority_gap(self):
+        for control in (
+            "`iam.serviceaccounts.getaccesstoken`",
+            "removed at admission stop, emergency stop, or teardown",
+            "restore grant administrator",
+            "generation-match precondition",
+            "policy read-back proves the binding absent",
+            "failed removal",
+            "never authorizes a retry with project owner, editor, storage admin",
+        ):
+            with self.subTest(control=control):
+                self.assertIn(control, self.text)
+
+    def test_package_fail_closes_public_request_log_cost(self):
+        for control in (
+            "firewall logging is disabled on the public tcp 443 rule",
+            "does not emit per-request access logs",
+            "boot-persistent 64 mib local quota",
+            "drops new and established public tcp 443 traffic before the reverse proxy",
+            "256 mib cumulative counter",
+            "zero request-generated cloud-log ingestion",
+            "including billing-reporting delay through automatic stop",
         ):
             with self.subTest(control=control):
                 self.assertIn(control, self.text)
