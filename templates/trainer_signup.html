@@ -4,11 +4,11 @@
 {% block content %}
 {{ ui.page_header("Sign up for Trainer", sub="Create your free Trainer account in under a minute.") }}
 <main class="wrap wide"><section class="section auth-panel">
-  <p class="section-subtitle">Analyze every stride, threshold pace, and weekly speed load. After verifying your email, choose <strong>COROS</strong> (direct watch sync + Ask Deeter AI) or <strong>Strava</strong> (full deterministic speed analytics, no AI per Strava's terms).</p>
+  <p class="section-subtitle">Analyze every stride, threshold pace, and weekly speed load straight from your <strong>COROS</strong> watch, with full pace analytics and Ask Deeter AI included.</p>
   {% if error %}<p class="banner warn" role="alert">{{ error }}</p>{% endif %}
   {% if sent %}
     <h2>Check your email</h2>
-    <p>We sent a verification link to your inbox. Tap it within 30 minutes to open Trainer and pick COROS or Strava.</p>
+    <p>We sent a verification link to your inbox. Tap it within 30 minutes to open Trainer and connect your COROS watch.</p>
     <p><a href="/trainer">Back to Deeter Trainer</a></p>
   {% else %}
   <form method="post" action="/trainer/signup" class="stack" id="trainer-signup-form">

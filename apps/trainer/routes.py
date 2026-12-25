@@ -477,9 +477,11 @@ def welcome_page(error: str = ""):
     strava_connected = bool(profile and dict(profile).get("strava_refresh_token"))
     consent = onboarding.Onboarding(_state["db"]).get(uid)
     ai_access = source_policy.trainer_ai_access(_state["db"], uid)
+    strava_signup_enabled = (os.getenv("TRAINER_STRAVA_SIGNUP_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"})
     return render("trainer_welcome.html", title="Welcome", current=BASE, page_url=BASE + "/welcome",
                   coros_status=status, strava_connected=strava_connected, consent=consent,
                   consent_error=error, trainer_ai_access=ai_access,
+                  strava_signup_enabled=strava_signup_enabled,
                   default_daily=ai_usage.DEFAULT_DAILY_LIMIT, default_monthly=ai_usage.DEFAULT_MONTHLY_LIMIT,
                   privacy_version=onboarding.PRIVACY_VERSION, terms_version=onboarding.TERMS_VERSION)
 

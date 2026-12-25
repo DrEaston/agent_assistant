@@ -73,7 +73,7 @@ class TrainerResendDelivery:
             "to": [email],
             "subject": "Verify your Deeter Trainer email",
             "html": (
-                "<p>Confirm your email to open your Deeter Trainer account and choose COROS or Strava.</p>"
+                "<p>Confirm your email to open your Deeter Trainer account and connect your COROS watch.</p>"
                 f'<p><a href="{verify_url}">Verify email &amp; open Trainer</a></p>'
                 "<p>This link expires in 30 minutes. If you did not sign up, ignore this email.</p>"
             ),
