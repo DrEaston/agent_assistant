@@ -191,22 +191,28 @@
     const waiting = bubble("assistant", "Thinking…"); waiting.classList.add("waiting");
     const signal = controller.signal;
     const turnUrl = `/ask/api/threads/${encodeURIComponent(thread)}`;
-    let poll, finished = false;
+    let poll, finished = false, revealed = false;
+    function readyToShow(text) {
+      const clean = (text || "").trim();
+      if (clean.length >= 120) return true;
+      return clean.length >= 40 && /[.!?\n]/.test(clean);
+    }
     async function showPreview() {
       try {
         const response = await fetch(`${turnUrl}/preview`, {signal, cache: "no-store"});
         if (response.ok) {
           const {text} = await response.json();
-          if (text && !finished && !signal.aborted) {
+          if (text && !finished && !signal.aborted && (revealed || readyToShow(text))) {
+            revealed = true;
             waiting.textContent = text;
             waiting.classList.remove("waiting");
             waiting.scrollIntoView({block: "end"});
           }
         }
       } catch (_) { /* The completed answer is delivered independently. */ }
-      if (!finished && !signal.aborted) poll = setTimeout(showPreview, 600);
+      if (!finished && !signal.aborted) poll = setTimeout(showPreview, revealed ? 250 : 400);
     }
-    if (provider.value === "chatgpt") poll = setTimeout(showPreview, 600);
+    if (provider.value === "chatgpt") poll = setTimeout(showPreview, 400);
     try {
       const r = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/send`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text, page: root.dataset.page}), signal:controller.signal});
       const data = await r.json(); waiting.remove();
