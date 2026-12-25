@@ -420,6 +420,53 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertIn("temporarily unavailable", sent.json()["error"])
         self.assertEqual([], client.get(f"/ask/api/threads/{thread_id}").json()["messages"])
 
+    def test_preview_buffers_first_sentence_before_revealing(self):
+        page = self.browser().get("/ask?source=studio").text
+        self.assertIn("function readyToShow(text)", page)
+        self.assertIn("clean.length >= 120", page)
+        self.assertIn("revealed || readyToShow(text)", page)
+        self.assertIn("revealed ? 250 : 400", page)
+
+    def test_studio_list_conversations_includes_only_admins_own_ask_threads(self):
+        from apps.issues import connector as studio_connector
+
+        self.db.connect().execute("UPDATE users SET role='admin' WHERE id=?", (self.users[0],))
+        self.db.connect().commit()
+
+        owner_client = self.browser(0)
+        other_client = self.browser(1)
+        owner_thread = self.new_thread(owner_client, "studio")
+        self.choose_fake(owner_client, owner_thread)
+        self.assertEqual(
+            200,
+            owner_client.post(f"/ask/api/threads/{owner_thread}/send", json={"text": "Admin secret recipe check"}).status_code,
+        )
+
+        other_thread = self.new_thread(other_client, "kitchen")
+        self.choose_fake(other_client, other_thread)
+        self.assertEqual(
+            200,
+            other_client.post(f"/ask/api/threads/{other_thread}/send", json={"text": "Private friend question"}).status_code,
+        )
+
+        token = set_current_user_id(self.users[0])
+        try:
+            result = studio_connector.list_conversations({"limit": 10})
+            filtered = studio_connector.list_conversations({"limit": 10, "contains": "secret recipe", "page": "/apps/issues"})
+            missed = studio_connector.list_conversations({"limit": 10, "contains": "Private friend"})
+        finally:
+            reset_current_user_id(token)
+
+        self.assertIn("conversations", result)
+        ask_threads = result["ask_threads"]
+        self.assertEqual([owner_thread], [t["id"] for t in ask_threads])
+        self.assertEqual("Admin secret recipe check", ask_threads[0]["messages"][0]["text"])
+        self.assertEqual("assistant", ask_threads[0]["messages"][1]["role"])
+        self.assertIsNotNone(ask_threads[0]["latest_turn"])
+        self.assertEqual("answered", ask_threads[0]["latest_turn"]["outcome"])
+        self.assertEqual([owner_thread], [t["id"] for t in filtered["ask_threads"]])
+        self.assertEqual([], missed["ask_threads"])
+
 
 if __name__ == "__main__":
     unittest.main()

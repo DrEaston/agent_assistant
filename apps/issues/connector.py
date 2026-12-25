@@ -427,14 +427,72 @@ def duet_complete(args):
     return {"completed": True, "status": (row or {}).get("status")}
 
 
+def _recent_ask_threads(db, user_id, *, limit=10, contains="", page=""):
+    """Return the signed-in admin's own recent /ask threads with messages and latest timing."""
+    conn = db.connect()
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ask_threads'"
+    ).fetchone()
+    if not has_table:
+        return []
+    cap = max(1, min(int(limit), 20))
+    rows = conn.execute(
+        "SELECT id, capability, source_app, source_path, provider, model, title, status, updated_at "
+        "FROM ask_threads WHERE user_id=? AND deleted=0 ORDER BY updated_at DESC LIMIT 30",
+        (int(user_id),),
+    ).fetchall()
+    needle = (contains or "").strip().lower()
+    page_needle = (page or "").strip().lower()
+    threads = []
+    for row in rows:
+        item = dict(row)
+        if page_needle and page_needle not in (item.get("source_path") or "").lower():
+            continue
+        msgs = [
+            {"role": m["role"], "text": (m["text"] or "")[:2000], "created_at": m["created_at"]}
+            for m in conn.execute(
+                "SELECT role, text, created_at FROM ask_thread_messages "
+                "WHERE thread_id=? AND user_id=? ORDER BY id DESC LIMIT 6",
+                (item["id"], int(user_id)),
+            ).fetchall()
+        ]
+        msgs.reverse()
+        if needle and not any(needle in (m["text"] or "").lower() for m in msgs):
+            continue
+        timing_row = conn.execute(
+            "SELECT route, actual_model, first_token_ms, total_ms, full_render_ms, outcome, reason "
+            "FROM ask_turn_log WHERE thread_id=? AND user_id=? ORDER BY id DESC LIMIT 1",
+            (item["id"], int(user_id)),
+        ).fetchone()
+        threads.append({
+            "id": item["id"],
+            "source_app": item["source_app"],
+            "source_path": item["source_path"],
+            "provider": item["provider"],
+            "model": item["model"],
+            "title": item["title"],
+            "updated_at": item["updated_at"],
+            "messages": msgs,
+            "latest_turn": dict(timing_row) if timing_row else None,
+        })
+        if len(threads) >= cap:
+            break
+    return threads
+
+
 def list_conversations(args):
     _admin()
     limit = args.get("limit") or 20
     if not isinstance(limit, int) or not 1 <= limit <= 100:
         raise ToolError("limit is a whole number from 1 to 100.")
-    return {"conversations": conversations.recent(routes._state["db"], limit=limit,
-                                                  contains=(args.get("contains") or "").strip(),
-                                                  page=(args.get("page") or "").strip())}
+    contains = (args.get("contains") or "").strip()
+    page = (args.get("page") or "").strip()
+    db = routes._state["db"]
+    return {
+        "conversations": conversations.recent(db, limit=limit, contains=contains, page=page),
+        "ask_threads": _recent_ask_threads(db, get_current_user_id(), limit=min(limit, 10),
+                                           contains=contains, page=page),
+    }
 
 
 ASSISTANTS = {"chatgpt": "ChatGPT", "claude": "Claude"}
@@ -678,7 +736,8 @@ def tools():
         Tool("studio_list_conversations", "Ask Dieter conversations",
              "What Curtis asked Ask Dieter inside the site and what Dieter answered, newest first: the page he was on, "
              "and which part of Dieter answered (answered_by: claude = Dieter's chat; anything else is an older "
-             "handler, e.g. a shoe log or a run note). Use it when he says Dieter got something wrong.",
+             "handler, e.g. a shoe log or a run note). Also includes his own recent /ask threads (`ask_threads`) "
+             "with messages and latest turn timing. Use it when he says Dieter got something wrong.",
              list_conversations,
              {"limit": {"type": "integer", "description": "How many, 1-100 (default 20)."},
               "contains": {"type": "string", "description": "Optional: only exchanges whose question or reply "
