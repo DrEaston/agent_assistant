@@ -74,17 +74,52 @@ def pr_in_text(text, last=False):
     return found[-1] if last else found[0]
 
 
-def pull_request_builder(branch, body):
-    """Explicit PR attribution supplied by an external coding tool (Studio #380).
+_BRANCH_BUILDERS = (
+    ("antigravity/", lanes.ANTIGRAVITY),
+    ("codex/", lanes.CODEX),
+    ("claude-duet/", lanes.CLAUDE_DUET),
+    ("duet/", lanes.CLAUDE_DUET),
+    ("claude/", lanes.CLAUDE),
+)
+_BODY_BUILDERS = {
+    "antigravity": lanes.ANTIGRAVITY,
+    "codex": lanes.CODEX,
+    "claude": lanes.CLAUDE,
+    "claude code": lanes.CLAUDE,
+    "claude duet": lanes.CLAUDE_DUET,
+    "duet": lanes.CLAUDE_DUET,
+}
 
-    GitHub's author is Curtis for Antigravity's changes, so author identity is not evidence. Require the documented
-    branch prefix or the standalone PR-body label instead; neither grants the builder any additional authority.
+
+def pull_request_builder(branch, body):
+    """Standard explicit PR attribution across coding agents (Studio #380).
+
+    GitHub's author is Curtis for externally created pull requests, so author identity is not evidence. Recognize a
+    documented `<agent>/` branch prefix or a standalone `Built by: <Agent>` line in the PR body (Antigravity, Codex,
+    Claude / Claude Code, Claude Duet); neither grants the builder any additional authority.
     """
-    if str(branch or "").lower().startswith("antigravity/"):
-        return lanes.ANTIGRAVITY
-    if re.search(r"(?im)^\s*Built by:\s*Antigravity\s*$", str(body or "")):
-        return lanes.ANTIGRAVITY
+    head = str(branch or "").strip().lower()
+    for prefix, lane in _BRANCH_BUILDERS:
+        if head.startswith(prefix):
+            return lane
+    match = re.search(
+        r"(?im)^\s*Built by:\s*(Antigravity|Codex|Claude\s+Code|Claude\s+Duet|Claude|Duet)\s*$",
+        str(body or ""),
+    )
+    if match:
+        key = " ".join(match.group(1).lower().split())
+        return _BODY_BUILDERS.get(key, "")
     return ""
+
+
+def _parse_github_time(value):
+    text = str(value or "").strip()
+    if not text:
+        return 0.0
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
 REDIRECT_SECONDS = 180  # a message the running build hasn't picked up this long: stop it and start again with it
 STALE_SECONDS = 10 * 60  # a run that has not sent a heartbeat or progress update
 PROGRESS_STALE_SECONDS = 20 * 60  # a live worker cannot hold a slot forever without useful progress (#254)
@@ -443,6 +478,21 @@ class Builds:
                                  ("slots", "INTEGER DEFAULT 1")):
                 if column not in worker_have:  # Studio #175: one PC may run more than one slot
                     conn.execute(f"ALTER TABLE dieter_codex_workers ADD COLUMN {column} {kind}")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS dieter_external_prs ("
+                "user_id INTEGER NOT NULL, "
+                "pull_request INTEGER NOT NULL, "
+                "builder_lane TEXT NOT NULL, "
+                "title TEXT DEFAULT '', "
+                "branch TEXT DEFAULT '', "
+                "state TEXT DEFAULT '', "
+                "merge_sha TEXT DEFAULT '', "
+                "url TEXT DEFAULT '', "
+                "started_at REAL DEFAULT 0, "
+                "ended_at REAL DEFAULT 0, "
+                "updated_at REAL DEFAULT 0, "
+                "PRIMARY KEY (user_id, pull_request))"
+            )
             self.db._commit()
             self._ready = True
         return conn
@@ -3459,6 +3509,49 @@ class Builds:
                        "FROM dieter_build_work w WHERE w.user_id = ? AND w.state = 'merged' "
                        "AND w.updated_at >= ? AND w.pull_request IS NOT NULL ORDER BY w.updated_at",
                        (int(user_id), since)))]
+        known_prs = {int(b["pull_request"]) for b in builds if b.get("pull_request")}
+        external_rows = self._conn().execute(
+            "SELECT pull_request, builder_lane, title, state, merge_sha, url, started_at, ended_at, updated_at "
+            "FROM dieter_external_prs WHERE user_id = ? AND COALESCE(NULLIF(ended_at, 0), started_at, updated_at) >= ? "
+            "ORDER BY started_at, pull_request",
+            (int(user_id), since)).fetchall()
+        for ext in external_rows:
+            pr_num = int(ext["pull_request"])
+            if pr_num in known_prs:
+                continue
+            lane = ext["builder_lane"]
+            builder = "claude_code" if lane == lanes.CLAUDE else lane
+            lane_name = {
+                "claude_duet": "Claude Duet",
+                "claude_code": "Claude Code",
+                "codex": "Codex (chat PR)",
+                lanes.ANTIGRAVITY: "Antigravity",
+            }.get(builder, lanes.label(lane))
+            start = float(ext["started_at"] or ext["ended_at"] or ext["updated_at"] or now)
+            state = ext["state"] or "open"
+            raw_end = float(ext["ended_at"] or (now if state == "open" else start))
+            end = max(raw_end, start + 1)
+            bar_id = f"pr-{pr_num}"
+            outcome = "shipped" if state == "merged" else ("running" if state == "open" else "checked")
+            builds.append({
+                "id": bar_id, "build_id": bar_id, "chat_id": None, "builder": builder,
+                "lane_key": builder, "lane_name": lane_name,
+                "runner": builder if builder in ("codex", lanes.ANTIGRAVITY) else "claude",
+                "runner_model": "external PR",
+                "start": start, "end": end, "running": state == "open", "outcome": outcome,
+                "report_id": None, "project_id": None,
+                "pull_request": pr_num, "pull_request_state": state,
+                "failure_reason": "", "failure_phase": "", "failure_evidence_excerpt": "",
+                "recovery_disposition": "none",
+                "duration_seconds": max(0, end - start),
+                "merge_commit": ext["merge_sha"] or "",
+                "title": ext["title"] or f"PR #{pr_num}",
+                "url": ext["url"] or f"https://github.com/{REPO}/pull/{pr_num}",
+                "token_usage": dict(empty_tokens), "usage_sessions": [],
+            })
+            if state == "merged":
+                markers.append({"kind": "merge", "time": min(end, max(start, raw_end)),
+                                "pull_request": pr_num, "build_id": bar_id})
         reports = {}
         for build in builds:
             if not build["report_id"]:
@@ -3703,6 +3796,7 @@ class Builds:
                 conn.execute("UPDATE dieter_build_work SET pull_request = ? WHERE id = ? AND "
                              "COALESCE(pull_request, 0) != ?", (number, row["work_id"], number))
             changed += 1
+        changed += self._sync_external_prs(user_id, pulls, since or now - 7 * 86400, now)
         changed += self._close_ended_work(user_id, by_number)
         changed += conn.execute(
             "UPDATE dieter_chat_builds SET failure_reason='unknown',failure_observed_at=COALESCE(updated_at,created_at),"
@@ -3713,6 +3807,74 @@ class Builds:
             (int(user_id),)).rowcount
         if changed:
             self.db._commit()
+        return changed
+
+    def _sync_external_prs(self, user_id, pulls, since, now):
+        """Record standalone agent-attributed GitHub PRs that have no Studio build row so they show on Now's timeline."""
+        conn = self._conn()
+        owned = set()
+        for row in conn.execute(
+            "SELECT pull_request, github_pr FROM dieter_chat_builds WHERE user_id = ? "
+            "AND (pull_request IS NOT NULL OR github_pr IS NOT NULL)", (int(user_id),)
+        ).fetchall():
+            if row["pull_request"]:
+                owned.add(int(row["pull_request"]))
+            if row["github_pr"]:
+                owned.add(int(row["github_pr"]))
+        existing = {
+            int(r["pull_request"]): dict(r)
+            for r in conn.execute(
+                "SELECT pull_request, builder_lane, title, branch, state, merge_sha, url, started_at, ended_at "
+                "FROM dieter_external_prs WHERE user_id = ?", (int(user_id),)
+            ).fetchall()
+        }
+        changed = 0
+        for pull in pulls or []:
+            number = pull.get("number")
+            if not number:
+                continue
+            number = int(number)
+            if number in owned:
+                if number in existing:
+                    conn.execute("DELETE FROM dieter_external_prs WHERE user_id = ? AND pull_request = ?",
+                                 (int(user_id), number))
+                    changed += 1
+                continue
+            builder = str(pull.get("builder") or pull_request_builder(pull.get("branch"), pull.get("body")) or "")
+            if builder not in lanes.LANES:
+                continue
+            state = str(pull.get("state") or "open")
+            started_at = float(pull.get("created_at") or 0)
+            ended_at = float(pull.get("ended_at") or 0)
+            if not started_at:
+                started_at = ended_at or now
+            if state != "open" and not ended_at:
+                ended_at = started_at
+            effective = ended_at or started_at
+            if effective < since and number not in existing:
+                continue
+            title = str(pull.get("title") or "")[:140]
+            branch = str(pull.get("branch") or "")[:120]
+            merge_sha = str(pull.get("merge_sha") or "")[:80]
+            url = str(pull.get("url") or f"https://github.com/{REPO}/pull/{number}")[:240]
+            prev = existing.get(number)
+            if prev and (prev["builder_lane"] == builder and prev["state"] == state
+                         and prev["merge_sha"] == merge_sha and prev["title"] == title
+                         and prev["branch"] == branch and prev["url"] == url
+                         and float(prev["started_at"] or 0) == started_at
+                         and float(prev["ended_at"] or 0) == ended_at):
+                continue
+            conn.execute(
+                "INSERT INTO dieter_external_prs "
+                "(user_id, pull_request, builder_lane, title, branch, state, merge_sha, url, started_at, ended_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(user_id, pull_request) DO UPDATE SET "
+                "builder_lane=excluded.builder_lane, title=excluded.title, branch=excluded.branch, "
+                "state=excluded.state, merge_sha=excluded.merge_sha, url=excluded.url, "
+                "started_at=excluded.started_at, ended_at=excluded.ended_at, updated_at=excluded.updated_at",
+                (int(user_id), number, builder, title, branch, state, merge_sha, url, started_at, ended_at, now),
+            )
+            changed += 1
         return changed
 
     def _close_ended_work(self, user_id, by_number):
@@ -4244,8 +4406,12 @@ def all_pull_requests(now=None, ttl=120):
         lambda: _fetch_github_pulls(
             {"state": "all", "sort": "updated", "direction": "desc", "per_page": 100},
             lambda p: {"number": p["number"], "branch": str((p.get("head") or {}).get("ref") or ""),
+                       "title": str(p.get("title") or "")[:140],
+                       "url": str(p.get("html_url") or ""),
                        "state": "merged" if p.get("merged_at") else ("open" if p.get("state") == "open" else "closed"),
                        "merge_sha": str(p.get("merge_commit_sha") or "") if p.get("merged_at") else "",
+                       "created_at": _parse_github_time(p.get("created_at")),
+                       "ended_at": _parse_github_time(p.get("merged_at") or p.get("closed_at") or p.get("updated_at")),
                        "builder": pull_request_builder((p.get("head") or {}).get("ref"), p.get("body"))},
             "pull requests"))
 

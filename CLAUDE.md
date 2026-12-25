@@ -60,8 +60,10 @@ with a note); a session on one of his projects ends with `assistant_log_session`
    gate. A push after review requires the new head to be reviewed again. Do not revive the retired PR-review queue or
    provenance ledger to enforce this guidance.
    A build that pushes work in progress opens its pull request as a draft and marks it ready (`gh pr ready`) only
-   when finished. When many pull requests or answers pile up, clear them as docs/claude_runs.md, "When work piles
-   up", says.
+   when finished. Include a standalone `Built by: <Agent>` line (`Antigravity`, `Codex`, `Claude`, or `Claude Duet`)
+   in every pull request body and use the matching `<agent>/` branch prefix for standalone (non-`chat-<id>-`) pull
+   requests so Studio's timeline attributes every PR consistently. When many pull requests or answers pile up, clear
+   them as docs/claude_runs.md, "When work piles up", says.
    Plans merge the same way: a plan in `docs/` changes nothing live, and any decisions it lists for him still wait
    for his answer before the steps that depend on them are built: ask each decision with `studio_ask` on the report
    (options he can tap, your recommendation), not only as a list in the doc.
