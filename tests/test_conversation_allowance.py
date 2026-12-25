@@ -2,6 +2,7 @@
 
 import tempfile
 import threading
+import types
 import unittest
 from unittest import mock
 
@@ -165,6 +166,85 @@ class IncludedAllowanceTests(unittest.TestCase):
             with self.assertRaisesRegex(AllowanceDenied, "disabled"):
                 provider.answer(1, {"capability": "kitchen.assistance"},
                                 [{"role": "user", "text": "Help with dinner"}])
+
+    def _enabled_provider(self, response):
+        completion = mock.Mock()
+        completion.chat.completions.create.return_value = response
+        provider = IncludedProvider(
+            self.db, enabled=True, client_factory=lambda: completion,
+            clock=lambda: self.now[0],
+        )
+        return provider, completion
+
+    @staticmethod
+    def _response(*, model=MODEL, text="A bounded answer", input_tokens=100,
+                  output_tokens=20, usage=True):
+        return types.SimpleNamespace(
+            model=model,
+            choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=text))],
+            usage=(types.SimpleNamespace(prompt_tokens=input_tokens,
+                                         completion_tokens=output_tokens)
+                   if usage else None),
+        )
+
+    def test_enabled_provider_uses_server_model_and_reconciles_rounded_cost(self):
+        provider, client = self._enabled_provider(self._response(input_tokens=1, output_tokens=1))
+        with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "configured"}):
+            result = provider.answer(1, {"capability": "kitchen.assistance"},
+                                     [{"role": "user", "text": "Help with dinner"}])
+        self.assertEqual(MODEL, result["model"])
+        call = client.chat.completions.create.call_args.kwargs
+        self.assertEqual(MODEL, call["model"])
+        self.assertEqual(1, provider._cost(1, 1))
+        row = self.db.connect().execute(
+            "SELECT actual_units,status FROM conversation_allowance_reservations"
+        ).fetchone()
+        self.assertEqual((1, "reconciled"), tuple(row))
+
+    def test_missing_credential_fails_before_reserving_allowance(self):
+        provider, client = self._enabled_provider(self._response())
+        with mock.patch.dict("os.environ", {}, clear=True):
+            with self.assertRaisesRegex(AllowanceDenied, "unavailable"):
+                provider.answer(1, {"capability": "kitchen.assistance"},
+                                [{"role": "user", "text": "Help"}])
+        client.chat.completions.create.assert_not_called()
+        table = self.db.connect().execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name='conversation_allowance_reservations'"
+        ).fetchone()
+        self.assertIsNone(table)
+
+    def test_wrong_model_missing_usage_and_malformed_usage_consume_full_reservation(self):
+        cases = (
+            self._response(model="unapproved-model"),
+            self._response(usage=False),
+            self._response(input_tokens="not-a-number"),
+        )
+        with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "configured"}):
+            for index, response in enumerate(cases, start=1):
+                with self.subTest(index=index):
+                    provider, _ = self._enabled_provider(response)
+                    with self.assertRaises(AllowanceDenied):
+                        provider.answer(index, {"capability": "kitchen.assistance"},
+                                        [{"role": "user", "text": "Help"}])
+        rows = self.db.connect().execute(
+            "SELECT actual_units,status FROM conversation_allowance_reservations ORDER BY user_id"
+        ).fetchall()
+        self.assertEqual([(650, "consumed_uncertain")] * 3,
+                         [tuple(row) for row in rows])
+
+    def test_usage_over_reserved_max_fails_closed_at_full_reservation(self):
+        provider, _ = self._enabled_provider(
+            self._response(input_tokens=4_000, output_tokens=501)
+        )
+        with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "configured"}):
+            with self.assertRaisesRegex(AllowanceDenied, "exceeded"):
+                provider.answer(1, {"capability": "trainer.assistance"},
+                                [{"role": "user", "text": "Help"}])
+        row = self.db.connect().execute(
+            "SELECT actual_units,status FROM conversation_allowance_reservations"
+        ).fetchone()
+        self.assertEqual((650, "consumed_uncertain"), tuple(row))
 
 
 if __name__ == "__main__":
