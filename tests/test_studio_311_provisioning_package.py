@@ -69,6 +69,26 @@ class Studio311ProvisioningPackageTests(unittest.TestCase):
             with self.subTest(evidence=evidence):
                 self.assertIn(evidence, self.text)
 
+    def test_package_closes_independent_review_blockers(self):
+        for control in (
+            "pilot-only private certificate authority",
+            "14-day leaf certificate",
+            "ip subject alternative name",
+            "normal renewal is deliberately disabled",
+            "iap tcp forwarding to tcp 22 with os login",
+            "35.235.240.0/20",
+            "session no longer than 30 minutes",
+            "maximum 15-minute lifetime",
+            "root-readable anonymous pipe",
+            "conditional 15-minute `objects.get` grant",
+            "append-only, hash-chained audit spool",
+            "1 gib of cumulative non-iap internet response bytes",
+            "missing, stale, unreadable, or reset counter leaves tcp 443 disabled",
+            "even if the https endpoint is continuously attacked",
+        ):
+            with self.subTest(control=control):
+                self.assertIn(control, self.text)
+
 
 if __name__ == "__main__":
     unittest.main()

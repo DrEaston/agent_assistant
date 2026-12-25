@@ -72,6 +72,7 @@ def build_review_evidence() -> dict:
             "docs/standalone_studio_plan.md",
             "docs/standalone_studio_pilot_readiness.md",
             "docs/standalone_studio_hosting_design.md",
+            "docs/standalone_studio_provisioning_package.md",
         ],
     }
 
