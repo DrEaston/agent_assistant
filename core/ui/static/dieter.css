@@ -1276,6 +1276,12 @@ body.has-dock.chat-docked { padding-bottom: calc(9.5rem + env(safe-area-inset-bo
 .ask-route-bar label { display: grid; gap: .2rem; font-size: .78rem; color: var(--muted); }
 .ask-route-bar select { min-width: 10rem; }
 .ask-route-bar p { margin: 0 0 .65rem; }
+.ask-allowance { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s4); width: 100%; margin: 0; padding: var(--s2) 0 0; border-top: 1px solid var(--line); }
+.ask-allowance[hidden] { display: none; }
+.ask-allowance div { display: grid; gap: .15rem; }
+.ask-allowance dt { color: var(--muted); font-size: .75rem; }
+.ask-allowance dd { margin: 0; font-size: .9rem; }
+.ask-allowance[data-state="near_limit"] dd, .ask-allowance[data-state="exhausted"] dd, .ask-allowance[data-state="uncertain"] dd { color: var(--warn-text); }
 .ask-conversation-log { width: min(52rem, 100%); margin: 0 auto; padding: var(--s4) var(--s3) 8rem; overflow-y: auto; display: flex; flex-direction: column; gap: var(--s3); }
 .ask-conversation-empty { margin: auto; max-width: 30rem; text-align: center; color: var(--muted); }
 .ask-conversation-log .chat-msg { width: fit-content; }

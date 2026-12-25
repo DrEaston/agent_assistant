@@ -362,6 +362,27 @@ class AskDeeterConversationTests(unittest.TestCase):
             unchanged = client.get(f"/ask/api/threads/{old['id']}").json()["thread"]
         self.assertEqual(("fake", "fake-1"), (unchanged["provider"], unchanged["model"]))
 
+    def test_included_route_shows_model_allowances_reset_and_disabled_state(self):
+        disabled = IncludedProvider(self.db)
+        with mock.patch.object(routes, "_ask_included", disabled):
+            page = self.browser().get("/ask?source=kitchen").text
+        self.assertIn('id="ask-allowance"', page)
+        self.assertIn("The included API pilot is disabled", page)
+        self.assertIn('personal_remaining": "$0.05"', page)
+        self.assertIn('aggregate_remaining": "$1.00"', page)
+        self.assertIn('"models": ["gpt-6-luna"]', page)
+        self.assertIn('aria-live="polite"', page)
+
+    def test_allowance_view_covers_ready_near_exhausted_failure_and_uncertain(self):
+        base = {"enabled": True, "available": True, "personal_remaining": 50_000,
+                "aggregate_remaining": 1_000_000, "reset_at": "2027-01-01T00:00:00Z",
+                "unknown_usage": False}
+        self.assertEqual("ready", routes._included_allowance_view(base)["state"])
+        self.assertEqual("near_limit", routes._included_allowance_view({**base, "personal_remaining": 5_000})["state"])
+        self.assertEqual("exhausted", routes._included_allowance_view({**base, "personal_remaining": 0})["state"])
+        self.assertEqual("unavailable", routes._included_allowance_view({**base, "available": False})["state"])
+        self.assertEqual("uncertain", routes._included_allowance_view({**base, "unknown_usage": True})["state"])
+
     def test_existing_included_thread_is_refused_before_provider_call(self):
         client = self.browser()
         thread_id = self.new_thread(client, "kitchen")

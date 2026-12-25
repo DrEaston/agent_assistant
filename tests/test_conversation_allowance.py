@@ -233,6 +233,21 @@ class IncludedAllowanceTests(unittest.TestCase):
         self.assertEqual([(650, "consumed_uncertain")] * 3,
                          [tuple(row) for row in rows])
 
+    def test_status_reports_personal_shared_reset_and_uncertain_usage(self):
+        service = self.allowance(per_user_units=100, aggregate_units=200, max_turn_units=10,
+                                 max_output_units=10, period_seconds=1000)
+        service.reserve("known", 4, "kitchen.assistance", input_chars=1,
+                        requested_output_units=10, model=MODEL)
+        service.reconcile("known", 3)
+        service.reserve("unknown", 4, "kitchen.assistance", input_chars=1,
+                        requested_output_units=10, model=MODEL)
+        service.reconcile("unknown", outcome="timeout")
+        status = service.status(4)
+        self.assertEqual(87, status["personal_remaining"])
+        self.assertEqual(187, status["aggregate_remaining"])
+        self.assertTrue(status["unknown_usage"])
+        self.assertTrue(status["reset_at"].endswith("Z"))
+
     def test_usage_over_reserved_max_fails_closed_at_full_reservation(self):
         provider, _ = self._enabled_provider(
             self._response(input_tokens=4_000, output_tokens=501)

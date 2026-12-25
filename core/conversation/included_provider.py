@@ -45,6 +45,12 @@ class IncludedProvider:
     def available(self):
         return self.enabled and bool((os.getenv("OPENAI_API_KEY") or "").strip())
 
+    def display_status(self, user_id):
+        """Truthful, read-only status for the conversation view; this never calls OpenAI."""
+        status = self.allowance.status(user_id)
+        status.update(enabled=self.enabled, available=self.available, model=MODEL)
+        return status
+
     def answer(self, user_id, thread, history):
         if not self.enabled:
             raise AllowanceDenied("Included API credits are disabled.")
