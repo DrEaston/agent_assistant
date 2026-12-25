@@ -124,14 +124,22 @@ def log_totals(args):
     return totals
 
 
+def _weekday(iso_date):
+    try:
+        return date.fromisoformat(str(iso_date)[:10]).strftime("%A")
+    except ValueError:
+        return ""
+
+
 def this_week(args):
     _user()
     view = routes.store().week_view(args.get("week") or clock.today())
     return {"week": view["label"], "totals": view["totals"], "goals": view["week"]["goals"],
-            "days": [{"date": d["date"], "sessions": [{"id": s["id"], "kind": s["kind"], "title": s["title"],
-                                                       "miles": s["miles"], "time": s["slot"], "status": s["status"],
-                                                       "strides": s["strides"], "strides_done": bool(s["strides_done"])}
-                                                      for s in d["sessions"]],
+            "days": [{"date": d["date"], "weekday": _weekday(d["date"]),
+                      "sessions": [{"id": s["id"], "kind": s["kind"], "title": s["title"],
+                                    "miles": s["miles"], "time": s["slot"], "status": s["status"],
+                                    "strides": s["strides"], "strides_done": bool(s["strides_done"])}
+                                   for s in d["sessions"]],
                       "strava": [{k: v for k, v in activity.items() if k != "source"}
                                  for activity in d["strava"]
                                  if source_policy.allows(activity.get("source"), "ai")],
@@ -254,7 +262,8 @@ def speed_picture(args):
                        "threshold_pace_from": v["cs_how"],
                        "biggest_session": v["cause"]["summary"] if v["cause"] else None, "runs_read": v["read"]}
                       for w, v in by_week.items()],
-            "recent_runs": [{"run_id": r["id"], "date": r["day"], "title": r["title"], "miles": r["miles"],
+            "recent_runs": [{"run_id": r["id"], "date": r["day"], "weekday": _weekday(r["day"]),
+                             "title": r["title"], "miles": r["miles"],
                              "what_was_fast": r["summary"], "speed_points": r["points"]}
                             for r in speed.recent(db, user, limit=10, races=races)],
             "hard_efforts_last_year": speed.hard_efforts(db, user, races=races),
