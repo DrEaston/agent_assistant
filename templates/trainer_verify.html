@@ -1,0 +1,10 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Verify email · Trainer{% endblock %}
+{% block content %}
+{{ ui.page_header("Trainer email verification") }}
+<main class="wrap wide"><section class="section auth-panel">
+  {% if error %}<h1>That link did not work</h1><p class="banner warn" role="alert">{{ error }}</p><p><a href="/trainer/signup">Request a new verification link</a></p>
+  {% else %}<h1>Email verified</h1><p>Your Trainer request is waiting for owner approval.</p><p><a href="/trainer">Back to Deeter Trainer</a></p>{% endif %}
+</section></main>
+{% endblock %}

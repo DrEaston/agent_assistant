@@ -20,10 +20,10 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from core import ui
+from core import ai_usage, ui
 from database import get_current_user_id, reset_current_user_id, set_current_user_id
 
-from . import activity_history, analysis, clock, coach, coach_reader, coros, guidance_store, injuries, invites, labels, legload, multiweek, onboarding, plan, race_result, recovery, rides, runpage, sessions, shoes, speed, sprint_load, strava, zepp
+from . import activity_history, analysis, clock, coach, coach_reader, coros, guidance_store, injuries, invites, labels, legload, multiweek, onboarding, plan, race_result, recovery, rides, runpage, sessions, shoes, source_policy, speed, sprint_load, strava, zepp
 from .manifest import APP
 
 _state = {"db": None}
@@ -221,6 +221,26 @@ def _is_runner():
     return bool(row and row["role"] == invites.RUNNER_ROLE)
 
 
+def _trainer_allowance_view(status):
+    if not status:
+        return None
+    daily, monthly = status["daily"], status["monthly"]
+    binding = status.get("binding")
+    if binding == "disabled":
+        message = "AI is not enabled for this Trainer account. Deterministic analytics still work."
+    elif binding == "daily":
+        message = f"Daily AI credits are used. They reset {daily['reset_at']}. Analytics still work."
+    elif binding == "monthly":
+        message = f"Monthly AI credits are used. They reset {monthly['reset_at']}. Analytics still work."
+    elif binding == "shared":
+        message = f"The shared beta AI allowance is used. It resets {status['shared']['reset_at']}. Analytics still work."
+    else:
+        message = (f"AI credits: {daily['remaining']} of {daily['limit'] + daily['granted']} left today; "
+                   f"{monthly['remaining']} of {monthly['limit'] + monthly['granted']} left this month.")
+    return {"message": message, "available": status["enabled"] and binding is None,
+            "near_limit": binding is not None or daily["remaining"] <= 1 or monthly["remaining"] <= 5}
+
+
 def render(name, **context):
     if _is_runner():
         context.setdefault("runner_view", True)
@@ -228,6 +248,14 @@ def render(name, **context):
         if _viewing.get():   # a runner who coaches: Ask Dieter about the athlete (coach_chat.py), no household menu
             context.setdefault("ask_only", True)
             context.setdefault("nav_apps", ())
+    uid = get_current_user_id()
+    if uid and _state.get("db") is not None and not _viewing.get():
+        ai_access = source_policy.trainer_ai_access(_state["db"], uid)
+        context.setdefault("trainer_ai_access", ai_access)
+        if not ai_access["allowed"]:
+            context.setdefault("ask_disabled", True)
+        else:
+            context.setdefault("ai_allowance", _trainer_allowance_view(ai_usage.status(uid)))
     context.setdefault("trainer_viewing", _viewing.get())
     context.setdefault("app", APP)
     context.setdefault("tabs", TABS)
@@ -442,11 +470,17 @@ def invites_off(request: Request):
 
 @router.get(BASE + "/welcome")
 def welcome_page(error: str = ""):
-    """A new runner's first stop: connect COROS, what happens next, what Trainer will show."""
-    status = coros_client().status(get_current_user_id())
-    consent = onboarding.Onboarding(_state["db"]).get(get_current_user_id())
+    """A new runner's first stop: pick COROS (sync + AI) or Strava (analytics only), connect, and learn Trainer."""
+    uid = get_current_user_id()
+    status = coros_client().status(uid)
+    profile = _state["db"].get_trainer_profile(uid) if uid else None
+    strava_connected = bool(profile and dict(profile).get("strava_refresh_token"))
+    consent = onboarding.Onboarding(_state["db"]).get(uid)
+    ai_access = source_policy.trainer_ai_access(_state["db"], uid)
     return render("trainer_welcome.html", title="Welcome", current=BASE, page_url=BASE + "/welcome",
-                  coros_status=status, consent=consent, consent_error=error,
+                  coros_status=status, strava_connected=strava_connected, consent=consent,
+                  consent_error=error, trainer_ai_access=ai_access,
+                  default_daily=ai_usage.DEFAULT_DAILY_LIMIT, default_monthly=ai_usage.DEFAULT_MONTHLY_LIMIT,
                   privacy_version=onboarding.PRIVACY_VERSION, terms_version=onboarding.TERMS_VERSION)
 
 
@@ -974,10 +1008,13 @@ async def enter_coach_workout(request: Request):
     text, day, coach_id = str(form.get("workout") or ""), str(form.get("day") or ""), str(form.get("coach_id") or "0")
     c = coaching()
     try:
+        consent = onboarding.Onboarding(_state["db"]).get(get_current_user_id())
+        if consent and (consent.get("selected_provider") or "").lower() == "strava":
+            raise coach.Invalid(source_policy.STRAVA_AI_DISABLED_MESSAGE)
         workout = await run_in_threadpool(coach_reader.read, text)
         new_id = c.enter_for_me(day, workout["title"], workout["sets"], workout["notes"], workout["rounds"],
                                 workout["round_rest"], int(coach_id) if coach_id.isdigit() else 0)
-    except coach.Invalid as exc:
+    except (coach.Invalid, ai_usage.DailyAILimitReached, ai_usage.ProviderUnavailable) as exc:
         return my_coach(request, error=str(exc), workout=text, day=day, coach_id=coach_id)
     return back(f"{BASE}/my-coach#workout-{new_id}")
 

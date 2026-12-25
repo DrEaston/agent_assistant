@@ -44,7 +44,7 @@
     {% if page == "home" %}
     <div class="landing-status-strip" aria-label="Product availability">
       <span class="landing-status-pill is-live"><i></i>Kitchen · Open now</span>
-      <span class="landing-status-pill">Trainer · Invite-only</span>
+      <span class="landing-status-pill is-live"><i></i>Trainer · Open now</span>
       <span class="landing-status-pill">Studio · Private pilot</span>
     </div>
     {% elif content.note %}
@@ -77,7 +77,7 @@
         <div class="product-demo-intro">
           <div class="product-demo-badges">
             <span class="demo-product">Trainer</span>
-            <span class="demo-access-badge">Invite-only</span>
+            <span class="demo-access-badge is-live">Open now</span>
           </div>
           <h3>See the speed hiding inside every mile.</h3>
           <p>Watches show averages. Trainer reads every second of your run to surface strides, intervals, and threshold gains — then adapts your training to how your body responds.</p>
@@ -396,6 +396,130 @@
     <div class="landing-actions">
       <a class="button landing-cta" href="/kitchen/signup">Sign up for Kitchen</a>
       <a class="button landing-secondary-cta" href="/login?next=/apps/recipes">Already have an account? Log in</a>
+    </div>
+  </section>
+
+  {% elif page == "trainer" %}
+  <section class="landing-showcase" id="trainer-demo" aria-labelledby="trainer-demo-title">
+    <div class="landing-section-head">
+      <div>
+        <p class="demo-product">Interactive sample · real 1 Hz GPS route &amp; stride telemetry</p>
+        <h2 id="trainer-demo-title">See every stride, threshold pace, and weekly speed load</h2>
+      </div>
+      <p>Expand the detected strides below to inspect every fast rep — this is what Trainer calculates for every run.</p>
+    </div>
+    <article class="product-demo product-demo-trainer">
+      <div class="product-demo-content">
+        <div class="trainer-demo-grid">
+          <section class="run-card">
+            <div class="run-card-hero-split">
+              <div class="run-route-frame">
+                <img class="route-map-real" src="{{ trainer_demo.route_image }}" alt="Real pace-colored GPS running route showing easy blue miles and bright yellow-magenta strides" loading="lazy" decoding="async">
+              </div>
+              <div class="run-card-side">
+                <div class="run-card-title">
+                  <div>
+                    <span class="run-brand-tag">DEETER.AI/TRAINER</span>
+                    <h4>{{ trainer_demo.title }}</h4>
+                    <small>{{ trainer_demo.subtitle }}</small>
+                  </div>
+                </div>
+                <div class="run-stats run-stats-compact">
+                  <span><small>Distance</small><b>{{ trainer_demo.distance }}</b><em>miles</em></span>
+                  <span><small>Time</small><b>{{ trainer_demo.time }}</b><em>moving</em></span>
+                  <span><small>Pace</small><b>{{ trainer_demo.pace }}</b><em>per mile</em></span>
+                  <span><small>Speed pts</small><b>{{ trainer_demo.speed_points }}</b><em>{{ trainer_demo.threshold_pace }}/mi T</em></span>
+                </div>
+                <div class="run-strides-callout">
+                  <strong>{{ trainer_demo.strides|length }} strides</strong>
+                  <span>avg {{ trainer_demo.strides_avg_pace }}</span>
+                </div>
+                <div class="speed-load-meter">
+                  <div class="speed-load-head"><span>Weekly speed load</span><b>{{ trainer_demo.weekly_speed_load }} <small>of {{ trainer_demo.weekly_speed_limit }}</small></b></div>
+                  <div class="speed-load-track" aria-hidden="true"><i class="speed-load-fill"></i></div>
+                  <small>{{ trainer_demo.weekly_speed_pct }}% of safe weekly limit</small>
+                </div>
+              </div>
+            </div>
+            <div class="pace-spectrum" aria-label="Pace per mile spectrum from slower to faster">
+              <div class="pace-spectrum-head"><span>◀ Slower</span><b>Pace per mile</b><span>Faster ▶</span></div>
+              <div class="pace-key" aria-hidden="true"></div>
+              <div class="pace-spectrum-ticks"><span>≥9:35</span><span>7:15</span><span>{{ trainer_demo.threshold_pace }} <em>threshold</em></span><span>4:58</span><span>≤4:19</span></div>
+            </div>
+            <details class="stride-breakdown">
+              <summary>See all {{ trainer_demo.strides|length }} detected strides <span>Duration · distance · pace</span></summary>
+              <ol>
+                {% for stride in trainer_demo.strides %}
+                <li data-stride="{{ stride.number }}">
+                  <b><span>Rep</span> {{ stride.number }}</b>
+                  <span><small>Duration</small>{{ stride.duration }}</span>
+                  <span><small>Distance</small>{{ stride.distance }}</span>
+                  <span><small>Avg pace</small>{{ stride.pace }}</span>
+                </li>
+                {% endfor %}
+              </ol>
+            </details>
+          </section>
+          <section class="fitness-card">
+            <p class="demo-label">Aerobic fitness</p>
+            <div class="threshold"><span>Threshold pace</span><strong>{{ trainer_demo.threshold_pace }}<small>/mi</small></strong></div>
+            <svg class="fitness-spark" viewBox="0 0 320 72" role="img" aria-label="Threshold pace trend improving across twelve weeks">
+              <path d="M5 18 L55 18 L83 46 L115 39 L145 22 L205 22 L242 19 L275 19 L302 12 L315 12" class="fitness-spark-line"/>
+              <circle cx="315" cy="12" r="4.5" class="fitness-spark-dot"/>
+            </svg>
+            <div class="fitness-numbers">
+              <span><small>Fitness</small><b>82.4</b><em>up 4.8</em></span>
+              <span><small>Form</small><b>+18.2</b><em>fresh</em></span>
+              <span><small>Efficiency</small><b>1.214</b><em>improving</em></span>
+            </div>
+            <div class="mileage-chart" role="img" aria-label="Twelve weekly mileage bars crossing above and below a forty mile target">
+              <span class="mileage-goal-tag" aria-hidden="true">40 mi goal</span>
+              <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            </div>
+            <small>12-week mileage · bars crossing the dashed line eclipse the 40 mi weekly goal</small>
+          </section>
+        </div>
+      </div>
+    </article>
+  </section>
+
+  <section class="landing-pillars" aria-label="How you load runs">
+    <article class="landing-pillar">
+      <p class="demo-product">Watch sync + Ask Deeter AI</p>
+      <h2>Connect COROS</h2>
+      <p>Reads second-by-second FIT files straight from COROS. Unlocks full pace &amp; speed analytics <strong>plus Ask Deeter AI</strong> for run analysis, workout paces, and reflections.</p>
+    </article>
+    <article class="landing-pillar">
+      <p class="demo-product">Activity sync · Analytics only</p>
+      <h2>Connect Strava</h2>
+      <p>Syncs runs and rides from Strava with full pace maps, strides, threshold pace, speed load, and shoe mileage. <strong>AI stays off</strong> to comply with Strava's API terms.</p>
+    </article>
+    <article class="landing-pillar">
+      <p class="demo-product">Switch anytime</p>
+      <h2>Your data, your call</h2>
+      <p>Every run stays private to your account. Start with Strava or COROS today, and switch data sources anytime from your Trainer Welcome page.</p>
+    </article>
+  </section>
+
+  <section class="landing-features" aria-labelledby="features-title">
+    <h2 id="features-title">Built for serious everyday runners</h2>
+    <ul>
+      {% for title, description, destination in content.features %}
+      <li>
+        <strong>{% if destination %}<a href="{{ prefix }}/{{ destination }}">{{ title }}</a>{% else %}{{ title }}{% endif %}</strong>
+        <span>{{ description }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <section class="landing-memory" aria-labelledby="trainer-start-title">
+    <p class="landing-kicker">Ready in two minutes</p>
+    <h2 id="trainer-start-title">Start analyzing your runs today</h2>
+    <p>Create your account, verify your email, and connect COROS (with AI) or Strava (analytics only) right away.</p>
+    <div class="landing-actions">
+      <a class="button landing-cta" href="/trainer/signup">Sign up for Trainer</a>
+      <a class="button landing-secondary-cta" href="/login?next=/apps/trainer">Already have an account? Log in</a>
     </div>
   </section>
 

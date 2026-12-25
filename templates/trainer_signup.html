@@ -1,0 +1,42 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Sign up · Trainer{% endblock %}
+{% block content %}
+{{ ui.page_header("Sign up for Trainer", sub="Create your free Trainer account in under a minute.") }}
+<main class="wrap wide"><section class="section auth-panel">
+  <p class="section-subtitle">Analyze every stride, threshold pace, and weekly speed load. After verifying your email, choose <strong>COROS</strong> (direct watch sync + Ask Deeter AI) or <strong>Strava</strong> (full deterministic speed analytics, no AI per Strava's terms).</p>
+  {% if error %}<p class="banner warn" role="alert">{{ error }}</p>{% endif %}
+  {% if sent %}
+    <h2>Check your email</h2>
+    <p>We sent a verification link to your inbox. Tap it within 30 minutes to open Trainer and pick COROS or Strava.</p>
+    <p><a href="/trainer">Back to Deeter Trainer</a></p>
+  {% else %}
+  <form method="post" action="/trainer/signup" class="stack" id="trainer-signup-form">
+    <div class="form-group"><label for="signup-name">Name</label><input id="signup-name" name="display_name" required maxlength="80" autocomplete="name"></div>
+    <div class="form-group"><label for="signup-email">Email</label><input id="signup-email" type="email" name="email" required autocomplete="email"></div>
+    <div class="form-group"><label for="signup-password">Password</label><input id="signup-password" type="password" name="password" required minlength="10" autocomplete="new-password"></div>
+    <div class="form-group"><label for="signup-confirm-password">Confirm password</label><input id="signup-confirm-password" type="password" name="confirm_password" required minlength="10" autocomplete="new-password" aria-describedby="signup-password-error"><p id="signup-password-error" class="field-error" role="alert"></p></div>
+    <button type="submit">Send verification email</button>
+  </form>
+  <p><a href="/login?next=/apps/trainer">Already have an account? Log in</a></p>
+  {% endif %}
+</section></main>
+<script>
+(() => {
+  const form = document.getElementById("trainer-signup-form");
+  if (!form) return;
+  const password = document.getElementById("signup-password");
+  const confirm = document.getElementById("signup-confirm-password");
+  const error = document.getElementById("signup-password-error");
+  const validate = () => {
+    const mismatch = confirm.value && password.value !== confirm.value;
+    confirm.setCustomValidity(mismatch ? "Passwords do not match." : "");
+    error.textContent = mismatch ? "Passwords do not match." : "";
+    return !mismatch;
+  };
+  password.addEventListener("input", validate);
+  confirm.addEventListener("input", validate);
+  form.addEventListener("submit", (event) => { if (!validate()) event.preventDefault(); });
+})();
+</script>
+{% endblock %}
