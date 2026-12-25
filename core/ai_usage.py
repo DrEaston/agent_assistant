@@ -7,15 +7,31 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from database import get_current_user_id
 
-DEFAULT_DAILY_LIMIT = 5
-DEFAULT_MONTHLY_LIMIT = 50
-DEFAULT_BETA_BUDGET_USD = 10
-DEFAULT_RESERVATION_MICRODOLLARS = 1_000_000
+DEFAULT_DAILY_LIMIT = 25
+DEFAULT_MONTHLY_LIMIT = 250
+DEFAULT_BETA_BUDGET_USD = 20
+DEFAULT_RESERVATION_MICRODOLLARS = 50_000
+DEFAULT_DEEP_DAILY_LIMIT = 3
+DEFAULT_DEEP_MONTHLY_LIMIT = 15
+FEATURE_RESERVATION_MICRODOLLARS = {
+    "voice_transcription": 10_000,
+    "recipe_ocr": 30_000,
+    "kitchen_ocr": 30_000,
+    "kitchen_chat": 50_000,
+    "trainer_chat": 50_000,
+    "deep_chat": 200_000,
+}
 LIMIT_MESSAGE = "You've used today's AI requests. You can keep working manually until they reset tomorrow."
 GLOBAL_LIMIT_MESSAGE = "Dieter's shared AI allowance is used for today. You can keep working manually until it resets."
+DEEP_DAILY_LIMIT_MESSAGE = "You've used today's Deep Help turns. Everyday Ask Deeter is still available."
+DEEP_MONTHLY_LIMIT_MESSAGE = "You've used this month's Deep Help turns. Everyday Ask Deeter is still available."
 GLOBAL_LIMIT_ENV = "DIETER_NON_OWNER_AI_DAILY_LIMIT"
 BETA_BUDGET_ENV = "DIETER_BETA_AI_MONTHLY_BUDGET_USD"
 RESERVATION_ENV = "DIETER_BETA_AI_RESERVATION_USD"
+DEEP_DAILY_LIMIT_ENV = "DIETER_DEEP_HELP_DAILY_LIMIT"
+DEEP_MONTHLY_LIMIT_ENV = "DIETER_DEEP_HELP_MONTHLY_LIMIT"
+OUTSIDE_OPENAI_KEY_ENV = "OUTSIDE_OPENAI_API_KEY"
+OUTSIDE_ANTHROPIC_KEY_ENV = "OUTSIDE_ANTHROPIC_API_KEY"
 PROVIDER_UNAVAILABLE_MESSAGE = ("AI assistance is temporarily unavailable. "
                                 "You can still create, edit, and share manually.")
 DIETER_TIME_ZONE = ZoneInfo("America/Phoenix")
@@ -95,6 +111,41 @@ def _money_env(name, default):
     except ValueError:
         return None
     return int(round(value * 1_000_000)) if value >= 0 else None
+
+def _int_env(name, default, maximum=10_000):
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if 0 <= value <= maximum else None
+
+def _reservation_microdollars(feature_key="kitchen_ai"):
+    if (os.getenv(RESERVATION_ENV) or "").strip():
+        return _money_env(RESERVATION_ENV, DEFAULT_RESERVATION_MICRODOLLARS / 1_000_000)
+    return FEATURE_RESERVATION_MICRODOLLARS.get(feature_key, DEFAULT_RESERVATION_MICRODOLLARS)
+
+def is_current_user_metered():
+    conn, user_id = _conn(), get_current_user_id()
+    return bool(conn is not None and _metered_user(conn, user_id))
+
+def openai_api_key(fallback=""):
+    """Return the outside-user capped OpenAI key for metered accounts when configured, else the shared key."""
+    if is_current_user_metered():
+        outside = (os.getenv(OUTSIDE_OPENAI_KEY_ENV) or "").strip()
+        if outside:
+            return outside
+    return (os.getenv("OPENAI_API_KEY") or fallback or "").strip()
+
+def anthropic_api_key(fallback=""):
+    """Return the outside-user capped Anthropic key for metered accounts when configured, else the shared key."""
+    if is_current_user_metered():
+        outside = (os.getenv(OUTSIDE_ANTHROPIC_KEY_ENV) or "").strip().lstrip("\ufeff").strip()
+        if outside:
+            return outside
+    return (os.getenv("ANTHROPIC_API_KEY") or fallback or "").strip().lstrip("\ufeff").strip()
 
 def _global_limit():
     raw = (os.getenv(GLOBAL_LIMIT_ENV) or "").strip()
@@ -201,13 +252,30 @@ def check(idempotency_key=None, feature_key="kitchen_ai"):
             (user_id, month)).fetchone()[0]
         if monthly_used >= monthly_limit + _granted(conn, user_id, "month", month):
             return _deny(conn, user_id, day, "monthly_limit", "You've used this month's AI requests. You can keep working manually until they reset.", feature_key)
+        if feature_key == "deep_chat":
+            deep_daily_limit = _int_env(DEEP_DAILY_LIMIT_ENV, DEFAULT_DEEP_DAILY_LIMIT)
+            deep_monthly_limit = _int_env(DEEP_MONTHLY_LIMIT_ENV, DEFAULT_DEEP_MONTHLY_LIMIT)
+            if deep_daily_limit is None or deep_monthly_limit is None:
+                return _deny(conn, user_id, day, "deep_unconfigured", DEEP_DAILY_LIMIT_MESSAGE, feature_key)
+            deep_daily_used = conn.execute(
+                "SELECT COUNT(*) FROM ai_usage_reservations "
+                "WHERE user_id=? AND usage_date=? AND feature_key='deep_chat' AND state<>'released'",
+                (user_id, day)).fetchone()[0]
+            if deep_daily_used >= deep_daily_limit:
+                return _deny(conn, user_id, day, "deep_daily_limit", DEEP_DAILY_LIMIT_MESSAGE, feature_key)
+            deep_monthly_used = conn.execute(
+                "SELECT COUNT(*) FROM ai_usage_reservations "
+                "WHERE user_id=? AND usage_month=? AND feature_key='deep_chat' AND state<>'released'",
+                (user_id, month)).fetchone()[0]
+            if deep_monthly_used >= deep_monthly_limit:
+                return _deny(conn, user_id, day, "deep_monthly_limit", DEEP_MONTHLY_LIMIT_MESSAGE, feature_key)
         global_limit = _global_limit()
         if global_limit is None: return _deny(conn, user_id, day, "global_limit_unconfigured", GLOBAL_LIMIT_MESSAGE, feature_key)
         used = conn.execute("SELECT COALESCE(SUM(u.calls),0) FROM ai_daily_usage u JOIN users x ON x.id=u.user_id "
                             "WHERE u.usage_date=? AND x.role<>'admin'", (day,)).fetchone()[0]
         if used >= global_limit: return _deny(conn, user_id, day, "global_limit", GLOBAL_LIMIT_MESSAGE, feature_key)
         budget = _money_env(BETA_BUDGET_ENV, DEFAULT_BETA_BUDGET_USD)
-        reserve = _money_env(RESERVATION_ENV, DEFAULT_RESERVATION_MICRODOLLARS / 1_000_000)
+        reserve = _reservation_microdollars(feature_key)
         if budget is None or reserve is None:
             return _deny(conn, user_id, day, "budget_unconfigured", GLOBAL_LIMIT_MESSAGE, feature_key)
         spent = conn.execute(
@@ -224,24 +292,36 @@ def check(idempotency_key=None, feature_key="kitchen_ai"):
     _admitted.set(cursor.lastrowid)
 
 def _cost(provider, model, input_tokens, output_tokens):
+    model_low = (model or "").lower()
     if input_tokens is None and output_tokens is None:
+        # Known OpenAI audio transcription models use duration-based pricing (~$0.003/min
+        # for gpt-4o-mini-transcribe; $0.006/min for whisper-1). Settle a conservative
+        # per-clip estimate instead of burning the full reservation, while unknown audio
+        # models still return None and keep the full reservation.
+        if provider == "openai":
+            if "gpt-4o-mini-transcribe" in model_low:
+                return 0.003
+            if "gpt-4o-transcribe" in model_low or "whisper" in model_low:
+                return 0.006
         return None
-    model, rates = (model or "").lower(), None
+    rates = None
     if provider == "anthropic":
-        if "haiku" in model:
+        if "haiku" in model_low:
             rates = (0.80, 4.00)
-        elif "opus" in model:
+        elif "opus" in model_low:
             rates = (15.0, 75.0)
-        elif "sonnet" in model:
+        elif "sonnet" in model_low:
             rates = (3.0, 15.0)
     elif provider == "openai":
-        if "gpt-5.4-mini" in model or "gpt-5-mini" in model:
+        if "gpt-6-luna" in model_low:
+            rates = (0.05, 0.25)
+        elif "gpt-5.4-mini" in model_low or "gpt-5-mini" in model_low:
             rates = (0.25, 2.00)
-        elif "gpt-5.4" in model or "gpt-5" in model:
+        elif "gpt-5.4" in model_low or "gpt-5" in model_low:
             rates = (2.50, 15.00)
-        elif "gpt-4o-mini" in model:
+        elif "gpt-4o-mini" in model_low:
             rates = (0.15, 0.60)
-        elif "gpt-4o" in model:
+        elif "gpt-4o" in model_low:
             rates = (2.50, 10.00)
     return None if not rates else ((input_tokens or 0)*rates[0] + (output_tokens or 0)*rates[1])/1_000_000
 
@@ -454,7 +534,7 @@ def status(user_id=None):
     else:
         next_month = datetime(now.year, now.month + 1, 1, tzinfo=DIETER_TIME_ZONE)
     budget = _money_env(BETA_BUDGET_ENV, DEFAULT_BETA_BUDGET_USD)
-    reserve = _money_env(RESERVATION_ENV, DEFAULT_RESERVATION_MICRODOLLARS / 1_000_000)
+    reserve = _reservation_microdollars("kitchen_ai")
     spent = conn.execute(
         "SELECT COALESCE(SUM(COALESCE(settled_microdollars,reserved_microdollars)),0) "
         "FROM ai_usage_reservations WHERE usage_month=? AND state<>'released'", (month,)).fetchone()[0]
@@ -466,6 +546,16 @@ def status(user_id=None):
                         and global_limit is not None and global_used < global_limit)
     daily_remaining = max(0, daily_limit + dg - daily_used)
     monthly_remaining = max(0, monthly_limit + mg - monthly_used)
+    deep_daily_limit = _int_env(DEEP_DAILY_LIMIT_ENV, DEFAULT_DEEP_DAILY_LIMIT) or 0
+    deep_monthly_limit = _int_env(DEEP_MONTHLY_LIMIT_ENV, DEFAULT_DEEP_MONTHLY_LIMIT) or 0
+    deep_daily_used = conn.execute(
+        "SELECT COUNT(*) FROM ai_usage_reservations "
+        "WHERE user_id=? AND usage_date=? AND feature_key='deep_chat' AND state<>'released'",
+        (user_id, day)).fetchone()[0]
+    deep_monthly_used = conn.execute(
+        "SELECT COUNT(*) FROM ai_usage_reservations "
+        "WHERE user_id=? AND usage_month=? AND feature_key='deep_chat' AND state<>'released'",
+        (user_id, month)).fetchone()[0]
     binding = ("disabled" if not enabled else "daily" if not daily_remaining else
                "monthly" if not monthly_remaining else "shared" if not shared_available else None)
     return {"enabled":bool(enabled), "binding":binding,
@@ -473,6 +563,10 @@ def status(user_id=None):
             "remaining":daily_remaining,"reset_at":tomorrow.isoformat()},
             "monthly":{"used":monthly_used,"limit":monthly_limit,"granted":mg,
             "remaining":monthly_remaining,"reset_at":next_month.isoformat()},
+            "deep":{"used_today":deep_daily_used,"daily_limit":deep_daily_limit,
+            "daily_remaining":max(0, deep_daily_limit - deep_daily_used),
+            "used_month":deep_monthly_used,"monthly_limit":deep_monthly_limit,
+            "monthly_remaining":max(0, deep_monthly_limit - deep_monthly_used)},
             "shared":{"available":shared_available,"reset_at":next_month.isoformat()}}
 
 def admin_summary(days=14):

@@ -52,7 +52,9 @@ class Studio321BetaAIAllowanceTests(unittest.TestCase):
 
     def test_defaults_status_monthly_cap_and_enabled_state(self):
         initial = ai_usage.status(self.tester)
-        self.assertEqual((5, 50), (initial["daily"]["limit"], initial["monthly"]["limit"]))
+        self.assertEqual((ai_usage.DEFAULT_DAILY_LIMIT, ai_usage.DEFAULT_MONTHLY_LIMIT),
+                         (initial["daily"]["limit"], initial["monthly"]["limit"]))
+        self.assertEqual((25, 250), (initial["daily"]["limit"], initial["monthly"]["limit"]))
         ai_usage.set_limit(self.tester, 5, monthly_limit=1, enabled=True)
         self._as_tester(lambda: ai_usage.check("first"))
         with self.assertRaisesRegex(ai_usage.DailyAILimitReached, "month"):
@@ -141,7 +143,7 @@ class Studio321BetaAIAllowanceTests(unittest.TestCase):
         reservation = self.db.connect().execute(
             "SELECT state,feature_key,settled_microdollars FROM ai_usage_reservations"
         ).fetchone()
-        self.assertEqual(("settled", "voice_transcription", 1000000), tuple(reservation))
+        self.assertEqual(("settled", "voice_transcription", 3000), tuple(reservation))
 
     def test_owner_and_non_member_remain_outside_beta_budget(self):
         outsider = self.db.create_user("outside@example.test", "Outside", "x")
@@ -159,8 +161,8 @@ class Studio321BetaAIAllowanceTests(unittest.TestCase):
     def test_tester_allowance_view_covers_available_disabled_and_exhausted_states(self):
         available = kitchen_pages.allowance_view(ai_usage.status(self.tester))
         self.assertTrue(available["available"])
-        self.assertIn("5 of 5 left today", available["message"])
-        self.assertIn("50 of 50 left this month", available["message"])
+        self.assertIn("25 of 25 left today", available["message"])
+        self.assertIn("250 of 250 left this month", available["message"])
 
         ai_usage.set_limit(self.tester, 5, monthly_limit=50, enabled=False)
         disabled = kitchen_pages.allowance_view(ai_usage.status(self.tester))

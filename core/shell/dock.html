@@ -54,6 +54,10 @@
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
         <span id="ask-mic-label">Talk</span>
       </button>
+      <label class="small muted row" for="ask-deep" title="Use the stronger model for complex planning or analysis">
+        <input type="checkbox" id="ask-deep">
+        <span>Deep Help{% if ai_allowance and ai_allowance.deep_daily_limit %} ({{ ai_allowance.deep_daily_remaining }}/{{ ai_allowance.deep_daily_limit }} today){% endif %}</span>
+      </label>
       <button type="submit" class="primary" id="ask-send">Send</button>
     </div>
   </form>
@@ -164,6 +168,9 @@
   async function send(content, confirming) {
     if (!content) return;
     if (!confirming) { say("me", content); history.push({ role: "user", content }); }
+    const deepBox = $("ask-deep");
+    const useDeep = Boolean(deepBox && deepBox.checked);
+    if (deepBox) deepBox.checked = false;
     input.value = ""; input.disabled = true; $("ask-send").disabled = true; confirmBox.hidden = true;
     const thinking = document.createElement("div");
     thinking.className = "ask-msg dieter muted"; thinking.textContent = "…"; log.appendChild(thinking);
@@ -178,6 +185,7 @@
           previous_action_plan: confirming ? (pending.previous || "") : (pending ? pending.plan : ""),
           conversation_history: history.slice(-8),
           memory_unlock: (unlockGrant() || {}).token || "",
+          deep_help: useDeep,
         }),
       });
       const data = await r.json();

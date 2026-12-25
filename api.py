@@ -564,6 +564,8 @@ KITCHEN_PILOT_CHAT = dieter_chat.ChatSetup(
     offer=lambda schema: not schema["name"].startswith("thanksgiving_")
     and schema["name"] not in KITCHEN_PILOT_EXCLUDED_TOOLS,
     persona=KITCHEN_PILOT_PERSONA,
+    model=claude_agent.pilot_model_name,
+    feature_key="kitchen_chat",
 )
 
 TRAINER_PILOT_PERSONA = (
@@ -587,6 +589,8 @@ TRAINER_PILOT_CHAT = dieter_chat.ChatSetup(
     savers={},
     pending=lambda: [],
     persona=TRAINER_PILOT_PERSONA,
+    model=claude_agent.pilot_model_name,
+    feature_key="trainer_chat",
 )
 
 # The Chat page (core/chat, docs/chat_plan.md): Dieter's chat with room, saved conversations. Household only.
@@ -1437,6 +1441,7 @@ class DieterActionMessage(BaseModel):
     previous_action_plan: str = ""
     conversation_history: Optional[List[dict]] = None
     memory_unlock: str = ""  # Ask Dieter's unlock grant for restricted memories (core/memory), from his browser only
+    deep_help: bool = False  # Opt-in Tier-3 (Sonnet) request for scoped outside-user deep analysis
 
 
 # ============================================================================
@@ -5095,7 +5100,7 @@ async def _read_bounded_upload(upload: UploadFile, max_bytes: int):
 
 async def transcribe_upload(audio, prompt):
     """Text from an uploaded voice recording (OpenAI transcription)."""
-    api_key = os.getenv("OPENAI_API_KEY", "")
+    api_key = ai_usage.openai_api_key()
     if not api_key:
         raise HTTPException(status_code=503, detail="Voice transcription is not configured.")
     uid = get_current_user_id()
@@ -5127,8 +5132,8 @@ async def transcribe_upload(audio, prompt):
                 prompt=prompt,
             )
         text = getattr(transcript, "text", "") or ""
-        # Audio pricing is duration based, so the shared meter deliberately
-        # settles this at its conservative reservation instead of zero.
+        # Known OpenAI transcription models settle at a conservative per-clip estimate
+        # ($0.003 for gpt-4o-mini-transcribe) rather than consuming the full reservation.
         ai_usage.record("openai", OPENAI_TRANSCRIPTION_MODEL)
         return {"text": text.strip(), "model": OPENAI_TRANSCRIPTION_MODEL}
     except Exception as exc:
@@ -5166,8 +5171,27 @@ def dieter_chat_warm():
     _dieter_chat_primed["at"] = time.time()
     user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
     # In this request, not a background thread: Cloud Run gives an instance almost no CPU between requests.
-    connector_run_as(user, lambda: dieter_chat.prime(DIETER_CHAT))
+    connector_run_as(user, lambda: dieter_chat.prime(DIETER_CHAT, model=claude_agent.pilot_model_name()))
     return {"ok": True}
+
+
+def _pilot_chat_options(message, default_feature_key):
+    """Select everyday Tier-2 Haiku by default, or scoped Tier-3 Sonnet when deep_help is requested."""
+    if bool(getattr(message, "deep_help", False)):
+        return {
+            "model": claude_agent.model_name(),
+            "feature_key": "deep_chat",
+            "max_rounds": 4,
+            "max_tokens": 2000,
+            "tier": "deep",
+        }
+    return {
+        "model": claude_agent.pilot_model_name(),
+        "feature_key": default_feature_key,
+        "max_rounds": 3,
+        "max_tokens": 1500,
+        "tier": "everyday",
+    }
 
 
 def kitchen_pilot_chat_reply(message):
@@ -5176,6 +5200,7 @@ def kitchen_pilot_chat_reply(message):
         return {"assistant_message": "Ask Deeter is temporarily unavailable. Manual Kitchen tools still work.",
                 "changed_fields": [], "do": [], "model": "none"}
     user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
+    opts = _pilot_chat_options(message, "kitchen_chat")
     try:
         def answer():
             return dieter_chat.answer(
@@ -5184,17 +5209,20 @@ def kitchen_pilot_chat_reply(message):
                 message.conversation_history or [],
                 message.page_url,
                 message.page_title,
-                max_rounds=3,
-                max_tokens=1500,
+                max_rounds=opts["max_rounds"],
+                max_tokens=opts["max_tokens"],
+                model=opts["model"],
+                feature_key=opts["feature_key"],
             )
         result = connector_run_as(user, answer)
     except (ai_usage.DailyAILimitReached, ai_usage.ProviderUnavailable) as exc:
-        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude"}
+        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": opts["model"], "tier": opts["tier"]}
     except Exception as exc:
         print(f"Warning: Kitchen pilot chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I couldn't answer that right now. Try again?",
-                "changed_fields": [], "do": [], "model": "claude"}
-    return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [], "model": "claude"}
+                "changed_fields": [], "do": [], "model": opts["model"], "tier": opts["tier"]}
+    return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [],
+            "model": opts["model"], "tier": opts["tier"]}
 
 
 def trainer_pilot_chat_reply(message):
@@ -5209,6 +5237,7 @@ def trainer_pilot_chat_reply(message):
         return {"assistant_message": "Ask Deeter is temporarily unavailable. Deterministic Trainer analytics still work.",
                 "changed_fields": [], "do": [], "model": "none"}
     user = dict_from_row(db.get_user_by_id(uid)) or {}
+    opts = _pilot_chat_options(message, "trainer_chat")
     try:
         def answer():
             return dieter_chat.answer(
@@ -5217,34 +5246,44 @@ def trainer_pilot_chat_reply(message):
                 message.conversation_history or [],
                 message.page_url,
                 message.page_title,
-                max_rounds=3,
-                max_tokens=1500,
+                max_rounds=opts["max_rounds"],
+                max_tokens=opts["max_tokens"],
+                model=opts["model"],
+                feature_key=opts["feature_key"],
             )
         result = connector_run_as(user, answer)
     except (ai_usage.DailyAILimitReached, ai_usage.ProviderUnavailable) as exc:
-        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude"}
+        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": opts["model"], "tier": opts["tier"]}
     except Exception as exc:
         print(f"Warning: Trainer pilot chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I couldn't answer that right now. Try again?",
-                "changed_fields": [], "do": [], "model": "claude"}
-    return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [], "model": "claude"}
+                "changed_fields": [], "do": [], "model": opts["model"], "tier": opts["tier"]}
+    return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [],
+            "model": opts["model"], "tier": opts["tier"]}
 
 
 def dieter_chat_reply(message):
     user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
+    use_deep = bool(getattr(message, "deep_help", False))
+    chosen_model = claude_agent.model_name() if use_deep else claude_agent.pilot_model_name()
+    tier = "deep" if use_deep else "everyday"
     try:
         def answer():
             with memory_connector.access("chat", message.memory_unlock):
                 return dieter_chat.answer(DIETER_CHAT, message.content, message.conversation_history or [],
-                                          message.page_url, message.page_title)
+                                          message.page_url, message.page_title,
+                                          model=chosen_model,
+                                          feature_key="deep_chat" if use_deep else "kitchen_chat")
         result = connector_run_as(user, answer)
     except (ai_usage.DailyAILimitReached, ai_usage.ProviderUnavailable) as exc:
-        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude"}
+        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude",
+                "model_id": chosen_model, "tier": tier}
     except Exception as exc:
         print(f"Warning: Dieter's chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I lost my train of thought. Try that again?", "changed_fields": [],
-                "do": [], "model": "claude"}
-    return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [], "model": "claude"}
+                "do": [], "model": "claude", "model_id": chosen_model, "tier": tier}
+    return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [],
+            "model": "claude", "model_id": chosen_model, "tier": tier}
 
 
 # A Kitchen recipe change's review card (apps/kitchen/recipe_changes.py): Save / Discard, and Restore from history.

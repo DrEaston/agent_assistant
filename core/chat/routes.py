@@ -179,9 +179,17 @@ def _development_action(value):
     raise ValueError("That action format is not supported.")
 
 
+def _companion_enabled():
+    import os
+    raw = (os.getenv("ASK_COMPANION_ENABLED", "true") or "true").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 def _ask_providers(capability=""):
     providers = [dict(item) for item in ASK_PROVIDERS]
-    if _ask_companion:
+    if not _companion_enabled():
+        providers[0].update(available=False, reason="The laptop companion route is disabled.")
+    elif _ask_companion:
         companion_capability = _ask_companion.capability(get_current_user_id(), "chatgpt")
         if companion_capability:
             providers[0].update(models=companion_capability["models"], available=True, reason="")
@@ -279,7 +287,9 @@ def _included_page_context(request, thread, page):
     }
     if not any(path.startswith(prefix) for prefix in allowed_prefixes.get(thread["capability"], ())):
         return ""
-    return _ask_page_context(request, str(page)[:500]) if _ask_page_context else ""
+    context = _ask_page_context(request, str(page)[:500]) if _ask_page_context else ""
+    # Bound page context so long recipes stay comfortably inside the 4,000-byte included limit.
+    return context[:2400] if context else ""
 
 
 @router.get("/ask")
