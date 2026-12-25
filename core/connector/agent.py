@@ -22,8 +22,19 @@ def model_name():
 
 
 def pilot_model_name():
-    """Economical Tier-2 Claude model for everyday outside-user Kitchen/Trainer tool chat."""
-    return os.getenv("DIETER_PILOT_CLAUDE_MODEL") or "claude-haiku-4-5"
+    """Economical Tier-2 Claude model for everyday Kitchen/Trainer tool chat ($0.10/$0.50 per 1M tokens)."""
+    return os.getenv("DIETER_PILOT_CLAUDE_MODEL") or "claude-haiku-5-5"
+
+
+def _supports_effort(model):
+    """Claude Haiku 4.5 and earlier reject output_config.effort with HTTP 400; Haiku 5.5 and Sonnet/Opus support it."""
+    low = (model or "").lower()
+    return not ("haiku-4" in low or "haiku-3" in low)
+
+
+def _supports_fallback(model):
+    """Anthropic's server-side-fallback beta applies to Sonnet/Opus, not Haiku."""
+    return "haiku" not in (model or "").lower()
 
 
 def _key():
@@ -63,14 +74,23 @@ def warm():
 
 def create(system, messages, tools, effort="low", max_tokens=16000, feature_key="kitchen_chat",
            model=None, check_usage=True):
-    """One Messages API call. If a safety check declines, Anthropic re-runs it on its recommended fallback model."""
+    """One Messages API call. Uses server-side fallback on Sonnet/Opus and standard messages.create on Haiku."""
     chosen_model = model or model_name()
     if check_usage:
         ai_usage.check(feature_key=feature_key)
+    kwargs = {
+        "model": chosen_model,
+        "max_tokens": max_tokens,
+        "system": system,
+        "messages": messages,
+        "tools": tools,
+    }
+    if _supports_effort(chosen_model):
+        kwargs["output_config"] = {"effort": effort}
     try:
-        return _anthropic().beta.messages.create(
-            model=chosen_model, max_tokens=max_tokens, system=system, messages=messages, tools=tools,
-            output_config={"effort": effort}, betas=[FALLBACK_BETA], fallbacks="default")
+        if _supports_fallback(chosen_model):
+            return _anthropic().beta.messages.create(**kwargs, betas=[FALLBACK_BETA], fallbacks="default")
+        return _anthropic().messages.create(**kwargs)
     except Exception as exc:
         ai_usage.provider_rejected("anthropic", exc)
 

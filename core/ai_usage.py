@@ -306,8 +306,10 @@ def _cost(provider, model, input_tokens, output_tokens):
         return None
     rates = None
     if provider == "anthropic":
-        if "haiku" in model_low:
-            rates = (0.80, 4.00)
+        if "haiku-5" in model_low:
+            rates = (0.10, 0.50)
+        elif "haiku" in model_low:
+            rates = (1.00, 5.00)
         elif "opus" in model_low:
             rates = (15.0, 75.0)
         elif "sonnet" in model_low:
