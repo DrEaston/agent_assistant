@@ -4,7 +4,6 @@ from statistics import median
 
 ALIAS = "google-cloud"
 URL = "/apps/issues/now#cloud-costs"
-THRESHOLDS = (50, 75, 90, 100)
 
 
 def _decimal(value):
@@ -45,30 +44,9 @@ def evaluate_cost_alerts(store, notify, user_id, now=None):
     else:
         notify.done(user_id, _key(month, "stale", "48h"))
 
-    history = [row for row in store.successful(user_id, 2)
-               if row.get("invoice_month") == month]
-    previous = history[1] if len(history) > 1 else None
-    actual = _decimal(current.get("net_cost"))
-    budget = _decimal((current.get("budget") or {}).get("amount"))
-    prior_actual = _decimal(previous.get("net_cost")) if previous else Decimal("0")
-    if budget > 0:
-        for threshold in THRESHOLDS:
-            boundary = budget * Decimal(threshold) / Decimal("100")
-            if actual >= boundary and prior_actual < boundary:
-                key = _key(month, "budget", str(threshold))
-                _post(notify, user_id, key, f"Google Cloud cost crossed {threshold}% of budget",
-                      f"Month-to-date net cost is {currency} {actual} against the {currency} {budget} budget. "
-                      "Check Google Cloud Billing for the same observed-through window.")
-                emitted.append(key)
-        estimate = current.get("estimate")
-        prior_estimate = previous.get("estimate") if previous else None
-        if (estimate is not None and _decimal(estimate) >= budget
-                and (prior_estimate is None or _decimal(prior_estimate) < budget)):
-            key = _key(month, "forecast", "100")
-            _post(notify, user_id, key, "Google Cloud forecast crossed the monthly budget",
-                  f"The current daily pace estimates {currency} {estimate} by month end versus a "
-                  f"{currency} {budget} budget. Check Google Cloud Billing; this is a Dieter estimate.")
-            emitted.append(key)
+    for threshold in (50, 75, 90, 100):
+        notify.done(user_id, _key(month, "budget", str(threshold)))
+    notify.done(user_id, _key(month, "forecast", "100"))
 
     complete = [(row.get("date"), _decimal(row.get("net_cost")))
                 for row in current.get("daily", []) if not row.get("partial")]
