@@ -1168,6 +1168,10 @@ async def load_authenticated_user(request: Request, call_next):
         except Exception as exc:
             print(f"Warning: pending backup failed: {exc}")
     path = request.url.path
+    raw_host = (request.headers.get("host") or "").split(":", 1)[0].rstrip(".").lower()
+    if raw_host == "www.deeter.ai" and request.method in ("GET", "HEAD"):
+        query = f"?{request.url.query}" if request.url.query else ""
+        return RedirectResponse(url=f"{public_site_routes.CANONICAL_ORIGIN}{path}{query}", status_code=301)
     companion_device_path = request.method == "POST" and (
         path in {"/ask/api/companion/heartbeat", "/ask/api/companion/claim",
                  "/ask/api/companion/wait"}
