@@ -1,0 +1,259 @@
+"""Tests for API model tiering, per-feature reservations, single-credit multi-round turns,
+scoped Deep Help (Sonnet 3/day, 15/mo), outside-user key isolation, companion kill switch,
+and live verification dry-run."""
+
+import json
+import os
+import secrets
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from apps.kitchen.onboarding import Consent
+from core import ai_usage
+from core.chat import routes as chat_routes
+from core.connector import agent as claude_agent
+from core.invitations import Invitations
+from database import Database, reset_current_user_id, set_current_user_id
+from recipe_ocr_service import RecipeOCRService
+from scripts import verify_live_models
+
+
+class BillingError(Exception):
+    status_code = 402
+    body = {"error": {"type": "insufficient_quota", "message": "Insufficient credits"}}
+
+
+class APITieringAndQuotasTests(unittest.TestCase):
+    def setUp(self):
+        import api
+
+        self.api = api
+        self.old_db = api.db
+        self.env = patch.dict(os.environ, {
+            ai_usage.GLOBAL_LIMIT_ENV: "250",
+            "ANTHROPIC_API_KEY": "owner-anthropic-key",
+            "OPENAI_API_KEY": "owner-openai-key",
+        })
+        self.env.start()
+        os.environ.pop(ai_usage.RESERVATION_ENV, None)
+        os.environ.pop(ai_usage.BETA_BUDGET_ENV, None)
+        os.environ.pop(ai_usage.OUTSIDE_OPENAI_KEY_ENV, None)
+        os.environ.pop(ai_usage.OUTSIDE_ANTHROPIC_KEY_ENV, None)
+        os.environ.pop("ASK_COMPANION_ENABLED", None)
+
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.db = Database(str(Path(self.tmp.name) / "tiering.db"))
+        self.db.init()
+        api.db = self.db
+        ai_usage.configure(self.db)
+
+        self.owner = self.db.create_user("owner@example.test", "Owner", "x", role="admin")
+        self.cook = self.db.create_user("cook@example.test", "Cook", "x")
+        invites = Invitations(self.db)
+        made = invites.create("kitchen", "cook@example.test", "Cook", self.owner)
+        invites.accept(made["token"], "cook@example.test", self.cook)
+        Consent(self.db).accept(self.cook, True, True)
+
+    def tearDown(self):
+        ai_usage.configure(None)
+        self.api.db = self.old_db
+        self.env.stop()
+        if self.db.conn is not None:
+            self.db.conn.close()
+        self.tmp.cleanup()
+
+    def _client_for(self, user_id):
+        client = TestClient(self.api.app, raise_server_exceptions=False)
+        token = secrets.token_urlsafe(16)
+        self.db.create_session(
+            user_id,
+            self.api.hash_session_token(token),
+            (datetime.utcnow() + timedelta(days=1)).isoformat(),
+        )
+        client.cookies.set(self.api.SESSION_COOKIE_NAME, token)
+        return client
+
+    def test_per_feature_reservations_and_20_dollar_default_budget(self):
+        self.assertEqual(20, ai_usage.DEFAULT_BETA_BUDGET_USD)
+        token = set_current_user_id(self.cook)
+        try:
+            ai_usage.check("v1", feature_key="voice_transcription")
+            ai_usage.record("openai", "gpt-4o-mini-transcribe")
+            ai_usage.check("o1", feature_key="recipe_ocr")
+            ai_usage.record("openai", "gpt-5.4-mini", 1000, 300)
+            ai_usage.check("c1", feature_key="kitchen_chat")
+            ai_usage.record("anthropic", "claude-haiku-4-5", 1000, 200)
+            ai_usage.check("d1", feature_key="deep_chat")
+            ai_usage.record("anthropic", "claude-sonnet-5-5", 1000, 200)
+        finally:
+            reset_current_user_id(token)
+        rows = self.db.connect().execute(
+            "SELECT request_key, reserved_microdollars, settled_microdollars FROM ai_usage_reservations ORDER BY id"
+        ).fetchall()
+        by_key = {r[0]: (r[1], r[2]) for r in rows}
+        self.assertEqual((10_000, 3_000), by_key["v1"])
+        self.assertEqual((30_000, 850), by_key["o1"])
+        self.assertEqual((50_000, 1_600), by_key["c1"])
+        self.assertEqual((200_000, 6_000), by_key["d1"])
+
+    def test_multi_round_tool_turn_consumes_one_credit_and_sums_tokens(self):
+        tool_block = SimpleNamespace(type="tool_use", id="tu_1", name="echo", input={"x": 1})
+        text_block = SimpleNamespace(type="text", text="All done.")
+        responses = [
+            SimpleNamespace(stop_reason="tool_use", content=[tool_block],
+                            usage=SimpleNamespace(input_tokens=500, output_tokens=100)),
+            SimpleNamespace(stop_reason="end_turn", content=[text_block],
+                            usage=SimpleNamespace(input_tokens=600, output_tokens=150)),
+        ]
+        seen_models = []
+
+        class FakeMessages:
+            def create(self, **kwargs):
+                seen_models.append(kwargs["model"])
+                return responses.pop(0)
+
+        fake_client = SimpleNamespace(beta=SimpleNamespace(messages=FakeMessages()))
+        token = set_current_user_id(self.cook)
+        try:
+            with patch.object(claude_agent, "_anthropic", return_value=fake_client):
+                reply = claude_agent.run(
+                    "sys", [{"role": "user", "content": "help"}], [], lambda name, args: {"ok": True},
+                    max_rounds=3, model=claude_agent.pilot_model_name(), feature_key="kitchen_chat",
+                )
+        finally:
+            reset_current_user_id(token)
+
+        self.assertEqual("All done.", reply)
+        self.assertEqual(["claude-haiku-4-5", "claude-haiku-4-5"], seen_models)
+        self.assertEqual(1, ai_usage.status(self.cook)["daily"]["used"])
+        row = self.db.connect().execute(
+            "SELECT calls, input_tokens, output_tokens FROM ai_daily_usage WHERE user_id=?",
+            (self.cook,),
+        ).fetchone()
+        self.assertEqual((1, 1100, 250), tuple(row))
+
+    def test_kitchen_dock_uses_haiku_by_default_and_deep_help_uses_scoped_sonnet(self):
+        client = self._client_for(self.cook)
+        # Dock renders the Deep Help checkbox for pilot users.
+        page = client.get("/apps/recipes")
+        self.assertIn('id="ask-deep"', page.text)
+        self.assertIn("Deep Help (3/3 today)", page.text)
+
+        calls = []
+
+        def fake_answer(setup, text, history=(), page_url="", page_title="", **kwargs):
+            calls.append((setup, kwargs))
+            return {"reply": "Answer ready.", "do": []}
+
+        with patch.object(self.api.dieter_chat, "answer", side_effect=fake_answer):
+            res_everyday = client.post("/api/dieter/action", json={
+                "content": "What can I swap for buttermilk?",
+                "page_url": "/apps/recipes",
+                "page_title": "Kitchen",
+            })
+            res_deep = client.post("/api/dieter/action", json={
+                "content": "Plan a whole week of dinners from my recipes.",
+                "page_url": "/apps/recipes",
+                "page_title": "Kitchen",
+                "deep_help": True,
+            })
+
+        self.assertEqual(200, res_everyday.status_code)
+        self.assertEqual("everyday", res_everyday.json()["tier"])
+        self.assertEqual("claude-haiku-4-5", res_everyday.json()["model"])
+        self.assertEqual("claude-haiku-4-5", calls[0][1]["model"])
+        self.assertEqual("kitchen_chat", calls[0][1]["feature_key"])
+
+        self.assertEqual(200, res_deep.status_code)
+        self.assertEqual("deep", res_deep.json()["tier"])
+        self.assertEqual("claude-sonnet-5-5", res_deep.json()["model"])
+        self.assertEqual("claude-sonnet-5-5", calls[1][1]["model"])
+        self.assertEqual("deep_chat", calls[1][1]["feature_key"])
+
+    def test_deep_help_stops_at_3_per_day_while_everyday_chat_still_works(self):
+        token = set_current_user_id(self.cook)
+        try:
+            for idx in range(3):
+                ai_usage.check(f"deep-{idx}", feature_key="deep_chat")
+                ai_usage.record("anthropic", "claude-sonnet-5-5", 200, 50)
+            with self.assertRaisesRegex(ai_usage.DailyAILimitReached, "Deep Help"):
+                ai_usage.check("deep-4", feature_key="deep_chat")
+            # Everyday Kitchen chat is still allowed!
+            ai_usage.check("everyday-after-deep", feature_key="kitchen_chat")
+            ai_usage.record("anthropic", "claude-haiku-4-5", 200, 50)
+        finally:
+            reset_current_user_id(token)
+        st = ai_usage.status(self.cook)
+        self.assertEqual(0, st["deep"]["daily_remaining"])
+        self.assertEqual(3, st["deep"]["used_today"])
+        self.assertEqual(21, st["daily"]["remaining"])
+
+    def test_outside_user_capped_keys_isolate_metered_users_from_owner_keys(self):
+        with patch.dict(os.environ, {
+            ai_usage.OUTSIDE_OPENAI_KEY_ENV: "outside-openai-capped",
+            ai_usage.OUTSIDE_ANTHROPIC_KEY_ENV: "outside-anthropic-capped",
+        }):
+            tok_owner = set_current_user_id(self.owner)
+            try:
+                self.assertEqual("owner-openai-key", ai_usage.openai_api_key())
+                self.assertEqual("owner-anthropic-key", ai_usage.anthropic_api_key())
+            finally:
+                reset_current_user_id(tok_owner)
+
+            tok_cook = set_current_user_id(self.cook)
+            try:
+                self.assertEqual("outside-openai-capped", ai_usage.openai_api_key())
+                self.assertEqual("outside-anthropic-capped", ai_usage.anthropic_api_key())
+            finally:
+                reset_current_user_id(tok_cook)
+
+    def test_recipe_ocr_propagates_billing_rejection_and_refunds_credit(self):
+        img_path = Path(self.tmp.name) / "card.png"
+        verify_live_models._sample_recipe_png(img_path)
+        svc = RecipeOCRService(self.tmp.name)
+
+        class FailingCompletions:
+            def create(self, **kwargs):
+                raise BillingError()
+
+        fake_openai = SimpleNamespace(OpenAI=lambda **kw: SimpleNamespace(
+            chat=SimpleNamespace(completions=FailingCompletions())))
+        tok = set_current_user_id(self.cook)
+        try:
+            with patch.dict(sys.modules, {"openai": fake_openai}):
+                with self.assertRaises(ai_usage.ProviderUnavailable):
+                    svc.extract_group({"id": 1, "label": "Card",
+                                       "images": [{"filename": "card.png", "side": "front",
+                                                   "content_type": "image/png", "original_filename": "card.png"}]})
+        finally:
+            reset_current_user_id(tok)
+        self.assertEqual(0, ai_usage.status(self.cook)["daily"]["used"])
+
+    def test_companion_kill_switch_and_included_recipe_context_bound(self):
+        fake_companion = SimpleNamespace(capability=lambda uid, provider: {"models": ("gpt-5.4",)})
+        with patch.object(chat_routes, "_ask_companion", fake_companion):
+            self.assertTrue(chat_routes._ask_providers("general.ask")[0]["available"])
+            with patch.dict(os.environ, {"ASK_COMPANION_ENABLED": "false"}):
+                self.assertFalse(chat_routes._ask_providers("general.ask")[0]["available"])
+
+        with patch.object(chat_routes, "_ask_page_context", lambda req, page: "A" * 6000):
+            bounded = chat_routes._included_page_context(
+                None, {"capability": "kitchen.assistance"}, "/apps/recipes/meals/1"
+            )
+        self.assertEqual(2400, len(bounded))
+
+    def test_verify_live_models_dry_run_reports_all_pricing_known(self):
+        snapshot = verify_live_models.inventory_snapshot()
+        self.assertTrue(all(snapshot["pricing_known"].values()), snapshot["pricing_known"])
+        self.assertEqual(0, verify_live_models.main(["--json"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

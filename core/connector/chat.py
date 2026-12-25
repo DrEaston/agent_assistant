@@ -80,6 +80,8 @@ class ChatSetup:
     log_for_later: Callable = None  # (summary, what they said, page_url) -> None: files it for review (LOG_TOOL)
     memory: Callable[[], str] = None  # the signed-in person's notes (core/memory) for the context, "" if none
     persona: str = PERSONA
+    model: str | Callable[[], str] | None = None  # optional per-lane Claude model (e.g., Haiku for pilot accounts)
+    feature_key: str = "kitchen_chat"
 
     def pages(self):
         return {p.name: p for pages in self.page_lists for p in pages}
@@ -118,11 +120,12 @@ def _tools(setup, schemas):
 
 def prime(setup):
     """When the chat opens: have Claude read and cache the instructions and tools, so the first answer is quick."""
-    agent.prime(_system(setup), _tools(setup, _schemas(setup)))
+    chosen_model = setup.model() if callable(setup.model) else setup.model
+    agent.prime(_system(setup), _tools(setup, _schemas(setup)), model=chosen_model)
 
 
 def answer(setup, text, history=(), page_url="", page_title="", model_call=None, room=False, extra=None,
-           max_rounds=6, max_tokens=None):
+           max_rounds=6, max_tokens=None, model=None, feature_key=None):
     """room: the Chat page (more history, longer formatted answers); otherwise the Ask Dieter sheet.
     extra: {"tools": [schemas], "notes": [text], "call": {name: fn(args)}}, tools for this page only."""
     extra = extra or {}
@@ -201,10 +204,13 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
         if remembered:
             context += "\n\n" + remembered  # after the cached instructions, so the cache still works
     messages.append({"role": "user", "content": f"{context}\n\n---\nThey say: {text}"})
+    chosen_model = model or (setup.model() if callable(setup.model) else setup.model)
+    chosen_feature = feature_key or setup.feature_key
     token = REQUEST.set(text)
     try:
         reply = agent.run(system, messages, tools, call_tool, effort="medium" if room else "low",
-                          max_rounds=max_rounds, model_call=model_call, max_tokens=max_tokens)
+                          max_rounds=max_rounds, model_call=model_call, max_tokens=max_tokens,
+                          model=chosen_model, feature_key=chosen_feature)
     finally:
         REQUEST.reset(token)
     return {"reply": sanitize(reply or "Done.")[:reply_chars], "do": state["do"]}

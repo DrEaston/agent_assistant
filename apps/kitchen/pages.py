@@ -69,8 +69,13 @@ def allowance_view(status):
         message = (f"AI credits: {daily['remaining']} of {daily['limit'] + daily['granted']} left today; "
                    f"{monthly['remaining']} of {monthly['limit'] + monthly['granted']} left this month. "
                    f"Daily credits reset {daily['reset_at']}.")
+    deep = status.get("deep") or {}
     return {"message": message, "available": status["enabled"] and binding is None,
-            "near_limit": binding is not None or daily["remaining"] <= 1 or monthly["remaining"] <= 5}
+            "near_limit": binding is not None or daily["remaining"] <= 1 or monthly["remaining"] <= 5,
+            "deep_daily_remaining": deep.get("daily_remaining", 0),
+            "deep_daily_limit": deep.get("daily_limit", 0),
+            "deep_monthly_remaining": deep.get("monthly_remaining", 0),
+            "deep_monthly_limit": deep.get("monthly_limit", 0)}
 
 
 def privacy_page(contact):

@@ -299,14 +299,20 @@ class RecipeOCRService:
                 return Path(fetched)
         return path
 
+    def _api_key(self):
+        return ai_usage.openai_api_key(fallback=self.api_key or "")
+
     @property
     def available(self):
-        return bool(self.api_key)
+        return bool(self._api_key())
 
     @staticmethod
-    def _complete(client, model, **kwargs):
-        ai_usage.check()
-        response = client.chat.completions.create(model=model, **kwargs)
+    def _complete(client, model, feature_key="recipe_ocr", **kwargs):
+        ai_usage.check(feature_key=feature_key)
+        try:
+            response = client.chat.completions.create(model=model, **kwargs)
+        except Exception as exc:
+            ai_usage.provider_rejected("openai", exc)
         usage = getattr(response, "usage", None)
         ai_usage.record("openai", model, getattr(usage, "prompt_tokens", None),
                         getattr(usage, "completion_tokens", None))
@@ -314,7 +320,8 @@ class RecipeOCRService:
 
     def extract_group(self, group):
         """Extract recipe text from a grouped set of uploaded images."""
-        if not self.available:
+        api_key = self._api_key()
+        if not api_key:
             return {
                 "status": "error",
                 "error": "OPENAI_API_KEY is not configured, so OCR cannot run yet.",
@@ -357,9 +364,10 @@ class RecipeOCRService:
         try:
             from openai import OpenAI
 
-            client = OpenAI(api_key=self.api_key)
+            client = OpenAI(api_key=api_key)
             response = self._complete(
                 client, self.model,
+                feature_key="recipe_ocr",
                 temperature=0,
                 response_format={"type": "json_object"},
                 messages=[
@@ -401,6 +409,8 @@ class RecipeOCRService:
                 "details_json": json.dumps(payload.get("details", {})),
                 "raw_response": stored_raw_response,
             }
+        except (ai_usage.DailyAILimitReached, ai_usage.ProviderUnavailable):
+            raise
         except Exception as exc:
             return {
                 "status": "error",
@@ -434,7 +444,8 @@ class RecipeOCRService:
 
     def analyze_components(self, meal):
         """Split a complete meal into reusable components."""
-        if not self.available:
+        api_key = self._api_key()
+        if not api_key:
             return {
                 "status": "error",
                 "error": "OPENAI_API_KEY is not configured, so component analysis cannot run yet.",
@@ -444,9 +455,10 @@ class RecipeOCRService:
         try:
             from openai import OpenAI
 
-            client = OpenAI(api_key=self.api_key)
+            client = OpenAI(api_key=api_key)
             response = self._complete(
                 client, self.model,
+                feature_key="recipe_ocr",
                 temperature=0,
                 response_format={"type": "json_object"},
                 messages=[
@@ -458,12 +470,15 @@ class RecipeOCRService:
             payload = self._parse_json(raw_response)
             components = self._normalize_components(payload.get("components", []))
             return {"status": "analyzed", "error": "", "components": components}
+        except (ai_usage.DailyAILimitReached, ai_usage.ProviderUnavailable) as exc:
+            return {"status": "error", "error": str(exc), "components": []}
         except Exception as exc:
             return {"status": "error", "error": f"Component analysis failed: {exc}", "components": []}
 
     def analyze_component_ingredient_amounts(self, component, images=None):
         """Estimate structured, measurable ingredient amounts for one component."""
-        if not self.available:
+        api_key = self._api_key()
+        if not api_key:
             return {
                 "status": "error",
                 "error": "OPENAI_API_KEY is not configured, so ingredient amount analysis cannot run yet.",
@@ -484,9 +499,10 @@ class RecipeOCRService:
         try:
             from openai import OpenAI
 
-            client = OpenAI(api_key=self.api_key)
+            client = OpenAI(api_key=api_key)
             response = self._complete(
                 client, self.model,
+                feature_key="recipe_ocr",
                 temperature=0,
                 response_format={"type": "json_object"},
                 messages=[
@@ -498,6 +514,8 @@ class RecipeOCRService:
             payload = self._parse_json(raw_response)
             ingredients = self._normalize_structured_ingredients(payload.get("ingredients", []))
             return {"status": "analyzed", "error": "", "ingredients": ingredients}
+        except (ai_usage.DailyAILimitReached, ai_usage.ProviderUnavailable) as exc:
+            return {"status": "error", "error": str(exc), "ingredients": []}
         except Exception as exc:
             return {"status": "error", "error": f"Ingredient amount analysis failed: {exc}", "ingredients": []}
 
