@@ -56,7 +56,7 @@
       </button>
       <label class="small muted row" for="ask-deep" title="Use the stronger model for complex planning or analysis">
         <input type="checkbox" id="ask-deep">
-        <span>Deep Help{% if ai_allowance and ai_allowance.deep_daily_limit %} ({{ ai_allowance.deep_daily_remaining }}/{{ ai_allowance.deep_daily_limit }} today){% endif %}</span>
+        <span>Deep ({{ deep_model_label() if deep_model_label is defined else "stronger model" }}){% if ai_allowance and ai_allowance.deep_daily_limit %} · {{ ai_allowance.deep_daily_remaining }}/{{ ai_allowance.deep_daily_limit }} today{% endif %}</span>
       </label>
       <button type="submit" class="primary" id="ask-send">Send</button>
     </div>
