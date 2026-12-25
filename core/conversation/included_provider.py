@@ -46,6 +46,10 @@ class IncludedProvider:
         return self.enabled and bool((os.getenv("OPENAI_API_KEY") or "").strip())
 
     def answer(self, user_id, thread, history):
+        if not self.enabled:
+            raise AllowanceDenied("Included API credits are disabled.")
+        if not self.available:
+            raise AllowanceDenied("Included API credits are temporarily unavailable.")
         capability = str(thread.get("capability") or "")
         text = "\n".join(str(item.get("text") or "") for item in history)
         input_bytes = len(text.encode("utf-8"))
@@ -63,13 +67,22 @@ class IncludedProvider:
                 messages=self._messages(history),
             )
             answer = str(response.choices[0].message.content or "").strip()
-            usage = getattr(response, "usage", None)
-            input_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
-            output_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
-            actual = self._cost(input_tokens, output_tokens)
-            self.allowance.reconcile(reservation_id, min(actual, MAX_TURN_MICRODOLLARS))
+            if str(getattr(response, "model", "") or "") != MODEL:
+                raise AllowanceDenied("The provider returned a model outside the approved pilot.")
             if not answer:
                 raise RuntimeError("The included provider returned no text.")
+            usage = getattr(response, "usage", None)
+            if usage is None:
+                raise AllowanceDenied("The provider did not return billable usage.")
+            try:
+                input_tokens = int(usage.prompt_tokens)
+                output_tokens = int(usage.completion_tokens)
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise AllowanceDenied("The provider returned malformed billable usage.") from exc
+            if input_tokens < 0 or output_tokens < 0:
+                raise AllowanceDenied("The provider returned malformed billable usage.")
+            actual = self._cost(input_tokens, output_tokens)
+            self.allowance.reconcile(reservation_id, actual)
             return {"text": answer, "provider": "included", "model": MODEL,
                     "input_units": input_tokens, "output_units": output_tokens,
                     "billing": "included_api"}
@@ -78,8 +91,6 @@ class IncludedProvider:
             raise
 
     def _client(self):
-        if not self.available:
-            raise AllowanceDenied("Included API credits are temporarily unavailable.")
         if self.client_factory:
             return self.client_factory()
         from openai import OpenAI
