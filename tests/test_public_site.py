@@ -193,6 +193,9 @@ class PublicSitePreviewTests(unittest.TestCase):
             import api
         client = TestClient(api.app, follow_redirects=False)
         published = client.get("/", headers={"host": "deeter.ai"})
+        www_redirect = client.get("/kitchen?ref=test", headers={"host": "www.deeter.ai"})
+        self.assertEqual(www_redirect.status_code, 301)
+        self.assertEqual(www_redirect.headers["location"], "https://deeter.ai/kitchen?ref=test")
         legacy = client.get("/", headers={"host": "askdieter.ai"})
         self.assertEqual(published.status_code, 200)
         self.assertIn("Meet the Deeter products", published.text)
