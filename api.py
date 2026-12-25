@@ -9043,7 +9043,8 @@ async def database_ready_and_saved(request: Request, call_next):
         print(f"Warning: database not ready - {exc}")
         return JSONResponse({"detail": "Dieter is starting up. Try again in a moment."}, status_code=503)
     defer_upload = _defer_cloud_upload(request.method, request.url.path)
-    defer_token = cloud_persistence.set_deferred(defer_upload) \
+    async_upload = not defer_upload and _async_cloud_upload(request.method, request.url.path)
+    defer_token = cloud_persistence.set_deferred(defer_upload or async_upload) \
         if hasattr(cloud_persistence, "set_deferred") else None
     changes_before = None
     try:
@@ -9052,7 +9053,7 @@ async def database_ready_and_saved(request: Request, call_next):
     finally:
         try:
             if cloud_persistence.enabled:
-                await run_in_threadpool(_save_changes, changes_before, defer_upload)
+                await run_in_threadpool(_save_changes, changes_before, defer_upload, async_upload)
         finally:
             if defer_token is not None:
                 cloud_persistence.reset_deferred(defer_token)
@@ -9066,12 +9067,58 @@ def _defer_cloud_upload(method, path):
         return True
     if path.startswith("/chat/api/runners/") and path.rsplit("/", 1)[-1] in {"claim", "heartbeat"}:
         return True
+    if path.startswith("/ask/api/companion/"):
+        return True
     parts = path.strip("/").split("/")
+    if method.upper() == "POST" and len(parts) == 5 and parts[:3] == ["ask", "api", "threads"] \
+            and parts[4] in {"rendered", "route", "cancel"}:
+        return True
     return method.upper() == "POST" and len(parts) == 4 and parts[:3] == ["chat", "api", "builds"] \
         and parts[3].isdigit()
 
 
-def _save_changes(changes_before=None, defer_upload=False):
+def _async_cloud_upload(method, path):
+    """Interactive chat replies return immediately and flush their database backup in the background."""
+    if method.upper() != "POST":
+        return False
+    if path in {"/api/dieter/action", "/ask/api/threads"}:
+        return True
+    parts = path.strip("/").split("/")
+    if len(parts) == 5 and parts[:3] == ["ask", "api", "threads"] and parts[4] == "send":
+        return True
+    return len(parts) == 4 and parts[:2] == ["chat", "api"] and parts[3] == "send"
+
+
+_async_backup_lock = threading.Lock()
+_async_backup_state = {"running": False, "again": False}
+
+
+def _save_pending_in_background():
+    """Run cloud_persistence.save_pending() off the request path, coalescing concurrent chat turns."""
+    with _async_backup_lock:
+        if _async_backup_state["running"]:
+            _async_backup_state["again"] = True
+            return
+        _async_backup_state["running"] = True
+        _async_backup_state["again"] = False
+
+    def run():
+        while True:
+            try:
+                cloud_persistence.save_pending()
+            except Exception as exc:
+                print(f"Warning: async database backup failed: {exc}")
+            with _async_backup_lock:
+                if _async_backup_state["again"]:
+                    _async_backup_state["again"] = False
+                    continue
+                _async_backup_state["running"] = False
+                return
+
+    threading.Thread(target=run, daemon=True, name="dieter-chat-backup").start()
+
+
+def _save_changes(changes_before=None, defer_upload=False, async_upload=False):
     """Upload the database if anything changed since the last look. Not every save goes through db._commit (which
     asks for a backup): app stores, the conversation log and background COROS/Strava catch-up commit the connection
     directly, and those changes were lost when Cloud Run restarted. SQLite's running count of changed rows catches
@@ -9084,7 +9131,11 @@ def _save_changes(changes_before=None, defer_upload=False):
     if total is not None and (request_changed or total != _changes_saved["total"]):
         cloud_persistence.schedule_backup()
         _changes_saved["total"] = total
-    if not defer_upload:
+    if defer_upload:
+        return
+    if async_upload:
+        _save_pending_in_background()
+    else:
         cloud_persistence.save_pending()
 
 
