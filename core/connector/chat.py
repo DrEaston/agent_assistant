@@ -122,7 +122,7 @@ def prime(setup):
 
 
 def answer(setup, text, history=(), page_url="", page_title="", model_call=None, room=False, extra=None,
-           max_rounds=6, max_tokens=16000):
+           max_rounds=6, max_tokens=None):
     """room: the Chat page (more history, longer formatted answers); otherwise the Ask Dieter sheet.
     extra: {"tools": [schemas], "notes": [text], "call": {name: fn(args)}}, tools for this page only."""
     extra = extra or {}

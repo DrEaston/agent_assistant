@@ -8480,7 +8480,6 @@ def kitchen_import_image(request: Request, image_id: int):
 
 @app.post("/apps/recipes/import/upload")
 async def upload_recipe_images_form(
-    request: Request,
     project_id: int = Form(...),
     action_id: int = Form(...),
     files: List[UploadFile] = File(...),
@@ -8505,11 +8504,12 @@ async def upload_recipe_images_form(
     open_group_id = None
     pages_group_id = None
     upload_errors = []
-    current_user = getattr(request.state, "current_user", None) or {}
-    is_admin = current_user.get("role") == "admin"
+    current_user_id = get_current_user_id()
+    current_user = dict_from_row(db.get_user_by_id(current_user_id)) if current_user_id else {}
+    is_admin = not current_user_id or (current_user or {}).get("role") == "admin"
     daily_remaining = None
-    if not is_admin and current_user.get("id"):
-        daily_remaining = max(0, MAX_DAILY_RECIPE_UPLOADS - _recent_recipe_upload_count(current_user["id"]))
+    if not is_admin and current_user_id:
+        daily_remaining = max(0, MAX_DAILY_RECIPE_UPLOADS - _recent_recipe_upload_count(current_user_id))
 
     if import_mode == "cards":
         for group in groups:
