@@ -85,6 +85,7 @@ class CloudCostTests(unittest.TestCase):
     def test_now_card_has_honest_unavailable_and_delayed_labels(self):
         template = (Path(__file__).parents[1] / "apps/issues/templates/studio_now.html").read_text()
         self.assertIn("Cost data unavailable", template)
+        self.assertEqual(template.count('action="/apps/issues/now/costs/refresh"'), 2)
         self.assertIn("Estimated at current daily pace", template)
         self.assertIn("No billing account access, by your choice", template)
         self.assertNotIn("cost.budget.amount", template)

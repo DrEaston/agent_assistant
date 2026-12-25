@@ -20,7 +20,7 @@
   {% if cost.daily %}<details><summary>Daily costs</summary><table><thead><tr><th>Date</th><th>Net cost</th></tr></thead><tbody>{% for day in cost.daily %}<tr><td>{{ day.date }}{% if day.partial %} (partial){% endif %}</td><td>{{ cost.currency }} {{ day.net_cost }}</td></tr>{% endfor %}</tbody></table></details>{% endif %}
   <div class="small muted">Observed through {{ cost.observed_through or "unknown" }} / refreshed {{ cost.collected_at_iso }} / America/Phoenix. {{ cost.data_latency_label }}.</div>
   <form method="post" action="/apps/issues/now/costs/refresh"><button type="submit" class="quiet">Refresh costs</button> <span class="small muted">Available once an hour</span></form>
-</div>{% else %}<div class="card stack"><strong>Cost data unavailable</strong><div class="small muted">{{ (costs.latest_attempt or {}).message or "The read-only billing sources have not been collected yet." }}</div></div>{% endif %}
+</div>{% else %}<div class="card stack"><strong>Cost data unavailable</strong><div class="small muted">{{ (costs.latest_attempt or {}).message or "The read-only billing sources have not been collected yet." }}</div><form method="post" action="/apps/issues/now/costs/refresh"><button type="submit" class="quiet">Refresh costs</button> <span class="small muted">Available once an hour</span></form></div>{% endif %}
 {% endcall %}</div>
 
 {% call ui.section("Build timeline") %}
