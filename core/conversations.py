@@ -21,7 +21,8 @@ SCHEMA = """
         answered_by TEXT DEFAULT '',
         actions_json TEXT DEFAULT '[]',
         error TEXT DEFAULT '',
-        latency_ms INTEGER
+        latency_ms INTEGER,
+        model_id TEXT DEFAULT ''
     )
 """
 MAX_TEXT = 4000  # a long reply is cut here; enough to see what went wrong
@@ -33,21 +34,23 @@ def _conn(db):
     columns = {row[1] for row in conn.execute("PRAGMA table_info(dieter_conversations)").fetchall()}
     if "latency_ms" not in columns:
         conn.execute("ALTER TABLE dieter_conversations ADD COLUMN latency_ms INTEGER")
+    if "model_id" not in columns:
+        conn.execute("ALTER TABLE dieter_conversations ADD COLUMN model_id TEXT DEFAULT ''")
     return conn
 
 
 def add(db, *, user_id, said, reply="", answered_by="", page_url="", page_title="", actions=(), error="",
-        latency_ms=None):
+        latency_ms=None, model_id=""):
     """Save one exchange. Never raises: logging must not break Ask Dieter."""
     try:
         conn = _conn(db)
         elapsed = max(0, int(latency_ms)) if latency_ms is not None else None
         conn.execute(
             "INSERT INTO dieter_conversations (user_id, at, page_url, page_title, said, reply, answered_by, "
-            "actions_json, error, latency_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "actions_json, error, latency_ms, model_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (user_id, datetime.utcnow().isoformat(timespec="seconds"), (page_url or "")[:300],
              (page_title or "")[:200], (said or "")[:MAX_TEXT], (reply or "")[:MAX_TEXT], (answered_by or "")[:60],
-             json.dumps(list(actions or []))[:MAX_TEXT], (error or "")[:500], elapsed))
+             json.dumps(list(actions or []))[:MAX_TEXT], (error or "")[:500], elapsed, (model_id or "")[:80]))
         conn.commit()
     except Exception as exc:  # noqa: BLE001
         print(f"Warning: couldn't save an Ask Dieter conversation: {exc!r}")
@@ -76,5 +79,6 @@ def recent(db, *, user_id=None, limit=20, contains="", page=""):
             actions = []
         out.append({"id": row["id"], "at": row["at"], "page": row["page_url"], "page_title": row["page_title"],
                     "said": row["said"], "reply": row["reply"], "answered_by": row["answered_by"],
-                    "actions": actions, "error": row["error"], "latency_ms": row["latency_ms"]})
+                    "model_id": row["model_id"] or "", "actions": actions, "error": row["error"],
+                    "latency_ms": row["latency_ms"]})
     return out

@@ -5365,7 +5365,8 @@ def api_dieter_action(message: DieterActionMessage, request: Request):
                                answered_by=handled_by,
                                page_url=message.page_url, page_title=message.page_title,
                                actions=[a.get("type", "") for a in result.get("do") or [] if isinstance(a, dict)],
-                               latency_ms=elapsed_ms)
+                               latency_ms=elapsed_ms,
+                               model_id=str(result.get("model_id") or ""))
         if private:  # kept encrypted until the memory pass reads it, then deleted
             memory_learn.record_private(db, get_current_user_id(), message.content,
                                         str(result.get("assistant_message") or ""))

@@ -47,6 +47,10 @@ truly missing or ambiguous, ask exactly one concise question; otherwise ask none
 safety warnings, and confirmation or approval requirements. When they explicitly ask for analysis, explanation,
 planning, or coaching, answer usefully at the length the request needs."""
 
+HISTORY_NOTE = """Conversation history from earlier turns shows only the text exchanged, not the tool calls or tool
+outputs that produced it. Do not assume an earlier assistant reply guessed or skipped looking up records, and never
+retract numbers from a previous turn unless you re-check the tools and find an actual discrepancy."""
+
 
 # The Chat page (core/chat): room to think. Added after the persona, so it wins over its short-reply rules.
 ROOM_NOTE = """On the Chat page (not the pop-up): this is a full conversation he'll scroll and come back to, not
@@ -108,7 +112,8 @@ def _schemas(setup):
 
 
 def _system(setup, room=False, more=()):
-    notes = [TRANSACTION_NOTE] + list(setup.notes) + ([LOG_NOTE] if setup.log_for_later else []) + ([ROOM_NOTE] if room else []) + list(more)
+    notes = ([TRANSACTION_NOTE, HISTORY_NOTE] + list(setup.notes)
+             + ([LOG_NOTE] if setup.log_for_later else []) + ([ROOM_NOTE] if room else []) + list(more))
     return agent.cached_system(setup.persona + "".join("\n\n" + n.strip() for n in notes if n))
 
 

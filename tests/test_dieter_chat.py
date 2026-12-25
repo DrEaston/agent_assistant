@@ -381,6 +381,34 @@ class PrimingTests(unittest.TestCase):
         self.assertIn("stay_quiet", [t["name"] for t in spoken])
         self.assertNotIn("stay_quiet", [t["name"] for t in typed])
 
+    def test_system_prompt_explains_omitted_history_tool_calls(self):
+        system = chat._system(demo_setup([]))
+        self.assertIn("Conversation history from earlier turns shows only the text exchanged", system[0]["text"])
+
+    def test_trainer_weekday_helper_formats_iso_dates(self):
+        from apps.trainer import connector as trainer_connector
+        self.assertEqual("Wednesday", trainer_connector._weekday("2026-12-23"))
+        self.assertEqual("Saturday", trainer_connector._weekday("2026-12-19"))
+        self.assertEqual("", trainer_connector._weekday("not-a-date"))
+
+    def test_conversations_log_records_model_id_alongside_answered_by(self):
+        import api
+        from core import conversations
+        conversations.add(
+            api.db,
+            user_id=None,
+            said="How's my training look",
+            reply="Solid week.",
+            answered_by="claude",
+            page_url="/apps/trainer",
+            latency_ms=3200,
+            model_id="claude-haiku-5-5",
+        )
+        latest = conversations.recent(api.db, limit=1)[0]
+        self.assertEqual("claude", latest["answered_by"])
+        self.assertEqual("claude-haiku-5-5", latest["model_id"])
+        self.assertEqual(3200, latest["latency_ms"])
+
 
 if __name__ == "__main__":
     unittest.main()
