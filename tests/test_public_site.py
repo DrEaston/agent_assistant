@@ -190,8 +190,32 @@ class PublicSitePreviewTests(unittest.TestCase):
         legacy = client.get("/", headers={"host": "askdieter.ai"})
         self.assertEqual(published.status_code, 200)
         self.assertIn("Meet the Deeter products", published.text)
+        self.assertNotIn("x-robots-tag", published.headers)
+        self.assertIn('<link rel="canonical" href="https://deeter.ai/">', published.text)
+        self.assertIn('<meta name="description"', published.text)
+        self.assertIn('<meta property="og:title"', published.text)
         self.assertEqual(legacy.status_code, 303)
         self.assertIn(legacy.headers["location"], {"/register", "/trainer"})
+
+        robots_deeter = client.get("/robots.txt", headers={"host": "deeter.ai"})
+        self.assertEqual(robots_deeter.status_code, 200)
+        self.assertIn("Sitemap: https://deeter.ai/sitemap.xml", robots_deeter.text)
+        self.assertIn("Disallow: /login", robots_deeter.text)
+
+        robots_legacy = client.get("/robots.txt", headers={"host": "askdieter.ai"})
+        self.assertEqual(robots_legacy.status_code, 200)
+        self.assertIn("Disallow: /", robots_legacy.text)
+        self.assertNotIn("Sitemap:", robots_legacy.text)
+
+        sitemap = client.get("/sitemap.xml", headers={"host": "deeter.ai"})
+        self.assertEqual(sitemap.status_code, 200)
+        self.assertIn("application/xml", sitemap.headers["content-type"])
+        for path in ("/", "/kitchen", "/trainer", "/studio", "/privacy"):
+            self.assertIn(f"<loc>https://deeter.ai{path}</loc>", sitemap.text)
+
+        login = client.get("/login", headers={"host": "deeter.ai"})
+        self.assertEqual(login.status_code, 200)
+        self.assertEqual("noindex, nofollow", login.headers.get("x-robots-tag"))
 
 
 if __name__ == "__main__":

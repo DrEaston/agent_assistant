@@ -1,6 +1,18 @@
 {% extends "layout.html" %}
 {% block title %}{{ content.title }}{% endblock %}
-{% block head %}{% if noindex %}<meta name="robots" content="{{ noindex }}">{% endif %}{% endblock %}
+{% block head %}
+{% if noindex %}<meta name="robots" content="{{ noindex }}">{% endif %}
+{% if content.description %}<meta name="description" content="{{ content.description }}">{% endif %}
+{% if canonical_url %}
+<link rel="canonical" href="{{ canonical_url }}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Deeter">
+<meta property="og:title" content="{{ content.title }} · Deeter">
+<meta property="og:description" content="{{ content.description }}">
+<meta property="og:url" content="{{ canonical_url }}">
+<meta name="twitter:card" content="summary">
+{% endif %}
+{% endblock %}
 {% block dock %}{% endblock %}
 {% block report %}{% endblock %}
 {% block content %}
