@@ -1008,9 +1008,9 @@ async def enter_coach_workout(request: Request):
     text, day, coach_id = str(form.get("workout") or ""), str(form.get("day") or ""), str(form.get("coach_id") or "0")
     c = coaching()
     try:
-        access = source_policy.trainer_ai_access(_state["db"], get_current_user_id())
-        if not access["allowed"]:
-            raise coach.Invalid(access["reason"])
+        consent = onboarding.Onboarding(_state["db"]).get(get_current_user_id())
+        if consent and (consent.get("selected_provider") or "").lower() == "strava":
+            raise coach.Invalid(source_policy.STRAVA_AI_DISABLED_MESSAGE)
         workout = await run_in_threadpool(coach_reader.read, text)
         new_id = c.enter_for_me(day, workout["title"], workout["sets"], workout["notes"], workout["rounds"],
                                 workout["round_rest"], int(coach_id) if coach_id.isdigit() else 0)
