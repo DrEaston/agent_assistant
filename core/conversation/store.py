@@ -197,6 +197,42 @@ class ThreadStore:
         self.db._commit()
         return cursor.lastrowid
 
+    def finalize_answer(self, thread, text, metadata, *, route, actual_model,
+                        companion_reachable=False, first_token_ms=None, total_ms=0, stage_ms=None):
+        """Persist the final message, ready state, and turn timing in one commit."""
+        owner, now = self._owner(), time.time()
+        conn = self._conn()
+        clean = str(text or "").strip()
+        if not clean or len(clean) > MAX_TEXT:
+            raise ValueError("Conversation message is invalid or too large.")
+        conn.execute(
+            "INSERT INTO ask_thread_messages (thread_id,user_id,role,text,metadata,created_at) VALUES (?,?,?,?,?,?)",
+            (thread["id"], owner, "assistant", clean, json.dumps(metadata or {}), now),
+        )
+        count = conn.execute("SELECT COUNT(*) FROM ask_thread_messages WHERE thread_id=?", (thread["id"],)).fetchone()[0]
+        if count > MAX_MESSAGES:
+            conn.execute(
+                "DELETE FROM ask_thread_messages WHERE id IN (SELECT id FROM ask_thread_messages "
+                "WHERE thread_id=? ORDER BY id LIMIT ?)", (thread["id"], count - MAX_MESSAGES),
+            )
+        conn.execute(
+            "UPDATE ask_threads SET status='ready',updated_at=?,version=version+1 WHERE id=? AND user_id=?",
+            (now, thread["id"], owner),
+        )
+        cursor = conn.execute(
+            "INSERT INTO ask_turn_log (user_id,thread_id,at,surface,source_app,chosen_provider,route,"
+            "actual_model,companion_reachable,first_token_ms,total_ms,stage_ms,outcome,reason) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (owner, thread["id"], now, thread.get("surface") or "full_page",
+             thread.get("source_app") or "", thread.get("provider") or "", route, actual_model,
+             int(bool(companion_reachable)), first_token_ms, max(0, int(total_ms)),
+             json.dumps(stage_ms or {}, sort_keys=True), "answered", ""),
+        )
+        conn.execute("DELETE FROM ask_turn_log WHERE user_id=? AND id <= "
+                     "(SELECT MAX(id) FROM ask_turn_log WHERE user_id=?) - 200", (owner, owner))
+        self.db._commit()
+        return cursor.lastrowid
+
     def record_render(self, thread_id, turn_id, full_render_ms):
         cursor = self._conn().execute(
             "UPDATE ask_turn_log SET full_render_ms=? WHERE id=? AND thread_id=? AND user_id=? AND outcome='answered'",

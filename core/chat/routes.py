@@ -471,10 +471,12 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         route = "included_api" if actual_provider == "included" else "subscription"
         metadata = {"provider": actual_provider, "model": actual_model,
                     "route": route, "status": "ready"}
-        threads.add(thread_id, "assistant", answer, metadata)
-        threads.set_status(thread_id, "ready")
-        turn_id = finish("answered", result={**metadata, "first_token_ms": result.get("first_token_ms"),
-                                              "stage_ms": result.get("stage_ms")})
+        elapsed = max(0, round((time.monotonic() - started) * 1000))
+        turn_id = threads.finalize_answer(
+            thread, answer, metadata, route=route, actual_model=actual_model,
+            companion_reachable=companion_reachable, first_token_ms=result.get("first_token_ms"),
+            total_ms=elapsed, stage_ms=result.get("stage_ms"),
+        )
         return {"text": answer, "metadata": {**metadata, "turn_id": turn_id}}
     except ThreadNotFound:
         return JSONResponse({"error": "That conversation is unavailable."}, status_code=404)

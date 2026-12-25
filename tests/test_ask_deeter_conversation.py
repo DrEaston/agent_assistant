@@ -207,6 +207,24 @@ class AskDeeterConversationTests(unittest.TestCase):
         finally:
             reset_current_user_id(token)
 
+    def test_successful_final_delivery_uses_one_persistence_notification(self):
+        client = self.browser()
+        thread = self.new_thread(client)
+        self.choose_fake(client, thread)
+        notifications = []
+        previous = self.db.after_commit
+        self.db.after_commit = lambda: notifications.append(1)
+        self.addCleanup(setattr, self.db, "after_commit", previous)
+
+        notifications.clear()
+        sent = client.post(f"/ask/api/threads/{thread}/send", json={"text": "Show me code"})
+
+        self.assertEqual(200, sent.status_code, sent.text)
+        self.assertEqual(3, len(notifications))  # user admission, pending state, atomic final delivery
+        saved = client.get(f"/ask/api/threads/{thread}").json()
+        self.assertEqual("ready", saved["thread"]["status"])
+        self.assertEqual(["user", "assistant"], [item["role"] for item in saved["messages"]])
+
     def test_subscription_thread_resolves_the_current_page_on_each_turn(self):
         client = self.browser()
         thread = self.new_thread(client, "kitchen")
