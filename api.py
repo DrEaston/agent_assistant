@@ -113,6 +113,7 @@ jinja_env.globals["asset_url"] = core_ui.asset_url
 jinja_env.globals["preview_label"] = os.getenv("PREVIEW_LABEL", "")
 jinja_env.globals["nav_apps"] = core_ui.nav_apps
 jinja_env.globals["is_pilot_scope"] = core_ui.is_pilot_scope
+jinja_env.globals["deep_model_label"] = core_ui.deep_model_label
 
 
 @pass_context

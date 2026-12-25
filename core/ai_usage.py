@@ -23,8 +23,8 @@ FEATURE_RESERVATION_MICRODOLLARS = {
 }
 LIMIT_MESSAGE = "You've used today's AI requests. You can keep working manually until they reset tomorrow."
 GLOBAL_LIMIT_MESSAGE = "Dieter's shared AI allowance is used for today. You can keep working manually until it resets."
-DEEP_DAILY_LIMIT_MESSAGE = "You've used today's Deep Help turns. Everyday Ask Deeter is still available."
-DEEP_MONTHLY_LIMIT_MESSAGE = "You've used this month's Deep Help turns. Everyday Ask Deeter is still available."
+DEEP_DAILY_LIMIT_MESSAGE = "You've used today's Deep turns. Everyday Ask Deeter is still available."
+DEEP_MONTHLY_LIMIT_MESSAGE = "You've used this month's Deep turns. Everyday Ask Deeter is still available."
 GLOBAL_LIMIT_ENV = "DIETER_NON_OWNER_AI_DAILY_LIMIT"
 BETA_BUDGET_ENV = "DIETER_BETA_AI_MONTHLY_BUDGET_USD"
 RESERVATION_ENV = "DIETER_BETA_AI_RESERVATION_USD"

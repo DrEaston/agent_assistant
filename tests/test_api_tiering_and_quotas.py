@@ -182,10 +182,14 @@ class APITieringAndQuotasTests(unittest.TestCase):
 
     def test_kitchen_dock_uses_haiku_by_default_and_deep_help_uses_scoped_sonnet(self):
         client = self._client_for(self.cook)
-        # Dock renders the Deep Help checkbox for pilot users.
+        # Dock renders the Deep checkbox, named for the deep model, with the daily count (Studio #382).
         page = client.get("/apps/recipes")
         self.assertIn('id="ask-deep"', page.text)
-        self.assertIn("Deep Help (3/3 today)", page.text)
+        self.assertIn("Deep (Claude Sonnet) · 3/3 today", page.text)
+        self.assertNotIn("Deep Help", page.text)
+        # Outside accounts can't open the full Ask Deeter page, so the pop-up is their only Deep checkbox.
+        full = client.get("/ask", follow_redirects=False)
+        self.assertEqual(303, full.status_code)
 
         calls = []
 
@@ -224,7 +228,7 @@ class APITieringAndQuotasTests(unittest.TestCase):
             for idx in range(3):
                 ai_usage.check(f"deep-{idx}", feature_key="deep_chat")
                 ai_usage.record("anthropic", "claude-sonnet-5-5", 200, 50)
-            with self.assertRaisesRegex(ai_usage.DailyAILimitReached, "Deep Help"):
+            with self.assertRaisesRegex(ai_usage.DailyAILimitReached, "Deep turns"):
                 ai_usage.check("deep-4", feature_key="deep_chat")
             # Everyday Kitchen chat is still allowed!
             ai_usage.check("everyday-after-deep", feature_key="kitchen_chat")
@@ -295,6 +299,7 @@ class APITieringAndQuotasTests(unittest.TestCase):
         page = client.get("/apps/recipes")
         self.assertEqual(200, page.status_code)
         self.assertIn('id="ask-deep"', page.text)
+        self.assertIn("Deep (Claude Sonnet)", page.text)
 
         calls = []
 

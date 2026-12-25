@@ -37,6 +37,7 @@ def templates(*app_template_dirs):
     env.globals["preview_label"] = os.getenv("PREVIEW_LABEL", "")
     env.globals["nav_apps"] = nav_apps
     env.globals["is_pilot_scope"] = is_pilot_scope
+    env.globals["deep_model_label"] = deep_model_label
     return env
 
 
@@ -69,3 +70,10 @@ def nav_apps():
 
 def is_pilot_scope():
     return _VISIBLE_APPS.get() is not None
+
+
+def deep_model_label():
+    """The name on Ask Deeter's Deep checkbox (core/shell/dock.html), read from the same setting that picks the model."""
+    from core.connector import agent
+
+    return agent.deep_model_label()

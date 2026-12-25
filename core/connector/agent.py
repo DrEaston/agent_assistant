@@ -26,6 +26,23 @@ def pilot_model_name():
     return os.getenv("DIETER_PILOT_CLAUDE_MODEL") or "claude-haiku-5-5"
 
 
+_FAMILIES = ("opus", "sonnet", "haiku", "fable")
+
+
+def model_label(model):
+    """A model id as a person reads it: "claude-sonnet-5-5" -> "Claude Sonnet". Unknown ids come back as they are."""
+    low = (model or "").strip().lower()
+    for family in _FAMILIES:
+        if family in low.split("-") and low.startswith("claude"):
+            return f"Claude {family.title()}"
+    return (model or "").strip()
+
+
+def deep_model_label():
+    """What Ask Deeter's Deep checkbox names: the model a deep question goes to (model_name(), Studio #382)."""
+    return model_label(model_name())
+
+
 def _supports_effort(model):
     """Claude Haiku 4.5 and earlier reject output_config.effort with HTTP 400; Haiku 5.5 and Sonnet/Opus support it."""
     low = (model or "").lower()
