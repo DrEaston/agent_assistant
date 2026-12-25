@@ -594,7 +594,9 @@ def _conversation_companion_identity(authorization):
 
 
 chat_routes.configure_conversation_companion(CompanionBroker(), _conversation_companion_identity)
-chat_routes.configure_included_provider(IncludedProvider(db, enabled=False))
+chat_routes.configure_included_provider(IncludedProvider(
+    db, enabled=os.getenv("ASK_INCLUDED_API_ENABLED", "").lower() in {"1", "true", "yes", "on"}
+))
 
 
 def _conversation_page_context(request, page):
