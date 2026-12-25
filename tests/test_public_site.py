@@ -37,6 +37,9 @@ class PublicSitePreviewTests(unittest.TestCase):
         studio = self.client.get(routes.PREFIX + "/studio").text
         self.assertIn('href="/kitchen/signup"', kitchen)
         self.assertIn("Sign up for Kitchen", kitchen)
+        self.assertIn("No approval wait", kitchen)
+        self.assertIn("data-kitchen-demo", kitchen)
+        self.assertIn('data-demo-serves="4"', kitchen)
         self.assertIn('href="/login?next=/apps/trainer"', trainer)
         self.assertIn("invitation-only", trainer)
         self.assertIn("private pilot in development", studio)

@@ -87,9 +87,9 @@ class ResendDelivery:
             "to": [email],
             "subject": "Verify your Deeter Kitchen email",
             "html": (
-                "<p>Confirm your email to request access to Deeter Kitchen.</p>"
-                f'<p><a href="{verify_url}">Verify email</a></p>'
-                "<p>This link expires in 30 minutes. If you did not request it, ignore this email.</p>"
+                "<p>Confirm your email to open your Deeter Kitchen account.</p>"
+                f'<p><a href="{verify_url}">Verify email &amp; open Kitchen</a></p>'
+                "<p>This link expires in 30 minutes. If you did not sign up, ignore this email.</p>"
             ),
         }).encode("utf-8")
         request = urllib.request.Request(
@@ -204,11 +204,18 @@ class KitchenSignup:
         self.db._commit()
         return cursor.lastrowid
 
+    @staticmethod
+    def require_approval():
+        return (os.getenv("KITCHEN_SIGNUP_REQUIRE_APPROVAL", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
     def verify(self, token, now=None):
-        """Consume a single-use token and create a least-privileged pending Kitchen member."""
+        """Consume a single-use token and create a least-privileged Kitchen-only member."""
         current = _now(now)
         conn = self._conn()
         Invitations(self.db)._conn()
+        pending = self.require_approval()
+        status = "pending" if pending else "active"
+        activated_at = "" if pending else _stamp(current)
         with self.db._write_lock:
           conn.execute("BEGIN IMMEDIATE")
           try:
@@ -223,23 +230,29 @@ class KitchenSignup:
                 raise ValueError("This verification link is invalid or expired.")
             user = conn.execute(
                 "INSERT INTO users (email,display_name,password_hash,role,status,requested_trainer_mode,updated_at) "
-                "VALUES (?,?,?,'user','pending','athlete',CURRENT_TIMESTAMP)",
-                (row["normalized_email"], row["display_name"], row["password_hash"]),
+                "VALUES (?,?,?,'user',?,'athlete',CURRENT_TIMESTAMP)",
+                (row["normalized_email"], row["display_name"], row["password_hash"], status),
             )
             user_id = user.lastrowid
             conn.execute(
                 "INSERT INTO app_memberships "
                 "(app,normalized_email,user_id,status,created_at,activated_at,deactivated_at) "
-                "VALUES ('kitchen',?,?,'pending',?,'','')",
-                (row["normalized_email"], user_id, _stamp(current)),
+                "VALUES ('kitchen',?,?,?,?,'','')",
+                (row["normalized_email"], user_id, status, _stamp(current)),
             )
+            if activated_at:
+                conn.execute(
+                    "UPDATE app_memberships SET activated_at=? WHERE app='kitchen' AND user_id=?",
+                    (activated_at, user_id),
+                )
             conn.execute("UPDATE kitchen_signup_requests SET consumed_at=? WHERE id=? AND consumed_at=''",
                          (_stamp(current), row["id"]))
             conn.execute("UPDATE kitchen_signup_requests SET consumed_at=? WHERE normalized_email=? AND consumed_at=''",
                          (_stamp(current), row["normalized_email"]))
             self.db._commit()
             return {"user_id": user_id, "email": row["normalized_email"],
-                    "display_name": row["display_name"], "return_path": row["return_path"]}
+                    "display_name": row["display_name"], "return_path": row["return_path"],
+                    "status": status}
           except Exception:
               if conn.in_transaction:
                   conn.rollback()

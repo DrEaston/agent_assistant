@@ -84,9 +84,9 @@ def terms_page(contact):
                   default_daily=ai_usage.DEFAULT_DAILY_LIMIT, default_monthly=ai_usage.DEFAULT_MONTHLY_LIMIT)
 
 
-def welcome_page(consent=None, error=""):
+def welcome_page(consent=None, error="", next_url=""):
     return render("kitchen_welcome.html", title="Welcome to Kitchen", page_url="/apps/recipes/welcome",
-                  current="/apps/recipes", consent=consent, consent_error=error,
+                  current="/apps/recipes", consent=consent, consent_error=error, next_url=next_url,
                   privacy_version=onboarding.PRIVACY_VERSION, terms_version=onboarding.TERMS_VERSION,
                   default_daily=ai_usage.DEFAULT_DAILY_LIMIT, default_monthly=ai_usage.DEFAULT_MONTHLY_LIMIT)
 

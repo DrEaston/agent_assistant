@@ -2,14 +2,18 @@
 {% import "components.html" as ui %}
 {% block title %}Sign up · Kitchen{% endblock %}
 {% block content %}
-{{ ui.page_header("Sign up for Kitchen", sub="Create a verified Kitchen-only account.") }}
+{{ ui.page_header("Sign up for Kitchen", sub="Create your free Kitchen account in under a minute.") }}
 <main class="wrap wide"><section class="section auth-panel">
-  <p class="section-subtitle">Keep your own recipes, meal plans and shopping lists. Verify your email to finish signing up.</p>
+  <p class="section-subtitle">Keep your own recipes, plan weekly dinners, and build aisle-sorted shopping lists. Verify your email and you're right in.</p>
   {% if error %}<p class="banner warn" role="alert">{{ error }}</p>{% endif %}
   {% if sent %}
     <h2>Check your email</h2>
-    <p>If the address can be registered, a verification link is on its way. It expires in 30 minutes.</p>
-    <p><a href="{{ return_to }}">Keep reading the recipe</a></p>
+    <p>We sent a verification link to your inbox. Tap it within 30 minutes to sign straight into Kitchen.</p>
+    {% if return_to.startswith('/recipes/shared/') %}
+      <p><a href="{{ return_to }}">Keep reading the recipe</a></p>
+    {% else %}
+      <p><a href="/kitchen">Back to Deeter Kitchen</a></p>
+    {% endif %}
   {% else %}
   <form method="post" action="/kitchen/signup" class="stack" id="kitchen-signup-form">
     <input type="hidden" name="return_to" value="{{ return_to }}">

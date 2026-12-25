@@ -126,16 +126,18 @@ PAGES = {
     },
     "kitchen": {
         "title": "Deeter Kitchen",
-        "description": "Snap recipe photos or links into a clean personal cookbook, plan weekly dinners, share recipes with friends, and shop from one aisle-sorted list.",
-        "kicker": "Meals that actually make it to the table",
-        "lead": "Turn messy recipe photos and links into a clean personal cookbook, plan dinners in seconds, and shop from one aisle-sorted list.",
+        "description": "Snap recipe photos or PDFs into a clean personal cookbook, plan weekly dinners, ask Deeter to adapt recipes, and shop from one aisle-sorted list.",
+        "kicker": "Your recipes, finally organized",
+        "lead": "Snap a photo of any recipe card or PDF into a clean personal cookbook, pick dinners for the week, and shop from one aisle-sorted list — ready to use the moment you verify your email.",
         "features": (
-            ("Snap & save in seconds", "Import recipes from photos, PDFs, or links — neatly parsed into clean ingredients, servings, and steps.", None),
+            ("Snap & save in seconds", "Import recipes from photos or PDFs — neatly parsed into clean ingredients, 2/4 servings, and bold-timed steps.", None),
             ("One-tap grocery lists", "Pick your dinners for the week and merge every ingredient into one checkable, aisle-sorted list.", None),
+            ("Ask Deeter while you cook", "Scale a recipe, swap an ingredient, or add milk to your list by text or voice — with a Save/Discard review card before anything changes.", None),
             ("Cook & share together", "Send a clean public link to any recipe, let friends fork their own version, and swap real cooking notes.", None),
         ),
         "cta": ("Sign up for Kitchen", "/kitchen/signup"),
-        "note": "Open now — request access here or from any shared recipe link.",
+        "secondary_cta": ("Try the live demo", "#kitchen-demo"),
+        "note": "Free to start · Verify your email and cook right away · No approval wait.",
     },
     "trainer": {
         "title": "Deeter Trainer",

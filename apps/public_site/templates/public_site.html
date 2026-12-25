@@ -318,6 +318,87 @@
     <p>Use the privacy page for the service you use to learn what it stores and how to request access, correction, export, or deletion. Those pages also provide the applicable contact route.</p>
   </section>
 
+  {% elif page == "kitchen" %}
+  <section class="landing-showcase" id="kitchen-demo" aria-labelledby="kitchen-demo-title">
+    <div class="landing-section-head">
+      <div>
+        <p class="demo-product">Interactive sample · no account required</p>
+        <h2 id="kitchen-demo-title">Try a recipe &amp; aisle-sorted grocery list</h2>
+      </div>
+      <p>Toggle servings or check off ingredients below — this is how every recipe in your cookbook works.</p>
+    </div>
+    <article class="product-demo product-demo-kitchen">
+      <div class="product-demo-content">
+        <div class="kitchen-community-grid" data-kitchen-demo>
+          <section class="sample-recipe">
+            <div class="sample-recipe-head">
+              <div>
+                <p class="demo-label">{{ kitchen_demo.eyebrow }}</p>
+                <h4>{{ kitchen_demo.title }}</h4>
+              </div>
+              <div class="demo-servings-toggle" role="group" aria-label="Sample servings">
+                <button type="button" data-demo-serves="2" aria-pressed="true">2 servings</button>
+                <button type="button" data-demo-serves="4" aria-pressed="false">4 servings</button>
+              </div>
+            </div>
+            <p>{{ kitchen_demo.summary }}</p>
+            <dl class="sample-recipe-stats">
+              {% for label, value in kitchen_demo.stats %}
+              <div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
+              {% endfor %}
+            </dl>
+            <div class="sample-recipe-actions">
+              <span class="is-primary">+ Add to this week</span>
+              <span>Save a copy</span>
+              <span>Share link</span>
+            </div>
+          </section>
+          <section class="sample-notes">
+            <p class="demo-label">Tap to check off · sorted by aisle</p>
+            <div class="demo-grocery-list">
+              {% for name, two, four, aisle in kitchen_demo.ingredients %}
+              <label class="demo-grocery-item">
+                <input type="checkbox"{% if loop.index == 4 %} checked{% endif %}>
+                <span class="demo-grocery-name">{{ name }}</span>
+                <span class="demo-grocery-qty" data-two="{{ two }}" data-four="{{ four }}">{{ two }}</span>
+                <small>{{ aisle }}</small>
+              </label>
+              {% endfor %}
+            </div>
+            <div class="sample-notes-feed">
+              <p class="demo-label">Cooking together</p>
+              {% for author, text in kitchen_demo.notes %}
+              <article><b>{{ author }}</b><p>{{ text }}</p></article>
+              {% endfor %}
+            </div>
+          </section>
+        </div>
+      </div>
+    </article>
+  </section>
+
+  <section class="landing-features" aria-labelledby="features-title">
+    <h2 id="features-title">Everything you need for weeknight cooking</h2>
+    <ul>
+      {% for title, description, destination in content.features %}
+      <li>
+        <strong>{% if destination %}<a href="{{ prefix }}/{{ destination }}">{{ title }}</a>{% else %}{{ title }}{% endif %}</strong>
+        <span>{{ description }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <section class="landing-memory" aria-labelledby="kitchen-start-title">
+    <p class="landing-kicker">Ready in 30 seconds</p>
+    <h2 id="kitchen-start-title">Start your private cookbook today</h2>
+    <p>Create your account, verify your email, and jump straight in with 2 optional starter recipes — or scan your first recipe card right away.</p>
+    <div class="landing-actions">
+      <a class="button landing-cta" href="/kitchen/signup">Sign up for Kitchen</a>
+      <a class="button landing-secondary-cta" href="/login?next=/apps/recipes">Already have an account? Log in</a>
+    </div>
+  </section>
+
   {% else %}
   <section class="landing-features" aria-labelledby="features-title">
     <h2 id="features-title">What it does</h2>
@@ -339,7 +420,7 @@
 </main>
 {% endblock %}
 {% block after %}
-{% if page == "home" %}
+{% if page in ("home", "kitchen") %}
 <script>
 (function () {
   const kitchen = document.querySelector("[data-kitchen-demo]");

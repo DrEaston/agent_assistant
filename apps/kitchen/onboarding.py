@@ -2,9 +2,85 @@
 
 from datetime import datetime, timezone
 
+from apps.kitchen.cookbooks import CookbookStore
+from database import reset_current_user_id, set_current_user_id
+
 
 PRIVACY_VERSION = "2026-12-20"
 TERMS_VERSION = "2026-12-20-beta-v2"
+
+STARTER_RECIPES = (
+    (
+        "Blistered Tomato & Basil Pasta",
+        "\n".join((
+            "Cherry tomatoes (1 pint | 2 pints)",
+            "Rigatoni or penne (8 oz | 16 oz)",
+            "Garlic cloves, smashed (3 cloves | 6 cloves)",
+            "Fresh basil leaves (1 handful | 2 handfuls)",
+            "Parmesan cheese, grated (1/3 cup | 2/3 cup)",
+            "Olive oil",
+            "Kosher salt",
+            "Black pepper",
+            "Red pepper flakes",
+        )),
+        "\n".join((
+            "Prep time: 10 min · Cook time: 20 min",
+            "1. Bring a large pot of salted water to a boil and cook the pasta until al dente, saving 1/2 cup of pasta water.",
+            "2. Heat a generous glug of olive oil in a skillet over medium-high heat. Add cherry tomatoes and a pinch of salt; cook 6-8 minutes until skins blister and burst.",
+            "3. Lower heat to medium, stir in smashed garlic and a pinch of red pepper flakes, and cook 1 minute until fragrant.",
+            "4. Toss in the cooked pasta, a splash of pasta water, torn fresh basil, and grated Parmesan. Taste and adjust salt and pepper.",
+        )),
+    ),
+    (
+        "Sheet-Pan Lemon Garlic Chicken & Broccoli",
+        "\n".join((
+            "Boneless skinless chicken thighs (1 lb | 2 lb)",
+            "Broccoli florets (4 cups | 8 cups)",
+            "Baby potatoes, halved (12 oz | 24 oz)",
+            "Lemon (1 lemon | 2 lemons)",
+            "Garlic cloves, minced (3 cloves | 6 cloves)",
+            "Olive oil",
+            "Dried oregano",
+            "Kosher salt",
+            "Black pepper",
+        )),
+        "\n".join((
+            "Prep time: 10 min · Cook time: 25 min",
+            "1. Heat the oven to 425°F and line a large sheet pan with parchment.",
+            "2. Toss halved baby potatoes with olive oil, salt, and pepper, then roast for 10 minutes to get a head start.",
+            "3. Toss chicken thighs and broccoli with olive oil, minced garlic, lemon zest, dried oregano, salt, and pepper.",
+            "4. Push potatoes to one side, spread chicken and broccoli in a single layer, and roast 15-18 minutes until chicken reaches 165°F and broccoli edges crisp. Squeeze fresh lemon juice over the pan before serving.",
+        )),
+    ),
+)
+
+
+def seed_starter_recipes(db, user_id):
+    """Create 2 private starter recipes for a cook if they don't already have them."""
+    if not user_id:
+        return []
+    conn = db.connect()
+    existing_titles = {
+        (row[0] or "").strip().lower()
+        for row in conn.execute(
+            "SELECT title FROM recipe_complete_meals WHERE user_id = ?", (user_id,)
+        ).fetchall()
+    }
+    token = set_current_user_id(user_id)
+    created_ids = []
+    try:
+        for title, ingredients_text, instructions_text in STARTER_RECIPES:
+            if title.strip().lower() in existing_titles:
+                continue
+            meal_id = db.create_saved_recipe_meal(
+                title, ingredients_text, instructions_text, visibility="private"
+            )
+            created_ids.append(meal_id)
+        if created_ids:
+            CookbookStore(db).sync()
+    finally:
+        reset_current_user_id(token)
+    return created_ids
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS kitchen_tester_consent (
     user_id INTEGER PRIMARY KEY,

@@ -51,7 +51,7 @@ class KitchenSelfSignupTests(unittest.TestCase):
     def token(self):
         return self.delivery.sent[-1][2].rsplit("/", 1)[-1]
 
-    def test_verification_creates_only_pending_kitchen_access_until_approved(self):
+    def test_verification_activates_kitchen_only_access_immediately_by_default(self):
         self.request()
         row = self.db.connect().execute("SELECT * FROM kitchen_signup_requests").fetchone()
         self.assertNotEqual(row["token_hash"], self.token())
@@ -59,7 +59,19 @@ class KitchenSelfSignupTests(unittest.TestCase):
 
         verified = self.signup.verify(self.token(), now=self.now + timedelta(minutes=1))
         user = dict(self.db.get_user_by_id(verified["user_id"]))
+        self.assertEqual("active", user["status"])
+        self.assertEqual("active", verified["status"])
+        self.assertEqual({"kitchen"}, Invitations(self.db).apps_for_user(user["id"]))
+        with self.assertRaisesRegex(ValueError, "invalid or expired"):
+            self.signup.verify(self.token(), now=self.now + timedelta(minutes=3))
+
+    def test_verification_can_require_owner_approval_when_env_flag_is_set(self):
+        self.request()
+        with patch.dict("os.environ", {"KITCHEN_SIGNUP_REQUIRE_APPROVAL": "1"}):
+            verified = self.signup.verify(self.token(), now=self.now + timedelta(minutes=1))
+        user = dict(self.db.get_user_by_id(verified["user_id"]))
         self.assertEqual("pending", user["status"])
+        self.assertEqual("pending", verified["status"])
         self.assertEqual({"kitchen"}, self.signup.is_self_service_member(user["id"]) and
                          Invitations(self.db).apps_for_user(user["id"], active_only=False))
         self.assertEqual(set(), Invitations(self.db).apps_for_user(user["id"]))
@@ -67,8 +79,6 @@ class KitchenSelfSignupTests(unittest.TestCase):
         self.assertTrue(self.signup.set_approval(user["id"], True, self.now + timedelta(minutes=2)))
         self.db.update_user_status(user["id"], "active")
         self.assertEqual({"kitchen"}, Invitations(self.db).apps_for_user(user["id"]))
-        with self.assertRaisesRegex(ValueError, "invalid or expired"):
-            self.signup.verify(self.token(), now=self.now + timedelta(minutes=3))
 
     def test_duplicate_email_is_generic_and_creates_nothing(self):
         self.assertIsNone(self.signup.request(
@@ -199,7 +209,7 @@ class KitchenSelfSignupTests(unittest.TestCase):
         self.assertEqual("Deeter-Kitchen/1.0 (+https://askdieter.ai)", request.get_header("User-agent"))
         self.assertNotIn("Python-urllib", request.get_header("User-agent"))
 
-    def test_public_routes_send_one_admin_approval_notice_and_replay_none(self):
+    def test_public_routes_auto_login_to_welcome_and_send_one_owner_notice(self):
         import api
 
         notices = FakeNotifications()
@@ -216,18 +226,68 @@ class KitchenSelfSignupTests(unittest.TestCase):
             self.assertIn("Check your email", response.text)
             token = self.token()
             verified = client.get(f"/kitchen/signup/verify/{token}")
-            self.assertEqual(200, verified.status_code)
-            self.assertIn("waiting for owner approval", verified.text)
+            self.assertEqual(303, verified.status_code)
+            self.assertIn("/apps/recipes/welcome", verified.headers["location"])
+            self.assertIn(api.SESSION_COOKIE_NAME, verified.cookies)
             self.assertEqual(1, len(notices.posts))
             args, kwargs = notices.posts[0]
             self.assertEqual(self.owner, args[0])
             self.assertEqual("kitchen", args[1])
             self.assertTrue(args[2].startswith("kitchen-signup:"))
-            self.assertEqual("review", kwargs["kind"])
+            self.assertEqual("info", kwargs["kind"])
             self.assertTrue(kwargs["push"])
-            replay = client.get(f"/kitchen/signup/verify/{token}")
+            anon_client = TestClient(api.app, follow_redirects=False)
+            replay = anon_client.get(f"/kitchen/signup/verify/{token}")
             self.assertEqual(400, replay.status_code)
             self.assertEqual(1, len(notices.posts))
+
+    def test_welcome_consent_seeds_starter_recipes_and_non_recipe_signup_copy_fits(self):
+        import api
+
+        client = TestClient(api.app, follow_redirects=False)
+        with (patch.object(api, "db", self.db),
+              patch.object(api, "kitchen_signup_service", return_value=self.signup),
+              patch.object(api.notify_routes, "store", return_value=FakeNotifications())):
+            sent = client.post("/kitchen/signup", data={
+                "email": "homecook@example.com", "display_name": "Home Cook",
+                "password": "long-enough-password", "confirm_password": "long-enough-password",
+                "return_to": "",
+            })
+            self.assertEqual(200, sent.status_code)
+            self.assertIn("Back to Deeter Kitchen", sent.text)
+            self.assertNotIn("Keep reading the recipe", sent.text)
+
+            token = self.token()
+            verified = client.get(f"/kitchen/signup/verify/{token}")
+            self.assertEqual(303, verified.status_code)
+            self.assertEqual("/apps/recipes/welcome", verified.headers["location"])
+            client.cookies.set(api.SESSION_COOKIE_NAME, verified.cookies[api.SESSION_COOKIE_NAME])
+
+            welcome = client.get("/apps/recipes/welcome")
+            self.assertEqual(200, welcome.status_code)
+            self.assertIn("How Kitchen works", welcome.text)
+            self.assertIn('name="starter_recipes"', welcome.text)
+
+            accepted = client.post("/apps/recipes/welcome/consent", data={
+                "privacy": "yes", "terms": "yes", "starter_recipes": "yes",
+            })
+            self.assertEqual(303, accepted.status_code)
+            self.assertEqual("/apps/recipes", accepted.headers["location"])
+
+            new_user = dict(self.db.get_user_by_email("homecook@example.com"))
+            titles = [row["title"] for row in self.db.connect().execute(
+                "SELECT title FROM recipe_complete_meals WHERE user_id = ? ORDER BY id",
+                (new_user["id"],),
+            ).fetchall()]
+            self.assertEqual(2, len(titles))
+            self.assertIn("Blistered Tomato & Basil Pasta", titles)
+            # Re-posting starter-recipes is idempotent (no duplicate recipes).
+            client.post("/apps/recipes/starter-recipes")
+            count_after = self.db.connect().execute(
+                "SELECT COUNT(*) FROM recipe_complete_meals WHERE user_id = ?",
+                (new_user["id"],),
+            ).fetchone()[0]
+            self.assertEqual(2, count_after)
 
     def test_general_registration_notifies_admin_and_recipe_login_uses_kitchen_signup(self):
         import api

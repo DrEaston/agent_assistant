@@ -3,17 +3,26 @@
 {% block title %}Welcome · Kitchen{% endblock %}
 {% block content %}
 {% call ui.page_header("Welcome to Deeter Kitchen", tabs=tabs, current=current,
-    sub="Before you begin, read and accept the privacy notice and beta terms.") %}{% endcall %}
+    sub="Your private cookbook, weekly meal planner, and aisle-sorted shopping list.") %}{% endcall %}
 <main class="wrap">
   <section class="card stack">
-    <h2>Kitchen beta</h2>
-    <p>Kitchen keeps the recipes, photos, shopping lists and meal plans you add so the app can work for you.</p>
-    <p>Kitchen approval and AI access are separate. When AI is enabled, invited cooks normally receive {{ default_daily }} requests each Phoenix day and {{ default_monthly }} each month unless their allowance is changed. The shared beta budget can pause AI sooner; manual Kitchen tools keep working.</p>
+    <h2>How Kitchen works</h2>
+    <ol class="stack">
+      <li><strong>1. Add recipes</strong> — Snap a photo of a recipe card, upload a PDF, or type a favorite dish into your private cookbook.</li>
+      <li><strong>2. Plan &amp; shop in one tap</strong> — Pick dinners for the week and Kitchen merges every ingredient into one checkable, aisle-sorted grocery list.</li>
+      <li><strong>3. Ask Deeter while you cook</strong> — Tap <em>Ask Deeter</em> at the bottom to adapt a recipe, add groceries by text or voice, or review proposed edits with Save/Discard cards.</li>
+    </ol>
+  </section>
+  <section class="card stack">
+    <h2>Finish setting up your cookbook</h2>
+    <p class="small muted">Your recipes, photos, shopping lists, and meal plans stay private unless you choose to share a link. Kitchen approval and AI access are separate: when AI is enabled, included AI features (recipe scanning and Ask Deeter) allow {{ default_daily }} requests each Phoenix day and {{ default_monthly }} each month within the shared beta budget; manual tools always work.</p>
     {% if consent_error %}<p class="banner warn" role="alert">{{ consent_error }}</p>{% endif %}
     <form method="post" action="/apps/recipes/welcome/consent" class="stack">
+      {% if next_url %}<input type="hidden" name="next_url" value="{{ next_url }}">{% endif %}
+      <label><input type="checkbox" name="starter_recipes" value="yes" checked> Add 2 starter recipes (<em>Blistered Tomato &amp; Basil Pasta</em> and <em>Sheet-Pan Lemon Garlic Chicken</em>) so I can try meal planning right away.</label>
       <label><input type="checkbox" name="privacy" value="yes" required> I accept the <a href="/kitchen/privacy">Kitchen privacy notice</a> ({{ privacy_version }}).</label>
       <label><input type="checkbox" name="terms" value="yes" required> I accept the <a href="/kitchen/terms">Kitchen beta terms</a> ({{ terms_version }}).</label>
-      <button type="submit" class="button primary">Continue to Kitchen</button>
+      <button type="submit" class="button primary">Open my Kitchen</button>
     </form>
   </section>
   <section class="card stack" id="install-kitchen">

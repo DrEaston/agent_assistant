@@ -4,7 +4,7 @@
 {% block content %}
 {{ ui.page_header("Kitchen email verification") }}
 <main class="wrap wide"><section class="section auth-panel">
-  {% if error %}<h1>That link did not work</h1><p class="banner warn" role="alert">{{ error }}</p>
-  {% else %}<h1>Email verified</h1><p>Your Kitchen request is waiting for owner approval. Until then, public recipes remain available without signing in.</p><p><a href="{{ verified.return_path }}">Return to the recipe</a></p>{% endif %}
+  {% if error %}<h1>That link did not work</h1><p class="banner warn" role="alert">{{ error }}</p><p><a href="/kitchen/signup">Request a new verification link</a></p>
+  {% else %}<h1>Email verified</h1><p>Your Kitchen request is waiting for owner approval. Until then, public recipes remain available without signing in.</p>{% if verified.return_path.startswith('/recipes/shared/') %}<p><a href="{{ verified.return_path }}">Return to the recipe</a></p>{% else %}<p><a href="/kitchen">Back to Deeter Kitchen</a></p>{% endif %}{% endif %}
 </section></main>
 {% endblock %}

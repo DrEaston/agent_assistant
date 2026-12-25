@@ -1,10 +1,13 @@
 <section class="empty-state stack" aria-labelledby="empty-cookbook-title">
   <div>
     <h2 id="empty-cookbook-title">Start your cookbook</h2>
-    <p>Your recipes will live here. Add one from scratch or import recipe photos and PDFs.</p>
+    <p>Import a recipe photo or PDF, write one from scratch, or load 2 starter weeknight recipes to explore meal planning and shopping lists right away.</p>
   </div>
   <div class="actions">
-    <a class="button primary" href="/apps/recipes/create-meal">Add your first recipe</a>
-    <a class="button" href="/apps/recipes/import">Import a recipe</a>
+    <a class="button primary" href="/apps/recipes/import">Import a recipe photo or PDF</a>
+    <a class="button" href="/apps/recipes/create-meal">Add from scratch</a>
+    <form method="post" action="/apps/recipes/starter-recipes">
+      <button type="submit" class="button">Try with 2 starter recipes</button>
+    </form>
   </div>
 </section>
