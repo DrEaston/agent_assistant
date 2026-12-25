@@ -15,7 +15,7 @@
   </section>
   <section class="card stack">
     <h2>Finish setting up your cookbook</h2>
-    <p class="small muted">Your recipes, photos, shopping lists, and meal plans stay private unless you choose to share a link. Included AI features (recipe scanning and Ask Deeter) allow {{ default_daily }} requests per day and {{ default_monthly }} per month within the shared beta budget; manual tools always work.</p>
+    <p class="small muted">Your recipes, photos, shopping lists, and meal plans stay private unless you choose to share a link. Kitchen approval and AI access are separate: when AI is enabled, included AI features (recipe scanning and Ask Deeter) allow {{ default_daily }} requests each Phoenix day and {{ default_monthly }} each month within the shared beta budget; manual tools always work.</p>
     {% if consent_error %}<p class="banner warn" role="alert">{{ consent_error }}</p>{% endif %}
     <form method="post" action="/apps/recipes/welcome/consent" class="stack">
       {% if next_url %}<input type="hidden" name="next_url" value="{{ next_url }}">{% endif %}
