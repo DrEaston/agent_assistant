@@ -43,7 +43,7 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertIn('href="/trainer/signup"', trainer)
         self.assertIn("Sign up for Trainer", trainer)
         self.assertIn("Connect COROS", trainer)
-        self.assertIn("Connect Strava", trainer)
+        self.assertNotIn("Connect Strava", trainer)
         self.assertIn("trainer-demo-grid", trainer)
         self.assertIn("private pilot in development", studio)
         self.assertNotIn('href="/apps/issues"', studio)

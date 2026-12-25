@@ -141,18 +141,18 @@ PAGES = {
     },
     "trainer": {
         "title": "Deeter Trainer",
-        "description": "Analyze runs second by second, auto-detect strides and intervals, track threshold pace and speed load, and choose COROS (with Ask Deeter AI) or Strava (full deterministic analytics).",
+        "description": "Analyze COROS runs second by second, auto-detect strides and intervals, track threshold pace and speed load, and get Ask Deeter AI coaching grounded in your own watch history.",
         "kicker": "Understand the work hiding inside every mile",
-        "lead": "Read runs second by second, auto-detect strides and intervals, track threshold pace and speed load — connect COROS for direct watch sync + Ask Deeter AI, or Strava for full deterministic speed analytics.",
+        "lead": "Read runs second by second straight from your COROS watch — auto-detect strides and intervals, track threshold pace and weekly speed load, and ask Deeter about your training.",
         "features": (
             ("Every fast segment, surfaced", "Spot strides, track reps, races, and threshold efforts automatically — not just blurry weekly averages.", None),
-            ("COROS: Watch sync + Ask Deeter AI", "Connect your COROS watch directly for second-by-second FIT files, full analytics, and Ask Deeter AI coaching.", None),
-            ("Strava: Full analytics, zero AI", "Connect Strava for pace-colored maps, strides, threshold pace, speed load, and shoe mileage — with AI kept off to respect Strava's API terms.", None),
+            ("Direct COROS watch sync", "Connect your COROS account directly for second-by-second FIT files, pace-colored GPS maps, and automatic history sync.", None),
+            ("Ask Deeter AI coaching", "Ask about a race, check remaining weekly speed points, score a workout, or log run reflections by text or voice.", None),
             ("Load that respects your body", "Follow speed points, aerobic fitness, shoe mileage, and recovery trends side by side.", None),
         ),
         "cta": ("Sign up for Trainer", "/trainer/signup"),
         "secondary_cta": ("Try the live demo", "#trainer-demo"),
-        "note": "Open now · Verify your email and pick COROS (sync + AI) or Strava (analytics only).",
+        "note": "Open now for COROS watches · Verify your email and connect COROS in two minutes.",
     },
     "studio": {
         "title": "Deeter Studio",

@@ -125,7 +125,10 @@ class TrainerSignupAndAITiersTests(unittest.TestCase):
         welcome = auth_client.get("/apps/trainer/welcome")
         self.assertEqual(200, welcome.status_code)
         self.assertIn("COROS — Direct watch sync + Ask Deeter AI", welcome.text)
-        self.assertIn("Strava — Activity sync + full analytics (no AI)", welcome.text)
+        self.assertNotIn("Strava — Activity sync + full analytics (no AI)", welcome.text)
+        with patch.dict(os.environ, {"TRAINER_STRAVA_SIGNUP_ENABLED": "1"}):
+            welcome_with_strava = auth_client.get("/apps/trainer/welcome")
+            self.assertIn("Strava — Activity sync + full analytics (no AI)", welcome_with_strava.text)
 
     def test_coros_gets_metered_ask_deeter_ai_while_strava_stays_analytics_only(self):
         # Create two Trainer members: one chooses COROS, one chooses Strava.

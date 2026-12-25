@@ -4,23 +4,25 @@
 {% block title %}Welcome · Trainer{% endblock %}
 {% block content %}
 {% call ui.page_header("Welcome to Deeter Trainer", crumbs=(("Trainer", "/apps/trainer"),), tabs=tabs, current=current,
-    sub="Two minutes to set up. Choose COROS or Strava below, then Deeter reads every run on its own.") %}{% endcall %}
+    sub="Two minutes to set up. Connect your COROS watch and Deeter reads every run on its own.") %}{% endcall %}
 <main class="wrap">
   <ol class="card stack welcome-steps">
     {% if consent and not consent.privacy_accepted_at %}
     <li>
       <strong>Choose your source and consent</strong>
-      <p>Deeter keeps your provider connection and training data in your Trainer account. Your provider data is never used to train AI models.</p>
+      <p>Deeter keeps your watch connection and training data private in your Trainer account. Your data is never used to train AI models.</p>
       {% if consent_error %}<p class="banner warn" role="alert">{{ consent_error }}</p>{% endif %}
       <form method="post" action="/apps/trainer/welcome/consent" class="stack">
         <label class="card stack-tight">
-          <span><input type="radio" name="provider" value="coros" required> <strong>COROS — Direct watch sync + Ask Deeter AI</strong></span>
+          <span><input type="radio" name="provider" value="coros" required checked> <strong>COROS — Direct watch sync + Ask Deeter AI</strong></span>
           <span class="small muted">Reads full second-by-second watch FIT files directly from COROS (up to 50 files/day). Includes all speed analytics <strong>plus Ask Deeter AI</strong> ({{ default_daily or 5 }} requests/day, {{ default_monthly or 50 }}/month within the shared beta budget).</span>
         </label>
+        {% if strava_signup_enabled %}
         <label class="card stack-tight">
           <span><input type="radio" name="provider" value="strava" required> <strong>Strava — Activity sync + full analytics (no AI)</strong></span>
           <span class="small muted">Syncs activities from Strava with full pace-colored maps, auto-detected strides, threshold pace, speed load, aerobic fitness, and shoe mileage. <strong>AI features stay off</strong> to comply with Strava's API terms.</span>
         </label>
+        {% endif %}
         <label><input type="checkbox" name="privacy" value="yes" required> I accept the <a href="/privacy">privacy notice</a> ({{ privacy_version }}).</label>
         <label><input type="checkbox" name="terms" value="yes" required> I consent to this Trainer pilot ({{ terms_version }}).</label>
         <button type="submit" class="button primary">Continue</button>
@@ -45,7 +47,7 @@
           <p><a class="button primary" href="/apps/trainer/coros/connect">Connect COROS</a></p>
         {% endif %}
       {% endif %}
-      {% if consent and consent.privacy_accepted_at %}
+      {% if consent and consent.privacy_accepted_at and (strava_signup_enabled or chosen == "strava") %}
       <details class="gap-above">
         <summary class="small muted">Switch between COROS (with AI) and Strava (analytics only)</summary>
         <form method="post" action="/apps/trainer/welcome/consent" class="stack gap-above">
