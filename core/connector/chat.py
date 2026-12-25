@@ -118,9 +118,9 @@ def _tools(setup, schemas):
             + ([LOG_TOOL] if setup.log_for_later else []))
 
 
-def prime(setup):
+def prime(setup, model=None):
     """When the chat opens: have Claude read and cache the instructions and tools, so the first answer is quick."""
-    chosen_model = setup.model() if callable(setup.model) else setup.model
+    chosen_model = model or (setup.model() if callable(setup.model) else setup.model)
     agent.prime(_system(setup), _tools(setup, _schemas(setup)), model=chosen_model)
 
 

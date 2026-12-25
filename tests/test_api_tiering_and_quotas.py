@@ -249,6 +249,41 @@ class APITieringAndQuotasTests(unittest.TestCase):
             )
         self.assertEqual(2400, len(bounded))
 
+    def test_owner_dock_matches_haiku_default_and_deep_help_toggle_parity(self):
+        client = self._client_for(self.owner)
+        page = client.get("/apps/recipes")
+        self.assertEqual(200, page.status_code)
+        self.assertIn('id="ask-deep"', page.text)
+
+        calls = []
+
+        def fake_answer(setup, text, history=(), page_url="", page_title="", **kwargs):
+            calls.append((setup, kwargs))
+            return {"reply": "Owner reply.", "do": []}
+
+        with patch.object(self.api.dieter_chat, "answer", side_effect=fake_answer):
+            res_everyday = client.post("/api/dieter/action", json={
+                "content": "What is for dinner?",
+                "page_url": "/apps/recipes",
+                "page_title": "Kitchen",
+            })
+            res_deep = client.post("/api/dieter/action", json={
+                "content": "Plan a whole week of meals.",
+                "page_url": "/apps/recipes",
+                "page_title": "Kitchen",
+                "deep_help": True,
+            })
+
+        self.assertEqual(200, res_everyday.status_code)
+        self.assertEqual("everyday", res_everyday.json()["tier"])
+        self.assertEqual("claude-haiku-4-5", res_everyday.json()["model_id"])
+        self.assertEqual("claude-haiku-4-5", calls[0][1]["model"])
+
+        self.assertEqual(200, res_deep.status_code)
+        self.assertEqual("deep", res_deep.json()["tier"])
+        self.assertEqual("claude-sonnet-5-5", res_deep.json()["model_id"])
+        self.assertEqual("claude-sonnet-5-5", calls[1][1]["model"])
+
     def test_verify_live_models_dry_run_reports_all_pricing_known(self):
         snapshot = verify_live_models.inventory_snapshot()
         self.assertTrue(all(snapshot["pricing_known"].values()), snapshot["pricing_known"])

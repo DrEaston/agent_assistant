@@ -5171,7 +5171,7 @@ def dieter_chat_warm():
     _dieter_chat_primed["at"] = time.time()
     user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
     # In this request, not a background thread: Cloud Run gives an instance almost no CPU between requests.
-    connector_run_as(user, lambda: dieter_chat.prime(DIETER_CHAT))
+    connector_run_as(user, lambda: dieter_chat.prime(DIETER_CHAT, model=claude_agent.pilot_model_name()))
     return {"ok": True}
 
 
@@ -5264,19 +5264,26 @@ def trainer_pilot_chat_reply(message):
 
 def dieter_chat_reply(message):
     user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
+    use_deep = bool(getattr(message, "deep_help", False))
+    chosen_model = claude_agent.model_name() if use_deep else claude_agent.pilot_model_name()
+    tier = "deep" if use_deep else "everyday"
     try:
         def answer():
             with memory_connector.access("chat", message.memory_unlock):
                 return dieter_chat.answer(DIETER_CHAT, message.content, message.conversation_history or [],
-                                          message.page_url, message.page_title)
+                                          message.page_url, message.page_title,
+                                          model=chosen_model,
+                                          feature_key="deep_chat" if use_deep else "kitchen_chat")
         result = connector_run_as(user, answer)
     except (ai_usage.DailyAILimitReached, ai_usage.ProviderUnavailable) as exc:
-        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude"}
+        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude",
+                "model_id": chosen_model, "tier": tier}
     except Exception as exc:
         print(f"Warning: Dieter's chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I lost my train of thought. Try that again?", "changed_fields": [],
-                "do": [], "model": "claude"}
-    return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [], "model": "claude"}
+                "do": [], "model": "claude", "model_id": chosen_model, "tier": tier}
+    return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [],
+            "model": "claude", "model_id": chosen_model, "tier": tier}
 
 
 # A Kitchen recipe change's review card (apps/kitchen/recipe_changes.py): Save / Discard, and Restore from history.
