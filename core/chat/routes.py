@@ -651,7 +651,10 @@ def ask_rendered(thread_id: str, request: Request, body: dict = Body(default={})
         return JSONResponse({"error": "Not available here."}, status_code=403)
     try:
         thread_store().get(thread_id)
-        ok = thread_store().record_render(thread_id, body.get("turn_id"), body.get("full_render_ms"))
+        ok = thread_store().record_render(
+            thread_id, body.get("turn_id"), body.get("full_render_ms"),
+            first_visible_ms=body.get("first_visible_ms"),
+        )
         return {"ok": ok}
     except (ThreadNotFound, TypeError, ValueError):
         return JSONResponse({"error": "That turn is unavailable."}, status_code=404)

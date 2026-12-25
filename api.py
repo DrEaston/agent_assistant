@@ -5336,12 +5336,16 @@ def api_dieter_action(message: DieterActionMessage, request: Request):
     said = "(private: restricted memories were unlocked; not saved)" if private else message.content
     # Learn from his earlier chats that have gone quiet, in the background (core/memory/learn.py).
     memory_learn.maybe_start(db, memory_connector.store(), get_current_user_id())
+    started = time.monotonic()
     try:
         result = dieter_action_route(message)
     except Exception as exc:
+        elapsed_ms = int((time.monotonic() - started) * 1000)
         core_conversations.add(db, user_id=get_current_user_id(), said=said, page_url=message.page_url,
-                               page_title=message.page_title, answered_by="error", error=repr(exc))
+                               page_title=message.page_title, answered_by="error", error=repr(exc),
+                               latency_ms=elapsed_ms)
         raise
+    elapsed_ms = int((time.monotonic() - started) * 1000)
     if isinstance(result, dict):
         handled_by = result.get("model") or next((key for key in result if key.endswith("_context")), "") or "other"
         core_conversations.add(db, user_id=get_current_user_id(),
@@ -5349,13 +5353,15 @@ def api_dieter_action(message: DieterActionMessage, request: Request):
                                reply="" if private else str(result.get("assistant_message") or ""),
                                answered_by=handled_by,
                                page_url=message.page_url, page_title=message.page_title,
-                               actions=[a.get("type", "") for a in result.get("do") or [] if isinstance(a, dict)])
+                               actions=[a.get("type", "") for a in result.get("do") or [] if isinstance(a, dict)],
+                               latency_ms=elapsed_ms)
         if private:  # kept encrypted until the memory pass reads it, then deleted
             memory_learn.record_private(db, get_current_user_id(), message.content,
                                         str(result.get("assistant_message") or ""))
     else:
         core_conversations.add(db, user_id=get_current_user_id(), said=said, page_url=message.page_url,
-                               page_title=message.page_title, answered_by=type(result).__name__)
+                               page_title=message.page_title, answered_by=type(result).__name__,
+                               latency_ms=elapsed_ms)
     return result
 
 

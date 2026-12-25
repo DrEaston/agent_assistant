@@ -233,10 +233,22 @@ class ThreadStore:
         self.db._commit()
         return cursor.lastrowid
 
-    def record_render(self, thread_id, turn_id, full_render_ms):
-        cursor = self._conn().execute(
-            "UPDATE ask_turn_log SET full_render_ms=? WHERE id=? AND thread_id=? AND user_id=? AND outcome='answered'",
-            (max(0, int(full_render_ms)), int(turn_id), thread_id, self._owner()),
+    def record_render(self, thread_id, turn_id, full_render_ms, first_visible_ms=None):
+        conn = self._conn()
+        owner = self._owner()
+        row = conn.execute(
+            "SELECT stage_ms FROM ask_turn_log WHERE id=? AND thread_id=? AND user_id=? AND outcome='answered'",
+            (int(turn_id), thread_id, owner),
+        ).fetchone()
+        if not row:
+            return False
+        stages = json.loads(row["stage_ms"] or "{}")
+        if first_visible_ms is not None:
+            stages["first_visible_ms"] = max(0, int(first_visible_ms))
+        cursor = conn.execute(
+            "UPDATE ask_turn_log SET full_render_ms=?, stage_ms=? "
+            "WHERE id=? AND thread_id=? AND user_id=? AND outcome='answered'",
+            (max(0, int(full_render_ms)), json.dumps(stages, sort_keys=True), int(turn_id), thread_id, owner),
         )
         self.db._commit()
         return cursor.rowcount == 1

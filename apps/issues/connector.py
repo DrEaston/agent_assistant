@@ -2,6 +2,7 @@
 problem" inside Dieter, mark them done once they're fixed, and pass on a build request he asks an assistant to send.
 Admins only, like the Studio pages."""
 
+import json
 import os
 import re
 import time
@@ -460,10 +461,14 @@ def _recent_ask_threads(db, user_id, *, limit=10, contains="", page=""):
         if needle and not any(needle in (m["text"] or "").lower() for m in msgs):
             continue
         timing_row = conn.execute(
-            "SELECT route, actual_model, first_token_ms, total_ms, full_render_ms, outcome, reason "
+            "SELECT route, actual_model, first_token_ms, total_ms, full_render_ms, stage_ms, outcome, reason "
             "FROM ask_turn_log WHERE thread_id=? AND user_id=? ORDER BY id DESC LIMIT 1",
             (item["id"], int(user_id)),
         ).fetchone()
+        latest_turn = None
+        if timing_row:
+            latest_turn = dict(timing_row)
+            latest_turn["stage_ms"] = json.loads(latest_turn.get("stage_ms") or "{}")
         threads.append({
             "id": item["id"],
             "source_app": item["source_app"],
@@ -473,7 +478,7 @@ def _recent_ask_threads(db, user_id, *, limit=10, contains="", page=""):
             "title": item["title"],
             "updated_at": item["updated_at"],
             "messages": msgs,
-            "latest_turn": dict(timing_row) if timing_row else None,
+            "latest_turn": latest_turn,
         })
         if len(threads) >= cap:
             break

@@ -191,7 +191,7 @@
     const waiting = bubble("assistant", "Thinking…"); waiting.classList.add("waiting");
     const signal = controller.signal;
     const turnUrl = `/ask/api/threads/${encodeURIComponent(thread)}`;
-    let poll, finished = false, revealed = false;
+    let poll, finished = false, revealed = false, firstVisibleMs = null;
     function readyToShow(text) {
       const clean = (text || "").trim();
       if (clean.length >= 120) return true;
@@ -203,6 +203,7 @@
         if (response.ok) {
           const {text} = await response.json();
           if (text && !finished && !signal.aborted && (revealed || readyToShow(text))) {
+            if (!revealed) firstVisibleMs = Math.round(performance.now() - sentAt);
             revealed = true;
             waiting.textContent = text;
             waiting.classList.remove("waiting");
@@ -219,8 +220,13 @@
       if (r.ok) {
         bubble("assistant", data.text, data.metadata);
         requestAnimationFrame(() => requestAnimationFrame(() => {
+          const fullRenderMs = Math.round(performance.now() - sentAt);
           fetch(`${turnUrl}/rendered`, {method:"POST", headers:{"Content-Type":"application/json"},
-            body:JSON.stringify({turn_id:data.metadata.turn_id, full_render_ms:Math.round(performance.now() - sentAt)})}).catch(() => {});
+            body:JSON.stringify({
+              turn_id:data.metadata.turn_id,
+              full_render_ms:fullRenderMs,
+              first_visible_ms:firstVisibleMs === null ? fullRenderMs : firstVisibleMs
+            })}).catch(() => {});
         }));
       } else { const failed = bubble("assistant", data.error || "That did not go through."); failed.classList.add("failed"); }
     } catch (e) { waiting.remove(); if (e.name !== "AbortError") bubble("assistant", "The connection was interrupted.").classList.add("failed"); }
