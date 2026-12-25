@@ -39,6 +39,11 @@ class Studio311ReviewEvidenceTests(unittest.TestCase):
             with self.subTest(field=field):
                 self.assertIn(field, evidence)
 
+        self.assertIn(
+            "docs/standalone_studio_provisioning_package.md",
+            evidence["review_documents"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

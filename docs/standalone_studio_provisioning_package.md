@@ -39,10 +39,10 @@ The apply is rejected if its plan contains anything outside this list or more th
 | 1 | Static external IPv4 address | HTTPS endpoint only; released during teardown |
 | 1 | VPC and 1 subnet | Pilot-only; no peering, VPN, shared VPC, Cloud NAT, or production route |
 | 1 | Ingress firewall rule | TCP 443 from the internet to the reverse proxy only |
-| 1 | Operator ingress rule | Named operator source and reviewed short-session admin path; never public SSH |
+| 1 | Operator ingress rule | TCP 22 only from Google's IAP TCP-forwarding range `35.235.240.0/20`; never public SSH |
 | 1 | Backup bucket | At most 5 GiB, uniform access, versioning/retention fixed to the pilot record |
 | 1 | Log sink and bucket | Pilot-only, less than 1 GiB target, redaction and retention configured |
-| 2 | Service identities | One application backup writer and one teardown verifier; no broad project role |
+| 2 | Service identities | One backup/audit writer and one teardown verifier; no broad project role |
 | 4 | Monitoring alerts | Unexpected inventory, forecast above $20, admission stop, and service/backup failure |
 
 Disallowed APIs and resources include GPUs, managed databases, load balancers, instance groups, autoscaling, Cloud
@@ -55,20 +55,33 @@ the result is **no-go** and the local loopback demo remains the fallback.
 ## Identity and permission matrix
 
 No default Compute Engine service account is attached to the VM. The web process and runner are separate unprivileged
-OS users and neither has a cloud credential. The backup writer receives a short-lived credential only in the backup
-job and can create objects in the one backup bucket; it cannot read, delete, administer IAM, or access another
-bucket. The teardown verifier can list the pilot project's inventory and billing configuration but cannot create or
-modify resources. Human operator access uses an individually named identity, phishing-resistant MFA, short sessions,
-and the reviewed operator path; it is never shared with the pilot owner.
+OS users and neither has a cloud credential. The VM has no attached service account and cannot mint a cloud token.
+For each backup/audit export, the named operator uses IAP to start a root-owned one-shot uploader and impersonates the
+backup/audit writer to mint an OAuth access token with a maximum 15-minute lifetime. The token is passed over the
+existing IAP session through a root-readable anonymous pipe, never an environment variable or persistent file, and
+the uploader erases its process state when it exits. The writer can create objects in only the two named buckets; it
+cannot read, overwrite, delete, list, administer IAM, or access another bucket. Failure to upload and verify the
+object generation before token expiry blocks the pilot. The teardown verifier can list the pilot project's inventory
+and billing configuration but cannot create or modify resources.
+
+Human operator access is fixed to IAP TCP forwarding to TCP 22 with OS Login. The named operator must use a
+phishing-resistant MFA identity and a session no longer than 30 minutes. The firewall admits TCP 22 only from
+`35.235.240.0/20`; port 22 is denied from every other source and the VM has no reusable SSH key in project or
+instance metadata. The operator receives `iap.tunnelInstances.accessViaIAP`, `compute.instances.get`,
+`compute.instances.use`, `compute.projects.get`, and OS Login's `compute.osLogin` permissions only. Root elevation is
+through one reviewed sudo command allowlist for install, backup/restore, recovery, evidence export, and teardown; it
+does not grant a general root shell. Recovery uses the same IAP/OS Login path with a separately named incident owner,
+not a serial console, public SSH, shared key, or pilot-owner session.
 
 | Principal | May do | Explicitly may not do |
 |---|---|---|
 | Pilot owner | Authenticate to Studio and operate the one workspace after invitation approval | Cloud console, operator route, secrets, other workspace, merge, deploy, paid provider |
 | Studio OS user | Read/write the fresh pilot database and bind loopback | Cloud API, runner files, backup credential, inbound internet |
 | Runner OS user | Read the one registered disposable checkout and its job worktrees | Cloud API, Studio database, sibling paths, inbound port, unrestricted egress |
-| Backup writer | Write encrypted pilot backup objects only | Read/delete objects, IAM, logs, production resources |
+| Backup/audit writer | Create encrypted objects in the named backup and log buckets using a 15-minute impersonated token | Read/list/overwrite/delete objects, IAM, production resources |
 | Teardown verifier | List inventory, quotas, alerts, IAM bindings, and billing attachment | Create/update/delete resources |
-| Named operator | Reviewed installation, recovery, export, and teardown steps | Shared login, application owner session, silent scope expansion |
+| Named operator | IAP/OS Login and the reviewed sudo command allowlist for installation, recovery, export, and teardown | Public SSH, serial console, shared key/login, application owner session, silent scope expansion |
+| Restore operator | The named operator receives a conditional 15-minute `objects.get` grant for one recorded object generation | List the bucket, read another generation, keep the grant, or write/delete objects |
 
 Every grant is created explicitly. Primitive project-wide Owner, Editor, and Viewer roles are forbidden. The
 reviewer must compare the planned IAM bindings with this table and record every underlying permission.
@@ -85,6 +98,33 @@ The firewall plan must show an effective-rule export proving there is no `0.0.0.
 route, peering, identity, or destination to Dieter production. Any implicit default network or rule is deleted before
 the VM starts.
 
+### HTTPS certificate and renewal
+
+The endpoint uses a pilot-only private certificate authority created offline by the named operator. Its 14-day leaf
+certificate contains the static external IPv4 address as an IP subject alternative name and is installed in the
+reverse proxy; no DNS name, public certificate service, ACME traffic, or extra cloud resource is used. The CA private
+key stays offline and never enters the VM, repository, plan, state, logs, or evidence bundle. The pilot owner imports
+the CA certificate through a separately authenticated, out-of-band transfer and verifies its recorded SHA-256
+fingerprint with the operator before first use. The readiness probe must reject plaintext HTTP, a wrong CA, a wrong
+IP SAN, and an expired certificate.
+
+The leaf expires after the seven-day pilot, so normal renewal is deliberately disabled. If internal verification
+consumes the validity window, the operator generates and installs one replacement leaf through the same reviewed IAP
+procedure, records its fingerprint and expiry, and reruns TLS and route probes before invitation. Extending the CA,
+adding DNS, ACME, or continuing beyond seven days requires a new package review and approval.
+
+### Public-response traffic ceiling
+
+Billing alerts are not the response-traffic control. Before TCP 443 is enabled, the host installs a boot-persistent
+`nftables` output quota that permits at most 1 GiB of cumulative non-IAP internet response bytes for the entire pilot.
+The counter is persisted after every 16 MiB and restored fail-closed; a missing, stale, unreadable, or reset counter
+leaves TCP 443 disabled. At the quota the host drops public responses, disables admission, records the event locally,
+and requires teardown or a newly reviewed package. The reverse proxy also caps request bodies at 1 MiB, responses at
+10 MiB, and each source at 30 requests per minute, but those are defense in depth and do not replace the byte quota.
+IAP operator traffic and the two bucket uploads are separately allowlisted and capped at 1 GiB combined. The saved
+plan and verification evidence must show both byte ceilings and a worst-case transfer calculation within the $25
+ceiling; inability to enforce either counter is a no-go.
+
 ## Data flow and storage
 
 ```text
@@ -96,6 +136,19 @@ pilot owner -> HTTPS -> reverse proxy -> loopback Studio process -> fresh SQLite
 append-only audit export -> pilot-only log bucket
 backup handoff -> write-only backup identity -> pilot-only backup bucket
 ```
+
+The application writes an append-only, hash-chained audit spool to a root-owned handoff directory. The same one-shot
+uploader described in the identity matrix sends closed audit segments to the pilot log bucket with the 15-minute
+backup/audit-writer token. It never gives the Studio or runner process a cloud credential. A segment is retained
+locally until its exact object generation and SHA-256 digest are verified; an upload or verification failure blocks
+admission rather than dropping audit history.
+
+Restore is a recorded, operator-only recovery action while Studio and the runner are stopped. For one explicitly
+named backup generation, the operator receives a conditional grant that permits `objects.get` on that generation for
+at most 15 minutes. The encrypted object is streamed into the reviewed restore command, scanned,
+restored to a new file, and the credential and temporary input are erased before services restart. The independent
+review must expand and compare the writer, restore, IAP, OS Login, and verifier permissions; any persistent key or VM
+cloud credential is a blocker.
 
 The SQLite database, audit export, logs, and backups contain only the pilot workspace. The repository contains no
 personal or production data. Secret verifiers are injected during installation, never committed or written to the
@@ -112,7 +165,8 @@ reviewer checks that plan against this document and records:
 2. The full IAM permission expansion and effective firewall routes, with no default or inherited production access.
 3. No secret values, personal names, production identifiers, or credentials in source, state, plan, or logs.
 4. A destroy preview that removes every listed resource after evidence export and the approved retention window.
-5. The worst plausible cost during billing-reporting delay remains within $25.
+5. The 1 GiB public-response ceiling, 1 GiB combined upload ceiling, and worst plausible cost during
+   billing-reporting delay remain within $25 even if the HTTPS endpoint is continuously attacked.
 
 State and plan artifacts are private operational evidence and must never be committed to this public repository. An
 apply is permitted only for the reviewed digests. Drift, a changed commit, a changed plan digest, or a missing field
