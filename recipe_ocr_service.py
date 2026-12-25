@@ -38,7 +38,9 @@ Return only JSON with this shape:
     "cook_minutes": null,
     "total_minutes": null,
     "oven_temp_f": null,
-    "make_ahead": ""
+    "make_ahead": "",
+    "source": "",
+    "source_url": ""
   },
   "uncertain": []
 }
@@ -50,6 +52,12 @@ Details rules:
 - "oven_temp_f" is the main baking/roasting temperature in Fahrenheit.
 - "make_ahead" is a short quote or paraphrase of any make-ahead or storage
   advice ("Can be made 2 days ahead and refrigerated").
+- "source" is the visible author, chef, publication, meal kit, cookbook, or
+  website name printed on the card, page, or PDF (for example "EveryPlate",
+  "NYT Cooking — Melissa Clark", or "King Arthur Baking"). Leave "" if not
+  clearly shown; never invent a source.
+- "source_url" is a visible http:// or https:// recipe URL printed on a saved
+  web page or PDF header/footer, or "" if none is shown.
 
 Title rules:
 - "title" must be the visible or best inferred recipe name, not a category.
@@ -164,7 +172,9 @@ Return only JSON with this shape:
     "cook_minutes": null,
     "total_minutes": null,
     "oven_temp_f": null,
-    "make_ahead": ""
+    "make_ahead": "",
+    "source": "",
+    "source_url": ""
   },
   "uncertain": []
 }
@@ -176,6 +186,8 @@ Details rules:
 - "oven_temp_f" is the main baking/roasting temperature in Fahrenheit.
 - "make_ahead" is a short quote or paraphrase of any make-ahead or storage
   advice ("Can be made 2 days ahead and refrigerated").
+- Preserve "source" and "source_url" from the input if present; do not invent
+  attribution that wasn't visible.
 
 Rules:
 - Do not invent ingredients, amounts, times, or temperatures.
@@ -362,8 +374,15 @@ class RecipeOCRService:
             cleaned_payload = self._cleanup_payload_for_bake_mode(client, payload)
             if cleaned_payload:
                 cleanup_raw_response = cleaned_payload.pop("_raw_response", "")
-                if not cleaned_payload.get("details"):
-                    cleaned_payload["details"] = payload.get("details", {})
+                prior_details = payload.get("details") or {}
+                cleaned_details = cleaned_payload.get("details") if isinstance(cleaned_payload.get("details"), dict) else {}
+                if not cleaned_details:
+                    cleaned_payload["details"] = prior_details
+                else:
+                    for key in ("source", "source_url"):
+                        if not str(cleaned_details.get(key) or "").strip() and prior_details.get(key):
+                            cleaned_details[key] = prior_details[key]
+                    cleaned_payload["details"] = cleaned_details
                 payload = self._normalize_payload(cleaned_payload)
             stored_raw_response = raw_response
             if cleanup_raw_response:
@@ -644,6 +663,10 @@ class RecipeOCRService:
             number = int(round(float(match.group(0))))
             return number if low <= number <= high else None
 
+        source = " ".join(str(details.get("source") or "").split())[:160]
+        raw_url = str(details.get("source_url") or "").strip()[:500]
+        source_url = raw_url if re.match(r"^https?://\S+$", raw_url, re.I) else ""
+
         return {
             "servings": str(details.get("servings") or "").strip()[:60],
             "prep_minutes": whole_number(details.get("prep_minutes"), 1, 24 * 60),
@@ -651,6 +674,8 @@ class RecipeOCRService:
             "total_minutes": whole_number(details.get("total_minutes"), 1, 7 * 24 * 60),
             "oven_temp_f": whole_number(details.get("oven_temp_f"), 150, 600),
             "make_ahead": str(details.get("make_ahead") or "").strip()[:300],
+            "source": source,
+            "source_url": source_url,
         }
 
     @staticmethod

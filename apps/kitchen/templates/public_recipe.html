@@ -11,6 +11,7 @@
       <h1>{{ recipe.title }}</h1>
       {% if bake_header %}<img class="recipe-hero" src="{{ bake_header.image_url }}" alt="{{ bake_header.image_alt or bake_header.caption or 'A finished bake from this recipe' }}">{% endif %}
       {% if recipe.attribution %}<p class="muted">Shared by {{ recipe.attribution }}</p>{% endif %}
+      {% if recipe.source_attribution or recipe.source_url %}<p class="muted">Original source: {% if recipe.source_url %}<a href="{{ recipe.source_url }}" target="_blank" rel="noopener noreferrer">{{ recipe.source_attribution or recipe.source_url }}</a>{% else %}{{ recipe.source_attribution }}{% endif %}</p>{% endif %}
       {% if recipe.yield_text or recipe.prep_time or recipe.cook_time %}
       <dl class="recipe-quick-stats">
         {% if recipe.yield_text %}<div><dt>Yield</dt><dd>{{ recipe.yield_text }}</dd></div>{% endif %}

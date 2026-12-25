@@ -12,7 +12,7 @@
             <p class="priority-label">Complete Meal</p>
             <h1>{{ meal.display_title or meal.source_label or "Complete meal" }}</h1>
             <p class="section-subtitle">
-                {% if meal.source_label %}{{ meal.source_label }}{% else %}Card-level recipe copy{% endif %}
+                {% if meal.source_attribution %}Source: {% if meal.source_url %}<a href="{{ meal.source_url }}" target="_blank" rel="noopener noreferrer">{{ meal.source_attribution }}</a>{% else %}{{ meal.source_attribution }}{% endif %}{% elif meal.source_label %}{{ meal.source_label }}{% else %}Card-level recipe copy{% endif %}
                 <span class="meal-status meal-status-{{ meal.status }}">{{ meal.status|replace("_", " ")|upper }}</span>
                 {% if meal.has_dieter_edits %}
                     <span class="meal-status meal-status-ready">DIETER EDITED</span>
@@ -49,6 +49,8 @@
         <p class="small muted">This computer form edits the whole recipe. On your phone, you can ask Deeter for a change and save its review card.</p>
         <form method="post" action="/apps/recipes/meals/{{ meal.id }}/details" class="stack gap-above">
             <label>Title<input type="text" name="title" maxlength="300" value="{{ meal.display_title or meal.title or '' }}" required></label>
+            <label>Source / credit (optional)<input type="text" name="source_attribution" maxlength="160" value="{{ meal.source_attribution or '' }}" placeholder="e.g. NYT Cooking, cookbook, or family member"></label>
+            <label>Source URL (optional)<input type="url" name="source_url" maxlength="500" value="{{ meal.source_url or '' }}" placeholder="https://..."></label>
             <label>Ingredients<textarea name="ingredients_text" rows="12" required>{{ meal.display_ingredients_text or '' }}</textarea></label>
             <label>Steps and make-ahead notes<textarea name="instructions_text" rows="16" required>{{ meal.display_instructions_text or '' }}</textarea></label>
             <div><button type="submit">Save recipe</button></div>

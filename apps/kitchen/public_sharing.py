@@ -72,6 +72,8 @@ class SharedRecipe:
     prep_time: str
     cook_time: str
     attribution: str
+    source_attribution: str = ""
+    source_url: str = ""
 
     @classmethod
     def from_json(cls, value):
@@ -124,7 +126,12 @@ def shared_recipe_pdf(recipe):
     new_page()
     write_line(recipe.title, size=20, bold=True, gap=5)
     if recipe.attribution:
-        write_line(f"Shared by {recipe.attribution}", size=10, gap=5)
+        write_line(f"Shared by {recipe.attribution}", size=10, gap=3 if recipe.source_attribution else 5)
+    if recipe.source_attribution:
+        credit_line = f"Source: {recipe.source_attribution}"
+        if recipe.source_url:
+            credit_line += f" ({recipe.source_url})"
+        write_line(credit_line, size=10, gap=5)
     stats = []
     if recipe.yield_text:
         stats.append(f"Yield: {recipe.yield_text}")
@@ -360,7 +367,9 @@ class PublicRecipeShares:
         row = self._conn().execute(
             """SELECT COALESCE(NULLIF(edited_title, ''), title) AS title,
                       COALESCE(NULLIF(edited_ingredients_text, ''), ingredients_text) AS ingredients,
-                      COALESCE(NULLIF(edited_instructions_text, ''), instructions_text) AS instructions
+                      COALESCE(NULLIF(edited_instructions_text, ''), instructions_text) AS instructions,
+                      COALESCE(source_attribution, '') AS source_attribution,
+                      COALESCE(source_url, '') AS source_url
                FROM recipe_complete_meals WHERE id = ? AND user_id = ?""",
             (recipe_id, user_id),
         ).fetchone()
@@ -376,10 +385,16 @@ class PublicRecipeShares:
         found_yield = YIELD.search(text)
         if not str(row["ingredients"] or "").strip() or not str(row["instructions"] or "").strip():
             return None
+        raw_source_url = str(row["source_url"] or "").strip()
+        safe_source_url = (
+            raw_source_url if raw_source_url.lower().startswith(("http://", "https://")) and " " not in raw_source_url else ""
+        )
         return SharedRecipe(
             title=row["title"], ingredients=row["ingredients"], instructions=row["instructions"],
             yield_text=found_yield.group(1) if found_yield else "",
             prep_time=times.get("prep", ""), cook_time=times.get("cook", ""), attribution=attribution,
+            source_attribution=" ".join(str(row["source_attribution"] or "").split())[:160],
+            source_url=safe_source_url,
         )
 
     def publish(self, recipe_id, attribution="", user_id=None):

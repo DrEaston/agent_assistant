@@ -844,11 +844,14 @@ class Database:
         self._ensure_column(cursor, "recipe_images", "side", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "recipe_image_groups", "user_id", "INTEGER")
         self._ensure_column(cursor, "recipe_image_groups", "layout", "TEXT DEFAULT 'front_back'")
+        self._ensure_column(cursor, "recipe_image_groups", "source_attribution", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "recipe_extractions", "user_id", "INTEGER")
         self._ensure_column(cursor, "recipe_extractions", "details_json", "TEXT DEFAULT '{}'")
         self._ensure_column(cursor, "recipe_complete_meals", "user_id", "INTEGER")
         self._ensure_column(cursor, "recipe_complete_meals", "quality_notes_json", "TEXT DEFAULT '[]'")
         self._ensure_column(cursor, "recipe_complete_meals", "source_kind", "TEXT DEFAULT 'card'")
+        self._ensure_column(cursor, "recipe_complete_meals", "source_attribution", "TEXT DEFAULT ''")
+        self._ensure_column(cursor, "recipe_complete_meals", "source_url", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "recipe_complete_meals", "edited_title", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "recipe_complete_meals", "edited_ingredients_text", "TEXT DEFAULT ''")
         self._ensure_column(cursor, "recipe_complete_meals", "edited_instructions_text", "TEXT DEFAULT ''")
@@ -2664,16 +2667,17 @@ class Database:
         self.close()
         return groups
 
-    def create_recipe_image_group(self, project_id, action_id, label="", layout="front_back"):
+    def create_recipe_image_group(self, project_id, action_id, label="", layout="front_back", source_attribution=""):
         """Create a recipe image group."""
+        clean_attribution = " ".join(str(source_attribution or "").split())[:160]
         self.connect()
         cursor = self.conn.cursor()
         cursor.execute(
             """
-            INSERT INTO recipe_image_groups (project_id, action_id, layout, label, user_id)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO recipe_image_groups (project_id, action_id, layout, label, source_attribution, user_id)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (project_id, action_id, layout, label, self._active_user_id()),
+            (project_id, action_id, layout, label, clean_attribution, self._active_user_id()),
         )
         self._commit()
         group_id = cursor.lastrowid
@@ -2768,10 +2772,12 @@ class Database:
                 recipe_image_groups.user_id,
                 recipe_image_groups.label,
                 recipe_image_groups.layout,
+                recipe_image_groups.source_attribution AS group_source_attribution,
                 recipe_extractions.status AS extraction_status,
                 recipe_extractions.ingredients_text,
                 recipe_extractions.instructions_text,
                 recipe_extractions.sections_json,
+                recipe_extractions.details_json,
                 recipe_extractions.error AS extraction_error
             FROM recipe_image_groups
             LEFT JOIN recipe_extractions
@@ -2793,16 +2799,38 @@ class Database:
                 group["sections_json"],
                 group["label"] or "Complete meal",
             )
+            try:
+                extracted_details = json.loads(group["details_json"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                extracted_details = {}
+            if not isinstance(extracted_details, dict):
+                extracted_details = {}
+            manual_attr = " ".join(str(group["group_source_attribution"] or "").split())[:160]
+            ocr_attr = " ".join(str(extracted_details.get("source") or "").split())[:160]
+            source_attribution = manual_attr or ocr_attr
+            raw_url = str(extracted_details.get("source_url") or "").strip()[:500]
+            source_url = raw_url if raw_url.lower().startswith(("http://", "https://")) and " " not in raw_url else ""
             cursor.execute(
                 """
                 INSERT INTO recipe_complete_meals
-                    (source_group_id, source_kind, title, ingredients_text, instructions_text, status, quality_notes_json, updated_at, user_id)
-                VALUES (?, 'card', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
+                    (source_group_id, source_kind, title, ingredients_text, instructions_text,
+                     source_attribution, source_url, status, quality_notes_json, updated_at, user_id)
+                VALUES (?, 'card', ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
                 ON CONFLICT(source_group_id) DO UPDATE SET
                     source_kind = 'card',
                     title = excluded.title,
                     ingredients_text = excluded.ingredients_text,
                     instructions_text = excluded.instructions_text,
+                    source_attribution = CASE
+                        WHEN TRIM(COALESCE(recipe_complete_meals.source_attribution, '')) <> ''
+                        THEN recipe_complete_meals.source_attribution
+                        ELSE excluded.source_attribution
+                    END,
+                    source_url = CASE
+                        WHEN TRIM(COALESCE(recipe_complete_meals.source_url, '')) <> ''
+                        THEN recipe_complete_meals.source_url
+                        ELSE excluded.source_url
+                    END,
                     status = excluded.status,
                     quality_notes_json = excluded.quality_notes_json,
                     user_id = COALESCE(recipe_complete_meals.user_id, excluded.user_id),
@@ -2813,6 +2841,8 @@ class Database:
                     title,
                     group["ingredients_text"] or "",
                     group["instructions_text"] or "",
+                    source_attribution,
+                    source_url,
                     status,
                     json.dumps(quality_notes),
                     group["user_id"] or user_id,
@@ -2992,6 +3022,29 @@ class Database:
         meal = cursor.fetchone()
         self.close()
         return meal
+
+    def update_recipe_complete_meal_attribution(self, meal_id, source_attribution="", source_url=""):
+        """Update owner-controlled source attribution and optional URL for a complete meal."""
+        clean_attribution = " ".join(str(source_attribution or "").split())[:160]
+        raw_url = str(source_url or "").strip()[:500]
+        clean_url = raw_url if raw_url.lower().startswith(("http://", "https://")) and " " not in raw_url else ""
+        user_id = self._active_user_id()
+        self.connect()
+        cursor = self.conn.cursor()
+        if user_id is None:
+            cursor.execute(
+                "UPDATE recipe_complete_meals SET source_attribution = ?, source_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (clean_attribution, clean_url, meal_id),
+            )
+        else:
+            cursor.execute(
+                "UPDATE recipe_complete_meals SET source_attribution = ?, source_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
+                (clean_attribution, clean_url, meal_id, user_id),
+            )
+        changed = cursor.rowcount > 0
+        self._commit()
+        self.close()
+        return changed
 
     def update_recipe_complete_meal_edits(self, meal_id, title=None, ingredients_text=None, instructions_text=None):
         """Store Dieter-edited complete meal text without overwriting original OCR text."""

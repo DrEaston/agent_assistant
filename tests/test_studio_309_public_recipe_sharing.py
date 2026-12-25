@@ -87,7 +87,10 @@ class Studio309PublicRecipeSharingTests(unittest.TestCase):
         self.assertEqual("1 hour", snapshot.cook_time)
         self.assertEqual("Shared by Synthetic Cook", snapshot.attribution)
         self.assertEqual(
-            {"title", "ingredients", "instructions", "yield_text", "prep_time", "cook_time", "attribution"},
+            {
+                "title", "ingredients", "instructions", "yield_text", "prep_time",
+                "cook_time", "attribution", "source_attribution", "source_url",
+            },
             set(snapshot.__dataclass_fields__),
         )
         with self.assertRaises(FrozenInstanceError):
