@@ -96,14 +96,17 @@ def cached_system(text):
     return [{"type": "text", "text": text, "cache_control": {"type": "ephemeral", "ttl": "1h"}}]
 
 
-def run(system, messages, tools, call_tool, effort="low", max_rounds=6, model_call=None):
+def run(system, messages, tools, call_tool, effort="low", max_rounds=6, model_call=None, max_tokens=16000):
     """Loop until Claude answers. call_tool(name, input) -> result (str or JSON-able); raise ToolError for a
     problem Claude should see. Returns the final text ("" if Claude only used tools)."""
     model_call = model_call or create
     messages = list(messages)
     for round_number in range(max_rounds):
         started = time.time()
-        response = model_call(system=system, messages=messages, tools=tools, effort=effort)
+        if model_call is create:
+            response = model_call(system=system, messages=messages, tools=tools, effort=effort, max_tokens=max_tokens)
+        else:
+            response = model_call(system=system, messages=messages, tools=tools, effort=effort)
         if model_call is create:
             _log_usage(f"round {round_number + 1}", response, started)
         if response.stop_reason == "refusal":

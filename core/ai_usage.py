@@ -226,8 +226,22 @@ def _cost(provider, model, input_tokens, output_tokens):
     if input_tokens is None and output_tokens is None:
         return None
     model, rates = (model or "").lower(), None
-    if provider == "anthropic" and "sonnet" in model: rates = (3.0, 15.0)
-    elif provider == "openai" and "gpt-4o-mini" in model: rates = (0.15, 0.60)
+    if provider == "anthropic":
+        if "haiku" in model:
+            rates = (0.80, 4.00)
+        elif "opus" in model:
+            rates = (15.0, 75.0)
+        elif "sonnet" in model:
+            rates = (3.0, 15.0)
+    elif provider == "openai":
+        if "gpt-5.4-mini" in model or "gpt-5-mini" in model:
+            rates = (0.25, 2.00)
+        elif "gpt-5.4" in model or "gpt-5" in model:
+            rates = (2.50, 15.00)
+        elif "gpt-4o-mini" in model:
+            rates = (0.15, 0.60)
+        elif "gpt-4o" in model:
+            rates = (2.50, 10.00)
     return None if not rates else ((input_tokens or 0)*rates[0] + (output_tokens or 0)*rates[1])/1_000_000
 
 def record(provider, model, input_tokens=None, output_tokens=None):

@@ -36,6 +36,7 @@ def templates(*app_template_dirs):
     env.globals["asset_url"] = asset_url
     env.globals["preview_label"] = os.getenv("PREVIEW_LABEL", "")
     env.globals["nav_apps"] = nav_apps
+    env.globals["is_pilot_scope"] = is_pilot_scope
     return env
 
 
@@ -64,3 +65,7 @@ def reset_visible_apps(token):
 def nav_apps():
     visible = _VISIBLE_APPS.get()
     return NAV_APPS if visible is None else tuple(item for item in NAV_APPS if item[0] in visible)
+
+
+def is_pilot_scope():
+    return _VISIBLE_APPS.get() is not None
