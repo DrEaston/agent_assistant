@@ -426,9 +426,11 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertIn("clean.length >= 120", page)
         self.assertIn("revealed || readyToShow(text)", page)
         self.assertIn("revealed ? 250 : 400", page)
+        self.assertIn("first_visible_ms", page)
 
     def test_studio_list_conversations_includes_only_admins_own_ask_threads(self):
         from apps.issues import connector as studio_connector
+        from core import conversations as core_conversations
 
         self.db.connect().execute("UPDATE users SET role='admin' WHERE id=?", (self.users[0],))
         self.db.connect().commit()
@@ -437,16 +439,31 @@ class AskDeeterConversationTests(unittest.TestCase):
         other_client = self.browser(1)
         owner_thread = self.new_thread(owner_client, "studio")
         self.choose_fake(owner_client, owner_thread)
-        self.assertEqual(
-            200,
-            owner_client.post(f"/ask/api/threads/{owner_thread}/send", json={"text": "Admin secret recipe check"}).status_code,
+        sent = owner_client.post(f"/ask/api/threads/{owner_thread}/send", json={"text": "Admin secret recipe check"})
+        self.assertEqual(200, sent.status_code)
+        turn_id = sent.json()["metadata"]["turn_id"]
+        rendered = owner_client.post(
+            f"/ask/api/threads/{owner_thread}/rendered",
+            json={"turn_id": turn_id, "full_render_ms": 2450, "first_visible_ms": 1120},
         )
+        self.assertEqual(200, rendered.status_code)
+        self.assertTrue(rendered.json()["ok"])
 
         other_thread = self.new_thread(other_client, "kitchen")
         self.choose_fake(other_client, other_thread)
         self.assertEqual(
             200,
             other_client.post(f"/ask/api/threads/{other_thread}/send", json={"text": "Private friend question"}).status_code,
+        )
+
+        core_conversations.add(
+            self.db,
+            user_id=self.users[0],
+            said="Popup latency probe",
+            reply="Fast answer",
+            answered_by="claude",
+            page_url="/apps/recipes",
+            latency_ms=842,
         )
 
         token = set_current_user_id(self.users[0])
@@ -458,12 +475,16 @@ class AskDeeterConversationTests(unittest.TestCase):
             reset_current_user_id(token)
 
         self.assertIn("conversations", result)
+        probe = next(c for c in result["conversations"] if c["said"] == "Popup latency probe")
+        self.assertEqual(842, probe["latency_ms"])
         ask_threads = result["ask_threads"]
         self.assertEqual([owner_thread], [t["id"] for t in ask_threads])
         self.assertEqual("Admin secret recipe check", ask_threads[0]["messages"][0]["text"])
         self.assertEqual("assistant", ask_threads[0]["messages"][1]["role"])
         self.assertIsNotNone(ask_threads[0]["latest_turn"])
         self.assertEqual("answered", ask_threads[0]["latest_turn"]["outcome"])
+        self.assertEqual(2450, ask_threads[0]["latest_turn"]["full_render_ms"])
+        self.assertEqual(1120, ask_threads[0]["latest_turn"]["stage_ms"]["first_visible_ms"])
         self.assertEqual([owner_thread], [t["id"] for t in filtered["ask_threads"]])
         self.assertEqual([], missed["ask_threads"])
 
