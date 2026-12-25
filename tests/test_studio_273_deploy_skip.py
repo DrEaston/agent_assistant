@@ -75,6 +75,7 @@ class Studio273DeploySkipTests(unittest.TestCase):
     def test_studio_273_automerge_marks_its_dispatch_skip_eligible(self):
         workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "automerge.yml").read_text()
         self.assertIn("gh workflow run deploy.yml --ref main -f skip_eligible=true", workflow)
+        self.assertIn('gh run list --workflow deploy.yml --branch main --commit "$MERGE_SHA"', workflow)
 
 
 if __name__ == "__main__":
