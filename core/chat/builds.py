@@ -1190,8 +1190,8 @@ class Builds:
         assigned_lane = pinned_lane or self.preferred_provider(
             {"report_id": report_id, "user_id": me, "automatic": automatic}, me)
         needs_other = bool(report_id) and not self.can_run({"report_id": report_id, "user_id": me}, "claude")
-        wait = not missing and (approval_wait or assigned_lane in (lanes.CLAUDE_DUET, lanes.CODEX) or bool(paused)
-                                or codex or needs_other or claude_limited
+        wait = not missing and (approval_wait or assigned_lane in (lanes.CLAUDE_DUET, lanes.CODEX, lanes.ANTIGRAVITY)
+                                or bool(paused) or codex or needs_other or claude_limited
                                 or (bool(report_id) and self._must_wait(me, chat_id, area)))
         cur = conn.execute("INSERT INTO dieter_chat_builds (chat_id, user_id, request, status, created_at, updated_at, "
                            "work_id, report_id, area, rank, chained, idle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1576,6 +1576,20 @@ class Builds:
     def antigravity_paused_until(self, user_id):
         return self.provider_paused_until(user_id, lanes.ANTIGRAVITY)
 
+    def antigravity_alive(self, user_id):
+        try:
+            seen = float(self.setting(user_id, "antigravity_seen", "0") or 0)
+        except ValueError:
+            seen = 0
+        return seen > time.time() - CODEX_ALIVE
+
+    def _antigravity_capabilities(self, user_id):
+        try:
+            saved = json.loads(self.setting(user_id, "antigravity_capabilities", "") or "{}")
+        except (TypeError, ValueError):
+            saved = {}
+        return self._clean_capabilities(saved) if saved else None
+
     def provider_paused_until(self, user_id, runner):
         return max(self._local_pause_until(user_id, runner), self._manual_pause_until(user_id, runner))
 
@@ -1777,24 +1791,39 @@ class Builds:
                     if {"on_pc", "dieter_repo"} <= capabilities:
                         capabilities.add("pc_repo")
             else:
-                if not claiming and explicit_lane != key:
+                agy_live = key == lanes.ANTIGRAVITY and self.antigravity_alive(user_id)
+                if not claiming and explicit_lane != key and not agy_live:
                     reasons.append("pull-only lane")
                 active = self._conn().execute(
                     "SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND builder_lane=? "
                     "AND status IN ('starting','working') AND lease_until>?",
                     (int(user_id), key, now)).fetchone()[0]
-                free = max(0, int(record.get("slots") or 1) - int(active))
-                capabilities = set(record.get("capabilities") or ())
+                if not claiming and agy_live:
+                    codex_unavailable = not self.codex_alive(user_id) or bool(self.codex_paused_until(user_id))
+                    queued_sql = ("builder_lane IN (?, '', 'any')" if codex_unavailable else "builder_lane=?")
+                    queued_count = self._conn().execute(
+                        f"SELECT count(*) FROM dieter_chat_builds WHERE user_id=? AND status='queued' AND {queued_sql}",
+                        (int(user_id), key)).fetchone()[0]
+                    active += queued_count
+                slot_limit = 1 if (not claiming and agy_live) else int(record.get("slots") or 1)
+                free = max(0, slot_limit - int(active))
+                agy_caps = None
                 if claiming and isinstance(claiming_capabilities, dict):
+                    agy_caps = claiming_capabilities
                     capabilities = self._capability_tokens(claiming_capabilities)
+                elif agy_live:
+                    agy_caps = self._antigravity_capabilities(user_id)
+                    capabilities = self._capability_tokens(agy_caps) if agy_caps else set(record.get("capabilities") or ())
+                else:
+                    capabilities = set(record.get("capabilities") or ())
             if free < 1:
                 reasons.append("no free slot")
             missing = sorted(required - capabilities)
             if missing:
                 reasons.append("missing " + ", ".join(missing))
             if not reasons:
-                can_run = (self._worker_can_run(build, claiming_capabilities)
-                           if (claiming and isinstance(claiming_capabilities, dict) and key == lanes.ANTIGRAVITY)
+                can_run = (self._worker_can_run(build, agy_caps)
+                           if (key == lanes.ANTIGRAVITY and isinstance(agy_caps, dict))
                            else self.can_run(build, key, user_id))
                 if not can_run:
                     reasons.append("work requirements are not available")
@@ -2052,12 +2081,15 @@ class Builds:
             reported = capabilities if isinstance(capabilities, dict) else {}
             worker_id = str(reported.get("worker_id") or "antigravity/slot-1")[:100]
             model = str(reported.get("model") or "")[:100]
+            clean_caps = self._clean_capabilities(reported)
             users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
             users.add(get_current_user_id())
             users.discard(None)
             for user_id in users:
                 token = set_current_user_id(user_id)
                 try:
+                    self.set_setting(user_id, "antigravity_seen", time.time())
+                    self.set_setting(user_id, "antigravity_capabilities", json.dumps(clean_caps, sort_keys=True))
                     self.drain(user_id)
                     build = self.runner_claim(lanes.ANTIGRAVITY, worker_id, model=model, capabilities=reported)
                     if build:

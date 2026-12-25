@@ -93,6 +93,40 @@ class AlwaysOnTests(unittest.TestCase):
         options_gpu = self.builds.provider_options({"report_id": gpu_report_id, "user_id": 1, "automatic": True}, 1)
         self.assertTrue(next(o for o in options_gpu if o["provider"] == "codex")["can_run"])
 
+    def test_live_antigravity_worker_auto_picks_when_claude_and_codex_are_paused(self):
+        from apps.issues.store import StudioStore
+
+        issues = StudioStore(self.db)
+        created = self.db.add_app_feedback_report(
+            "PC report for Antigravity", "Build system", "", "", "tester", "tester@example.com", "Needs PC"
+        )
+        report_id = created["id"] if isinstance(created, dict) else int(created)
+        issues.set_execution_requirements(report_id, ["pc_repo", "dieter_connector"])
+        self.builds.pause_for_limit(1)
+        self.builds.pause_codex(1)
+        agy_caps = {
+            "worker_id": "antigravity/slot-1",
+            "dieter_repo": True,
+            "dieter_connector": True,
+            "on_pc": True,
+            "gpu": False,
+        }
+        self.assertIsNone(self.builds.runner_work("antigravity", agy_caps)["build"])
+        self.assertTrue(self.builds.antigravity_alive(1))
+        self.assertTrue(self.builds.idle_room(1))
+
+        options = self.builds.provider_options({"report_id": report_id, "user_id": 1, "automatic": True}, 1)
+        agy = next(o for o in options if o["provider"] == "antigravity")
+        self.assertTrue(agy["can_run"], agy["reasons"])
+        self.assertEqual(self.builds.preferred_provider({"report_id": report_id, "user_id": 1, "automatic": True}, 1), "antigravity")
+
+        chat = self.chats.create(f"Report {report_id}")["id"]
+        queued = self.builds.start(chat, "work", report_id=report_id, area="Build system", idle=True)
+        self.assertEqual(queued["status"], "queued")
+        self.assertEqual(self.dispatched, [])
+        claimed = self.builds.runner_work("antigravity", agy_caps)
+        self.assertEqual(claimed["build"], queued["id"])
+
     def test_studio_131_warns_after_two_idle_hours_with_skip_reasons(self):
         from core.chat import routes
 
