@@ -9,6 +9,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 
 SCHEMA = """
@@ -180,6 +181,35 @@ class IncludedAllowance:
             return self._reservation(conn.execute(
                 "SELECT * FROM conversation_allowance_reservations WHERE id=?", (str(reservation_id),)
             ).fetchone())
+
+    def status(self, user_id):
+        """Return display-safe current-period totals from the authoritative ledger."""
+        now = float(self.clock())
+        period_start = (float(self.period_start(now)) if self.period_start else
+                        now - (now % self.period_seconds) if self.period_seconds else 0)
+        conn = self._conn()
+        personal_used = self._total(conn, "WHERE user_id=? AND created_at>=?", (int(user_id), period_start))
+        aggregate_used = self._total(conn, "WHERE created_at>=?", (period_start,))
+        unknown_usage = conn.execute(
+            "SELECT COUNT(*) FROM conversation_allowance_reservations "
+            "WHERE created_at>=? AND status='consumed_uncertain'", (period_start,)
+        ).fetchone()[0]
+        if self.period_start:
+            start = datetime.fromtimestamp(period_start, tz=timezone.utc)
+            year, month = (start.year + 1, 1) if start.month == 12 else (start.year, start.month + 1)
+            reset_at = datetime(year, month, 1, tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+        elif self.period_seconds:
+            reset_at = datetime.fromtimestamp(period_start + self.period_seconds, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        else:
+            reset_at = ""
+        return {
+            "personal_remaining": max(0, self.per_user_units - personal_used),
+            "personal_limit": self.per_user_units,
+            "aggregate_remaining": max(0, self.aggregate_units - aggregate_used),
+            "aggregate_limit": self.aggregate_units,
+            "reset_at": reset_at,
+            "unknown_usage": bool(unknown_usage),
+        }
 
     @staticmethod
     def _total(conn, where="", params=()):

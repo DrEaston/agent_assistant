@@ -31,6 +31,12 @@
       <select id="ask-model" disabled><option value="">No verified models</option></select>
     </label>
     <p class="small muted" id="ask-route-status" role="status">Choose a provider to see its connection status. No provider request is made until you send.</p>
+    <dl class="ask-allowance" id="ask-allowance" hidden aria-live="polite">
+      <div><dt>Route</dt><dd id="ask-allowance-route"></dd></div>
+      <div><dt>Your allowance</dt><dd id="ask-personal-allowance"></dd></div>
+      <div><dt>Shared pilot</dt><dd id="ask-shared-allowance"></dd></div>
+      <div><dt>Resets</dt><dd id="ask-allowance-reset"></dd></div>
+    </dl>
   </section>
 
   <div class="ask-conversation-log" id="ask-conversation-log" aria-live="polite" aria-relevant="additions">
@@ -99,6 +105,7 @@
   const send = document.getElementById("ask-conversation-send"), stop = document.getElementById("ask-conversation-stop");
   const provider = document.getElementById("ask-provider"), model = document.getElementById("ask-model");
   const routeStatus = document.getElementById("ask-route-status");
+  const allowance = document.getElementById("ask-allowance");
   const providers = {{ providers | tojson }};
   let thread = root.dataset.thread, controller = null;
   if (thread) sessionStorage.setItem("ask-deeter-thread", thread);
@@ -143,13 +150,23 @@
     model.replaceChildren();
     if (!info || !info.available || !info.models.length) {
       const option = new Option("No verified models", ""); model.appendChild(option); model.disabled = true;
-      routeStatus.textContent = info ? info.reason : "Choose a provider to see its connection status.";
+      routeStatus.textContent = info?.allowance?.message || (info ? info.reason : "Choose a provider to see its connection status.");
+      showAllowance(info);
       send.disabled = true; return;
     }
     model.appendChild(new Option("Choose a model", ""));
     for (const name of info.models) model.appendChild(new Option(name, name, false, name === chosen));
-    model.disabled = false; routeStatus.textContent = "Connected through your verified subscription companion. No request is made until you send.";
+    model.disabled = false; routeStatus.textContent = info.allowance?.message || "Connected through your verified subscription companion. No request is made until you send.";
+    showAllowance(info);
     send.disabled = !model.value;
+  }
+  function showAllowance(info) {
+    if (!info?.allowance) { allowance.hidden = true; return; }
+    allowance.hidden = false; allowance.dataset.state = info.allowance.state;
+    document.getElementById("ask-allowance-route").textContent = `${info.label} Â· ${info.models[0] || "Unavailable"}`;
+    document.getElementById("ask-personal-allowance").textContent = `${info.allowance.personal_remaining} left`;
+    document.getElementById("ask-shared-allowance").textContent = `${info.allowance.aggregate_remaining} left`;
+    document.getElementById("ask-allowance-reset").textContent = info.allowance.reset_at ? new Date(info.allowance.reset_at).toLocaleString() : "Not scheduled";
   }
   async function saveRoute() {
     if (!providerInfo()?.available || !model.value) { send.disabled = true; return; }

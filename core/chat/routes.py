@@ -189,8 +189,33 @@ def _ask_providers(capability=""):
         included = dict(INCLUDED_PROVIDER)
         if not _ask_included or not _ask_included.available:
             included.update(available=False, reason="Included credits are temporarily unavailable.")
+        if _ask_included and hasattr(_ask_included, "display_status"):
+            included["allowance"] = _included_allowance_view(_ask_included.display_status(get_current_user_id()))
         providers.append(included)
     return tuple(providers)
+
+
+def _included_allowance_view(status):
+    """Format microdollars for display without giving the browser billing authority."""
+    money = lambda units: f"${max(0, int(units)) / 1_000_000:.2f}"
+    personal = int(status["personal_remaining"])
+    aggregate = int(status["aggregate_remaining"])
+    if not status["enabled"]:
+        state, message = "disabled", "The included API pilot is disabled. No credits can be used."
+    elif not status["available"]:
+        state, message = "unavailable", "The included API provider is unavailable. No credits can be used."
+    elif personal <= 0:
+        state, message = "exhausted", "Your included allowance is used for this month."
+    elif aggregate <= 0:
+        state, message = "exhausted", "The shared $1 pilot allowance is used for this month."
+    elif status["unknown_usage"]:
+        state, message = "uncertain", "Some provider usage is uncertain, so its full reservation remains counted."
+    elif personal <= 5_000 or aggregate <= 100_000:
+        state, message = "near_limit", "The included allowance is nearly used."
+    else:
+        state, message = "ready", "Included API credits are ready."
+    return {"state": state, "message": message, "personal_remaining": money(personal),
+            "aggregate_remaining": money(aggregate), "reset_at": status["reset_at"]}
 
 
 def builds():
