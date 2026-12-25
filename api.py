@@ -5774,12 +5774,13 @@ def kitchen_terms_page():
 
 
 @app.get("/apps/recipes/welcome")
-def kitchen_welcome_page(error: str = ""):
+def kitchen_welcome_page(error: str = "", next: str = ""):
     consent = kitchen_onboarding.Consent(db)
     record = consent.ensure_invited(get_current_user_id())
+    safe_next = kitchen_signup.safe_return_path(next) if next else ""
     if consent.accepted_current(get_current_user_id()):
-        return RedirectResponse(url="/apps/recipes", status_code=303)
-    return kitchen_pages.welcome_page(record, error)
+        return RedirectResponse(url=safe_next or "/apps/recipes", status_code=303)
+    return kitchen_pages.welcome_page(record, error, next_url=safe_next)
 
 
 @app.get("/apps/recipes/help")
@@ -5816,14 +5817,30 @@ def kitchen_removal_request(request: Request, confirm: str = Form("")):
 
 
 @app.post("/apps/recipes/welcome/consent")
-def kitchen_welcome_consent(privacy: str = Form(""), terms: str = Form("")):
+def kitchen_welcome_consent(
+    privacy: str = Form(""),
+    terms: str = Form(""),
+    starter_recipes: str = Form(""),
+    next_url: str = Form(""),
+):
+    user_id = get_current_user_id()
     try:
         kitchen_onboarding.Consent(db).accept(
-            get_current_user_id(), privacy == "yes", terms == "yes"
+            user_id, privacy == "yes", terms == "yes"
         )
     except ValueError as exc:
-        return kitchen_welcome_page(str(exc))
-    return RedirectResponse(url="/apps/recipes", status_code=303)
+        return kitchen_welcome_page(str(exc), next=next_url)
+    if starter_recipes == "yes":
+        kitchen_onboarding.seed_starter_recipes(db, user_id)
+    target = kitchen_signup.safe_return_path(next_url) if next_url else "/apps/recipes"
+    return RedirectResponse(url=target, status_code=303)
+
+
+@app.post("/apps/recipes/starter-recipes")
+def kitchen_seed_starter_recipes():
+    """Add 2 starter recipes to the signed-in user's private cookbook."""
+    kitchen_onboarding.seed_starter_recipes(db, get_current_user_id())
+    return RedirectResponse(url="/apps/recipes/library", status_code=303)
 
 
 @app.post("/login")
@@ -6016,14 +6033,27 @@ def kitchen_signup_verify(request: Request, token: str):
     except ValueError as exc:
         return HTMLResponse(template.render({"request": request, "error": str(exc), "verified": None}),
                             status_code=400)
+    is_pending = verified.get("status") == "pending"
+    notice_title = (
+        f"Approve Kitchen access for {verified['display_name']}"
+        if is_pending
+        else f"New Kitchen member joined: {verified['display_name']}"
+    )
+    notice_kind = "review" if is_pending else "info"
     for admin in dicts_from_rows(db.get_users_for_admin()):
         if admin.get("role") == "admin" and admin.get("status") == "active":
             notify_routes.store().post(
                 admin["id"], "kitchen", f"kitchen-signup:{verified['user_id']}",
-                f"Approve Kitchen access for {verified['display_name']}",
+                notice_title,
                 url=f"/admin/members#member-{verified['user_id']}", body=verified["email"],
-                kind="review", push=True, owner="curtis",
+                kind=notice_kind, push=True, owner="curtis",
             )
+    if not is_pending:
+        return_path = kitchen_signup.safe_return_path(verified.get("return_path"))
+        welcome_target = "/apps/recipes/welcome"
+        if return_path.startswith("/recipes/shared/"):
+            welcome_target += "?" + urlencode({"next": return_path})
+        return create_login_response(verified["user_id"], welcome_target)
     return HTMLResponse(template.render({"request": request, "error": "", "verified": verified}))
 
 
