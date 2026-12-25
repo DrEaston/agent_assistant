@@ -104,9 +104,9 @@
                                     <li>
                                         <span>{{ (image.side or "file")|replace("_", " ")|upper }}</span>
                                         {% if image.content_type == "application/pdf" or image.filename.endswith(".pdf") %}
-                                            <a href="/uploads/{{ image.filename }}" target="_blank" rel="noopener">{{ image.original_filename }}</a>
+                                            <a href="/apps/recipes/import/images/{{ image.id }}" target="_blank" rel="noopener">{{ image.original_filename }}</a>
                                         {% else %}
-                                            <a href="/uploads/{{ image.filename }}" target="_blank" rel="noopener">{{ image.original_filename }}</a>
+                                            <a href="/apps/recipes/import/images/{{ image.id }}" target="_blank" rel="noopener">{{ image.original_filename }}</a>
                                         {% endif %}
                                     </li>
                                 {% endfor %}

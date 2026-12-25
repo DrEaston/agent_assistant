@@ -121,7 +121,8 @@ def prime(setup):
     agent.prime(_system(setup), _tools(setup, _schemas(setup)))
 
 
-def answer(setup, text, history=(), page_url="", page_title="", model_call=None, room=False, extra=None):
+def answer(setup, text, history=(), page_url="", page_title="", model_call=None, room=False, extra=None,
+           max_rounds=6, max_tokens=None):
     """room: the Chat page (more history, longer formatted answers); otherwise the Ask Dieter sheet.
     extra: {"tools": [schemas], "notes": [text], "call": {name: fn(args)}}, tools for this page only."""
     extra = extra or {}
@@ -202,7 +203,8 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
     messages.append({"role": "user", "content": f"{context}\n\n---\nThey say: {text}"})
     token = REQUEST.set(text)
     try:
-        reply = agent.run(system, messages, tools, call_tool, effort="medium" if room else "low", model_call=model_call)
+        reply = agent.run(system, messages, tools, call_tool, effort="medium" if room else "low",
+                          max_rounds=max_rounds, model_call=model_call, max_tokens=max_tokens)
     finally:
         REQUEST.reset(token)
     return {"reply": sanitize(reply or "Done.")[:reply_chars], "do": state["do"]}

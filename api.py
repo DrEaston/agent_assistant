@@ -111,6 +111,7 @@ jinja_env.globals["css_url"] = core_ui._css_url()
 jinja_env.globals["asset_url"] = core_ui.asset_url
 jinja_env.globals["preview_label"] = os.getenv("PREVIEW_LABEL", "")
 jinja_env.globals["nav_apps"] = core_ui.nav_apps
+jinja_env.globals["is_pilot_scope"] = core_ui.is_pilot_scope
 
 
 @pass_context
@@ -541,6 +542,29 @@ def _dieter_chat_log_unless_private(summary, said, page_url):
 
 
 DIETER_CHAT.log_for_later = _dieter_chat_log_unless_private
+
+KITCHEN_PILOT_EXCLUDED_TOOLS = frozenset({
+    "kitchen_thanksgiving_archive",
+    "kitchen_save_thanksgiving_recipe",
+    "kitchen_reconcile_thanksgiving_recipes",
+})
+KITCHEN_PILOT_PERSONA = (
+    "You are Deeter Kitchen, a concise, practical cooking assistant for the signed-in cook. "
+    "Help them find and adapt their recipes, plan meals, manage shopping lists, and save cooking notes "
+    "using only their own Kitchen data and Kitchen tools. Never invent recipes, prices, or actions you "
+    "did not take."
+)
+KITCHEN_PILOT_CHAT = dieter_chat.ChatSetup(
+    toolsets=[KITCHEN_TOOLS],
+    page_lists=[kitchen_nav.PAGES],
+    notes=[kitchen_connector.CHAT_NOTES],
+    memory=None,
+    savers=kitchen_connector.savers(),
+    pending=kitchen_connector.pending,
+    offer=lambda schema: not schema["name"].startswith("thanksgiving_")
+    and schema["name"] not in KITCHEN_PILOT_EXCLUDED_TOOLS,
+    persona=KITCHEN_PILOT_PERSONA,
+)
 
 # The Chat page (core/chat, docs/chat_plan.md): Dieter's chat with room, saved conversations. Household only.
 from core.chat import routes as chat_routes  # noqa: E402
@@ -1055,9 +1079,28 @@ def passcode_coach_allowed(request):
 RUNNER_PATHS = ("/apps/trainer", "/trainer", "/privacy", "/logout", "/login", "/join/", "/static/", "/favicon.ico")
 PILOT_COMMON_PATHS = ("/logout", "/login", "/join/", "/static/", "/favicon.ico")
 PILOT_APP_PATHS = {
-    "kitchen": ("/apps/recipes", "/api/recipes", "/kitchen/privacy", "/kitchen/terms"),
+    "kitchen": (
+        "/apps/recipes",
+        "/api/recipes",
+        "/kitchen/privacy",
+        "/kitchen/terms",
+        "/kitchen/bakes/",
+        "/api/dieter/action",
+        "/api/dieter/transcribe",
+    ),
     "trainer": ("/apps/trainer", "/trainer"),
 }
+
+
+def is_kitchen_pilot_user(user_id):
+    """True for app-scoped Kitchen pilot accounts (never admins or full household users)."""
+    if not user_id:
+        return False
+    user = db.get_user_by_id(user_id)
+    if not user or user["role"] == "admin":
+        return False
+    memberships = named_invitations.Invitations(db)
+    return memberships.is_pilot_user(user_id) and "kitchen" in memberships.apps_for_user(user_id)
 
 
 def is_runner(user):
@@ -4987,16 +5030,42 @@ async def coach_transcribe(audio: UploadFile = File(...)):
         "8 x 200 meters fast, strides, tempo, 5K pace, 400s, 800s, cool-down."))
 
 
+MAX_TRANSCRIBE_BYTES = 10 * 1024 * 1024
+
+
+async def _read_bounded_upload(upload: UploadFile, max_bytes: int):
+    """Read an upload up to max_bytes, returning None if it exceeds the limit."""
+    chunks = []
+    total = 0
+    while True:
+        chunk = await upload.read(64 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def transcribe_upload(audio, prompt):
     """Text from an uploaded voice recording (OpenAI transcription)."""
     api_key = os.getenv("OPENAI_API_KEY", "")
     if not api_key:
         raise HTTPException(status_code=503, detail="Voice transcription is not configured.")
-    ai_usage.check(feature_key="voice_transcription")
+    audio_bytes = await _read_bounded_upload(audio, MAX_TRANSCRIBE_BYTES)
+    if audio_bytes is None:
+        raise HTTPException(status_code=413, detail="Voice recording is too large. Keep clips under 10 MB.")
+    try:
+        ai_usage.check(feature_key="voice_transcription")
+    except ai_usage.DailyAILimitReached as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except ai_usage.ProviderUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     suffix = Path(audio.filename or "").suffix or ".webm"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp_path = Path(tmp.name)
-        tmp.write(await audio.read())
+        tmp.write(audio_bytes)
     try:
         from openai import OpenAI
         client = OpenAI(api_key=api_key)
@@ -5012,6 +5081,10 @@ async def transcribe_upload(audio, prompt):
         ai_usage.record("openai", OPENAI_TRANSCRIPTION_MODEL)
         return {"text": text.strip(), "model": OPENAI_TRANSCRIPTION_MODEL}
     except Exception as exc:
+        try:
+            ai_usage.provider_rejected("openai", exc)
+        except ai_usage.ProviderUnavailable as unavailable:
+            raise HTTPException(status_code=503, detail=str(unavailable)) from unavailable
         raise HTTPException(status_code=500, detail=f"Could not transcribe audio: {exc}") from exc
     finally:
         tmp_path.unlink(missing_ok=True)
@@ -5034,6 +5107,8 @@ _dieter_chat_primed = {"at": 0.0}
 def dieter_chat_warm():
     """Ask Dieter opened: get Claude ready (core/connector/chat.prime) so the first answer is quick. The cached copy
     lasts an hour, so this does the work at most every 50 minutes."""
+    if is_kitchen_pilot_user(get_current_user_id()):
+        return {"ok": True}
     if (not claude_agent.available()
             or time.time() - _dieter_chat_primed["at"] < 50 * 60):
         return {"ok": True}
@@ -5042,6 +5117,33 @@ def dieter_chat_warm():
     # In this request, not a background thread: Cloud Run gives an instance almost no CPU between requests.
     connector_run_as(user, lambda: dieter_chat.prime(DIETER_CHAT))
     return {"ok": True}
+
+
+def kitchen_pilot_chat_reply(message):
+    """Kitchen-only Ask Deeter chat: scoped strictly to Kitchen tools, no personal memory, bounded turns."""
+    if not claude_agent.available():
+        return {"assistant_message": "Ask Deeter is temporarily unavailable. Manual Kitchen tools still work.",
+                "changed_fields": [], "do": [], "model": "none"}
+    user = dict_from_row(db.get_user_by_id(get_current_user_id())) or {}
+    try:
+        def answer():
+            return dieter_chat.answer(
+                KITCHEN_PILOT_CHAT,
+                message.content,
+                message.conversation_history or [],
+                message.page_url,
+                message.page_title,
+                max_rounds=3,
+                max_tokens=1500,
+            )
+        result = connector_run_as(user, answer)
+    except (ai_usage.DailyAILimitReached, ai_usage.ProviderUnavailable) as exc:
+        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude"}
+    except Exception as exc:
+        print(f"Warning: Kitchen pilot chat failed: {exc!r}")
+        return {"assistant_message": "Sorry, I couldn't answer that right now. Try again?",
+                "changed_fields": [], "do": [], "model": "claude"}
+    return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [], "model": "claude"}
 
 
 def dieter_chat_reply(message):
@@ -5101,6 +5203,8 @@ def api_dieter_action(message: DieterActionMessage, request: Request):
     if is_runner(user_row) or is_passcode_coach(user_row):
         return {"assistant_message": "Ask Dieter isn't available to coach or runner accounts.", "do": [],
                 "changed_fields": [], "model": "none"}
+    if is_kitchen_pilot_user(get_current_user_id()):
+        return kitchen_pilot_chat_reply(message)
     private = memory_connector.store().is_unlocked(message.memory_unlock)
     said = "(private: restricted memories were unlocked; not saved)" if private else message.content
     # Learn from his earlier chats that have gone quiet, in the background (core/memory/learn.py).
@@ -8339,6 +8443,43 @@ def apply_step_review_form(project_id: int, action_id: int, review_id: int):
         raise HTTPException(status_code=400, detail="Step review has already been applied or is unavailable")
     return RedirectResponse(url=f"/projects/{project_id}/actions/{action_id}", status_code=303)
 
+MAX_RECIPE_UPLOAD_BYTES = 12 * 1024 * 1024
+MAX_RECIPE_UPLOAD_FILES = 10
+MAX_DAILY_RECIPE_UPLOADS = 20
+
+
+def _recent_recipe_upload_count(user_id):
+    if not user_id:
+        return 0
+    conn = db.connect()
+    row = conn.execute(
+        "SELECT COUNT(*) FROM recipe_images WHERE user_id = ? AND created_at >= datetime('now', '-1 day')",
+        (user_id,),
+    ).fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+@app.get("/apps/recipes/import/images/{image_id}")
+def kitchen_import_image(request: Request, image_id: int):
+    """Serve an uploaded recipe import image/PDF only to its owner (or admin)."""
+    user = request.state.current_user or {}
+    image = dict_from_row(db.get_recipe_image(image_id))
+    if not image:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    if user.get("role") != "admin" and image.get("user_id") != user.get("id"):
+        raise HTTPException(status_code=404, detail="Upload not found")
+    path = cloud_persistence.ensure_upload_local(image["filename"])
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="Upload not found")
+    return FileResponse(
+        path,
+        headers={
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @app.post("/apps/recipes/import/upload")
 async def upload_recipe_images_form(
     project_id: int = Form(...),
@@ -8365,6 +8506,12 @@ async def upload_recipe_images_form(
     open_group_id = None
     pages_group_id = None
     upload_errors = []
+    current_user_id = get_current_user_id()
+    current_user = dict_from_row(db.get_user_by_id(current_user_id)) if current_user_id else {}
+    is_admin = not current_user_id or (current_user or {}).get("role") == "admin"
+    daily_remaining = None
+    if not is_admin and current_user_id:
+        daily_remaining = max(0, MAX_DAILY_RECIPE_UPLOADS - _recent_recipe_upload_count(current_user_id))
 
     if import_mode == "cards":
         for group in groups:
@@ -8375,15 +8522,27 @@ async def upload_recipe_images_form(
                 open_group_id = group["id"]
                 break
 
+    if len(files) > MAX_RECIPE_UPLOAD_FILES:
+        upload_errors.append(f"Upload up to {MAX_RECIPE_UPLOAD_FILES} files at a time.")
+        files = files[:MAX_RECIPE_UPLOAD_FILES]
+
     for upload in files:
         if not upload.filename:
             continue
+        if daily_remaining is not None and daily_remaining <= 0:
+            upload_errors.append(f"Daily upload limit ({MAX_DAILY_RECIPE_UPLOADS} files) reached. Try again tomorrow.")
+            break
         original_name = Path(upload.filename).name
         extension = Path(original_name).suffix.lower()
         content_type = upload.content_type or mimetypes.guess_type(original_name)[0] or ""
         is_pdf = content_type == "application/pdf" or extension == ".pdf"
         is_image = content_type.startswith("image/") or is_heic(original_name, content_type)
         if not is_image and not is_pdf:
+            continue
+
+        raw_bytes = await _read_bounded_upload(upload, MAX_RECIPE_UPLOAD_BYTES)
+        if raw_bytes is None:
+            upload_errors.append(f"{original_name} is larger than 12 MB and was skipped.")
             continue
 
         if is_pdf:
@@ -8396,8 +8555,9 @@ async def upload_recipe_images_form(
             )
             stored_name = f"{uuid.uuid4().hex}.pdf"
             destination = recipe_uploads_dir / stored_name
-            with destination.open("wb") as handle:
-                shutil.copyfileobj(upload.file, handle)
+            destination.write_bytes(raw_bytes)
+            if daily_remaining is not None:
+                daily_remaining -= 1
             try:
                 cloud_persistence.sync_upload_file(destination)
             except Exception as exc:
@@ -8438,10 +8598,12 @@ async def upload_recipe_images_form(
 
         # Normalize first (rotation, size, HEIC) so a bad file never creates an empty recipe.
         try:
-            image_bytes, extension = normalize_recipe_image(await upload.read(), original_name, content_type)
+            image_bytes, extension = normalize_recipe_image(raw_bytes, original_name, content_type)
         except UnsupportedRecipeImage as exc:
             upload_errors.append(str(exc))
             continue
+        if daily_remaining is not None:
+            daily_remaining -= 1
         content_type = "image/jpeg"
         recipe_label = Path(original_name).stem or f"Recipe {group_count + 1}"
 
