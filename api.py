@@ -1133,6 +1133,7 @@ async def load_authenticated_user(request: Request, call_next):
                           "/", "/trainer",  # signed out: Dieter Trainer's landing page
                           "/privacy",       # its privacy page (apps/trainer/templates/trainer_privacy.html)
                           "/kitchen/privacy", "/kitchen/terms",
+                          "/robots.txt", "/sitemap.xml",
                           "/coach",  # coach sign-in with a passcode (apps/trainer/coach.py)
                           "/strava/webhook"}  # Strava pushes new activities here (apps/trainer/strava.py)
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
@@ -1202,6 +1203,10 @@ async def load_authenticated_user(request: Request, call_next):
                     return JSONResponse({"detail": "Accept Kitchen privacy and beta terms first."}, status_code=403)
                 return RedirectResponse(url="/apps/recipes/welcome", status_code=303)
         response = await call_next(request)
+        if ("x-robots-tag" not in response.headers and not published_path
+                and path not in {"/robots.txt", "/sitemap.xml", "/favicon.ico", "/manifest.webmanifest"}
+                and not path.startswith("/static/ui/")):
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
     finally:
         if nav_token is not None:
@@ -1214,6 +1219,16 @@ async def load_authenticated_user(request: Request, call_next):
 # contract with apps that run as their own services.
 
 REPORT_FIELDS = ("title", "area", "page_url", "page_title", "reporter_name", "reporter_email", "raw_feedback")
+
+
+@app.api_route("/robots.txt", methods=["GET", "HEAD"], include_in_schema=False)
+def public_robots_txt(request: Request):
+    return public_site_routes.robots_txt(request.headers.get("host", ""))
+
+
+@app.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
+def public_sitemap_xml():
+    return public_site_routes.sitemap_xml()
 
 
 @app.get("/internal/kitchen/library")

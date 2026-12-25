@@ -4,12 +4,13 @@ import os
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 
 from core import ui
 
 PREFIX = "/product-preview"
 PUBLISHED_PREFIX = "/_public-site"
+CANONICAL_ORIGIN = "https://deeter.ai"
 PUBLIC_HOSTS = frozenset({"deeter.ai", "www.deeter.ai"})
 PUBLIC_PATHS = {
     "/": "home", "/kitchen": "kitchen", "/trainer": "trainer",
@@ -107,6 +108,7 @@ HOME_PILLARS = (
 PAGES = {
     "home": {
         "title": "Your life, connected.",
+        "description": "Deeter connects your recipes, running telemetry, and software builds to your AI in one private shared memory — Kitchen, Trainer, and Studio.",
         "kicker": "Deeter",
         "lead": "One place for what you cook, how you train, and what you build — wired straight into your AI so it picks up right where you left off.",
         "features": (
@@ -124,6 +126,7 @@ PAGES = {
     },
     "kitchen": {
         "title": "Deeter Kitchen",
+        "description": "Snap recipe photos or links into a clean personal cookbook, plan weekly dinners, share recipes with friends, and shop from one aisle-sorted list.",
         "kicker": "Meals that actually make it to the table",
         "lead": "Turn messy recipe photos and links into a clean personal cookbook, plan dinners in seconds, and shop from one aisle-sorted list.",
         "features": (
@@ -136,6 +139,7 @@ PAGES = {
     },
     "trainer": {
         "title": "Deeter Trainer",
+        "description": "Analyze runs second by second, auto-detect strides and intervals, track threshold pace and speed load, and keep training grounded in your own history.",
         "kicker": "Understand the work hiding inside every mile",
         "lead": "Read runs second by second, auto-detect strides and intervals, track threshold and speed load, and keep training grounded in your own history.",
         "features": (
@@ -148,6 +152,7 @@ PAGES = {
     },
     "studio": {
         "title": "Deeter Studio",
+        "description": "Turn ideas from your phone into shipped software with parallel AI lanes, live timelines, automated tests, and crisp one-tap decision cards.",
         "kicker": "Private pilot in development",
         "lead": "Turn a messy list of ideas into shipped software — with parallel AI lanes, live timelines, and crisp one-tap phone decisions.",
         "features": (
@@ -159,6 +164,7 @@ PAGES = {
     },
     "privacy": {
         "title": "Privacy",
+        "description": "How the public Deeter website handles requests and where to find privacy details for signed-in Kitchen and Trainer accounts.",
         "kicker": "Deeter",
         "lead": "What the public Deeter site does, and where to find privacy details for the services you can use.",
     },
@@ -174,9 +180,70 @@ def enabled(synthetic_preview, environ=None):
     return requested and synthetic_preview
 
 
+def _hostname(host):
+    return str(host or "").split(":", 1)[0].rstrip(".").lower()
+
+
+def is_public_host(host):
+    return _hostname(host) in PUBLIC_HOSTS
+
+
+def canonical_url_for(page):
+    suffix = "/" if page == "home" else f"/{page}"
+    return CANONICAL_ORIGIN + suffix
+
+
+def robots_txt(host):
+    """Serve allow/disallow rules for deeter.ai and block indexing on legacy/preview hosts."""
+    if is_public_host(host):
+        lines = [
+            "User-agent: *",
+            "Allow: /",
+            "Allow: /kitchen",
+            "Allow: /trainer",
+            "Allow: /studio",
+            "Allow: /privacy",
+            "Allow: /static/ui/",
+            "Disallow: /login",
+            "Disallow: /register",
+            "Disallow: /forgot-password",
+            "Disallow: /reset-password/",
+            "Disallow: /kitchen/signup",
+            "Disallow: /join/",
+            "Disallow: /apps/",
+            "Disallow: /chat/",
+            "Disallow: /ask/",
+            "Disallow: /api/",
+            "Disallow: /mcp",
+            "Disallow: /oauth/",
+            "Disallow: /cron/",
+            "Disallow: /recipes/shared/",
+            "Disallow: /product-preview",
+            "Disallow: /_public-site",
+            "",
+            f"Sitemap: {CANONICAL_ORIGIN}/sitemap.xml",
+            "",
+        ]
+    else:
+        lines = ["User-agent: *", "Disallow: /", ""]
+    return PlainTextResponse("\n".join(lines))
+
+
+def sitemap_xml():
+    """XML sitemap listing only the five public canonical Deeter pages."""
+    urls = "".join(f"  <url><loc>{CANONICAL_ORIGIN}{path}</loc></url>\n" for path in PUBLIC_PATHS)
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"{urls}"
+        "</urlset>\n"
+    )
+    return Response(xml, media_type="application/xml")
+
+
 def published_target(host, path, method="GET", authenticated=False):
     """Return the internal product path only for signed-out reads on Deeter's new host."""
-    hostname = host.split(":", 1)[0].rstrip(".").lower()
+    hostname = _hostname(host)
     page = PUBLIC_PATHS.get(path.rstrip("/") or "/")
     if hostname not in PUBLIC_HOSTS or page is None or method not in {"GET", "HEAD"} or authenticated:
         return None
@@ -190,6 +257,7 @@ def _response(request, page, preview=True):
         page=page,
         content=PAGES[page],
         prefix=PREFIX if preview else "",
+        canonical_url=None if preview else canonical_url_for(page),
         noindex=NOINDEX if preview else None,
         preview=preview,
         pillars=HOME_PILLARS,
