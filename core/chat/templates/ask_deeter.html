@@ -129,12 +129,15 @@
     }
     if (code !== null) out.push("<pre><code>" + code.join("\n") + "</code></pre>"); fp(); fl(); return out.join("");
   }
-  function bubble(role, text, metadata) {
+  function nearPageBottom() {
+    return window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 80;
+  }
+  function bubble(role, text, metadata, follow = nearPageBottom()) {
     document.getElementById("ask-conversation-empty").hidden = true;
     const item = document.createElement("article"); item.className = "chat-msg " + (role === "user" ? "me" : "dieter");
     if (role === "user") item.textContent = text; else item.innerHTML = format(text);
     if (metadata) { const foot = document.createElement("footer"); foot.className = "small muted"; foot.textContent = [metadata.provider, metadata.model, metadata.route].filter(Boolean).join(" · "); item.appendChild(foot); }
-    log.appendChild(item); item.scrollIntoView({block: "end"}); return item;
+    log.appendChild(item); if (follow) item.scrollIntoView({block: "end"}); return item;
   }
   document.querySelectorAll('[data-role="assistant"]').forEach((item) => { const footer = item.querySelector("footer"); item.insertAdjacentHTML("afterbegin", format(item.dataset.text)); if (footer) item.appendChild(footer); });
   async function createThread() {
@@ -203,11 +206,12 @@
         if (response.ok) {
           const {text} = await response.json();
           if (text && !finished && !signal.aborted && (revealed || readyToShow(text))) {
+            const follow = nearPageBottom();
             if (!revealed) firstVisibleMs = Math.round(performance.now() - sentAt);
             revealed = true;
             waiting.textContent = text;
             waiting.classList.remove("waiting");
-            waiting.scrollIntoView({block: "end"});
+            if (follow) waiting.scrollIntoView({block: "end"});
           }
         }
       } catch (_) { /* The completed answer is delivered independently. */ }
@@ -216,9 +220,9 @@
     if (provider.value === "chatgpt") poll = setTimeout(showPreview, 400);
     try {
       const r = await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/send`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({text, page: root.dataset.page}), signal:controller.signal});
-      const data = await r.json(); waiting.remove();
+      const data = await r.json(); const follow = nearPageBottom(); waiting.remove();
       if (r.ok) {
-        bubble("assistant", data.text, data.metadata);
+        bubble("assistant", data.text, data.metadata, follow);
         requestAnimationFrame(() => requestAnimationFrame(() => {
           const fullRenderMs = Math.round(performance.now() - sentAt);
           fetch(`${turnUrl}/rendered`, {method:"POST", headers:{"Content-Type":"application/json"},
@@ -228,9 +232,9 @@
               first_visible_ms:firstVisibleMs === null ? fullRenderMs : firstVisibleMs
             })}).catch(() => {});
         }));
-      } else { const failed = bubble("assistant", data.error || "That did not go through."); failed.classList.add("failed"); }
+      } else { const failed = bubble("assistant", data.error || "That did not go through.", null, follow); failed.classList.add("failed"); }
     } catch (e) { waiting.remove(); if (e.name !== "AbortError") bubble("assistant", "The connection was interrupted.").classList.add("failed"); }
-    finally { finished = true; clearTimeout(poll); controller = null; send.disabled = !providerInfo()?.available || !model.value; stop.hidden = true; input.focus(); }
+    finally { finished = true; clearTimeout(poll); controller = null; send.disabled = !providerInfo()?.available || !model.value; stop.hidden = true; if (!matchMedia("(pointer: coarse), (max-width: 899px)").matches) input.focus(); }
   });
   stop.addEventListener("click", async () => { if (!controller) return; controller.abort(); await fetch(`/ask/api/threads/${encodeURIComponent(thread)}/cancel`, {method:"POST"}).catch(() => {}); });
   input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 192) + "px"; });
