@@ -40,8 +40,11 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertIn("No approval wait", kitchen)
         self.assertIn("data-kitchen-demo", kitchen)
         self.assertIn('data-demo-serves="4"', kitchen)
-        self.assertIn('href="/login?next=/apps/trainer"', trainer)
-        self.assertIn("invitation-only", trainer)
+        self.assertIn('href="/trainer/signup"', trainer)
+        self.assertIn("Sign up for Trainer", trainer)
+        self.assertIn("Connect COROS", trainer)
+        self.assertIn("Connect Strava", trainer)
+        self.assertIn("trainer-demo-grid", trainer)
         self.assertIn("private pilot in development", studio)
         self.assertNotIn('href="/apps/issues"', studio)
 

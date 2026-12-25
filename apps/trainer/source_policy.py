@@ -90,3 +90,55 @@ class _FilteredDatabase:
 def filtered_db(db, user_id, use):
     """Snapshot a database for calculations without disallowed provider rows."""
     return _FilteredDatabase(db, user_id, use)
+
+
+STRAVA_AI_DISABLED_MESSAGE = (
+    "Strava's API terms don't allow using Strava data with AI. All deterministic Trainer analytics "
+    "(pace maps, strides, threshold pace, speed load, and shoes) work in full — connect COROS on "
+    "the Welcome page anytime to unlock Ask Deeter AI."
+)
+
+
+def trainer_ai_access(db, user_id):
+    """Return whether a signed-in user may use Trainer AI features (Ask Deeter / AI workout reader).
+
+    Admins always have AI access (still row-filtered by source_policy so Strava rows never reach LLMs).
+    Non-admin Trainer accounts get AI access when they chose an AI-permitted watch source (COROS),
+    and stay analytics-only when using Strava.
+    """
+    if not db or not user_id:
+        return {"allowed": False, "provider": "", "reason": "Sign in first."}
+    row = db.get_user_by_id(user_id)
+    user = dict(row) if row else {}
+    if user.get("status", "active") != "active":
+        return {"allowed": False, "provider": "", "reason": "This account is not active."}
+    if user.get("role") == "admin":
+        return {"allowed": True, "provider": "admin", "reason": ""}
+
+    conn = db.connect()
+    has_onboarding = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='tr_athlete_onboarding'"
+    ).fetchone()
+    record = None
+    if has_onboarding:
+        rec = conn.execute(
+            "SELECT selected_provider, privacy_accepted_at, terms_accepted_at, connection_state "
+            "FROM tr_athlete_onboarding WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        record = dict(rec) if rec else None
+
+    if record:
+        consented = bool(record.get("privacy_accepted_at") and record.get("terms_accepted_at"))
+        provider = str(record.get("selected_provider") or "").lower()
+        if not consented:
+            return {
+                "allowed": False,
+                "provider": provider,
+                "reason": "Choose COROS or Strava and accept the Trainer welcome terms first.",
+            }
+        if allows(provider, "ai"):
+            return {"allowed": True, "provider": provider, "reason": ""}
+        return {"allowed": False, "provider": provider or "strava", "reason": STRAVA_AI_DISABLED_MESSAGE}
+
+    return {"allowed": False, "provider": "strava", "reason": STRAVA_AI_DISABLED_MESSAGE}

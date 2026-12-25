@@ -156,7 +156,8 @@ def _metered_user(conn, user_id):
     if not user or user["role"] == "admin": return False
     exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_memberships'").fetchone()
     return bool(exists and conn.execute(
-        "SELECT 1 FROM app_memberships WHERE user_id=? AND app='kitchen' AND status='active'", (user_id,)
+        "SELECT 1 FROM app_memberships WHERE user_id=? AND app IN ('kitchen', 'trainer') AND status='active'",
+        (user_id,),
     ).fetchone())
 
 def _granted(conn, user_id, kind, key):

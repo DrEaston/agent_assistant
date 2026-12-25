@@ -65,13 +65,33 @@ class Onboarding:
         )
         self.db._commit()
 
+    def ensure_signup(self, user_id):
+        """Ensure a self-signed-up Trainer athlete has an onboarding consent record."""
+        self._conn().execute(
+            "INSERT OR IGNORE INTO tr_athlete_onboarding "
+            "(user_id, invite_id, invited_at) VALUES (?, NULL, ?)",
+            (user_id, _now()),
+        )
+        self.db._commit()
+        return self.get(user_id)
+
     def accept(self, user_id, provider, privacy_accepted, terms_accepted):
         if provider not in PROVIDERS:
             raise ValueError("Choose COROS or Strava.")
         if not privacy_accepted or not terms_accepted:
             raise ValueError("Accept both the privacy notice and pilot terms to continue.")
         if not self.get(user_id):
-            raise ValueError("This account does not have an athlete invitation.")
+            conn = self._conn()
+            has_memberships = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_memberships'"
+            ).fetchone()
+            is_trainer_member = bool(has_memberships and conn.execute(
+                "SELECT 1 FROM app_memberships WHERE user_id=? AND app='trainer' AND status='active'",
+                (user_id,),
+            ).fetchone())
+            if not is_trainer_member:
+                raise ValueError("This account does not have an athlete invitation.")
+            self.ensure_signup(user_id)
         accepted_at = _now()
         self._conn().execute(
             "UPDATE tr_athlete_onboarding SET privacy_version = ?, privacy_accepted_at = ?, "

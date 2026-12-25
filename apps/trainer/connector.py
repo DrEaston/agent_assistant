@@ -61,11 +61,9 @@ AI_OFF_FOR_SHARED = ("Trainer's AI tools are only on for Dieter's owner for now.
 
 
 def ai_allowed(user_id):
-    """AI tools are owner-only; provider boundaries are enforced on each row they read."""
+    """Admins and COROS-consented Trainer members may use AI tools; Strava rows stay filtered out."""
     db = routes._state.get("db")
-    row = db.get_user_by_id(user_id) if db and user_id else None
-    row = dict(row) if row else {}
-    return row.get("role") == "admin" and row.get("status", "active") == "active"
+    return bool(source_policy.trainer_ai_access(db, user_id)["allowed"])
 
 
 def _user():
@@ -78,19 +76,11 @@ def _user():
 
 
 def _owner_user():
-    """The active owner, for tools that contain only words the owner supplied.
-
-    Provider policy belongs on provider-derived fields, not on a person's own notes.  Keep
-    `_user` for tools that expose activity data; those remain fail-closed when any source
-    does not permit AI use.
-    """
+    """The signed-in user for tools that contain only words they supplied (notes, reflections, recovery)."""
     user = get_current_user_id()
-    db = routes._state.get("db")
-    row = db.get_user_by_id(user) if db and user else None
-    row = dict(row) if row else {}
     if not user:
         raise ToolError("Sign in first.")
-    if row.get("role") != "admin" or row.get("status", "active") != "active":
+    if not ai_allowed(user):
         raise ToolError(AI_OFF_FOR_SHARED)
     return user
 
@@ -100,9 +90,14 @@ def sync_status(args):
     status = routes.sync().status(get_current_user_id())
     profile = routes._state["db"].get_trainer_profile(user)
     profile = dict(profile) if profile else {}
+    user_row = routes._state["db"].get_user_by_id(user)
+    is_admin = bool(user_row and user_row["role"] == "admin")
     conn = routes._state["db"].connect()
-    recent = conn.execute("SELECT received_at, aspect_type, status, error FROM tr_strava_events ORDER BY id DESC "
-                          "LIMIT 5").fetchall()
+    recent = (
+        conn.execute("SELECT received_at, aspect_type, status, error FROM tr_strava_events ORDER BY id DESC LIMIT 5").fetchall()
+        if is_admin
+        else []
+    )
     newest = strava.log(routes._state["db"], user, limit=1, allowed_use="ai")
     # Studio #253: what COROS hasn't brought in yet, and Strava copies waiting for it, so a missing run is explained
     coros_state = routes.coros_client().status(user)

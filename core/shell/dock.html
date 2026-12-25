@@ -16,7 +16,7 @@
   </nav>
 {% if chat_compose %}
   <div class="dock-compose" id="dock-compose"></div>{# the Chat page puts its own box here: one box, not two #}
-  {% else %}
+  {% elif not ask_disabled %}
   <button type="button" class="ask-open" id="ask-open" aria-haspopup="dialog">
     <span class="ask-open-text">Ask Deeter…</span>
     <span class="ask-open-mic" aria-hidden="true">

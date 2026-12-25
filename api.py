@@ -47,7 +47,7 @@ from apps.kitchen.import_images import UnsupportedRecipeImage, is_heic, normaliz
 from apps.kitchen import thanksgiving_archive
 from core import (internal as core_internal, proxy as core_proxy, ui as core_ui,
                   invitations as named_invitations, ai_usage)
-from core import kitchen_signup, password_reset
+from core import kitchen_signup, password_reset, trainer_signup
 from apps.kitchen.shopping import router as shopping
 from apps.trainer import coach as trainer_coach, connector as trainer_connector, routes as trainer_routes
 from apps.trainer import invites as trainer_invites
@@ -564,6 +564,29 @@ KITCHEN_PILOT_CHAT = dieter_chat.ChatSetup(
     offer=lambda schema: not schema["name"].startswith("thanksgiving_")
     and schema["name"] not in KITCHEN_PILOT_EXCLUDED_TOOLS,
     persona=KITCHEN_PILOT_PERSONA,
+)
+
+TRAINER_PILOT_PERSONA = (
+    "You are Deeter Trainer, a concise, practical running coach for the signed-in athlete. "
+    "Use only their own watch/COROS training data and Trainer tools to answer questions about "
+    "runs, threshold pace, speed load, workout paces, recovery check-ins, and reflections. "
+    "Never invent numbers or claim actions you did not take."
+)
+TRAINER_PILOT_NOTES = (
+    "Trainer (trainer_ tools): keep transactional run reflections and recovery check-ins to one short sentence "
+    "acknowledging what was saved. For analysis or workout pace questions, lead with the direct answer, cite "
+    "2-3 concrete numbers from the tools (threshold pace, weekly speed points vs safe limit, recent hard runs), "
+    "and keep the whole reply concise and phone-friendly. If the athlete reports sharp or worsening pain that "
+    "changes how they run, advise easing off and getting it checked."
+)
+TRAINER_PILOT_CHAT = dieter_chat.ChatSetup(
+    toolsets=[TRAINER_TOOLS],
+    page_lists=[trainer_nav.PAGES],
+    notes=[TRAINER_PILOT_NOTES],
+    memory=None,
+    savers={},
+    pending=lambda: [],
+    persona=TRAINER_PILOT_PERSONA,
 )
 
 # The Chat page (core/chat, docs/chat_plan.md): Dieter's chat with room, saved conversations. Household only.
@@ -1088,7 +1111,13 @@ PILOT_APP_PATHS = {
         "/api/dieter/action",
         "/api/dieter/transcribe",
     ),
-    "trainer": ("/apps/trainer", "/trainer"),
+    "trainer": (
+        "/apps/trainer",
+        "/trainer",
+        "/privacy",
+        "/api/dieter/action",
+        "/api/dieter/transcribe",
+    ),
 }
 
 
@@ -1101,6 +1130,17 @@ def is_kitchen_pilot_user(user_id):
         return False
     memberships = named_invitations.Invitations(db)
     return memberships.is_pilot_user(user_id) and "kitchen" in memberships.apps_for_user(user_id)
+
+
+def is_trainer_pilot_user(user_id):
+    """True for app-scoped Trainer pilot accounts (never admins or full household users)."""
+    if not user_id:
+        return False
+    user = db.get_user_by_id(user_id)
+    if not user or user["role"] == "admin":
+        return False
+    memberships = named_invitations.Invitations(db)
+    return memberships.is_pilot_user(user_id) and "trainer" in memberships.apps_for_user(user_id)
 
 
 def is_runner(user):
@@ -1141,6 +1181,7 @@ async def load_authenticated_user(request: Request, call_next):
         "/register",
         "/registration-pending",
         "/kitchen/signup",
+        "/trainer/signup",
         "/logout",
         "/favicon.ico",
         "/static/ui/",
@@ -5053,6 +5094,12 @@ async def transcribe_upload(audio, prompt):
     api_key = os.getenv("OPENAI_API_KEY", "")
     if not api_key:
         raise HTTPException(status_code=503, detail="Voice transcription is not configured.")
+    uid = get_current_user_id()
+    if is_trainer_pilot_user(uid) and not is_kitchen_pilot_user(uid):
+        from apps.trainer import source_policy as trainer_source_policy
+        access = trainer_source_policy.trainer_ai_access(db, uid)
+        if not access["allowed"]:
+            raise HTTPException(status_code=403, detail=access["reason"])
     audio_bytes = await _read_bounded_upload(audio, MAX_TRANSCRIBE_BYTES)
     if audio_bytes is None:
         raise HTTPException(status_code=413, detail="Voice recording is too large. Keep clips under 10 MB.")
@@ -5107,7 +5154,7 @@ _dieter_chat_primed = {"at": 0.0}
 def dieter_chat_warm():
     """Ask Dieter opened: get Claude ready (core/connector/chat.prime) so the first answer is quick. The cached copy
     lasts an hour, so this does the work at most every 50 minutes."""
-    if is_kitchen_pilot_user(get_current_user_id()):
+    if is_kitchen_pilot_user(get_current_user_id()) or is_trainer_pilot_user(get_current_user_id()):
         return {"ok": True}
     if (not claude_agent.available()
             or time.time() - _dieter_chat_primed["at"] < 50 * 60):
@@ -5141,6 +5188,39 @@ def kitchen_pilot_chat_reply(message):
         return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude"}
     except Exception as exc:
         print(f"Warning: Kitchen pilot chat failed: {exc!r}")
+        return {"assistant_message": "Sorry, I couldn't answer that right now. Try again?",
+                "changed_fields": [], "do": [], "model": "claude"}
+    return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [], "model": "claude"}
+
+
+def trainer_pilot_chat_reply(message):
+    """Trainer-only Ask Deeter chat: COROS-consented athletes only, scoped to Trainer tools, bounded turns."""
+    from apps.trainer import source_policy as trainer_source_policy
+
+    uid = get_current_user_id()
+    access = trainer_source_policy.trainer_ai_access(db, uid)
+    if not access["allowed"]:
+        return {"assistant_message": access["reason"], "changed_fields": [], "do": [], "model": "none"}
+    if not claude_agent.available():
+        return {"assistant_message": "Ask Deeter is temporarily unavailable. Deterministic Trainer analytics still work.",
+                "changed_fields": [], "do": [], "model": "none"}
+    user = dict_from_row(db.get_user_by_id(uid)) or {}
+    try:
+        def answer():
+            return dieter_chat.answer(
+                TRAINER_PILOT_CHAT,
+                message.content,
+                message.conversation_history or [],
+                message.page_url,
+                message.page_title,
+                max_rounds=3,
+                max_tokens=1500,
+            )
+        result = connector_run_as(user, answer)
+    except (ai_usage.DailyAILimitReached, ai_usage.ProviderUnavailable) as exc:
+        return {"assistant_message": str(exc), "changed_fields": [], "do": [], "model": "claude"}
+    except Exception as exc:
+        print(f"Warning: Trainer pilot chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I couldn't answer that right now. Try again?",
                 "changed_fields": [], "do": [], "model": "claude"}
     return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [], "model": "claude"}
@@ -5203,6 +5283,10 @@ def api_dieter_action(message: DieterActionMessage, request: Request):
     if is_runner(user_row) or is_passcode_coach(user_row):
         return {"assistant_message": "Ask Dieter isn't available to coach or runner accounts.", "do": [],
                 "changed_fields": [], "model": "none"}
+    if is_kitchen_pilot_user(get_current_user_id()) and (message.page_url or "").startswith("/apps/recipes"):
+        return kitchen_pilot_chat_reply(message)
+    if is_trainer_pilot_user(get_current_user_id()):
+        return trainer_pilot_chat_reply(message)
     if is_kitchen_pilot_user(get_current_user_id()):
         return kitchen_pilot_chat_reply(message)
     private = memory_connector.store().is_unlocked(message.memory_unlock)
@@ -6054,6 +6138,71 @@ def kitchen_signup_verify(request: Request, token: str):
         if return_path.startswith("/recipes/shared/"):
             welcome_target += "?" + urlencode({"next": return_path})
         return create_login_response(verified["user_id"], welcome_target)
+    return HTMLResponse(template.render({"request": request, "error": "", "verified": verified}))
+
+
+def trainer_signup_service():
+    return trainer_signup.TrainerSignup(db)
+
+
+def render_trainer_signup(request, error="", sent=False):
+    template = jinja_env.get_template("trainer_signup.html")
+    return HTMLResponse(template.render({"request": request, "error": error, "sent": sent}))
+
+
+@app.get("/trainer/signup")
+def trainer_signup_page(request: Request):
+    if request.state.current_user:
+        return RedirectResponse(url="/apps/trainer", status_code=303)
+    return render_trainer_signup(request)
+
+
+@app.post("/trainer/signup")
+def trainer_signup_form(request: Request, email: str = Form(...), display_name: str = Form(""),
+                        password: str = Form(...), confirm_password: str = Form(...)):
+    if password != confirm_password:
+        return render_trainer_signup(request, "Passwords do not match.")
+    if len(password) < 10:
+        return render_trainer_signup(request, "Use a password with at least 10 characters.")
+    fingerprint = trainer_signup.TrainerSignup.client_fingerprint(kitchen_signup_client_ip(request))
+    try:
+        signup_request_id = trainer_signup_service().request(
+            email, display_name, hash_password(password), fingerprint, public_base_url()
+        )
+    except (ValueError, RuntimeError) as exc:
+        return render_trainer_signup(request, str(exc))
+    if signup_request_id is None:
+        return render_trainer_signup(
+            request, "An account with that email already exists. Log in or reset its password."
+        )
+    return render_trainer_signup(request, sent=True)
+
+
+@app.get("/trainer/signup/verify/{token}")
+def trainer_signup_verify(request: Request, token: str):
+    template = jinja_env.get_template("trainer_verify.html")
+    try:
+        verified = trainer_signup_service().verify(token)
+    except ValueError as exc:
+        return HTMLResponse(template.render({"request": request, "error": str(exc), "verified": None}),
+                            status_code=400)
+    is_pending = verified.get("status") == "pending"
+    notice_title = (
+        f"Approve Trainer access for {verified['display_name']}"
+        if is_pending
+        else f"New Trainer athlete joined: {verified['display_name']}"
+    )
+    notice_kind = "review" if is_pending else "info"
+    for admin in dicts_from_rows(db.get_users_for_admin()):
+        if admin.get("role") == "admin" and admin.get("status") == "active":
+            notify_routes.store().post(
+                admin["id"], "trainer", f"trainer-signup:{verified['user_id']}",
+                notice_title,
+                url=f"/admin/members#member-{verified['user_id']}", body=verified["email"],
+                kind=notice_kind, push=True, owner="curtis",
+            )
+    if not is_pending:
+        return create_login_response(verified["user_id"], "/apps/trainer/welcome")
     return HTMLResponse(template.render({"request": request, "error": "", "verified": verified}))
 
 
