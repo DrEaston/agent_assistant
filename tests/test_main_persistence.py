@@ -162,6 +162,73 @@ class MainDatabaseReadyTests(unittest.TestCase):
             self.assertNotIn("flush", storage.events)
         self.assertIn("flush", storage.events)
 
+    def test_companion_and_ask_telemetry_defer_cloud_uploads(self):
+        for path in (
+            "/ask/api/companion/wait",
+            "/ask/api/companion/claim",
+            "/ask/api/companion/heartbeat",
+            "/ask/api/companion/job-123/complete",
+            "/ask/api/threads/t-1/rendered",
+            "/ask/api/threads/t-1/route",
+            "/ask/api/threads/t-1/cancel",
+        ):
+            self.assertTrue(self.api._defer_cloud_upload("POST", path), path)
+            self.assertFalse(self.api._async_cloud_upload("POST", path), path)
+
+    def test_chat_send_routes_upload_asynchronously_without_blocking(self):
+        import threading
+
+        for path in (
+            "/api/dieter/action",
+            "/ask/api/threads",
+            "/ask/api/threads/t-1/send",
+            "/chat/api/42/send",
+        ):
+            self.assertFalse(self.api._defer_cloud_upload("POST", path), path)
+            self.assertTrue(self.api._async_cloud_upload("POST", path), path)
+        self.assertFalse(self.api._async_cloud_upload("POST", "/internal/kitchen/lists"))
+
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        class BlockingStorage(FakeStorage):
+            def save_pending(self):
+                started.set()
+                release.wait(timeout=2)
+                super().save_pending()
+                finished.set()
+
+        storage = self.cloud(BlockingStorage())
+        storage.pending = True
+        self.api._save_changes(changes_before=0, defer_upload=False, async_upload=True)
+        self.assertTrue(started.wait(timeout=1))
+        self.assertFalse(finished.is_set())
+        release.set()
+        self.assertTrue(finished.wait(timeout=1))
+        self.assertIn("save", storage.events)
+
+    def test_companion_device_token_last_used_is_throttled(self):
+        import uuid
+        from apps.assistant.repos import Repos
+        from database import reset_current_user_id, set_current_user_id
+
+        email = f"throttle-{uuid.uuid4().hex[:8]}@example.com"
+        user_id = self.api.db.create_user(email, "Throttle", "x", "member")
+        self.api.db.connect().execute("UPDATE users SET status='active' WHERE id=?", (user_id,))
+        self.api.db.connect().commit()
+        ctx = set_current_user_id(user_id)
+        try:
+            repos = Repos(self.api.db)
+            token = repos.create_token("companion")
+        finally:
+            reset_current_user_id(ctx)
+
+        self.assertIsNotNone(repos.connector_user(token))
+        changes_after_first = self.api.db.connect().total_changes
+        self.assertIsNotNone(repos.connector_user(token))
+        self.assertEqual(changes_after_first, self.api.db.connect().total_changes)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -217,15 +217,17 @@ class Repos:
         if not token.startswith("dtr_"):
             return None
         conn = self._conn()
-        row = conn.execute("SELECT id, user_id FROM assistant_device_tokens WHERE token_hash = ? AND revoked = 0",
+        row = conn.execute("SELECT id, user_id, last_used FROM assistant_device_tokens WHERE token_hash = ? AND revoked = 0",
                            (_hash(token),)).fetchone()
         if not row:
             return None
         user = self.db.get_user_by_id(row["user_id"])
         if not user or user["status"] != "active" or user["role"] == "guest":
             return None
-        conn.execute("UPDATE assistant_device_tokens SET last_used = ? WHERE id = ?", (time.time(), row["id"]))
-        self.db._commit()
+        now = time.time()
+        if not row["last_used"] or now - row["last_used"] >= 60:
+            conn.execute("UPDATE assistant_device_tokens SET last_used = ? WHERE id = ?", (now, row["id"]))
+            self.db._commit()
         return dict(user, connector_app="Codex worker", device_token_id=row["id"])
 
     def audit_tool_call(self, user, tool_name, ok=True):
