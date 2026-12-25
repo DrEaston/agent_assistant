@@ -229,6 +229,78 @@ class MainDatabaseReadyTests(unittest.TestCase):
         self.assertIsNotNone(repos.connector_user(token))
         self.assertEqual(changes_after_first, self.api.db.connect().total_changes)
 
+    def test_dieter_action_qa_uses_async_backup_but_mutating_tool_flushes_synchronously(self):
+        import secrets
+        import uuid
+        from datetime import datetime, timedelta
+
+        storage = self.cloud(FakeStorage())
+        email = f"chat-sync-{uuid.uuid4().hex[:8]}@example.com"
+        user_id = self.api.db.create_user(email, "ChatSync", "x", "admin")
+        self.api.db.connect().execute("UPDATE users SET status='active' WHERE id=?", (user_id,))
+        self.api.db.connect().commit()
+        session = secrets.token_urlsafe(16)
+        self.api.db.create_session(
+            user_id,
+            self.api.hash_session_token(session),
+            (datetime.utcnow() + timedelta(days=1)).isoformat(),
+        )
+        client = TestClient(self.api.app)
+        client.cookies.set(self.api.SESSION_COOKIE_NAME, session)
+
+        # 1. Pure Q&A: background upload, no synchronous save blocking the response.
+        storage.events.clear()
+        with mock.patch.object(self.api, "dieter_chat_handles", return_value=True), \
+                mock.patch.object(self.api.dieter_chat, "answer",
+                                  return_value={"reply": "About 0.75 g.", "do": [], "mutated": False}), \
+                mock.patch.object(self.api, "_save_pending_in_background") as bg_save:
+            resp = client.post("/api/dieter/action", json={"content": "grams in 1/8 tsp salt?", "page_url": "/apps/recipes"})
+        self.assertEqual(200, resp.status_code, resp.text)
+        bg_save.assert_called_once()
+        self.assertNotIn("save", storage.events)
+
+        # 2. Mutating tool call: escalates to synchronous GCS backup before responding.
+        storage.events.clear()
+        storage.pending = True
+        with mock.patch.object(self.api, "dieter_chat_handles", return_value=True), \
+                mock.patch.object(self.api.dieter_chat, "answer",
+                                  return_value={"reply": "Saved your run note.", "do": [], "mutated": True}), \
+                mock.patch.object(self.api, "_save_pending_in_background") as bg_save:
+            resp = client.post("/api/dieter/action", json={"content": "save my recovery note", "page_url": "/apps/trainer"})
+        self.assertEqual(200, resp.status_code, resp.text)
+        bg_save.assert_not_called()
+        self.assertIn("save", storage.events)
+        self.assertFalse(storage.pending)
+
+    def test_chat_answer_tracks_mutated_flag_from_tool_read_only_hint(self):
+        from types import SimpleNamespace
+        from core.connector import chat as dieter_chat
+        from core.connector.tools import Tool, ToolSet
+
+        toolset = ToolSet("demo", [
+            Tool("demo_read", "Read", "Read only", lambda args: {"ok": True}, {}, read_only=True),
+            Tool("demo_write", "Write", "Mutates data", lambda args: {"saved": True}, {}, read_only=False),
+        ])
+        setup = dieter_chat.ChatSetup(toolsets=[toolset], page_lists=[])
+
+        def run_with_tool(tool_name):
+            step = {"i": 0}
+            def fake_model(system, messages, tools, effort, max_tokens=None, model=None, feature_key=None):
+                step["i"] += 1
+                if step["i"] == 1:
+                    return SimpleNamespace(
+                        stop_reason="tool_use",
+                        content=[SimpleNamespace(type="tool_use", id="t1", name=tool_name, input={})],
+                    )
+                return SimpleNamespace(
+                    stop_reason="end_turn",
+                    content=[SimpleNamespace(type="text", text="Done.")],
+                )
+            return dieter_chat.answer(setup, "go", model_call=fake_model)
+
+        self.assertFalse(run_with_tool("demo_read")["mutated"])
+        self.assertTrue(run_with_tool("demo_write")["mutated"])
+
 
 if __name__ == "__main__":
     unittest.main()

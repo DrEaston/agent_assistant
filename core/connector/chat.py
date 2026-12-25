@@ -131,7 +131,7 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
     extra = extra or {}
     keep, each, reply_chars = (30, 8000, 12000) if room else (8, 2000, 1200)
     text = str(text or "").strip()[:4000 if room else 1000]
-    state = {"do": []}
+    state = {"do": [], "mutated": False}
 
     def opened(url, page):
         state["do"] = [a for a in state["do"] if a.get("type") != "navigate"]
@@ -150,7 +150,9 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
 
     def call_tool(name, args):
         if name in (extra.get("call") or {}):
-            return extra["call"][name](args)
+            out = extra["call"][name](args)
+            state["mutated"] = True
+            return out
         if name == open_page.name:
             return open_page.handler(args)
         if name == "save_change":
@@ -163,16 +165,21 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
             if not saver:
                 raise ToolError("That change isn't waiting any more.")
             saved = saver(proposal_id)
+            state["mutated"] = True
             state["do"] = [a for a in state["do"] if a.get("type") != "reload"] + [
                 {"type": "decided", "id": proposal_id, "status": "saved"}, {"type": "reload"}]
             return {"saved": True, "title": saved.get("title", "")}
         if name == "log_for_later" and setup.log_for_later:
             setup.log_for_later(str(args.get("summary") or "").strip()[:200] or text[:200], text, page_url)
+            state["mutated"] = True
             return log_reply(text)
         if name not in names:
             raise ToolError(f"There's no tool called {name}.")
         toolset = next(t for t in setup.toolsets if t.owns(name))
+        tool = toolset.tools.get(name)
         out = toolset.call(name, args)
+        if not getattr(tool, "read_only", False):
+            state["mutated"] = True
         if is_card(out):
             state["do"] = [a for a in state["do"] if a.get("type") != "proposal"] + [{"type": "proposal", "card": out}]
             here = (page_url or "").split("#")[0]
@@ -213,4 +220,4 @@ def answer(setup, text, history=(), page_url="", page_title="", model_call=None,
                           model=chosen_model, feature_key=chosen_feature)
     finally:
         REQUEST.reset(token)
-    return {"reply": sanitize(reply or "Done.")[:reply_chars], "do": state["do"]}
+    return {"reply": sanitize(reply or "Done.")[:reply_chars], "do": state["do"], "mutated": state["mutated"]}

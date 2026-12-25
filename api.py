@@ -30,6 +30,7 @@ import re
 import html
 import sqlite3
 import threading
+from contextvars import ContextVar
 import mimetypes
 import time
 import urllib.error
@@ -603,7 +604,10 @@ def _chat_page_answer(text, history, page_url, unlock, extra=None):
     def answer():
         with memory_connector.access("chat", unlock):
             return dieter_chat.answer(DIETER_CHAT, text, history, page_url, "Chat", room=True, extra=extra)
-    return connector_run_as(user, answer)
+    out = connector_run_as(user, answer)
+    if isinstance(out, dict) and out.get("mutated"):
+        _require_sync_backup()
+    return out
 
 
 def _chat_page_allowed(request):
@@ -5221,6 +5225,8 @@ def kitchen_pilot_chat_reply(message):
         print(f"Warning: Kitchen pilot chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I couldn't answer that right now. Try again?",
                 "changed_fields": [], "do": [], "model": opts["model"], "tier": opts["tier"]}
+    if result.get("mutated"):
+        _require_sync_backup()
     return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [],
             "model": opts["model"], "tier": opts["tier"]}
 
@@ -5258,6 +5264,8 @@ def trainer_pilot_chat_reply(message):
         print(f"Warning: Trainer pilot chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I couldn't answer that right now. Try again?",
                 "changed_fields": [], "do": [], "model": opts["model"], "tier": opts["tier"]}
+    if result.get("mutated"):
+        _require_sync_backup()
     return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [],
             "model": opts["model"], "tier": opts["tier"]}
 
@@ -5282,6 +5290,8 @@ def dieter_chat_reply(message):
         print(f"Warning: Dieter's chat failed: {exc!r}")
         return {"assistant_message": "Sorry, I lost my train of thought. Try that again?", "changed_fields": [],
                 "do": [], "model": "claude", "model_id": chosen_model, "tier": tier}
+    if result.get("mutated"):
+        _require_sync_backup()
     return {"assistant_message": result["reply"], "do": result["do"], "changed_fields": [],
             "model": "claude", "model_id": chosen_model, "tier": tier}
 
@@ -5371,6 +5381,7 @@ def dieter_action_route(message: DieterActionMessage):
     recipe_kind, recipe_id = parse_recipe_target_from_url(page_url)
 
     if music_routes.message_requests_playlist_action(message.content, page_url):
+        _require_sync_backup()
         return music_routes.handle_playlist_action_request(message, page_url)
 
     # On Trainer pages the older shoe-log and run-reflection handlers (they save things) take statements ("legs felt
@@ -5385,9 +5396,11 @@ def dieter_action_route(message: DieterActionMessage):
         except Exception as exc:
             print(f"Warning: recovery check-in lookup failed: {exc!r}")
     if message_requests_trainer_shoe_log(message.content, page_url) and not trainer_question:
+        _require_sync_backup()
         return handle_trainer_shoe_log_request(message, page_url)
 
     if message_requests_trainer_reflection(message.content, page_url) and not trainer_question:
+        _require_sync_backup()
         return handle_trainer_reflection_request(message, page_url)
 
     if dieter_chat_handles(message):
@@ -5399,6 +5412,7 @@ def dieter_action_route(message: DieterActionMessage):
         if not dieter_action_confirmed(message, page_url, "planner_action"):
             return preview_planner_action_write(message, page_url)
         try:
+            _require_sync_backup()
             return handle_planner_action_request(message, page_url)
         except Exception as exc:
             result = agent_service.chat(
@@ -5414,6 +5428,7 @@ def dieter_action_route(message: DieterActionMessage):
             }
 
     if recipe_kind and recipe_id:
+        _require_sync_backup()
         recipe_message = RecipeEditMessage(
             content=message.content,
             page_url=page_url,
@@ -9032,6 +9047,16 @@ app.include_router(studio_routes.router)
 # SERVER STARTUP
 # ============================================================================
 
+_backup_policy = ContextVar("dieter_backup_policy", default=None)
+
+
+def _require_sync_backup():
+    """Escalate the current chat request from background backup to synchronous GCS upload before answering."""
+    policy = _backup_policy.get()
+    if policy is not None:
+        policy["sync"] = True
+
+
 # Outermost (added last): the database is loaded before anything else. User-facing mutations upload changed data
 # before answering so a replacement Cloud Run revision cannot restore a stale snapshot. Reads and frequent worker
 # bookkeeping use the rate-limited backup; the shutdown hook flushes anything still pending.
@@ -9046,6 +9071,8 @@ async def database_ready_and_saved(request: Request, call_next):
     async_upload = not defer_upload and _async_cloud_upload(request.method, request.url.path)
     defer_token = cloud_persistence.set_deferred(defer_upload or async_upload) \
         if hasattr(cloud_persistence, "set_deferred") else None
+    policy = {"sync": False}
+    policy_token = _backup_policy.set(policy)
     changes_before = None
     try:
         changes_before = db.connect().total_changes
@@ -9053,8 +9080,10 @@ async def database_ready_and_saved(request: Request, call_next):
     finally:
         try:
             if cloud_persistence.enabled:
-                await run_in_threadpool(_save_changes, changes_before, defer_upload, async_upload)
+                effective_async = async_upload and not policy["sync"]
+                await run_in_threadpool(_save_changes, changes_before, defer_upload, effective_async)
         finally:
+            _backup_policy.reset(policy_token)
             if defer_token is not None:
                 cloud_persistence.reset_deferred(defer_token)
 
