@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from core.conversation import AllowanceDenied, IncludedAllowance
-from core.conversation.included_provider import IncludedProvider, MODEL
+from core.conversation.included_provider import API_KEY_ENV, IncludedProvider, MODEL
 from database import Database
 
 
@@ -167,6 +167,11 @@ class IncludedAllowanceTests(unittest.TestCase):
                 provider.answer(1, {"capability": "kitchen.assistance"},
                                 [{"role": "user", "text": "Help with dinner"}])
 
+    def test_shared_openai_key_never_makes_pilot_available(self):
+        provider = IncludedProvider(self.db, enabled=True, clock=lambda: self.now[0])
+        with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "shared"}, clear=True):
+            self.assertFalse(provider.available)
+
     def _enabled_provider(self, response):
         completion = mock.Mock()
         completion.chat.completions.create.return_value = response
@@ -189,7 +194,7 @@ class IncludedAllowanceTests(unittest.TestCase):
 
     def test_enabled_provider_uses_server_model_and_reconciles_rounded_cost(self):
         provider, client = self._enabled_provider(self._response(input_tokens=1, output_tokens=1))
-        with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "configured"}):
+        with mock.patch.dict("os.environ", {API_KEY_ENV: "configured"}):
             result = provider.answer(1, {"capability": "kitchen.assistance"},
                                      [{"role": "user", "text": "Help with dinner"}])
         self.assertEqual(MODEL, result["model"])
@@ -220,7 +225,7 @@ class IncludedAllowanceTests(unittest.TestCase):
             self._response(usage=False),
             self._response(input_tokens="not-a-number"),
         )
-        with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "configured"}):
+        with mock.patch.dict("os.environ", {API_KEY_ENV: "configured"}):
             for index, response in enumerate(cases, start=1):
                 with self.subTest(index=index):
                     provider, _ = self._enabled_provider(response)
@@ -252,7 +257,7 @@ class IncludedAllowanceTests(unittest.TestCase):
         provider, _ = self._enabled_provider(
             self._response(input_tokens=4_000, output_tokens=501)
         )
-        with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "configured"}):
+        with mock.patch.dict("os.environ", {API_KEY_ENV: "configured"}):
             with self.assertRaisesRegex(AllowanceDenied, "exceeded"):
                 provider.answer(1, {"capability": "trainer.assistance"},
                                 [{"role": "user", "text": "Help"}])

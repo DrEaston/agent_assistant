@@ -12,6 +12,7 @@ from .allowance import AllowanceDenied, IncludedAllowance
 
 
 MODEL = "gpt-6-luna"
+API_KEY_ENV = "ASK_INCLUDED_OPENAI_API_KEY"
 ELIGIBLE_CAPABILITIES = frozenset({"kitchen.assistance", "trainer.assistance"})
 INPUT_TOKEN_LIMIT = 4_000
 OUTPUT_TOKEN_LIMIT = 500
@@ -43,7 +44,7 @@ class IncludedProvider:
 
     @property
     def available(self):
-        return self.enabled and bool((os.getenv("OPENAI_API_KEY") or "").strip())
+        return self.enabled and bool((os.getenv(API_KEY_ENV) or "").strip())
 
     def display_status(self, user_id):
         """Truthful, read-only status for the conversation view; this never calls OpenAI."""
@@ -100,7 +101,7 @@ class IncludedProvider:
         if self.client_factory:
             return self.client_factory()
         from openai import OpenAI
-        return OpenAI(api_key=(os.getenv("OPENAI_API_KEY") or "").strip())
+        return OpenAI(api_key=(os.getenv(API_KEY_ENV) or "").strip())
 
     @staticmethod
     def _messages(history):
