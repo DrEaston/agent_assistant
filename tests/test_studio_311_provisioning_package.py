@@ -102,14 +102,21 @@ class Studio311ProvisioningPackageTests(unittest.TestCase):
             with self.subTest(control=control):
                 self.assertIn(control, self.text)
 
-    def test_restore_separates_policy_etag_from_exact_object_generation(self):
+    def test_restore_uses_immutable_predeclared_backup_names(self):
         for control in (
-            "fixed `backup/restore-source` object name",
+            "`backup/day-1.sqlite.enc` through `backup/day-7.sqlite.enc`",
+            "explicit or of those seven full resource names",
+            "not a prefix, wildcard, runtime substitution, or operator-selected name",
+            "sends `ifgenerationmatch=0`",
+            "cannot overwrite an existing slot",
+            "up to seven restorable backups",
+            "rejects duplicate day entries",
+            "anything outside the allowlist",
             "binding cannot restrict an object generation",
             "exact numeric object generation",
             "exact `generation` query parameter",
             "`ifgenerationmatch` precondition",
-            "response metadata whose generation does not equal the manifest",
+            "response metadata whose name or generation does not equal the manifest",
             "policy `etag` is never used for object selection",
         ):
             with self.subTest(control=control):
