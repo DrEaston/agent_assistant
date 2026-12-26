@@ -24,7 +24,7 @@
     <div class="import-subsection">
         <div>
             <h3>Upload Recipes</h3>
-            <p class="section-subtitle">Photos, cookbook pages, or PDFs (a website saved as PDF works well). Each PDF is always its own recipe.</p>
+            <p class="section-subtitle">Photos (including iPhone HEIC), digital or scanned PDFs, Word docs (.docx), text files, or Excel workbooks (.xlsx — each non-empty tab becomes its own recipe).</p>
         </div>
         {% if upload_error %}
             <p class="import-upload-error" role="alert">{{ upload_error|e }}</p>
@@ -39,8 +39,8 @@
                 <label><input type="radio" name="import_mode" value="cards"> Two-sided recipe cards (front, back, front, back…)</label>
             </fieldset>
             <div class="form-group">
-                <label for="files">Images or PDFs</label>
-                <input type="file" id="files" name="files" accept="image/*,.heic,.heif,application/pdf,.pdf" multiple required>
+                <label for="files">Photos, PDFs, Excel (.xlsx/.csv), Word (.docx), or Text</label>
+                <input type="file" id="files" name="files" accept="image/*,.heic,.heif,application/pdf,.pdf,.xlsx,.csv,.tsv,.docx,.txt,.md,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/csv" multiple required>
             </div>
             <div class="form-group">
                 <label for="source_attribution">Recipe source / credit (optional)</label>

@@ -369,11 +369,38 @@ def save_adapted_variation(args):
     return {"variation_id": copy_id, "source_recipe_id": recipe_id, "source_changed": False}
 
 
+def create_recipe(args):
+    """Create a new private recipe in the signed-in cook's cookbook from pasted or dictated text."""
+    title = str(args.get("title") or "").strip()[:200]
+    ingredients = str(args.get("ingredients") or "").strip()[:12000]
+    instructions = str(args.get("instructions") or "").strip()[:12000]
+    source = str(args.get("source") or "").strip()[:200]
+    source_url = str(args.get("source_url") or "").strip()[:500]
+    if not title:
+        raise ToolError("A recipe title is required.")
+    if not ingredients:
+        raise ToolError("At least one ingredient line is required.")
+    if source_url and not source_url.lower().startswith(("http://", "https://")):
+        raise ToolError("source_url must start with http:// or https://.")
+    db = shopping._state["db"]
+    meal_id = db.create_saved_recipe_meal(title, ingredients, instructions, visibility="private")
+    if source or source_url:
+        db.update_recipe_complete_meal_attribution(meal_id, source_attribution=source, source_url=source_url)
+    CookbookStore(db).sync()
+    return {
+        "recipe_id": meal_id,
+        "title": title,
+        "visibility": "private",
+        "url": site_url(f"/apps/recipes/meals/{meal_id}"),
+    }
+
+
 # How Dieter's chat (core/connector/chat.py) should use these tools.
 CHAT_NOTES = """Kitchen: the person's recipe library, meal plan and everyday shopping lists (kitchen_ tools). Recipe ids
-are in recipe page addresses (/apps/recipes/meals/<id>). To change a library recipe, read it (kitchen_get_recipe), then
-call kitchen_propose_recipe_change with the full new text of each part you change (edited from the current text) and a
-short reason; it shows a review card. To undo a saved change, read kitchen_recipe_history and propose the old text.
+are in recipe page addresses (/apps/recipes/meals/<id>). When they paste, type, or dictate a new recipe to save, call
+kitchen_create_recipe to add it privately to their cookbook. To change a library recipe, read it (kitchen_get_recipe),
+then call kitchen_propose_recipe_change with the full new text of each part you change (edited from the current text)
+and a short reason; it shows a review card. To undo a saved change, read kitchen_recipe_history and propose the old text.
 The Thanksgiving planner has its own chat on its pages; for Thanksgiving recipe changes, open the dish there."""
 
 # Proposal tools only Dieter's own chat offers (they show a review card); other chats don't get them.
@@ -480,6 +507,16 @@ def tools():
         Tool("kitchen_get_recipe", "Read a recipe",
              "A library recipe's ingredients, instructions, make-ahead notes and this cook's private note.", get_recipe,
              {"recipe_id": {"type": "integer"}}, ("recipe_id",), read_only=True),
+        Tool("kitchen_create_recipe", "Save a new recipe",
+             "Save a brand-new recipe privately to this cook's cookbook from pasted or dictated text. "
+             "Put one ingredient per line and one step per line. Never invents recipes they didn't ask to save.",
+             create_recipe,
+             {"title": {"type": "string", "description": "Recipe title."},
+              "ingredients": {"type": "string", "description": "Ingredient list, one per line."},
+              "instructions": {"type": "string", "description": "Cooking steps, one per line."},
+              "source": {"type": "string", "description": "Optional source or author credit."},
+              "source_url": {"type": "string", "description": "Optional http(s) URL where the recipe came from."}},
+             ("title", "ingredients")),
         Tool("kitchen_claim_recipe_maintenance", "Claim a recipe to maintain",
              "Claim an eligible unclaimed recipe only after the cook explicitly confirms. This changes no source, "
              "visibility, contents, ownership, or sharing.", claim_recipe_maintenance,

@@ -95,8 +95,8 @@ class KitchenLaunchHardeningTests(unittest.TestCase):
             "FROM ai_usage_reservations ORDER BY id"
         ).fetchall()
         by_key = {row[0]: (row[1], row[2]) for row in rows}
-        # 2000 * 0.25 + 500 * 2.00 = 1500 microdollars ($0.0015), far below $0.05 reservation.
-        self.assertEqual((50000, 1500), by_key["ocr-mini-1"])
+        # 2000 * 0.75 + 500 * 4.50 = 3750 microdollars ($0.00375), far below $0.05 reservation override.
+        self.assertEqual((50000, 3750), by_key["ocr-mini-1"])
         # 2000 * 2.50 + 500 * 15.00 = 12500 microdollars ($0.0125).
         self.assertEqual((50000, 12500), by_key["ocr-full-1"])
 

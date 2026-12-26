@@ -7,9 +7,9 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from database import get_current_user_id
 
-DEFAULT_DAILY_LIMIT = 25
-DEFAULT_MONTHLY_LIMIT = 250
-DEFAULT_BETA_BUDGET_USD = 20
+DEFAULT_DAILY_LIMIT = 40
+DEFAULT_MONTHLY_LIMIT = 400
+DEFAULT_BETA_BUDGET_USD = 25
 DEFAULT_RESERVATION_MICRODOLLARS = 50_000
 DEFAULT_DEEP_DAILY_LIMIT = 3
 DEFAULT_DEEP_MONTHLY_LIMIT = 15
@@ -225,12 +225,13 @@ def _policy(conn, user_id):
 
 def check(idempotency_key=None, feature_key="kitchen_ai"):
     conn, user_id = _conn(), get_current_user_id()
-    if conn is None or not _metered_user(conn, user_id): return
+    if conn is None: return
     day, month = _today(), _month()
     # Database uses one process-wide SQLite connection. Serialize the whole
     # limit check and reservation so concurrent requests cannot both admit the
     # last available call (or overlap BEGIN statements on that connection).
     with _admission_lock:
+        if not _metered_user(conn, user_id): return
         conn.execute("BEGIN IMMEDIATE")
         if idempotency_key:
             prior = conn.execute("SELECT id,state FROM ai_usage_reservations WHERE request_key=?",
@@ -317,7 +318,9 @@ def _cost(provider, model, input_tokens, output_tokens):
     elif provider == "openai":
         if "gpt-6-luna" in model_low:
             rates = (0.05, 0.25)
-        elif "gpt-5.4-mini" in model_low or "gpt-5-mini" in model_low:
+        elif "gpt-5.4-mini" in model_low:
+            rates = (0.75, 4.50)
+        elif "gpt-5-mini" in model_low:
             rates = (0.25, 2.00)
         elif "gpt-5.4" in model_low or "gpt-5" in model_low:
             rates = (2.50, 15.00)
@@ -327,7 +330,7 @@ def _cost(provider, model, input_tokens, output_tokens):
             rates = (2.50, 10.00)
     return None if not rates else ((input_tokens or 0)*rates[0] + (output_tokens or 0)*rates[1])/1_000_000
 
-def record(provider, model, input_tokens=None, output_tokens=None):
+def record(provider, model, input_tokens=None, output_tokens=None, *, count_call=True):
     conn, user_id = _conn(), get_current_user_id()
     if conn is None or not _metered_user(conn, user_id): return
     day = _today()
@@ -348,7 +351,7 @@ def record(provider, model, input_tokens=None, output_tokens=None):
         "VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,usage_date) DO UPDATE SET calls=calls+excluded.calls,"
         "input_tokens=input_tokens+excluded.input_tokens,output_tokens=output_tokens+excluded.output_tokens," 
         "estimated_cost_usd=estimated_cost_usd+excluded.estimated_cost_usd",
-        (user_id,day,0 if reserved else 1,input_tokens or 0,output_tokens or 0,
+        (user_id,day,0 if (reserved or not count_call) else 1,input_tokens or 0,output_tokens or 0,
          cost or 0))
     if reservation_id:
         conn.execute("UPDATE ai_usage_reservations SET settled_microdollars=?,state='settled',settled_at=CURRENT_TIMESTAMP "

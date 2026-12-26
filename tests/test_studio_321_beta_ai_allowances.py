@@ -54,7 +54,7 @@ class Studio321BetaAIAllowanceTests(unittest.TestCase):
         initial = ai_usage.status(self.tester)
         self.assertEqual((ai_usage.DEFAULT_DAILY_LIMIT, ai_usage.DEFAULT_MONTHLY_LIMIT),
                          (initial["daily"]["limit"], initial["monthly"]["limit"]))
-        self.assertEqual((25, 250), (initial["daily"]["limit"], initial["monthly"]["limit"]))
+        self.assertEqual((40, 400), (initial["daily"]["limit"], initial["monthly"]["limit"]))
         ai_usage.set_limit(self.tester, 5, monthly_limit=1, enabled=True)
         self._as_tester(lambda: ai_usage.check("first"))
         with self.assertRaisesRegex(ai_usage.DailyAILimitReached, "month"):
@@ -161,8 +161,8 @@ class Studio321BetaAIAllowanceTests(unittest.TestCase):
     def test_tester_allowance_view_covers_available_disabled_and_exhausted_states(self):
         available = kitchen_pages.allowance_view(ai_usage.status(self.tester))
         self.assertTrue(available["available"])
-        self.assertIn("25 of 25 left today", available["message"])
-        self.assertIn("250 of 250 left this month", available["message"])
+        self.assertIn("40 of 40 left today", available["message"])
+        self.assertIn("400 of 400 left this month", available["message"])
 
         ai_usage.set_limit(self.tester, 5, monthly_limit=50, enabled=False)
         disabled = kitchen_pages.allowance_view(ai_usage.status(self.tester))

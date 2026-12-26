@@ -80,8 +80,10 @@ class APITieringAndQuotasTests(unittest.TestCase):
         client.cookies.set(self.api.SESSION_COOKIE_NAME, token)
         return client
 
-    def test_per_feature_reservations_and_20_dollar_default_budget(self):
-        self.assertEqual(20, ai_usage.DEFAULT_BETA_BUDGET_USD)
+    def test_per_feature_reservations_and_25_dollar_default_budget(self):
+        self.assertEqual(25, ai_usage.DEFAULT_BETA_BUDGET_USD)
+        self.assertEqual(40, ai_usage.DEFAULT_DAILY_LIMIT)
+        self.assertEqual(400, ai_usage.DEFAULT_MONTHLY_LIMIT)
         token = set_current_user_id(self.cook)
         try:
             ai_usage.check("v1", feature_key="voice_transcription")
@@ -99,7 +101,7 @@ class APITieringAndQuotasTests(unittest.TestCase):
         ).fetchall()
         by_key = {r[0]: (r[1], r[2]) for r in rows}
         self.assertEqual((10_000, 3_000), by_key["v1"])
-        self.assertEqual((30_000, 850), by_key["o1"])
+        self.assertEqual((30_000, 2_100), by_key["o1"])
         self.assertEqual((50_000, 200), by_key["c1"])
         self.assertEqual((200_000, 6_000), by_key["d1"])
 
@@ -238,7 +240,7 @@ class APITieringAndQuotasTests(unittest.TestCase):
         st = ai_usage.status(self.cook)
         self.assertEqual(0, st["deep"]["daily_remaining"])
         self.assertEqual(3, st["deep"]["used_today"])
-        self.assertEqual(21, st["daily"]["remaining"])
+        self.assertEqual(36, st["daily"]["remaining"])
 
     def test_outside_user_capped_keys_isolate_metered_users_from_owner_keys(self):
         with patch.dict(os.environ, {
@@ -332,8 +334,139 @@ class APITieringAndQuotasTests(unittest.TestCase):
 
     def test_verify_live_models_dry_run_reports_all_pricing_known(self):
         snapshot = verify_live_models.inventory_snapshot()
+        self.assertEqual("gpt-5.4-mini", snapshot["models"]["recipe_ocr"])
         self.assertTrue(all(snapshot["pricing_known"].values()), snapshot["pricing_known"])
         self.assertEqual(0, verify_live_models.main(["--json"]))
+
+    def test_recipe_ocr_uses_gpt_5_4_mini_high_detail_and_refunds_transient_failure(self):
+        img_path = Path(self.tmp.name) / "handwritten.png"
+        verify_live_models._sample_recipe_png(img_path)
+        with patch.dict(os.environ, {"RECIPE_OCR_MODEL": "", "OPENAI_MODEL": ""}):
+            svc = RecipeOCRService(self.tmp.name)
+        self.assertEqual("gpt-5.4-mini", svc.model)
+
+        seen = []
+
+        class FakeCompletions:
+            def create(self, **kwargs):
+                seen.append(kwargs)
+                if len(seen) == 1:
+                    raise RuntimeError("transient network timeout")
+                content = json.dumps({
+                    "title": "Grandma's Chili",
+                    "ingredients_text": "1 lb ground beef\n1/2 tsp cumin",
+                    "instructions_text": "Brown beef.\nSimmer with cumin.",
+                    "sections": [],
+                    "details": {},
+                })
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
+                    usage=SimpleNamespace(prompt_tokens=1800, completion_tokens=400),
+                )
+
+        fake_openai = SimpleNamespace(OpenAI=lambda **kw: SimpleNamespace(
+            chat=SimpleNamespace(completions=FakeCompletions())))
+        group = {
+            "id": 1,
+            "label": "Grandma Chili",
+            "images": [{"filename": "handwritten.png", "side": "front",
+                        "content_type": "image/png", "original_filename": "handwritten.png"}],
+        }
+        tok = set_current_user_id(self.cook)
+        try:
+            with patch.dict(sys.modules, {"openai": fake_openai}):
+                failed = svc.extract_group(group)
+                self.assertEqual("error", failed["status"])
+                # Transient error must release the reserved daily call.
+                self.assertEqual(0, ai_usage.status(self.cook)["daily"]["used"])
+
+                ok = svc.extract_group(group)
+                self.assertEqual("extracted", ok["status"])
+                self.assertEqual(1, ai_usage.status(self.cook)["daily"]["used"])
+        finally:
+            reset_current_user_id(tok)
+
+        req = seen[1]
+        self.assertEqual("gpt-5.4-mini", req["model"])
+        self.assertNotIn("temperature", req)
+        self.assertEqual("low", req["reasoning_effort"])
+        image_parts = [p for p in req["messages"][1]["content"] if p.get("type") == "image_url"]
+        self.assertEqual("high", image_parts[0]["image_url"]["detail"])
+
+    def test_recipe_ocr_two_pass_cleanup_uses_one_daily_credit(self):
+        img_path = Path(self.tmp.name) / "card2.png"
+        verify_live_models._sample_recipe_png(img_path)
+        with patch.dict(os.environ, {"RECIPE_OCR_MODEL": "gpt-5.4-mini", "RECIPE_CLEANUP_MODEL": "gpt-5.4-mini"}):
+            svc = RecipeOCRService(self.tmp.name)
+
+        calls = []
+
+        class TwoPassCompletions:
+            def create(self, **kwargs):
+                calls.append(kwargs)
+                content = json.dumps({
+                    "title": "Handwritten Scones",
+                    "ingredients_text": "2 cups flour\n1/2 cup cream",
+                    "instructions_text": "Mix and bake at 400 F.",
+                    "sections": [],
+                    "details": {},
+                })
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
+                    usage=SimpleNamespace(prompt_tokens=1000, completion_tokens=300),
+                )
+
+        fake_openai = SimpleNamespace(OpenAI=lambda **kw: SimpleNamespace(
+            chat=SimpleNamespace(completions=TwoPassCompletions())))
+        tok = set_current_user_id(self.cook)
+        try:
+            with patch.dict(sys.modules, {"openai": fake_openai}):
+                out = svc.extract_group({
+                    "id": 2,
+                    "label": "Scones",
+                    "images": [{"filename": "card2.png", "side": "front",
+                                "content_type": "image/png", "original_filename": "card2.png"}],
+                })
+                self.assertEqual("extracted", out["status"])
+                self.assertEqual(2, len(calls))
+                # Two passes still count as 1 recipe scan against the daily limit.
+                self.assertEqual(1, ai_usage.status(self.cook)["daily"]["used"])
+        finally:
+            reset_current_user_id(tok)
+
+    def test_kitchen_create_recipe_saves_private_recipe_for_signed_in_cook(self):
+        from apps.kitchen import connector as kitchen_connector
+        from apps.kitchen.shopping import router as shopping_router
+
+        old_shopping_db = shopping_router._state.get("db")
+        shopping_router._state["db"] = self.db
+        try:
+            tok = set_current_user_id(self.cook)
+            try:
+                created = kitchen_connector.create_recipe({
+                    "title": "Mom's Banana Bread",
+                    "ingredients": "3 ripe bananas\n1/3 cup melted butter\n1 1/2 cups flour",
+                    "instructions": "Mash bananas.\nMix dry ingredients.\nBake at 350 F for 55 minutes.",
+                    "source": "Mom's recipe box",
+                })
+            finally:
+                reset_current_user_id(tok)
+
+            self.assertEqual("private", created["visibility"])
+            self.assertEqual("Mom's Banana Bread", created["title"])
+            self.assertIn(f"/apps/recipes/meals/{created['recipe_id']}", created["url"])
+
+            row = self.db.connect().execute(
+                "SELECT user_id, visibility, source_attribution, ingredients_text "
+                "FROM recipe_complete_meals WHERE id=?",
+                (created["recipe_id"],),
+            ).fetchone()
+            self.assertEqual(self.cook, row["user_id"])
+            self.assertEqual("private", row["visibility"])
+            self.assertEqual("Mom's recipe box", row["source_attribution"])
+            self.assertIn("3 ripe bananas", row["ingredients_text"])
+        finally:
+            shopping_router._state["db"] = old_shopping_db
 
 
 if __name__ == "__main__":

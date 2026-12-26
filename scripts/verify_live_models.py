@@ -87,7 +87,7 @@ def inventory_snapshot():
     anthropic_key = bool((os.getenv("ANTHROPIC_API_KEY") or "").strip())
     outside_anthropic = bool((os.getenv(ai_usage.OUTSIDE_ANTHROPIC_KEY_ENV) or "").strip())
     pilot_key = bool((os.getenv(PILOT_KEY_ENV) or "").strip())
-    ocr_model = os.getenv("RECIPE_OCR_MODEL", os.getenv("OPENAI_MODEL", "gpt-4o-mini"))
+    ocr_model = os.getenv("RECIPE_OCR_MODEL") or os.getenv("OPENAI_MODEL") or "gpt-5.4-mini"
     transcribe_model = os.getenv("OPENAI_TRANSCRIPTION_MODEL", "gpt-4o-mini-transcribe")
     pilot_claude = claude_agent.pilot_model_name()
     owner_claude = claude_agent.model_name()
