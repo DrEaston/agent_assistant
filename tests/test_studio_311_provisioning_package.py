@@ -80,7 +80,7 @@ class Studio311ProvisioningPackageTests(unittest.TestCase):
             "session no longer than 30 minutes",
             "maximum 15-minute lifetime",
             "root-readable anonymous pipe",
-            "conditional 15-minute `storage.objects.get` grant",
+            "conditional bucket binding permits `storage.objects.get`",
             "append-only, hash-chained audit spool",
             "1 gib of cumulative non-iap internet response bytes",
             "missing, stale, unreadable, or reset counter leaves tcp 443 disabled",
@@ -92,12 +92,25 @@ class Studio311ProvisioningPackageTests(unittest.TestCase):
     def test_package_closes_writer_and_restore_authority_gap(self):
         for control in (
             "`iam.serviceaccounts.getaccesstoken`",
-            "removed at admission stop, emergency stop, or teardown",
-            "restore grant administrator",
-            "generation-match precondition",
-            "policy read-back proves the binding absent",
-            "failed removal",
-            "never authorizes a retry with project owner, editor, storage admin",
+            "restore-reader service identity",
+            "requires no runtime iam edit",
+            "neither can expand its own access",
+            "`storage.buckets.setiampolicy`",
+            "changed policy `etag`",
+            "never authorizes project owner, editor, storage admin",
+        ):
+            with self.subTest(control=control):
+                self.assertIn(control, self.text)
+
+    def test_restore_separates_policy_etag_from_exact_object_generation(self):
+        for control in (
+            "fixed `backup/restore-source` object name",
+            "binding cannot restrict an object generation",
+            "exact numeric object generation",
+            "exact `generation` query parameter",
+            "`ifgenerationmatch` precondition",
+            "response metadata whose generation does not equal the manifest",
+            "policy `etag` is never used for object selection",
         ):
             with self.subTest(control=control):
                 self.assertIn(control, self.text)
