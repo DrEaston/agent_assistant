@@ -13,6 +13,7 @@ class WindowsWorkerLauncherTests(unittest.TestCase):
             "Dieter Codex worker",
             "Dieter Ask companion",
             "Dieter Antigravity worker",
+            "Schedule.Service",
             "Start-ScheduledTask",
             "Stop-ScheduledTask",
             "Get-ScheduledTask",
@@ -23,6 +24,7 @@ class WindowsWorkerLauncherTests(unittest.TestCase):
             "https://askdieter.ai",
         ):
             self.assertIn(expected, app)
+        self.assertNotIn("Start-Sleep", app)
         self.assertEqual(app.count("{"), app.count("}"))
 
     def test_launcher_installer_creates_icon_and_shortcuts(self):

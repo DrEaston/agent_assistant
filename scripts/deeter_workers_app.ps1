@@ -31,7 +31,33 @@ $workers = @(
     }
 )
 
+# Use native Schedule.Service COM directly (2-5ms) instead of slow CIM/WMI cmdlets on the UI thread.
+$taskFolder = $null
+try {
+    $scheduler = New-Object -ComObject Schedule.Service
+    $scheduler.Connect()
+    $taskFolder = $scheduler.GetFolder("\")
+} catch {
+    $taskFolder = $null
+}
+
 function Get-WorkerState([string]$taskName) {
+    if ($null -ne $taskFolder) {
+        try {
+            $comTask = $taskFolder.GetTask($taskName)
+            $stateMap = @{ 1 = "Disabled"; 2 = "Queued"; 3 = "Ready"; 4 = "Running" }
+            $stateCode = [int]$comTask.State
+            $state = if ($stateMap.ContainsKey($stateCode)) { $stateMap[$stateCode] } else { "Unknown" }
+            $lastRun = ""
+            $lrt = $comTask.LastRunTime
+            if ($lrt -and $lrt.Year -gt 2000) {
+                $lastRun = "Last started " + $lrt.ToString("MMM d, h:mm tt")
+            }
+            return @{ Installed = $true; State = $state; LastRun = $lastRun }
+        } catch {
+            return @{ Installed = $false; State = "NotInstalled"; LastRun = "Not installed on this PC" }
+        }
+    }
     try {
         $task = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
         $info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue
@@ -47,6 +73,17 @@ function Get-WorkerState([string]$taskName) {
 }
 
 function Start-WorkerTask([string]$taskName) {
+    if ($null -ne $taskFolder) {
+        try {
+            $comTask = $taskFolder.GetTask($taskName)
+            if ([int]$comTask.State -ne 4) {
+                $null = $comTask.Run($null)
+            }
+            return $true
+        } catch {
+            return $false
+        }
+    }
     $st = Get-WorkerState $taskName
     if (-not $st.Installed) { return $false }
     if ($st.State -ne "Running") {
@@ -56,6 +93,15 @@ function Start-WorkerTask([string]$taskName) {
 }
 
 function Stop-WorkerTask([string]$taskName) {
+    if ($null -ne $taskFolder) {
+        try {
+            $comTask = $taskFolder.GetTask($taskName)
+            $comTask.Stop(0)
+            return $true
+        } catch {
+            return $false
+        }
+    }
     $st = Get-WorkerState $taskName
     if (-not $st.Installed) { return $false }
     Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
@@ -202,45 +248,76 @@ $logsLink.Add_LinkClicked({
 })
 $form.Controls.Add($logsLink)
 
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 5000
+
+$delayedRefresh = New-Object System.Windows.Forms.Timer
+$delayedRefresh.Interval = 450
+
+$restartTimer = New-Object System.Windows.Forms.Timer
+$restartTimer.Interval = 600
+
 $refreshStatus = {
-    $runningCount = 0
-    $installedCount = 0
-    foreach ($r in $rows) {
-        $st = Get-WorkerState $r.Worker.TaskName
-        if (-not $st.Installed) {
-            $r.Dot.ForeColor = [System.Drawing.Color]::FromArgb(100, 116, 139)
-            $r.Badge.Text = "Not set up"
-            $r.Badge.ForeColor = [System.Drawing.Color]::FromArgb(148, 163, 184)
-            $r.Meta.Text = "Run installer script first"
-            $r.Button.Text = "Missing"
-            $r.Button.Enabled = $false
-        } elseif ($st.State -eq "Running") {
-            $installedCount++
-            $runningCount++
-            $r.Dot.ForeColor = [System.Drawing.Color]::FromArgb(34, 197, 94)
-            $r.Badge.Text = "Running"
-            $r.Badge.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
-            $r.Meta.Text = if ($st.LastRun) { $st.LastRun } else { $r.Worker.Description }
-            $r.Button.Text = "Stop"
-            $r.Button.Enabled = $true
-        } else {
-            $installedCount++
-            $r.Dot.ForeColor = [System.Drawing.Color]::FromArgb(245, 158, 11)
-            $r.Badge.Text = "Stopped"
-            $r.Badge.ForeColor = [System.Drawing.Color]::FromArgb(251, 191, 36)
-            $r.Meta.Text = if ($st.LastRun) { $st.LastRun } else { $r.Worker.Description }
-            $r.Button.Text = "Start"
-            $r.Button.Enabled = $true
+    $timer.Stop()
+    try {
+        $runningCount = 0
+        $installedCount = 0
+        foreach ($r in $rows) {
+            $st = Get-WorkerState $r.Worker.TaskName
+            if (-not $st.Installed) {
+                $r.Dot.ForeColor = [System.Drawing.Color]::FromArgb(100, 116, 139)
+                $r.Badge.Text = "Not set up"
+                $r.Badge.ForeColor = [System.Drawing.Color]::FromArgb(148, 163, 184)
+                $r.Meta.Text = "Run installer script first"
+                $r.Button.Text = "Missing"
+                $r.Button.Enabled = $false
+            } elseif ($st.State -eq "Running") {
+                $installedCount++
+                $runningCount++
+                $r.Dot.ForeColor = [System.Drawing.Color]::FromArgb(34, 197, 94)
+                $r.Badge.Text = "Running"
+                $r.Badge.ForeColor = [System.Drawing.Color]::FromArgb(74, 222, 128)
+                $r.Meta.Text = if ($st.LastRun) { $st.LastRun } else { $r.Worker.Description }
+                $r.Button.Text = "Stop"
+                $r.Button.Enabled = $true
+            } else {
+                $installedCount++
+                $r.Dot.ForeColor = [System.Drawing.Color]::FromArgb(245, 158, 11)
+                $r.Badge.Text = "Stopped"
+                $r.Badge.ForeColor = [System.Drawing.Color]::FromArgb(251, 191, 36)
+                $r.Meta.Text = if ($st.LastRun) { $st.LastRun } else { $r.Worker.Description }
+                $r.Button.Text = "Start"
+                $r.Button.Enabled = $true
+            }
         }
-    }
-    if ($installedCount -eq 0) {
-        $statusLine.Text = "No worker tasks installed yet."
-    } elseif ($runningCount -eq $installedCount) {
-        $statusLine.Text = "All $runningCount workers are running."
-    } else {
-        $statusLine.Text = "$runningCount of $installedCount workers running."
+        if ($installedCount -eq 0) {
+            $statusLine.Text = "No worker tasks installed yet."
+        } elseif ($runningCount -eq $installedCount) {
+            $statusLine.Text = "All $runningCount workers are running."
+        } else {
+            $statusLine.Text = "$runningCount of $installedCount workers running."
+        }
+    } finally {
+        if (-not $form.IsDisposed) { $timer.Start() }
     }
 }
+
+$scheduleRefresh = {
+    $delayedRefresh.Stop()
+    $delayedRefresh.Start()
+}
+
+$timer.Add_Tick($refreshStatus)
+$delayedRefresh.Add_Tick({
+    $delayedRefresh.Stop()
+    & $refreshStatus
+})
+$restartTimer.Add_Tick({
+    $restartTimer.Stop()
+    foreach ($r in $rows) { Start-WorkerTask $r.Worker.TaskName | Out-Null }
+    $statusLine.Text = "Restarted all workers."
+    & $scheduleRefresh
+})
 
 foreach ($r in $rows) {
     $btn = $r.Button
@@ -255,8 +332,7 @@ foreach ($r in $rows) {
             Start-WorkerTask $taskName | Out-Null
             $statusLine.Text = "Starting $taskName..."
         }
-        Start-Sleep -Milliseconds 350
-        & $refreshStatus
+        & $scheduleRefresh
     })
 }
 
@@ -266,43 +342,39 @@ $startAllBtn.Add_Click({
         if (Start-WorkerTask $r.Worker.TaskName) { $started++ }
     }
     $statusLine.Text = if ($started -gt 0) { "Started all workers." } else { "No installed workers found." }
-    Start-Sleep -Milliseconds 400
-    & $refreshStatus
+    & $scheduleRefresh
 })
 
 $restartAllBtn.Add_Click({
     foreach ($r in $rows) { Stop-WorkerTask $r.Worker.TaskName | Out-Null }
-    Start-Sleep -Milliseconds 600
-    foreach ($r in $rows) { Start-WorkerTask $r.Worker.TaskName | Out-Null }
-    $statusLine.Text = "Restarted all workers."
-    Start-Sleep -Milliseconds 400
-    & $refreshStatus
+    $statusLine.Text = "Restarting all workers..."
+    $restartTimer.Stop()
+    $restartTimer.Start()
 })
 
 $stopAllBtn.Add_Click({
     foreach ($r in $rows) { Stop-WorkerTask $r.Worker.TaskName | Out-Null }
     $statusLine.Text = "Stopped all workers."
-    Start-Sleep -Milliseconds 400
-    & $refreshStatus
+    & $scheduleRefresh
 })
 
 $openSiteBtn.Add_Click({
     Start-Process "https://askdieter.ai"
 })
 
-$timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 3000
-$timer.Add_Tick($refreshStatus)
-$timer.Start()
-
 $form.Add_Shown({
     if ($AutoStart) {
         foreach ($r in $rows) { Start-WorkerTask $r.Worker.TaskName | Out-Null }
-        Start-Sleep -Milliseconds 400
+        & $scheduleRefresh
+    } else {
+        & $refreshStatus
     }
-    & $refreshStatus
     $form.Activate()
 })
 
-$form.Add_FormClosed({ $timer.Stop(); $timer.Dispose() })
-[void]$form.ShowDialog()
+$form.Add_FormClosed({
+    $timer.Stop(); $timer.Dispose()
+    $delayedRefresh.Stop(); $delayedRefresh.Dispose()
+    $restartTimer.Stop(); $restartTimer.Dispose()
+})
+[System.Windows.Forms.Application]::Run($form)
