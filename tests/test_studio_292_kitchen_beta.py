@@ -213,7 +213,7 @@ class Studio292KitchenOnboardingTests(unittest.TestCase):
         self.assertEqual(200, welcome.status_code)
         self.assertIn('href="/kitchen/privacy"', welcome.text)
         self.assertIn('href="/kitchen/terms"', welcome.text)
-        self.assertIn("25 requests each Phoenix day and 250 each month", welcome.text)
+        self.assertIn("40 requests each Phoenix day and 400 each month", welcome.text)
         self.assertIn("Kitchen approval and AI access are separate", welcome.text)
 
         declined = self.client.post(
@@ -244,7 +244,7 @@ class Studio292KitchenOnboardingTests(unittest.TestCase):
         self.assertIn("Get a copy", privacy.text)
         self.assertIn("Request removal", privacy.text)
         terms = self.client.get("/kitchen/terms")
-        self.assertIn("25 requests per Phoenix day and 250 per month", terms.text)
+        self.assertIn("40 requests per Phoenix day and 400 per month", terms.text)
         self.assertIn("Manual Kitchen tools remain available", terms.text)
 
         self.db.connect().execute(

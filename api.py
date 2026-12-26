@@ -1511,15 +1511,24 @@ def _crop_food_photo_region(image):
         return image
     return image.crop((left, top, right, bottom))
 
+_NON_IMAGE_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".pdf"}
+
+
+def _is_thumbnail_image(filename):
+    return bool(filename) and Path(str(filename)).suffix.lower() not in _NON_IMAGE_EXTENSIONS
+
+
 def _recipe_thumbnail_details(meal):
     """Return deterministic thumbnail metadata without touching disk or cloud storage."""
     candidates = [
         candidate for candidate in (meal.get("thumbnail_candidates") or "").split("||")
-        if candidate
+        if _is_thumbnail_image(candidate)
     ]
     primary_thumbnail = meal.get("thumbnail_filename")
-    if primary_thumbnail:
+    if _is_thumbnail_image(primary_thumbnail):
         candidates = [primary_thumbnail] + [candidate for candidate in candidates if candidate != primary_thumbnail]
+    else:
+        primary_thumbnail = None
     if not candidates:
         return None
 
@@ -8704,7 +8713,7 @@ def apply_step_review_form(project_id: int, action_id: int, review_id: int):
 
 MAX_RECIPE_UPLOAD_BYTES = 12 * 1024 * 1024
 MAX_RECIPE_UPLOAD_FILES = 10
-MAX_DAILY_RECIPE_UPLOADS = 20
+MAX_DAILY_RECIPE_UPLOADS = 60
 
 
 def _recent_recipe_upload_count(user_id):
@@ -8786,6 +8795,12 @@ async def upload_recipe_images_form(
         upload_errors.append(f"Upload up to {MAX_RECIPE_UPLOAD_FILES} files at a time.")
         files = files[:MAX_RECIPE_UPLOAD_FILES]
 
+    from apps.kitchen.import_documents import (
+        UnsupportedRecipeDocument,
+        extract_recipe_documents,
+        is_recipe_document,
+    )
+
     for upload in files:
         if not upload.filename:
             continue
@@ -8796,13 +8811,55 @@ async def upload_recipe_images_form(
         extension = Path(original_name).suffix.lower()
         content_type = upload.content_type or mimetypes.guess_type(original_name)[0] or ""
         is_pdf = content_type == "application/pdf" or extension == ".pdf"
-        is_image = content_type.startswith("image/") or is_heic(original_name, content_type)
-        if not is_image and not is_pdf:
+        is_doc = is_recipe_document(original_name, content_type)
+        is_image = (not is_doc) and (content_type.startswith("image/") or is_heic(original_name, content_type))
+        if not is_image and not is_pdf and not is_doc:
             continue
 
         raw_bytes = await _read_bounded_upload(upload, MAX_RECIPE_UPLOAD_BYTES)
         if raw_bytes is None:
             upload_errors.append(f"{original_name} is larger than 12 MB and was skipped.")
+            continue
+
+        if is_doc:
+            try:
+                extracted_docs = extract_recipe_documents(raw_bytes, original_name, content_type)
+            except UnsupportedRecipeDocument as exc:
+                upload_errors.append(str(exc))
+                continue
+            for doc_label, doc_text, doc_layout in extracted_docs:
+                if daily_remaining is not None and daily_remaining <= 0:
+                    upload_errors.append(
+                        f"Daily upload limit ({MAX_DAILY_RECIPE_UPLOADS} recipes) reached while importing {original_name}. Try again tomorrow."
+                    )
+                    break
+                group_count += 1
+                image_group_id = db.create_recipe_image_group(
+                    project_id,
+                    action_id,
+                    doc_label or f"Recipe {group_count}",
+                    layout=doc_layout,
+                    source_attribution=source_attribution,
+                )
+                stored_name = f"{uuid.uuid4().hex}.txt"
+                destination = recipe_uploads_dir / stored_name
+                destination.write_text(doc_text, encoding="utf-8")
+                if daily_remaining is not None:
+                    daily_remaining -= 1
+                try:
+                    cloud_persistence.sync_upload_file(destination)
+                except Exception as exc:
+                    print(f"Warning: Recipe document cloud sync failed - {exc}")
+                display_name = f"{doc_label}.txt" if doc_layout == "spreadsheet" else original_name
+                db.add_recipe_image(
+                    project_id,
+                    action_id,
+                    f"recipe_images/{stored_name}",
+                    display_name[:160],
+                    "text/plain",
+                    image_group_id,
+                    "tab" if doc_layout == "spreadsheet" else "document",
+                )
             continue
 
         if is_pdf:

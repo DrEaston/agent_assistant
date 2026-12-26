@@ -96,11 +96,21 @@ Handwriting rules:
 PDF_RECIPE_EXTRACTION_NOTE = """This import came from a recipe PDF.
 
 Use the extracted PDF text as the primary source for title, ingredients, and
-instructions. Use the accompanying image/photo only as visual context, thumbnail
-context, or to resolve ambiguity. Do not assume front/back recipe card layout.
+instructions. If the PDF is a scanned image with little or no text layer, read
+the rendered page images carefully. Do not assume front/back recipe card layout.
 The extracted text includes page markers. Treat page markers as layout hints,
 not recipe content. Preserve section continuity across page markers when a
 heading is separated from its ingredients or instructions.
+"""
+
+DOCUMENT_RECIPE_EXTRACTION_NOTE = """This import came from a spreadsheet tab, Word document, or text file.
+
+Rows with "|" separate spreadsheet or table columns (for example amount | unit |
+ingredient | notes, or side-by-side ingredient and step columns). Combine split
+columns into clean, natural ingredient lines and step-by-step instructions.
+If ingredients are written inline inside prose steps, also list them cleanly in
+"ingredients_text". Use the worksheet tab name or document filename as a strong
+hint for the recipe title when no explicit title row appears.
 """
 
 GENERIC_RECIPE_TITLES = {
@@ -366,6 +376,21 @@ class RecipeOCRService:
                     content.append({
                         "type": "text",
                         "text": f"Extracted PDF text from {image.get('original_filename', 'recipe.pdf')}:\n{pdf_text}",
+                    })
+                if len(re.sub(r"\s+", "", pdf_text or "")) < 80:
+                    for page_num, data_url in self._pdf_page_images(image_path):
+                        content.append({"type": "text", "text": f"Scanned PDF page {page_num}"})
+                        content.append({
+                            "type": "image_url",
+                            "image_url": {"url": data_url, "detail": "high"},
+                        })
+                continue
+            if content_type.startswith("text/") or image_path.suffix.lower() in {".txt", ".md", ".csv", ".tsv"}:
+                doc_text = image_path.read_text(encoding="utf-8", errors="replace").strip()
+                if doc_text:
+                    content.append({
+                        "type": "text",
+                        "text": f"Extracted recipe document ({image.get('original_filename', 'recipe.txt')}):\n{doc_text[:30000]}",
                     })
                 continue
             content.append({"type": "text", "text": f"Image role: {image.get('side') or 'extra'}"})
@@ -772,6 +797,12 @@ class RecipeOCRService:
                 f"Uploaded assets: {roles}.\n"
                 f"{PDF_RECIPE_EXTRACTION_NOTE}"
             )
+        if group.get("layout") in ("spreadsheet", "document"):
+            return (
+                f"Extract structured recipe text from {label}.\n"
+                f"Uploaded file: {roles}.\n"
+                f"{DOCUMENT_RECIPE_EXTRACTION_NOTE}"
+            )
         if group.get("layout") in ("single", "pages"):
             return (
                 f"Extract structured recipe text from {label}.\n"
@@ -805,6 +836,36 @@ class RecipeOCRService:
             return ""
         finally:
             if "document" in locals():
+                document.close()
+
+    @staticmethod
+    def _pdf_page_images(pdf_path, max_pages=6):
+        """Render scanned/image-only PDF pages as high-resolution JPEG data URLs for vision OCR."""
+        try:
+            import io
+            import fitz
+            from PIL import Image
+        except ImportError:
+            return []
+        rendered = []
+        document = None
+        try:
+            document = fitz.open(str(pdf_path))
+            for page_index, page in enumerate(document, start=1):
+                if page_index > max_pages:
+                    break
+                pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                img.thumbnail((2000, 2000), Image.LANCZOS)
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=85, optimize=True)
+                encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+                rendered.append((page_index, f"data:image/jpeg;base64,{encoded}"))
+            return rendered
+        except Exception:
+            return []
+        finally:
+            if document is not None:
                 document.close()
 
     @staticmethod

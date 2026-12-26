@@ -225,12 +225,13 @@ def _policy(conn, user_id):
 
 def check(idempotency_key=None, feature_key="kitchen_ai"):
     conn, user_id = _conn(), get_current_user_id()
-    if conn is None or not _metered_user(conn, user_id): return
+    if conn is None: return
     day, month = _today(), _month()
     # Database uses one process-wide SQLite connection. Serialize the whole
     # limit check and reservation so concurrent requests cannot both admit the
     # last available call (or overlap BEGIN statements on that connection).
     with _admission_lock:
+        if not _metered_user(conn, user_id): return
         conn.execute("BEGIN IMMEDIATE")
         if idempotency_key:
             prior = conn.execute("SELECT id,state FROM ai_usage_reservations WHERE request_key=?",
