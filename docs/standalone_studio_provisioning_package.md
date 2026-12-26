@@ -42,7 +42,7 @@ The apply is rejected if its plan contains anything outside this list or more th
 | 1 | Operator ingress rule | TCP 22 only from Google's IAP TCP-forwarding range `35.235.240.0/20`; never public SSH |
 | 1 | Backup bucket | At most 5 GiB, uniform access, versioning/retention fixed to the pilot record |
 | 1 | Audit sink and bucket | Pilot-only, 256 MiB enforced upload ceiling, redaction and retention configured; no public-request logs enter cloud logging |
-| 2 | Service identities | One backup/audit writer and one teardown verifier; no broad project role |
+| 3 | Service identities | One backup/audit writer, one restore reader, and one teardown verifier; no broad project role |
 | 4 | Monitoring alerts | Unexpected inventory, forecast above $20, admission stop, and service/backup failure |
 
 Disallowed APIs and resources include GPUs, managed databases, load balancers, instance groups, autoscaling, Cloud
@@ -85,20 +85,29 @@ not a serial console, public SSH, shared key, or pilot-owner session.
 | Backup/audit writer | Create encrypted objects in the named backup and log buckets using a 15-minute impersonated token | Read/list/overwrite/delete objects, IAM, production resources |
 | Teardown verifier | List inventory, quotas, alerts, IAM bindings, and billing attachment | Create/update/delete resources |
 | Named operator | IAP/OS Login, `iam.serviceAccounts.getAccessToken` on only the backup/audit writer, and the reviewed sudo command allowlist for installation, recovery, export, and teardown | Service-account policy/key changes, public SSH, serial console, shared key/login, application owner session, silent scope expansion |
-| Restore grant administrator | The separately named incident owner may only get/set the backup bucket IAM policy, using its generation-match precondition, to add and remove the exact restore binding | Read objects, alter retention, grant any other principal or permission, or leave the restore binding in place |
-| Restore operator | The named operator receives a conditional 15-minute `storage.objects.get` grant for one recorded object generation | List the bucket, read another generation, keep the grant, or write/delete objects |
+| Restore reader | Read versions of only the fixed `backup/restore-source` object name through a token no longer than 15 minutes | List the bucket, read another object name, write/delete objects, or administer IAM |
+| Incident owner | IAP/OS Login and `iam.serviceAccounts.getAccessToken` on only the restore reader | Bucket-policy changes, service-account policy/key changes, object listing, direct object access, or scope expansion |
 
 Every grant is created explicitly. Primitive project-wide Owner, Editor, and Viewer roles are forbidden. The
 reviewer must compare the planned IAM bindings with this table and record every underlying permission.
 
-Restore authority has a fail-closed grant and revocation path. The incident owner reads and records the backup
-bucket's policy and generation, adds only the conditional `storage.objects.get` binding for the named operator and
-one object generation with a 15-minute expiry, and records the new policy generation. After the stream finishes—or
-on any error—the incident owner removes that exact binding with a generation-match precondition. The services stay
-stopped until a policy read-back proves the binding absent. A changed generation, unavailable incident owner,
-failed removal, or broader effective permission is a blocker that activates emergency stop; it never authorizes a
-retry with project Owner, Editor, Storage Admin, a service-account key, or a persistent grant. The independent review
-must expand the incident owner's bucket-policy permissions as well as the operator's token-creation permission.
+Restore authority requires no runtime IAM edit. At apply time, the saved plan creates a restore-reader service
+identity whose conditional bucket binding permits `storage.objects.get` only when `resource.name` equals the fixed
+`backup/restore-source` object name. The incident owner receives only
+`iam.serviceAccounts.getAccessToken` on that identity, bounded by the pilot start and admission-stop timestamps, and
+can mint a token no longer than 15 minutes. Neither identity has `storage.buckets.getIamPolicy`,
+`storage.buckets.setIamPolicy`, service-account policy administration, or key creation, so neither can expand its
+own access. The binding cannot restrict an object generation; the restore request supplies the separately recorded
+generation and verifies it as described below.
+
+The saved IAM policy `etag` is used only for concurrency-safe review and teardown of the whole preplanned binding;
+it is never called an object generation or used as an object precondition. Admission stop, emergency stop, and
+teardown disable token minting and remove the preplanned bindings through the separately reviewed teardown apply,
+then read back the policy by `etag`. Until that proof succeeds, services remain stopped. An unavailable incident
+owner, token failure, changed policy `etag`, failed teardown, or broader effective permission is a blocker; it never
+authorizes project Owner, Editor, Storage Admin, a service-account key, a bucket-policy edit by the incident owner,
+or a broader restore binding. The independent review must expand the restore reader and incident owner's exact
+permissions.
 
 ## Network and process boundary
 
@@ -175,14 +184,20 @@ backup/audit-writer token. It never gives the Studio or runner process a cloud c
 locally until its exact object generation and SHA-256 digest are verified; an upload or verification failure blocks
 admission rather than dropping audit history.
 
-Restore is a recorded, operator-only recovery action while Studio and the runner are stopped. For one explicitly
-named backup generation, the incident owner uses the generation-matched procedure above to give the operator a
-conditional grant that permits `storage.objects.get` on that generation for
-at most 15 minutes. The encrypted object is streamed into the reviewed restore command, scanned,
-restored to a new file, and the credential and temporary input are erased before services restart. Services remain
-stopped until the incident owner removes the grant and a policy read-back proves it absent. The independent review
-must expand and compare the writer, restore, restore-administrator, token-creation, IAP, OS Login, and verifier
-permissions; any persistent key or VM cloud credential is a blocker.
+Restore is a recorded, incident-owner-only recovery action while Studio and the runner are stopped. The backup
+manifest supplies the exact numeric object generation and SHA-256 digest for the fixed `backup/restore-source`
+object name. The incident owner mints the restore reader's 15-minute token and makes a media-download request that
+includes that exact `generation` query parameter and the same value as an `ifGenerationMatch` precondition. The
+command rejects a missing or nonnumeric generation, an HTTP precondition failure, response metadata whose generation
+does not equal the manifest, or a digest mismatch. Thus the IAM condition scopes the object name, while the request
+and verification select one immutable generation; the policy `etag` is never used for object selection.
+
+The encrypted object is streamed into the reviewed restore command, scanned, restored to a new file, and the token
+and temporary input are erased before services restart. Services remain stopped until the token expires and a
+permission probe proves that neither human identity can directly read or alter the bucket policy. The independent
+review must expand and compare the writer, restore-reader, token-creation, IAP, OS Login, and verifier permissions;
+any persistent key, VM cloud credential, runtime IAM edit, or restore identity able to expand its own access is a
+blocker.
 
 The SQLite database, audit export, logs, and backups contain only the pilot workspace. The repository contains no
 personal or production data. Secret verifiers are injected during installation, never committed or written to the
