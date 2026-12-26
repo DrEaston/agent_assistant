@@ -8420,6 +8420,8 @@ def analyze_recipe_components_form():
         result = recipe_ocr_service.analyze_components(meal)
         if result["status"] == "analyzed":
             db.replace_recipe_components_for_meal(meal["id"], result["components"])
+        elif result.get("quota_exceeded"):
+            break
     db.cleanup_duplicate_recipes()
 
     return RedirectResponse(url="/apps/recipes", status_code=303)
@@ -8436,6 +8438,8 @@ def analyze_recipe_component_amounts_form():
         result = recipe_ocr_service.analyze_component_ingredient_amounts(component, images)
         if result["status"] == "analyzed":
             db.update_recipe_component_structured_ingredients(component["id"], result["ingredients"])
+        elif result.get("quota_exceeded"):
+            break
 
     return RedirectResponse(url="/apps/recipes/create-meal", status_code=303)
 
