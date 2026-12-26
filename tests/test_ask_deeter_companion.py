@@ -35,13 +35,39 @@ class AskDeeterCompanionTests(unittest.TestCase):
             ask_deeter_companion.work_once("https://example.test", "token", "gpt-test", "plan", "C:/Codex/codex.exe")
         self.assertEqual(["C:/Codex/codex.exe", "app-server"], run.call_args.kwargs["command"])
 
-    def test_companion_combines_heartbeat_and_claim_in_one_bounded_wait(self):
+    def test_companion_uses_short_poll_wait_to_avoid_holding_cloud_run_open(self):
         with patch.object(ask_deeter_companion, "post", return_value={"job": None}) as post:
             self.assertFalse(ask_deeter_companion.work_once(
                 "https://example.test", "token", "gpt-test", "subscription"))
         self.assertEqual("/ask/api/companion/wait", post.call_args.args[1])
-        self.assertEqual({"models": ["gpt-test"], "evidence": "subscription"}, post.call_args.args[3])
-        self.assertEqual(35, post.call_args.kwargs["timeout"])
+        self.assertEqual({"models": ["gpt-test"], "evidence": "subscription", "wait_seconds": 0},
+                         post.call_args.args[3])
+        self.assertEqual(15, post.call_args.kwargs["timeout"])
+
+    def test_main_uses_adaptive_short_poll_sleep_between_empty_checks(self):
+        class StopLoop(BaseException):
+            pass
+
+        outcomes = iter([False, True, False])
+
+        def step(*args, **kwargs):
+            try:
+                return next(outcomes)
+            except StopIteration:
+                raise StopLoop()
+
+        with patch.dict(os.environ, {"DIETER_DEVICE_TOKEN": "device-secret"}), patch.object(
+            sys, "argv", ["ask_deeter_companion.py", "--url", "https://example.test", "--model", "gpt-test",
+                          "--billing-evidence", "subscription"]
+        ), patch.object(ask_deeter_companion, "work_once", side_effect=step), \
+                patch.object(ask_deeter_companion.time, "sleep") as sleep:
+            with self.assertRaises(StopLoop):
+                ask_deeter_companion.main()
+        # First empty check sleeps idle interval, handled turn loops immediately, next empty check sleeps active interval.
+        self.assertEqual(
+            [ask_deeter_companion.IDLE_POLL_SECONDS, ask_deeter_companion.ACTIVE_POLL_SECONDS],
+            [call.args[0] for call in sleep.call_args_list],
+        )
 
     def test_installer_discovers_and_verifies_codex_before_registering_task(self):
         installer = Path("scripts/install_ask_deeter_companion.ps1").read_text(encoding="utf-8")

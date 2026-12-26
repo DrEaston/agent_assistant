@@ -23,10 +23,26 @@ def post(base, path, token, body=None, *, timeout=30):
         return json.loads(response.read())
 
 
+ACTIVE_POLL_SECONDS = 2.0
+IDLE_POLL_SECONDS = 5.0
+ACTIVE_WINDOW_SECONDS = 300.0
+
+
+def _poll_delay(last_job_at, *, now=None, poll_seconds=None):
+    """Return client-side sleep between short polls so Cloud Run stays idle between checks."""
+    if poll_seconds is not None:
+        return max(0.5, float(poll_seconds))
+    current = time.monotonic() if now is None else now
+    if last_job_at is not None and (current - last_job_at) < ACTIVE_WINDOW_SECONDS:
+        return ACTIVE_POLL_SECONDS
+    return IDLE_POLL_SECONDS
+
+
 def work_once(base, token, model, evidence, codex_path="", *, warm=None):
     cycle_started = time.monotonic()
-    job = post(base, "/ask/api/companion/wait", token, {"models": [model], "evidence": evidence},
-               timeout=35).get("job")
+    job = post(base, "/ask/api/companion/wait", token,
+               {"models": [model], "evidence": evidence, "wait_seconds": 0},
+               timeout=15).get("job")
     wait_post_ms = round((time.monotonic() - cycle_started) * 1000)
     if not job:
         return False
@@ -88,17 +104,20 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--billing-evidence", required=True)
     parser.add_argument("--codex-path", default="", help="Path to the signed-in official Codex executable.")
+    parser.add_argument("--poll-seconds", type=float, default=None,
+                        help="Fixed seconds between idle polls (default: 2s active / 5s idle).")
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
     if not args.token:
         parser.error("a device token is required")
     warm = WarmCodex()
     backoff = 2
+    last_job_at = None
     try:
         while True:
             warm.expire()
             try:
-                work_once(args.url, args.token, args.model, args.billing_evidence, args.codex_path, warm=warm)
+                handled = work_once(args.url, args.token, args.model, args.billing_evidence, args.codex_path, warm=warm)
                 backoff = 2
             except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
                 if args.once:
@@ -111,6 +130,10 @@ def main():
                 continue
             if args.once:
                 return
+            if handled:
+                last_job_at = time.monotonic()
+            else:
+                time.sleep(_poll_delay(last_job_at, poll_seconds=args.poll_seconds))
     finally:
         warm.close()
 
