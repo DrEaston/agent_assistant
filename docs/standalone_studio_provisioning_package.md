@@ -85,7 +85,7 @@ not a serial console, public SSH, shared key, or pilot-owner session.
 | Backup/audit writer | Create encrypted objects in the named backup and log buckets using a 15-minute impersonated token | Read/list/overwrite/delete objects, IAM, production resources |
 | Teardown verifier | List inventory, quotas, alerts, IAM bindings, and billing attachment | Create/update/delete resources |
 | Named operator | IAP/OS Login, `iam.serviceAccounts.getAccessToken` on only the backup/audit writer, and the reviewed sudo command allowlist for installation, recovery, export, and teardown | Service-account policy/key changes, public SSH, serial console, shared key/login, application owner session, silent scope expansion |
-| Restore reader | Read versions of only the fixed `backup/restore-source` object name through a token no longer than 15 minutes | List the bucket, read another object name, write/delete objects, or administer IAM |
+| Restore reader | Read only the seven predeclared immutable objects `backup/day-1.sqlite.enc` through `backup/day-7.sqlite.enc` through a token no longer than 15 minutes | List the bucket, read any other object name, write/delete objects, or administer IAM |
 | Incident owner | IAP/OS Login and `iam.serviceAccounts.getAccessToken` on only the restore reader | Bucket-policy changes, service-account policy/key changes, object listing, direct object access, or scope expansion |
 
 Every grant is created explicitly. Primitive project-wide Owner, Editor, and Viewer roles are forbidden. The
@@ -93,7 +93,9 @@ reviewer must compare the planned IAM bindings with this table and record every 
 
 Restore authority requires no runtime IAM edit. At apply time, the saved plan creates a restore-reader service
 identity whose conditional bucket binding permits `storage.objects.get` only when `resource.name` equals the fixed
-`backup/restore-source` object name. The incident owner receives only
+allowlist of `backup/day-1.sqlite.enc` through `backup/day-7.sqlite.enc`. The condition is the explicit OR of those
+seven full resource names, not a prefix, wildcard, runtime substitution, or operator-selected name. The incident
+owner receives only
 `iam.serviceAccounts.getAccessToken` on that identity, bounded by the pilot start and admission-stop timestamps, and
 can mint a token no longer than 15 minutes. Neither identity has `storage.buckets.getIamPolicy`,
 `storage.buckets.setIamPolicy`, service-account policy administration, or key creation, so neither can expand its
@@ -184,13 +186,25 @@ backup/audit-writer token. It never gives the Studio or runner process a cloud c
 locally until its exact object generation and SHA-256 digest are verified; an upload or verification failure blocks
 admission rather than dropping audit history.
 
+Backups use seven predeclared immutable slots, one for each possible pilot day:
+`backup/day-1.sqlite.enc` through `backup/day-7.sqlite.enc`. The reviewed upload command derives the slot from the
+integer pilot day in the fixed pilot record, rejects every name outside that exact allowlist, and sends
+`ifGenerationMatch=0`. A successful create therefore cannot overwrite an existing slot; a repeated backup for that
+day fails closed, because the writer has neither object-delete nor object-overwrite permission. Before admission on
+the following day, the operator records the created object's exact allowlisted name, numeric generation, SHA-256
+digest, and pilot-day number in the root-owned backup manifest. Missing a day's slot is a blocking backup failure,
+not permission to reuse another name. This gives the seven-day pilot up to seven restorable backups without a
+mutable object name, listing permission, wildcard restore grant, or runtime IAM change.
+
 Restore is a recorded, incident-owner-only recovery action while Studio and the runner are stopped. The backup
-manifest supplies the exact numeric object generation and SHA-256 digest for the fixed `backup/restore-source`
-object name. The incident owner mints the restore reader's 15-minute token and makes a media-download request that
-includes that exact `generation` query parameter and the same value as an `ifGenerationMatch` precondition. The
-command rejects a missing or nonnumeric generation, an HTTP precondition failure, response metadata whose generation
-does not equal the manifest, or a digest mismatch. Thus the IAM condition scopes the object name, while the request
-and verification select one immutable generation; the policy `etag` is never used for object selection.
+manifest supplies one exact name from the seven-name allowlist, its integer pilot day, exact numeric object
+generation, and SHA-256 digest. The reviewed restore command rejects duplicate day entries, a name/day mismatch,
+anything outside the allowlist, and any slot not already recorded by the successful create evidence. The incident
+owner mints the restore reader's 15-minute token and makes a media-download request for that exact name with its exact
+`generation` query parameter and the same value as an `ifGenerationMatch` precondition. The command rejects a missing
+or nonnumeric generation, an HTTP precondition failure, response metadata whose name or generation does not equal the
+manifest, or a digest mismatch. Thus the predeclared IAM condition bounds the possible object names, while the
+manifest, request, and verification select one immutable backup; the policy `etag` is never used for object selection.
 
 The encrypted object is streamed into the reviewed restore command, scanned, restored to a new file, and the token
 and temporary input are erased before services restart. Services remain stopped until the token expires and a
@@ -235,7 +249,9 @@ After the human operator applies the exact reviewed plan, but before any invitat
    without side effects and with correctly scoped audit evidence.
 6. Revoke and reissue the runner; turn on emergency stop and prove it blocks admission, claims, callbacks, provider
    invocation, and new/existing sessions.
-7. Create, restore, credential-scan, and household-data-scan one backup; test workspace and audit export/removal.
+7. Create day 1's immutable backup with `ifGenerationMatch=0`, prove a second write to that slot fails, restore it
+   only through its recorded name/generation/digest manifest, credential-scan and household-data-scan it, and test
+   workspace and audit export/removal.
 8. Execute a teardown dry run and verify the inventory checker reports precisely the allowlisted resources as pending
    deletion. Record the seven-day stop timer and test its alert path.
 
