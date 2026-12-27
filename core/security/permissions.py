@@ -77,6 +77,7 @@ class PermissionBroker:
     clock: object = lambda: datetime.now(timezone.utc)
     _exceptions: dict = field(default_factory=dict)
     _revoked_workers: set = field(default_factory=set)
+    _revoked_clients: set = field(default_factory=set)
     _events: list = field(default_factory=list)
 
     @property
@@ -100,12 +101,14 @@ class PermissionBroker:
                      owner=exception.owner, worker_id=exception.worker_id,
                      expires_at=_utc(exception.expires_at).isoformat(), approved_by=approved_by)
 
-    def authorize(self, *, role, subject_id, worker_id, resource, action):
+    def authorize(self, *, role, subject_id, worker_id, resource, action, client_id=""):
         request = {"role": role, "subject_id": subject_id, "worker_id": worker_id,
-                   "resource": resource, "action": action}
+                   "resource": resource, "action": action, "client_id": str(client_id or "")}
         reason = "policy"
         allowed = False
-        if worker_id in self._revoked_workers:
+        if client_id and client_id in self._revoked_clients:
+            reason = "client_revoked"
+        elif worker_id in self._revoked_workers:
             reason = "worker_revoked"
         elif action in PERMISSION_MANAGEMENT:
             reason = "permission_management_denied"
@@ -138,6 +141,13 @@ class PermissionBroker:
             del self._exceptions[key]
         self._record("worker_revoked", worker_id=worker_id, actor=actor,
                      reason=reason, exceptions_removed=sorted(removed))
+
+    def revoke_client(self, client_id, *, actor, reason):
+        """Permanently deny a connector client for this broker's lifetime."""
+        if not client_id or not actor or not reason:
+            raise ValueError("client revocation requires a client, actor and reason")
+        self._revoked_clients.add(str(client_id))
+        self._record("client_revoked", client_id=str(client_id), actor=actor, reason=reason)
 
     def expired_exceptions(self):
         now = _utc(self.clock())
