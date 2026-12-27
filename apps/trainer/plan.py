@@ -414,6 +414,13 @@ class PlanStore:
         self._conn().execute("DELETE FROM tr_sessions WHERE id = ? AND user_id = ?", (session["id"], self._user()))
         self._commit()
 
+    def clear_planned_week(self, start):
+        """Remove only uncompleted ('planned') sessions in the given week so completed work is never lost."""
+        start = week_start(start)
+        self._conn().execute("DELETE FROM tr_sessions WHERE user_id = ? AND day BETWEEN ? AND ? AND status = 'planned'",
+                             (self._user(), start.isoformat(), (start + timedelta(days=6)).isoformat()))
+        self._commit()
+
     def fill_week(self, start, replace=False):
         """Put the draft week in (only into an empty week unless replace=True). Returns the week's sessions."""
         start = week_start(start)
@@ -421,9 +428,7 @@ class PlanStore:
         if existing and not replace:
             return existing
         if replace:
-            self._conn().execute("DELETE FROM tr_sessions WHERE user_id = ? AND day BETWEEN ? AND ? AND status = 'planned'",
-                                 (self._user(), start.isoformat(), (start + timedelta(days=6)).isoformat()))
-            self._commit()
+            self.clear_planned_week(start)
         settings = self.settings()
         target = self.week(start)["miles_target"] or settings["miles"]
         for s in draft_week(dict(settings, miles=target), start):

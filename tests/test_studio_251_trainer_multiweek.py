@@ -268,3 +268,43 @@ class Studio251MultiweekPlanTest(unittest.TestCase):
                 reset_current_user_id(token)
                 if db.conn is not None:
                     db.conn.close()
+
+    def test_auto_weeks_symptom_status_baseline_override_and_replace_existing(self):
+        # weeks="auto" spans full block to race date when race_date is set, else 4 weeks.
+        auto_full = multiweek.draft(
+            start="2026-12-28", goal="April 5K", race_date="2027-04-03",
+            baseline_miles=19, trailing_4=19, trailing_12=28, baseline_override=26,
+            available_days=plan.DAYS, profile="5k_10k", weeks="auto",
+            injury_trend="new", symptom_status="mild_manageable",
+            threshold_minutes=90, speed_points=12, safe_speed_limit=12,
+        )
+        auto_no_race = multiweek.draft(
+            start="2026-12-28", goal="Base", baseline_miles=20, available_days=plan.DAYS, weeks="auto",
+        )
+        self.assertEqual(len(auto_full["weeks"]), 14)
+        self.assertEqual(len(auto_no_race["weeks"]), 4)
+        # Explicit starting mileage override within 12-week history is honored, and mild niggle builds gently (+3%).
+        self.assertEqual(auto_full["weeks"][0]["target_miles"], 26.0)
+        self.assertGreater(auto_full["weeks"][2]["target_miles"], 26.0)
+        self.assertGreater(auto_full["weeks"][0]["threshold_minutes"], 0)
+        # replace_existing replaces only 'planned' sessions and preserves 'done' sessions.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db = Database(str(Path(tmp) / "trainer.db")); db.init()
+            user = db.create_user("replace@example.com", "Replace", "x", "member")
+            token = set_current_user_id(user)
+            try:
+                store = plan.PlanStore(db)
+                old_planned = store.add_session("2026-12-28", "workout", "Old generic workout", 4.0)
+                completed = store.add_session("2026-12-29", "easy", "Completed run", 5.0)
+                store.update_session(completed["id"], status="done")
+                wrote = multiweek.accept(auto_full, store, weeks_limit=4, replace_existing=True)
+                self.assertEqual(wrote, 4)
+                week_sessions = store.sessions("2026-12-28")
+                titles = [s["title"] for s in week_sessions]
+                self.assertNotIn("Old generic workout", titles)
+                self.assertIn("Completed run", titles)
+                self.assertTrue(any(s["title"] == "Controlled aerobic power" for s in week_sessions))
+            finally:
+                reset_current_user_id(token)
+                if db.conn is not None:
+                    db.conn.close()

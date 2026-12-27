@@ -335,7 +335,13 @@ def _days(value):
 
 
 def _resolve_weeks(weeks, start, race):
-    if str(weeks).strip().lower() == "to_race":
+    mode = str(weeks or "").strip().lower()
+    if mode == "auto":
+        if race:
+            span = (plan.week_start(race) - start).days // 7 + 1
+            return max(2, min(span, MAX_WEEKS))
+        return 4
+    if mode == "to_race":
         if not race:
             raise Invalid("Add a race date to plan a full block to race day.")
         span = (plan.week_start(race) - start).days // 7 + 1
@@ -343,9 +349,11 @@ def _resolve_weeks(weeks, start, race):
     return max(2, min(int(weeks), MAX_WEEKS))
 
 
-def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), minutes_per_day=60,
+def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None,
+          available_days=(), minutes_per_day=60,
           long_run_minutes=None, peak_miles=None, tuneup_races=(), down_weeks=(),
-          preserve_speed_reserve=False, ride_aerobic_minutes=0, ride_threshold_minutes=0,
+          preserve_speed_reserve=False, symptom_status="", injury_summary="",
+          ride_aerobic_minutes=0, ride_threshold_minutes=0,
           block="automatic", mode="self_coached", constraints="", weeks=4, settings=None, profile="general",
           trailing_4=None, trailing_12=None, threshold_minutes=0, speed_points=0, safe_speed_limit=0,
           near_sprint_limit=0, threshold_pace="", injury_trend="", sources=PERMITTED_SOURCES,
@@ -353,7 +361,9 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
     """Return a versioned macrocycle + weekly schedule draft. It never writes to the athlete's plan."""
     try:
         start = plan.week_start(start)
-        baseline = max(0.0, min(float(baseline_miles), 200.0))
+        baseline = max(0.0, min(float(baseline_miles or 0), 200.0))
+        override = (max(0.0, min(float(baseline_override), 200.0))
+                    if baseline_override not in (None, "") else None)
         minutes = max(20, min(int(minutes_per_day), 240))
         long_minutes = (max(minutes, min(int(long_run_minutes), 300))
                         if long_run_minutes not in (None, "") else None)
@@ -379,11 +389,38 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
 
     notes = []
     constraint_text = " ".join(str(constraints).split())[:300]
-    conservative = any(word in constraint_text.lower() for word in ("injury", "pain", "sick", "ill", "return")) or injury_trend in ("new", "worsening", "active")
+    symptom_choice = str(symptom_status or "").strip().lower()
+    if symptom_choice == "resolved":
+        effective_injury_trend = ""
+        notes.append("Marked recent symptom note as resolved; proceeding with normal progression (back off immediately if symptoms return).")
+    elif symptom_choice == "mild_manageable":
+        effective_injury_trend = "improving"
+        notes.append("Mild/manageable niggle selected: progression is slowed (+3%/wk) with slightly reduced intensity; stop fast running if symptoms worsen.")
+    else:
+        effective_injury_trend = injury_trend
+
+    mild_niggle = symptom_choice == "mild_manageable"
+    conservative = (
+        any(word in constraint_text.lower() for word in ("injury", "pain", "sick", "ill", "return"))
+        or effective_injury_trend in ("new", "worsening", "active")
+    )
+    history_vals = [float(v) for v in (trailing_4, trailing_12) if v not in (None, "") and float(v) > 0]
     anchors = [float(v) for v in (trailing_4, trailing_12, baseline) if v not in (None, "")]
-    baseline = min(anchors) if conservative and anchors else (anchors[0] if anchors else baseline)
+    if override is not None and override > 0 and not conservative:
+        if history_vals:
+            max_safe_start = round(max(history_vals) * 1.15 * 2) / 2
+            if override > max_safe_start:
+                baseline = max_safe_start
+                notes.append(f"Requested starting mileage ({override:g} mi) was capped at {baseline:g} mi based on your recent 12-week history.")
+            else:
+                baseline = override
+        else:
+            baseline = override
+    else:
+        baseline = min(anchors) if conservative and anchors else (anchors[0] if anchors else baseline)
     if conservative:
-        notes.append("A health or return-to-training constraint keeps every week at or below the recent baseline; seek professional review when appropriate.")
+        detail = f" ({injury_summary})" if injury_summary else ""
+        notes.append(f"A health or return-to-training constraint{detail} keeps every week at or below the recent baseline; seek professional review when appropriate.")
     if baseline <= 0:
         notes.append("No usable recent workload was supplied, so the draft starts conservatively and does not progress.")
     if mode == "coached":
@@ -396,8 +433,12 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
 
     long_block = total_weeks > 4 or requested_peak is not None or bool(planned_down) or bool(tuneups)
     if baseline > 0:
-        default_peak = (min(baseline * 1.30, baseline + 18.0) if long_block else baseline * 1.10)
-        safe_peak_cap = min(baseline * 1.45, baseline + 25.0)
+        if mild_niggle:
+            default_peak = min(baseline * 1.20, baseline + 10.0) if long_block else baseline * 1.06
+            safe_peak_cap = min(baseline * 1.25, baseline + 14.0)
+        else:
+            default_peak = (min(baseline * 1.30, baseline + 18.0) if long_block else baseline * 1.10)
+            safe_peak_cap = min(baseline * 1.45, baseline + 25.0)
         if requested_peak is not None:
             peak_ceiling = max(baseline, min(requested_peak, safe_peak_cap))
             if requested_peak > safe_peak_cap:
@@ -407,6 +448,7 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
     else:
         peak_ceiling = 0.0
 
+    step_mult = 1.03 if mild_niggle else 1.05
     usual = dict(plan.DEFAULTS, **(settings or {}))
     usual["rest_day"] = next((d for d in plan.DAYS if d not in days), "")
     result = []
@@ -454,7 +496,7 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
                 # Stabilize volume during the final race-specific month while speed intensity climbs.
                 target = min(prior_build, peak_ceiling)
             else:
-                target = min(prior_build * 1.05, peak_ceiling)
+                target = min(prior_build * step_mult, peak_ceiling)
             prior_build = target
             week_type = "build"
         if is_goal_week and (conservative or baseline <= 0):
@@ -483,8 +525,9 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
                     time_capped_any = True
             session["details"] = (session.get("details") or "Familiar effort; adjust down if recovery is poor.")
 
-        tuneup_mult = 0.85 if tuneup_in_week else 1.0
-        speed_deload_mult = 0.75 if is_deload else tuneup_mult
+        niggle_mult = 0.80 if mild_niggle else 1.0
+        tuneup_mult = (0.85 if tuneup_in_week else 1.0) * niggle_mult
+        speed_deload_mult = (0.75 if is_deload else (0.85 if tuneup_in_week else 1.0)) * niggle_mult
         threshold_target = round(max(0, float(threshold_minutes)) / 6 * intent["threshold_weight"] * tuneup_mult, 1)
         speed_target = ((min(max(0, float(speed_points)), max(0, float(safe_speed_limit)))
                          if safe_speed_limit else 0) * intent["speed_weight"] * speed_deload_mult)
@@ -512,7 +555,8 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
         elif index == 0:
             load_reason = "Starts from permitted recent history; no automatic jump to the usual target."
         elif target > prior_target:
-            load_reason = "Progresses one conservative step (+5%) inside the current 3:1 mesocycle; repeat or reduce if recovery worsens."
+            pct = "3%" if mild_niggle else "5%"
+            load_reason = f"Progresses one conservative step (+{pct}) inside the current 3:1 mesocycle; repeat or reduce if recovery worsens."
         elif phase == "race_specific" and long_block:
             load_reason = "Holds volume steady near peak while shifting workload into race-specific speed and threshold maintenance."
         else:
@@ -585,8 +629,24 @@ def history_anchors(db, user_id, start, races=None):
     run_stim = stim.get("run", {})
     ride_stim = stim.get("ride", {})
     injury_rows = injuries.history(db, user_id).get("observations", [])
-    active = [r for r in injury_rows if r.get("trend") not in ("resolved", "unknown")]
-    trend = active[-1].get("trend", "") if active else ""
+    recent_cutoff = (start - timedelta(days=21)).isoformat()
+    active = []
+    for r in injury_rows:
+        if r.get("trend") in ("resolved", "unknown"):
+            continue
+        obs_day = str(r.get("observed_start") or r.get("reported_at") or "")[:10]
+        if obs_day and obs_day < recent_cutoff:
+            continue
+        active.append(r)
+    latest_injury = active[-1] if active else None
+    trend = latest_injury.get("trend", "") if latest_injury else ""
+    injury_summary = ""
+    if latest_injury:
+        when = str(latest_injury.get("observed_start") or latest_injury.get("reported_at") or "")[:10]
+        loc = " ".join(x for x in (latest_injury.get("laterality"), latest_injury.get("body_location"),
+                                   latest_injury.get("symptom")) if x and x != "unknown")
+        excerpt = " ".join(str(latest_injury.get("original_text") or "").split())[:90]
+        injury_summary = f"{when}: {loc or 'symptom'} ({trend})" + (f' — "{excerpt}"' if excerpt else "")
     return {"trailing_4": miles(4), "trailing_12": miles(12),
             "threshold_minutes": run_stim.get("threshold_minutes") or 0,
             "ride_aerobic_minutes": ride_stim.get("aerobic_minutes") or 0,
@@ -595,7 +655,8 @@ def history_anchors(db, user_id, start, races=None):
             "safe_speed_limit": speed_week.get("work_line") or 0,
             "near_sprint_limit": speed_week.get("top_line") or 0,
             "threshold_pace": speed_week.get("cs_pace") or "",
-            "injury_trend": trend, "sources": list(PERMITTED_SOURCES)}
+            "injury_trend": trend, "injury_summary": injury_summary,
+            "sources": list(PERMITTED_SOURCES)}
 
 
 def serialize(draft_plan):
@@ -612,7 +673,7 @@ def deserialize(value):
     return result
 
 
-def accept(draft_plan, store, *, weeks_limit=None, skip_existing=False):
+def accept(draft_plan, store, *, weeks_limit=None, skip_existing=False, replace_existing=False):
     """Persist an approved draft atomically in intent: preflight target weeks before writing."""
     if not draft_plan.get("can_accept"):
         raise Invalid("A coach-supported draft needs coach review before acceptance.")
@@ -622,11 +683,16 @@ def accept(draft_plan, store, *, weeks_limit=None, skip_existing=False):
     to_write = []
     for week in selected:
         if store.sessions(week["start"]):
+            if replace_existing:
+                to_write.append((week, True))
+                continue
             if skip_existing:
                 continue
             raise Conflict("One of those weeks already has a plan. Nothing was changed.")
-        to_write.append(week)
-    for week in to_write:
+        to_write.append((week, False))
+    for week, should_clear in to_write:
+        if should_clear and hasattr(store, "clear_planned_week"):
+            store.clear_planned_week(week["start"])
         store.save_week(week["start"], miles_target=week["target_miles"], goals=[draft_plan["goal"]])
         for session in week["sessions"]:
             store.add_session(session["day"], session["kind"], session["title"], session.get("miles"),
