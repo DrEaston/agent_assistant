@@ -18,7 +18,7 @@ env:
   SERVICE: dieter-preview
   PREVIEW_RUNTIME: dieter-preview-runtime@recipes-442702.iam.gserviceaccount.com
   WIF_PROVIDER: projects/406739570356/locations/global/workloadIdentityPools/github/providers/dieter-repo
-  DEPLOYER: github-deployer@recipes-442702.iam.gserviceaccount.com
+  DEPLOYER: github-preview-deployer@recipes-442702.iam.gserviceaccount.com
 
 concurrency:
   group: preview-${{ github.event.pull_request.number }}

@@ -67,6 +67,10 @@ class SyntheticPreviewConfigurationTests(unittest.TestCase):
 
     def test_workflow_clears_secrets_and_names_preview_identity(self):
         workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "preview.yml").read_text()
+        self.assertIn(
+            "DEPLOYER: github-preview-deployer@recipes-442702.iam.gserviceaccount.com",
+            workflow,
+        )
         self.assertIn("--service-account \"$PREVIEW_RUNTIME\"", workflow)
         self.assertIn("--clear-secrets", workflow)
         self.assertIn("PREVIEW_MODE=synthetic", workflow)
