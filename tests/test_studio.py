@@ -810,6 +810,18 @@ class StartNowTests(unittest.TestCase):
         self.start()
         self.assertEqual(self.dispatched, [])
 
+    def test_studio_387_report_page_stops_queued_starting_and_working_builds(self):
+        for status in ("queued", "starting", "working"):
+            with self.subTest(status=status):
+                self.start()
+                build_id = self.dispatched[-1]
+                self.chat_routes.builds()._set(build_id, status=status)
+                page = self.client.get(f"/apps/issues/{self.report_id}")
+                self.assertIn(f'/apps/issues/{self.report_id}/stop-build', page.text)
+                response = self.client.post(f"/apps/issues/{self.report_id}/stop-build", follow_redirects=False)
+                self.assertEqual(response.status_code, 303)
+                self.assertEqual(self.chat_routes.builds()._row(build_id)["status"], "stopped")
+
 
 class CodexRetiredTests(unittest.TestCase):
     def test_main_app_has_no_codex_worker_routes(self):

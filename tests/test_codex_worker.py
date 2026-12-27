@@ -340,6 +340,35 @@ class WorkerTests(unittest.TestCase):
             self.assertIn(expected, output.getvalue())
             self.assertIn("kitchen-pc/slot-2", output.getvalue())
 
+    def test_studio_387_active_heartbeat_defaults_to_fifteen_seconds_and_is_configurable(self):
+        waits = []
+
+        class Stop:
+            def wait(self, seconds):
+                waits.append(seconds)
+                return True
+
+        worker.heartbeat(41, "t", Stop(), post=lambda: {})
+        self.assertEqual(waits, [15.0])
+        with mock.patch.dict(os.environ, {"DIETER_HEARTBEAT_SECONDS": "7.5"}):
+            worker.heartbeat(41, "t", Stop(), post=lambda: {})
+        self.assertEqual(waits, [15.0, 7.5])
+
+    def test_studio_387_windows_stop_kills_the_entire_process_tree(self):
+        child = mock.Mock(pid=4321)
+        child.poll.return_value = None
+        with mock.patch.object(worker.os, "name", "nt"), mock.patch.object(worker.subprocess, "run") as run:
+            worker.kill_process_tree(child)
+        run.assert_called_once_with(["taskkill", "/F", "/T", "/PID", "4321"], capture_output=True, timeout=10)
+        child.kill.assert_not_called()
+
+    def test_studio_387_publish_fence_rejects_a_lost_build(self):
+        lost = worker.threading.Event()
+        worker.stop_fence(lost)
+        lost.set()
+        with self.assertRaisesRegex(RuntimeError, "stopped before publishing"):
+            worker.stop_fence(lost)
+
 
 class CodexSlotWorkerTests(unittest.TestCase):
     """Two slots in one worker process (Studio #175, docs/pc_codex_slots_plan.md, step 3)."""

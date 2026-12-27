@@ -14,6 +14,7 @@ Settings (environment): DIETER_BUILD_TOKEN (required), DIETER_URL, DIETER_REPO (
 DIETER_LOCAL_REPOS (JSON map of approved slug to checkout), DIETER_DEVICE_TOKEN (optional connector credential),
 DIETER_WORKER_HOME (default %LOCALAPPDATA%/Dieter), DIETER_WORKER_GPU (1 on a GPU worker),
 DIETER_CODEX_MINUTES (time limit per build, default 60), DIETER_CODEX_SLOTS (1 or 2, default 1).
+DIETER_HEARTBEAT_SECONDS controls active-build stop/lease polling (default 15); it does not add idle polling.
 
 Slots (Studio #175, docs/pc_codex_slots_plan.md): with DIETER_CODEX_SLOTS=2 one worker process runs two slot loops side
 by side. Each slot checks in as `<pc>/slot-<n>` with its own clone (codex-clone-slot-<n>), active-build marker and
@@ -37,6 +38,7 @@ import json
 import os
 import queue
 import re
+import signal
 import shutil
 import socket
 import subprocess
@@ -307,10 +309,11 @@ def lost_answer(exc):
     return isinstance(exc, urllib.error.HTTPError) and exc.code == 409
 
 
-def heartbeat(number, token, stop, every=60, post=None, worker=None, attempt="", lost=None):
-    """While a build runs, tell Dieter once a minute that this worker (or slot) is alive (so it never shows as
+def heartbeat(number, token, stop, every=None, post=None, worker=None, attempt="", lost=None):
+    """While a build runs, tell Dieter frequently that this worker (or slot) is alive (so it never shows as
     offline mid-build, and Claude doesn't take its queue). When Dieter says this attempt lost the build, or that he
     stopped it, set `lost` and stop beating: the build then ends without changing anything (Studio #180)."""
+    every = float(os.environ.get("DIETER_HEARTBEAT_SECONDS") or 15) if every is None else every
     post = post or (lambda: build_api(number, token, body={"status": "working"}, worker=worker, attempt=attempt))
     while not stop.wait(every):
         try:
@@ -332,16 +335,37 @@ def heartbeat(number, token, stop, every=60, post=None, worker=None, attempt="",
             return
 
 
+def kill_process_tree(child):
+    """Terminate the agent and everything it spawned, so git, gh, and tests cannot outlive a stopped build."""
+    if child.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)], capture_output=True, timeout=10)
+            return
+        except (OSError, subprocess.TimeoutExpired):
+            child.kill()
+            return
+    try:
+        os.killpg(os.getpgid(child.pid), signal.SIGTERM)
+        child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        os.killpg(os.getpgid(child.pid), signal.SIGKILL)
+    except (OSError, ProcessLookupError):
+        child.kill()
+
+
+def stop_fence(lost):
+    """Reject a post-stop publishing step even if it races with process termination."""
+    if lost is not None and lost.is_set():
+        raise RuntimeError("build stopped before publishing")
+
+
 def kill_when(lost, child, done):
     """Stop the agent as soon as its attempt loses the build: it must not push or open a pull request after that."""
     while not done.is_set():
         if lost is not None and lost.wait(1):
-            if child.poll() is None:
-                child.terminate()
-                try:
-                    child.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    child.kill()
+            kill_process_tree(child)
             return
         if lost is None:
             done.wait(1)
@@ -349,14 +373,16 @@ def kill_when(lost, child, done):
 
 def run_watched(cmd, cwd, env=None, input=None, timeout=None, lost=None):
     """`run` for the agent itself, stopped early when `lost` is set (Studio #180)."""
+    process_group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {
+        "start_new_session": True}
     with subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, text=True, errors="replace") as child:
+                          stderr=subprocess.PIPE, text=True, errors="replace", **process_group) as child:
         done = threading.Event()
         threading.Thread(target=kill_when, args=(lost, child, done), daemon=True).start()
         try:
             out, err = child.communicate(input=input, timeout=timeout)
         except subprocess.TimeoutExpired:
-            child.kill()
+            kill_process_tree(child)
             child.communicate()
             raise
         finally:
@@ -654,6 +680,7 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             return "lease-lost"  # another attempt or slot owns it now: no reply, no failure report
         reply_file = Path(worktree) / ".dieter-reply.json"
         if reply_file.exists():
+            stop_fence(lost)  # final fence before the helper reports or publishes any completed work
             env.pop("DIETER_RUNNER_MODEL", None)
             env.pop("DIETER_RUNNER_MODEL_CONFIGURED", None)
             env.update(runner_model_env(observed.get("model")))  # dieter_chat.py sends it (Studio #215)

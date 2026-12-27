@@ -1178,12 +1178,12 @@ def studio_start(request: Request, report_id: int, then: str = ""):
 
 @router.post(BASE + "/{report_id}/stop-build")
 def studio_stop_build(request: Request, report_id: int):
-    """Let Curtis remove this report's queued build without opening its conversation."""
+    """Let Curtis stop this report's active build without opening its conversation."""
     admin(request)
     report = require_report(report_id)
     state = claude_state(report)
     build = state.get("build") or {}
-    if build.get("status") == "queued":
+    if build.get("status") in ("queued", "starting", "working"):
         from core.chat import routes as chat_routes
         chat_routes.builds().stop(build["id"])
     return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
