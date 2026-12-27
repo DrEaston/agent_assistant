@@ -6,8 +6,8 @@ from datetime import date, timedelta
 
 from . import coaching, plan
 
-VERSION = "multiweek-v2"
-BLOCKS = ("base", "threshold", "speed", "race")
+VERSION = "multiweek-v3"
+BLOCKS = ("automatic", "base", "threshold", "speed", "race")
 MODES = ("self_coached", "coached")
 PROFILES = ("800_mile", "5k_10k", "half_marathon", "marathon", "general")
 READINESS = ("fresh", "tired", "improving_niggle", "pain_flare")
@@ -45,6 +45,33 @@ def periodization(start, race_date=""):
     if weeks is not None and weeks <= 10:
         return "sub_threshold", weeks
     return "rebuild_base", weeks
+
+
+def training_intent(profile, phase, block="automatic"):
+    """Describe and weight a mixed-stimulus phase; an override changes emphasis, not exclusivity."""
+    automatic = {
+        "rebuild_base": ("Aerobic and threshold development with speed maintenance", 1.0, .55),
+        "sub_threshold": ("Threshold emphasis with aerobic support and speed maintenance", 1.0, .7),
+        "race_specific": ("Event-specific emphasis with threshold and speed support", .8, 1.0),
+        "taper": ("Reduced load with familiar threshold and speed signals", .6, .6),
+    }
+    label, threshold_weight, speed_weight = automatic.get(phase, automatic["rebuild_base"])
+    if profile == "800_mile":
+        speed_weight = min(1.0, speed_weight + .15)
+    elif profile in ("half_marathon", "marathon"):
+        threshold_weight, speed_weight = min(1.0, threshold_weight + .1), max(.35, speed_weight - .15)
+    overrides = {
+        "base": ("Aerobic base emphasis with threshold and speed maintenance", .8, .45),
+        "threshold": ("Threshold emphasis with complementary speed maintenance", 1.0, .5),
+        "speed": ("Speed emphasis with complementary aerobic and threshold work", .65, 1.0),
+        "race": ("Event-specific emphasis with complementary threshold and speed work", .8, 1.0),
+    }
+    if block in overrides:
+        label, threshold_weight, speed_weight = overrides[block]
+    why = (f"{label}. The balance is inferred from the athlete profile and "
+           f"{'race timing' if phase != 'rebuild_base' else 'current phase'}; safety and recovery still take priority.")
+    return {"emphasis": block if block != "automatic" else phase, "label": label, "explanation": why,
+            "threshold_weight": threshold_weight, "speed_weight": speed_weight}
 
 
 def _workouts(profile, phase, threshold_pace, athlete_profile="balanced", prerequisites=None, **loads):
@@ -160,7 +187,7 @@ def _days(value):
 
 
 def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), minutes_per_day=60,
-          block="base", mode="self_coached", constraints="", weeks=4, settings=None, profile="general",
+          block="automatic", mode="self_coached", constraints="", weeks=4, settings=None, profile="general",
           trailing_4=None, trailing_12=None, threshold_minutes=0, speed_points=0, safe_speed_limit=0,
           near_sprint_limit=0, threshold_pace="", injury_trend="", sources=PERMITTED_SOURCES,
           athlete_profile="balanced", prerequisites=None):
@@ -202,6 +229,7 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
     for index in range(weeks):
         week_start = start + timedelta(weeks=index)
         phase, weeks_to_race = periodization(week_start, race_date)
+        intent = training_intent(profile, phase, block)
         target = prior if index == 0 else min(prior * 1.05, baseline * 1.10 if baseline else prior)
         if conservative or baseline <= 0:
             target = min(target, baseline) if baseline else prior
@@ -215,9 +243,10 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
             if session["kind"] in plan.RUN_KINDS and session.get("miles"):
                 session["miles"] = min(session["miles"], round(minutes / 10, 1))
             session["details"] = (session.get("details") or "Familiar effort; adjust down if recovery is poor.")
-        threshold_target = round(max(0, float(threshold_minutes)) / 6 * (.6 if phase == "taper" else 1), 1)
-        speed_target = min(max(0, float(speed_points)), max(0, float(safe_speed_limit))) if safe_speed_limit else 0
-        sprint_target = max(0, float(near_sprint_limit)) * .8
+        threshold_target = round(max(0, float(threshold_minutes)) / 6 * intent["threshold_weight"], 1)
+        speed_target = ((min(max(0, float(speed_points)), max(0, float(safe_speed_limit)))
+                         if safe_speed_limit else 0) * intent["speed_weight"])
+        sprint_target = max(0, float(near_sprint_limit)) * .8 * intent["speed_weight"]
         if conservative:
             threshold_target = speed_target = sprint_target = 0
         workouts = _workouts(profile, phase, threshold_pace, athlete_profile, prerequisites,
@@ -237,7 +266,7 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
                        "phase": phase, "weeks_to_race": weeks_to_race, "baseline_4": trailing_4,
                        "baseline_12": trailing_12, "threshold_minutes": threshold_target,
                        "speed_points": round(speed_target, 1), "near_sprint_metres": round(sprint_target, 1),
-                       "workouts": workouts, "load_reason": load_reason,
+                       "workouts": workouts, "load_reason": load_reason, "training_intent": intent,
                        "methodology_version": coaching.VERSION})
         prior = target
     return {"version": VERSION, "goal": str(goal).strip()[:160], "race_date": race.isoformat() if race else "",

@@ -25,7 +25,7 @@
     </div>
     <p class="small muted">Mileage, threshold pace and load, speed limits, and injury trend come from your permitted COROS, FIT, manual, and stimulus-v1 history.</p>
     <div class="cols">
-      <div class="field"><label for="block">Block purpose</label><select id="block" name="block">{% for item in blocks %}<option value="{{ item }}">{{ item | replace('_', ' ') | title }}</option>{% endfor %}</select></div>
+      <div class="field"><label for="block">Phase emphasis (optional)</label><select id="block" name="block">{% for item in blocks %}<option value="{{ item }}">{{ ("Adaptive mixed stimulus" if item == "automatic" else item | replace('_', ' ') | title) }}</option>{% endfor %}</select><p class="small muted">Automatic balances aerobic, threshold, speed, and event-specific work from your profile, race timing, history, and recovery.</p></div>
       <div class="field"><label for="mode">Planning mode</label><select id="mode" name="mode"><option value="self_coached">Self-coached</option><option value="coached">Coach-supported</option></select></div>
     </div>
     <div class="field"><label for="constraints">Constraints or recovery concerns</label><textarea id="constraints" name="constraints" maxlength="300" placeholder="Travel, return from time off, pain or other limits"></textarea></div>
@@ -33,11 +33,11 @@
   </form>
   {% else %}
     {% call ui.banner("info") %}This is a draft. Nothing in your current plan has changed.{% endcall %}
-    <section class="card stack"><h2>{{ draft.goal }}</h2><p>{{ draft.block | title }} block · {{ draft.mode | replace('_', '-') }}</p>
+    <section class="card stack"><h2>{{ draft.goal }}</h2><p>{{ ("Adaptive mixed stimulus" if draft.block == "automatic" else draft.block | title ~ " emphasis") }} · {{ draft.mode | replace('_', '-') }}</p>
       {% for note in draft.notes %}<p class="small muted">{{ note }}</p>{% endfor %}</section>
     {% for week in draft.weeks %}
       {% call ui.section("Week of " ~ week.start ~ " · " ~ week.target_miles ~ " mi") %}
-      <div class="card stack"><p><strong>{{ week.phase | replace('_', ' ') | title }}</strong></p><p>{{ week.target_miles }} miles · {{ week.threshold_minutes }} threshold min · {{ week.speed_points }} speed points · {{ week.near_sprint_metres }} near-sprint m</p><p class="small muted">{{ week.load_reason }}</p>{% for workout in week.workouts %}<div><strong>{{ workout.title }}</strong><br><span class="small muted">{{ workout.details }}</span></div>{% endfor %}</div>
+      <div class="card stack"><p><strong>{{ week.phase | replace('_', ' ') | title }}</strong></p><p>{{ week.target_miles }} miles · {{ week.threshold_minutes }} threshold min · {{ week.speed_points }} speed points · {{ week.near_sprint_metres }} near-sprint m</p><p class="small muted">{{ week.training_intent.explanation }}</p><p class="small muted">{{ week.load_reason }}</p>{% for workout in week.workouts %}<div><strong>{{ workout.title }}</strong><br><span class="small muted">{{ workout.details }}</span></div>{% endfor %}</div>
       <form method="post" action="/apps/trainer/plan/adjust" class="card stack"><input type="hidden" name="draft_json" value="{{ draft_json }}"><input type="hidden" name="week_index" value="{{ loop.index0 }}"><div class="cols"><div class="field"><label for="readiness-{{ loop.index0 }}">Feel / readiness</label><select id="readiness-{{ loop.index0 }}" name="readiness"><option value="fresh">Fresh / Ready</option><option value="tired">Tired / Heavy</option><option value="improving_niggle">Mild niggle (improving)</option><option value="pain_flare">Pain / Flare</option></select></div><div class="field"><label for="pain-{{ loop.index0 }}">Pain (0–10)</label><input id="pain-{{ loop.index0 }}" name="pain_rating" type="number" min="0" max="10" step="0.5"></div></div><label class="chip"><input type="checkbox" name="swap_impact" value="1"> Swap impact to cross-training/bike</label><button class="quiet" type="submit">Preview safe adjustment</button></form>
       {% endcall %}
     {% endfor %}

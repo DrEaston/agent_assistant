@@ -132,14 +132,45 @@ class Studio251MultiweekPlanTest(unittest.TestCase):
                 store = plan.PlanStore(db)
                 draft = multiweek.draft(start="2027-01-04", goal="Synthetic race", baseline_miles=36,
                                         trailing_4=32, trailing_12=38, available_days=plan.DAYS,
-                                        profile="5k_10k", threshold_minutes=45, threshold_pace="6:30/mi")
+                                        profile="5k_10k", threshold_minutes=45, threshold_pace="6:30/mi",
+                                        speed_points=10, safe_speed_limit=10, near_sprint_limit=300)
                 multiweek.accept(draft, store)
                 saved = store.week_view("2027-01-04", today=date(2027, 1, 4))
                 key = next(s for d in saved["days"] for s in d["sessions"] if s["kind"] == "workout")
+                sessions = [s for d in saved["days"] for s in d["sessions"]]
                 self.assertEqual(key["title"], "Controlled aerobic power")
                 self.assertIn("6:30/mi", key["details"])
                 self.assertNotIn("Hard workout", key["title"])
+                self.assertTrue(any("neuromuscular maintenance" in s["title"].lower() for s in sessions))
             finally:
                 reset_current_user_id(token)
                 if db.conn is not None:
                     db.conn.close()
+
+    def test_studio_251_automatic_intent_changes_with_race_timing_and_keeps_mixed_stimuli(self):
+        common = dict(start="2027-01-04", goal="Spring 5K", baseline_miles=36,
+                      available_days=plan.DAYS, profile="5k_10k", threshold_minutes=60,
+                      speed_points=12, safe_speed_limit=12, near_sprint_limit=400)
+        no_race = multiweek.draft(**common)
+        near_race = multiweek.draft(race_date="2027-02-01", **common)
+        self.assertEqual(no_race["block"], "automatic")
+        self.assertEqual(no_race["weeks"][0]["phase"], "rebuild_base")
+        self.assertEqual(near_race["weeks"][0]["phase"], "race_specific")
+        self.assertGreater(no_race["weeks"][0]["threshold_minutes"], 0)
+        self.assertGreater(no_race["weeks"][0]["speed_points"], 0)
+        self.assertGreater(near_race["weeks"][0]["speed_points"], no_race["weeks"][0]["speed_points"])
+        self.assertIn("race timing", near_race["weeks"][0]["training_intent"]["explanation"])
+
+    def test_studio_251_profile_override_and_recovery_change_balance_without_forcing_type(self):
+        common = dict(start="2027-01-04", goal="Race", baseline_miles=36, available_days=plan.DAYS,
+                      threshold_minutes=60, speed_points=12, safe_speed_limit=12, near_sprint_limit=400)
+        middle = multiweek.draft(profile="800_mile", **common)
+        marathon = multiweek.draft(profile="marathon", **common)
+        self.assertGreater(middle["weeks"][0]["speed_points"], marathon["weeks"][0]["speed_points"])
+        override = multiweek.draft(profile="800_mile", block="threshold", **common)
+        self.assertGreater(override["weeks"][0]["threshold_minutes"], 0)
+        self.assertGreater(override["weeks"][0]["speed_points"], 0)
+        self.assertIn("complementary speed", override["weeks"][0]["training_intent"]["label"])
+        constrained = multiweek.draft(profile="800_mile", injury_trend="worsening", **common)
+        self.assertEqual(constrained["weeks"][0]["threshold_minutes"], 0)
+        self.assertEqual(constrained["weeks"][0]["speed_points"], 0)
