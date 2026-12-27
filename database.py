@@ -224,6 +224,8 @@ class Database:
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        if "category" not in {row[1] for row in cursor.execute("PRAGMA table_info(projects)")}:
+            cursor.execute("ALTER TABLE projects ADD COLUMN category TEXT DEFAULT 'Other'")
 
         # Project notes table
         cursor.execute("""
@@ -1724,6 +1726,23 @@ class Database:
         self.close()
         return projects
 
+    def get_visible_projects(self, include_inactive=False):
+        """Projects the current user may see, optionally including archived/done work."""
+        self.connect()
+        cursor = self.conn.cursor()
+        user_id = self._active_user_id()
+        status_clause = "" if include_inactive else "AND projects.status = 'active'"
+        if user_id:
+            cursor.execute(f"""SELECT DISTINCT projects.* FROM projects
+                LEFT JOIN project_shares ON project_shares.project_id = projects.id
+                WHERE (projects.user_id = ? OR project_shares.shared_with_user_id = ?) {status_clause}
+                ORDER BY projects.priority_score DESC, projects.updated_at DESC""", (user_id, user_id))
+        else:
+            cursor.execute(f"SELECT * FROM projects WHERE 1=1 {status_clause} ORDER BY priority_score DESC, updated_at DESC")
+        projects = cursor.fetchall()
+        self.close()
+        return projects
+
     def add_project(self, name, description="", priority_score=3, project_type="general"):
         """Add a project."""
         project_type = project_type if project_type in {"general", "research", "technical"} else "general"
@@ -1767,7 +1786,8 @@ class Database:
         self._commit()
         self.close()
 
-    def update_project_details(self, project_id, name=None, description=None, priority_score=None, focus_reason=None):
+    def update_project_details(self, project_id, name=None, description=None, priority_score=None, focus_reason=None,
+                               category=None):
         """Update editable project fields."""
         updates = []
         values = []
@@ -1783,6 +1803,9 @@ class Database:
         if focus_reason is not None:
             updates.append("focus_reason = ?")
             values.append(focus_reason)
+        if category is not None:
+            updates.append("category = ?")
+            values.append(category)
         if not updates:
             return
         updates.append("updated_at = CURRENT_TIMESTAMP")

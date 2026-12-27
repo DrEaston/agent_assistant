@@ -17,7 +17,7 @@ from fastapi.responses import PlainTextResponse, RedirectResponse
 from core import now as core_now
 from database import get_current_user_id
 
-from . import board, calendar, clock, pages, project_builds, reading, repos, time_tracking
+from . import board, calendar, clock, pages, project_builds, projects as project_helpers, reading, repos, time_tracking
 from .diligence import adapter as diligence_adapter
 from .diligence import memo as diligence_memo
 from .diligence.store import DiligenceStore
@@ -236,7 +236,11 @@ def assistant_now_moved(rest: str = ""):
 
 @router.get("/apps/assistant/projects")
 def assistant_projects_page(request: Request):
-    return pages.projects_page(projects=assistant_project_rows())
+    rows = assistant_project_rows()
+    for project in rows:
+        project["number"] = project_helpers.label(project["id"])
+        project["category"] = project_helpers.category(project.get("category"))
+    return pages.projects_page(projects=rows, categories=project_helpers.CATEGORIES)
 
 
 @router.get("/apps/assistant/diligence")
@@ -628,6 +632,7 @@ def update_project_form(
     name: str = Form(...),
     description: str = Form(""),
     priority_score: int = Form(3),
+    category: str = Form("Other"),
 ):
     """Update the project identity and brief from its detail page."""
     project = dict_from_row(_db().get_project_by_id(project_id))
@@ -641,6 +646,7 @@ def update_project_form(
         name=clean_name[:80],
         description=(description or "").strip(),
         priority_score=max(1, min(5, priority_score)),
+        category=project_helpers.category(category),
     )
     return RedirectResponse(url=f"/projects/{project_id}", status_code=303)
 
