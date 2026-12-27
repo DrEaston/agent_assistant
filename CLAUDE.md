@@ -49,7 +49,8 @@ with a note); a session on one of his projects ends with `assistant_log_session`
    merge; `automerge` adds the label itself if you forget. Never merge one of those yourself unless he says "merge <number>".
    **Merge risk** (Studio #224, `docs/merge_risk_plan.md`): `automerge` labels every pull request `risk-low`,
    `risk-normal` or `risk-high` from its diff (`.github/scripts/merge_risk.py`). Low is docs, tests and Markdown only;
-   high is one of the safety workflows (`deploy.yml`, `undo.yml` or `automerge.yml`), `cloud_persistence.py`,
+   high includes control-plane scripts and workflows, connector authorization boundaries, build workers,
+   security and merge-gate tests, removed test files or net-removed test functions, `cloud_persistence.py`,
    `core/security/`, `approval_flow.py`, `core/connector/oauth.py`, or a path about billing, payment, checkout,
    Instacart or orders. Normal is everything else. Low and normal merge on green CI. High is labelled `hold` and
    waits for Curtis to review and merge it; never merge a `risk-high` pull request yourself. When a report or approved
