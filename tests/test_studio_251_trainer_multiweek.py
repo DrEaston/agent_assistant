@@ -1,8 +1,11 @@
 import sqlite3
+import tempfile
 import unittest
 from datetime import date
+from pathlib import Path
 
-from apps.trainer import multiweek
+from apps.trainer import multiweek, plan
+from database import Database, reset_current_user_id, set_current_user_id
 
 
 class FakeDB:
@@ -90,3 +93,53 @@ class Studio251MultiweekPlanTest(unittest.TestCase):
         self.assertEqual((sore["decision"], sore["suggested_target"]), ("reduce", 36))
         self.assertEqual((missed["decision"], missed["suggested_target"]), ("reduce", 36))
         self.assertEqual((incomplete["decision"], incomplete["suggested_target"]), ("maintain", 40))
+
+    def test_studio_251_canonical_workout_is_in_sessions_saved_to_calendar(self):
+        draft = multiweek.draft(start="2027-01-04", goal="Spring 10K", baseline_miles=40,
+                                trailing_4=34, trailing_12=40, available_days=multiweek.plan.DAYS,
+                                profile="5k_10k", threshold_minutes=60, threshold_pace="6:20/mi")
+        sessions = draft["weeks"][0]["sessions"]
+        key = next(s for s in sessions if s["kind"] == "workout")
+        self.assertEqual(key["title"], "Controlled aerobic power")
+        self.assertIn("3 x", key["details"])
+        self.assertIn("6:20/mi", key["details"])
+        self.assertIn("Warm up", key["details"])
+        self.assertIn("Cool down", key["details"])
+        self.assertIn("Planned total", key["details"])
+
+    def test_studio_251_profiles_and_recovery_change_prescription_safely(self):
+        common = dict(start="2027-01-04", goal="Race", baseline_miles=40, trailing_4=34,
+                      trailing_12=40, available_days=multiweek.plan.DAYS, threshold_minutes=60,
+                      speed_points=12, safe_speed_limit=12, near_sprint_limit=400,
+                      threshold_pace="6:20/mi")
+        middle = multiweek.draft(profile="800_mile", **common)
+        marathon = multiweek.draft(profile="marathon", **common)
+        middle_key = next(s for s in middle["weeks"][0]["sessions"] if s["kind"] == "workout")
+        marathon_key = next(s for s in marathon["weeks"][0]["sessions"] if s["kind"] == "workout")
+        self.assertNotEqual(middle_key["title"], marathon_key["title"])
+        held = multiweek.draft(profile="5k_10k", injury_trend="worsening", **common)
+        self.assertEqual(len({w["target_miles"] for w in held["weeks"]}), 1)
+        self.assertTrue(all("progress only after symptoms improve" in w["load_reason"] for w in held["weeks"]))
+        self.assertTrue(all(not any(s["kind"] == "workout" and s["title"] == "Hard workout"
+                                    for s in w["sessions"]) for w in held["weeks"]))
+
+    def test_studio_251_acceptance_calendar_readback_keeps_prescription(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db = Database(str(Path(tmp) / "trainer.db")); db.init()
+            user = db.create_user("synthetic@example.com", "Synthetic", "x", "member")
+            token = set_current_user_id(user)
+            try:
+                store = plan.PlanStore(db)
+                draft = multiweek.draft(start="2027-01-04", goal="Synthetic race", baseline_miles=36,
+                                        trailing_4=32, trailing_12=38, available_days=plan.DAYS,
+                                        profile="5k_10k", threshold_minutes=45, threshold_pace="6:30/mi")
+                multiweek.accept(draft, store)
+                saved = store.week_view("2027-01-04", today=date(2027, 1, 4))
+                key = next(s for d in saved["days"] for s in d["sessions"] if s["kind"] == "workout")
+                self.assertEqual(key["title"], "Controlled aerobic power")
+                self.assertIn("6:30/mi", key["details"])
+                self.assertNotIn("Hard workout", key["title"])
+            finally:
+                reset_current_user_id(token)
+                if db.conn is not None:
+                    db.conn.close()

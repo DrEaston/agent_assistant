@@ -697,18 +697,12 @@ def coach_plan_review(athlete_id: int, draft_key: str, status: str = Form(...), 
 @router.post(BASE + "/plan/accept")
 def multiweek_accept(draft_json: str = Form(...)):
     draft = _guard(multiweek.deserialize, draft_json)
-    if not draft.get("can_accept"):
-        raise HTTPException(status_code=400, detail="A coach-supported draft needs coach review before acceptance.")
-    s = store()
-    for week in draft.get("weeks", []):
-        start = _start(week.get("start", ""))
-        if s.sessions(start):
-            raise HTTPException(status_code=409, detail="One of those weeks already has a plan. Nothing was changed.")
-    for week in draft["weeks"]:
-        s.save_week(week["start"], miles_target=week["target_miles"], goals=[draft["goal"]])
-        for session in week["sessions"]:
-            s.add_session(session["day"], session["kind"], session["title"], session.get("miles"),
-                          session.get("slot", ""), session.get("details", ""), session.get("strides", 0))
+    try:
+        multiweek.accept(draft, store())
+    except multiweek.Conflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except multiweek.Invalid as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     return back(f"{BASE}?week={draft['weeks'][0]['start']}")
 
 

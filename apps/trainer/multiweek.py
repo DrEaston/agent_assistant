@@ -19,6 +19,10 @@ class Invalid(ValueError):
     pass
 
 
+class Conflict(Invalid):
+    pass
+
+
 def pain_rating(value):
     if value in (None, ""):
         return None
@@ -54,6 +58,46 @@ def _workouts(profile, phase, threshold_pace, athlete_profile="balanced", prereq
     )["workouts"]
 
 
+def _prescription(workout, total_miles):
+    """Turn methodology output into calendar-ready instructions without inventing load."""
+    dose = workout.get("dose") or {}
+    details = str(workout.get("details") or "").strip()
+    if dose.get("reps") and dose.get("metres"):
+        main = f"Main set: {dose['reps']} x {dose['metres']} m."
+    elif dose.get("minutes"):
+        reps = 3
+        minutes = max(1, round(float(dose["minutes"]) / reps))
+        main = f"Main set: {reps} x {minutes} min with 2 min easy jog recovery."
+    elif dose.get("metres"):
+        reps = 6
+        metres = max(20, round(float(dose["metres"]) / reps / 10) * 10)
+        main = f"Main set: {reps} x {metres} m with full walk/jog recovery."
+    else:
+        main = "Main set: easy conversational running only."
+    purpose = workout.get("intent") or "the planned training stimulus"
+    return (f"Purpose: {purpose}. Warm up 10-15 min easy with drills; {main} {details} "
+            f"Cool down easy. Planned total: {float(total_miles or 0):g} mi.")[:500]
+
+
+def schedule_workouts(sessions, workouts):
+    """Put canonical prescriptions into the sessions that acceptance persists."""
+    sessions = [dict(item) for item in sessions]
+    candidates = [w for w in workouts if w.get("title") != "Easy aerobic familiarization"]
+    primary = next((w for w in candidates if "progression" in w.get("title", "").lower()),
+                   candidates[0] if candidates else (workouts[0] if workouts else None))
+    workout_session = next((s for s in sessions if s.get("kind") == "workout"), None)
+    if workout_session and primary:
+        workout_session["title"] = primary["title"]
+        workout_session["details"] = _prescription(primary, workout_session.get("miles"))
+    secondary = next((w for w in candidates if w is not primary and
+                      ("speed" in w.get("title", "").lower() or "neuromuscular" in w.get("title", "").lower())), None)
+    easy_session = next((s for s in sessions if s.get("kind") == "easy" and s.get("strides")), None)
+    if secondary and easy_session:
+        easy_session["title"] = f"Easy run + {secondary['title'].lower()}"
+        easy_session["details"] = _prescription(secondary, easy_session.get("miles"))
+    return sessions
+
+
 def adjust_week(week, readiness="fresh", pain=None, swap_impact=False):
     if readiness not in READINESS:
         raise Invalid("Choose a listed readiness state.")
@@ -69,6 +113,9 @@ def adjust_week(week, readiness="fresh", pain=None, swap_impact=False):
     if readiness == "pain_flare":
         adjusted["threshold_minutes"] = adjusted["speed_points"] = adjusted["near_sprint_metres"] = 0
         adjusted["workouts"] = [{"title": "Recovery / professional review", "details": "No fast running while pain is flaring."}]
+        adjusted["sessions"] = [{**s, "kind": "easy", "title": "Recovery / professional review",
+                                 "details": "No fast running while pain is flaring; use symptom-free easy work or rest."}
+                                if s.get("kind") == "workout" else s for s in adjusted.get("sessions", [])]
     if swap_impact:
         adjusted["workouts"] = [{**w, "details": "Bike/cross-train instead of impact. " + w["details"]} for w in adjusted["workouts"]]
     return adjusted
@@ -173,14 +220,24 @@ def draft(*, start, goal, race_date="", baseline_miles=0, available_days=(), min
         sprint_target = max(0, float(near_sprint_limit)) * .8
         if conservative:
             threshold_target = speed_target = sprint_target = 0
+        workouts = _workouts(profile, phase, threshold_pace, athlete_profile, prerequisites,
+                             threshold_minutes=threshold_target, speed_points=speed_target,
+                             near_sprint_metres=sprint_target, week_index=index,
+                             conservative=conservative)
+        if conservative:
+            load_reason = "Held at the recent baseline because symptoms or return-to-training constraints take priority; progress only after symptoms improve and the current work is tolerated."
+        elif index == 0:
+            load_reason = "Starts from permitted recent history; no automatic jump to the usual target."
+        elif target > prior:
+            load_reason = "Progresses one conservative step after the prior planned week; repeat or reduce it if recovery worsens."
+        else:
+            load_reason = "Holds the prior target because the history-based progression ceiling has been reached."
+        sessions = schedule_workouts(sessions, workouts)
         result.append({"start": week_start.isoformat(), "target_miles": target, "sessions": sessions,
                        "phase": phase, "weeks_to_race": weeks_to_race, "baseline_4": trailing_4,
                        "baseline_12": trailing_12, "threshold_minutes": threshold_target,
                        "speed_points": round(speed_target, 1), "near_sprint_metres": round(sprint_target, 1),
-                       "workouts": _workouts(profile, phase, threshold_pace, athlete_profile, prerequisites,
-                                             threshold_minutes=threshold_target, speed_points=speed_target,
-                                             near_sprint_metres=sprint_target, week_index=index,
-                                             conservative=conservative),
+                       "workouts": workouts, "load_reason": load_reason,
                        "methodology_version": coaching.VERSION})
         prior = target
     return {"version": VERSION, "goal": str(goal).strip()[:160], "race_date": race.isoformat() if race else "",
@@ -234,6 +291,20 @@ def deserialize(value):
     if result.get("version") != VERSION or not result.get("requires_approval"):
         raise Invalid("That is not a current Trainer draft.")
     return result
+
+
+def accept(draft_plan, store):
+    """Persist an approved draft atomically in intent: preflight every week before writing."""
+    if not draft_plan.get("can_accept"):
+        raise Invalid("A coach-supported draft needs coach review before acceptance.")
+    for week in draft_plan.get("weeks", []):
+        if store.sessions(week["start"]):
+            raise Conflict("One of those weeks already has a plan. Nothing was changed.")
+    for week in draft_plan["weeks"]:
+        store.save_week(week["start"], miles_target=week["target_miles"], goals=[draft_plan["goal"]])
+        for session in week["sessions"]:
+            store.add_session(session["day"], session["kind"], session["title"], session.get("miles"),
+                              session.get("slot", ""), session.get("details", ""), session.get("strides", 0))
 
 
 DECISION_SCHEMA = """CREATE TABLE IF NOT EXISTS tr_multiweek_decisions (
