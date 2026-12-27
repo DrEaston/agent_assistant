@@ -629,7 +629,7 @@ def multiweek_page():
 @router.post(BASE + "/plan")
 def multiweek_preview(goal: str = Form(...), start: str = Form(...), race_date: str = Form(""),
                       baseline_miles: str = Form("0"), available_days: list[str] = Form(...),
-                      minutes_per_day: str = Form("60"), block: str = Form("base"),
+                      minutes_per_day: str = Form("60"), block: str = Form("automatic"),
                       mode: str = Form("self_coached"), constraints: str = Form(""),
                       profile: str = Form("general"), weeks: str = Form("4"),
                       threshold_minutes: str = Form("0"), speed_points: str = Form("0"),
