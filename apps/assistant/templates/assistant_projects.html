@@ -4,18 +4,30 @@
 {% block content %}
 {{ ui.page_header("Projects", crumbs=(("Deeter", "/"), ("Assistant", "/apps/assistant")), tabs=tabs, current=current) }}
 <main class="wrap">
-  <div class="card flush">
-    {% for p in projects %}
-    <a class="link-row" href="/projects/{{ p.id }}">
-      <span class="label-stack"><span class="title">{{ p.name }}</span>
+  <div class="row" role="group" aria-label="Project view">
+    <button type="button" data-project-category="All">All</button>
+    {% for category in categories %}<button type="button" data-project-category="{{ category }}">{{ category }}</button>{% endfor %}
+  </div>
+  <div class="field gap-above"><label for="project-filter">Find a project</label>
+    <input id="project-filter" type="search" placeholder="P31, name, description, or next action"></div>
+  {% for category in categories %}
+  <section data-project-group="{{ category }}">
+    <h2>{{ category }}</h2>
+    <div class="card flush">
+    {% for p in projects if p.category == category %}
+    <a class="link-row" href="/projects/{{ p.id }}" data-project-search="{{ p.number }} {{ p.name }} {{ p.about }} {{ p.next }}">
+      <span class="label-stack"><span class="title">{{ p.number }} · {{ p.name }}</span>
         {% if p.about %}<span class="small muted">{{ p.about }}</span>{% endif %}
         <span class="small muted">{{ p.open }} open action{{ "s" if p.open != 1 }}{% if p.next %} · Next: {{ p.next }}{% endif %}</span></span>
       <span class="chev" aria-hidden="true">›</span>
     </a>
     {% else %}
-    {{ ui.empty("No projects yet.") }}
+    {{ ui.empty("No projects in this category.") }}
     {% endfor %}
-  </div>
+    </div>
+  </section>
+  {% endfor %}
+  {% if not projects %}<div class="card">{{ ui.empty("No projects yet.") }}</div>{% endif %}
   <p class="small muted"><a href="/apps/assistant/repos">Tracked repos</a>: follow projects whose work lives on your PC.</p>
   {% call ui.section("New project") %}
   <form method="post" action="/projects/create" class="card stack">
@@ -27,4 +39,20 @@
   </form>
   {% endcall %}
 </main>
+<script>
+(() => {
+  const groups = [...document.querySelectorAll('[data-project-group]')];
+  const rows = [...document.querySelectorAll('[data-project-search]')];
+  let chosen = 'All';
+  function apply() {
+    const query = document.getElementById('project-filter').value.trim().toLowerCase();
+    rows.forEach(row => { row.hidden = !row.dataset.projectSearch.toLowerCase().includes(query); });
+    groups.forEach(group => { group.hidden = chosen !== 'All' && group.dataset.projectGroup !== chosen; });
+  }
+  document.querySelectorAll('[data-project-category]').forEach(button => button.addEventListener('click', () => {
+    chosen = button.dataset.projectCategory; apply();
+  }));
+  document.getElementById('project-filter').addEventListener('input', apply);
+})();
+</script>
 {% endblock %}

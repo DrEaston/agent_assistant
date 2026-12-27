@@ -166,9 +166,11 @@ class AssistantTests(unittest.TestCase):
         action = connector.add_action({"project_id": project_id, "action": "Buy lumber", "priority": "high"})
         connector.add_note({"project_id": project_id, "note": "8x6 footprint"})
         seen = connector.get_project({"project_id": project_id})
+        self.assertEqual(seen["project_number"], f"P{project_id}")
         self.assertEqual([a["action"] for a in seen["actions"]], ["Buy lumber"])
         self.assertEqual(seen["recent_notes"][0]["note"], "8x6 footprint")
         page = self.client.get(f"/projects/{project_id}").text
+        self.assertIn(f"P{project_id}", page)
         self.assertIn("Garden shed", page)
         self.assertIn("8x6 footprint", page)
         self.assertIn(f'href="/projects/{project_id}/actions/{action["id"]}"', page)
@@ -176,7 +178,25 @@ class AssistantTests(unittest.TestCase):
         self.assertTrue(connector.get_project({"project_id": project_id})["actions"][0]["done"])
         self.assertIn("Done (1)", self.client.get(f"/projects/{project_id}").text)
         self.assertEqual(self.client.get(f"/projects/{project_id}/actions/{action['id']}").status_code, 200)
-        self.assertIn("Garden shed", self.client.get("/apps/assistant/projects").text)
+        projects_page = self.client.get("/apps/assistant/projects").text
+        self.assertIn("Garden shed", projects_page)
+        self.assertIn(f"P{project_id}", projects_page)
+        self.assertIn("Business/Career", projects_page)
+        search = connector.search_projects({"query": f"p{project_id}"})
+        self.assertEqual(search["projects"][0]["id"], project_id)
+        self.assertEqual(search["projects"][0]["matched_in"], ["project number"])
+        search = connector.search_projects({"query": "8x6 footprint"})
+        self.assertEqual(search["projects"][0]["matched_in"], ["notes"])
+        self.client.post(f"/projects/{project_id}/update", data={"name": self.name,
+                         "description": "Build a small shed.", "priority_score": 3, "category": "Personal"})
+        self.assertEqual(connector.get_project({"project_id": project_id})["category"], "Personal")
+
+    def test_project_search_labels_inactive_exact_matches(self):
+        project_id = self.db.add_project(f"Finished project {uuid.uuid4().hex[:6]}", "Old result")
+        self.db.update_project_status(project_id, "archived")
+        self.assertFalse(any(p["id"] == project_id for p in connector.search_projects({"query": "Old result"})["projects"]))
+        exact = connector.search_projects({"query": str(project_id)})["projects"]
+        self.assertEqual(exact[0]["status"], "archived")
 
     def test_projects_can_be_started_and_planned_through_tools(self):
         name = f"Residency prep {uuid.uuid4().hex[:6]}"

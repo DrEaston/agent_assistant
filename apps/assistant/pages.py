@@ -103,14 +103,18 @@ def home_page(*, todos, done, projects, reading, calendar=None, calendar_message
                   page_url="/apps/assistant", today=date.today().isoformat())
 
 
-def projects_page(*, projects):
-    return render("assistant_projects.html", title="Projects", projects=projects, current="/apps/assistant/projects",
+def projects_page(*, projects, categories=()):
+    return render("assistant_projects.html", title="Projects", projects=projects, categories=categories,
+                  current="/apps/assistant/projects",
                   page_url="/apps/assistant/projects")
 
 
 def project_page(*, project, actions, goals, blockers, notes, todos, photos=(), done="", error="",
                  home=None, activity=None, prompt=None, time=None):
-    return render("assistant_project.html", title=project["name"], project=project, actions=actions, goals=goals,
+    from .projects import CATEGORIES, category, label
+    project = dict(project, number=label(project["id"]), category=category(project.get("category")))
+    return render("assistant_project.html", title=project["name"], project=project, categories=CATEGORIES,
+                  actions=actions, goals=goals,
                   blockers=blockers, notes=notes, todos=todos, photos=list(photos or ()), done=done, error=error,
                   home=home or {"lives_in": "dieter", "label": ""},
                   activity=activity, prompt=prompt, time=time or {}, current="/apps/assistant/projects",

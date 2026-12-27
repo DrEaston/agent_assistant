@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}{{ project.name }}{% endblock %}
 {% block content %}
-{{ ui.page_header(project.name, crumbs=(("Assistant", "/apps/assistant"), ("Projects", "/apps/assistant/projects"))) }}
+{{ ui.page_header(project.number ~ " · " ~ project.name, crumbs=(("Assistant", "/apps/assistant"), ("Projects", "/apps/assistant/projects"))) }}
 <main class="wrap">
   {% if done %}{% call ui.banner("ok") %}{{ done }}{% endcall %}{% endif %}
   {% if error %}{% call ui.banner("warn") %}{{ error }}{% endcall %}{% endif %}
@@ -176,6 +176,10 @@
       {{ ui.field("Name", "name", project.name, required=True, maxlength=120) }}
       <div class="field"><label for="edit-description">Description</label>
         <textarea id="edit-description" name="description">{{ project.description or "" }}</textarea></div>
+      <div class="field"><label for="edit-category">Category</label>
+        <select id="edit-category" name="category">{% for category in categories %}
+          <option value="{{ category }}"{% if category == project.category %} selected{% endif %}>{{ category }}</option>
+        {% endfor %}</select></div>
       <input type="hidden" name="priority_score" value="{{ project.priority_score or 3 }}">
       <button type="submit" class="primary">Save</button>
     </form>

@@ -11,6 +11,7 @@ from . import board as board_module
 from . import clock
 from . import repos
 from . import project_builds
+from . import projects as project_helpers
 from . import repo_files
 from . import time_tracking
 from .reading import STATUS_LABELS, STATUSES, ReadingStore
@@ -304,10 +305,47 @@ def _project(project_id):
 
 
 def list_projects(args):
-    return {"projects": [{"id": p["id"], "name": p["name"], "about": (p.get("description") or "")[:160],
+    return {"projects": [{"id": p["id"], "project_number": project_helpers.label(p["id"]),
+                          "name": p["name"], "status": p.get("status") or "active",
+                          "category": project_helpers.category(p.get("category")), "about": (p.get("description") or "")[:160],
                           "open_actions": len(db().get_open_recommended_actions(p["id"])),
                           "url": site_url(f"/projects/{p['id']}")}
                          for p in (dict(r) for r in db().get_all_projects())]}
+
+
+def search_projects(args):
+    """Bounded, read-only retrieval over visible project records; no model or index call."""
+    query = " ".join(str(args.get("query") or "").split())[:200]
+    if not query:
+        raise ToolError("What project should I find?")
+    exact_id = project_helpers.parse_identifier(query)
+    include_inactive = bool(args.get("include_archived")) or exact_id is not None
+    words = [word.lower() for word in query.split() if len(word) > 1]
+    found = []
+    for row in db().get_visible_projects(include_inactive=include_inactive):
+        project = dict(row)
+        if project.get("status") != "active" and not include_inactive:
+            continue
+        notes = [dict(n) for n in db().get_notes(project["id"])][:15]
+        actions = [dict(a) for a in db().get_recommended_actions(project["id"])]
+        fields = {"name": project.get("name") or "", "description": project.get("description") or "",
+                  "notes": " ".join(n.get("content") or "" for n in notes),
+                  "actions": " ".join(a.get("action") or "" for a in actions)}
+        matches = [name for name, text in fields.items() if words and all(word in text.lower() for word in words)]
+        exact_name = project["name"].strip().lower() == query.lower()
+        exact_number = exact_id == project["id"]
+        if not (exact_number or exact_name or matches):
+            continue
+        open_actions = [a for a in actions if a.get("status") == "open"]
+        score = 100 if exact_number else 90 if exact_name else 10 + len(matches)
+        found.append((score, {"id": project["id"], "project_number": project_helpers.label(project["id"]),
+            "name": project["name"], "status": project.get("status") or "active",
+            "category": project_helpers.category(project.get("category")),
+            "next_action": (open_actions[0].get("action") or "") if open_actions else "",
+            "matched_in": ["project number"] if exact_number else (["name"] if exact_name else matches),
+            "url": site_url(f"/projects/{project['id']}")}))
+    return {"query": query, "projects": [item for _, item in sorted(found, key=lambda item: (-item[0], item[1]["name"]))[:10]],
+            "guidance": "Read a matching project before answering. Cite recorded fields; label suggestions and say when context is missing."}
 
 
 def get_project(args):
@@ -342,7 +380,9 @@ def get_project(args):
                 media_items.append(entry)
     except Exception as exc:
         print(f"Warning: couldn't load media for project {project['id']}: {exc!r}")
-    return {"id": project["id"], "name": project["name"], "description": project.get("description") or "",
+    return {"id": project["id"], "project_number": project_helpers.label(project["id"]),
+            "name": project["name"], "status": project.get("status") or "active",
+            "category": project_helpers.category(project.get("category")), "description": project.get("description") or "",
             "time": time_summary,
             "lives_in": repos.Repos(db()).lives_in(project["id"]),
             "actions": actions,
@@ -649,6 +689,12 @@ def tools():
              repo_read, {"repo": {"type": "string"}, "path": {"type": "string"}}, ("repo", "path"), read_only=True),
         Tool("assistant_list_projects", "Projects", "Active projects with how many actions are open.", list_projects,
              read_only=True),
+        Tool("assistant_search_projects", "Find projects",
+             "Find visible projects by P-number, name, description, notes, or actions. Exact P-number searches may "
+             "return inactive work with its status; set include_archived when explicitly asking for archived/done work. "
+             "Read the chosen project before answering and distinguish recorded decisions from suggestions.",
+             search_projects, {"query": {"type": "string"}, "include_archived": {"type": "boolean"}},
+             ("query",), read_only=True),
         Tool("assistant_get_project", "Read a project", "A project's description, actions (with steps), goals, "
              "blockers and recent notes.", get_project, PROJECT_ID, ("project_id",), read_only=True),
         Tool("assistant_add_project_note", "Add a project note", "Add a note to a project.", add_note,
