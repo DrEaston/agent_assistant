@@ -155,9 +155,10 @@ def media_api_file(request: Request, media_id: str):
 
 @router.post("/media/api/upload")
 async def media_api_upload(request: Request, file: UploadFile = File(...), title: str = Form(""),
-                           source: str = Form(""), prompt: str = Form(""), note: str = Form("")):
-    """Claude Code's upload (the Firefly intake skill): signed in with a Bearer token from Dieter's own sign-in, like
-    /mcp. The picture waits for his OK like anything an assistant sends."""
+                           source: str = Form(""), prompt: str = Form(""), note: str = Form(""),
+                           project_id: str = Form("")):
+    """Claude Code's upload: signed in with a Bearer token from Dieter's own sign-in, like /mcp.
+    Saved immediately as kept and optionally attached to a project."""
     user = _api_user(request)
     if not user:
         return _unauthorized()
@@ -165,23 +166,47 @@ async def media_api_upload(request: Request, file: UploadFile = File(...), title
     token = set_current_user_id(user["id"])
     try:
         item = connector.store().add(data, title, "claude", note=note, prompt=prompt, source=source,
-                                     file_name=file.filename or "")
+                                     file_name=file.filename or "", project_id=project_id or None)
     except Invalid as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     finally:
         reset_current_user_id(token)
-    return {"id": item["id"], "status": item["status"], "duplicate": bool(item.get("duplicate")),
-            "url": str(request.base_url).rstrip("/") + item["page"]}
+    out = {"id": item["id"], "status": item["status"], "duplicate": bool(item.get("duplicate")),
+           "url": str(request.base_url).rstrip("/") + item["page"]}
+    if item.get("project_id") is not None:
+        out["project_id"] = item["project_id"]
+        out["project_url"] = str(request.base_url).rstrip("/") + f"/projects/{item['project_id']}"
+    return out
+
+
+def _project_links(store, item_id):
+    all_projects = [dict(r) for r in store.db.get_all_projects()]
+    linked_ids = set(store.project_ids(item_id))
+    linked = [p for p in all_projects if p["id"] in linked_ids]
+    available = [p for p in all_projects if p["id"] not in linked_ids]
+    return linked, available
 
 
 @router.get("/media/{media_id}")
 def media_item(request: Request, media_id: str):
     try:
-        item = connector.store().item(media_id)
+        store = connector.store()
+        item = store.item(media_id)
     except Invalid as exc:
         return render("media_home.html", request, status_code=404, waiting=[], kept=[], error=str(exc))
-    made = connector.store().made_from(item["id"]) if item["kind"] == "video" else []
-    return render("media_item.html", request, item=item, made=made, **_notes(request))
+    made = store.made_from(item["id"]) if item["kind"] == "video" else []
+    linked_projects, available_projects = _project_links(store, item["id"]) if item["status"] != "discarded" else ([], [])
+    return render("media_item.html", request, item=item, made=made, linked_projects=linked_projects,
+                  available_projects=available_projects, **_notes(request))
+
+
+@router.post("/media/{media_id}/attach-project")
+def media_attach_project(media_id: str, project_id: str = Form("")):
+    try:
+        connector.store().attach_to_project(media_id, project_id)
+    except Invalid as exc:
+        return back(f"/media/{quote(media_id)}", error=str(exc))
+    return back(f"/media/{quote(media_id)}", message="Attached to project.")
 
 
 @router.get("/media/{media_id}/file")

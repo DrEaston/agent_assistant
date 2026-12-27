@@ -65,10 +65,7 @@ class MediaStoreTests(unittest.TestCase):
     def test_studio_041_generated_picture_is_persisted_with_transparency(self):
         data = picture()
         item = self.store.add(data, "Dieter, eyes half closed", "chatgpt", source="sitting pose", prompt="close eyes")
-        self.assertEqual((item["status"], item["width"], item["height"], item["has_alpha"]), ("waiting", 64, 48, True))
-        self.assertEqual(self.store.items("kept"), [])
-        self.assertEqual(self.store.today()["waiting"], 1)
-        self.store.keep(item["id"])
+        self.assertEqual((item["status"], item["width"], item["height"], item["has_alpha"]), ("kept", 64, 48, True))
         self.assertEqual([i["id"] for i in self.store.items("kept")], [item["id"]])
         self.assertIsNone(self.store.today())
         stored, mime = self.store.read(item["id"])
@@ -77,6 +74,14 @@ class MediaStoreTests(unittest.TestCase):
             self.assertEqual(image.mode, "RGBA")
         with self.assertRaises(Invalid):
             self.store.keep(item["id"])
+
+    def test_legacy_waiting_item_can_still_be_kept(self):
+        item = self.store.add(picture(color=(10, 20, 30, 0)), "Legacy waiting", "chatgpt", status="waiting")
+        self.assertEqual(item["status"], "waiting")
+        self.assertEqual(self.store.today()["waiting"], 1)
+        self.store.keep(item["id"])
+        self.assertEqual([i["id"] for i in self.store.items("kept")], [item["id"]])
+        self.assertIsNone(self.store.today())
 
     def test_studio_237_social_approval_is_explicit_and_revocable(self):
         item = self.store.add(picture(), "Approved candidate", "you")
@@ -105,8 +110,8 @@ class MediaStoreTests(unittest.TestCase):
             self.store.read(item["id"])
 
     def test_unkept_pictures_go_after_a_week(self):
-        old = self.store.add(picture(color=(1, 2, 3, 4)), "Old", "chatgpt")
-        new = self.store.add(picture(color=(5, 6, 7, 8)), "New", "chatgpt")
+        old = self.store.add(picture(color=(1, 2, 3, 4)), "Old", "chatgpt", status="waiting")
+        new = self.store.add(picture(color=(5, 6, 7, 8)), "New", "chatgpt", status="waiting")
         conn = self.db.connect()
         conn.execute("UPDATE media_items SET created_at = ? WHERE id = ?", [time.time() - 8 * 86400, old["id"]])
         conn.commit()
@@ -154,6 +159,16 @@ class MediaStoreTests(unittest.TestCase):
         finally:
             reset_current_user_id(other)
 
+    def test_attach_and_detach_project_photos_promotes_waiting_to_kept(self):
+        project_id = self.db.add_project("GPU Workstation", "Research local GPU")
+        item = self.store.add(picture(color=(7, 8, 9, 0)), "Listing", "chatgpt", status="waiting")
+        self.assertTrue(self.store.attach_to_project(item["id"], project_id))
+        self.assertEqual(self.store.item(item["id"])["status"], "kept")
+        self.assertEqual([m["id"] for m in self.store.for_project(project_id)], [item["id"]])
+        self.assertEqual(self.store.project_ids(item["id"]), [project_id])
+        self.assertTrue(self.store.detach_from_project(item["id"], project_id))
+        self.assertEqual(self.store.for_project(project_id), [])
+
 
 class SaveToolTests(unittest.TestCase):
     def setUp(self):
@@ -171,18 +186,22 @@ class SaveToolTests(unittest.TestCase):
             self.db.conn.close()
         self.tmp.cleanup()
 
-    def test_chatgpt_saves_a_file_and_never_the_link(self):
+    def test_chatgpt_saves_a_file_as_kept_and_can_attach_to_project(self):
+        project_id = self.db.add_project("GPU Lab", "Workstation research")
         sent = {"download_url": "https://files.oaiusercontent.com/abc?sig=secret", "file_id": "file_1",
                 "mime_type": "image/png", "file_name": "dragon.png"}
-        out = connector.save_image({"image": sent, "title": "Dragon", "assistant": "chatgpt",
-                                    "source": "Logbook: Ragnar legs, v1"}, download=lambda url: (picture(), None))
-        self.assertEqual((out["status"], out["size"], out["transparent"]), ("waiting", "64x48 PNG", True))
-        self.assertIn("waiting for Curtis's OK", out["message"])
+        out = connector.save_image({"image": sent, "title": "GPU listing", "assistant": "chatgpt",
+                                    "project_id": project_id, "source": "OfferUp screenshot"},
+                                   download=lambda url: (picture(), None))
+        self.assertEqual((out["status"], out["size"], out["transparent"]), ("kept", "64x48 PNG", True))
+        self.assertEqual(out["project_id"], project_id)
+        self.assertIn(f"/projects/{project_id}", out["project_url"])
+        self.assertIn("kept right away", out["message"])
         row = dict(self.db.connect().execute("SELECT * FROM media_items").fetchone())
         self.assertNotIn("secret", json.dumps(row))
         self.assertEqual(row["file_name"], "dragon.png")
-        self.assertEqual(connector.list_items({})["pictures"], [])  # not his until he keeps it
-        self.assertEqual(len(connector.list_items({"show": "waiting"})["pictures"]), 1)
+        self.assertEqual(len(connector.list_items({})["pictures"]), 1)  # immediately readable
+        self.assertEqual([m["id"] for m in connector.store().for_project(project_id)], [out["id"]])
 
     def test_clear_errors(self):
         for args, bit in (({"image": "file_abc", "title": "x", "assistant": "chatgpt"}, "as text"),
@@ -254,16 +273,24 @@ class MediaPageTests(unittest.TestCase):
 
     def test_he_keeps_or_discards_on_the_page(self):
         sent = self.send_from_chatgpt("Dragon, eyes half closed", picture(color=(9, 9, 9, 0)))
+        self.assertEqual(sent["status"], "kept")
         home = self.client.get("/media").text
-        self.assertIn("Waiting for your OK", home)
         self.assertIn("Dragon, eyes half closed", home)
-        self.assertIn("Waiting for your OK", self.client.get("/").text)  # on Today
         page = self.client.get(f"/media/{sent['id']}").text
-        self.assertIn("Keep", page)
+        self.assertIn("Kept", page)
         file = self.client.get(f"/media/{sent['id']}/file")
         self.assertEqual((file.status_code, file.headers["content-type"]), (200, "image/png"))
-        self.assertEqual(self.client.post(f"/media/{sent['id']}/keep", follow_redirects=False).status_code, 303)
-        self.assertIn("Kept", self.client.get(f"/media/{sent['id']}").text)
+
+        # Legacy waiting items can still be kept on /media.
+        token = set_current_user_id(self.user_id)
+        try:
+            waiting = connector.store().add(picture(color=(19, 19, 19, 0)), "Legacy waiting", "chatgpt", status="waiting")
+        finally:
+            reset_current_user_id(token)
+        self.assertIn("Waiting for your OK", self.client.get("/media").text)
+        self.assertIn("Waiting for your OK", self.client.get("/").text)
+        self.assertEqual(self.client.post(f"/media/{waiting['id']}/keep", follow_redirects=False).status_code, 303)
+        self.assertIn("Kept", self.client.get(f"/media/{waiting['id']}").text)
 
         other = self.send_from_chatgpt("Not this one", picture(color=(1, 1, 1, 0)))
         self.client.post(f"/media/{other['id']}/discard")
@@ -300,7 +327,7 @@ class MediaPageTests(unittest.TestCase):
         r = self.client.post("/media/upload", files=files, follow_redirects=False)
         self.assertIn("Saved 1 of 2", self.client.get(r.headers["location"]).text)
 
-    def test_claude_code_uploads_with_a_token_and_he_keeps_them_all(self):
+    def test_claude_code_uploads_with_a_token_are_kept_immediately(self):
         anonymous = TestClient(self.api.app)
         files = {"file": ("asleep.png", picture(color=(5, 5, 5, 0)), "image/png")}
         self.assertEqual(anonymous.post("/media/api/upload", data={"title": "x"}, files=files).status_code, 401)
@@ -312,14 +339,11 @@ class MediaPageTests(unittest.TestCase):
                                data={"title": f"Firefly still {i}", "source": "Firefly: go to sleep, frame 176"},
                                files={"file": (f"s{i}.png", picture(color=color), "image/png")})
             self.assertEqual(r.status_code, 200, r.text)
-            self.assertEqual(r.json()["status"], "waiting")
+            self.assertEqual(r.json()["status"], "kept")
             sent.append(r.json()["id"])
         bad = anonymous.post("/media/api/upload", headers={"Authorization": f"Bearer {self.token}"},
                              data={"title": "x"}, files={"file": ("x.txt", b"hello", "text/plain")})
         self.assertEqual(bad.status_code, 400)
-        home = self.client.get("/media").text
-        self.assertIn("Keep all", home)
-        self.client.post("/media/keep-all")
         token = set_current_user_id(self.user_id)
         try:
             kept = {i["id"]: i for i in connector.store().items("kept")}
@@ -328,6 +352,61 @@ class MediaPageTests(unittest.TestCase):
         self.assertTrue(all(i in kept for i in sent))
         self.assertEqual(kept[sent[0]]["made_by"], "claude")
 
+    def test_project_photo_upload_attach_mcp_visibility_and_linkified_notes(self):
+        token = set_current_user_id(self.user_id)
+        try:
+            project_name = f"GPU Workstation {uuid.uuid4().hex[:6]}"
+            project_id = self.db.add_project(project_name, "Evaluating local GPU builds")
+            self.db.add_note(
+                project_id,
+                "See [Listing](https://offerup.com/item/123) and https://example.com/specs <script>alert(1)</script>",
+            )
+        finally:
+            reset_current_user_id(token)
+
+        # Direct upload on project page saves immediately as kept and renders on the project.
+        up = self.client.post(
+            f"/projects/{project_id}/media/upload",
+            data={"title": "GPU listing shot"},
+            files={"file": ("gpu.png", picture(color=(12, 34, 56, 0)), "image/png")},
+            follow_redirects=False,
+        )
+        self.assertEqual(up.status_code, 303)
+        page = self.client.get(up.headers["location"]).text
+        self.assertIn("GPU listing shot", page)
+        self.assertIn('<a href="https://offerup.com/item/123"', page)
+        self.assertIn('<a href="https://example.com/specs"', page)
+        self.assertNotIn("<script>alert(1)</script>", page)
+
+        # Existing /media item can also be attached from /media/{id}.
+        existing = self.send_from_chatgpt("Motherboard shot", picture(color=(78, 90, 12, 0)))
+        attach = self.client.post(
+            f"/media/{existing['id']}/attach-project",
+            data={"project_id": str(project_id)},
+            follow_redirects=False,
+        )
+        self.assertEqual(attach.status_code, 303)
+        self.assertIn(project_name, self.client.get(f"/media/{existing['id']}").text)
+
+        # MCP assistant_get_project returns all attached photos automatically.
+        mcp = TestClient(self.api.app).post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {self.token}"},
+            json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "assistant_get_project", "arguments": {"project_id": project_id}},
+            },
+        ).json()["result"]
+        project_data = json.loads(mcp["content"][0]["text"])
+        titles = {m["title"] for m in project_data["media"]}
+        self.assertEqual(titles, {"GPU listing shot", "Motherboard shot"})
+
+        # Removing from project detaches cleanly without breaking /media.
+        rm = self.client.post(f"/projects/{project_id}/media/{existing['id']}/remove", follow_redirects=False)
+        self.assertEqual(rm.status_code, 303)
+        self.assertNotIn("Motherboard shot", self.client.get(f"/projects/{project_id}").text)
+        self.assertEqual(self.client.get(f"/media/{existing['id']}/file").status_code, 200)
+
     def test_studio_042_chatgpt_sees_media_through_the_connector(self):
         sent = self.send_from_chatgpt("Through MCP", picture(color=(4, 4, 4, 0)))
         answer = TestClient(self.api.app).post(
@@ -335,7 +414,7 @@ class MediaPageTests(unittest.TestCase):
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                   "params": {"name": "media_get", "arguments": {"media_id": sent["id"]}}}).json()["result"]
         details = json.loads(answer["content"][0]["text"])
-        self.assertEqual(details["status"], "waiting")
+        self.assertEqual(details["status"], "kept")
         self.assertNotIn("_images", details)
         # The picture itself comes back as MCP image content, so ChatGPT and Claude can look at it.
         self.assertEqual(answer["content"][1]["type"], "image")
@@ -408,15 +487,14 @@ class VideoTests(MediaPageTests):
         self.assertEqual(anonymous.get(f"/media/api/{video_id}/file", headers=auth).content, clip)
         self.assertEqual(anonymous.get(f"/media/api/{video_id}/file").status_code, 401)
 
-        # What it makes names the video, so it's linked and stops being new.
+        # What it makes names the video, so it's linked, kept immediately, and stops being new.
         made = anonymous.post("/media/api/upload", headers=auth,
                               data={"title": "Nod", "source": f"Firefly video {video_id}: Dieter nods"},
                               files={"file": ("nod.png", picture(color=(8, 8, 8, 0)), "image/png")}).json()
         listed = {v["id"]: v for v in anonymous.get("/media/api/videos", headers=auth).json()["videos"]}
         self.assertTrue(listed[video_id]["taken_in"])
         self.assertIn(made["id"], self.client.get(f"/media/{video_id}").text)
-        # Waiting pictures can't be fetched by Claude Code; only kept ones.
-        self.assertEqual(anonymous.get(f"/media/api/{made['id']}/file", headers=auth).status_code, 403)
+        self.assertEqual(anonymous.get(f"/media/api/{made['id']}/file", headers=auth).status_code, 200)
 
     def test_not_a_video_and_too_big(self):
         bad = self.client.post("/media/upload", files={"file": ("x.mp4", b"\0\0\0\x18ftypisom" + bytes(20), "video/mp4")},

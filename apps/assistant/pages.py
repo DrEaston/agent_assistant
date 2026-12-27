@@ -4,10 +4,12 @@ api.py still owns the project and to-do data; it loads them and calls these rend
 already has (/scheduler/*, /projects/*) do the changes.
 """
 
+import re
 from datetime import date, datetime
 from pathlib import Path
 
 from fastapi.responses import HTMLResponse
+from markupsafe import Markup, escape
 
 from core import ui
 
@@ -17,6 +19,39 @@ from .reading import SHELF, STATUS_LABELS, STATUSES
 # core/notify/templates: the For you list, shown on the Board.
 _templates = ui.templates(Path(__file__).parent / "templates", Path(__file__).parents[2] / "core" / "notify" / "templates")
 REPORT_URL = "/apps/assistant/feedback"
+
+_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)|(https?://[^\s<>\"]+)")
+
+
+def _linkify(text):
+    """Safely render markdown [label](https://...) and bare https:// links inside plain text."""
+    raw = str(text or "")
+    parts = []
+    pos = 0
+    for match in _LINK_RE.finditer(raw):
+        start, end = match.span()
+        if start > pos:
+            parts.append(escape(raw[pos:start]))
+        if match.group(1) and match.group(2):
+            label, url = match.group(1), match.group(2)
+        else:
+            url = match.group(3)
+            trimmed = url.rstrip(".,;:!?")
+            extra = url[len(trimmed):]
+            url = trimmed
+            label = trimmed
+            end -= len(extra)
+        parts.append(
+            Markup('<a href="') + escape(url) + Markup('" target="_blank" rel="noopener noreferrer">')
+            + escape(label) + Markup("</a>")
+        )
+        pos = end
+    if pos < len(raw):
+        parts.append(escape(raw[pos:]))
+    return Markup("").join(parts)
+
+
+_templates.filters["linkify"] = _linkify
 
 TABS = (
     ("To-dos", "/apps/assistant"),
@@ -73,9 +108,11 @@ def projects_page(*, projects):
                   page_url="/apps/assistant/projects")
 
 
-def project_page(*, project, actions, goals, blockers, notes, todos, home=None, activity=None, prompt=None, time=None):
+def project_page(*, project, actions, goals, blockers, notes, todos, photos=(), done="", error="",
+                 home=None, activity=None, prompt=None, time=None):
     return render("assistant_project.html", title=project["name"], project=project, actions=actions, goals=goals,
-                  blockers=blockers, notes=notes, todos=todos, home=home or {"lives_in": "dieter", "label": ""},
+                  blockers=blockers, notes=notes, todos=todos, photos=list(photos or ()), done=done, error=error,
+                  home=home or {"lives_in": "dieter", "label": ""},
                   activity=activity, prompt=prompt, time=time or {}, current="/apps/assistant/projects",
                   page_url=f"/projects/{project['id']}")
 

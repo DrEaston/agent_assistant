@@ -65,9 +65,7 @@ class LabTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def add(self, data, title, keep=True):
-        item = self.store.add(data, title, "chatgpt")
-        if keep:
-            self.store.keep(item["id"])
+        item = self.store.add(data, title, "chatgpt", status="kept" if keep else "waiting")
         return item["id"]
 
     def test_studio_044_animation_lab_checks_clips_and_bad_joins(self):

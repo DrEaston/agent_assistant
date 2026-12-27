@@ -8,8 +8,10 @@ import os
 import re
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
+from urllib.parse import quote
 
-from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import PlainTextResponse, RedirectResponse
 
 from core import now as core_now
@@ -468,9 +470,20 @@ def assistant_scheduler_app(request: Request):
     return RedirectResponse(url="/apps/assistant", status_code=303)
 
 
+def _project_photos(project_id):
+    try:
+        from core.media import connector as media_connector
+
+        if media_connector._state.get("store") is not None:
+            return media_connector.store().for_project(project_id)
+    except Exception as exc:
+        print(f"Warning: couldn't load photos for project {project_id}: {exc!r}")
+    return []
+
+
 @router.get("/projects/{project_id}")
 def project_detail(request: Request, project_id: int):
-    """A project in the Assistant: next actions (with steps), goals, blockers, notes (apps/assistant/pages.py)."""
+    """A project in the Assistant: next actions (with steps), goals, blockers, photos, notes (apps/assistant/pages.py)."""
     project = dict_from_row(_db().get_project_by_id(project_id))
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -488,9 +501,69 @@ def project_detail(request: Request, project_id: int):
 
     return pages.project_page(project=project, actions=actions, goals=dicts_from_rows(_db().get_weekly_goals(project_id)),
                               blockers=dicts_from_rows(_db().get_blockers(project_id)), notes=notes, todos=todos,
+                              photos=_project_photos(project_id),
+                              done=request.query_params.get("done", ""), error=request.query_params.get("error", ""),
                               home={"lives_in": lives_in, "label": repos.label_for(lives_in)},
                               activity=repo_store().last_activity(project_id) if lives_in != repos.HOME else None,
                               prompt=project_prompts.for_project(_db(), project), time=time_summary)
+
+
+@router.post("/projects/{project_id}/media/upload")
+async def project_media_upload(project_id: int, file: list[UploadFile] = File(...), title: str = Form(""),
+                               note: str = Form("")):
+    """Upload one or more photos directly onto a project (kept immediately, readable by all AIs)."""
+    from core.media import connector as media_connector
+    from core.media.routes import MAX_FILES
+    from core.media.store import MAX_BYTES, MAX_VIDEO_BYTES, Invalid
+
+    if not _db().get_project_by_id(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
+    files = file[:MAX_FILES]
+    skipped = len(file) - len(files)
+    title = " ".join(title.split())
+    store = media_connector.store()
+    saved, duplicates, problems = 0, 0, []
+    for n, upload in enumerate(files, 1):
+        data = await upload.read(max(MAX_BYTES, MAX_VIDEO_BYTES) + 1)
+        name = Path(upload.filename or "").stem.replace("_", " ").strip()
+        if len(files) == 1:
+            this = title or name or "Photo"
+        else:
+            this = f"{title} {n}" if title else name or f"Photo {n}"
+        try:
+            item = store.add(data, this, "you", note=note, file_name=upload.filename or "", project_id=project_id)
+        except Invalid as exc:
+            problems.append(f"{upload.filename or 'a file'}: {exc}" if len(files) > 1 else str(exc))
+            continue
+        if item.get("duplicate"):
+            duplicates += 1
+        else:
+            saved += 1
+    base = f"/projects/{project_id}"
+    if len(files) == 1:
+        if problems:
+            return RedirectResponse(url=f"{base}?error={quote(problems[0])}", status_code=303)
+        msg = "Photo already in Media and attached to this project." if duplicates else "Photo added to project."
+        return RedirectResponse(url=f"{base}?done={quote(msg)}", status_code=303)
+    parts = [f"Added {saved + duplicates} of {len(files)} photos."]
+    if skipped:
+        parts.append(f"Only the first {MAX_FILES} were taken; upload the other {skipped} again.")
+    if problems:
+        parts.append("Couldn't save " + "; ".join(problems) + ".")
+    msg = " ".join(parts)
+    key = "error" if not (saved or duplicates) else "done"
+    return RedirectResponse(url=f"{base}?{key}={quote(msg)}", status_code=303)
+
+
+@router.post("/projects/{project_id}/media/{media_id}/remove")
+def project_media_remove(project_id: int, media_id: str):
+    """Detach a photo from a project (file remains in /media)."""
+    from core.media import connector as media_connector
+
+    if not _db().get_project_by_id(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
+    media_connector.store().detach_from_project(media_id, project_id)
+    return RedirectResponse(url=f"/projects/{project_id}?done={quote('Removed photo from project.')}", status_code=303)
 
 
 @router.post("/projects/{project_id}/lives-in")

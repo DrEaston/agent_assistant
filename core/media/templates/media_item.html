@@ -35,8 +35,25 @@
       {% if item.note %}<dt>Why</dt><dd>{{ item.note }}</dd>{% endif %}
       {% if item.prompt %}<dt>Prompt</dt><dd>{{ item.prompt }}</dd>{% endif %}
       {% if item.file_name %}<dt>File</dt><dd>{{ item.file_name }}</dd>{% endif %}
+      {% if linked_projects %}
+      <dt>Projects</dt>
+      <dd>{% for p in linked_projects %}<a href="/projects/{{ p.id }}">{{ p.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</dd>
+      {% endif %}
     </dl>
   </div>
+
+  {% if item.status != "discarded" and available_projects %}
+  <form method="post" action="/media/{{ item.id }}/attach-project" class="card row section">
+    <label class="visually-hidden" for="attach-project-id">Attach to project</label>
+    <select id="attach-project-id" name="project_id" class="grow" required>
+      <option value="">Attach to a project…</option>
+      {% for p in available_projects %}
+      <option value="{{ p.id }}">{{ p.name }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit">Attach</button>
+  </form>
+  {% endif %}
 
   {% if item.kind == "video" and item.status == "kept" %}
   {% call ui.section("Made from this video") %}

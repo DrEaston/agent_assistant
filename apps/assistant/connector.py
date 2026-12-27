@@ -321,6 +321,27 @@ def get_project(args):
                         "estimated_hours": a.get("estimated_hours"), "logged_hours": times.action_logged(a["id"]),
                         "done": a.get("status") == "done",
                         "steps": [{"id": s["id"], "step": s.get("step") or "", "done": s.get("status") == "done"} for s in steps]})
+    media_items = []
+    try:
+        from core.media import connector as media_connector
+
+        if media_connector._state.get("store") is not None:
+            for item in media_connector.store().for_project(project["id"]):
+                entry = {
+                    "id": item["id"],
+                    "title": item["title"],
+                    "kind": item["kind"],
+                    "size": f"{item['width']}x{item['height']} {item['format']}",
+                    "made_by": item["who"],
+                    "url": site_url(item["page"]),
+                }
+                if item.get("note"):
+                    entry["note"] = item["note"]
+                if item.get("source"):
+                    entry["source"] = item["source"]
+                media_items.append(entry)
+    except Exception as exc:
+        print(f"Warning: couldn't load media for project {project['id']}: {exc!r}")
     return {"id": project["id"], "name": project["name"], "description": project.get("description") or "",
             "time": time_summary,
             "lives_in": repos.Repos(db()).lives_in(project["id"]),
@@ -329,6 +350,7 @@ def get_project(args):
                       for g in (dict(r) for r in db().get_weekly_goals(project["id"]))],
             "blockers": [{"id": b["id"], "blocker": b.get("description") or ""}
                          for b in (dict(r) for r in db().get_blockers(project["id"]))],
+            "media": media_items,
             "recent_notes": [{"when": str(n.get("created_at") or "")[:10], "note": n.get("content") or ""}
                              for n in (dict(r) for r in db().get_notes(project["id"]))][:15],
             "url": site_url(f"/projects/{project['id']}")}

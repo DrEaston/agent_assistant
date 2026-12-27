@@ -200,31 +200,63 @@ class MediaStore:
 
     # ---------- adding ----------
 
-    def add(self, data, title, made_by, note="", prompt="", source="", file_name=""):
-        """A new waiting picture (or the one already here with the same bytes, marked duplicate)."""
+    def _validated_project_id(self, project_id):
+        if project_id is None or project_id == "":
+            return None
+        try:
+            pid = int(project_id)
+        except (TypeError, ValueError):
+            raise Invalid("project_id must be a project number.") from None
+        if pid <= 0 or not self.db.get_project_by_id(pid):
+            raise Invalid(f"There's no project {project_id}.")
+        return pid
+
+    def add(self, data, title, made_by, note="", prompt="", source="", file_name="", *, status="kept", project_id=None):
+        """Save a picture (kept immediately by default; optionally attached to a project)."""
         user = self._user()
         title = " ".join(str(title or "").split())[:120]
         if not title:
             raise Invalid("The picture needs a short title, e.g. \"Dieter, eyes half closed\".")
         if made_by not in WHO:
             raise Invalid("made_by is you, chatgpt or claude.")
+        if status not in ("kept", "waiting"):
+            raise Invalid("status must be kept or waiting.")
+        pid = self._validated_project_id(project_id)
         info = inspect(data)
         digest = hashlib.sha256(data).hexdigest()
         conn = self._conn()
         same = conn.execute("SELECT * FROM media_items WHERE user_id = ? AND sha256 = ? AND status != 'discarded'",
                             [user, digest]).fetchone()
         if same:
-            return dict(self._out(same), duplicate=True)
-        row = {"id": f"med-{secrets.token_hex(6)}", "user_id": user, "status": "kept" if made_by == "you" else "waiting",
+            if same["status"] == "waiting" and status == "kept":
+                self._set(same, "kept")
+                same = self._row(same["id"])
+            if pid is not None:
+                self.attach_to_project(same["id"], pid)
+            out = dict(self._out(same), duplicate=True)
+            if pid is not None:
+                out["project_id"] = pid
+            return out
+        now = time.time()
+        row = {"id": f"med-{secrets.token_hex(6)}", "user_id": user, "status": status,
                "title": title, "note": str(note or "").strip()[:2000], "prompt": str(prompt or "").strip()[:4000],
                "source": " ".join(str(source or "").split())[:300], "made_by": made_by,
                "file_name": " ".join(str(file_name or "").split())[:200], "format": info["format"],
                "width": info["width"], "height": info["height"], "has_alpha": int(info["has_alpha"]),
-               "bytes": len(data), "sha256": digest, "created_at": time.time(), "decided_at": None}
+               "bytes": len(data), "sha256": digest, "created_at": now,
+               "decided_at": now if status == "kept" else None}
         self.blobs.put(self._key(row), data)
         conn.execute(f"INSERT INTO media_items ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", list(row.values()))
+        if pid is not None:
+            conn.execute(
+                "INSERT OR IGNORE INTO media_references(media_id,reference_type,reference_id,created_at) VALUES(?,?,?,?)",
+                [row["id"], "project", str(pid), now],
+            )
         self.db._commit()
-        return self._out(row)
+        out = self._out(row)
+        if pid is not None:
+            out["project_id"] = pid
+        return out
 
     # ---------- reading ----------
 
@@ -292,6 +324,53 @@ class MediaStore:
         )
         self.db._commit()
         return bool(cursor.rowcount)
+
+    def attach_to_project(self, item_id, project_id):
+        """Attach an owned non-discarded media item to a project (promoting waiting to kept)."""
+        pid = self._validated_project_id(project_id)
+        if pid is None:
+            raise Invalid("Choose a project.")
+        row = self._row(item_id)
+        if row["status"] == "discarded":
+            raise Invalid("That picture was discarded.")
+        if row["status"] == "waiting":
+            self._set(row, "kept")
+        cursor = self._conn().execute(
+            "INSERT OR IGNORE INTO media_references(media_id,reference_type,reference_id,created_at) VALUES(?,?,?,?)",
+            [row["id"], "project", str(pid), time.time()],
+        )
+        self.db._commit()
+        return bool(cursor.rowcount)
+
+    def detach_from_project(self, item_id, project_id):
+        """Remove a media item from a project without deleting the underlying file."""
+        return self.release(item_id, "project", str(project_id))
+
+    def for_project(self, project_id, limit=100):
+        """All non-discarded media items attached to a project for the signed-in user, newest first."""
+        rows = self._conn().execute(
+            """SELECT m.* FROM media_items m
+               JOIN media_references r ON r.media_id = m.id
+               WHERE m.user_id = ? AND m.status != 'discarded'
+                 AND r.reference_type = 'project' AND r.reference_id = ?
+               ORDER BY m.created_at DESC LIMIT ?""",
+            [self._user(), str(project_id), limit],
+        ).fetchall()
+        return [self._out(r) for r in rows]
+
+    def project_ids(self, item_id):
+        """Sorted integer project IDs linked to this media item."""
+        rows = self._conn().execute(
+            "SELECT reference_id FROM media_references WHERE media_id = ? AND reference_type = 'project'",
+            [str(item_id or "")],
+        ).fetchall()
+        ids = []
+        for row in rows:
+            try:
+                ids.append(int(row["reference_id"]))
+            except (TypeError, ValueError):
+                continue
+        return sorted(set(ids))
 
     def sanitized(self, item_id):
         """Return re-encoded image bytes with metadata removed; caller supplies authorization."""
