@@ -88,7 +88,8 @@ def progress_one_lever(session, lever, amount):
 
 def stimulus_slots(event, profile="balanced", phase="base", threshold_pace="", *, advanced=False,
                    controlled=False, double_threshold_selected=False, threshold_minutes=0,
-                   speed_points=0, near_sprint_metres=0, week_index=0, conservative=False):
+                   speed_points=0, near_sprint_metres=0, week_index=0, conservative=False,
+                   is_deload=False, phase_week_index=None):
     pace = threshold_pace or "current controlled threshold effort"
     event = event if event in ("800_mile", "5k_10k", "half_marathon", "marathon", "general") else "general"
     threshold_minutes = max(0.0, float(threshold_minutes or 0))
@@ -105,21 +106,33 @@ def stimulus_slots(event, profile="balanced", phase="base", threshold_pace="", *
         "marathon": "Fueled long-run segments near marathon demand",
         "general": "Familiar varied aerobic work",
     }[event]
-    threshold_dose = min(threshold_minutes, {"800_mile": 24, "5k_10k": 32, "half_marathon": 40,
-                                             "marathon": 48, "general": 30}[event])
-    if week_index and phase != "taper":
-        threshold_dose = min(threshold_minutes, threshold_dose + 2 * week_index)
+    event_cap = {"800_mile": 24, "5k_10k": 32, "half_marathon": 40, "marathon": 48, "general": 30}[event]
+    threshold_dose = min(threshold_minutes, event_cap)
+    if threshold_dose and week_index and phase != "taper" and not is_deload:
+        build_steps = max(0, int(week_index) - (int(week_index) // 4))
+        progression_cap = min(event_cap, max(threshold_minutes * 1.25, threshold_minutes + 8.0))
+        threshold_dose = min(progression_cap, threshold_dose + 2 * build_steps)
+    elif threshold_dose and is_deload:
+        threshold_dose = max(12.0, round(threshold_dose * 0.75))
+    elif threshold_dose and phase == "taper":
+        threshold_dose = max(10.0, round(threshold_dose * 0.70))
     formats = {
         "800_mile": "short controlled repetitions" if profile == "speed" else "longer aerobic-power repetitions",
         "5k_10k": "cruise repetitions", "half_marathon": "long blocks", "marathon": "continuous or long blocks",
         "general": "familiar intervals or steady running",
     }
+    rep_styles = ("cruise_3", "cruise_short", "tempo_blocks")
+    rep_style = "deload" if is_deload or phase == "taper" else rep_styles[max(0, int(week_index)) % len(rep_styles)]
     workouts = []
     if threshold_dose and not conservative:
-        workouts.append({"title": primary, "intent": destination.lower(), "dose": {"minutes": round(threshold_dose)},
-                         "details": f"{round(threshold_dose)} minutes as {formats[event]} at {pace}; keep the effort controlled."})
+        deload_note = " Deload/absorption week: reduced volume while keeping rhythm smooth." if is_deload else ""
+        workouts.append({"title": primary, "intent": destination.lower(),
+                         "dose": {"minutes": round(threshold_dose), "rep_style": rep_style},
+                         "details": f"{round(threshold_dose)} minutes as {formats[event]} at {pace}; keep the effort controlled.{deload_note}"})
     if (speed_points or near_sprint_metres) and not conservative:
         metres = min(near_sprint_metres, 600 if event == "800_mile" else 400)
+        if is_deload:
+            metres = round(metres * 0.75)
         details = (f"Up to {round(metres)} m total as relaxed short repetitions with full recovery."
                    if metres else f"Up to {round(speed_points, 1)} recent-load speed points with full recovery.")
         workouts.append({"title": "Alactic speed" if event == "800_mile" else "Neuromuscular maintenance",
@@ -138,14 +151,22 @@ def stimulus_slots(event, profile="balanced", phase="base", threshold_pace="", *
         if prescription is None:
             prescription = prescriptions[(event, "balanced")]
         reps, metres, rhythm = prescription
-        step = min(max(int(week_index), 0), 2)
-        recovery = "full recovery" if step == 0 else "moderately shorter recovery"
-        effort = rhythm if step < 2 else f"slightly faster than the prior {rhythm}"
-        lever = "familiar" if week_index == 0 else ("recovery" if week_index == 1 else
-                 ("pace" if week_index == 2 else "hold"))
-        condition = ("Repeat this familiar version first."
-                     if step == 0 else
-                     "Use this version only after the prior version was completed as intended with stable recovery; otherwise repeat or reduce it.")
+        spec_index = int(week_index if phase_week_index is None else phase_week_index)
+        if is_deload:
+            reps = max(2, reps - 1)
+            lever = "deload"
+            recovery = "full recovery"
+            effort = rhythm
+            condition = "Deload week: reduced rep volume to absorb speed work before progressing."
+        else:
+            step = min(max(spec_index, 0), 2)
+            recovery = "full recovery" if step == 0 else "moderately shorter recovery"
+            effort = rhythm if step < 2 else f"slightly faster than the prior {rhythm}"
+            lever = "familiar" if spec_index == 0 else ("recovery" if spec_index == 1 else
+                     ("pace" if spec_index == 2 else "hold"))
+            condition = ("Repeat this familiar version first."
+                         if step == 0 else
+                         "Use this version only after the prior version was completed as intended with stable recovery; otherwise repeat or reduce it.")
         workouts.append({"title": "Race-specific progression" if event != "general" else "Varied aerobic progression",
                          "intent": destination.lower(),
                          "dose": {"reps": reps, "metres": metres, "speed_points": round(speed_points, 1),

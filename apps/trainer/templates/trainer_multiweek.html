@@ -3,44 +3,103 @@
 {% block title %}Plan a training block{% endblock %}
 {% block content %}
 {% call ui.page_header("Plan a training block", crumbs=(("Deeter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
-  sub="A conservative draft to review before anything changes") %}{% endcall %}
-<main class="wrap">
+  sub="A conservative macrocycle and rolling draft to review before anything changes") %}{% endcall %}
+<main class="wrap wide">
   {% if not draft %}
   <form method="post" action="/apps/trainer/plan" class="card stack">
-    {{ ui.field("Goal", "goal", maxlength=160, placeholder="Build toward a spring 10K", required=True) }}
+    {{ ui.field("Goal", "goal", maxlength=160, placeholder="Spring 5K + speed base for shorter races", required=True) }}
     <div class="cols">
       {{ ui.field("Plan starts", "start", value=start, type="date", required=True) }}
-      {{ ui.field("Race date (optional)", "race_date", type="date") }}
+      {{ ui.field("Goal race date (optional)", "race_date", type="date") }}
     </div>
     <div class="cols">
       {{ ui.field("Recent weekly miles", "baseline_miles", value=settings.miles, type="number", required=True) }}
-      {{ ui.field("Minutes available each day", "minutes_per_day", value=60, type="number", required=True) }}
+      {{ ui.field("Peak weekly miles target (optional)", "peak_miles", type="number", placeholder="Auto (+30% conservative ceiling)") }}
+    </div>
+    <div class="cols">
+      {{ ui.field("Weekday minutes available", "minutes_per_day", value=60, type="number", required=True) }}
+      {{ ui.field("Long run minutes available", "long_run_minutes", value=120, type="number", required=True) }}
     </div>
     <div class="field"><label>Available days</label><div class="chips">
       {% for day in days %}<label class="chip"><input type="checkbox" name="available_days" value="{{ day }}" checked> {{ day | upper }}</label>{% endfor %}
     </div></div>
     <div class="cols">
-      <div class="field"><label for="profile">Primary profile</label><select id="profile" name="profile"><option value="800_mile">800 m / Mile</option><option value="5k_10k">5K / 10K</option><option value="half_marathon">Half / Marathon</option><option value="general" selected>General fitness</option></select></div>
-      <div class="field"><label for="weeks">Rolling window</label><select id="weeks" name="weeks"><option>2</option><option>3</option><option selected>4</option></select></div>
+      <div class="field"><label for="profile">Primary profile</label><select id="profile" name="profile"><option value="5k_10k" selected>5K / 10K</option><option value="800_mile">800 m / Mile</option><option value="half_marathon">Half Marathon</option><option value="marathon">Marathon</option><option value="general">General fitness</option></select></div>
+      <div class="field"><label for="weeks">Block length</label><select id="weeks" name="weeks"><option value="to_race">Full block to race date</option><option value="4" selected>4 weeks (rolling mesocycle)</option><option value="8">8 weeks</option><option value="12">12 weeks</option><option value="16">16 weeks</option><option value="2">2 weeks</option><option value="3">3 weeks</option></select></div>
     </div>
-    <p class="small muted">Mileage, threshold pace and load, speed limits, and injury trend come from your permitted COROS, FIT, manual, and stimulus-v1 history.</p>
+    <p class="small muted">Mileage, threshold pace and load, speed limits, cycling aerobic context, and injury trend come from your permitted COROS, FIT, manual, and stimulus-v1 history.</p>
     <div class="cols">
-      <div class="field"><label for="block">Phase emphasis (optional)</label><select id="block" name="block">{% for item in blocks %}<option value="{{ item }}">{{ ("Adaptive mixed stimulus" if item == "automatic" else item | replace('_', ' ') | title) }}</option>{% endfor %}</select><p class="small muted">Automatic balances aerobic, threshold, speed, and event-specific work from your profile, race timing, history, and recovery.</p></div>
+      <div class="field"><label for="block">Phase emphasis (optional)</label><select id="block" name="block">{% for item in blocks %}<option value="{{ item }}">{{ ("Adaptive mixed stimulus" if item == "automatic" else item | replace('_', ' ') | title) }}</option>{% endfor %}</select><p class="small muted">Automatic shifts from base/threshold volume into heavier race-specific speed ~4–5 weeks out, then a progressive multi-week taper.</p></div>
       <div class="field"><label for="mode">Planning mode</label><select id="mode" name="mode"><option value="self_coached">Self-coached</option><option value="coached">Coach-supported</option></select></div>
     </div>
+    <label class="chip"><input type="checkbox" name="preserve_speed_reserve" value="1"> Keep extra speed reserve during base/threshold (for transitioning to shorter races after)</label>
+    <details class="card sunk stack">
+      <summary>Tune-up races &amp; planned down weeks (optional)</summary>
+      <div class="cols">
+        <div class="field"><label for="tuneup_races">Tune-up / B-race dates</label><input id="tuneup_races" name="tuneup_races" placeholder="2027-02-20, 2027-03-13"><p class="small muted">Comma-separated YYYY-MM-DD dates. Places a B-race and trims week volume to ~90%.</p></div>
+        <div class="field"><label for="down_weeks">Travel or planned down weeks</label><input id="down_weeks" name="down_weeks" placeholder="5, 10 or 2027-02-01"><p class="small muted">1-based week numbers or YYYY-MM-DD dates for extra 84% cutback weeks.</p></div>
+      </div>
+    </details>
     <div class="field"><label for="constraints">Constraints or recovery concerns</label><textarea id="constraints" name="constraints" maxlength="300" placeholder="Travel, return from time off, pain or other limits"></textarea></div>
-    <button type="submit" class="primary">Draft four weeks</button>
+    <button type="submit" class="primary">Draft training block</button>
   </form>
   {% else %}
     {% call ui.banner("info") %}This is a draft. Nothing in your current plan has changed.{% endcall %}
-    <section class="card stack"><h2>{{ draft.goal }}</h2><p>{{ ("Adaptive mixed stimulus" if draft.block == "automatic" else draft.block | title ~ " emphasis") }} · {{ draft.mode | replace('_', '-') }}</p>
-      {% for note in draft.notes %}<p class="small muted">{{ note }}</p>{% endfor %}</section>
+    <section class="card stack">
+      <h2>{{ draft.goal }}</h2>
+      <p>{{ draft.weeks | length }} weeks · {{ ("Adaptive mixed stimulus" if draft.block == "automatic" else draft.block | title ~ " emphasis") }} · {{ draft.profile | replace('_', ' / ') | upper }} · {{ draft.mode | replace('_', '-') }}{% if draft.race_date %} · Goal race {{ draft.race_date }}{% endif %}{% if draft.peak_miles %} · Peak cap {{ draft.peak_miles }} mi{% endif %}</p>
+      {% for note in draft.notes %}<p class="small muted">{{ note }}</p>{% endfor %}
+    </section>
+
+    {% if draft.macrocycle %}
+    {% call ui.section("Macrocycle blueprint (" ~ (draft.macrocycle | length) ~ " weeks)") %}
+    <div class="card flush">
+      <table class="data-table">
+        <thead><tr><th>Wk</th><th>Week of</th><th>Phase</th><th>Type</th><th>Miles</th><th>Long</th><th>Threshold</th><th>Speed</th></tr></thead>
+        <tbody>
+          {% for row in draft.macrocycle %}
+          <tr>
+            <td>W{{ row.week_number }}</td>
+            <td>{{ row.start }}</td>
+            <td>{{ row.phase | replace('_', ' ') | title }}</td>
+            <td><span class="tag{% if row.week_type in ('deload', 'taper') %} ok{% elif row.week_type in ('race', 'tuneup') %} accent{% endif %}">{{ row.event_note }}</span></td>
+            <td>{{ row.target_miles }} mi</td>
+            <td>{{ row.long_run_miles }} mi</td>
+            <td>{{ row.threshold_minutes }} min</td>
+            <td>{{ row.speed_points }} pts</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endcall %}
+    {% endif %}
+
     {% for week in draft.weeks %}
-      {% call ui.section("Week of " ~ week.start ~ " · " ~ week.target_miles ~ " mi") %}
-      <div class="card stack"><p><strong>{{ week.phase | replace('_', ' ') | title }}</strong></p><p>{{ week.target_miles }} miles · {{ week.threshold_minutes }} threshold min · {{ week.speed_points }} speed points · {{ week.near_sprint_metres }} near-sprint m</p><p class="small muted">{{ week.training_intent.explanation }}</p><p class="small muted">{{ week.load_reason }}</p>{% for workout in week.workouts %}<div><strong>{{ workout.title }}</strong><br><span class="small muted">{{ workout.details }}</span></div>{% endfor %}</div>
+      {% set is_later = (draft.weeks | length > 4) and (loop.index0 >= 4) %}
+      {% if is_later %}<details class="card stack"><summary><strong>Week {{ week.week_number }} · {{ week.start }} · {{ week.target_miles }} mi</strong> · {{ week.phase | replace('_', ' ') | title }} ({{ week.event_note }})</summary>{% endif %}
+      {% call ui.section("Week " ~ week.week_number ~ " · " ~ week.start ~ " · " ~ week.target_miles ~ " mi") %}
+      <div class="card stack">
+        <p><strong>{{ week.phase | replace('_', ' ') | title }}</strong> · <span class="tag">{{ week.event_note }}</span></p>
+        <p>{{ week.target_miles }} miles (long run {{ week.long_run_miles }} mi) · {{ week.threshold_minutes }} threshold min · {{ week.speed_points }} speed points · {{ week.near_sprint_metres }} near-sprint m</p>
+        <p class="small muted">{{ week.training_intent.explanation }}</p>
+        <p class="small muted">{{ week.load_reason }}</p>
+        {% for workout in week.workouts %}<div><strong>{{ workout.title }}</strong><br><span class="small muted">{{ workout.details }}</span></div>{% endfor %}
+        <details class="card sunk stack">
+          <summary>Scheduled calendar sessions ({{ week.sessions | length }})</summary>
+          {% for s in week.sessions %}
+          <div class="list-row">
+            <div><span class="title">{{ s.day }} · {{ s.title }}</span>{% if s.miles %} · {{ s.miles }} mi{% endif %}{% if s.details %}<br><span class="small muted">{{ s.details }}</span>{% endif %}</div>
+            <span class="tag">{{ s.kind }}</span>
+          </div>
+          {% endfor %}
+        </details>
+      </div>
       <form method="post" action="/apps/trainer/plan/adjust" class="card stack"><input type="hidden" name="draft_json" value="{{ draft_json }}"><input type="hidden" name="week_index" value="{{ loop.index0 }}"><div class="cols"><div class="field"><label for="readiness-{{ loop.index0 }}">Feel / readiness</label><select id="readiness-{{ loop.index0 }}" name="readiness"><option value="fresh">Fresh / Ready</option><option value="tired">Tired / Heavy</option><option value="improving_niggle">Mild niggle (improving)</option><option value="pain_flare">Pain / Flare</option></select></div><div class="field"><label for="pain-{{ loop.index0 }}">Pain (0–10)</label><input id="pain-{{ loop.index0 }}" name="pain_rating" type="number" min="0" max="10" step="0.5"></div></div><label class="chip"><input type="checkbox" name="swap_impact" value="1"> Swap impact to cross-training/bike</label><button class="quiet" type="submit">Preview safe adjustment</button></form>
       {% endcall %}
+      {% if is_later %}</details>{% endif %}
     {% endfor %}
+
     {% if draft.mode == "self_coached" %}
       <section class="card stack"><h2>Independent coach reviews</h2><p class="small muted">Each linked coach gets a private thread and cannot see another coach's response.</p>
       {% if coaches %}{% for coach in coaches %}{% set active = review_access | selectattr('coach_id', 'equalto', coach.coach_id) | list %}<form method="post" action="/apps/trainer/plan/reviews/{{ 'revoke' if active else 'grant' }}" class="row spread"><input type="hidden" name="draft_json" value="{{ draft_json }}"><input type="hidden" name="coach_id" value="{{ coach.coach_id }}"><span>{{ coach.name }}</span><button class="quiet" type="submit">{{ 'Revoke review' if active else 'Request review' }}</button></form>{% endfor %}
@@ -57,7 +116,20 @@
       </form>
       {% if decisions %}<section class="card stack"><h2>Decision history</h2>{% for item in decisions %}<p>{{ item.actor | title }} {{ "supported" if item.outcome == "accept" else "declined" }} · {{ item.created_at }}{% if item.conflicts %} · {{ item.conflicts | length }} plan conflict{% endif %}</p>{% endfor %}</section>{% endif %}
     {% endif %}
-    {% if draft.can_accept %}<form method="post" action="/apps/trainer/plan/accept"><input type="hidden" name="draft_json" value="{{ draft_json }}"><button class="primary" type="submit">Accept this draft</button></form>
+    {% if draft.can_accept %}
+      <form method="post" action="/apps/trainer/plan/accept" class="card stack">
+        <input type="hidden" name="draft_json" value="{{ draft_json }}">
+        {% if conflicts %}<p class="small muted">{{ conflicts | length }} week{% if conflicts | length != 1 %}s{% endif %} already have sessions on your calendar.</p>{% endif %}
+        <label class="chip"><input type="checkbox" name="skip_existing" value="1"> Skip weeks that already have sessions (keep existing weeks untouched)</label>
+        <div class="cluster">
+          {% if draft.weeks | length > 4 %}
+            <button class="primary" type="submit" name="weeks_limit" value="4">Accept next 4 weeks (recommended rolling)</button>
+            <button class="quiet" type="submit" name="weeks_limit" value="">Accept full block ({{ draft.weeks | length }} weeks)</button>
+          {% else %}
+            <button class="primary" type="submit">Accept this draft</button>
+          {% endif %}
+        </div>
+      </form>
     {% else %}<p class="card">Coach-supported drafts stay beside the coach's plan. Review choices are audited and never apply the draft automatically.</p>{% endif %}
     <p><a class="button quiet" href="/apps/trainer/plan">Start over</a></p>
   {% endif %}
