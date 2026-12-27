@@ -65,20 +65,24 @@ class LeanMergeRiskAndGateTests(unittest.TestCase):
     def test_agent_guide_high_risk_list_matches_the_gate(self):
         guide = (SCRIPTS.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
         documented = (
-            "high is one of the safety workflows (`deploy.yml`, `undo.yml` or `automerge.yml`), "
-            "`cloud_persistence.py`,\n   `core/security/`, `approval_flow.py`, "
-            "`core/connector/oauth.py`, or a path about billing, payment, checkout,\n   "
+            "high includes control-plane scripts and workflows, connector authorization boundaries, build workers,\n"
+            "   security and merge-gate tests, removed test files or net-removed test functions, `cloud_persistence.py`,\n"
+            "   `core/security/`, `approval_flow.py`, `core/connector/oauth.py`, or a path about billing, payment, checkout,\n   "
             "Instacart or orders."
         )
         self.assertIn(documented, guide)
         self.assertEqual(
             tuple(pattern.pattern for pattern, _ in merge_risk.HIGH_PATHS),
             (
-                r"^\.github/workflows/(deploy|undo|automerge)\.yml$",
+                r"^\.github/scripts/",
+                r"^\.github/workflows/[^/]+\.ya?ml$",
                 r"^cloud_persistence\.py$",
                 r"^core/security/",
                 r"^approval_flow\.py$",
                 r"^core/connector/oauth\.py$",
+                r"^core/connector/(authorization|server)\.py$",
+                r"^scripts/[^/]*_build_worker\.py$",
+                r"^tests/test_(merge_gate|studio_246_defensive_security|studio_234_security_evaluation_plan)\.py$",
                 r"billing|payment|checkout|instacart|(^|[/_.-])orders?([/_.-]|$)",
             ),
         )
