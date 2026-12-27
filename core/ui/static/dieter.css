@@ -717,6 +717,10 @@ a.link-row:hover { background: var(--hover); }
 .data-table.sticky-first th:first-child, .data-table.sticky-first td:first-child { position: sticky; left: 0; background: var(--panel); }
 .data-table.sticky-first th:first-child { background: var(--panel-sunk); }
 .data-table select, .data-table input { min-width: 7rem; }
+@media (max-width: 520px) {
+  .macrocycle-table { font-size: var(--text-xs); }
+  .macrocycle-table th, .macrocycle-table td { padding: var(--s2); }
+}
 
 /* Pictures (core/media): a checkerboard behind them so a transparent background shows as transparent. */
 .media-thumb, .media-preview {

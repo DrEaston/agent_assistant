@@ -25,6 +25,20 @@
     {% endif %}
   </section>
 
+  {% if ride_evidence.substantial and not view.empty %}
+  {% call ui.banner("info") %}
+    <strong>Bike load detected this week.</strong> {{ ride_evidence.ride_miles }} mi and {{ ride_evidence.ride_aerobic_minutes }} aerobic min{% if ride_evidence.ride_threshold_minutes >= 15 %}, including {{ ride_evidence.ride_threshold_minutes }} threshold min{% endif %}. Nothing changes unless you apply it.
+    <form method="post" action="/apps/trainer/week/bike-offset" class="stack gap-above">
+      <input type="hidden" name="week" value="{{ view.start }}">
+      <div class="cols"><div class="field"><label for="suggested-bike-offset">Bike load offset this week</label><select id="suggested-bike-offset" name="run_offset_pct">{% for pct in (0, 10, 15, 20, 25, 30, 40) %}<option value="{{ pct }}"{% if pct == ride_evidence.suggested_offset_pct %} selected{% endif %}>{{ pct }}%</option>{% endfor %}</select></div><div class="field"><label for="suggested-bike-note">Bike note</label><input id="suggested-bike-note" name="bike_note" maxlength="160" value="Synced ride load"></div></div>
+      <label class="chip"><input type="checkbox" name="bike_threshold" value="1"{% if ride_evidence.suggested_threshold %} checked{% endif %}> Bike threshold replaces secondary run threshold</label>
+      <button type="submit" class="quiet">Apply bike offset</button>
+    </form>
+  {% endcall %}
+  {% elif not view.empty %}
+  <details class="card stack"><summary>Adjust for bike load this week</summary><form method="post" action="/apps/trainer/week/bike-offset" class="stack"><input type="hidden" name="week" value="{{ view.start }}"><div class="cols"><div class="field"><label for="bike-offset">Run-volume offset</label><select id="bike-offset" name="run_offset_pct"><option value="0">0%</option><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option><option value="25">25%</option><option value="30">30%</option><option value="40">40%</option></select></div><div class="field"><label for="bike-note">Bike note</label><input id="bike-note" name="bike_note" maxlength="160" placeholder="Big ride or bike workout"></div></div><label class="chip"><input type="checkbox" name="bike_threshold" value="1"> Bike threshold done/planned</label><button type="submit" class="quiet">Apply bike offset</button></form></details>
+  {% endif %}
+
   {% if view.empty %}
   {% call ui.banner("info") %}
     Nothing planned this week yet.

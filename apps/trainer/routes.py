@@ -613,8 +613,15 @@ def this_week(request: Request, week: str = ""):
     catch_up()
     start = _start(week)
     view = store().week_view(start)
+    try:
+        ride_evidence = multiweek.ride_week_evidence(
+            _state["db"], get_current_user_id(), start, plan.race_bests(store().settings()))
+    except Exception as exc:
+        print(f"Warning: Trainer ride suggestion failed: {exc!r}")
+        ride_evidence = {"substantial": False}
     return render("trainer_week.html", title="This week", view=view, current=BASE + "/week",
-                  page_url=f"{BASE}?week={view['start']}", this_monday=plan.week_start(clock.today()).isoformat())
+                  page_url=f"{BASE}?week={view['start']}", this_monday=plan.week_start(clock.today()).isoformat(),
+                  ride_evidence=ride_evidence)
 
 
 def _multiweek_anchors(settings, start, fallback_miles=0):
@@ -624,6 +631,7 @@ def _multiweek_anchors(settings, start, fallback_miles=0):
     except Exception as exc:
         print(f"Warning: Trainer plan history anchors failed: {exc!r}")
         return {"trailing_4": float(fallback_miles or 0), "trailing_12": float(fallback_miles or 0),
+                "proven_peak": float(fallback_miles or 0),
                 "threshold_minutes": 0, "ride_aerobic_minutes": 0, "ride_threshold_minutes": 0,
                 "speed_points": 0, "safe_speed_limit": 0, "near_sprint_limit": 0,
                 "threshold_pace": "", "injury_trend": "", "injury_summary": ""}
@@ -740,12 +748,13 @@ def multiweek_accept(draft_json: str = Form(...), weeks_limit: str = Form(""),
 @router.post(BASE + "/plan/adjust")
 def multiweek_adjust(draft_json: str = Form(...), week_index: int = Form(...),
                      readiness: str = Form("fresh"), pain_rating: str = Form(""),
-                     swap_impact: str = Form("")):
+                     swap_impact: str = Form(""), run_offset_pct: str = Form("0"),
+                     bike_threshold: str = Form(""), bike_note: str = Form("")):
     draft = _guard(multiweek.deserialize, draft_json)
     if week_index < 0 or week_index >= len(draft["weeks"]):
         raise HTTPException(status_code=400, detail="Choose a week in this draft.")
     adjusted = _guard(multiweek.adjust_week, draft["weeks"][week_index], readiness,
-                      pain_rating, bool(swap_impact))
+                      pain_rating, bool(swap_impact), run_offset_pct, bool(bike_threshold), bike_note)
     draft["weeks"][week_index] = adjusted
     if isinstance(draft.get("macrocycle"), list) and week_index < len(draft["macrocycle"]):
         draft["macrocycle"][week_index].update({
@@ -781,6 +790,22 @@ def multiweek_review(draft_json: str = Form(...), outcome: str = Form(...)):
 def fill_week(week: str = Form(...), replace: str = Form("")):
     _guard(store().fill_week, _start(week), replace=bool(replace))
     return back(f"{BASE}?week={_start(week).isoformat()}")
+
+
+@router.post(BASE + "/week/bike-offset")
+def bike_offset_week(week: str = Form(...), run_offset_pct: str = Form("0"),
+                     bike_threshold: str = Form(""), bike_note: str = Form("")):
+    start = _start(week)
+    current_store = store()
+    sessions = current_store.sessions(start)
+    adjusted = _guard(multiweek.apply_bike_offset, sessions, run_offset_pct=run_offset_pct,
+                      bike_threshold=bool(bike_threshold), bike_note=bike_note)
+    for before, after in zip(sessions, adjusted):
+        changes = {key: after.get(key) for key in ("kind", "title", "miles", "details", "strides")
+                   if after.get(key) != before.get(key)}
+        if changes:
+            current_store.update_session(before["id"], **changes)
+    return back(f"{BASE}?week={start.isoformat()}")
 
 
 def _sync_coach(session_id, status=None, deleted=False):
