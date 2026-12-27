@@ -174,3 +174,97 @@ class Studio251MultiweekPlanTest(unittest.TestCase):
         constrained = multiweek.draft(profile="800_mile", injury_trend="worsening", **common)
         self.assertEqual(constrained["weeks"][0]["threshold_minutes"], 0)
         self.assertEqual(constrained["weeks"][0]["speed_points"], 0)
+
+    def test_macrocycle_14_week_5k_build_with_deloads_dual_quality_and_taper(self):
+        base_args = dict(
+            start="2026-12-28", goal="Spring 5K + speed reserve", race_date="2027-04-03",
+            baseline_miles=35, trailing_4=35, trailing_12=34, available_days=plan.DAYS,
+            minutes_per_day=60, long_run_minutes=120, profile="5k_10k", weeks="to_race",
+            threshold_minutes=120, speed_points=14, safe_speed_limit=14, near_sprint_limit=450,
+            threshold_pace="6:15/mi", ride_aerobic_minutes=240,
+        )
+        standard = multiweek.draft(preserve_speed_reserve=False, **base_args)
+        draft = multiweek.draft(preserve_speed_reserve=True, **base_args)
+        self.assertEqual(len(draft["weeks"]), 14)
+        self.assertEqual(len(draft["macrocycle"]), 14)
+        # Preserve speed reserve lifts speed emphasis during base/threshold.
+        self.assertGreater(draft["weeks"][0]["speed_points"], standard["weeks"][0]["speed_points"])
+        # Cycling aerobic load is surfaced as a note without inflating run mileage.
+        self.assertTrue(any("aerobic ride min/week" in n for n in draft["notes"]))
+        # Phases progress through base -> sub_threshold -> race_specific -> 2-week taper.
+        self.assertEqual(draft["weeks"][0]["phase"], "rebuild_base")
+        self.assertEqual(draft["weeks"][4]["phase"], "sub_threshold")
+        self.assertEqual(draft["weeks"][8]["phase"], "race_specific")
+        self.assertEqual(draft["weeks"][12]["phase"], "taper")
+        self.assertEqual(draft["weeks"][13]["phase"], "taper")
+        # 3:1 deloads occur on weeks 4 and 8, but NOT week 12 immediately before taper.
+        self.assertTrue(draft["weeks"][3]["is_deload"])
+        self.assertTrue(draft["weeks"][7]["is_deload"])
+        self.assertFalse(draft["weeks"][11]["is_deload"])
+        self.assertLess(draft["weeks"][3]["target_miles"], draft["weeks"][2]["target_miles"])
+        # Taper reduces monotonically from peak -> pre-taper -> race week.
+        self.assertGreater(draft["weeks"][11]["target_miles"], draft["weeks"][12]["target_miles"])
+        self.assertGreater(draft["weeks"][12]["target_miles"], draft["weeks"][13]["target_miles"])
+        # Long run is NOT truncated to 6.0 mi by weekday minutes_per_day=60 when long_run_minutes=120.
+        self.assertGreater(draft["weeks"][6]["long_run_miles"], 10.0)
+        # Threshold volume progresses across build weeks (fixing clamping bug).
+        self.assertGreater(draft["weeks"][5]["threshold_minutes"], draft["weeks"][0]["threshold_minutes"])
+        # Race-specific week schedules BOTH race-specific speed AND threshold maintenance on calendar.
+        rs_workouts = [s for s in draft["weeks"][8]["sessions"] if s["kind"] == "workout"]
+        self.assertEqual(len(rs_workouts), 2)
+        rs_titles = {s["title"] for s in rs_workouts}
+        self.assertIn("Race-specific progression", rs_titles)
+        self.assertIn("Controlled aerobic power", rs_titles)
+        # Goal race and pre-race shakeout are placed on the exact race weekend.
+        race_week_sessions = {s["day"]: s for s in draft["weeks"][13]["sessions"] if s["kind"] in ("race", "easy")}
+        self.assertEqual(race_week_sessions["2027-04-03"]["kind"], "race")
+        self.assertEqual(race_week_sessions["2027-04-02"]["title"], "Pre-race shakeout")
+
+    def test_marathon_three_week_taper_tuneups_and_planned_down_weeks(self):
+        draft = multiweek.draft(
+            start="2027-01-04", goal="Spring Marathon", race_date="2027-04-25",
+            baseline_miles=45, trailing_4=45, trailing_12=42, available_days=plan.DAYS,
+            minutes_per_day=80, long_run_minutes=180, profile="marathon", weeks="to_race",
+            tuneup_races="2027-03-07", down_weeks="6",
+            threshold_minutes=180, speed_points=10, safe_speed_limit=10, near_sprint_limit=300,
+        )
+        self.assertEqual(len(draft["weeks"]), 16)
+        # Marathon gets a 3-week progressive taper (weeks 14, 15, 16).
+        self.assertEqual([w["phase"] for w in draft["weeks"][-3:]], ["taper", "taper", "taper"])
+        taper_miles = [w["target_miles"] for w in draft["weeks"][-3:]]
+        self.assertGreater(taper_miles[0], taper_miles[1])
+        self.assertGreater(taper_miles[1], taper_miles[2])
+        # Planned down week #6 is marked deload.
+        self.assertTrue(draft["weeks"][5]["is_deload"])
+        # Tune-up B-race on 2027-03-07 is placed as a race session.
+        tuneup_week = next(w for w in draft["weeks"] if any(s["day"] == "2027-03-07" for s in w["sessions"]))
+        self.assertEqual(tuneup_week["week_type"], "tuneup")
+        self.assertTrue(any(s["day"] == "2027-03-07" and s["kind"] == "race" for s in tuneup_week["sessions"]))
+
+    def test_rolling_acceptance_with_weeks_limit_and_skip_existing(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db = Database(str(Path(tmp) / "trainer.db")); db.init()
+            user = db.create_user("macro@example.com", "Macro", "x", "member")
+            token = set_current_user_id(user)
+            try:
+                store = plan.PlanStore(db)
+                draft = multiweek.draft(
+                    start="2027-01-04", goal="Spring 5K", race_date="2027-04-03",
+                    baseline_miles=36, available_days=plan.DAYS, profile="5k_10k",
+                    weeks="to_race", threshold_minutes=90, speed_points=10, safe_speed_limit=10,
+                )
+                wrote_first = multiweek.accept(draft, store, weeks_limit=4)
+                self.assertEqual(wrote_first, 4)
+                self.assertTrue(store.sessions(draft["weeks"][3]["start"]))
+                self.assertEqual(store.sessions(draft["weeks"][4]["start"]), [])
+                # Without skip_existing, overlapping weeks raise Conflict.
+                with self.assertRaises(multiweek.Conflict):
+                    multiweek.accept(draft, store, weeks_limit=6)
+                # With skip_existing=True, weeks 1-4 are untouched and weeks 5-6 are written.
+                wrote_next = multiweek.accept(draft, store, weeks_limit=6, skip_existing=True)
+                self.assertEqual(wrote_next, 2)
+                self.assertTrue(store.sessions(draft["weeks"][5]["start"]))
+            finally:
+                reset_current_user_id(token)
+                if db.conn is not None:
+                    db.conn.close()

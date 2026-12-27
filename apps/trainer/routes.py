@@ -629,7 +629,10 @@ def multiweek_page():
 @router.post(BASE + "/plan")
 def multiweek_preview(goal: str = Form(...), start: str = Form(...), race_date: str = Form(""),
                       baseline_miles: str = Form("0"), available_days: list[str] = Form(...),
-                      minutes_per_day: str = Form("60"), block: str = Form("automatic"),
+                      minutes_per_day: str = Form("60"), long_run_minutes: str = Form("120"),
+                      peak_miles: str = Form(""), tuneup_races: str = Form(""),
+                      down_weeks: str = Form(""), preserve_speed_reserve: str = Form(""),
+                      block: str = Form("automatic"),
                       mode: str = Form("self_coached"), constraints: str = Form(""),
                       profile: str = Form("general"), weeks: str = Form("4"),
                       threshold_minutes: str = Form("0"), speed_points: str = Form("0"),
@@ -642,11 +645,15 @@ def multiweek_preview(goal: str = Form(...), start: str = Form(...), race_date: 
     except Exception as exc:
         print(f"Warning: Trainer plan history anchors failed: {exc!r}")
         anchors = {"trailing_4": baseline_miles, "trailing_12": baseline_miles,
-                   "threshold_minutes": 0, "speed_points": 0, "safe_speed_limit": 0,
+                   "threshold_minutes": 0, "ride_aerobic_minutes": 0, "ride_threshold_minutes": 0,
+                   "speed_points": 0, "safe_speed_limit": 0,
                    "near_sprint_limit": 0, "threshold_pace": "", "injury_trend": ""}
     draft = _guard(multiweek.draft, start=start, goal=goal, race_date=race_date,
                    baseline_miles=baseline_miles, available_days=available_days,
-                   minutes_per_day=minutes_per_day, block=block, mode=mode,
+                   minutes_per_day=minutes_per_day, long_run_minutes=long_run_minutes,
+                   peak_miles=peak_miles, tuneup_races=tuneup_races, down_weeks=down_weeks,
+                   preserve_speed_reserve=bool(preserve_speed_reserve),
+                   block=block, mode=mode,
                    constraints=constraints, settings=settings, profile=profile, weeks=weeks,
                    **anchors)
     return render("trainer_multiweek.html", title="Review training block", current=BASE + "/plan",
@@ -695,10 +702,11 @@ def coach_plan_review(athlete_id: int, draft_key: str, status: str = Form(...), 
 
 
 @router.post(BASE + "/plan/accept")
-def multiweek_accept(draft_json: str = Form(...)):
+def multiweek_accept(draft_json: str = Form(...), weeks_limit: str = Form(""), skip_existing: str = Form("")):
     draft = _guard(multiweek.deserialize, draft_json)
+    limit = int(weeks_limit) if str(weeks_limit).strip().isdigit() else None
     try:
-        multiweek.accept(draft, store())
+        multiweek.accept(draft, store(), weeks_limit=limit, skip_existing=bool(skip_existing))
     except multiweek.Conflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
     except multiweek.Invalid as exc:
@@ -713,8 +721,17 @@ def multiweek_adjust(draft_json: str = Form(...), week_index: int = Form(...),
     draft = _guard(multiweek.deserialize, draft_json)
     if week_index < 0 or week_index >= len(draft["weeks"]):
         raise HTTPException(status_code=400, detail="Choose a week in this draft.")
-    draft["weeks"][week_index] = _guard(multiweek.adjust_week, draft["weeks"][week_index], readiness,
-                                         pain_rating, bool(swap_impact))
+    adjusted = _guard(multiweek.adjust_week, draft["weeks"][week_index], readiness,
+                      pain_rating, bool(swap_impact))
+    draft["weeks"][week_index] = adjusted
+    if isinstance(draft.get("macrocycle"), list) and week_index < len(draft["macrocycle"]):
+        draft["macrocycle"][week_index].update({
+            "target_miles": adjusted["target_miles"],
+            "threshold_minutes": adjusted["threshold_minutes"],
+            "speed_points": adjusted["speed_points"],
+            "near_sprint_metres": adjusted["near_sprint_metres"],
+            "event_note": f"Adjusted ({adjusted['readiness'].replace('_', ' ')})",
+        })
     updated = multiweek.serialize(draft)
     return render("trainer_multiweek.html", title="Adjusted training block", current=BASE + "/plan",
                   page_url=BASE + "/plan", draft=draft, draft_json=updated, settings=store().settings(),
