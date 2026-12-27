@@ -6,14 +6,43 @@
   sub="A conservative macrocycle and rolling draft to review before anything changes") %}{% endcall %}
 <main class="wrap wide">
   {% if not draft %}
+  {% if anchors is defined and anchors %}
+  <section class="card stack">
+    <h2>Detected from your COROS / FIT history</h2>
+    <p>
+      <strong>4-week avg:</strong> {{ anchors.trailing_4 or 0 }} mi/wk ·
+      <strong>12-week avg:</strong> {{ anchors.trailing_12 or 0 }} mi/wk
+      {% if anchors.threshold_pace %} · <strong>Threshold pace:</strong> {{ anchors.threshold_pace }}{% endif %}
+      {% if anchors.ride_aerobic_minutes and anchors.ride_aerobic_minutes >= 60 %} · <strong>Cycling:</strong> ~{{ (anchors.ride_aerobic_minutes / 6) | round | int }} aerobic min/wk{% endif %}
+    </p>
+    <p class="small muted">Starting mileage, threshold load, speed limits, and recovery signals are pulled automatically from your permitted COROS, FIT, manual, and stimulus-v1 history (Strava excluded).</p>
+  </section>
+  {% endif %}
   <form method="post" action="/apps/trainer/plan" class="card stack">
+    {% if anchors is defined and anchors and anchors.injury_trend %}
+    <div class="banner warn stack" role="status">
+      <p><strong>Recent symptom note detected:</strong> {{ anchors.injury_summary or anchors.injury_trend }}</p>
+      <div class="field">
+        <label for="symptom_status">How does that feel now?</label>
+        <select id="symptom_status" name="symptom_status">
+          <option value="mild_manageable">Mild / manageable niggle — cautious build (+3%/wk, controlled quality)</option>
+          <option value="resolved">Resolved / feeling good — normal build</option>
+          <option value="active">Still active / flaring — hold mileage flat &amp; pause fast running</option>
+        </select>
+      </div>
+    </div>
+    {% endif %}
     {{ ui.field("Goal", "goal", maxlength=160, placeholder="Spring 5K + speed base for shorter races", required=True) }}
     <div class="cols">
       {{ ui.field("Plan starts", "start", value=start, type="date", required=True) }}
       {{ ui.field("Goal race date (optional)", "race_date", type="date") }}
     </div>
     <div class="cols">
-      {{ ui.field("Recent weekly miles", "baseline_miles", value=settings.miles, type="number", required=True) }}
+      <div class="field">
+        <label for="baseline_miles">Starting weekly miles (optional override)</label>
+        <input id="baseline_miles" name="baseline_miles" type="number" step="0.5" min="0" max="200" placeholder="Auto ({{ anchors.trailing_4 if anchors is defined and anchors and anchors.trailing_4 else settings.miles }} mi/wk from history)">
+        <p class="small muted">Leave blank to start automatically from your recent 4-week history, or enter a number (capped safely against your 12-week history).</p>
+      </div>
       {{ ui.field("Peak weekly miles target (optional)", "peak_miles", type="number", placeholder="Auto (+30% conservative ceiling)") }}
     </div>
     <div class="cols">
@@ -25,9 +54,8 @@
     </div></div>
     <div class="cols">
       <div class="field"><label for="profile">Primary profile</label><select id="profile" name="profile"><option value="5k_10k" selected>5K / 10K</option><option value="800_mile">800 m / Mile</option><option value="half_marathon">Half Marathon</option><option value="marathon">Marathon</option><option value="general">General fitness</option></select></div>
-      <div class="field"><label for="weeks">Block length</label><select id="weeks" name="weeks"><option value="to_race">Full block to race date</option><option value="4" selected>4 weeks (rolling mesocycle)</option><option value="8">8 weeks</option><option value="12">12 weeks</option><option value="16">16 weeks</option><option value="2">2 weeks</option><option value="3">3 weeks</option></select></div>
+      <div class="field"><label for="weeks">Block length</label><select id="weeks" name="weeks"><option value="auto" selected>Auto (full block to race date, or 4 weeks)</option><option value="to_race">Full block to race date</option><option value="4">4 weeks (rolling mesocycle)</option><option value="8">8 weeks</option><option value="12">12 weeks</option><option value="16">16 weeks</option><option value="2">2 weeks</option><option value="3">3 weeks</option></select></div>
     </div>
-    <p class="small muted">Mileage, threshold pace and load, speed limits, cycling aerobic context, and injury trend come from your permitted COROS, FIT, manual, and stimulus-v1 history.</p>
     <div class="cols">
       <div class="field"><label for="block">Phase emphasis (optional)</label><select id="block" name="block">{% for item in blocks %}<option value="{{ item }}">{{ ("Adaptive mixed stimulus" if item == "automatic" else item | replace('_', ' ') | title) }}</option>{% endfor %}</select><p class="small muted">Automatic shifts from base/threshold volume into heavier race-specific speed ~4–5 weeks out, then a progressive multi-week taper.</p></div>
       <div class="field"><label for="mode">Planning mode</label><select id="mode" name="mode"><option value="self_coached">Self-coached</option><option value="coached">Coach-supported</option></select></div>
@@ -44,6 +72,7 @@
     <button type="submit" class="primary">Draft training block</button>
   </form>
   {% else %}
+    {% if accept_error is defined and accept_error %}{% call ui.banner("warning") %}{{ accept_error }} Choose "Replace existing planned sessions" or "Skip existing weeks" below to accept.{% endcall %}{% endif %}
     {% call ui.banner("info") %}This is a draft. Nothing in your current plan has changed.{% endcall %}
     <section class="card stack">
       <h2>{{ draft.goal }}</h2>
@@ -119,8 +148,17 @@
     {% if draft.can_accept %}
       <form method="post" action="/apps/trainer/plan/accept" class="card stack">
         <input type="hidden" name="draft_json" value="{{ draft_json }}">
-        {% if conflicts %}<p class="small muted">{{ conflicts | length }} week{% if conflicts | length != 1 %}s{% endif %} already have sessions on your calendar.</p>{% endif %}
-        <label class="chip"><input type="checkbox" name="skip_existing" value="1"> Skip weeks that already have sessions (keep existing weeks untouched)</label>
+        {% if conflicts %}
+          {% call ui.banner("warning") %}{{ conflicts | length }} week{% if conflicts | length != 1 %}s{% endif %} already have planned sessions ({{ conflicts | map(attribute='start') | join(', ') }}).{% endcall %}
+          <div class="field">
+            <label for="conflict_mode">How should existing planned weeks be handled?</label>
+            <select id="conflict_mode" name="conflict_mode">
+              <option value="replace" selected>Replace existing planned sessions (keeps any completed runs)</option>
+              <option value="skip">Skip weeks that already have sessions</option>
+              <option value="">Cancel if any week already has sessions</option>
+            </select>
+          </div>
+        {% endif %}
         <div class="cluster">
           {% if draft.weeks | length > 4 %}
             <button class="primary" type="submit" name="weeks_limit" value="4">Accept next 4 weeks (recommended rolling)</button>

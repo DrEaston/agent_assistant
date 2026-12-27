@@ -617,48 +617,59 @@ def this_week(request: Request, week: str = ""):
                   page_url=f"{BASE}?week={view['start']}", this_monday=plan.week_start(clock.today()).isoformat())
 
 
+def _multiweek_anchors(settings, start, fallback_miles=0):
+    user_id = get_current_user_id()
+    try:
+        return multiweek.history_anchors(_state["db"], user_id, start, plan.race_bests(settings))
+    except Exception as exc:
+        print(f"Warning: Trainer plan history anchors failed: {exc!r}")
+        return {"trailing_4": float(fallback_miles or 0), "trailing_12": float(fallback_miles or 0),
+                "threshold_minutes": 0, "ride_aerobic_minutes": 0, "ride_threshold_minutes": 0,
+                "speed_points": 0, "safe_speed_limit": 0, "near_sprint_limit": 0,
+                "threshold_pace": "", "injury_trend": "", "injury_summary": ""}
+
+
 @router.get(BASE + "/plan")
 def multiweek_page():
     settings = store().settings()
+    start = plan.next_week_start().isoformat()
+    anchors = _multiweek_anchors(settings, start, settings.get("miles") or 0)
     return render("trainer_multiweek.html", title="Plan a training block", current=BASE + "/plan",
                   page_url=BASE + "/plan", draft=None, draft_json="", settings=settings,
-                  start=plan.next_week_start().isoformat(), days=plan.DAYS, blocks=multiweek.BLOCKS,
+                  anchors=anchors, start=start, days=plan.DAYS, blocks=multiweek.BLOCKS,
                   coaches=coaching().my_coaches(), review_access=[])
 
 
 @router.post(BASE + "/plan")
 def multiweek_preview(goal: str = Form(...), start: str = Form(...), race_date: str = Form(""),
-                      baseline_miles: str = Form("0"), available_days: list[str] = Form(...),
+                      baseline_miles: str = Form(""), available_days: list[str] = Form(...),
                       minutes_per_day: str = Form("60"), long_run_minutes: str = Form("120"),
                       peak_miles: str = Form(""), tuneup_races: str = Form(""),
                       down_weeks: str = Form(""), preserve_speed_reserve: str = Form(""),
+                      symptom_status: str = Form(""),
                       block: str = Form("automatic"),
                       mode: str = Form("self_coached"), constraints: str = Form(""),
-                      profile: str = Form("general"), weeks: str = Form("4"),
+                      profile: str = Form("5k_10k"), weeks: str = Form("auto"),
                       threshold_minutes: str = Form("0"), speed_points: str = Form("0"),
                       safe_speed_limit: str = Form("0"), near_sprint_limit: str = Form("0"),
                       threshold_pace: str = Form("")):
     settings = store().settings()
-    user_id = get_current_user_id()
-    try:
-        anchors = multiweek.history_anchors(_state["db"], user_id, start, plan.race_bests(settings))
-    except Exception as exc:
-        print(f"Warning: Trainer plan history anchors failed: {exc!r}")
-        anchors = {"trailing_4": baseline_miles, "trailing_12": baseline_miles,
-                   "threshold_minutes": 0, "ride_aerobic_minutes": 0, "ride_threshold_minutes": 0,
-                   "speed_points": 0, "safe_speed_limit": 0,
-                   "near_sprint_limit": 0, "threshold_pace": "", "injury_trend": ""}
+    explicit_start = str(baseline_miles or "").strip()
+    anchors = _multiweek_anchors(settings, start, explicit_start or settings.get("miles") or 0)
     draft = _guard(multiweek.draft, start=start, goal=goal, race_date=race_date,
-                   baseline_miles=baseline_miles, available_days=available_days,
+                   baseline_miles=explicit_start or anchors.get("trailing_4") or settings.get("miles") or 0,
+                   baseline_override=explicit_start or None,
+                   available_days=available_days,
                    minutes_per_day=minutes_per_day, long_run_minutes=long_run_minutes,
                    peak_miles=peak_miles, tuneup_races=tuneup_races, down_weeks=down_weeks,
                    preserve_speed_reserve=bool(preserve_speed_reserve),
+                   symptom_status=symptom_status,
                    block=block, mode=mode,
                    constraints=constraints, settings=settings, profile=profile, weeks=weeks,
                    **anchors)
     return render("trainer_multiweek.html", title="Review training block", current=BASE + "/plan",
                   page_url=BASE + "/plan", draft=draft, draft_json=multiweek.serialize(draft),
-                  settings=settings, start=start, days=plan.DAYS, blocks=multiweek.BLOCKS,
+                  settings=settings, anchors=anchors, start=start, days=plan.DAYS, blocks=multiweek.BLOCKS,
                   conflicts=multiweek.conflicts(draft, store()), decisions=[],
                   coaches=coaching().my_coaches(), review_access=[])
 
@@ -702,13 +713,25 @@ def coach_plan_review(athlete_id: int, draft_key: str, status: str = Form(...), 
 
 
 @router.post(BASE + "/plan/accept")
-def multiweek_accept(draft_json: str = Form(...), weeks_limit: str = Form(""), skip_existing: str = Form("")):
+def multiweek_accept(draft_json: str = Form(...), weeks_limit: str = Form(""),
+                     skip_existing: str = Form(""), conflict_mode: str = Form("")):
     draft = _guard(multiweek.deserialize, draft_json)
     limit = int(weeks_limit) if str(weeks_limit).strip().isdigit() else None
+    mode_choice = str(conflict_mode or "").strip().lower()
+    replace_existing = mode_choice == "replace"
+    skip_flag = bool(skip_existing) or mode_choice == "skip"
     try:
-        multiweek.accept(draft, store(), weeks_limit=limit, skip_existing=bool(skip_existing))
+        multiweek.accept(draft, store(), weeks_limit=limit, skip_existing=skip_flag,
+                         replace_existing=replace_existing)
     except multiweek.Conflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from None
+        return render("trainer_multiweek.html", title="Review training block", current=BASE + "/plan",
+                      page_url=BASE + "/plan", draft=draft, draft_json=draft_json,
+                      settings=store().settings(), start=draft["weeks"][0]["start"],
+                      days=plan.DAYS, blocks=multiweek.BLOCKS,
+                      conflicts=multiweek.conflicts(draft, store()), decisions=[],
+                      coaches=coaching().my_coaches(),
+                      review_access=multiweek.active_reviews(_state["db"], get_current_user_id()),
+                      accept_error=str(exc))
     except multiweek.Invalid as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     return back(f"{BASE}?week={draft['weeks'][0]['start']}")
