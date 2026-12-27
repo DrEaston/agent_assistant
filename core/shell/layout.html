@@ -9,6 +9,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141518" id="dieter-theme-color">
+{% block theme_script %}<script>(function(){try{if(localStorage.getItem("dieter-theme")==="light"){document.documentElement.dataset.theme="light";var m=document.getElementById("dieter-theme-color");if(m)m.content="#f5f6f8";}}catch(e){}})();</script>{% endblock %}
 <title>{% block title %}{{ app.nav_label if app else "Deeter" }}{% endblock %} · Deeter</title>
 <link rel="stylesheet" href="{{ css_url }}">
 <link rel="manifest" href="/manifest.webmanifest">

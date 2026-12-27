@@ -76,6 +76,7 @@ class AskDeeterCompanionTests(unittest.TestCase):
         self.assertIn('$model = $verification.model', installer)
         self.assertIn('$taskName = "Dieter Ask companion"', installer)
         self.assertIn("Unregister-ScheduledTask", installer)
+        self.assertIn('Contains("ask_deeter_companion.py")', installer)
         self.assertNotIn('--codex-path "$codex"', installer)
 
     def test_main_retries_transient_wait_errors_without_exiting(self):
