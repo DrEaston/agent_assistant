@@ -4,6 +4,8 @@
 {% block content %}
 {{ ui.page_header(project.name, crumbs=(("Assistant", "/apps/assistant"), ("Projects", "/apps/assistant/projects"))) }}
 <main class="wrap">
+  {% if done %}{% call ui.banner("ok") %}{{ done }}{% endcall %}{% endif %}
+  {% if error %}{% call ui.banner("warn") %}{{ error }}{% endcall %}{% endif %}
   {% if project.description %}
   <div class="card stack">{% for line in project.description.splitlines() if line.strip() %}<p>{{ line }}</p>{% endfor %}</div>
   {% endif %}
@@ -117,6 +119,42 @@
     {% endcall %}
   </div>
 
+  {% call ui.section("Photos") %}
+  {% if photos %}
+  <div class="card flush">
+    {% for p in photos %}
+    <div class="list-row">
+      <a class="row grow" href="{{ p.page }}">
+        {% if p.kind == "video" %}
+        <video class="media-thumb" src="{{ p.file }}" muted playsinline preload="metadata"></video>
+        {% else %}
+        <img class="media-thumb" src="{{ p.file }}" alt="{{ p.title }}" loading="lazy">
+        {% endif %}
+        <span class="label-stack grow">
+          <span class="title">{{ p.title }}</span>
+          <span class="small muted">{{ p.who }} · {{ p.width }}×{{ p.height }} {{ p.format }}{% if p.note %} · {{ p.note[:80] }}{% endif %}</span>
+        </span>
+      </a>
+      {{ ui.remove_button("/projects/" ~ project.id ~ "/media/" ~ p.id ~ "/remove", "Remove photo from project") }}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  {{ ui.empty("No photos attached yet. Upload from your phone/PC below or ask ChatGPT to save with project_id " ~ project.id ~ ".") }}
+  {% endif %}
+  <form method="post" action="/projects/{{ project.id }}/media/upload" enctype="multipart/form-data" class="card stack gap-above">
+    <div class="row">
+      <label class="visually-hidden" for="project-photo-files">Upload photos</label>
+      <input class="grow" type="file" id="project-photo-files" name="file" accept="image/*" multiple required>
+      <button type="submit">Upload</button>
+    </div>
+    <div class="row">
+      <label class="visually-hidden" for="project-photo-title">Optional title</label>
+      <input class="grow" type="text" id="project-photo-title" name="title" maxlength="120" placeholder="Optional title (or leave blank to use filename)">
+    </div>
+  </form>
+  {% endcall %}
+
   {% call ui.section("Notes") %}
   <form method="post" action="/projects/{{ project.id }}/notes/create" class="card stack">
     <label class="visually-hidden" for="new-note">New note</label>
@@ -125,7 +163,7 @@
   </form>
   <div class="card flush gap-above">
     {% for n in notes %}
-    <div class="list-row"><div class="grow">{% for line in n.content.splitlines() if line.strip() %}<div>{{ line }}</div>{% endfor %}
+    <div class="list-row"><div class="grow">{% for line in n.content.splitlines() if line.strip() %}<div>{{ line | linkify }}</div>{% endfor %}
       <div class="small muted">{{ n.when }}</div></div></div>
     {% else %}{{ ui.empty("No notes yet.") }}{% endfor %}
   </div>

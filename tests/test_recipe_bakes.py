@@ -73,7 +73,7 @@ class RecipeBakeContractTests(unittest.TestCase):
         self.bakes.create("meal", 74605, owner_media, 1)
 
     def test_pending_cross_account_and_guessed_ids_are_denied(self):
-        pending = self.media.add(photo((1, 2, 3)), "Pending", "chatgpt")
+        pending = self.media.add(photo((1, 2, 3)), "Pending", "chatgpt", status="waiting")
         with self.assertRaises(BakeError):
             self.bakes.create("meal", 74605, pending["id"], 2)
         other = set_current_user_id(1)
@@ -158,7 +158,7 @@ class RecipeBakeContractTests(unittest.TestCase):
             for index, (wanted, _caption, _header) in enumerate(SOURDOUGH_MEDIA[:2]):
                 item = self.media.add(photo((20 + index, 100, 180)), "Real sourdough", "you")
                 self.db.connect().execute("UPDATE media_items SET id=? WHERE id=?", (wanted, item["id"]))
-            pending = self.media.add(photo((1, 2, 3)), "Pending angle", "chatgpt")
+            pending = self.media.add(photo((1, 2, 3)), "Pending angle", "chatgpt", status="waiting")
             self.db.connect().execute(
                 "UPDATE media_items SET id=? WHERE id=?", (REMOVED_SOURDOUGH_MEDIA_ID, pending["id"])
             )

@@ -47,9 +47,7 @@ class LibraryTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def add(self, name, data, keep=True):
-        item = self.store.add(data, name, "chatgpt", file_name=name)
-        if keep:
-            self.store.keep(item["id"])
+        item = self.store.add(data, name, "chatgpt", file_name=name, status="kept" if keep else "waiting")
         return item["id"]
 
     def test_frames_group_by_pose_and_part_and_bad_ones_are_flagged(self):
