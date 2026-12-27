@@ -24,6 +24,10 @@
     </span>
   </button>
   {% endif %}
+  <button type="button" class="quiet icon-button dock-theme" id="dock-theme" aria-label="Switch to light mode" title="Switch to light mode">
+    <svg class="theme-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+    <svg class="theme-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+  </button>
 </div>
 
 <dialog class="ask-sheet" id="ask-sheet" aria-labelledby="ask-title">
@@ -302,6 +306,28 @@
     url.searchParams.delete("dieter_asks");
     window.history.replaceState(null, "", url.pathname + url.search + url.hash);
     ask(asked.slice(0, 300));
+  }
+
+  const themeBtn = $("dock-theme");
+  function syncThemeButton() {
+    if (!themeBtn) return;
+    const isLight = document.documentElement.dataset.theme === "light";
+    const label = isLight ? "Switch to dark mode" : "Switch to light mode";
+    themeBtn.setAttribute("aria-label", label);
+    themeBtn.setAttribute("title", label);
+    themeBtn.setAttribute("aria-pressed", isLight ? "true" : "false");
+  }
+  syncThemeButton();
+  if (themeBtn) {
+    themeBtn.addEventListener("click", () => {
+      const nextLight = document.documentElement.dataset.theme !== "light";
+      if (nextLight) document.documentElement.dataset.theme = "light";
+      else delete document.documentElement.dataset.theme;
+      try { localStorage.setItem("dieter-theme", nextLight ? "light" : "dark"); } catch (e) {}
+      const meta = $("dieter-theme-color");
+      if (meta) meta.content = nextLight ? "#f5f6f8" : "#141518";
+      syncThemeButton();
+    });
   }
 
   window.dieterAsk = { open, ask, send: (text) => { open(false); send(text, false); } };

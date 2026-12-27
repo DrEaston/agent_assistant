@@ -620,21 +620,28 @@ def ask_companion_claim(authorization: str = Header(default="")):
 
 @router.post("/ask/api/companion/wait")
 def ask_companion_wait(body: dict = Body(default={}), authorization: str = Header(default="")):
-    """Refresh eligibility and check for work (optionally short-polling with wait_seconds=0)."""
+    """Refresh eligibility and short-poll for work (requires wait_seconds=0 to avoid Cloud Run active billing)."""
     identity = _companion_identity(authorization)
     if not identity:
         return JSONResponse({"error": "Companion authentication failed."}, status_code=401)
-    raw_wait = body.get("wait_seconds", 25)
+    if "wait_seconds" not in body:
+        return JSONResponse(
+            {"error": "Server-side long-polling is disabled; upgrade your companion to send wait_seconds=0."},
+            status_code=426,
+        )
     try:
-        wait_seconds = max(0, min(float(raw_wait), 25))
+        wait_seconds = float(body.get("wait_seconds"))
     except (TypeError, ValueError):
-        wait_seconds = 25
-    if wait_seconds == int(wait_seconds):
-        wait_seconds = int(wait_seconds)
+        wait_seconds = -1.0
+    if wait_seconds != 0:
+        return JSONResponse(
+            {"error": "Server-side long-polling is disabled; send wait_seconds=0 and sleep client-side."},
+            status_code=426,
+        )
     try:
         _ask_companion.heartbeat(identity["user_id"], identity["worker_id"], body.get("models") or (),
                                  str(body.get("evidence") or ""), provider="chatgpt")
-        return {"job": _ask_companion.claim(identity["user_id"], identity["worker_id"], wait_seconds=wait_seconds)}
+        return {"job": _ask_companion.claim(identity["user_id"], identity["worker_id"], wait_seconds=0)}
     except CompanionError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
 

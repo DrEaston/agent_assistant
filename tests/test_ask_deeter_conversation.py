@@ -105,24 +105,17 @@ class AskDeeterConversationTests(unittest.TestCase):
         claimed = client.post("/ask/api/companion/claim", headers=headers)
         self.assertEqual(200, claimed.status_code, claimed.text)
         with mock.patch.object(routes._ask_companion, "claim", return_value=None) as wait_claim:
-            waited = client.post("/ask/api/companion/wait", headers=headers,
-                                 json={"models": ["gpt-test"], "evidence": "verified locally"})
+            omitted = client.post("/ask/api/companion/wait", headers=headers,
+                                  json={"models": ["gpt-test"], "evidence": "verified locally"})
             short = client.post("/ask/api/companion/wait", headers=headers,
                                 json={"models": ["gpt-test"], "evidence": "verified locally", "wait_seconds": 0})
-            clamped = client.post("/ask/api/companion/wait", headers=headers,
-                                  json={"models": ["gpt-test"], "evidence": "verified locally", "wait_seconds": 99})
-        self.assertEqual(200, waited.status_code, waited.text)
-        self.assertEqual({"job": None}, waited.json())
+            long_poll = client.post("/ask/api/companion/wait", headers=headers,
+                                    json={"models": ["gpt-test"], "evidence": "verified locally", "wait_seconds": 25})
+        self.assertEqual(426, omitted.status_code, omitted.text)
         self.assertEqual(200, short.status_code, short.text)
-        self.assertEqual(200, clamped.status_code, clamped.text)
-        self.assertEqual(
-            [
-                mock.call(self.users[0], mock.ANY, wait_seconds=25),
-                mock.call(self.users[0], mock.ANY, wait_seconds=0),
-                mock.call(self.users[0], mock.ANY, wait_seconds=25),
-            ],
-            wait_claim.call_args_list,
-        )
+        self.assertEqual({"job": None}, short.json())
+        self.assertEqual(426, long_poll.status_code, long_poll.text)
+        wait_claim.assert_called_once_with(self.users[0], mock.ANY, wait_seconds=0)
 
     def test_foreign_device_cannot_complete_another_users_job(self):
         client = TestClient(self.api.app, follow_redirects=False)

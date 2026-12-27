@@ -13,18 +13,21 @@ $iconPath = Join-Path $dieterDir "deeter_workers.ico"
 $workers = @(
     @{
         TaskName    = "Dieter Codex worker"
+        ScriptName  = "codex_build_worker.py"
         Label       = "Codex Build Worker"
         Description = "Runs Studio Codex builds from this PC"
         Required    = $true
     },
     @{
         TaskName    = "Dieter Ask companion"
+        ScriptName  = "ask_deeter_companion.py"
         Label       = "Ask Deeter Companion"
         Description = "Connects /ask to your ChatGPT subscription"
         Required    = $true
     },
     @{
         TaskName    = "Dieter Antigravity worker"
+        ScriptName  = "antigravity_build_worker.py"
         Label       = "Antigravity Worker"
         Description = "Runs Studio Antigravity builds (optional)"
         Required    = $false
@@ -92,19 +95,33 @@ function Start-WorkerTask([string]$taskName) {
     return $true
 }
 
+function Stop-WorkerProcesses([string]$taskName) {
+    $worker = $workers | Where-Object { $_.TaskName -eq $taskName } | Select-Object -First 1
+    if (-not $worker -or -not $worker.ScriptName) { return }
+    $scriptName = $worker.ScriptName
+    try {
+        Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -and $_.CommandLine.Contains($scriptName) -and $_.ProcessId -ne $PID } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    } catch {}
+}
+
 function Stop-WorkerTask([string]$taskName) {
     if ($null -ne $taskFolder) {
         try {
             $comTask = $taskFolder.GetTask($taskName)
             $comTask.Stop(0)
+            Stop-WorkerProcesses $taskName
             return $true
         } catch {
+            Stop-WorkerProcesses $taskName
             return $false
         }
     }
     $st = Get-WorkerState $taskName
     if (-not $st.Installed) { return $false }
     Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    Stop-WorkerProcesses $taskName
     return $true
 }
 

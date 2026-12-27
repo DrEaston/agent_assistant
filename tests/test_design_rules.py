@@ -165,5 +165,16 @@ class DesignRuleTests(unittest.TestCase):
         self.assertEqual([], problems)
 
 
+    def test_dark_theme_is_default_with_light_mode_toggle(self):
+        css = CSS.read_text(encoding="utf-8")
+        layout = (ROOT / "core" / "shell" / "layout.html").read_text(encoding="utf-8")
+        dock = (ROOT / "core" / "shell" / "dock.html").read_text(encoding="utf-8")
+        self.assertIn("color-scheme: dark;", css)
+        self.assertIn(':root[data-theme="light"]', css)
+        self.assertNotIn("@media (prefers-color-scheme: dark)", css)
+        self.assertIn('localStorage.getItem("dieter-theme")', layout)
+        self.assertIn('id="dock-theme"', dock)
+
+
 if __name__ == "__main__":
     unittest.main()
