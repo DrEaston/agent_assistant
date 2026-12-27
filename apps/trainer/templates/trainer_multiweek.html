@@ -11,7 +11,8 @@
     <h2>Detected from your COROS / FIT history</h2>
     <p>
       <strong>4-week avg:</strong> {{ anchors.trailing_4 or 0 }} mi/wk ·
-      <strong>12-week avg:</strong> {{ anchors.trailing_12 or 0 }} mi/wk
+      <strong>12-week avg:</strong> {{ anchors.trailing_12 or 0 }} mi/wk ·
+      <strong>Proven 3-week peak:</strong> {{ anchors.proven_peak or 0 }} mi/wk
       {% if anchors.threshold_pace %} · <strong>Threshold pace:</strong> {{ anchors.threshold_pace }}{% endif %}
       {% if anchors.ride_aerobic_minutes and anchors.ride_aerobic_minutes >= 60 %} · <strong>Cycling:</strong> ~{{ (anchors.ride_aerobic_minutes / 6) | round | int }} aerobic min/wk{% endif %}
     </p>
@@ -82,8 +83,8 @@
 
     {% if draft.macrocycle %}
     {% call ui.section("Macrocycle blueprint (" ~ (draft.macrocycle | length) ~ " weeks)") %}
-    <div class="card flush">
-      <table class="data-table">
+    <div class="card flush table-scroll">
+      <table class="data-table macrocycle-table sticky-first">
         <thead><tr><th>Wk</th><th>Week of</th><th>Phase</th><th>Type</th><th>Miles</th><th>Long</th><th>Threshold</th><th>Speed</th></tr></thead>
         <tbody>
           {% for row in draft.macrocycle %}
@@ -124,7 +125,13 @@
           {% endfor %}
         </details>
       </div>
-      <form method="post" action="/apps/trainer/plan/adjust" class="card stack"><input type="hidden" name="draft_json" value="{{ draft_json }}"><input type="hidden" name="week_index" value="{{ loop.index0 }}"><div class="cols"><div class="field"><label for="readiness-{{ loop.index0 }}">Feel / readiness</label><select id="readiness-{{ loop.index0 }}" name="readiness"><option value="fresh">Fresh / Ready</option><option value="tired">Tired / Heavy</option><option value="improving_niggle">Mild niggle (improving)</option><option value="pain_flare">Pain / Flare</option></select></div><div class="field"><label for="pain-{{ loop.index0 }}">Pain (0–10)</label><input id="pain-{{ loop.index0 }}" name="pain_rating" type="number" min="0" max="10" step="0.5"></div></div><label class="chip"><input type="checkbox" name="swap_impact" value="1"> Swap impact to cross-training/bike</label><button class="quiet" type="submit">Preview safe adjustment</button></form>
+      <form method="post" action="/apps/trainer/plan/adjust" class="card stack">
+        <input type="hidden" name="draft_json" value="{{ draft_json }}"><input type="hidden" name="week_index" value="{{ loop.index0 }}">
+        <div class="cols"><div class="field"><label for="readiness-{{ loop.index0 }}">Feel / readiness</label><select id="readiness-{{ loop.index0 }}" name="readiness"><option value="fresh">Fresh / Ready</option><option value="tired">Tired / Heavy</option><option value="improving_niggle">Mild niggle (improving)</option><option value="pain_flare">Pain / Flare</option></select></div><div class="field"><label for="pain-{{ loop.index0 }}">Pain (0–10)</label><input id="pain-{{ loop.index0 }}" name="pain_rating" type="number" min="0" max="10" step="0.5"></div></div>
+        <div class="cols"><div class="field"><label for="bike-offset-{{ loop.index0 }}">Bike load offset this week</label><select id="bike-offset-{{ loop.index0 }}" name="run_offset_pct"><option value="0">No run-mile offset</option><option value="10">10%</option><option value="15">15%</option><option value="20">20%</option><option value="25">25%</option><option value="30">30%</option><option value="40">40%</option></select></div><div class="field"><label for="bike-note-{{ loop.index0 }}">Bike note (optional)</label><input id="bike-note-{{ loop.index0 }}" name="bike_note" maxlength="160" placeholder="40 mi aerobic ride"></div></div>
+        <label class="chip"><input type="checkbox" name="bike_threshold" value="1"> Bike threshold done/planned; replace secondary run threshold</label>
+        <label class="chip"><input type="checkbox" name="swap_impact" value="1"> Swap impact to cross-training/bike</label><button class="quiet" type="submit">Preview safe adjustment</button>
+      </form>
       {% endcall %}
       {% if is_later %}</details>{% endif %}
     {% endfor %}

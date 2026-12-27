@@ -273,7 +273,37 @@ def schedule_workouts(sessions, workouts, *, race_date="", tuneup_dates=(), goal
     return sessions
 
 
-def adjust_week(week, readiness="fresh", pain=None, swap_impact=False):
+def apply_bike_offset(sessions, *, run_offset_pct=0, bike_threshold=False, bike_note=""):
+    """Return sessions with an explicit cycling tradeoff; completed runs are immutable."""
+    try:
+        pct = max(0.0, min(float(run_offset_pct or 0), 40.0))
+    except (TypeError, ValueError):
+        raise Invalid("Bike load offset must be between 0 and 40 percent.") from None
+    adjusted = [dict(session) for session in sessions]
+    note = " ".join(str(bike_note or "").split())[:160]
+    suffix = f" Bike load offset: -{pct:g}% remaining run volume."
+    if note:
+        suffix += f" {note}."
+    for session in adjusted:
+        if session.get("status") == "done":
+            continue
+        if pct and session.get("kind") in ("easy", "long") and session.get("miles"):
+            session["miles"] = max(2.0, round(float(session["miles"]) * (1 - pct / 100) * 2) / 2)
+            session["details"] = (str(session.get("details") or "").rstrip() + suffix)[:500]
+    if bike_threshold:
+        workouts = [s for s in adjusted if s.get("kind") == "workout"]
+        secondary = next((s for s in workouts[1:] if s.get("status") != "done"), None)
+        if secondary:
+            secondary["kind"] = "easy"
+            secondary["title"] = "Easy run + strides (bike threshold replacement)"
+            secondary["strides"] = max(int(secondary.get("strides") or 0), 4)
+            secondary["details"] = ((str(secondary.get("details") or "").rstrip() +
+                                     " Bike threshold replaces this secondary run workout; primary run quality stays.")[:500])
+    return adjusted
+
+
+def adjust_week(week, readiness="fresh", pain=None, swap_impact=False,
+                run_offset_pct=0, bike_threshold=False, bike_note=""):
     if readiness not in READINESS:
         raise Invalid("Choose a listed readiness state.")
     pain = pain_rating(pain)
@@ -293,10 +323,18 @@ def adjust_week(week, readiness="fresh", pain=None, swap_impact=False):
                                 if s.get("kind") == "workout" else s for s in adjusted.get("sessions", [])]
     if swap_impact:
         adjusted["workouts"] = [{**w, "details": "Bike/cross-train instead of impact. " + w["details"]} for w in adjusted["workouts"]]
+    adjusted["sessions"] = apply_bike_offset(adjusted.get("sessions", []), run_offset_pct=run_offset_pct,
+                                               bike_threshold=bike_threshold, bike_note=bike_note)
+    adjusted["bike_offset_pct"] = max(0.0, min(float(run_offset_pct or 0), 40.0))
+    adjusted["bike_threshold"] = bool(bike_threshold)
+    if adjusted.get("sessions"):
+        adjusted["target_miles"] = round(sum(float(s.get("miles") or 0) for s in adjusted["sessions"]
+                                             if s.get("kind") in plan.RUN_KINDS), 1)
     return adjusted
 
 
-def weekly_adaptation(*, completed_miles, planned_miles, current_target, review="", key_completed=False):
+def weekly_adaptation(*, completed_miles, planned_miles, current_target, review="", key_completed=False,
+                      ride_aerobic_minutes=0, ride_threshold_minutes=0):
     """Suggest next week's target; saving the check-in is the athlete's approval step."""
     try:
         completed = max(0.0, float(completed_miles or 0))
@@ -312,6 +350,11 @@ def weekly_adaptation(*, completed_miles, planned_miles, current_target, review=
     if recovery_concern:
         decision, suggested = "reduce", target * 0.90
         reason = "Your recovery note suggests backing off; review pain or illness with a professional when appropriate."
+    elif completion is not None and 0.70 <= completion < 0.90 and float(ride_aerobic_minutes or 0) >= 90:
+        decision, suggested = "maintain", target
+        reason = "Cycling supplied substantial aerobic volume, so hold run-impact progression steady rather than cutting the week."
+        if float(ride_threshold_minutes or 0) >= 15:
+            reason += " Bike threshold also counts toward this week's threshold budget."
     elif completion is not None and completion < 0.75:
         decision, suggested = "reduce", target * 0.90
         reason = "Less than three quarters of the planned mileage was completed, so the conservative option is a smaller week."
@@ -355,7 +398,7 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
           preserve_speed_reserve=False, symptom_status="", injury_summary="",
           ride_aerobic_minutes=0, ride_threshold_minutes=0,
           block="automatic", mode="self_coached", constraints="", weeks=4, settings=None, profile="general",
-          trailing_4=None, trailing_12=None, threshold_minutes=0, speed_points=0, safe_speed_limit=0,
+          trailing_4=None, trailing_12=None, proven_peak=None, threshold_minutes=0, speed_points=0, safe_speed_limit=0,
           near_sprint_limit=0, threshold_pace="", injury_trend="", sources=PERMITTED_SOURCES,
           athlete_profile="balanced", prerequisites=None):
     """Return a versioned macrocycle + weekly schedule draft. It never writes to the athlete's plan."""
@@ -432,13 +475,14 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
         notes.append(f"Full {total_weeks}-week macrocycle uses 3:1 build/deload mesocycles. Accept the first 4 rolling weeks and re-draft from live COROS/FIT data after each mesocycle, or accept the full block.")
 
     long_block = total_weeks > 4 or requested_peak is not None or bool(planned_down) or bool(tuneups)
+    proven = max(float(proven_peak or 0), float(trailing_12 or 0), baseline)
     if baseline > 0:
         if mild_niggle:
-            default_peak = min(baseline * 1.20, baseline + 10.0) if long_block else baseline * 1.06
-            safe_peak_cap = min(baseline * 1.25, baseline + 14.0)
+            default_peak = max(baseline * 1.20, proven) if long_block else baseline * 1.06
+            safe_peak_cap = max(baseline * 1.45, proven * 1.25)
         else:
-            default_peak = (min(baseline * 1.30, baseline + 18.0) if long_block else baseline * 1.10)
-            safe_peak_cap = min(baseline * 1.45, baseline + 25.0)
+            default_peak = min(max(baseline * 1.30, proven * 1.12), proven + 12.0) if long_block else baseline * 1.10
+            safe_peak_cap = max(baseline * 1.45, proven * 1.25)
         if requested_peak is not None:
             peak_ceiling = max(baseline, min(requested_peak, safe_peak_cap))
             if requested_peak > safe_peak_cap:
@@ -492,11 +536,16 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
         else:
             if index == 0:
                 target = prior_build
-            elif phase == "race_specific" and long_block:
+            elif phase == "race_specific" and long_block and prior_build >= proven:
                 # Stabilize volume during the final race-specific month while speed intensity climbs.
                 target = min(prior_build, peak_ceiling)
             else:
-                target = min(prior_build * step_mult, peak_ceiling)
+                if long_block and proven > baseline and prior_build < proven:
+                    step = min(max(prior_build * (.06 if mild_niggle else .10),
+                                   1.5 if mild_niggle else 2.5), 2.5 if mild_niggle else 4.0)
+                    target = min(prior_build + step, peak_ceiling)
+                else:
+                    target = min(prior_build * step_mult, peak_ceiling)
             prior_build = target
             week_type = "build"
         if is_goal_week and (conservative or baseline <= 0):
@@ -557,7 +606,7 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
         elif target > prior_target:
             pct = "3%" if mild_niggle else "5%"
             load_reason = f"Progresses one conservative step (+{pct}) inside the current 3:1 mesocycle; repeat or reduce if recovery worsens."
-        elif phase == "race_specific" and long_block:
+        elif phase == "race_specific" and long_block and prior_build >= proven:
             load_reason = "Holds volume steady near peak while shifting workload into race-specific speed and threshold maintenance."
         else:
             load_reason = "Holds the prior target because the history-based progression ceiling has been reached."
@@ -578,7 +627,7 @@ def draft(*, start, goal, race_date="", baseline_miles=0, baseline_override=None
         week_entry = {"week_number": index + 1, "start": week_iso, "target_miles": target, "long_run_miles": long_miles,
                       "week_type": week_type, "is_deload": is_deload, "event_note": event_note,
                       "sessions": sessions, "phase": phase, "weeks_to_race": weeks_to_race,
-                      "baseline_4": trailing_4, "baseline_12": trailing_12,
+                      "baseline_4": trailing_4, "baseline_12": trailing_12, "proven_peak": proven_peak,
                       "threshold_minutes": display_threshold,
                       "speed_points": round(speed_target, 1), "near_sprint_metres": round(sprint_target, 1),
                       "workouts": workouts, "load_reason": load_reason, "training_intent": intent,
@@ -617,12 +666,20 @@ def history_anchors(db, user_id, start, races=None):
     rows = conn.execute(
         f"SELECT started_at,distance_meters,workout_category FROM trainer_imported_workouts "
         f"WHERE user_id=? AND started_at>=? AND started_at<? AND {clause}",
-        (user_id, (start - timedelta(weeks=12)).isoformat(), start.isoformat(), *sources)).fetchall()
+        (user_id, (start - timedelta(weeks=16)).isoformat(), start.isoformat(), *sources)).fetchall()
     def miles(weeks):
         first = start - timedelta(weeks=weeks)
         return round(sum(float(r["distance_meters"] or 0) for r in rows
                          if str(r["started_at"])[:10] >= first.isoformat()
                          and str(r["workout_category"] or "").startswith("run")) / 1609.344 / weeks, 1)
+    weekly = []
+    for offset in range(16):
+        week_start = start - timedelta(weeks=offset + 1)
+        week_end = week_start + timedelta(days=7)
+        weekly.append(sum(float(r["distance_meters"] or 0) for r in rows
+                          if week_start.isoformat() <= str(r["started_at"])[:10] < week_end.isoformat()
+                          and str(r["workout_category"] or "").startswith("run")) / 1609.344)
+    proven_peak = max((sum(weekly[i:i + 3]) / 3 for i in range(len(weekly) - 2)), default=0)
     speed_week = speed.weekly(filtered, user_id, [start], races=races).get(start, {})
     stim = stimulus.stored_history(filtered, user_id, today=start - timedelta(days=1), races=races,
                                    windows=(42,))["history"]["windows"][42]
@@ -647,7 +704,7 @@ def history_anchors(db, user_id, start, races=None):
                                    latest_injury.get("symptom")) if x and x != "unknown")
         excerpt = " ".join(str(latest_injury.get("original_text") or "").split())[:90]
         injury_summary = f"{when}: {loc or 'symptom'} ({trend})" + (f' — "{excerpt}"' if excerpt else "")
-    return {"trailing_4": miles(4), "trailing_12": miles(12),
+    return {"trailing_4": miles(4), "trailing_12": miles(12), "proven_peak": round(proven_peak, 1),
             "threshold_minutes": run_stim.get("threshold_minutes") or 0,
             "ride_aerobic_minutes": ride_stim.get("aerobic_minutes") or 0,
             "ride_threshold_minutes": ride_stim.get("threshold_minutes") or 0,
@@ -657,6 +714,33 @@ def history_anchors(db, user_id, start, races=None):
             "threshold_pace": speed_week.get("cs_pace") or "",
             "injury_trend": trend, "injury_summary": injury_summary,
             "sources": list(PERMITTED_SOURCES)}
+
+
+def ride_week_evidence(db, user_id, start, races=None):
+    """Permitted ride distance and stimulus for one calendar week, for an optional suggestion."""
+    from . import source_policy, stimulus
+    start = plan.week_start(start)
+    end = start + timedelta(days=6)
+    filtered = source_policy.filtered_db(db, user_id, "ai")
+    conn = filtered.connect()
+    clause, sources = source_policy.sql_filter("ai")
+    rows = conn.execute(
+        f"SELECT distance_meters,workout_category,activity_type FROM trainer_imported_workouts "
+        f"WHERE user_id=? AND started_at>=? AND started_at<? AND {clause}",
+        (user_id, start.isoformat(), (end + timedelta(days=1)).isoformat(), *sources),
+    ).fetchall()
+    ride_miles = sum(float(r["distance_meters"] or 0) for r in rows
+                     if str(r["workout_category"] or "").startswith("ride")
+                     or str(r["activity_type"] or "").lower() in ("ride", "cycling")) / 1609.344
+    stored = stimulus.stored_history(filtered, user_id, today=end, races=races, windows=(7,))
+    ride = stored["history"]["windows"][7]["ride"]
+    aerobic = float(ride.get("aerobic_minutes") or 0)
+    threshold = float(ride.get("threshold_minutes") or 0)
+    substantial = aerobic >= 90 or ride_miles >= 25 or threshold >= 15
+    offset = 20 if aerobic >= 150 or ride_miles >= 40 else (15 if substantial else 0)
+    return {"ride_miles": round(ride_miles, 1), "ride_aerobic_minutes": round(aerobic, 1),
+            "ride_threshold_minutes": round(threshold, 1), "substantial": substantial,
+            "suggested_offset_pct": offset, "suggested_threshold": threshold >= 15}
 
 
 def serialize(draft_plan):
