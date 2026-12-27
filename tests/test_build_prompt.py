@@ -46,6 +46,8 @@ class BuildPromptTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/claude-chat.yml").read_text()
         self.assertIn("docs/build_prompt.md", workflow)
         self.assertNotIn("Never commit .dieter-chat.json", workflow)  # no second copy to drift
+        permissions = workflow.split("permissions:", 1)[1].split("jobs:", 1)[0]
+        self.assertNotIn("id-token:", permissions)
 
     def test_other_repo_prompt_matches_the_workflow_template(self):
         norm = lambda t: " ".join(t.split())
