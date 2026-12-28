@@ -1,0 +1,286 @@
+﻿<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiwi · Router comparison</title>
+<style>
+* {box-sizing:border-box}
+body {margin:auto; max-width:1180px; padding:4vw; background:#f5f6f0; color:#162f28; font:16px/1.5 system-ui}
+header,.controls,.filters {display:flex; flex-wrap:wrap; align-items:center; gap:1rem; justify-content:space-between}
+small,label,th {font-size:.85rem; font-weight:600; color:#486357}
+h1,h2,p {margin:.45rem 0}
+h1 {letter-spacing:-.04em}
+section {background:white; border:1px solid #dbe2db; border-radius:14px; padding:1.25rem; margin:1rem 0}
+button,select,::file-selector-button {font:inherit; padding:.55rem .8rem; border:1px solid #cbd8ce; background:white; color:inherit; border-radius:8px; cursor:pointer}
+input[type=file],select {display:block; max-width:100%; margin-top:.25rem}
+button.primary {background:#17624a; color:white}
+button:disabled {opacity:.5; cursor:default}
+label {max-width:100%}
+table {width:100%; text-align:left; border-collapse:collapse; font-variant-numeric:tabular-nums}
+td,th {padding:.8rem .4rem; border-bottom:1px solid #e4ebe5; vertical-align:top; overflow-wrap:anywhere}
+.scroll {overflow:auto}
+table {min-width:560px}
+th:first-child {width:29%}
+#notice,.miss {color:#973b16}
+.hit {color:#126449}
+#notice {white-space:pre-line}
+#rows td:first-child {white-space:pre-wrap}
+input[type=checkbox] {accent-color:#17624a; width:18px; height:18px; vertical-align:middle}
+</style>
+<main>
+<header><div><small>KIWI &nbsp; / &nbsp; OFFLINE EVALUATION</small>
+<h1>Compare tool routers</h1></div><button id="demo">Try synthetic demo</button></header>
+<p>Choose two prediction files. Everything stays in this tab until you export.</p>
+<section>
+<div class="controls">
+<label>A · Baseline<input type="file" accept=".json" id="a"></label>
+<label>B · Candidate<input type="file" accept=".json" id="b"></label>
+</div>
+<p role="alert" id="notice"></p>
+</section>
+<div hidden id="results">
+<section>
+<h2 id="summary"></h2>
+<div class="scroll"><table>
+<thead><tr><th>Paired metric</th><th id="left"></th><th id="right"></th><th>B − A</th></tr></thead>
+<tbody id="scores"></tbody></table></div>
+<p><small>Scores cover all pairs. Abstention means choosing clarify first. Changes are in percentage points.</small></p>
+</section>
+<section>
+<h2>Inspect predictions</h2>
+<div class="filters">
+<label>Show<select id="mode">
+<option value="errors">Errors in either model</option>
+<option value="diff">First choices disagree</option>
+<option value="ask">Should ask first</option>
+<option value="all">All pairs</option>
+</select></label>
+<label>App<select id="app"></select></label>
+<label>Expected tool<select id="tool"></select></label>
+<button class="primary" id="save" disabled>Export selected errors</button>
+</div>
+<p id="count" aria-live="polite"></p>
+<div class="scroll"><table>
+<thead><tr><th>Prompt / ID</th><th>Expected</th><th>A · Ranked</th><th>B · Ranked</th></tr></thead>
+<tbody id="rows"></tbody></table></div>
+<div class="controls"><button id="prev">Previous</button><button id="next">Next</button></div>
+</section>
+</div>
+</main>
+<script>
+"use strict";
+function nameOK(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function indexFile(file, side) {
+  if (!nameOK(file?.eval_id) || !nameOK(file.model) || !Array.isArray(file.rows) || !file.rows.length)
+    throw Error(side + ": supply eval_id, model and a nonempty rows array.");
+  const index = new Map();
+  file.rows.forEach((row, i) => {
+    const where = side + " row " + (i + 1);
+    if (!nameOK(row?.id) && !Number.isSafeInteger(row?.id)) throw Error(where + ": missing or invalid ID.");
+    if (index.has(row.id)) throw Error(where + ": duplicate ID " + row.id);
+    if (![row.app, row.prompt, row.expected].every(nameOK) ||
+        !Array.isArray(row.ranked) || !row.ranked.length || !row.ranked.every(nameOK))
+      throw Error(where + ": check app, prompt, expected and ranked tool names.");
+    const {id, app, prompt, expected, ranked, optional_args_ok} = row;
+    index.set(id, {id, app, prompt, expected, ranked,
+      args: typeof optional_args_ok === "boolean" ? optional_args_ok : null});
+  });
+  return index;
+}
+
+function compare(a, b) {
+  const left = indexFile(a, "A"), right = indexFile(b, "B");
+  if (a.eval_id !== b.eval_id) throw Error("Different evaluation IDs. Choose the same evaluation set.");
+  for (const id of right.keys()) if (!left.has(id)) throw Error("Missing ID in A: " + id);
+  const pairs = [];
+  for (const [id, x] of left) {
+    const y = right.get(id);
+    if (!y) throw Error("Missing ID in B: " + id);
+    if (x.app !== y.app || x.prompt !== y.prompt || x.expected !== y.expected)
+      throw Error("App, prompt or expected tool differs for ID " + id);
+    pairs.push({id, app:x.app, prompt:x.prompt, expected:x.expected, a:x, b:y});
+  }
+  return pairs;
+}
+
+const exact = row => row.ranked[0] === row.expected;
+const metrics = [
+  ["Exact tool", exact],
+  ["Top-3 recall", row => row.ranked.slice(0, 3).includes(row.expected)],
+  ["Abstention", row => row.ranked[0] === "clarify"],
+  ["Arguments passed", row => row.args === true]
+];
+
+function score(pairs, test) {
+  const hits = side => pairs.filter(pair => test(pair[side])).length;
+  const a = hits("a"), b = hits("b");
+  return [a, b, 100 * (b - a) / pairs.length];
+}
+
+function errorPair(pair) {
+  return [pair.a, pair.b].some(row => !exact(row) || row.args === false);
+}
+
+function matches(pair, mode, app, tool) {
+  if ((app && pair.app !== app) || (tool && pair.expected !== tool)) return false;
+  if (mode === "diff") return pair.a.ranked[0] !== pair.b.ranked[0];
+  if (mode === "ask") return pair.expected === "clarify" && (!exact(pair.a) || !exact(pair.b));
+  return mode === "all" || errorPair(pair);
+}
+
+function selectedErrors(pairs, selected) {
+  return pairs.filter(pair => selected.has(pair.id) && errorPair(pair)).map(pair => {
+    const prediction = row => ({ranked:row.ranked, optional_args_ok:row.args});
+    const {id, app, prompt, expected} = pair;
+    return {id, app, prompt, expected, a:prediction(pair.a), b:prediction(pair.b)};
+  });
+}
+</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const selected = new Set();
+let pairs = [], page = 0, revision = 0, metadata;
+const size = 50;
+
+function cell(row, text) {
+  const td = row.insertCell();
+  td.textContent = text;
+  return td;
+}
+
+function options(id, key, title) {
+  const values = new Set(pairs.map(pair => pair[key]));
+  $(id).replaceChildren(new Option(title, ""));
+  for (const value of [...values].sort()) $(id).add(new Option(value, value));
+}
+
+function selection() {
+  $("save").disabled = !selected.size;
+  $("save").textContent = "Export selected errors (" + selected.size + ")";
+}
+
+function draw() {
+  const filtered = pairs.filter(p => matches(p, $("mode").value, $("app").value, $("tool").value));
+  const start = page * size, end = Math.min(start + size, filtered.length);
+  $("prev").disabled = !page;
+  $("next").disabled = end === filtered.length;
+  $("count").textContent = filtered.length ? (start + 1) + "–" + end + " of " + filtered.length +
+    " · Selections carry across filters." : "No matching predictions.";
+  $("rows").replaceChildren();
+  for (const pair of filtered.slice(start, end)) {
+    const row = $("rows").insertRow();
+    const prompt = cell(row, pair.prompt + "\n");
+    const label = document.createElement("label");
+    if (errorPair(pair)) {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = selected.has(pair.id);
+      box.onchange = () => {
+        if (box.checked) selected.add(pair.id);
+        else selected.delete(pair.id);
+        selection();
+      };
+      label.append(box);
+    }
+    label.append(pair.app + " · " + pair.id);
+    prompt.append(label);
+    cell(row, pair.expected);
+    for (const prediction of [pair.a, pair.b]) {
+      const td = cell(row, prediction.ranked.join(" → "));
+      td.className = exact(prediction) ? "hit" : "miss";
+      td.append(document.createElement("br"), exact(prediction) ? "Correct" : "Wrong",
+        " · Args " + (prediction.args === null ? "missing" : prediction.args ? "passed" : "failed"));
+    }
+  }
+  selection();
+}
+
+function display(a, b) {
+  pairs = compare(a, b);
+  metadata = {eval_id:a.eval_id, models:{a:a.model, b:b.model}};
+  const n = pairs.length;
+  $("summary").textContent = a.eval_id + " · " + n + " paired prompts";
+  $("left").textContent = "A · " + a.model;
+  $("right").textContent = "B · " + b.model;
+  $("scores").replaceChildren();
+  const rate = hits => (100 * hits / n).toFixed(1) + "% (" + hits + "/" + n + ")";
+  for (const [label, test] of metrics) {
+    const row = $("scores").insertRow();
+    const [x, y, change] = score(pairs, test);
+    for (const value of [label, rate(x), rate(y), (change > 0 ? "+" : "") + change.toFixed(1) + " pp"])
+      cell(row, value);
+  }
+  const missing = side => pairs.filter(p => p[side].args === null).length;
+  $("notice").textContent = missing("a") || missing("b") ?
+    "Missing argument metrics: A " + missing("a") + ", B " + missing("b") + ". Only explicit passes count." : "";
+  options("app", "app", "All apps");
+  options("tool", "expected", "All tools");
+  $("mode").value = "errors";
+  page = 0;
+  draw();
+  $("results").hidden = false;
+}
+
+function reset() {
+  $("results").hidden = true;
+  $("notice").textContent = "";
+  selected.clear();
+  pairs = [];
+  return ++revision;
+}
+
+async function loadFiles() {
+  const current = reset();
+  const a = $("a").files[0], b = $("b").files[0];
+  if (!a || !b) return;
+  $("notice").textContent = "Reading files…";
+  try {
+    const files = await Promise.all([a, b].map(async file => JSON.parse(await file.text())));
+    if (current === revision) display(...files);
+  } catch (error) {
+    if (current === revision)
+      $("notice").textContent = error instanceof SyntaxError ? "Invalid JSON. Check both files." : error.message;
+  }
+}
+
+$("a").onchange = $("b").onchange = loadFiles;
+for (const id of ["mode", "app", "tool"]) $(id).onchange = () => { page = 0; draw(); };
+$("prev").onclick = () => { page--; draw(); };
+$("next").onclick = () => { page++; draw(); };
+$("save").onclick = () => {
+  const data = {...metadata, rows:selectedErrors(pairs, selected)};
+  const link = document.createElement("a");
+  link.download = "kiwi-errors.json";
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type:"application/json"}));
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+};
+
+function demoFiles() {
+  const examples = [
+    ["Notes", "Find my draft", "search", ["open", "search"], ["search"]],
+    ["Notes", "Change that one", "clarify", ["clarify"], ["edit", "clarify"]],
+    ["Tasks", "Show pending tasks", "list", ["add"], ["list"]],
+    ["Tasks", "Remind me later", "clarify", ["add"], ["add", "clarify"]]
+  ];
+  return ["Baseline", "Candidate"].map((model, side) => ({
+    eval_id:"synthetic-01", model,
+    rows: examples.map(([app, prompt, expected, a, b], i) => ({
+      id:i + 1, app, prompt, expected, ranked:side ? b : a,
+      optional_args_ok:i === 3 ? undefined : (side ? b : a)[0] === expected
+    }))
+  }));
+}
+
+$("demo").onclick = () => {
+  reset();
+  $("a").value = $("b").value = "";
+  display(...demoFiles());
+};
+</script>
+</html>
