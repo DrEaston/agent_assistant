@@ -121,6 +121,9 @@ def github_evidence(kind, value, number=None, request=_request):
     try:
         if kind == "merge":
             repo = REPO if value == "dieter" else value.removeprefix("github:")
+            if value.startswith("local:"):
+                # Local projects use the same owner and repository name as the build worker.
+                repo = REPO.split("/")[0] + "/" + value.removeprefix("local:")
             if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or ".." in repo:
                 return False
             return _state(number, repo, request) == "merged"

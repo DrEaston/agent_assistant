@@ -75,10 +75,10 @@ class SettledTests(unittest.TestCase):
     def test_project_sources(self):
         self.conn.executescript(board.SCHEMA + repos.SCHEMA)
         self.conn.execute("INSERT INTO assistant_board(user_id,project_id,waiting_on,waiting_note) "
-                          "VALUES(1,1,'you','Review and merge PR #2')")
+                          "VALUES(1,1,'you','Review and merge PR #2 if satisfied.')")
         self.conn.execute("INSERT INTO assistant_project_home VALUES(1,1,'github:example/project')")
         self.conn.execute("INSERT INTO recommended_actions(project_id,action,status) VALUES(1,'Finish task','done')")
-        for text in ("Finish task", "Review and merge PR #2", "Pending"):
+        for text in ("Finish task", "Review and merge PR #2 if satisfied.", "Pending"):
             digest = hashlib.sha1(text.encode()).hexdigest()[:10]
             self.notify.post(1, "assistant", "project-action:1:" + digest, text, kind="project-action")
         self.notify.post(1, "assistant", "ask:1:1234567890", "question", kind="question")
@@ -89,6 +89,15 @@ class SettledTests(unittest.TestCase):
         self.conn.execute("UPDATE assistant_board SET waiting_on='claude', updated_at=?", (time.time(),))
         self.assertEqual(1, self.notify.reconcile_open())
         self.assertEqual(["Pending"], [r["title"] for r in self.notify.posted(1)])
+
+    def test_local_project_uses_project_repo_and_requires_merged(self):
+        request = Mock()
+        request.return_value.status_code = 200
+        request.return_value.json.return_value = {"state": "closed", "merged": False}
+        self.assertFalse(merges.github_evidence("merge", "local:sample", 7, request))
+        request.assert_called_once_with("GET", "/pulls/7", repo=merges.REPO.split("/")[0] + "/sample")
+        request.return_value.json.return_value["merged"] = True
+        self.assertTrue(merges.github_evidence("merge", "local:sample", 7, request))
 
     def test_main_failure_needs_later_success(self):
         self.notify.post(1, "studio", "main-test-failure:abc", "failure", kind="build-failure")

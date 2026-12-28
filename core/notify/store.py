@@ -362,11 +362,12 @@ class NotifyStore:
         if not matches(note):
             # A later board update can replace the handoff. Verify the original title against its key.
             note = row["title"].partition(": ")[2]
-        pr = re.fullmatch(r"(?:review (?:and|&) )?merge (?:PR|pull request) #(\d+)[.!]?", note, re.I)
+        pr = re.fullmatch(r"(?:(?:review (?:and|&) )?merge (?:PR|pull request) #(\d+)"
+                          r"|review (?:PR|pull request) #(\d+) (?:and|&) merge)(?: if satisfied)?[.!]?", note, re.I)
         if github and matches(note) and pr and "assistant_project_home" in tables:
             home = conn.execute("SELECT lives_in FROM assistant_project_home WHERE user_id=? AND project_id=?",
                                 (user, project)).fetchone()
-            if home and github("merge", home[0], int(pr[1])):
+            if home and github("merge", home[0], int(pr[1] or pr[2])):
                 return "Project pull request merged"
         return ""
 
