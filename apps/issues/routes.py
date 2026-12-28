@@ -983,6 +983,23 @@ def studio_lane_pause(request: Request, runner: str = Form(...), action: str = F
     return RedirectResponse(url=NOW, status_code=303)
 
 
+@router.post(NOW + "/laptop-job")
+def studio_laptop_job(request: Request, action: str = Form("take")):
+    """Take one job: the laptop checks the queue once, then goes back to standby (Studio #394)."""
+    admin(request)
+    from core.chat import machine_lanes
+    from core.chat import routes as chat_routes
+    builds = chat_routes.builds()
+    user = _user_id()
+    if action == "cancel":
+        machine_lanes.cancel(builds, user)
+    else:
+        ok, message = machine_lanes.take_one(builds, user)
+        if not ok:
+            raise HTTPException(status_code=409, detail=message)
+    return RedirectResponse(url=NOW, status_code=303)
+
+
 def _machine_lanes(builds, user):
     try:
         from core.chat import machine_lanes

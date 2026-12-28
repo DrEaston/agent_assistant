@@ -42,6 +42,10 @@ def assignments(raw=None):
     return out
 
 
+def setting_permit(builds, user_id, now):
+    return current_permit(builds, user_id, now) is not None
+
+
 def _age(seen, now):
     return max(0, int(now - seen)) if seen else None
 
@@ -101,7 +105,16 @@ def snapshot(builds, user_id, now=None, raw_assignments=None):
                 busy += 1
                 continue
             if role == "laptop":
-                lane.update(status=STANDBY, reason="Waiting for you to tap Take one job.")
+                if setting_permit(builds, user_id, now):
+                    if at and now - at <= STALE_AFTER:
+                        lane.update(status=READY, reason="Will check once for a job, then go back to standby.")
+                        available += 1
+                    else:
+                        lane.update(status=OFFLINE, reason="Requested, but the laptop isn't checking in.")
+                else:
+                    last = {"empty": " Last time nothing was ready.", "expired": " The last request ran out of time.",
+                            "taken": ""}.get(last_result(builds, user_id), "")
+                    lane.update(status=STANDBY, reason="Waiting for you to tap Take one job." + last)
                 continue
             if slot > min(setting, 2):
                 lane.update(status=DISABLED, reason="Switched off by the slots setting.")
@@ -129,4 +142,101 @@ def snapshot(builds, user_id, now=None, raw_assignments=None):
                          "build_id": job["id"] if job else None})
     services = [{"name": f"{roles[r + '_name']} · {n}", "status": "Not reported here"} for r, n in OTHER_SERVICES]
     return {"computers": computers, "unmapped": unmapped, "services": services,
-            "available": available, "busy": busy}
+            "available": available, "busy": busy, "laptop_pending": setting_permit(builds, user_id, now)}
+
+
+# --- Take one job (laptop overflow) -----------------------------------------------------------------------
+# The laptop is never a general polling worker. A tap on Take one job writes one short-lived permit; the laptop's
+# next check-in may use it exactly once (check the queue once, reserve at most one eligible build), after which the
+# laptop is back on standby. Everything else (eligibility, ordering, file claims, quota, pauses) is the normal
+# check-in path in core/chat/builds.py. Nothing here changes slots, credentials or routing.
+PERMIT_SECONDS = 600
+
+
+def is_laptop_worker(machine):
+    host = assignments()["laptop"]
+    return bool(host) and machine == host
+
+
+def _laptop_active(builds, user_id, host):
+    from core.chat.builds import slot_identity
+    rows = builds._conn().execute(
+        "SELECT claimed_by_worker FROM dieter_chat_builds WHERE user_id = ? AND status IN ('starting', 'working') "
+        "AND claimed_by_worker != ''", (user_id,)).fetchall()
+    return sum(1 for r in rows if slot_identity(r["claimed_by_worker"])[0] == host)
+
+
+def _expire(builds, now):
+    builds._conn().execute(
+        "UPDATE dieter_laptop_permits SET status = 'expired', ended_at = ? WHERE status = 'pending' AND expires_at <= ?",
+        (now, now))
+
+
+def current_permit(builds, user_id, now=None):
+    now = float(now or time.time())
+    with builds._reservation_lock:
+        _expire(builds, now)
+        row = builds._conn().execute(
+            "SELECT * FROM dieter_laptop_permits WHERE user_id = ? AND status = 'pending'", (user_id,)).fetchone()
+        builds.db._commit()
+        return dict(row) if row else None
+
+
+def last_result(builds, user_id):
+    row = builds._conn().execute(
+        "SELECT status FROM dieter_laptop_permits WHERE user_id = ? AND status != 'pending' ORDER BY id DESC LIMIT 1",
+        (user_id,)).fetchone()
+    return row["status"] if row else ""
+
+
+def take_one(builds, user_id, now=None, raw_assignments=None):
+    """Owner action. Returns (ok, message). Rejects a second tap while one is pending or the laptop is busy."""
+    now = float(now or time.time())
+    host = assignments(raw_assignments)["laptop"]
+    if not host:
+        return False, "The laptop has not been assigned yet."
+    with builds._reservation_lock:
+        if current_permit(builds, user_id, now):
+            return False, "A request is already waiting for the laptop."
+        if _laptop_active(builds, user_id, host):
+            return False, "The laptop is already working on a job."
+        builds._conn().execute(
+            "INSERT INTO dieter_laptop_permits (user_id, created_at, expires_at) VALUES (?, ?, ?)",
+            (user_id, now, now + PERMIT_SECONDS))
+        builds.db._commit()
+    return True, "The laptop will check once for a job, then go back to standby."
+
+
+def cancel(builds, user_id, now=None):
+    now = float(now or time.time())
+    with builds._reservation_lock:
+        n = builds._conn().execute(
+            "UPDATE dieter_laptop_permits SET status = 'cancelled', ended_at = ? WHERE user_id = ? AND status = 'pending'",
+            (now, user_id)).rowcount
+        builds.db._commit()
+    return bool(n)
+
+
+def consume_permit(builds, machine, now=None):
+    """Called from a laptop check-in. Atomically spends the one pending permit (None when there is none, it has
+    expired, the laptop already holds a job, or another check-in spent it first). Spending it ends the request
+    whether or not a job is found, so a second check-in cannot reuse it."""
+    now = float(now or time.time())
+    with builds._reservation_lock:
+        _expire(builds, now)
+        row = builds._conn().execute(
+            "SELECT * FROM dieter_laptop_permits WHERE status = 'pending' ORDER BY id LIMIT 1").fetchone()
+        if not row or _laptop_active(builds, row["user_id"], machine):
+            builds.db._commit()
+            return None
+        n = builds._conn().execute(
+            "UPDATE dieter_laptop_permits SET status = 'empty', ended_at = ? WHERE id = ? AND status = 'pending'",
+            (now, row["id"])).rowcount
+        builds.db._commit()
+        return dict(row) if n == 1 else None
+
+
+def record_permit_build(builds, permit_id, build_id):
+    builds._conn().execute(
+        "UPDATE dieter_laptop_permits SET status = 'taken', build_id = ? WHERE id = ?", (int(build_id), int(permit_id)))
+    builds.db._commit()

@@ -96,3 +96,73 @@ class MachineLaneTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TakeOneJobTests(MachineLaneTests):
+    """Laptop overflow: one tap, one check, at most one job, then standby (Studio #394)."""
+
+    def setUp(self):
+        super().setUp()
+        import os
+        from unittest import mock
+        patcher = mock.patch.dict(os.environ, {"DIETER_MACHINE_LANES": ROLES, "DIETER_GITHUB_TOKEN": "gh",
+                                                  "DIETER_BUILD_TOKEN": "secret"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _caps(self, worker):
+        return {"worker_id": worker, "on_pc": True, "dieter_repo": True, "attempts": True}
+
+    def test_laptop_does_not_pick_up_without_a_tap(self):
+        self.assertIsNone(self.builds.codex_checkin(self._caps("pc-b/slot-1")))
+
+    def test_one_pending_request_and_cancel(self):
+        ok, _ = machine_lanes.take_one(self.builds, 1)
+        self.assertTrue(ok)
+        self.assertFalse(machine_lanes.take_one(self.builds, 1)[0])
+        data, lanes = self._lanes()
+        self.assertEqual(lanes["Laptop · Overflow 1"]["status"], "offline")  # no check-in yet
+        self.assertTrue(data["laptop_pending"])
+        self.assertTrue(machine_lanes.cancel(self.builds, 1))
+        self.assertIsNone(machine_lanes.consume_permit(self.builds, "pc-b"))
+
+    def test_permit_is_spent_by_one_checkin_even_with_nothing_queued(self):
+        machine_lanes.take_one(self.builds, 1)
+        self.assertIsNone(self.builds.codex_checkin(self._caps("pc-b/slot-1")))
+        self.assertIsNone(machine_lanes.consume_permit(self.builds, "pc-b"))
+        self.assertEqual(machine_lanes.last_result(self.builds, 1), "empty")
+        _, lanes = self._lanes()
+        self.assertEqual(lanes["Laptop · Overflow 1"]["status"], "standby")
+
+    def test_permit_expires(self):
+        machine_lanes.take_one(self.builds, 1, now=time.time() - machine_lanes.PERMIT_SECONDS - 5)
+        self.assertIsNone(machine_lanes.consume_permit(self.builds, "pc-b"))
+        self.assertEqual(machine_lanes.last_result(self.builds, 1), "expired")
+
+    def test_no_tap_while_laptop_is_busy(self):
+        self.builds._conn().execute(
+            "INSERT INTO dieter_chat_builds (user_id, chat_id, status, model, claimed_by_worker, request, created_at, "
+            "updated_at) VALUES (1, 1, 'working', 'codex', 'pc-b/slot-1', 'x', ?, ?)", (time.time(), time.time()))
+        self.db._commit()
+        ok, _ = machine_lanes.take_one(self.builds, 1)
+        self.assertFalse(ok)
+
+    def test_unassigned_laptop_cannot_be_tapped(self):
+        self.assertFalse(machine_lanes.take_one(self.builds, 1, raw_assignments="")[0])
+
+    def test_primary_workers_ignore_permits(self):
+        machine_lanes.take_one(self.builds, 1)
+        self.builds.codex_checkin(self._caps("pc-a/slot-1"))
+        self.assertIsNotNone(machine_lanes.current_permit(self.builds, 1))
+
+    def test_one_tap_takes_at_most_one_job_and_is_not_rearmed(self):
+        self.builds.pause_for_limit(1, time.time() + 7200)  # Claude paused, so queued work goes to Codex
+        first = self.builds.start(self.chats.create("a")["id"], "work")["id"]
+        second = self.builds.start(self.chats.create("b")["id"], "work")["id"]
+        machine_lanes.take_one(self.builds, 1)
+        self.assertEqual(self.builds.codex_checkin(self._caps("pc-b/slot-1")), first)
+        self.assertEqual(machine_lanes.last_result(self.builds, 1), "taken")
+        self.assertIsNone(self.builds.codex_checkin(self._caps("pc-b/slot-1")))  # no second job
+        self.builds.update(first, reply="Done.")  # finishing does not rearm it
+        self.assertIsNone(self.builds.codex_checkin(self._caps("pc-b/slot-1")))
+        self.assertEqual(self.builds._row(second)["status"], "queued")
