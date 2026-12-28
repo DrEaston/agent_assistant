@@ -47,7 +47,7 @@ class BuildPromptTests(unittest.TestCase):
         self.assertIn("docs/build_prompt.md", workflow)
         self.assertNotIn("Never commit .dieter-chat.json", workflow)  # no second copy to drift
         permissions = workflow.split("permissions:", 1)[1].split("jobs:", 1)[0]
-        self.assertNotIn("id-token:", permissions)
+        self.assertIn("  id-token: write", permissions.splitlines())
 
     def test_other_repo_prompt_matches_the_workflow_template(self):
         norm = lambda t: " ".join(t.split())

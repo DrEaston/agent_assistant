@@ -180,6 +180,12 @@ def read_limit():
     """Did a failed run stop because the plan's usage limit was reached? Reads the action's output file."""
     if os.environ.get("CLAUDE_OUTCOME") == "success":
         return False, None
+    path = os.path.join(os.environ.get("RUNNER_TEMP", ""), "claude-execution-output.json")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return limit_info(f.read())
+    except OSError:
+        return False, None
 
 
 def report_claude_token_availability(post=dieter):
@@ -199,12 +205,6 @@ def report_claude_token_availability(post=dieter):
         return True
     except Exception:
         return False
-    path = os.path.join(os.environ.get("RUNNER_TEMP", ""), "claude-execution-output.json")
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return limit_info(f.read())
-    except OSError:
-        return False, None
 
 
 def model_from_execution_file(path):

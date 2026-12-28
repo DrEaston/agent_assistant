@@ -23,6 +23,7 @@ permissions:
   issues: write
   actions: write
   checks: read
+  id-token: write
 
 jobs:
   build:
