@@ -21,6 +21,35 @@ class Done:
         self.returncode, self.stdout, self.stderr = code, out, ""
 
 
+class AcademyWorkerTests(unittest.TestCase):
+    def test_only_direct_quest_tools_preapproved_in_both_launch_modes(self):
+        env = {"GITHUB_REPOSITORY": worker.REPO, "DIETER_DEVICE_TOKEN": "fake-secret"}
+        names = ["academy_campaign_read", "academy_quest_review_queue",
+                 "academy_quest_review", "academy_quest_propose"]
+        expected = {"url": "https://askdieter.ai/mcp", "bearer_token_env_var": "DIETER_DEVICE_TOKEN",
+                    "enabled_tools": names, **{f"tools.{name}.approval_mode": "approve" for name in names}}
+        with mock.patch.object(worker, "codex_exe", return_value="codex"), \
+                mock.patch.object(worker.subprocess, "Popen", side_effect=OSError("stop")) as launch:
+            batch = worker.codex_command(".", env)
+            with self.assertRaisesRegex(OSError, "stop"):
+                worker.run_interactive(1, "token", ".", env, "prompt", 30)
+        for command in (batch, launch.call_args.args[0]):
+            self.assertNotIn("fake-secret", str(command))
+            settings = {}
+            for i, arg in enumerate(command):
+                if arg == "-c" and command[i + 1] != "sandbox_workspace_write.network_access=true":
+                    key, value = command[i + 1].split("=", 1)
+                    self.assertTrue(key.startswith("mcp_servers.dieter_academy."))
+                    settings[key.removeprefix("mcp_servers.dieter_academy.")] = json.loads(value)
+            self.assertEqual(settings, expected)
+
+    def test_no_academy_overrides_without_device_or_in_other_checkouts(self):
+        self.assertEqual(worker.academy_options({"GITHUB_REPOSITORY": worker.REPO}), [])
+        for repo in ({"GITHUB_REPOSITORY": "example/other"},
+                     {"GITHUB_REPOSITORY": worker.REPO, "DIETER_LOCAL_REPO": "local"}):
+            self.assertEqual(worker.academy_options(dict(repo, DIETER_DEVICE_TOKEN="fake")), [])
+
+
 class GpuTests(unittest.TestCase):
     def setUp(self):
         worker._probe_nvidia.cache_clear()
