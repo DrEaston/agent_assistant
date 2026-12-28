@@ -24,7 +24,7 @@
     <label>Provider
       <select id="ask-provider">
         <option value="">Choose a provider</option>
-        {% for provider in providers %}<option value="{{ provider.id }}"{% if selected and selected.provider == provider.id %} selected{% endif %}>{{ provider.label }}{% if not provider.available %} — unavailable{% endif %}</option>{% endfor %}
+        {% for provider in providers %}<option value="{{ provider.id }}"{% if selected and selected.provider == provider.id %} selected{% endif %}>{{ provider.label }}{% if provider.status == "busy" %} — busy{% elif provider.status == "online" %} — online{% elif provider.status == "offline" %} — offline{% elif not provider.available %} — unavailable{% endif %}</option>{% endfor %}
       </select>
     </label>
     <label>Model
