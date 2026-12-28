@@ -280,3 +280,43 @@ class OtherRepoBuildTests(_Base):
         with mock.patch.object(other_repos, "installed", return_value=True):
             self.assertEqual([p["id"] for p in project_builds.idle_projects(board)], [1])
             self.assertEqual(project_builds.idle_projects(board)[0]["repo"], "Owner/some-repo")
+
+
+class ManualStartNowTests(_Base):
+    """Studio #404: the project page's one-shot Start now for a private local-repo project."""
+
+    def _repo_store(self):
+        from apps.assistant import repos
+
+        return next(getattr(repos, n)(self.db) for n in dir(repos)
+                    if n[0].isupper() and hasattr(getattr(repos, n), "set_lives_in"))
+
+    def test_local_project_starts_once_and_routes_to_the_repo(self):
+        pid = self.projects[0]
+        self._repo_store().set_lives_in(pid, "local:dieter-research")
+        self.db.add_recommended_action(pid, "Prepare the synthetic examples")
+        self.board.set_waiting(pid, "nobody", "ready")
+        state = project_builds.manual_start_state(self.board, self.builds, pid)
+        self.assertTrue(state["can"], state)
+        first = project_builds.start_now(self.board, self.builds, pid)
+        self.assertTrue(first["started"], first)
+        build = self.builds.project_open_build(pid)
+        self.assertEqual(build["status"], "queued")  # no worker advertises the repo yet: truthfully queued
+        self.assertEqual(self.builds._row(build["id"])["repo"], "")
+        second = project_builds.start_now(self.board, self.builds, pid)
+        self.assertFalse(second["started"])
+        self.assertIn("Waiting", second["say"])
+        rows = self.builds._conn().execute(
+            "SELECT COUNT(*) FROM dieter_chat_builds WHERE project_id=?", (pid,)).fetchone()[0]
+        self.assertEqual(rows, 1)
+
+    def test_a_dieter_project_with_no_repo_is_not_startable_by_hand(self):
+        state = project_builds.manual_start_state(self.board, self.builds, self.projects[1])
+        self.assertFalse(state["can"])
+        self.assertIsNone(state["build"])
+
+    def test_unlisted_local_repo_is_refused(self):
+        pid = self.projects[2]
+        self._repo_store().set_lives_in(pid, "local:somewhere-else")
+        self.db.add_recommended_action(pid, "Do a thing")
+        self.assertFalse(project_builds.manual_start_state(self.board, self.builds, pid)["can"])

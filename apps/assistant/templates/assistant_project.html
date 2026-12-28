@@ -36,6 +36,17 @@
   </div>
   {% endif %}
 
+  {% if start %}
+  <div class="card row spread" aria-label="Start now">
+    {% if start.can %}
+    <span class="grow small muted">Starts this project's next action once, on a computer that can work in its repository.</span>
+    <form method="post" action="/projects/{{ project.id }}/start-now"><button type="submit" class="primary">Start now</button></form>
+    {% else %}
+    <span class="grow small">{{ start.say }}{% if start.build %} <a href="/chat/{{ start.build.chat_id }}">Open the build</a>{% endif %}</span>
+    {% endif %}
+  </div>
+  {% endif %}
+
   {% call ui.section("Next actions") %}
   <div class="card flush">
     {% for a in actions if not a.done %}

@@ -1398,6 +1398,17 @@ class Builds:
         self.drain(user_id)
         return self._row(cur.lastrowid)["status"]
 
+    def project_open_build(self, project_id):
+        """The project's build that is queued or going now (newest), as {id, chat_id, status, machine}, or None.
+        The project page's Start now uses it to show a truthful state and never queue a second one."""
+        row = self._conn().execute(
+            "SELECT id, chat_id, status, claimed_by_worker FROM dieter_chat_builds WHERE project_id = ? "
+            "AND status IN ('queued', 'starting', 'working') ORDER BY id DESC LIMIT 1", (int(project_id),)).fetchone()
+        if not row:
+            return None
+        machine, _slot = slot_identity(row["claimed_by_worker"] or "")
+        return {"id": row["id"], "chat_id": row["chat_id"], "status": row["status"], "machine": machine}
+
     def _blocked(self, row, going):
         """A queued build can't start now: another going build is on its project, conversation, repo or area."""
         rows = [self._row(b["id"]) for b in going]
