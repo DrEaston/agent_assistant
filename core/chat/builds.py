@@ -2180,6 +2180,8 @@ class Builds:
         token = str(build.get("lease_token") or "")
         if token and not hmac.compare_digest(attempt.encode(), token.encode()):
             return "This attempt no longer owns the build."
+        if build["status"] in ("failed", "replied"):
+            return "This attempt already finished."  # A late heartbeat must not reopen its slot.
         if build["status"] == "stopped" and build.get("outcome") == LEASE_LOST:
             return "This build was taken back after its worker went quiet; stop without changing anything."
         if build["status"] == "queued":  # paused for an earlier build's files, or waiting for its next attempt
