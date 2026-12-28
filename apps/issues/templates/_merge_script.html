@@ -1,0 +1,43 @@
+<script>
+for (const form of document.querySelectorAll("[data-held-merge], [data-question-merge]")) {
+  const button = form.querySelector("button");
+  const label = button.textContent;
+  form.addEventListener("submit", async (event) => {
+    if (button.disabled) {
+      event.preventDefault();
+      return;
+    }
+    button.disabled = true;
+    button.textContent = "Merging…";
+    // Leave the answered question via the usual redirect.
+    if (form.hasAttribute("data-question-merge")) return;
+    event.preventDefault();
+    const status = document.querySelector("[data-merge-result]");
+    const refresh = document.querySelector("[data-merge-refresh]");
+    status.hidden = false;
+    status.textContent = "Checking the pull request and merging…";
+    try {
+      const response = await fetch(form.action, {
+        method: "POST", headers: {Accept: "application/json"}, redirect: "error"
+      });
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      status.textContent = result.message;
+      if (result.ok) {
+        form.hidden = true;
+        return;
+      }
+    } catch {
+      status.textContent = "Could not confirm the merge. Check its status before trying again.";
+    }
+    refresh.hidden = false;
+    form.hidden = true;
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted && !form.hidden) {
+      button.disabled = false;
+      button.textContent = label;
+    }
+  });
+}
+</script>

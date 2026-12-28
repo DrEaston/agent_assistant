@@ -127,6 +127,8 @@ def held_merge_action(number: int, request: Request):
         notify_routes.store().done(_user_id(), merges.key(number, repo))
         if repo.lower() == merges.REPO.lower():
             answer_merge_questions(number)
+    if request.headers.get("accept") == "application/json":
+        return JSONResponse(result)
     message = quote(result["message"], safe="")
     return RedirectResponse(url=f"{BASE}/merges/{number}?repo={quote(repo, safe='')}&message={message}", status_code=303)
 
