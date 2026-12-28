@@ -31,7 +31,7 @@
   <section class="landing-hero">
     {% if preview %}<p class="banner warn" role="status">Unpublished preview — these pages are not the public Deeter site.</p>{% endif %}
     <p class="landing-kicker">{{ content.kicker }}</p>
-    <h1>{{ content.title }}</h1>
+    <h1>{{ content.headline | default(content.title) }}</h1>
     <p class="landing-lead">{{ content.lead }}</p>
     {% if content.cta %}
     <div class="landing-actions">

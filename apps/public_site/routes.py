@@ -108,6 +108,7 @@ HOME_PILLARS = (
 PAGES = {
     "home": {
         "title": "Your life, connected.",
+        "headline": "It's all in the deets.",
         "description": "Deeter connects your recipes, running telemetry, and software builds to your AI in one private shared memory — Kitchen, Trainer, and Studio.",
         "kicker": "Deeter",
         "lead": "One place for what you cook, how you train, and what you build — wired straight into your AI so it picks up right where you left off.",
