@@ -131,6 +131,32 @@ class StudioDevelopmentTests(unittest.TestCase):
         self.assertEqual(before + 1, after)
         self.assertEqual([], self.calls)
 
+    def test_confirmed_cancel_identifies_the_signed_in_session(self):
+        client = self.browser()
+        thread_id = self._development_thread(client)
+        url = f"/ask/api/threads/{thread_id}/actions"
+        preview = client.post(url + "/preview", json={"proposal": self._proposal()}).json()
+        report = client.post(url + "/confirm", json={"token": preview["token"]}).json()["report_id"]
+        builds = chat_routes.builds()
+        cur = builds._conn().execute(
+            "INSERT INTO dieter_chat_builds (user_id, chat_id, report_id, request, status, created_at, updated_at) "
+            "VALUES (?, 1, ?, 'test', 'queued', 1, 1)", (self.user_id, report))
+        number = cur.lastrowid
+        self.db._commit()
+        proposal = {"version": 1, "type": "cancel_build", "build_id": number}
+        preview = client.post(url + "/preview", json={"proposal": proposal})
+        self.assertEqual(preview.status_code, 200, preview.text)
+        with mock.patch.object(builds, "find_branch", return_value=""), mock.patch.object(builds, "drain"), \
+                mock.patch.object(builds.chats, "add"), mock.patch.object(chat_routes, "builds", return_value=builds):
+            result = client.post(url + "/confirm", json={"token": preview.json()["token"]})
+        self.assertEqual(result.status_code, 200, result.text)
+        row = builds._row(number)
+        self.assertEqual(row["stop_source"], "Ask Deeter confirmed cancel")
+        session = client.cookies.get(self.api.SESSION_COOKIE_NAME)
+        tag = self.api.build_audit.stop_tag("session", session)
+        self.assertEqual(row["stopped_by"], f"User #{self.user_id} ({tag})")
+        self.assertNotIn(session, row["stopped_by"])
+
     def test_unknown_or_malicious_action_shape_is_rejected(self):
         client = self.browser()
         thread_id = self._development_thread(client)

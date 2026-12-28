@@ -454,6 +454,7 @@ from core.connector import lookup as data_lookup  # noqa: E402  (read-only look-
 data_lookup.configure(db)
 DATA_TOOLS = data_lookup.tools()
 STUDIO_TOOLS = studio_connector.tools()
+from core.chat import builds as build_audit  # noqa: E402
 from core.connector.tools import connector_app  # noqa: E402
 academy_connector.configure(db)
 ACADEMY_TOOLS = academy_connector.tools()
@@ -488,9 +489,11 @@ def connector_run_as(user, fn):
     user_token = set_current_user_id(user["id"])
     signed = core_internal.current_user.set(core_proxy.signer_user(user))
     client = connector_app.set(user.get("connector_app") or "")
+    audit = build_audit.stop_context.set(build_audit.stop_tag("client", user.get("connector_client")))
     try:
         return fn()
     finally:
+        build_audit.stop_context.reset(audit)
         connector_app.reset(client)
         core_internal.current_user.reset(signed)
         reset_current_user_id(user_token)
@@ -810,7 +813,7 @@ def _submit_development_request(request, thread, proposal, idempotency_key):
         if proposal["type"] == "answer_question":
             saved = studio_routes.answer_question(proposal["question_id"], proposal["answer"])
             return {"report_id": saved["report_id"], "url": f"/apps/issues/{saved['report_id']}", "answered": True}
-        stopped, message = chat_routes.builds().stop(proposal["build_id"])
+        stopped, message = chat_routes.builds().stop(proposal["build_id"], source="Ask Deeter confirmed cancel")
         if not stopped:
             raise ValueError(message)
         return {"report_id": stopped["report_id"], "url": f"/apps/issues/{stopped['report_id']}",
@@ -1276,6 +1279,8 @@ async def load_authenticated_user(request: Request, call_next):
         request.scope["raw_path"] = published_path.encode("ascii")
         path = published_path
     user_token = set_current_user_id(user["id"] if user else None)
+    session = coach_cookie if user is coach_user else token
+    audit = build_audit.stop_context.set(build_audit.stop_tag("session", session) if user else "")
     nav_token = None
     try:
         shared_recipe = re.fullmatch(r"/thanksgiving/menu/\d+", path) and request.method in ("GET", "HEAD")
@@ -1326,6 +1331,7 @@ async def load_authenticated_user(request: Request, call_next):
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
     finally:
+        build_audit.stop_context.reset(audit)
         if nav_token is not None:
             core_ui.reset_visible_apps(nav_token)
         reset_current_user_id(user_token)

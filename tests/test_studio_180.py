@@ -91,6 +91,61 @@ class _Setup(unittest.TestCase):
 
 
 class FenceTests(_Setup):
+    def test_worker_update_evidence_before_lease_expiry(self):
+        self.work("pc")
+        number = self.start()["id"]
+        claim = self.work("pc")
+        marker = worker.attempt_marker(number, claim["attempt"])
+        self.assertNotIn(claim["attempt"], json.dumps(marker))
+        marker["changed"] = True
+        self.builds.codex_work({"worker_id": "pc", "interrupted": marker})
+        self.assertFalse(self.builds._row(number)["stopped_at"])
+        self.go_quiet(number)
+        self.builds.stop_unresponsive(1)
+        row = self.builds._row(number)
+        self.assertEqual(row["outcome"], LEASE_LOST)
+        self.assertIn("pc: worker restarted with updated code", row["stop_source"])
+        self.assertEqual(self.studio.build_stops(row["report_id"], 1)[0]["stop_source"], row["stop_source"])
+
+    def test_late_restart_matches_only_the_lost_attempt_once(self):
+        self.work("pc")
+        number = self.start()["id"]
+        claim = self.work("pc")
+        self.go_quiet(number)
+        self.builds.stop_unresponsive(1)
+        marker = worker.attempt_marker(number, claim["attempt"])
+        self.builds._note_worker_restart("different", marker)
+        self.builds._note_worker_restart("pc", worker.attempt_marker(number, "old"))
+        self.assertNotIn("restarted", self.builds._row(number)["stop_source"])
+        for _ in range(2):
+            self.builds._note_worker_restart("pc", marker)
+        self.assertEqual(self.builds._row(number)["stop_source"].count("worker restarted"), 1)
+
+    def test_restart_does_not_relabel_a_manual_stop(self):
+        self.work("pc")
+        number = self.start()["id"]
+        claim = self.work("pc")
+        self.builds.stop(number, source="Build chat command")
+        self.builds._note_worker_restart("pc", worker.attempt_marker(number, claim["attempt"]))
+        self.assertEqual(self.builds._row(number)["stop_source"], "Build chat command")
+
+    def test_worker_checkin_reports_leftover_marker_after_network_retry(self):
+        with mock.patch.object(worker, "HOME", Path(self.tmp.name)), mock.patch.object(
+                worker.urllib.request, "urlopen") as send, mock.patch.object(worker, "_detect_gpu", return_value=False):
+            marker = worker.build_marker(1)
+            marker.write_text(json.dumps(dict(worker.attempt_marker(9, "private-token"), version="old")))
+            send.side_effect = OSError
+            with self.assertRaises(OSError):
+                worker.checkin(1)
+            self.assertTrue(marker.exists())
+            send.side_effect = None
+            send.return_value.__enter__.return_value.read.return_value = b"{}"
+            worker.checkin(1)
+            payload = send.call_args.args[0].data
+            self.assertNotIn(b"private-token", payload)
+            self.assertTrue(json.loads(payload)["interrupted"]["changed"])
+            self.assertFalse(marker.exists())
+
     def test_studio_180_disconnect_reassign_reconnect_rejects_every_late_call(self):
         self.assertIsNone(self.work("pc")["build"])
         build = self.start()
