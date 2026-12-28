@@ -2,6 +2,7 @@
 
 import ctypes
 import os
+import re
 import subprocess
 import time
 
@@ -15,16 +16,77 @@ def _nvidia(query):
     ).strip()
 
 
-def gpu_sample(query=_nvidia):
+def _windows_usage():
+    # Fixed command only. No driver output is interpolated into PowerShell.
+    exe = os.path.join(os.environ["SystemRoot"], "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    command = r"""
+    $ErrorActionPreference = 'Stop'
+    $samples = (Get-Counter '\GPU Process Memory(*)\Dedicated Usage').CounterSamples
+    foreach ($item in $samples) {
+        '{0},{1},{2},{3}' -f $item.InstanceName,$item.RawValue,$item.Status,$item.Timestamp.ToFileTimeUtc()
+    }
+    """
+    return subprocess.check_output(
+        [exe, "-NoProfile", "-NonInteractive", "-Command", command],
+        timeout=3, stderr=subprocess.DEVNULL, text=True, creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+
+
+def _confirmed_activity(pids, counters, started):
+    """Corroborate activity only. Windows may also list unrelated graphics processes."""
+    now = time.time()
+    if not 0 <= now - started <= 5:
+        return False
+    seen = set()
+    adapters = {}
+    for line in counters.splitlines():
+        match = re.fullmatch(
+            r"pid_([0-9]+)_(luid_0x[0-9a-f]+_0x[0-9a-f]+_phys_[0-9]+),([0-9]+),0,([0-9]+)", line
+        )
+        if not match:
+            return False
+        pid, adapter, usage, ticks = match.groups()
+        measured = int(ticks) / 10_000_000 - 11644473600
+        if not started <= measured <= now:
+            return False
+        if (pid, adapter) in seen:
+            return False
+        seen.add((pid, adapter))
+        # A second adapter can have an empty allocation for the same process.
+        if pid in pids and int(usage):
+            if pid in adapters:
+                return False
+            adapters[pid] = adapter
+    return adapters.keys() == pids and len(set(adapters.values())) == 1
+
+
+def gpu_sample(query=_nvidia, usage=_windows_usage):
+    started = time.time()
     free = query("gpu=memory.free")
     rows = query("compute-apps=pid,used_gpu_memory")
-    if not free.isdecimal():
-        return {"gpu": "unknown"}
+    unknown = {"gpu": "unknown"}
+    # An empty compute list cannot exclude graphics workloads.
+    if not free.isdecimal() or not int(free) or not rows:
+        return unknown
+    pids = set()
+    fallback = False
     for row in rows.splitlines():
-        fields = row.split(",")
-        if len(fields) != 2 or not all(value.strip().isdecimal() for value in fields):
-            return {"gpu": "unknown"}
-    return {"gpu": "busy" if rows else "clear", "vram": int(free)}
+        match = re.fullmatch(r"([1-9][0-9]*),\s*([0-9]+|\[N/A\]|N/A)", row)
+        if not match or match[1] in pids:
+            return unknown
+        pids.add(match[1])
+        if match[2].isdecimal():
+            if not int(match[2]):
+                return unknown
+        else:
+            fallback = True
+    if fallback:
+        try:
+            if not _confirmed_activity(pids, usage(), started):
+                return unknown
+        except (AttributeError, KeyError, OSError, subprocess.SubprocessError, ValueError):
+            return unknown
+    return {"gpu": "busy", "vram": int(free)}
 
 
 def _times(kernel):

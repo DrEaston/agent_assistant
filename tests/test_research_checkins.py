@@ -49,12 +49,46 @@ class ResearchCheckins(unittest.TestCase):
         self.assertIn("Blocked", self.view(1, "a")["gpu"])
 
     def test_incomplete_gpu_visibility(self):
-        for rows, state in [("", "clear"), ("34, 100", "busy"), ("34, 100\n36, [N/A]", "unknown"),
+        for rows, state in [("", "unknown"), ("34, 100", "busy"), ("34, 100\n36, [N/A]", "unknown"),
                             ("permission denied", "unknown")]:
-            sample = gpu_sample(lambda q: "512" if q.startswith("gpu=") else rows)
+            sample = gpu_sample(lambda q: "512" if q.startswith("gpu=") else rows, lambda: "")
             self.assertEqual(state, sample["gpu"])
             self.assertNotIn("34", str(sample))
         self.assertEqual("unknown", gpu_sample(lambda q: "10\n20")["gpu"])
+
+    @patch("scripts.research_probe.time.time", return_value=100)
+    def test_windows_confirms_only_activity(self, clock):
+        def counter(pid, adapter=1, size=100, status=0, at=100):
+            ticks = (11644473600 + at) * 10_000_000
+            return f"pid_{pid}_luid_0x00000000_0x0000000{adapter}_phys_0,{size},{status},{ticks}\n"
+
+        def probe(rows, apps="34, [N/A]\n36, N/A"):
+            return gpu_sample(lambda q: "512" if q.startswith("gpu=") else apps, lambda: rows)
+
+        first, second = counter(34), counter(36)
+        valid = first + second + counter(37) + counter(34, 2, size=0)
+        event = probe(valid)
+        self.assertEqual({"gpu": "busy", "vram": 512}, event)
+        self.exchange(1, "a", "a", dict(event, lease=self.lease))
+        self.assertIn("Blocked by GPU activity", self.view(1, "a")["gpu"])
+        self.now += 15
+        self.assertIn("until", self.view(1, "a")["gpu"])
+
+        for rows in ("", first, first + counter(36, size=0), first + counter(36, status=1),
+                     first + counter(36, at=99), first + counter(36, at=101),
+                     valid + first, valid + counter(36, 2), first + counter(36, 2), valid + "bad"):
+            with self.subTest(rows=rows):
+                self.assertEqual({"gpu": "unknown"}, probe(rows))
+        for apps in ("", "34, 0", "34, [N/A]\n34, [N/A]", "0, N/A"):
+            self.assertEqual({"gpu": "unknown"}, probe(valid, apps))
+        clock.side_effect = [94, 100]
+        self.assertEqual({"gpu": "unknown"}, probe(valid))
+
+    def test_windows_counter_failure_stays_blocked(self):
+        def missing():
+            raise OSError
+        self.assertEqual({"gpu": "unknown"}, gpu_sample(
+            lambda q: "512" if q.startswith("gpu=") else "34, [N/A]", missing))
 
     def test_idle_wait_round_trip(self):
         with patch.object(sys, "path", [str(Path("scripts").resolve()), *sys.path]):
