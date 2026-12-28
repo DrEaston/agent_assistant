@@ -191,6 +191,24 @@ class AssistantTests(unittest.TestCase):
                          "description": "Build a small shed.", "priority_score": 3, "category": "Personal"})
         self.assertEqual(connector.get_project({"project_id": project_id})["category"], "Personal")
 
+    def test_projects_page_groups_suggests_and_changes_category(self):
+        lab = self.db.add_project(f"Lab {uuid.uuid4().hex[:6]}", "Local AI laboratory - GPU workstation acquisition")
+        plain = self.db.add_project(f"Shed {uuid.uuid4().hex[:6]}", "Build a shed")
+        from apps.assistant import projects as ph
+        self.assertEqual(ph.suggested_category("Other", "x", "GPU workstation"), "Hardware & Lab")
+        self.assertEqual(ph.suggested_category("Personal", "x", "GPU workstation"), "Personal")
+        self.assertEqual(ph.suggested_category("Other", "Shed", "Build a shed"), "Other")
+        rows = {r["id"]: r for r in routes.assistant_project_rows()}
+        self.assertEqual(rows[lab]["category"], "Hardware & Lab")
+        self.assertEqual(rows[plain]["category"], "Other")
+        self.assertIn("Hardware &amp; Lab", self.client.get("/apps/assistant/projects").text)
+        r = self.client.post(f"/projects/{plain}/category", data={"category": "Research"}, follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        self.assertEqual(connector.get_project({"project_id": plain})["category"], "Research")
+        self.client.post(f"/projects/{lab}/category", data={"category": "Personal"})
+        rows = {r["id"]: r for r in routes.assistant_project_rows()}
+        self.assertEqual(rows[lab]["category"], "Personal")
+
     def test_project_search_labels_inactive_exact_matches(self):
         project_id = self.db.add_project(f"Finished project {uuid.uuid4().hex[:6]}", "Old result")
         self.db.update_project_status(project_id, "archived")
