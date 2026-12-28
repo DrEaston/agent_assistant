@@ -649,7 +649,25 @@ def _conversation_companion_identity(authorization):
     return {"user_id": user["id"], "worker_id": f"device-{user['device_token_id']}"}
 
 
-chat_routes.configure_conversation_companion(CompanionBroker(), _conversation_companion_identity)
+BERTHA_DEVICE_LABEL = "bertha worker"
+
+
+def _conversation_companion_lane(lane, user_id):
+    """The one paired device a pinned lane is bound to, by its authenticated token id.
+
+    The label is only used to pick which of this user's own, unrevoked device tokens is Bertha;
+    exactly one must match, and every later heartbeat and claim is checked against the token id.
+    """
+    if lane != "bertha" or user_id is None:
+        return None
+    rows = Repos(db)._conn().execute(
+        "SELECT id FROM assistant_device_tokens WHERE user_id = ? AND revoked = 0 AND lower(trim(label)) = ?",
+        (int(user_id), BERTHA_DEVICE_LABEL)).fetchall()
+    return f"device-{rows[0]['id']}" if len(rows) == 1 else None
+
+
+chat_routes.configure_conversation_companion(CompanionBroker(), _conversation_companion_identity,
+                                             _conversation_companion_lane)
 chat_routes.configure_included_provider(IncludedProvider(
     db, enabled=os.getenv("ASK_INCLUDED_API_ENABLED", "").lower() in {"1", "true", "yes", "on"}
 ))

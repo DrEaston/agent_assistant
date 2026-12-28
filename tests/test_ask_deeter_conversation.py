@@ -1,6 +1,7 @@
 """Studio #355 Phase 1: shared Ask Deeter view and bounded, owner-bound threads."""
 
 import secrets
+import time
 import unittest
 import uuid
 import warnings
@@ -14,6 +15,9 @@ from apps.assistant.repos import Repos
 from core.chat import routes
 from core.conversation import CompanionBroker, CompanionError, IncludedProvider, ThreadStore
 from database import reset_current_user_id, set_current_user_id
+
+
+REAL_PROVIDERS = routes.ASK_PROVIDERS
 
 
 class AskDeeterConversationTests(unittest.TestCase):
@@ -116,6 +120,60 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertEqual({"job": None}, short.json())
         self.assertEqual(426, long_poll.status_code, long_poll.text)
         wait_claim.assert_called_once_with(self.users[0], mock.ANY, wait_seconds=0)
+
+    def test_bertha_lane_is_pinned_to_its_device_and_reports_status(self):
+        from apps.assistant.repos import Repos as _Repos
+        tok = set_current_user_id(self.users[0])
+        try:
+            bertha_token = _Repos(self.db).create_token("Bertha worker")
+        finally:
+            reset_current_user_id(tok)
+        laptop_token = self.device_token(0)
+        bertha = self.api._conversation_companion_identity(f"Bearer {bertha_token}")
+        laptop = self.api._conversation_companion_identity(f"Bearer {laptop_token}")
+        self.assertEqual(bertha["worker_id"], self.api._conversation_companion_lane("bertha", self.users[0]))
+        self.assertIsNone(self.api._conversation_companion_lane("bertha", self.users[1]))
+        broker = CompanionBroker(wait_seconds=3)
+        client = self.browser(0)
+
+        def lane():
+            token = set_current_user_id(self.users[0])
+            try:
+                return next(p for p in routes._ask_providers("general.ask") if p["id"] == "bertha")
+            finally:
+                reset_current_user_id(token)
+
+        with mock.patch.object(routes, "ASK_PROVIDERS", REAL_PROVIDERS), \
+                mock.patch.object(routes, "_ask_answer", None), mock.patch.object(routes, "_ask_companion", broker), \
+                mock.patch.object(routes, "_ask_companion_lanes", self.api._conversation_companion_lane):
+            self.assertEqual("offline", lane()["status"])
+            broker.heartbeat(self.users[0], laptop["worker_id"], ["laptop-model"], "ok")
+            self.assertEqual("offline", lane()["status"])  # another device does not make Bertha online
+            broker.heartbeat(self.users[0], bertha["worker_id"], ["bertha-model"], "ok")
+            self.assertEqual(("bertha-model",), lane()["models"])
+            self.assertTrue(lane()["available"])
+            thread = self.new_thread(client, "kitchen")
+            chosen = client.post(f"/ask/api/threads/{thread}/route", json={"provider": "bertha", "model": "laptop-model"})
+            self.assertEqual(409, chosen.status_code)
+            chosen = client.post(f"/ask/api/threads/{thread}/route", json={"provider": "bertha", "model": "bertha-model"})
+            self.assertEqual(200, chosen.status_code, chosen.text)
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                sent = executor.submit(client.post, f"/ask/api/threads/{thread}/send", json={"text": "harmless test"})
+                job = None
+                while not job:
+                    broker.heartbeat(self.users[0], laptop["worker_id"], ["laptop-model"], "ok")
+                    self.assertIsNone(broker.claim(self.users[0], laptop["worker_id"]))
+                    job = broker.claim(self.users[0], bertha["worker_id"])
+                    time.sleep(0.01)
+                self.assertEqual("busy", lane()["status"])
+                self.assertFalse(lane()["available"])
+                broker.complete(self.users[0], bertha["worker_id"], job["id"],
+                                {"provider": "bertha", "model": "bertha-model", "text": "from Bertha"})
+                response = sent.result(timeout=5)
+            self.assertEqual(200, response.status_code, response.text)
+            self.assertEqual("bertha", response.json()["metadata"]["provider"])
+            self.assertEqual("subscription", response.json()["metadata"]["route"])
+            self.assertEqual("online", lane()["status"])
 
     def test_foreign_device_cannot_complete_another_users_job(self):
         client = TestClient(self.api.app, follow_redirects=False)
