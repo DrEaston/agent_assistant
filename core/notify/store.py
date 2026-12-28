@@ -10,6 +10,8 @@ Two kinds of item, shown together ("For you" on Today, /notifications, the count
 Everything is per person (user_id); a source gets the person and whether they're an admin. Additive table only.
 """
 
+import hashlib
+from datetime import datetime, timedelta, timezone
 import json
 import re
 import time
@@ -209,6 +211,7 @@ def add_source(app, fn):
 class NotifyStore:
     def __init__(self, db):
         self.db, self._ready = db, False
+        self.github_evidence = None
         self.after_post = None  # set by routes.configure: push what was just posted (core/notify/push.py)
 
     def _conn(self):
@@ -219,7 +222,8 @@ class NotifyStore:
             have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_notifications)")}
             for column, kind in (("minutes", "INTEGER"), ("options", "TEXT DEFAULT ''"), ("reply_to", "TEXT DEFAULT ''"),
                                  ("answer", "TEXT"), ("answered_at", "REAL"), ("answer_read_at", "REAL"),
-                                 ("owner", "TEXT DEFAULT ''")):
+                                 ("owner", "TEXT DEFAULT ''"), ("dismissed_by", "TEXT DEFAULT ''"),
+                                 ("dismiss_reason", "TEXT DEFAULT ''")):
                 if column not in have:  # older tables
                     conn.execute(f"ALTER TABLE dieter_notifications ADD COLUMN {column} {kind}")
             self._repair_urls(conn)
@@ -298,13 +302,96 @@ class NotifyStore:
             conn.execute("UPDATE dieter_notifications SET dismissed_at = ? WHERE id IN (%s)"
                          % ",".join("?" * len(older)), [time.time()] + older)
 
-    def reconcile_open(self, user_id=None):
+    def settled(self, row, github=None):
+        """Allowlist of source proofs shared by the tick and single-item connector. Unknown means keep."""
+        conn = self._conn()
+        user, kind, key = row["user_id"], row["kind"], row["key"]
+        if row["options"] not in (None, "", "[]") or row["reply_to"]:
+            return ""
+        match = re.fullmatch(r"todo:(\d+):(\d{4}-\d\d-\d\d)", key)
+        if kind == "todo" and match:
+            todo = conn.execute("SELECT status, scheduled_for FROM scheduler_items WHERE id=? AND user_id=?",
+                                (match[1], user)).fetchone()
+            if not todo or todo["status"] != "open" or str(todo["scheduled_for"])[:10] != match[2]:
+                return "To-do completed, removed or rescheduled"
+            # The reminder is for one Phoenix day. The scheduler task itself can still be open.
+            if match[2] < datetime.now(timezone(timedelta(hours=-7))).date().isoformat():
+                return "Reminder day passed"
+        if kind == "usage_warning" and key.startswith("usage:"):
+            reset = re.search(r":reset:(\d+(?:\.\d+)?):\d+$", key)
+            if reset and 0 < float(reset[1]) <= time.time():
+                return "Allowance reset"
+        if kind == "meal-plan" and row["app"] == "kitchen" and re.fullmatch(r"meal-plan:\d{4}-\d\d-\d\d", key):
+            if conn.execute("SELECT 1 FROM dieter_notifications WHERE user_id=? AND app='kitchen' "
+                            "AND kind='meal-plan' AND key GLOB 'meal-plan:????-??-??' AND key>? LIMIT 1",
+                            (user, key)).fetchone():
+                return "Newer meal plan"
+        if kind == "build-failure" and row["app"] == "studio" and key.startswith("main-test-failure:"):
+            if github and github("deploy", row["created_at"]):
+                return "Later main deployment succeeded"
+        match = re.fullmatch(r"(ask|project-action):(\d+):([a-f0-9]{10})", key)
+        if not match or row["app"] != "assistant":
+            return ""
+        project, digest = int(match[2]), match[3]
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "assistant_board" not in tables:
+            return ""
+        board = conn.execute("SELECT * FROM assistant_board WHERE user_id=? AND project_id=?",
+                             (user, project)).fetchone()
+        if not board:
+            return ""
+        if kind == "question" and match[1] == "ask":
+            if (board["waiting_on"] in ("nobody", "claude") and not board["question"]
+                    and (board["updated_at"] or 0) >= row["created_at"]):
+                return "Project no longer waiting for an answer"
+        if kind != "project-action" or match[1] != kind:
+            return ""
+
+        def matches(text):
+            words = " ".join(str(text or "").split())[:300]
+            return hashlib.sha1(words.encode()).hexdigest()[:10] == digest
+
+        actions = conn.execute("SELECT action,status FROM recommended_actions WHERE project_id=? ORDER BY id DESC",
+                               (project,))
+        for action in actions:
+            if matches(action["action"]):
+                if action["status"] == "done":
+                    return "Project action finished"
+                break
+        note = board["waiting_note"] or ""
+        if not matches(note):
+            # A later board update can replace the handoff. Verify the original title against its key.
+            note = row["title"].partition(": ")[2]
+        pr = re.fullmatch(r"(?:review (?:and|&) )?merge (?:PR|pull request) #(\d+)[.!]?", note, re.I)
+        if github and matches(note) and pr and "assistant_project_home" in tables:
+            home = conn.execute("SELECT lives_in FROM assistant_project_home WHERE user_id=? AND project_id=?",
+                                (user, project)).fetchone()
+            if home and github("merge", home[0], int(pr[1])):
+                return "Project pull request merged"
+        return ""
+
+    def dismiss_settled(self, user_id, item_id, agent, reason):
+        conn = self._conn()
+        row = conn.execute("SELECT * FROM dieter_notifications WHERE user_id=? AND id=? "
+                           "AND done_at IS NULL AND dismissed_at IS NULL", (user_id, item_id)).fetchone()
+        if not row:
+            raise ValueError("No open item with that id for this user.")
+        proof = self.settled(row, self.github_evidence)
+        if not proof:
+            raise ValueError("The source is still pending or cannot be verified. Approvals and holds stay open.")
+        saved = conn.execute("UPDATE dieter_notifications SET dismissed_at=?, dismissed_by=?, dismiss_reason=? "
+                             "WHERE user_id=? AND id=? AND done_at IS NULL AND dismissed_at IS NULL",
+                             (time.time(), agent, reason, user_id, item_id))
+        self.db._commit()
+        return {"dismissed": bool(saved.rowcount), "id": item_id, "evidence": proof}
+
+    def reconcile_open(self, user_id=None, github=None):
         """Idempotently clear open notifications whose underlying work changed or was retired."""
         conn = self._conn()
         args = [] if user_id is None else [int(user_id)]
         user_filter = "" if user_id is None else " AND user_id = ?"
         rows = conn.execute(
-            "SELECT id, user_id, kind, key, title FROM dieter_notifications WHERE done_at IS NULL "
+            "SELECT * FROM dieter_notifications WHERE done_at IS NULL "
             "AND dismissed_at IS NULL" + user_filter + " ORDER BY id", args).fetchall()
         dismiss = set()
         usage = {}
@@ -314,19 +401,8 @@ class NotifyStore:
                     row["kind"] == "build-failure"
                     and re.match(r"^Pull request #\d+ waits for review\b", row["title"] or "")):
                 dismiss.add(row["id"])
-            elif row["kind"] == "todo" and str(row["key"] or "").startswith("todo:"):
-                parts = row["key"].split(":", 2)
-                try:
-                    todo_id = int(parts[1])
-                except (IndexError, ValueError):
-                    continue
-                todo = conn.execute("SELECT status, scheduled_for, user_id FROM scheduler_items WHERE id = ?",
-                                    (todo_id,)).fetchone()
-                marker = parts[2] if len(parts) > 2 else ""
-                scheduled = str(todo["scheduled_for"] or "")[:10] if todo else ""
-                if (not todo or todo["status"] != "open" or todo["user_id"] != row["user_id"]
-                        or (marker[:10] and marker[:10] != scheduled)):
-                    dismiss.add(row["id"])
+            elif self.settled(row, github):
+                dismiss.add(row["id"])
             elif row["kind"] == "usage_warning":
                 identity, threshold = self._usage_warning_identity(row["key"], row["title"])
                 if threshold is not None:
@@ -340,8 +416,8 @@ class NotifyStore:
             dismiss.update(reviews[:-1])  # query order is oldest first; the newest queue entry represents the action
         if dismiss:
             ids = sorted(dismiss)
-            conn.execute("UPDATE dieter_notifications SET dismissed_at = ? WHERE id IN (%s)"
-                         % ",".join("?" * len(ids)), [time.time()] + ids)
+            conn.execute("UPDATE dieter_notifications SET dismissed_at = ? WHERE done_at IS NULL "
+                         "AND dismissed_at IS NULL AND id IN (%s)" % ",".join("?" * len(ids)), [time.time()] + ids)
             self.db._commit()
         return len(dismiss)
 

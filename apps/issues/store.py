@@ -1019,9 +1019,10 @@ class StudioStore:
             "SELECT * FROM studio_approval_requirements WHERE question_id = ?", (q["id"],)).fetchone()
         if approval and by != "curtis":
             raise Invalid("Only Curtis's recorded answer can satisfy this approval.")
-        self._conn().execute(
-            "UPDATE studio_questions SET answer = ?, answered_by = ?, answered_at = CURRENT_TIMESTAMP WHERE id = ?",
-            (answer, _clean(by, 40), q["id"]))
+        if not self._conn().execute(
+                "UPDATE studio_questions SET answer = ?, answered_by = ?, answered_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND answered_at IS NULL", (answer, _clean(by, 40), q["id"])).rowcount:
+            raise Invalid("That question was already answered.")
         if approval:
             approve_option = ("Yes, approve this expense" if approval["approval_class"] == "money"
                               else q["options"][0] if q["options"] else "")
@@ -1038,7 +1039,8 @@ class StudioStore:
                                     (q["report_id"],)).fetchone()[0]
         report = self.report(q["report_id"])
         if not left and report and report["status"] == "waiting":
-            self.set_status(report["id"], "in_progress", "Curtis answered; back to Claude.")
+            self.set_status(report["id"], "in_progress", "GitHub confirmed the merge." if by == "github"
+                            else "Curtis answered; back to Claude.")
         return dict(self.question(q["id"]), left_on_report=left)
 
     # ------------------------------------------------------------ Codex archive

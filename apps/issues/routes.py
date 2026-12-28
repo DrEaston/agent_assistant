@@ -34,6 +34,8 @@ _state = {"store": None, "reviews": None, "db": None, "require_admin": None, "su
 def configure(db, require_admin, summarize=None, areas=()):
     """require_admin(request) raises unless the user is an admin.
     summarize(text, page_url, page_title) -> {"title", "area"} drafts a title (falls back to the first line)."""
+    from core.chat import builds
+    builds.on_github_merges = reconcile_merges
     store = StudioStore(db)
     _state.update(store=store, reviews=ReviewStore(db), db=db, require_admin=require_admin,
                   summarize=summarize, areas=tuple(areas))
@@ -330,14 +332,53 @@ def _start_after_last_answer(saved):
         return {"started": False, "queued": False}
 
 
+def _merge_targets(q, user_id):
+    """Only direct merge requests. Explicit PR references take precedence over report history."""
+    from urllib.parse import parse_qs, urlsplit
+    from . import merges
+
+    words = str(q.get("question") or "")
+    intent = r"^(?:(?:do you want (?:me |us )?to|should (?:i|we|you)|can (?:i|we|you)|would you like (?:me |us )?to|please) )?(?:review (?:and|&) )?merge\b"
+    if not any(re.match(intent, text.strip(), re.I) for text in (words, q.get("action_label") or "")):
+        return set()
+    links = [link["url"] for link in q.get("review_links") or []] + [q.get("destination_url") or ""]
+    targets = set()
+    for link in links:
+        url = urlsplit(link)
+        match = re.fullmatch(r"/([^/]+/[^/]+)/pull/(\d+)(?:/.*)?", url.path)
+        if match and url.hostname == "github.com":
+            if match[1].lower() != merges.REPO.lower():
+                return set()
+            targets.add(int(match[2]))
+        held = re.fullmatch(r"/apps/issues/merges/(\d+)/?", url.path)
+        if held and url.hostname in (None, "askdieter.ai"):
+            if parse_qs(url.query).get("repo", [merges.REPO])[0].lower() != merges.REPO.lower():
+                return set()
+            targets.add(int(held[1]))
+    if targets:
+        return targets
+    refs = re.findall(r"(?:\bPR|\bpull request|\bmerge)\s*#(\d+)", words, re.I)
+    if refs:
+        return set(map(int, refs))
+    if "#" in words:
+        return {int(n) for n in re.findall(r"#(\d+)", words)} if not re.search(r"\bStudio\s*#", words, re.I) else set()
+    if not q.get("report_id"):
+        return set()
+    conn = store().db.connect()
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='dieter_chat_builds'").fetchone():
+        return set()
+    rows = conn.execute("SELECT DISTINCT COALESCE(github_pr,pull_request) FROM dieter_chat_builds "
+                        "WHERE user_id=? AND report_id=? AND COALESCE(github_pr,pull_request) IS NOT NULL",
+                        (user_id, q["report_id"]))
+    return {row[0] for row in rows}
+
+
 def _held_merge_numbers(text, user_id=None):
     """Pull request numbers in a question's words that are held for him (an open merge item in For you)."""
-    import re
-
     notify, user_id = _notify(), user_id or _user_id()
     if not notify or not user_id:
         return []
-    mentioned = {int(n) for n in re.findall(r"#(\d+)", str(text or ""))}
+    mentioned = _merge_targets(text if isinstance(text, dict) else {"question": text}, user_id)
     found = []
     try:
         for item in notify.posted(user_id):
@@ -350,14 +391,33 @@ def _held_merge_numbers(text, user_id=None):
     return found
 
 
+def reconcile_merges(db, user_id, numbers, clear_cards=True):
+    """Retry on cached results too, even if an earlier sync already cleared the merge card."""
+    if db is not _state["db"] or not db.connect().execute(
+            "SELECT 1 FROM users WHERE id=? AND role='admin'", (user_id,)).fetchone():
+        return
+    from . import merges
+    notify = _notify()
+    if clear_cards and notify:
+        keys = {merges.key(n) for n in numbers}
+        for item in notify.posted(user_id):
+            if item["kind"] == "merge" and item["key"] in keys:
+                notify.done(user_id, item["key"])
+    _answer_confirmed(numbers, user_id)
+
+
 def answer_merge_questions(number, user_id=None):
-    """He tapped Merge and it merged: answer the open questions that asked him to merge that pull request."""
+    _answer_confirmed({int(number)}, user_id or _user_id())
+
+
+def _answer_confirmed(numbers, user_id):
     for q in store().open_questions():
-        if number in _held_merge_numbers(q["question"], user_id):
-            try:
-                answer_question(q["id"], f"Merged #{number}", user_id)
-            except Exception as exc:
-                print(f"Warning: could not close a merge question: {exc!r}")
+        try:
+            targets = _merge_targets(q, user_id)
+            if len(targets) == 1 and targets <= numbers:
+                answer_question(q["id"], f"Merged #{targets.pop()}", user_id, by="github")
+        except Exception as exc:
+            print(f"Warning: could not close a merge question: {type(exc).__name__}")
 
 
 def _skipped(skip):
@@ -420,7 +480,7 @@ def studio_questions(request: Request, skip: str = "", first: int = 0, answered:
                           "url": f"https://github.com/DrEaston/agent_assistant/pull/{number}"})
         unique = {link["url"]: link for link in links}
         card = dict(card, preview=preview, review_links=list(unique.values()),
-                    recent_history=report.get("history", [])[-3:], merge_numbers=_held_merge_numbers(card["question"]),
+                    recent_history=report.get("history", [])[-3:], merge_numbers=_held_merge_numbers(card),
                     conversation_providers=provider_statuses())
     for_you = _for_you(request) if not card and not skipped else []
     return render("studio_questions.html", request, card=card, position=len(waiting) - len(fresh) + 1,

@@ -301,6 +301,8 @@ from core.notify import routes as notify_routes, store as notify_store  # noqa: 
 from core.public_url import public_base_url  # noqa: E402
 
 notify_routes.configure(db, is_admin=lambda request: current_user_is_admin(request))
+from apps.issues.merges import github_evidence  # noqa: E402
+notify_routes.store().github_evidence = github_evidence
 from core import errors as core_errors  # noqa: E402
 
 core_errors.configure(db)
