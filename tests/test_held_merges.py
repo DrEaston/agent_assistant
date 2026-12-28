@@ -1,4 +1,8 @@
+import json
 import unittest
+from unittest.mock import patch
+
+from fastapi import Request
 
 from apps.issues import merges
 
@@ -226,6 +230,53 @@ class HeldMergeTests(unittest.TestCase):
         self.assertIn(("POST", "/actions/runs/249/rerun"), calls)
         self.assertFalse(merges.merge(42, request)["ok"])
         self.assertNotIn(("PUT", "/pulls/42/merge"), calls)
+
+    def test_closed_pull_refresh_skips_ci_and_rerun(self):
+        def request(method, path, **kwargs):
+            self.assertEqual((method, path), ("GET", "/pulls/42"))
+            return Response(data=dict(held(), state="closed"))
+
+        self.assertEqual(merges.detail(42, request)["ci"], "none")
+
+    def test_studio_399_inline_merge_uses_one_connection_without_redirect_or_refetch(self):
+        from apps.issues import routes
+        from core.notify import routes as notify
+
+        request = Request({"type": "http", "query_string": b"", "headers": [(b"accept", b"application/json")]})
+        with (patch.object(routes, "admin") as admin, patch.object(routes, "_user_id", return_value=1),
+              patch.object(notify, "store") as store, patch.object(routes, "answer_merge_questions") as answer,
+              patch.object(merges.httpx, "Client") as client):
+            send = client.return_value.__enter__.return_value.request
+            send.side_effect = [
+                Response(data=held()),
+                Response(data={"workflow_runs": [{"name": "ci", "head_sha": "abc", "status": "completed",
+                                                  "conclusion": "success"}]}),
+                Response(data={"merged": True}), Response(204), Response(204),
+            ]
+            response = routes.held_merge_action(42, request)
+            admin.assert_called_once_with(request)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(json.loads(response.body)["ok"])
+            client.assert_called_once()
+            self.assertEqual([call.args[0] for call in send.call_args_list], ["GET", "GET", "PUT", "DELETE", "POST"])
+            store.return_value.done.assert_called_once_with(1, merges.key(42))
+            answer.assert_called_once_with(42)
+
+    def test_merge_failure_inline_and_plain_form(self):
+        from apps.issues import routes
+
+        result = {"ok": False, "message": "Still running"}
+        with (patch.object(routes, "admin"), patch.object(merges, "merge", return_value=result),
+              patch.object(routes, "answer_merge_questions") as answer):
+            for accept in (b"application/json", b"text/html"):
+                request = Request({"type": "http", "query_string": b"", "headers": [(b"accept", accept)]})
+                response = routes.held_merge_action(42, request)
+                if accept == b"application/json":
+                    self.assertEqual(json.loads(response.body), result)
+                else:
+                    self.assertEqual(response.status_code, 303)
+                    self.assertIn("message=Still%20running", response.headers["location"])
+            answer.assert_not_called()
 
     def test_merge_squashes_deletes_branch_and_starts_deploy(self):
         pull = held()

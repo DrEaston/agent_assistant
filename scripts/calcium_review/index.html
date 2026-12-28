@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Calcium · Paired review</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;padding:3vw;max-width:1250px;font:16px/1.5 system-ui;color:#17353a;background:#f3f6f5}
+section,header{padding:20px;background:white;border-radius:12px;margin-bottom:16px;border:1px solid #d8e3e1}
+h1,h2,p{margin:0 0 10px}h2{font-size:1.2rem}
+small,label,th{font-weight:600;color:#416362}
+small{letter-spacing:.13em}
+.row{display:flex;gap:14px;flex-wrap:wrap;align-items:end;margin:10px 0}
+button,input,select,textarea{font:inherit;max-width:100%;display:block;padding:6px;border:1px solid #aac3bf;background:white;color:inherit;border-radius:6px}
+button{background:#125e59;color:white;padding:7px 14px;cursor:pointer}
+label{max-width:100%}textarea,canvas,table{width:100%}
+canvas{height:160px;touch-action:none;cursor:crosshair;background:#f4f8f7}
+.scroll{overflow:auto;max-height:360px}
+table{font-size:14px;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:7px;text-align:right;border-bottom:1px solid #dde7e4;white-space:nowrap}
+th{position:sticky;top:0;background:#edf4f3}
+td:first-child,th:first-child{text-align:left}
+#message,.up{color:#a13917}.down{color:#00665c}
+#paper{display:none}
+@media print{
+@page{size:landscape;margin:10mm}
+body,section,header{padding:0;background:white;border:0}
+button,.controls,textarea,[hidden]{display:none!important}
+#paper{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
+.scroll{overflow:visible;max-height:none}
+table{font-size:9pt}th,td{position:static;padding:3px;white-space:normal;overflow-wrap:anywhere}
+tr,canvas{break-inside:avoid}h2{break-after:avoid}
+}
+</style>
+<header>
+<small>CALCIUM IMAGING / OFFLINE NOTEBOOK</small>
+<h1>Paired review</h1>
+<p>Raw is a noisy reference. Lower mean squared error (MSE) alone tells us nothing about biological validity.</p>
+<div class="row controls">
+<label>frame_errors.csv<input type="file" id="frames" accept=".csv"></label>
+<label>region_details.csv<input type="file" id="regions" accept=".csv"></label>
+<button id="load">Open pair</button><button id="demo">Try synthetic data</button>
+</div>
+<strong id="source"></strong>
+<div id="message" role="alert"></div>
+</header>
+<main hidden>
+<section>
+<div class="row controls">
+<label>Baseline A<select id="a"></select></label>
+<label>Compare B<select id="b"></select></label>
+<label>Region group<select id="group"></select></label>
+<label>Show regions<select id="filter"><option>All</option><option>Either disagrees with Raw</option><option>A and B disagree</option></select></label>
+</div>
+<h2 id="summary"></h2>
+<p>Δ MSE = B − A · <b class="down">Below zero lowers error</b> · <b class="up">Above zero raises error</b></p>
+<canvas id="plot" aria-label="Change in MSE by frame. Use From and Through to select a window."></canvas>
+<div class="row controls">
+<label>From<input type="number" id="lo"></label>
+<label>Through<input type="number" id="hi"></label>
+<button id="reset">All frames</button> Drag across the chart or enter frame numbers.
+</div>
+<p id="stats"></p>
+</section>
+<section>
+<h2>Activity by group</h2>
+<p>Includes regions whose Raw peak falls in the window. Activity and changed flags describe the full run. Counts compare each method’s activity with Raw across all included regions.</p>
+<div class="scroll"><table id="groups"></table></div>
+<h2 id="count"></h2>
+<p>Each cell lists activity · peak frame · supplied changed flag. Model rows also give correlation · amplitude ratio · peak shift.</p>
+<div class="scroll"><table id="detail"></table></div>
+</section>
+<section>
+<div class="row"><h2>Frame errors</h2>
+<label class="controls">Order<select id="sort"><option>Largest increase first</option><option>Largest decrease first</option><option>Frame number</option></select></label></div>
+<div class="scroll"><table id="errors"></table></div>
+</section>
+<section>
+<h2>Observations</h2>
+<textarea id="notes" rows="5" aria-label="Observations"></textarea>
+<div id="paper"></div>
+<div class="row"><button id="save">Save notes &amp; filters (.json)</button><button id="print">Print review</button></div>
+</section>
+</main>
+<script>
+"use strict";
+const fields = "group,method,region,y,x,correlation,amplitude_ratio,peak_shift,peak_frame,active,changed";
+
+function synthetic() {
+  const frames = ["frame,Independent_mse,Original_mse,Random_mse"];
+  const regions = [fields];
+  for (let i=0; i<48; i++) {
+    frames.push([i, 5+i%4, 6+Math.round(3*Math.sin(i/4)), 8+i%3].join(","));
+  }
+  for (const group of ["North","South"]) {
+    for (let i=0; i<6; i++) {
+      ["Raw","Independent","Original","Random"].forEach((method,j)=>{
+        const active = Number((i+j+(group==="South"))%3 !== 0);
+        regions.push([group,method,i,i+2,group==="North"?3:9,1-j/5,1+j/4,j,
+          i*7+j+(group==="South"?4:0),active,Number(j>0 && i%2===0)].join(","));
+      });
+    }
+  }
+  return [frames.join("\n"), regions.join("\n")];
+}
+
+function check(ok, message) {
+  if (!ok) throw new Error(message);
+}
+
+function csv(text) {
+  const rows = [];
+  let row = [], value = "", quoted = false, closed = false;
+  text = text.replace(/^\uFEFF/,"").replace(/\r\n?/g,"\n") + "\n";
+  for (let i=0; i<text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c !== '"') value += c;
+      else if (text[i+1] === '"') { value += c; i++; }
+      else { quoted=false; closed=true; }
+    } else if (c === "," || c === "\n") {
+      if (c === "," || value || row.length || closed) row.push(value);
+      if (c === "\n" && row.length) { rows.push(row); row=[]; }
+      value=""; closed=false;
+    } else {
+      check(!closed && (c !== '"' || !value), "Malformed CSV quoting");
+      if (c === '"') quoted=true;
+      else value += c;
+    }
+  }
+  check(!quoted && rows.length>1, "Incomplete CSV or no data");
+  const header = rows.shift().map(s=>s.trim());
+  check(header.every(Boolean) && new Set(header).size===header.length, "Missing or duplicate header");
+  check(rows.every(r=>r.length===header.length), "CSV row width mismatch");
+  return {header, rows};
+}
+
+function number(s) {
+  check(/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(s.trim()) && Number.isFinite(+s),
+        "Missing or invalid number. Every method needs the same frames.");
+  return +s;
+}
+
+function frameId(s) {
+  const f = number(s);
+  check(Number.isSafeInteger(f) && f>=0, "Invalid frame number");
+  return f;
+}
+
+function flag(s) {
+  check(/^(true|false|0|1)$/i.test(s.trim()), "Expected true/false or 1/0");
+  return /^(true|1)$/i.test(s.trim());
+}
+
+function parse(frameText, regionText) {
+  const {header,rows} = csv(frameText);
+  const index = header.indexOf("frame");
+  check(index>=0, "Missing frame column");
+  const role = s=>s.trim().toLowerCase();
+  const methods = header.filter(h=>h!=="frame").map(h=>
+    role(h.replace(/^mse[_ -]+|[_ -]+mse$/ig,"")));
+  check(methods.every(Boolean) && new Set(methods).size===methods.length, "Duplicate or empty MSE method");
+  const models = methods.filter(m=>m!=="raw");
+  check(models.length>=2, "Need at least two model MSE columns");
+  const ids = new Set();
+  const frames = rows.map(row=>{
+    const id = frameId(row.splice(index,1)[0]);
+    check(!ids.has(id), "Duplicate frame "+id);
+    ids.add(id);
+    const mse = new Map(methods.map((m,i)=>[m,number(row[i])]));
+    check(row.every(v=>+v>=0), "Negative MSE");
+    return {id,mse};
+  }).sort((a,b)=>a.id-b.id);
+
+  const details = csv(regionText);
+  const columns = fields.split(",").map(h=>details.header.indexOf(h));
+  check(columns.every(i=>i>=0), "Missing region columns");
+  const names = new Map(), pairs = new Map();
+  for (const row of details.rows) {
+    const [group,name,region,y,x,c,r,s,p,a,d] = columns.map(i=>row[i]);
+    const method = role(name);
+    check(group.trim() && region.trim() && (method==="raw" || models.includes(method)),
+          "Empty group or region, or method without MSE column");
+    names.set(method,name.trim());
+    const key = JSON.stringify([group,region]);
+    if (!pairs.has(key)) pairs.set(key,{group,region,values:new Map()});
+    const values = pairs.get(key).values;
+    check(!values.has(method), "Duplicate group, region and method");
+    const peak = frameId(p);
+    check(ids.has(peak), "Peak frame missing from frame errors: "+peak);
+    values.set(method,{x:number(x),y:number(y),metrics:[c,r,s].map(v=>v.trim()?number(v):null),
+                       peak,active:flag(a),changed:flag(d)});
+  }
+  const regions = [...pairs.values()];
+  check(regions.every(r=>r.values.size===models.length+1), "Each group and region needs Raw and every model");
+  return {models,names,frames,regions,groups:[...new Set(regions.map(r=>r.group))]};
+}
+
+function compare(data,{a,b,lo,hi,group,filter,sort}) {
+  const inside = id=>lo<=id && id<=hi;
+  const frames = data.frames.filter(f=>inside(f.id)).map(({id,mse})=>
+    ({id,a:mse.get(a),b:mse.get(b),delta:mse.get(b)-mse.get(a)}));
+  if (sort!==2) frames.sort((x,y)=>sort===0?y.delta-x.delta:x.delta-y.delta);
+  const groups = new Map(), regions = [];
+  for (const item of data.regions) {
+    if (group && group!==item.group) continue;
+    if (!groups.has(item.group)) groups.set(item.group,{total:0,n:0,a:0,b:0,ab:0});
+    const g = groups.get(item.group);
+    g.total++;
+    const raw = item.values.get("raw"), left = item.values.get(a), right = item.values.get(b);
+    if (!inside(raw.peak)) continue;
+    g.n++;
+    const da = raw.active!==left.active, db = raw.active!==right.active;
+    g.a+=da; g.b+=db; g.ab+=da!==db;
+    if (filter===0 || (filter===1 ? da || db : da!==db)) regions.push(item);
+  }
+  return {frames,groups,regions};
+}
+</script>
+<script>
+"use strict";
+const $ = id=>document.getElementById(id);
+const main = document.querySelector("main");
+const fmt = n=>n===null?"—":String(Number(n.toPrecision(5)));
+let data, request=0, settings;
+
+function table(id,header,rows) {
+  const target = $(id);
+  target.replaceChildren();
+  function add(parent,values,tag) {
+    const row = parent.insertRow();
+    for (const value of values) {
+      const cell = document.createElement(tag);
+      cell.textContent=value;
+      row.append(cell);
+    }
+  }
+  add(target.createTHead(),header,"th");
+  const body = target.createTBody();
+  for (const row of rows) add(body,row,"td");
+  target.parentElement.scrollTop=0;
+}
+
+function plot({a,b,lo,hi}) {
+  const canvas = $("plot"), ctx = canvas.getContext("2d");
+  const w = canvas.width = Math.max(canvas.clientWidth*2,300);
+  canvas.height=320;
+  const delta = data.frames.map(f=>f.mse.get(b)-f.mse.get(a));
+  const scale = delta.reduce((max,v)=>Math.max(max,Math.abs(v)),0)||1;
+  const step = w/delta.length;
+  data.frames.forEach(({id},i)=>{
+    const v = delta[i];
+    if (id>=lo && id<=hi) {
+      ctx.fillStyle="#dfede9";
+      ctx.fillRect(i*step,0,Math.ceil(step),320);
+    }
+    ctx.fillStyle=v>0?"#b64b22":"#08766b";
+    ctx.fillRect(i*step,160,Math.max(1,step-2),-145*(v/scale));
+  });
+  ctx.fillStyle="#294448";
+  ctx.fillRect(0,159,w,2);
+}
+
+function render() {
+  const a=$("a").value, b=$("b").value;
+  $("a").dataset.previous=a;
+  $("b").dataset.previous=b;
+  const lo=$("lo").valueAsNumber, hi=$("hi").valueAsNumber;
+  const group=$("group").value, filter=$("filter").selectedIndex, sort=$("sort").selectedIndex;
+  const valid=Number.isSafeInteger(lo) && Number.isSafeInteger(hi) && lo<=hi &&
+    lo>=data.frames[0].id && hi<=data.frames.at(-1).id;
+  $("message").textContent=valid?"":"Enter an ordered window within the frame range.";
+  for (const section of main.querySelectorAll("section:not(:first-child)")) section.hidden=!valid;
+  $("summary").hidden=$("stats").hidden=$("plot").hidden=!valid;
+  if (!valid) { settings=null; return; }
+  settings={a,b,lo,hi,group,filter,sort};
+  const {frames,regions,groups}=compare(data,settings);
+  const A=data.names.get(a), B=data.names.get(b);
+  $("summary").textContent=A+" → "+B+" · Frames "+lo+"–"+hi+" · "+(group||"All groups");
+  const mean=frames.reduce((s,f)=>s+f.delta/frames.length,0);
+  $("stats").textContent=frames.length+" / "+data.frames.length+" frames · Mean Δ "+
+    (frames.length?fmt(mean):"—")+" · Lower error in "+frames.filter(f=>f.delta<0).length+
+    " / "+frames.length+" · Chart spans "+data.frames[0].id+"–"+data.frames.at(-1).id+" in sample order";
+  plot(settings);
+  table("errors",["Frame",A+" MSE",B+" MSE","Δ MSE"],frames.map(f=>[f.id,fmt(f.a),fmt(f.b),fmt(f.delta)]));
+  table("groups",["Group","In window",A+" vs Raw",B+" vs Raw","A vs B"],
+    [...groups].map(([name,g])=>[name,g.n+" / "+g.total,...[g.a,g.b,g.ab].map(n=>n+" / "+g.n)]));
+  $("count").textContent=$("filter").value+" · "+regions.length+" / "+
+    [...groups.values()].reduce((s,g)=>s+g.n,0)+" regions";
+  function describe(v,raw) {
+    return (v.active?"On":"Off")+" · "+v.peak+" · "+(v.changed?"Changed":"Unchanged")+
+      (raw?"":" | "+v.metrics.map(fmt).join(" · "));
+  }
+  table("detail",["Group","Region","Raw (y, x)","Raw",A,B],regions.map(({group,region,values})=>{
+    const raw=values.get("raw");
+    return [group,region,raw.y+", "+raw.x,describe(raw,true),describe(values.get(a)),describe(values.get(b))];
+  }));
+}
+
+function reset() {
+  $("lo").value=data.frames[0].id;
+  $("hi").value=data.frames.at(-1).id;
+  render();
+}
+async function openPair(demo) {
+  if ($("notes").value && !confirm("Opening another pair clears your observations. Continue?")) return;
+  const token=++request;
+  main.hidden=true;
+  $("source").textContent=$("message").textContent="";
+  try {
+    const files=[$("frames").files[0],$("regions").files[0]];
+    check(demo || files.every(Boolean),"Choose both CSVs first.");
+    const texts=demo?synthetic():await Promise.all(files.map(file=>file.text()));
+    if (token!==request) return;
+    data=parse(...texts);
+    $("source").textContent=demo?"Synthetic example":files.map(f=>f.name).join(" + ");
+    for (const id of ["a","b"]) {
+      $(id).replaceChildren(...data.models.map(m=>new Option(data.names.get(m),m)));
+    }
+    $("b").selectedIndex=1;
+    $("group").replaceChildren(new Option("All groups",""),...data.groups.map(g=>new Option(g,g)));
+    $("filter").selectedIndex=$("sort").selectedIndex=0;
+    $("notes").value=$("paper").textContent="";
+    main.hidden=false;
+    reset();
+  } catch(error) {
+    if (token===request) $("message").textContent=error.message;
+  }
+}
+$("demo").onclick=()=>openPair(true);
+$("load").onclick=()=>openPair(false);
+$("reset").onclick=reset;
+for (const id of ["a","b","group","filter","sort","lo","hi"]) {
+  $(id).onchange=()=>{
+    if ($("a").value===$("b").value) {
+      $(id==="a"?"b":"a").value=$(id).dataset.previous;
+    }
+    render();
+  };
+}
+const canvas=$("plot");
+const at=e=>data.frames[Math.max(0,Math.min(data.frames.length-1,
+  Math.floor(e.offsetX/canvas.clientWidth*data.frames.length)))].id;
+let start;
+canvas.onpointerdown=e=>{ canvas.setPointerCapture(e.pointerId); start=at(e); };
+canvas.onpointermove=e=>{
+  if (start===undefined) return;
+  $("lo").value=Math.min(start,at(e));
+  $("hi").value=Math.max(start,at(e));
+  plot({a:$("a").value,b:$("b").value,lo:+$("lo").value,hi:+$("hi").value});
+};
+canvas.onpointerup=e=>{canvas.onpointermove(e); start=undefined; render();};
+canvas.onpointercancel=()=>{start=undefined;render();};
+$("notes").oninput=()=>{ $("paper").textContent=$("notes").value; };
+$("print").onclick=()=>window.print();
+$("save").onclick=()=>{
+  const record={source:$("source").textContent,...settings,filter:$("filter").value,
+    sort:$("sort").value,observations:$("notes").value};
+  const link=document.createElement("a");
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(record,null,2)],{type:"application/json"}));
+  link.download="calcium-review.json";
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+</script>
+</html>

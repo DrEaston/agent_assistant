@@ -12,9 +12,12 @@
     <p class="muted">This is no longer open and held for you.</p>
     {% elif pull.ci == "passed" or pull.external %}
     <p class="small muted">{% if pull.external %}No tests in this repo. {% else %}Tests passed. {% endif %}Merge uses squash and removes the branch.</p>
-    <form method="post" action="/apps/issues/merges/{{ pull.number }}?repo={{ pull.repo|urlencode }}">
+    <form data-held-merge method="post" action="/apps/issues/merges/{{ pull.number }}?repo={{ pull.repo|urlencode }}">
       <button class="primary" type="submit">Merge</button>
     </form>
+    <p role="status" data-merge-result hidden></p>
+    <a href="/apps/issues/merges/{{ pull.number }}?repo={{ pull.repo|urlencode }}" data-merge-refresh hidden>Check current status</a>
+    {% include "_merge_script.html" %}
     {% elif pull.ci in ("failed", "retrying") %}
     <p><strong>Tests haven’t passed{% if pull.ci == "retrying" %}: retrying{% endif %}.</strong></p>
     {% else %}

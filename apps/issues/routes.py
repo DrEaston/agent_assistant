@@ -127,6 +127,8 @@ def held_merge_action(number: int, request: Request):
         notify_routes.store().done(_user_id(), merges.key(number, repo))
         if repo.lower() == merges.REPO.lower():
             answer_merge_questions(number)
+    if request.headers.get("accept") == "application/json":
+        return JSONResponse(result)
     message = quote(result["message"], safe="")
     return RedirectResponse(url=f"{BASE}/merges/{number}?repo={quote(repo, safe='')}&message={message}", status_code=303)
 
@@ -842,7 +844,8 @@ def studio_now(request: Request):
     return render("studio_now.html", request, title="Now", now=now_list(request), costs=costs,
                   builds_ready=not chat_builds.ready(),
                   always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
-                  codex_slots=_codex_slots(builds, user),
+                  codex_slots=_codex_slots(builds, user), machine_lanes=_machine_lanes(builds, user),
+                  research=chat_routes.research_view(user),
                   lanes=_lanes_status(builds, user), incidents=_incidents(user))
 
 
@@ -979,6 +982,36 @@ def studio_lane_pause(request: Request, runner: str = Form(...), action: str = F
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return RedirectResponse(url=NOW, status_code=303)
+
+
+@router.post(NOW + "/laptop-job")
+def studio_laptop_job(request: Request, action: str = Form("take")):
+    """Take one job: the laptop checks the queue once, then goes back to standby (Studio #394)."""
+    admin(request)
+    from core.chat import machine_lanes
+    from core.chat import routes as chat_routes
+    builds = chat_routes.builds()
+    user = _user_id()
+    if action == "cancel":
+        machine_lanes.cancel(builds, user)
+    else:
+        ok, message = machine_lanes.take_one(builds, user)
+        if not ok:
+            raise HTTPException(status_code=409, detail=message)
+    return RedirectResponse(url=NOW, status_code=303)
+
+
+def _machine_lanes(builds, user):
+    try:
+        from core.chat import machine_lanes
+        data = machine_lanes.snapshot(builds, user)
+        for computer in data["computers"]:
+            for lane in computer["lanes"]:
+                lane["status_label"] = machine_lanes.LABELS[lane["status"]]
+        return data
+    except Exception as exc:  # never hides the rest of Now
+        print(f"Warning: the Now screen couldn't load lanes by computer: {exc!r}")
+        return None
 
 
 def _codex_slots(builds, user):
@@ -1185,7 +1218,7 @@ def studio_stop_build(request: Request, report_id: int):
     build = state.get("build") or {}
     if build.get("status") in ("queued", "starting", "working"):
         from core.chat import routes as chat_routes
-        chat_routes.builds().stop(build["id"])
+        chat_routes.builds().stop(build["id"], source="Studio report Stop button")
     return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
 
 
@@ -1201,6 +1234,7 @@ def studio_report(request: Request, report_id: int):
         errors.record("/apps/issues (start now)", exc)
         claude = None
     return render("studio_report.html", request, report=report, claude=claude,
+                  build_stops=store().build_stops(report_id, _user_id()),
                   questions=store().questions(report_id), priorities=PRIORITIES,
                   pictures=store().pictures(report_id), regression=store().regression(report_id))
 

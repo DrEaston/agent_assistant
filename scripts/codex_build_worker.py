@@ -33,6 +33,7 @@ Dieter's repository is reachable. It prints and logs "self-test: ok" or the firs
 the log says "alive" once an hour, so a quiet log means a quiet queue, not a dead worker.
 """
 
+import functools
 import hashlib
 import json
 import os
@@ -152,25 +153,66 @@ def local_repos():
             and isinstance(path, str) and path}
 
 
+@functools.lru_cache(maxsize=1)
+def _probe_nvidia():
+    """Cache both success and failure across this worker's check-ins."""
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "-L"], capture_output=True, text=True, errors="replace",
+            timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and any(
+        line.strip().startswith("GPU ") for line in result.stdout.splitlines()
+    )
+
+
+def _detect_gpu():
+    override = os.environ.get("DIETER_WORKER_GPU", "").strip().lower()
+    return override in {"1", "true", "yes"} if override else _probe_nvidia()
+
+
 def capabilities(slot=None):
     reported = {"worker_id": worker_id(slot), "dieter_repo": True, "local_repos": sorted(local_repos()),
                 "dieter_connector": bool(os.environ.get("DIETER_DEVICE_TOKEN")),
-                "gpu": os.environ.get("DIETER_WORKER_GPU", "").strip().lower() in {"1", "true", "yes"},
+                "gpu": _detect_gpu(),
                 "attempts": True}  # sends this attempt's token on every call and stops when refused (Studio #180)
     if slot is not None:
         reported["slots"] = slot_count()
     return reported
 
 
+WORKER_VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def attempt_marker(number, attempt):
+    return {"build": number, "attempt_hash": hashlib.sha256(attempt.encode()).hexdigest(),
+            "version": WORKER_VERSION}
+
+
 def checkin(slot=None):
     """(the next build number waiting for Codex or None, the repository it runs in: owner/repo, or "" for Dieter's
     own, the approved local checkout or "", this attempt's token or "")."""
-    body = json.dumps(capabilities(slot)).encode()
+    # Each slot checks in only between builds. A marker surviving cleanup is restart evidence.
+    marker = build_marker(slot)
+    caps = capabilities(slot)
+    if marker.exists():
+        try:
+            prior = json.loads(marker.read_text(encoding="ascii"))
+            if isinstance(prior, dict) and prior.get("version"):
+                caps["interrupted"] = {"build": prior.get("build"), "attempt_hash": prior.get("attempt_hash"),
+                                       "changed": prior["version"] != WORKER_VERSION}
+        except (OSError, ValueError):
+            pass
+    body = json.dumps(caps).encode()
     req = urllib.request.Request(f"{DIETER}/chat/api/runners/codex/claim", method="POST", data=body,
                                  headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
                                           "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         got = json.loads(r.read() or b"{}")
+    if "interrupted" in caps:
+        marker.unlink(missing_ok=True)
     note_slots_setting(got.get("slots_setting"))
     return (int(got["build"]) if got.get("build") else None), str(got.get("repo") or ""), \
         str(got.get("local_repo") or ""), str(got.get("attempt") or "")[:100]
@@ -275,9 +317,30 @@ def codex_exe():
     return "codex"
 
 
-def codex_command(worktree):
+ACADEMY_REVIEW_TOOLS = ("academy_campaign_read", "academy_quest_review_queue",
+                        "academy_quest_review", "academy_quest_propose")
+
+
+def academy_options(env):
+    """Give this Dieter process a small, fresh MCP catalog without changing installed app permissions."""
+    if (env.get("GITHUB_REPOSITORY") != REPO or env.get("DIETER_LOCAL_REPO")
+            or not env.get("DIETER_DEVICE_TOKEN")):
+        return []
+    # Pin the credential destination just like install_codex_worker.ps1. Never put the token in argv.
+    settings = {
+        "url": "https://askdieter.ai/mcp",
+        "bearer_token_env_var": "DIETER_DEVICE_TOKEN",
+        "enabled_tools": ACADEMY_REVIEW_TOOLS,
+        **{f"tools.{name}.approval_mode": "approve" for name in ACADEMY_REVIEW_TOOLS},
+    }
+    return [arg for key, value in settings.items()
+            for arg in ("-c", f"mcp_servers.dieter_academy.{key}={json.dumps(value)}")]
+
+
+def codex_command(worktree, env):
     # The worktree is the sandbox: it needs the network (git push, gh), so Codex runs without its own sandbox.
-    return [codex_exe(), "exec", "--dangerously-bypass-approvals-and-sandbox", "-C", str(worktree), "-"]
+    return [codex_exe(), "exec", *academy_options(env),
+            "--dangerously-bypass-approvals-and-sandbox", "-C", str(worktree), "-"]
 
 
 def run(cmd, cwd, env=None, **kw):
@@ -512,7 +575,8 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
 def run_interactive(number, token, worktree, env, prompt, timeout, worker=None, attempt="", lost=None,
                     observed=None):
     child_env = {k: v for k, v in env.items() if k != "OPENAI_API_KEY"}
-    with subprocess.Popen([codex_exe(), "app-server", "-c", "sandbox_workspace_write.network_access=true"],
+    with subprocess.Popen([codex_exe(), "app-server", *academy_options(child_env),
+                           "-c", "sandbox_workspace_write.network_access=true"],
                           cwd=worktree, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace") as child:
         events = queue.Queue()
@@ -619,7 +683,7 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
     script = SCRIPT
     HOME.mkdir(parents=True, exist_ok=True)
     marker = build_marker(slot)
-    marker.write_text(str(number), encoding="ascii")
+    marker.write_text(json.dumps(attempt_marker(number, attempt)), encoding="ascii")
     stop_beat, lost = threading.Event(), threading.Event()
     threading.Thread(target=heartbeat, args=(number, token, stop_beat),
                      kwargs={"worker": me, "attempt": attempt, "lost": lost}, daemon=True).start()
@@ -660,10 +724,10 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
                 tail = ""
             else:
                 if runner is run:  # the real agent: stopped the moment this attempt loses the build
-                    out = run_watched(codex_command(worktree), worktree, env, input=prompt, timeout=minutes * 60,
+                    out = run_watched(codex_command(worktree, env), worktree, env, input=prompt, timeout=minutes * 60,
                                       lost=lost)
                 else:
-                    out = runner(codex_command(worktree), worktree, env, input=prompt, timeout=minutes * 60)
+                    out = runner(codex_command(worktree, env), worktree, env, input=prompt, timeout=minutes * 60)
                 observed["model"] = observed_model(out.stderr or "")
                 tail = ((out.stdout or "") + (out.stderr or ""))[-3000:]
         except subprocess.TimeoutExpired:
@@ -1072,6 +1136,9 @@ def self_test(runner=run):
 
 
 def main():
+    if "--detect-gpu" in sys.argv:
+        print(int(_detect_gpu()))
+        return
     if "--probe" in sys.argv:
         try:
             ok = probe()

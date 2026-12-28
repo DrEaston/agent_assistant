@@ -48,12 +48,17 @@ ASK_PROVIDERS = (
      "reason": "Claude Code is not connected to the read-only Ask Deeter companion."},
     {"id": "antigravity", "label": "Antigravity", "models": (), "available": False,
      "reason": "Antigravity has no verified subscription-chat route."},
+    {"id": "bertha", "label": "Bertha", "models": (), "available": False, "status": "offline",
+     "reason": "Bertha is offline. Start the Ask Deeter companion on Bertha to use its signed-in subscription."},
 )
+PINNED_LANES = {"bertha": "chatgpt"}  # lane id -> the heartbeat provider its device reports under
+
 INCLUDED_PROVIDER = {"id": "included", "label": "Included credits", "models": ("gpt-6-luna",),
                      "available": True, "reason": ""}
 _ask_answer = None  # Phase 2 installs a verified provider adapter here; tests may supply a deterministic fake.
 _ask_companion = None
 _ask_companion_auth = None
+_ask_companion_lanes = None
 _ask_included = None
 _ask_page_context = None
 _ask_action_submit = None
@@ -114,11 +119,16 @@ def configure_conversation_answer(answer=None):
     _ask_answer = answer
 
 
-def configure_conversation_companion(companion=None, authenticate=None):
-    """Install a user-scoped companion broker without exposing its credentials to Deeter."""
-    global _ask_companion, _ask_companion_auth
+def configure_conversation_companion(companion=None, authenticate=None, lanes=None):
+    """Install a user-scoped companion broker without exposing its credentials to Deeter.
+
+    `lanes` maps a pinned lane id (such as "bertha") and a user id to the authenticated
+    device identity (`device-<token id>`) that lane is bound to, or None when none is paired.
+    """
+    global _ask_companion, _ask_companion_auth, _ask_companion_lanes
     _ask_companion = companion
     _ask_companion_auth = authenticate
+    _ask_companion_lanes = lanes
 
 
 def configure_included_provider(provider=None):
@@ -193,6 +203,23 @@ def _ask_providers(capability=""):
         companion_capability = _ask_companion.capability(get_current_user_id(), "chatgpt")
         if companion_capability:
             providers[0].update(models=companion_capability["models"], available=True, reason="")
+    lane = next((item for item in providers if item["id"] == "bertha"), None)
+    if lane is not None:
+        user_id = get_current_user_id()
+        worker_id = _ask_companion_lanes("bertha", user_id) if _ask_companion_lanes else None
+        if not _companion_enabled():
+            lane.update(reason="The laptop companion route is disabled.")
+        elif not _ask_companion or not worker_id:
+            lane.update(status="not_paired", reason="Bertha is not paired to this account yet.")
+        else:
+            advertised = _ask_companion.capability(user_id, PINNED_LANES["bertha"], worker_id)
+            if not advertised:
+                lane.update(status="offline")
+            elif _ask_companion.busy(user_id, worker_id):
+                lane.update(models=advertised["models"], status="busy",
+                            reason="Bertha is busy with another turn. Try again when it finishes.")
+            else:
+                lane.update(models=advertised["models"], available=True, status="online", reason="")
     if capability in {"kitchen.assistance", "trainer.assistance"}:
         included = dict(INCLUDED_PROVIDER)
         if not _ask_included or not _ask_included.available:
@@ -418,6 +445,8 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
         thread = threads.get(thread_id)
         companion_reachable = bool(_ask_companion and
                                    _ask_companion.capability(get_current_user_id(), "chatgpt"))
+        if thread["provider"] in PINNED_LANES:
+            companion_reachable = (_ask_provider(thread["provider"], thread["capability"]) or {}).get("status") in ("online", "busy")
         if thread["status"] == "pending":
             return JSONResponse({"error": "A response is already in progress."}, status_code=409)
         selected = _ask_provider(thread["provider"], thread["capability"])
@@ -463,8 +492,14 @@ def ask_send(thread_id: str, request: Request, body: dict = Body(default={})):
             if context and sum(len(item["text"]) for item in history) > 12_000:
                 history.pop(0)
             admitted_ms = round((time.monotonic() - started) * 1000)
+            pinned = None
+            if thread["provider"] in PINNED_LANES:
+                pinned = _ask_companion_lanes(thread["provider"], get_current_user_id()) if _ask_companion_lanes else None
+                if not pinned:
+                    raise CompanionError("Bertha is not paired to this account.")
             result = _ask_companion.submit(get_current_user_id(), thread["provider"], thread["model"], history,
-                                           thread_id=thread_id)
+                                           thread_id=thread_id, worker_id=pinned,
+                                           heartbeat_provider=PINNED_LANES.get(thread["provider"]))
             result["stage_ms"] = {"server_admission_context": admitted_ms, **(result.get("stage_ms") or {})}
         else:
             threads.set_status(thread_id, "unavailable")
@@ -597,6 +632,21 @@ def _companion_identity(authorization):
     return _ask_companion_auth(str(authorization or ""))
 
 
+def research_view(owner):
+    from .research import monitor
+    pinned = _ask_companion_lanes("bertha", owner) if _ask_companion_lanes else None
+    return monitor.view(owner, pinned)
+
+
+def _research_exchange(identity, body):
+    if body.get("research_version") != 1 or not _ask_companion_lanes:
+        return {}
+    from .research import monitor
+    owner = identity["user_id"]
+    return monitor.exchange(owner, identity["worker_id"], _ask_companion_lanes("bertha", owner),
+                            body.get("research"))
+
+
 @router.post("/ask/api/companion/heartbeat")
 def ask_companion_heartbeat(body: dict = Body(default={}), authorization: str = Header(default="")):
     identity = _companion_identity(authorization)
@@ -605,7 +655,7 @@ def ask_companion_heartbeat(body: dict = Body(default={}), authorization: str = 
     try:
         _ask_companion.heartbeat(identity["user_id"], identity["worker_id"], body.get("models") or (),
                                  str(body.get("evidence") or ""), provider="chatgpt")
-        return {"ok": True}
+        return {"ok": True, **_research_exchange(identity, body)}
     except CompanionError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
 
@@ -641,7 +691,8 @@ def ask_companion_wait(body: dict = Body(default={}), authorization: str = Heade
     try:
         _ask_companion.heartbeat(identity["user_id"], identity["worker_id"], body.get("models") or (),
                                  str(body.get("evidence") or ""), provider="chatgpt")
-        return {"job": _ask_companion.claim(identity["user_id"], identity["worker_id"], wait_seconds=0)}
+        extra = _research_exchange(identity, body)
+        return {"job": _ask_companion.claim(identity["user_id"], identity["worker_id"], wait_seconds=0), **extra}
     except CompanionError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
 
@@ -794,7 +845,7 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
         ids = stale or [b["id"] for b in going]
         if ids:
             for i in ids:
-                builds().stop(i)
+                builds().stop(i, source="Build chat command")
             return {"reply": "Stopped.", "do": [], "building": False}
     waiting = builds().waiting(chat_id)
     if waiting:  # a running build asked him something: this message is the answer, not a new request
@@ -893,7 +944,7 @@ def build_stop(build_id: int, request: Request):
     """The Stop button (his session): cancel the run; what it pushed stays on its branch."""
     if not _setup["allowed"](request):
         return JSONResponse({"error": "Not available here."}, status_code=403)
-    build, say = builds().stop(build_id)
+    build, say = builds().stop(build_id, source="Build chat Stop button")
     if not build:
         return JSONResponse({"error": say}, status_code=404)
     return {"ok": True, "say": say}

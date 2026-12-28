@@ -21,13 +21,79 @@ class Done:
         self.returncode, self.stdout, self.stderr = code, out, ""
 
 
-class WorkerTests(unittest.TestCase):
-    def test_gpu_capability_is_explicit(self):
-        with mock.patch.dict(os.environ, {"DIETER_WORKER_GPU": "1"}):
-            self.assertTrue(worker.capabilities()["gpu"])
-        with mock.patch.dict(os.environ, {"DIETER_WORKER_GPU": ""}):
-            self.assertFalse(worker.capabilities()["gpu"])
+class AcademyWorkerTests(unittest.TestCase):
+    def test_only_direct_quest_tools_preapproved_in_both_launch_modes(self):
+        env = {"GITHUB_REPOSITORY": worker.REPO, "DIETER_DEVICE_TOKEN": "fake-secret"}
+        names = ["academy_campaign_read", "academy_quest_review_queue",
+                 "academy_quest_review", "academy_quest_propose"]
+        expected = {"url": "https://askdieter.ai/mcp", "bearer_token_env_var": "DIETER_DEVICE_TOKEN",
+                    "enabled_tools": names, **{f"tools.{name}.approval_mode": "approve" for name in names}}
+        with mock.patch.object(worker, "codex_exe", return_value="codex"), \
+                mock.patch.object(worker.subprocess, "Popen", side_effect=OSError("stop")) as launch:
+            batch = worker.codex_command(".", env)
+            with self.assertRaisesRegex(OSError, "stop"):
+                worker.run_interactive(1, "token", ".", env, "prompt", 30)
+        for command in (batch, launch.call_args.args[0]):
+            self.assertNotIn("fake-secret", str(command))
+            settings = {}
+            for i, arg in enumerate(command):
+                if arg == "-c" and command[i + 1] != "sandbox_workspace_write.network_access=true":
+                    key, value = command[i + 1].split("=", 1)
+                    self.assertTrue(key.startswith("mcp_servers.dieter_academy."))
+                    settings[key.removeprefix("mcp_servers.dieter_academy.")] = json.loads(value)
+            self.assertEqual(settings, expected)
 
+    def test_no_academy_overrides_without_device_or_in_other_checkouts(self):
+        self.assertEqual(worker.academy_options({"GITHUB_REPOSITORY": worker.REPO}), [])
+        for repo in ({"GITHUB_REPOSITORY": "example/other"},
+                     {"GITHUB_REPOSITORY": worker.REPO, "DIETER_LOCAL_REPO": "local"}):
+            self.assertEqual(worker.academy_options(dict(repo, DIETER_DEVICE_TOKEN="fake")), [])
+
+
+class GpuTests(unittest.TestCase):
+    def setUp(self):
+        worker._probe_nvidia.cache_clear()
+        self.addCleanup(worker._probe_nvidia.cache_clear)
+
+    @mock.patch.object(worker.subprocess, "run")
+    def test_gpu_overrides_skip_probe(self, run):
+        for value in ("1", " TRUE ", "yes", "0", "false", "No", "unknown"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"DIETER_WORKER_GPU": value}):
+                self.assertEqual(worker.capabilities()["gpu"], value in ("1", " TRUE ", "yes"))
+        run.assert_not_called()
+
+    @mock.patch.object(worker.subprocess, "run", return_value=Done(out="GPU 0: NVIDIA\n"))
+    def test_gpu_probe_cached_across_slots(self, run):
+        with mock.patch.dict(os.environ, {"DIETER_WORKER_GPU": ""}):
+            self.assertTrue(worker.capabilities(1)["gpu"])
+            del os.environ["DIETER_WORKER_GPU"]
+            self.assertTrue(worker.capabilities(2)["gpu"])
+            os.environ["DIETER_WORKER_GPU"] = "0"
+            self.assertFalse(worker.capabilities()["gpu"])
+        run.assert_called_once_with(["nvidia-smi", "-L"], capture_output=True, text=True,
+                                    errors="replace", timeout=3,
+                                    creationflags=getattr(worker.subprocess, "CREATE_NO_WINDOW", 0))
+
+    def test_gpu_detection_failures_cached(self):
+        for result in (FileNotFoundError(), worker.subprocess.TimeoutExpired("nvidia-smi", 3),
+                       Done(1, "GPU 0: NVIDIA"), Done(out="No devices found"), Done(out="GPU   "), Done()):
+            worker._probe_nvidia.cache_clear()
+            with self.subTest(result=result), mock.patch.dict(os.environ, {"DIETER_WORKER_GPU": ""}), \
+                    mock.patch.object(worker.subprocess, "run", side_effect=[result]) as run:
+                self.assertFalse(worker.capabilities()["gpu"])
+                self.assertFalse(worker.capabilities()["gpu"])
+                run.assert_called_once()
+
+    def test_installer_gpu_switches_and_shared_probe(self):
+        text = (Path(worker.__file__).parent / "install_codex_worker.ps1").read_text()
+        for snippet in ('[switch]$Gpu', '[switch]$NoGpu', 'if ($Gpu) { $gpuSetting = "1" }',
+                        'elseif ($NoGpu) { $gpuSetting = "0" }', 'Get-Command nvidia-smi',
+                        '"codex_build_worker.py") --detect-gpu', '`$env:DIETER_WORKER_GPU =',
+                        '$gpuLine\n& "$python" "$worker"'):
+            self.assertIn(snippet, text)
+
+
+class WorkerTests(unittest.TestCase):
     def test_app_server_turn_steers_same_build(self):
         sent = []
         events = iter([
@@ -83,7 +149,7 @@ class WorkerTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         (root / "clone" / ".git").mkdir(parents=True)
-        env = mock.patch.dict(os.environ, {"DIETER_CODEX": "codex"})  # the fake runner answers for "codex"
+        env = mock.patch.dict(os.environ, {"DIETER_CODEX": "codex", "DIETER_WORKER_GPU": "0"})
         env.start()
         self.addCleanup(env.stop)
         self.calls = []
@@ -154,7 +220,7 @@ class WorkerTests(unittest.TestCase):
         value = json.dumps({"dieter-research": str(Path(self.tmp.name) / "private"),
                             "not-approved": "C:/secret"})
         with mock.patch.dict(os.environ, {"DIETER_BUILD_TOKEN": "t", "DIETER_LOCAL_REPOS": value,
-                                          "DIETER_DEVICE_TOKEN": "device"}), \
+                                          "DIETER_DEVICE_TOKEN": "device", "DIETER_WORKER_GPU": "0"}), \
                 mock.patch.object(worker.socket, "gethostname", return_value="curtis_laptop"), \
                 mock.patch.object(worker.urllib.request, "urlopen", open_request):
             self.assertEqual(worker.checkin(), (9, "", "dieter-research", ""))

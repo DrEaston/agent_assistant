@@ -179,6 +179,9 @@ def assistant_project_rows():
     for project in dicts_from_rows(_db().get_all_projects()):
         open_actions = dicts_from_rows(_db().get_open_recommended_actions(project["id"]))
         rows.append({"id": project["id"], "name": project["name"], "open": len(open_actions),
+                     "category": project_helpers.suggested_category(
+                         project.get("category"), project["name"], project.get("description") or ""),
+                     "saved_category": project_helpers.category(project.get("category")),
                      "next": open_actions[0]["action"] if open_actions else "",
                      "about": (project.get("description") or "").strip().splitlines()[0][:140]
                      if (project.get("description") or "").strip() else ""})
@@ -239,7 +242,6 @@ def assistant_projects_page(request: Request):
     rows = assistant_project_rows()
     for project in rows:
         project["number"] = project_helpers.label(project["id"])
-        project["category"] = project_helpers.category(project.get("category"))
     return pages.projects_page(projects=rows, categories=project_helpers.CATEGORIES)
 
 
@@ -503,7 +505,14 @@ def project_detail(request: Request, project_id: int):
     lives_in = repo_store().lives_in(project_id)
     from core import project_prompts
 
-    return pages.project_page(project=project, actions=actions, goals=dicts_from_rows(_db().get_weekly_goals(project_id)),
+    try:
+        from core.chat import routes as chat_routes
+
+        start = project_builds.manual_start_state(board_store(), chat_routes.builds(), project_id)
+    except Exception as exc:
+        print(f"Warning: the project page couldn't read Start now: {exc!r}")
+        start = None
+    return pages.project_page(start=start, project=project, actions=actions, goals=dicts_from_rows(_db().get_weekly_goals(project_id)),
                               blockers=dicts_from_rows(_db().get_blockers(project_id)), notes=notes, todos=todos,
                               photos=_project_photos(project_id),
                               done=request.query_params.get("done", ""), error=request.query_params.get("error", ""),
@@ -568,6 +577,21 @@ def project_media_remove(project_id: int, media_id: str):
         raise HTTPException(status_code=404, detail="Project not found")
     media_connector.store().detach_from_project(media_id, project_id)
     return RedirectResponse(url=f"/projects/{project_id}?done={quote('Removed photo from project.')}", status_code=303)
+
+
+@router.post("/projects/{project_id}/start-now")
+def project_start_now(project_id: int):
+    """Start the project's next action once, by hand (Studio #404). Local-repo projects queue for a worker that
+    advertises that repository; a second tap while one is queued or running starts nothing."""
+    from urllib.parse import quote
+
+    if not _db().get_project_by_id(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
+    from core.chat import routes as chat_routes
+
+    result = project_builds.start_now(board_store(), chat_routes.builds(), project_id)
+    key = "done" if result["started"] else "error"
+    return RedirectResponse(url=f"/projects/{project_id}?{key}={quote(result['say'])}", status_code=303)
 
 
 @router.post("/projects/{project_id}/lives-in")
@@ -649,6 +673,15 @@ def update_project_form(
         category=project_helpers.category(category),
     )
     return RedirectResponse(url=f"/projects/{project_id}", status_code=303)
+
+
+@router.post("/projects/{project_id}/category")
+def set_project_category(project_id: int, category: str = Form("Other")):
+    """Change just a project's category from the Projects page."""
+    if not dict_from_row(_db().get_project_by_id(project_id)):
+        raise HTTPException(status_code=404, detail="Project not found")
+    _db().update_project_details(project_id, category=project_helpers.category(category))
+    return RedirectResponse(url="/apps/assistant/projects", status_code=303)
 
 
 @router.get("/projects/{project_id}/actions/{action_id}")

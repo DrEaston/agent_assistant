@@ -29,20 +29,32 @@ class CompanionBroker:
         if not user_id or not worker_id or not models or not evidence:
             raise CompanionError("Incomplete companion eligibility evidence.")
         with self._condition:
-            self._workers[(str(user_id), provider)] = {
+            self._workers[(str(user_id), provider, str(worker_id))] = {
                 "worker_id": worker_id, "models": models, "evidence": evidence,
                 "checked_at": self.clock(),
             }
             self._condition.notify_all()
 
-    def capability(self, user_id, provider="chatgpt"):
-        worker = self._workers.get((str(user_id), provider))
-        if not worker or self.clock() - worker["checked_at"] > self.evidence_ttl:
+    def capability(self, user_id, provider="chatgpt", worker_id=None):
+        """Fresh eligibility for one named device, or (automatic) the newest fresh device."""
+        fresh = [w for (u, p, wid), w in list(self._workers.items())
+                 if u == str(user_id) and p == provider and (worker_id is None or wid == str(worker_id))
+                 and self.clock() - w["checked_at"] <= self.evidence_ttl]
+        if not fresh:
             return None
-        return dict(worker)
+        return dict(max(fresh, key=lambda w: w["checked_at"]))
 
-    def submit(self, user_id, provider, model, messages, *, thread_id=None):
-        capability = self.capability(user_id, provider)
+    def busy(self, user_id, worker_id=None):
+        """True while a turn is queued or claimed (for one device, or any of the user's)."""
+        with self._condition:
+            return any(j["user_id"] == str(user_id) and j["state"] in ("queued", "claimed")
+                       and (worker_id is None or j["worker_id"] == str(worker_id))
+                       for j in self._jobs.values())
+
+    def submit(self, user_id, provider, model, messages, *, thread_id=None, worker_id=None,
+               heartbeat_provider=None):
+        """Queue one turn. A pinned worker_id is the only device that may ever claim it."""
+        capability = self.capability(user_id, heartbeat_provider or provider, worker_id)
         if not capability or model not in capability["models"]:
             raise CompanionError("The selected subscription route is unavailable or stale.")
         if sum(len(str(item.get("text", ""))) for item in messages) > 12_000:

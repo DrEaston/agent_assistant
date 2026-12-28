@@ -44,7 +44,7 @@ class _DrillBuilds(Builds):
         self.db.connect().execute(
             "CREATE TABLE dieter_chat_builds (id INTEGER PRIMARY KEY, user_id INTEGER, chat_id INTEGER, "
             "status TEXT, updated_at REAL, run_url TEXT, repo TEXT, model TEXT, builder_lane TEXT, "
-            "claimed_by_worker TEXT, lease_token TEXT, outcome TEXT)"
+            "claimed_by_worker TEXT, lease_token TEXT, outcome TEXT, stop_source TEXT, stopped_by TEXT, stopped_at REAL)"
         )
         self.db.connect().execute(
             "CREATE TABLE dieter_build_executions (id INTEGER PRIMARY KEY, build_id INTEGER, "
@@ -86,7 +86,7 @@ def run_control_drills(tmpdir=None):
             (3, "working", 0.0, "mock://stale"))
     for build_id, status, updated, run_url in rows:
         builds.db.connect().execute(
-            "INSERT INTO dieter_chat_builds VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO dieter_chat_builds VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)",
             (build_id, 1, 1, status, updated, run_url, "", "codex", "codex", "worker-a", "lease-a", ""))
     builds.db._commit()
     stopped = []
@@ -94,7 +94,7 @@ def run_control_drills(tmpdir=None):
     try:
         for build_id in (1, 2, 3):
             build = builds._row(build_id)
-            result, _ = builds.stop(build_id)
+            result, _ = builds.stop(build_id, source="Security drill", actor="Dieter")
             stopped.append(result["status"] == "stopped")
             _event(audit, "build_stopped", build_id=build_id, previous=build["status"])
     finally:

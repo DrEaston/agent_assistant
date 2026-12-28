@@ -315,6 +315,16 @@ class StudioStore:
                                    "(SELECT report_id FROM studio_deleted_reports)", (report_id,)).fetchone()
         return self._shape(row, self._order_map(), self._open_question_counts(), self._done_ids()) if row else None
 
+    def build_stops(self, report_id, user_id):
+        """Earlier databases may not have initialized the chat build service yet."""
+        conn = self._conn()
+        if "stopped_at" not in {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}:
+            return []
+        return [dict(row) for row in conn.execute(
+            "SELECT id AS build_id, stopped_at, stop_source, stopped_by FROM dieter_chat_builds "
+            "WHERE report_id=? AND user_id=? AND stopped_at IS NOT NULL ORDER BY stopped_at DESC LIMIT 20",
+            (report_id, user_id))]
+
     def _order_map(self):
         return {r["report_id"]: {"priority": r["priority"] if r["priority"] in PRIORITIES else "normal",
                                  "after": [int(n) for n in _loads(r["after_json"], []) if str(n).isdigit()]}

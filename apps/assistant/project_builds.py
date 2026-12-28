@@ -231,3 +231,41 @@ def start_idle(builds, project):
         return False
     return builds.start_idle_project(project["id"], project["name"], project["note"],
                                  repo=project.get("repo") or "", action_id=project.get("action_id")) in ("starting", "queued")
+
+
+def manual_start_state(board, builds, project_id):
+    """What the project page's Start now shows (Studio #404): {"can", "say", "build"}. A build already queued or
+    going is shown as it is (its status and machine) and blocks a second one. Otherwise the project must be one
+    the picker could start (an allowlisted local repository, or a GitHub repo with the build workflow), not
+    non-code, and Dieter's restricted memories must be locked. Working on it is always an explicit tap."""
+    from core.memory import store as memory_store
+
+    build = builds.project_open_build(project_id)
+    if build:
+        where = f" on {build['machine']}" if build["machine"] else ""
+        say = {"queued": "Waiting for a computer that can work in this project's repository",
+               "starting": f"Starting{where}", "working": f"Running{where}"}.get(build["status"], build["status"])
+        return {"can": False, "say": say + ".", "build": build}
+    if non_code(project_description(board, project_id)):
+        return {"can": False, "say": "This project is marked non-code, so no build is started.", "build": None}
+    if memory_store.UNLOCKED.get():
+        return {"can": False, "say": "Restricted memories are unlocked, so no build is started.", "build": None}
+    match = next((p for p in idle_projects(board) if p["id"] == project_id), None)
+    if not match:
+        return {"can": False, "build": None,
+                "say": "Not startable from here: it must live in an allowed local or set-up GitHub repository, "
+                       "have a next action for Claude, and not be waiting on you."}
+    return {"can": True, "say": "", "build": None, "project": match}
+
+
+def start_now(board, builds, project_id):
+    """One manual start of a project's next action. Returns {"started", "say"}; never starts a second build."""
+    state = manual_start_state(board, builds, project_id)
+    if not state["can"]:
+        return {"started": False, "say": state["say"]}
+    project = state["project"]
+    status = builds.start_idle_project(project["id"], project["name"], project["note"],
+                                       repo=project.get("repo") or "", action_id=project.get("action_id"))
+    say = {"queued": "Queued. It runs on the first computer that has this project's repository.",
+           "starting": "Started."}.get(status, f"Build {status}.")
+    return {"started": status in ("starting", "queued"), "say": say}
