@@ -179,6 +179,9 @@ def assistant_project_rows():
     for project in dicts_from_rows(_db().get_all_projects()):
         open_actions = dicts_from_rows(_db().get_open_recommended_actions(project["id"]))
         rows.append({"id": project["id"], "name": project["name"], "open": len(open_actions),
+                     "category": project_helpers.suggested_category(
+                         project.get("category"), project["name"], project.get("description") or ""),
+                     "saved_category": project_helpers.category(project.get("category")),
                      "next": open_actions[0]["action"] if open_actions else "",
                      "about": (project.get("description") or "").strip().splitlines()[0][:140]
                      if (project.get("description") or "").strip() else ""})
@@ -239,7 +242,6 @@ def assistant_projects_page(request: Request):
     rows = assistant_project_rows()
     for project in rows:
         project["number"] = project_helpers.label(project["id"])
-        project["category"] = project_helpers.category(project.get("category"))
     return pages.projects_page(projects=rows, categories=project_helpers.CATEGORIES)
 
 
@@ -649,6 +651,15 @@ def update_project_form(
         category=project_helpers.category(category),
     )
     return RedirectResponse(url=f"/projects/{project_id}", status_code=303)
+
+
+@router.post("/projects/{project_id}/category")
+def set_project_category(project_id: int, category: str = Form("Other")):
+    """Change just a project's category from the Projects page."""
+    if not dict_from_row(_db().get_project_by_id(project_id)):
+        raise HTTPException(status_code=404, detail="Project not found")
+    _db().update_project_details(project_id, category=project_helpers.category(category))
+    return RedirectResponse(url="/apps/assistant/projects", status_code=303)
 
 
 @router.get("/projects/{project_id}/actions/{action_id}")

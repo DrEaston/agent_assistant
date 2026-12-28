@@ -15,12 +15,20 @@
     <h2>{{ category }}</h2>
     <div class="card flush">
     {% for p in projects if p.category == category %}
-    <a class="link-row" href="/projects/{{ p.id }}" data-project-search="{{ p.number }} {{ p.name }} {{ p.about }} {{ p.next }}">
+    <div data-project-search="{{ p.number }} {{ p.name }} {{ p.about }} {{ p.next }}">
+    <a class="link-row" href="/projects/{{ p.id }}">
       <span class="label-stack"><span class="title">{{ p.number }} · {{ p.name }}</span>
         {% if p.about %}<span class="small muted">{{ p.about }}</span>{% endif %}
         <span class="small muted">{{ p.open }} open action{{ "s" if p.open != 1 }}{% if p.next %} · Next: {{ p.next }}{% endif %}</span></span>
       <span class="chev" aria-hidden="true">›</span>
     </a>
+    <form method="post" action="/projects/{{ p.id }}/category" class="row">
+      <label class="small muted" for="cat-{{ p.id }}">Category</label>
+      <select id="cat-{{ p.id }}" name="category" onchange="this.form.submit()">{% for c in categories %}
+        <option value="{{ c }}"{% if c == p.category %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>
+      <noscript><button type="submit">Save</button></noscript>
+    </form>
+    </div>
     {% else %}
     {{ ui.empty("No projects in this category.") }}
     {% endfor %}
