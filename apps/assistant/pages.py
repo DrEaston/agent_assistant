@@ -110,14 +110,14 @@ def projects_page(*, projects, categories=()):
 
 
 def project_page(*, project, actions, goals, blockers, notes, todos, photos=(), done="", error="",
-                 home=None, activity=None, prompt=None, time=None):
+                 home=None, activity=None, prompt=None, time=None, start=None):
     from .projects import CATEGORIES, category, label
     project = dict(project, number=label(project["id"]), category=category(project.get("category")))
     return render("assistant_project.html", title=project["name"], project=project, categories=CATEGORIES,
                   actions=actions, goals=goals,
                   blockers=blockers, notes=notes, todos=todos, photos=list(photos or ()), done=done, error=error,
                   home=home or {"lives_in": "dieter", "label": ""},
-                  activity=activity, prompt=prompt, time=time or {}, current="/apps/assistant/projects",
+                  activity=activity, prompt=prompt, time=time or {}, start=start, current="/apps/assistant/projects",
                   page_url=f"/projects/{project['id']}")
 
 
