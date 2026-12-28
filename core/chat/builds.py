@@ -422,6 +422,10 @@ def stop_tag(kind, identity):
     return f"{kind} {digest[:12]}"
 
 
+# Studio supplies the handler at configuration time. Standalone build stores have none.
+on_github_merges = None
+
+
 class Builds:
     # One reservation boundary for the in-process scheduler. Dieter uses one Python
     # process and one shared SQLite connection; the conditional UPDATE below is the
@@ -3877,6 +3881,9 @@ class Builds:
             (int(user_id),)).rowcount
         if changed:
             self.db._commit()
+        merged = {n for n, pull in by_number.items() if pull.get("state") == "merged"}
+        if merged and on_github_merges:
+            on_github_merges(self.db, user_id, merged)
         return changed
 
     def _sync_external_prs(self, user_id, pulls, since, now):

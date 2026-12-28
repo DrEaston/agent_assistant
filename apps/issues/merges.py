@@ -113,8 +113,37 @@ def sync_pull(notify, user_id, number, request=_request):
                      _plain_words(pr), minutes=3, held=True, repo=REPO))
 
 
+def github_evidence(kind, value, number=None, request=_request):
+    """Read only for an outstanding notification, on the existing merge refresh or an explicit dismissal."""
+    import re
+    from datetime import datetime
+
+    try:
+        if kind == "merge":
+            repo = REPO if value == "dieter" else value.removeprefix("github:")
+            if value.startswith("local:"):
+                # Local projects use the same owner and repository name as the build worker.
+                repo = REPO.split("/")[0] + "/" + value.removeprefix("local:")
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or ".." in repo:
+                return False
+            return _state(number, repo, request) == "merged"
+        if kind == "deploy" and value:
+            response = request("GET", "/actions/workflows/deploy.yml/runs",
+                               params={"branch": "main", "status": "success", "per_page": 1})
+            if response.status_code == 200:
+                return any(run.get("head_branch") == "main" and run.get("conclusion") == "success"
+                           and datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).timestamp() > value
+                           for run in response.json()["workflow_runs"])
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        pass
+    return False
+
+
 def sync(notify, user_id, request=_request):
     """Post newly held PRs and close items that are no longer open and held."""
+    if hasattr(notify, "reconcile_open"):
+        from functools import lru_cache, partial
+        notify.reconcile_open(user_id, github=lru_cache(None)(partial(github_evidence, request=request)))
     pulls = held_pulls(request)
     if pulls is None:
         return 0
@@ -234,6 +263,9 @@ def watch(notify, user_id, state=None):
             status = state(number)
         held_page = str(item.get("url") or "").startswith("/apps/issues/merges/")
         if status in ("merged", "closed") or (status == "ineligible" and not held_page):
+            if status == "merged" and repo.lower() == REPO.lower() and hasattr(notify, "db"):
+                from . import routes
+                routes.reconcile_merges(notify.db, user_id, {int(number)}, clear_cards=False)
             notify.done(user_id, item["key"])
             closed += 1
     return closed

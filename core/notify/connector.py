@@ -8,7 +8,7 @@ collapsed into it; extra notes land in For you without a push. Only the signed-i
 import hashlib
 import time
 
-from core.connector.tools import Tool, ToolError, ToolSet
+from core.connector.tools import Tool, ToolError, ToolSet, connector_app
 from database import get_current_user_id
 
 from . import routes as notify_routes
@@ -137,6 +137,21 @@ def notify_answers(args):
             "note": "Taps only answer your question; they never approve spending, deleting or a change to how a page looks."}
 
 
+def notify_dismiss(args):
+    user = get_current_user_id()
+    agent = str(connector_app.get() or "").strip()
+    if not user or not agent:
+        raise ToolError("A signed-in connector is required.")
+    reason = " ".join(str(args.get("reason") or "").split())
+    item = args.get("item_id")
+    if type(item) is not int or item < 1 or not reason or len(reason) > 300:
+        raise ToolError("Give one item id and a reason of 1 to 300 characters.")
+    try:
+        return notify_routes.store().dismiss_settled(user, item, agent, reason)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
 def tools():
     return ToolSet("notify", [
         Tool("notify_me", "Push him a short note",
@@ -157,6 +172,11 @@ def tools():
                          "options": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 4},
                          "reply_to": {"type": "string"}},
              ("message",)),
+        Tool("notify_dismiss", "Dismiss one settled reminder",
+             "Dismiss one For you item only if Dieter can verify its source is settled. Your agent name and reason "
+             "appear in Lately. Cannot approve or dismiss a pending decision.",
+             notify_dismiss, {"item_id": {"type": "integer"}, "reason": {"type": "string"}},
+             ("item_id", "reason")),
         Tool("notify_answers", "Read his taps on your questions",
              "The answers he tapped on questions sent with notify_me options. Returns the ones you haven't read "
              "yet and marks them read. sender: only your own (claude, chatgpt, codex, duet). reply_to: only those "

@@ -28,7 +28,7 @@ class Studio228Tests(unittest.TestCase):
                 mock.patch.object(routes, "store", return_value=store), \
                 mock.patch.object(routes, "answer_question") as answer:
             routes.answer_merge_questions(521, 1)
-        answer.assert_called_once_with(98, "Merged #521", 1)
+        answer.assert_called_once_with(98, "Merged #521", 1, by="github")
 
 
 if __name__ == "__main__":

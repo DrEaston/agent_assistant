@@ -21,6 +21,7 @@
       <span class="label-stack">
         <span class="small muted">{{ n.app_label }} · {{ "Done" if n.done_at else "Dismissed" }}</span>
         <span>{{ n.title }}</span>
+        {% if n.dismissed_by %}<span class="small muted">{{ n.dismissed_by }} &middot; {{ n.dismiss_reason }}</span>{% endif %}
       </span>
     </div>
     {% endfor %}
