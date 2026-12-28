@@ -844,7 +844,7 @@ def studio_now(request: Request):
     return render("studio_now.html", request, title="Now", now=now_list(request), costs=costs,
                   builds_ready=not chat_builds.ready(),
                   always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
-                  codex_slots=_codex_slots(builds, user),
+                  codex_slots=_codex_slots(builds, user), machine_lanes=_machine_lanes(builds, user),
                   lanes=_lanes_status(builds, user), incidents=_incidents(user))
 
 
@@ -981,6 +981,19 @@ def studio_lane_pause(request: Request, runner: str = Form(...), action: str = F
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return RedirectResponse(url=NOW, status_code=303)
+
+
+def _machine_lanes(builds, user):
+    try:
+        from core.chat import machine_lanes
+        data = machine_lanes.snapshot(builds, user)
+        for computer in data["computers"]:
+            for lane in computer["lanes"]:
+                lane["status_label"] = machine_lanes.LABELS[lane["status"]]
+        return data
+    except Exception as exc:  # never hides the rest of Now
+        print(f"Warning: the Now screen couldn't load lanes by computer: {exc!r}")
+        return None
 
 
 def _codex_slots(builds, user):
