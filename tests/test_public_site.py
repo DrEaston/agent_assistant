@@ -1,5 +1,6 @@
 """Studio #324: the product site exists only as an isolated, noindexed preview."""
 
+from html import unescape
 import unittest
 import warnings
 from fastapi import FastAPI
@@ -117,7 +118,8 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertIn('class="landing-pillars"', home)
         self.assertIn("/static/ui/public-site/trainer-route-real.png", home)
         self.assertIn('aria-label="Illustrative six-hour workflow timeline for five AI worker lanes"', home)
-        self.assertIn("Your life, connected.", home)
+        self.assertIn("<h1>It's all in the deets.</h1>", unescape(home))
+        self.assertNotIn("<h1>Your life, connected.</h1>", home)
         self.assertIn("A shared memory you actually control", home)
         self.assertNotIn("Curtis", home)
         for product in ("Kitchen", "Studio", "Trainer"):
