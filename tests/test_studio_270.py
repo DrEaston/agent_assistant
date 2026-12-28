@@ -37,6 +37,9 @@ class Studio270StopBuildTests(_Setup):
         build = self.queued()
         result = self.call(build["id"])
         self.assertEqual((result["stopped"], result["status"]), (True, "stopped"))
+        row = self.builds._row(build["id"])
+        self.assertEqual((row["stop_source"], row["stopped_by"]), ("studio_stop_build", "ChatGPT"))
+        self.assertTrue(row["stopped_at"])
         self.assertIn("Duplicate of the original queued build", self.chats.messages(build["chat_id"])[-1]["text"])
 
     def test_studio_270_refuses_running_build_and_requires_reason(self):

@@ -71,9 +71,10 @@
         buildPositions.set(build.id, position);
         const attempts = buildPositions.get(build.build_id) || [];
         buildPositions.set(build.build_id, Array.isArray(attempts) ? [...attempts, position] : [attempts, position]);
-        const link = el("a", { href: build.url, class: "timeline-build-link", "aria-label": `${label(build)}, ${build.outcome}` });
+        const stop = build.stop_source ? `Stopped by ${build.stopped_by} via ${build.stop_source}. ` : "";
+        const link = el("a", { href: build.url, class: "timeline-build-link", "aria-label": `${label(build)}, ${build.outcome} ${stop}`.trim() });
         const failure = build.failure_reason ? `Failure: ${build.failure_reason.replaceAll("_", " ")}; recovery: ${(build.recovery_disposition || "none").replaceAll("_", " ")}; PR: ${build.pull_request_state}. ` : "";
-        link.append(el("title", {}, `${label(build)} · ${failure}${usageText(build)}`));
+        link.append(el("title", {}, `${label(build)} · ${stop || failure}${usageText(build)}`));
         link.append(el("rect", { x: bx, y: by, width, height: ROW, class: `timeline-build timeline-build-${build.outcome}` }));
         const buildLabel = label(build), labelWidth = buildLabel.length * (mobile ? 8 : 7) + 10;
         if (width >= labelWidth) link.append(el("text", { x: bx + 5, y: by + 19,

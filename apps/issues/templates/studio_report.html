@@ -177,9 +177,17 @@
   </div>
   {% endcall %}
 
-  {% if report.history or report.codex_history or report.old_plan %}
+  {% if build_stops or report.history or report.codex_history or report.old_plan %}
   {% call ui.section("History") %}
   <div class="card stack">
+    {% if build_stops %}
+    <details>
+      <summary>Build stops ({{ build_stops|length }})</summary>
+      {% for stop in build_stops %}
+      <p>Build #{{ stop.build_id }} stopped by {{ stop.stopped_by }} via {{ stop.stop_source }}</p>
+      {% endfor %}
+    </details>
+    {% endif %}
     {% set events = report.history|reverse|list %}
     {% for h in events[:5] %}{{ event(h) }}{% endfor %}
     {% if events|length > 5 %}

@@ -94,6 +94,8 @@ class StopRedirectTests(unittest.TestCase):
         new = self.builds.restart_overdue(self.chat_id)
         self.assertEqual(new["request"], "use a bar chart")
         self.assertEqual(self.builds._row(build["id"])["status"], "stopped")
+        row = self.builds._row(build["id"])
+        self.assertEqual((row["stop_source"], row["stopped_by"]), ("Overdue message restart", "Dieter"))
         self.assertEqual(len(self.dispatched), 2)
 
 
@@ -161,11 +163,20 @@ class RouteTests(unittest.TestCase):
         self.assertNotIn("chat-ask-dieter", page)
         self.assertNotIn("Ask Dieter instead", page)
 
+    def test_typed_stop_is_distinct_from_the_button(self):
+        b = self.routes.builds().start(self.chat_id, "build it")
+        self.client.post(f"/chat/api/{self.chat_id}/send", json={"text": "stop build", "client_id": "stop"})
+        bars = self.routes.builds().timeline(1)["builds"]
+        bar = next(item for item in bars if item["build_id"] == b["id"])
+        self.assertEqual((bar["stop_source"], bar["stopped_by"]), ("Build chat command", "User #1"))
+
     def test_the_stop_route_stops_it(self):
         b = self.routes.builds().start(self.chat_id, "build it")
         self.routes.builds().update(b["id"], status="working")
         self.assertTrue(self.client.post(f"/chat/api/builds/{b['id']}/stop").json()["ok"])
         self.assertEqual(self.routes.builds()._row(b["id"])["status"], "stopped")
+        row = self.routes.builds()._row(b["id"])
+        self.assertEqual((row["stop_source"], row["stopped_by"]), ("Build chat Stop button", "User #1"))
         self.assertEqual(self.client.post(f"/chat/api/builds/{b['id']}/stop").status_code, 404)
 
     def test_studio_254_queued_build_page_has_a_stop_control(self):

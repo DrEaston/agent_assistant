@@ -70,7 +70,8 @@ def get_report(args):
     _admin()
     report = _report(args.get("report_id"))
     regression = routes.store().regression(report["id"])
-    return dict(_brief(report), regression={k: regression[k] for k in ("regression", "caused_by_report",
+    return dict(_brief(report), build_stops=routes.store().build_stops(report["id"], get_current_user_id()),
+                regression={k: regression[k] for k in ("regression", "caused_by_report",
                                                                         "caused_by_pr", "fixed_by_pr", "note")}, text=report.get("raw_feedback") or "", page_title=report.get("page_title") or "",
                 reporter=report.get("reporter_name") or "",
                 questions=[_question_view(q) for q in routes.store().questions(report["id"])],

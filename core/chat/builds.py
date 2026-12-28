@@ -445,6 +445,8 @@ class Builds:
                                  ("report_id", "INTEGER"), ("area", "TEXT DEFAULT ''"), ("rank", "INTEGER DEFAULT 1"),
                                  ("chained", "INTEGER DEFAULT 0"), ("chain_done", "INTEGER DEFAULT 0"),
                                  ("next_owner", "TEXT DEFAULT ''"),
+                                 ("stop_source", "TEXT DEFAULT ''"), ("stopped_by", "TEXT DEFAULT ''"),
+                                 ("stopped_at", "REAL"),
                                  ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0"),
                                  ("nothing_built", "INTEGER DEFAULT 0"), ("project_state", "TEXT DEFAULT ''"),
                                  ("model", "TEXT DEFAULT 'claude'"),
@@ -1626,7 +1628,7 @@ class Builds:
         row = self._conn().execute("SELECT max(seen_at) AS seen FROM dieter_codex_workers").fetchone()
         seen = float(row["seen"] or 0)
         rows = self._conn().execute(
-            "SELECT id AS build_id, status, repo, pull_request, updated_at FROM dieter_chat_builds "
+            "SELECT id AS build_id, status, repo, pull_request, updated_at, stop_source, stopped_by, stopped_at FROM dieter_chat_builds "
             "WHERE user_id = ? AND model = 'codex' ORDER BY updated_at DESC, id DESC LIMIT 5", (user_id,)
         ).fetchall()
         return {"last_checkin": seen or None, "checked_in_recently": self.codex_alive(user_id),
@@ -2236,12 +2238,13 @@ class Builds:
                     ("no worker heartbeat for 20 minutes" if row["progress_at"] <= cutoff else
                      "no progress update for 90 minutes")
                 changed = conn.execute(
-                    "UPDATE dieter_chat_builds SET status='stopped', outcome=?, updated_at=? WHERE id=? "
+                    "UPDATE dieter_chat_builds SET status='stopped', outcome=?, updated_at=?, "
+                    "stop_source=?, stopped_by='Dieter', stopped_at=? WHERE id=? "
                     "AND model='codex' AND status IN ('starting', 'working') "
                     "AND ((lease_until > 0 AND lease_until <= ?) "
                     "OR COALESCE(NULLIF(progress_at,0),updated_at,created_at) <= ? "
                     "OR COALESCE(NULLIF(narration_at,0),created_at) <= ?)",
-                    (LEASE_LOST, now, row["id"], now, cutoff, narration_cutoff)).rowcount
+                    (LEASE_LOST, now, reason, now, row["id"], now, cutoff, narration_cutoff)).rowcount
                 if changed:
                     conn.execute(
                         "UPDATE dieter_build_executions SET ended_at=?,outcome=? WHERE id=(SELECT id FROM "
@@ -3357,7 +3360,7 @@ class Builds:
             "SELECT id FROM dieter_chat_builds WHERE user_id = ? AND status IN ('starting', 'working') "
             "AND updated_at <= ? ORDER BY id", (int(user_id), time.time() - STALE_SECONDS)).fetchall()
         for row in rows:
-            build, _ = self.stop(row["id"])
+            build, _ = self.stop(row["id"], source="Heartbeat timeout", actor="Dieter")
             if build:
                 stopped.append(build["id"])
         return stopped
@@ -3411,7 +3414,7 @@ class Builds:
             "(SELECT worker_id FROM dieter_build_executions e WHERE e.build_id=b.id ORDER BY e.id DESC LIMIT 1) execution_worker_id, "
             "b.github_pr, b.github_pr_state, b.github_merge_sha, "
             "b.failure_reason, b.failure_phase, b.failure_evidence_excerpt, b.recovery_disposition, "
-            "b.started_at, b.finished_at, "
+            "b.started_at, b.finished_at, b.stop_source, b.stopped_by, b.stopped_at, "
             "b.report_id, b.project_id, b.progress, b.question, b.nothing_built, b.outcome, b.report_state, "
             "b.report_done_after_merge, c.title FROM dieter_chat_builds b "
             "LEFT JOIN dieter_chats c ON c.id = b.chat_id WHERE b.user_id = ? AND b.created_at >= ? "
@@ -3466,6 +3469,8 @@ class Builds:
                 continue
             for attempt_row in attempts:
                 item = dict(original)
+                if attempt_row["id"] != attempts[-1]["id"]:
+                    item.update(stop_source="", stopped_by="", stopped_at=None)
                 item.update(execution_id=attempt_row["id"], execution_worker_id=attempt_row["worker_id"],
                             execution_provider=attempt_row["provider"] or "",
                             execution_started_at=attempt_row["started_at"], execution_ended_at=attempt_row["ended_at"],
@@ -3517,6 +3522,8 @@ class Builds:
                            "report_id": row["report_id"], "project_id": row["project_id"],
                            "pull_request": row["github_pr"] or row["pull_request"],
                            "pull_request_state": row["github_pr_state"] or "not checked",
+                           "stop_source": row["stop_source"], "stopped_by": row["stopped_by"],
+                           "stopped_at": row["stopped_at"],
                            "failure_reason": row.get("failure_reason") or ("unknown" if row["status"] == "failed" else ""),
                            "failure_phase": row.get("failure_phase") or "",
                            "failure_evidence_excerpt": sanitize_failure_evidence(
@@ -3985,7 +3992,18 @@ class Builds:
 
     # --- Stop and redirect a running build (docs/build_followups_plan.md, part 5) ---
 
-    def stop(self, build_id):
+    def _record_stop(self, build_id, source, actor, *, queued_only=False):
+        """Only the first successful stop owns the attribution, even across concurrent requests."""
+        now = time.time()
+        condition = "status='queued'" if queued_only else "status IN ('queued','starting','working')"
+        changed = self._conn().execute(
+            "UPDATE dieter_chat_builds SET status='stopped', updated_at=?, stopped_at=?, stop_source=?, stopped_by=? "
+            "WHERE id=? AND user_id=? AND " + condition,
+            (now, now, source, actor, int(build_id), get_current_user_id())).rowcount
+        self.db._commit()
+        return bool(changed)
+
+    def stop(self, build_id, *, source="Build service", actor=None):
         """Stop a running build: cancel its GitHub run, keep whatever it pushed as the work follow-ups continue.
         Returns (build, what to tell him), or (None, reason) when it isn't his or isn't running."""
         build = self._row(build_id)
@@ -4003,7 +4021,8 @@ class Builds:
                     self.cancel(build["run_url"], build.get("repo") or None)  # GitHub didn't confirm: once more
                 except Exception:
                     problem = " GitHub didn't confirm the cancel, so the run may finish on its own; I'll ignore what it says."
-        self._set(build_id, status="stopped")
+        if not self._record_stop(build_id, source, actor or f"User #{get_current_user_id()}"):
+            return None, "That build isn't running any more."
         self._finish_execution(build_id, "stopped")
         self.finalize_failure(build_id, {"reason": "cancelled", "phase": "scheduler",
                                          "recovery_disposition": "none"})
@@ -4013,7 +4032,7 @@ class Builds:
         except Exception:
             pass
         if branch:
-            self._save_work(self._row(build_id), branch, None, "Stopped by him part way; look at the branch's commits to see what's done.")
+            self._save_work(self._row(build_id), branch, None, "Stopped part way; look at the branch's commits to see what's done.")
         say = "Stopped." + (f" What's done so far is on {branch}; your next message carries on from there, or say \"start fresh\"."
                             if branch else " Nothing had been pushed yet.") + problem
         self.chats.add(build["chat_id"], "assistant", say, actions=[{"type": "build"}])
@@ -4030,14 +4049,9 @@ class Builds:
             return None, "That build isn't here."
         if build["status"] != "queued":
             return None, "Only a queued build can be stopped through the connector."
-        changed = self._conn().execute(
-            "UPDATE dieter_chat_builds SET status='stopped', updated_at=? "
-            "WHERE id=? AND user_id=? AND status='queued'",
-            (time.time(), int(build_id), get_current_user_id())).rowcount
-        if not changed:
-            return None, "That build is no longer queued."
-        self.db._commit()
         who = " ".join(str(stopped_by or "Agent").split())[:40] or "Agent"
+        if not self._record_stop(build_id, "studio_stop_build", who, queued_only=True):
+            return None, "That build is no longer queued."
         why = " ".join(str(reason or "").split())[:500]
         say = f"Stopped by {who}: {why}"
         self.chats.add(build["chat_id"], "assistant", say, actions=[{"type": "build"}])
@@ -4084,7 +4098,7 @@ class Builds:
                 "ORDER BY id", (b["id"],)).fetchall()
             if not rows or time.time() - rows[0]["created_at"] < REDIRECT_SECONDS:
                 continue
-            build, _ = self.stop(b["id"])
+            build, _ = self.stop(b["id"], source="Overdue message restart", actor="Dieter")
             if not build:
                 continue
             text = "\n".join(r["text"] for r in rows)
