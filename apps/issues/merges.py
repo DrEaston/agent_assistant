@@ -166,7 +166,7 @@ def detail(number, request=_request, repo=REPO):
     pr = pull(number, request, repo)
     if not pr:
         return None
-    pr["ci"] = ci_status(pr, request, retry=True) if repo.lower() == REPO.lower() else "none"
+    pr["ci"] = ci_status(pr, request, retry=True) if repo.lower() == REPO.lower() and pr.get("state") == "open" else "none"
     pr["what"] = _plain_words(pr)
     pr["held"] = any(label.get("name") == "hold" for label in pr.get("labels") or [])
     pr["repo"] = repo
@@ -174,7 +174,18 @@ def detail(number, request=_request, repo=REPO):
     return pr
 
 
-def merge(number, request=_request, repo=REPO):
+def merge(number, request=None, repo=REPO):
+    if request is not None:
+        return _merge(number, request, repo)
+    # Keep one GitHub connection for the fresh checks, merge and follow-up calls.
+    with httpx.Client(headers=_headers(), timeout=8) as client:
+        def send(method, path, repo=REPO, **kwargs):
+            return client.request(method, f"{API}/repos/{repo}{path}", **kwargs)
+
+        return _merge(number, send, repo)
+
+
+def _merge(number, request, repo):
     pr = detail(number, request, repo)
     if not pr or pr.get("state") != "open" or (not pr["external"] and not pr["held"]):
         return {"ok": False, "message": "This pull request is no longer open and held for you."}

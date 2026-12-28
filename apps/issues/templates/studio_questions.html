@@ -96,11 +96,12 @@
       </div>
     </details>
     {% for number in card.merge_numbers %}
-    <form method="post" action="/apps/issues/merges/{{ number }}">
+    <form data-question-merge method="post" action="/apps/issues/merges/{{ number }}">
       <button type="submit" class="primary">Merge #{{ number }} now</button>
       <a class="button quiet" href="/apps/issues/merges/{{ number }}">See what it changes</a>
     </form>
     {% endfor %}
+    {% if card.merge_numbers %}{% include "_merge_script.html" %}{% endif %}
     <form method="post" enctype="multipart/form-data" action="/apps/issues/questions/{{ card.id }}/answer" class="stack">
       <input type="hidden" name="skip" value="{{ skip }}">
       <input type="hidden" name="answered" value="{{ answered }}">
