@@ -4,8 +4,11 @@
 # Needs: Python, git, gh (signed in) and Codex (the desktop app or the CLI, signed in with ChatGPT) on this PC.
 # Run it with:  powershell -ExecutionPolicy Bypass -File scripts\install_codex_worker.ps1
 # Two builds side by side on this PC (Studio #175): add -Slots 2. Dieter still decides when the second slot works.
-param([switch]$Interactive, [string]$DeviceToken = "", [int]$Slots = 1, [switch]$Force)
+# Override NVIDIA detection with -Gpu or -NoGpu.
+param([switch]$Interactive, [string]$DeviceToken = "", [int]$Slots = 1, [switch]$Force,
+      [switch]$Gpu, [switch]$NoGpu)
 $ErrorActionPreference = "Stop"
+if ($Gpu -and $NoGpu) { throw "Choose either -Gpu or -NoGpu." }
 $home_dir = Join-Path $env:LOCALAPPDATA "Dieter"
 New-Item -ItemType Directory -Force $home_dir | Out-Null
 # The task runs its own copy, so it keeps working when this checkout moves or is cleaned up.
@@ -66,12 +69,24 @@ $repoJson = $approvedRepos | ConvertTo-Json -Compress
 $launcher = Join-Path $home_dir "run_codex_worker.ps1"
 $interactiveMode = if ($Interactive) { "1" } else { "0" }
 $slotCount = [Math]::Max(1, [Math]::Min(2, $Slots))
+# Share the worker's bounded nvidia-smi -L probe. Retry at startup if detection failed.
+$gpuSetting = ""
+if ($Gpu) { $gpuSetting = "1" }
+elseif ($NoGpu) { $gpuSetting = "0" }
+elseif (-not [string]::IsNullOrWhiteSpace($env:DIETER_WORKER_GPU) -or
+        (Get-Command nvidia-smi -CommandType Application -ErrorAction SilentlyContinue)) {
+  $detected = & $python (Join-Path $PSScriptRoot "codex_build_worker.py") --detect-gpu
+  if ($detected -eq "1") { $gpuSetting = "1" }
+  elseif ($detected -eq "0" -and -not [string]::IsNullOrWhiteSpace($env:DIETER_WORKER_GPU)) { $gpuSetting = "0" }
+}
+$gpuLine = if ($gpuSetting) { "`$env:DIETER_WORKER_GPU = `"$gpuSetting`"" } else { "" }
 @"
 `$env:DIETER_BUILD_TOKEN = (& "$home_dir\read_token.ps1")
 `$env:DIETER_LOCAL_REPOS = '$repoJson'
 try { `$env:DIETER_DEVICE_TOKEN = (& "$home_dir\read_device_token.ps1") } catch { Remove-Item Env:DIETER_DEVICE_TOKEN -ErrorAction SilentlyContinue }
 `$env:DIETER_CODEX_INTERACTIVE = "$interactiveMode"
 `$env:DIETER_CODEX_SLOTS = "$slotCount"
+$gpuLine
 & "$python" "$worker"
 "@ | Set-Content $launcher -Encoding UTF8
 

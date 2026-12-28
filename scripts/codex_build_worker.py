@@ -33,6 +33,7 @@ Dieter's repository is reachable. It prints and logs "self-test: ok" or the firs
 the log says "alive" once an hour, so a quiet log means a quiet queue, not a dead worker.
 """
 
+import functools
 import hashlib
 import json
 import os
@@ -152,10 +153,30 @@ def local_repos():
             and isinstance(path, str) and path}
 
 
+@functools.lru_cache(maxsize=1)
+def _probe_nvidia():
+    """Cache both success and failure across this worker's check-ins."""
+    try:
+        result = subprocess.run(
+            ["nvidia-smi", "-L"], capture_output=True, text=True, errors="replace",
+            timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and any(
+        line.strip().startswith("GPU ") for line in result.stdout.splitlines()
+    )
+
+
+def _detect_gpu():
+    override = os.environ.get("DIETER_WORKER_GPU", "").strip().lower()
+    return override in {"1", "true", "yes"} if override else _probe_nvidia()
+
+
 def capabilities(slot=None):
     reported = {"worker_id": worker_id(slot), "dieter_repo": True, "local_repos": sorted(local_repos()),
                 "dieter_connector": bool(os.environ.get("DIETER_DEVICE_TOKEN")),
-                "gpu": os.environ.get("DIETER_WORKER_GPU", "").strip().lower() in {"1", "true", "yes"},
+                "gpu": _detect_gpu(),
                 "attempts": True}  # sends this attempt's token on every call and stops when refused (Studio #180)
     if slot is not None:
         reported["slots"] = slot_count()
@@ -1072,6 +1093,9 @@ def self_test(runner=run):
 
 
 def main():
+    if "--detect-gpu" in sys.argv:
+        print(int(_detect_gpu()))
+        return
     if "--probe" in sys.argv:
         try:
             ok = probe()
