@@ -87,18 +87,30 @@ class PublicSitePreviewTests(unittest.TestCase):
             for product in ("kitchen", "trainer", "studio"):
                 self.assertIn(f'href="/{product}"', response.text)
 
-    def test_home_branding_uses_original_gradient_and_privacy_is_public(self):
+    def test_home_branding_uses_two_color_gradient_and_privacy_is_public(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertNotIn("Built from the real products", home)
         self.assertIn('href="/privacy">Privacy</a>', home)
         self.assertIn('<main class="landing landing-home">', home)
         css_path = routes.Path(__file__).parents[1] / "core" / "ui" / "static" / "dieter.css"
         css = css_path.read_text()
-        kicker_rule = css.split(".landing-home .landing-hero .landing-kicker", 1)[1].split("}", 1)[0]
-        self.assertIn("linear-gradient(90deg, var(--heat-0), var(--heat-4), var(--heat-8))", kicker_rule)
-        self.assertIn("-webkit-background-clip: text", kicker_rule)
-        self.assertIn("background-clip: text", kicker_rule)
-        self.assertIn("color: transparent", kicker_rule)
+        self.assertIn('class="landing-brand"', home)
+        self.assertIn("--wordmark: linear-gradient(90deg, var(--brand-indigo), var(--brand-purple))", css)
+        dark = css.split("--wordmark-dark:", 1)[1].split(";", 1)[0]
+        self.assertEqual(dark.count("color-mix("), 2)
+        for token in ("--brand-indigo", "--brand-purple"):
+            self.assertIn(token, dark)
+        landing = css.split(".landing {", 1)[1].split("}", 1)[0]
+        self.assertIn("--wordmark: var(--wordmark-dark)", landing)
+        self.assertNotIn("radial-gradient", landing)
+        brand = css.split(".landing .landing-brand,", 1)[1].split("}", 1)[0]
+        self.assertIn(".landing-home .landing-hero .landing-kicker", brand)
+        self.assertIn("background: var(--wordmark)", brand)
+        self.assertIn("background-clip: text", brand)
+        for selector in (".primary", ".landing .landing-cta"):
+            rule = css.split(selector + " {", 1)[1].split("}", 1)[0]
+            self.assertIn("background: var(--brand-blue)", rule)
+            self.assertIn("color: white", rule)
 
         kitchen = self.client.get(routes.PUBLISHED_PREFIX + "/kitchen").text
         self.assertIn('<main class="landing">', kitchen)
