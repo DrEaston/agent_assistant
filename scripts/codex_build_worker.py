@@ -296,9 +296,30 @@ def codex_exe():
     return "codex"
 
 
-def codex_command(worktree):
+ACADEMY_REVIEW_TOOLS = ("academy_campaign_read", "academy_quest_review_queue",
+                        "academy_quest_review", "academy_quest_propose")
+
+
+def academy_options(env):
+    """Give this Dieter process a small, fresh MCP catalog without changing installed app permissions."""
+    if (env.get("GITHUB_REPOSITORY") != REPO or env.get("DIETER_LOCAL_REPO")
+            or not env.get("DIETER_DEVICE_TOKEN")):
+        return []
+    # Pin the credential destination just like install_codex_worker.ps1. Never put the token in argv.
+    settings = {
+        "url": "https://askdieter.ai/mcp",
+        "bearer_token_env_var": "DIETER_DEVICE_TOKEN",
+        "enabled_tools": ACADEMY_REVIEW_TOOLS,
+        **{f"tools.{name}.approval_mode": "approve" for name in ACADEMY_REVIEW_TOOLS},
+    }
+    return [arg for key, value in settings.items()
+            for arg in ("-c", f"mcp_servers.dieter_academy.{key}={json.dumps(value)}")]
+
+
+def codex_command(worktree, env):
     # The worktree is the sandbox: it needs the network (git push, gh), so Codex runs without its own sandbox.
-    return [codex_exe(), "exec", "--dangerously-bypass-approvals-and-sandbox", "-C", str(worktree), "-"]
+    return [codex_exe(), "exec", *academy_options(env),
+            "--dangerously-bypass-approvals-and-sandbox", "-C", str(worktree), "-"]
 
 
 def run(cmd, cwd, env=None, **kw):
@@ -533,7 +554,8 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
 def run_interactive(number, token, worktree, env, prompt, timeout, worker=None, attempt="", lost=None,
                     observed=None):
     child_env = {k: v for k, v in env.items() if k != "OPENAI_API_KEY"}
-    with subprocess.Popen([codex_exe(), "app-server", "-c", "sandbox_workspace_write.network_access=true"],
+    with subprocess.Popen([codex_exe(), "app-server", *academy_options(child_env),
+                           "-c", "sandbox_workspace_write.network_access=true"],
                           cwd=worktree, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace") as child:
         events = queue.Queue()
@@ -681,10 +703,10 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
                 tail = ""
             else:
                 if runner is run:  # the real agent: stopped the moment this attempt loses the build
-                    out = run_watched(codex_command(worktree), worktree, env, input=prompt, timeout=minutes * 60,
+                    out = run_watched(codex_command(worktree, env), worktree, env, input=prompt, timeout=minutes * 60,
                                       lost=lost)
                 else:
-                    out = runner(codex_command(worktree), worktree, env, input=prompt, timeout=minutes * 60)
+                    out = runner(codex_command(worktree, env), worktree, env, input=prompt, timeout=minutes * 60)
                 observed["model"] = observed_model(out.stderr or "")
                 tail = ((out.stdout or "") + (out.stderr or ""))[-3000:]
         except subprocess.TimeoutExpired:
