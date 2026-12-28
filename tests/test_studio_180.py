@@ -189,6 +189,21 @@ class FenceTests(_Setup):
         self.assertIsNotNone(self.builds.update(build["id"], status="working", worker_id="pc", attempt=got["attempt"]))
         self.assertGreater(float(self.builds._row(build["id"])["updated_at"]), time.time() - 60)  # kept fresh
 
+    def test_late_heartbeat_cannot_reopen_a_finished_slot(self):
+        self.assertIsNone(self.work("pc")["build"])
+        for status in ("failed", "replied"):
+            build_id = self.start()["id"]
+            job = self.work("pc")
+            self.assertEqual(job["build"], build_id)
+            owner = dict(worker_id="pc", attempt=job["attempt"])
+            self.builds.update(build_id, status="working", **owner)
+            self.builds.update(build_id, status=status, reply="Finished.", **owner)
+            self.builds.update(build_id, status="working", **owner)
+            self.assertEqual(self.builds._row(build_id)["status"], status)
+            self.assertIsNone(self.db.connect().execute(
+                "SELECT 1 FROM dieter_build_executions WHERE build_id=? AND ended_at IS NULL",
+                (build_id,)).fetchone())
+
     def test_studio_180_an_older_worker_without_attempts_works_until_taken_back(self):
         self.assertIsNone(self.work("pc", attempts=False)["build"])
         build = self.start()
