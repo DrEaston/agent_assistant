@@ -213,6 +213,10 @@ CREATE TABLE IF NOT EXISTS studio_plan_phases (
     report_id INTEGER NOT NULL, phase_key TEXT NOT NULL, title TEXT DEFAULT '', position INTEGER NOT NULL,
     PRIMARY KEY (report_id, phase_key)
 );
+CREATE TABLE IF NOT EXISTS dieter_laptop_permits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, created_at REAL NOT NULL,
+    expires_at REAL NOT NULL, status TEXT NOT NULL DEFAULT 'pending', build_id INTEGER, ended_at REAL
+);
 CREATE TABLE IF NOT EXISTS studio_build_phases (
     report_id INTEGER NOT NULL, phase_key TEXT NOT NULL, started_build_id INTEGER, completed_build_id INTEGER,
     started_at REAL, completed_at REAL, PRIMARY KEY (report_id, phase_key)
@@ -1967,6 +1971,15 @@ class Builds:
         users = {r["user_id"] for r in self._conn().execute("SELECT DISTINCT user_id FROM dieter_chat_builds")}
         users.add(get_current_user_id())
         users.discard(None)  # the worker sends no session, only the build token
+        from core.chat import machine_lanes
+        is_laptop = machine_lanes.is_laptop_worker(machine)
+        permit = None
+        if is_laptop:
+            # The laptop never polls on its own (Studio #394): one tap permits one check, then back to standby.
+            permit = machine_lanes.consume_permit(self, machine)
+            if not permit:
+                return None
+            users = {permit["user_id"]}
         for user_id in users:
             token = set_current_user_id(user_id)
             try:
@@ -1983,6 +1996,8 @@ class Builds:
                     continue  # this PC already runs all the builds it may (Studio #175)
                 for row in rows:
                     if self._reserve_codex_build(row["id"], user_id, worker_id, capabilities, attempts):
+                        if permit:
+                            machine_lanes.record_permit_build(self, permit["id"], row["id"])
                         return row["id"]
             finally:
                 reset_current_user_id(token)
