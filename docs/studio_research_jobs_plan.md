@@ -1,0 +1,62 @@
+﻿# Studio #405 – Local research jobs
+
+Studio owns this feature. Another app can attach its approved project action to
+the same Studio directive and read the resulting stage summaries.
+
+## Audit and boundaries
+
+* #404 apps/assistant/routes.py project_start_now and core/chat/builds.py
+  start_project queue an interactive build. Keep private starts manual. Use
+  _report_dependencies and file claims for code preparation. A finished code
+  build is neither experiment authorization nor proof a process exited.
+* _worker_can_run checks repo and GPU capability. scripts/codex_build_worker.py
+  local_repos intersects configured paths with LOCAL_REPO_ALLOWLIST. Its
+  cached nvidia-smi -L probe or override only reports hardware presence.
+  Neither measures available memory or other processes.
+* _reserve_codex_build and fence use conditional updates and attempt tokens.
+  Their slot accounting and lease recovery are unsafe for hours-long runs.
+  Keep one Studio queue. Mark research work separately, exclude it from
+  ordinary dispatch, timeout and retry scans. Bind one local journal to the
+  primary companion, never one per build slot. It records ownership for a
+  supplied directive and cannot pick work from the queue.
+* #394 core/chat/machine_lanes.py snapshot excludes services from build
+  counts. apps/issues/templates/studio_now.html currently prints only names.
+  Worker names and a shared build key alone cannot establish device ownership.
+* No paid services or downloads. Local costs are measured CPU, memory, GPU,
+  electricity and disk for private artifacts. No reliable run duration or
+  storage estimate before private recipe inspection and profiling.
+
+## 1. Plan and restricted lifecycle (fixture)
+
+Use synthetic inputs only. Test one immutable approval bound to Studio IDs,
+revision and exact stage budgets. Drive CPU preparation, simulated GPU training
+and evaluation from supplied events, with a redacted reporting projection.
+Race claims across connections, replay after restart, fence old attempts,
+hold unknown owners, validate checkpoints, reject stale resources and prove
+external GPU work blocks training. No shell, live dispatch or production data.
+
+## 2. Companion and Now (integration)
+
+After independent review of the exact head and tests, extend existing
+authenticated check-in and heartbeat routes (core/chat/routes.py) with
+device-bound research events. Recheck approval, owner, revocation and
+dependencies under the reservation lock. Require the same attempt on every
+update. Persist a launch intent before starting a fixed local recipe. Verify
+clean checkout, input digests, bounded output paths and checkpoint provenance.
+Reconcile PID plus creation time and local job token on reconnect before
+allowing resume or targeted cancellation. Never retry an uncertain launch.
+Sample free RAM, CPU and GPU processes and free VRAM locally at admission,
+including read-only discovery of #403. Incomplete visibility reserves GPU.
+Keep process details local. Use existing check-ins only, bounded progress
+and opaque artifact IDs. Render CPU and GPU state, dependencies and authorized
+project/report links in Now. Test owner isolation, cancellation races,
+restart, ordinary two-slot dispatch during training and phone layout.
+
+## 3. Scoped rollout (rollout)
+
+After review, green CI, deployment and live checks, reconcile existing runs
+and outputs in the allowlisted checkout before binding P29/#351, then #123.
+Require an owner-approved immutable sequence, measured budgets and applicable
+license and size approvals. Reuse verified completed stages. Never adopt or
+interrupt external work. Test one authorization through project history with
+no repeated starts, duplicate launch, private uploads or model deployment.
