@@ -183,15 +183,36 @@ def capabilities(slot=None):
     return reported
 
 
+WORKER_VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+
+
+def attempt_marker(number, attempt):
+    return {"build": number, "attempt_hash": hashlib.sha256(attempt.encode()).hexdigest(),
+            "version": WORKER_VERSION}
+
+
 def checkin(slot=None):
     """(the next build number waiting for Codex or None, the repository it runs in: owner/repo, or "" for Dieter's
     own, the approved local checkout or "", this attempt's token or "")."""
-    body = json.dumps(capabilities(slot)).encode()
+    # Each slot checks in only between builds. A marker surviving cleanup is restart evidence.
+    marker = build_marker(slot)
+    caps = capabilities(slot)
+    if marker.exists():
+        try:
+            prior = json.loads(marker.read_text(encoding="ascii"))
+            if isinstance(prior, dict) and prior.get("version"):
+                caps["interrupted"] = {"build": prior.get("build"), "attempt_hash": prior.get("attempt_hash"),
+                                       "changed": prior["version"] != WORKER_VERSION}
+        except (OSError, ValueError):
+            pass
+    body = json.dumps(caps).encode()
     req = urllib.request.Request(f"{DIETER}/chat/api/runners/codex/claim", method="POST", data=body,
                                  headers={"X-Dieter-Build": os.environ["DIETER_BUILD_TOKEN"],
                                           "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
         got = json.loads(r.read() or b"{}")
+    if "interrupted" in caps:
+        marker.unlink(missing_ok=True)
     note_slots_setting(got.get("slots_setting"))
     return (int(got["build"]) if got.get("build") else None), str(got.get("repo") or ""), \
         str(got.get("local_repo") or ""), str(got.get("attempt") or "")[:100]
@@ -662,7 +683,7 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
     script = SCRIPT
     HOME.mkdir(parents=True, exist_ok=True)
     marker = build_marker(slot)
-    marker.write_text(str(number), encoding="ascii")
+    marker.write_text(json.dumps(attempt_marker(number, attempt)), encoding="ascii")
     stop_beat, lost = threading.Event(), threading.Event()
     threading.Thread(target=heartbeat, args=(number, token, stop_beat),
                      kwargs={"worker": me, "attempt": attempt, "lost": lost}, daemon=True).start()

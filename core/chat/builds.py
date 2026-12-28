@@ -13,6 +13,8 @@ Settings (environment): DIETER_GITHUB_TOKEN (a fine-grained token: this reposito
 the workflow; DIETER_BUILD_TOKEN (shared with the workflow) for its calls back.
 """
 
+import contextvars
+import hashlib
 import hmac
 import json
 import os
@@ -409,6 +411,17 @@ def _find_branch(build_id, repo=None):
     return next((n for n in names if BRANCH_OK.match(n)), "")
 
 
+# Set only from authenticated request context. Never retain cookies or OAuth credentials.
+stop_context = contextvars.ContextVar("build_stop_context", default="")
+
+
+def stop_tag(kind, identity):
+    if not identity:
+        return ""
+    digest = hashlib.sha256(f"build-stop:{kind}:{identity}".encode()).hexdigest()
+    return f"{kind} {digest[:12]}"
+
+
 class Builds:
     # One reservation boundary for the in-process scheduler. Dieter uses one Python
     # process and one shared SQLite connection; the conditional UPDATE below is the
@@ -446,7 +459,7 @@ class Builds:
                                  ("chained", "INTEGER DEFAULT 0"), ("chain_done", "INTEGER DEFAULT 0"),
                                  ("next_owner", "TEXT DEFAULT ''"),
                                  ("stop_source", "TEXT DEFAULT ''"), ("stopped_by", "TEXT DEFAULT ''"),
-                                 ("stopped_at", "REAL"),
+                                 ("stopped_at", "REAL"), ("restart_evidence", "TEXT DEFAULT ''"),
                                  ("idle", "INTEGER DEFAULT 0"), ("plan_limit", "INTEGER DEFAULT 0"),
                                  ("nothing_built", "INTEGER DEFAULT 0"), ("project_state", "TEXT DEFAULT ''"),
                                  ("model", "TEXT DEFAULT 'claude'"),
@@ -2053,7 +2066,7 @@ class Builds:
             cur = self._conn().execute(
                 "UPDATE dieter_chat_builds SET work_id=?, status='starting', created_at=?, updated_at=?, "
                 "model='codex', builder_lane='codex', claimed_by_worker=?, lease_token=?, lease_until=?, "
-                "progress_at=?, narration_at=? "
+                "progress_at=?, narration_at=?, restart_evidence='' "
                 "WHERE id=? AND status='queued'",
                 (work["id"] if work else None, now, now, worker_id, attempt,
                  now + self.STARTING_LEASE_SECONDS if attempts else 0, now, now, build_id))
@@ -2127,12 +2140,33 @@ class Builds:
             fields["runner_model"] = model or "not reported"
         self._set(build_id, **fields)
 
+    def _note_worker_restart(self, worker_id, marker):
+        """A new process found an unfinished attempt. Only annotate lease loss, never cancel work."""
+        if not isinstance(marker, dict) or type(marker.get("build")) is not int or not 0 < marker["build"] < 2**63:
+            return
+        build = self._row(marker["build"])
+        if not build or not build.get("lease_token") or build["claimed_by_worker"] != worker_id:
+            return
+        digest = hashlib.sha256(build["lease_token"].encode()).hexdigest()
+        if marker.get("attempt_hash") != digest:
+            return
+        event = "worker restarted with updated code" if marker.get("changed") is True else "worker restarted"
+        evidence = f"{worker_id}: {event} with unfinished build"
+        self._conn().execute(
+            "UPDATE dieter_chat_builds SET restart_evidence=?, "
+            "stop_source=CASE WHEN status='stopped' THEN stop_source || ' (' || ? || ')' ELSE stop_source END "
+            "WHERE id=? AND model='codex' AND claimed_by_worker=? AND lease_token=? AND restart_evidence='' "
+            "AND (status IN ('starting','working') OR (status='stopped' AND outcome=?))",
+            (evidence, evidence, build["id"], worker_id, build["lease_token"], LEASE_LOST))
+        self.db._commit()
+
     def codex_work(self, capabilities=None):
         """checkin plus where the build runs: {"build": number or None, "repo": owner/repo, "" for Dieter's own}."""
         reported = capabilities if isinstance(capabilities, dict) else {}
         worker_id = str(reported.get("worker_id") or "legacy")[:100]
         capabilities = self._clean_capabilities(reported)
         with self._reservation_lock:
+            self._note_worker_restart(worker_id, reported.get("interrupted"))
             # The slot count and attempt support survive the clean-up (Studio #180: the HTTP route used to drop them).
             number = self.codex_checkin({**capabilities, "worker_id": worker_id, "slots": reported.get("slots"),
                                          "model": reported.get("model"),
@@ -2239,7 +2273,8 @@ class Builds:
                      "no progress update for 90 minutes")
                 changed = conn.execute(
                     "UPDATE dieter_chat_builds SET status='stopped', outcome=?, updated_at=?, "
-                    "stop_source=?, stopped_by='Dieter', stopped_at=? WHERE id=? "
+                    "stop_source=? || CASE WHEN restart_evidence!='' THEN ' (' || restart_evidence || ')' "
+                    "ELSE ' (' || claimed_by_worker || ')' END, stopped_by='Dieter', stopped_at=? WHERE id=? "
                     "AND model='codex' AND status IN ('starting', 'working') "
                     "AND ((lease_until > 0 AND lease_until <= ?) "
                     "OR COALESCE(NULLIF(progress_at,0),updated_at,created_at) <= ? "
@@ -4021,7 +4056,11 @@ class Builds:
                     self.cancel(build["run_url"], build.get("repo") or None)  # GitHub didn't confirm: once more
                 except Exception:
                     problem = " GitHub didn't confirm the cancel, so the run may finish on its own; I'll ignore what it says."
-        if not self._record_stop(build_id, source, actor or f"User #{get_current_user_id()}"):
+        if not actor:
+            actor = f"User #{get_current_user_id()}"
+            if stop_context.get():
+                actor += f" ({stop_context.get()})"
+        if not self._record_stop(build_id, source, actor):
             return None, "That build isn't running any more."
         self._finish_execution(build_id, "stopped")
         self.finalize_failure(build_id, {"reason": "cancelled", "phase": "scheduler",
@@ -4050,7 +4089,8 @@ class Builds:
         if build["status"] != "queued":
             return None, "Only a queued build can be stopped through the connector."
         who = " ".join(str(stopped_by or "Agent").split())[:40] or "Agent"
-        if not self._record_stop(build_id, "studio_stop_build", who, queued_only=True):
+        actor = f"{who} ({stop_context.get()})" if stop_context.get() else who
+        if not self._record_stop(build_id, "studio_stop_build", actor, queued_only=True):
             return None, "That build is no longer queued."
         why = " ".join(str(reason or "").split())[:500]
         say = f"Stopped by {who}: {why}"

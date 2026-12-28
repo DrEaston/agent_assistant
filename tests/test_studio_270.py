@@ -33,6 +33,19 @@ class Studio270StopBuildTests(_Setup):
         self.builds._set(build["id"], status="queued")
         return build
 
+    def test_connector_stop_keeps_a_non_secret_client_tag(self):
+        from core.chat.builds import stop_context, stop_tag
+        build = self.queued()
+        tag = stop_tag("client", "private-client")
+        token = stop_context.set(tag)
+        try:
+            self.call(build["id"])
+        finally:
+            stop_context.reset(token)
+        actor = self.builds._row(build["id"])["stopped_by"]
+        self.assertEqual(actor, f"ChatGPT ({tag})")
+        self.assertNotIn("private-client", actor)
+
     def test_studio_270_stops_queued_build_and_records_reason(self):
         build = self.queued()
         result = self.call(build["id"])
