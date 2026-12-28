@@ -362,6 +362,32 @@ class PlanLimitDetectionTests(unittest.TestCase):
         self.assertEqual(script.limit_info("You've hit your usage limit."), (True, None))
         self.assertEqual(script.limit_info("Error: tests failed"), (False, None))
 
+    def test_failed_run_without_output_reports_failure_when_reply_is_missing(self):
+        script = self.script()
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, RUNNER_TEMP=tmp, CLAUDE_OUTCOME="failure"), \
+                mock.patch.object(script, "REPLY_FILE", Path(tmp) / "missing.json"), \
+                mock.patch.object(script, "report_claude_token_availability"), \
+                mock.patch.object(script, "dieter") as post:
+            self.assertEqual(script.read_limit(), (False, None))
+            script.reply()
+        post.assert_called_once_with("POST", mock.ANY)
+        payload = post.call_args.args[1]
+        self.assertEqual(payload["status"], "failed")
+        self.assertIs(payload["plan_limit"], False)
+        self.assertIsNone(payload["limit_reset"])
+
+    def test_only_failed_runs_use_the_rate_limit_event(self):
+        script = self.script()
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, RUNNER_TEMP=tmp, CLAUDE_OUTCOME="failure"):
+            (Path(tmp) / "claude-execution-output.json").write_text(
+                '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1790000000}}',
+                encoding="utf-8")
+            self.assertEqual(script.read_limit(), (True, 1790000000))
+            os.environ["CLAUDE_OUTCOME"] = "success"
+            self.assertEqual(script.read_limit(), (False, None))
+
     def test_reply_reports_the_pull_request_before_waiting_for_tests(self):
         script = self.script()
         posts = []
