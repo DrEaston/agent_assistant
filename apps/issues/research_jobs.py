@@ -4,6 +4,7 @@ import json
 import re
 import secrets
 import sqlite3
+import time
 from dataclasses import asdict, dataclass
 
 STAGES = (("prepare", "cpu", "synthetic", "dataset"),
@@ -23,6 +24,8 @@ class Directive:
     report: int
     worker: str
     revision: str
+    owner: int
+    device: str
     # Measured peak requirements per stage, plus workstation headroom.
     ram: tuple
     cpu: tuple
@@ -32,7 +35,8 @@ class Directive:
     reserve_vram: int
 
     def validate(self):
-        if (not isinstance(self.worker, str) or not self.worker.strip()
+        if (not positive(self.owner) or not isinstance(self.device, str) or not self.device.strip()
+                or not isinstance(self.worker, str) or not self.worker.strip()
                 or not isinstance(self.revision, str) or not re.fullmatch("[0-9a-f]{40}", self.revision)
                 or any(type(seq) is not tuple or len(seq) != len(STAGES) for seq in (self.cpu, self.ram))
                 or not all(map(positive, (self.build, self.project, self.report, self.vram,
@@ -42,21 +46,34 @@ class Directive:
 
 
 @dataclass(frozen=True)
+class LocalGPU:
+    """Independent local checks on the same adapter. Missing coverage stays unknown."""
+    challenge: str
+    compute_processes: int | None
+    graphics_processes: int | None
+    active_engines: int | None
+    imaging_active: bool | None
+
+    def idle(self, challenge):
+        counts = (self.compute_processes, self.graphics_processes, self.active_engines)
+        return (self.challenge == challenge and self.imaging_active is False
+                and all(type(n) is int and n == 0 for n in counts))
+
+
+@dataclass(frozen=True)
 class Sample:
-    measured: int
+    measured: float
     free_cpu: int
     free_ram: int
     free_vram: int | None
-    gpu_idle: bool | None
+    gpu: LocalGPU | None
 
-    def blocker(self, spec, stage, now):
-        if not positive(self.measured) or not positive(now) or not 0 <= now - self.measured <= FRESH_SECONDS:
-            return "stale measurement"
+    def blocker(self, spec, stage, challenge):
         if (not positive(self.free_cpu) or self.free_cpu < spec.cpu[stage] + spec.reserve_cpu
                 or not positive(self.free_ram) or self.free_ram < spec.ram[stage] + spec.reserve_ram):
             return "CPU or RAM unavailable"
         if STAGES[stage][1] == "gpu":
-            if self.gpu_idle is not True:
+            if type(self.gpu) is not LocalGPU or not self.gpu.idle(challenge):
                 return "GPU busy or unknown"
             if not positive(self.free_vram) or self.free_vram < spec.vram + spec.reserve_vram:
                 return "VRAM unavailable"
@@ -66,7 +83,12 @@ class Sample:
 class Journal:
     """One private SQLite file shared by all local slots. Only takes a supplied Studio build."""
 
-    def __init__(self, path):
+    def __init__(self, path, *, binding, measure, clock=time.monotonic):
+        # Trusted fixture adapters only. binding reads the currently authenticated
+        # owner, device and unique pin independently of the measurement.
+        self.binding = binding
+        self.measure = measure
+        self.clock = clock
         self.db = sqlite3.connect(path, isolation_level="IMMEDIATE")
         self.db.row_factory = sqlite3.Row
         self.db.execute("""CREATE TABLE IF NOT EXISTS research (
@@ -91,7 +113,29 @@ class Journal:
     def _row(self, build):
         return self.db.execute("SELECT * FROM research WHERE build=?", (build,)).fetchone()
 
-    def claim(self, spec, worker, revision, sample, now):
+    def _bound(self, spec):
+        identity = self.binding()
+        return (type(identity) is tuple and len(identity) == 3 and positive(identity[0])
+                and identity == (spec.owner, spec.device, spec.device))
+
+    def _admission(self, spec, stage):
+        if not self._bound(spec):
+            return "device unavailable"
+        challenge = secrets.token_hex(24)
+        started = self.clock()
+        try:
+            sample = self.measure(challenge)
+        except (OSError, ValueError):
+            return "measurement unavailable"
+        if not self._bound(spec):
+            return "device unavailable"
+        now = self.clock()
+        if (type(sample) is not Sample or type(sample.measured) not in (float, int)
+                or not started <= sample.measured <= now or not 0 <= now - started < FRESH_SECONDS):
+            return "measurement unavailable"
+        return sample.blocker(spec, stage, challenge)
+
+    def claim(self, spec, worker, revision):
         spec.validate()
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -101,9 +145,10 @@ class Journal:
                     or row["state"] not in ("queued", "blocked", "checkpointed")):
                 return None
             stage = row["stage"]
-            reason = sample.blocker(spec, stage, now)
             if self.db.execute("SELECT 1 FROM research WHERE state IN ('starting','running','unknown')").fetchone():
                 reason = "local experiment reserved"
+            else:
+                reason = self._admission(spec, stage)
             if reason:
                 self.db.execute("UPDATE research SET state='blocked',reason=? WHERE build=?", (reason, spec.build))
                 return None

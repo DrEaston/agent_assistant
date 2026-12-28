@@ -75,3 +75,18 @@ This does not authorize execution. The durable Studio reservation, approved
 recipe and dependency checks, local remeasurement at launch, process recovery,
 cancellation and owner-scoped result links remain integration work. Do not
 infer that an empty compute list excludes graphics workloads.
+
+### Integration checkpoint for local admission
+
+The synthetic journal binds the approved directive to an owner and device.
+A trusted fixture supplies the authenticated identity and unique pin before
+and after a bounded local measurement inside the reservation transaction.
+Each GPU claim requires a fresh challenge and complete evidence for the
+same adapter. Desktop graphics, compute processes, active engines, imaging
+or an unknown reading block it. Display messages cannot supply that evidence.
+
+No live adapter is connected. Before connecting one, verify the adapter
+mapping and coverage on Windows, including a known idle interval and desktop
+activity. Leave missing or ambiguous counts unknown, even when all listed
+PIDs match. Recheck live authorization and revocation at launch. Never hold
+the journal transaction open for a network round trip.
