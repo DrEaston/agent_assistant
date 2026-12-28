@@ -811,6 +811,7 @@ class StartNowTests(unittest.TestCase):
         self.assertEqual(self.dispatched, [])
 
     def test_studio_387_report_page_stops_queued_starting_and_working_builds(self):
+        from unittest import mock
         for status in ("queued", "starting", "working"):
             with self.subTest(status=status):
                 self.start()
@@ -821,6 +822,13 @@ class StartNowTests(unittest.TestCase):
                 response = self.client.post(f"/apps/issues/{self.report_id}/stop-build", follow_redirects=False)
                 self.assertEqual(response.status_code, 303)
                 self.assertEqual(self.chat_routes.builds()._row(build_id)["status"], "stopped")
+                self.assertIn(f"Build #{build_id} stopped by User #1 via Studio report Stop button",
+                              self.client.get(f"/apps/issues/{self.report_id}").text)
+                from apps.issues import connector
+                with mock.patch.object(connector, "_admin"):
+                    stops = connector.get_report({"report_id": self.report_id})["build_stops"]
+                self.assertEqual(stops[0]["build_id"], build_id)
+                self.assertEqual(routes.store().build_stops(self.report_id, 2), [])
 
 
 class CodexRetiredTests(unittest.TestCase):

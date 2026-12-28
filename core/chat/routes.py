@@ -845,7 +845,7 @@ def chat_send(chat_id: int, request: Request, body: dict = Body(...)):
         ids = stale or [b["id"] for b in going]
         if ids:
             for i in ids:
-                builds().stop(i)
+                builds().stop(i, source="Build chat command")
             return {"reply": "Stopped.", "do": [], "building": False}
     waiting = builds().waiting(chat_id)
     if waiting:  # a running build asked him something: this message is the answer, not a new request
@@ -944,7 +944,7 @@ def build_stop(build_id: int, request: Request):
     """The Stop button (his session): cancel the run; what it pushed stays on its branch."""
     if not _setup["allowed"](request):
         return JSONResponse({"error": "Not available here."}, status_code=403)
-    build, say = builds().stop(build_id)
+    build, say = builds().stop(build_id, source="Build chat Stop button")
     if not build:
         return JSONResponse({"error": say}, status_code=404)
     return {"ok": True, "say": say}

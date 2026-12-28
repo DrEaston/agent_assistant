@@ -1218,7 +1218,7 @@ def studio_stop_build(request: Request, report_id: int):
     build = state.get("build") or {}
     if build.get("status") in ("queued", "starting", "working"):
         from core.chat import routes as chat_routes
-        chat_routes.builds().stop(build["id"])
+        chat_routes.builds().stop(build["id"], source="Studio report Stop button")
     return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
 
 
@@ -1234,6 +1234,7 @@ def studio_report(request: Request, report_id: int):
         errors.record("/apps/issues (start now)", exc)
         claude = None
     return render("studio_report.html", request, report=report, claude=claude,
+                  build_stops=store().build_stops(report_id, _user_id()),
                   questions=store().questions(report_id), priorities=PRIORITIES,
                   pictures=store().pictures(report_id), regression=store().regression(report_id))
 
