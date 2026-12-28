@@ -38,11 +38,18 @@ def _poll_delay(last_job_at, *, now=None, poll_seconds=None):
     return IDLE_POLL_SECONDS
 
 
-def work_once(base, token, model, evidence, codex_path="", *, warm=None):
+def work_once(base, token, model, evidence, codex_path="", *, warm=None, research=None):
     cycle_started = time.monotonic()
-    job = post(base, "/ask/api/companion/wait", token,
-               {"models": [model], "evidence": evidence, "wait_seconds": 0},
-               timeout=15).get("job")
+    body = {"models": [model], "evidence": evidence, "wait_seconds": 0}
+    if research is not None:
+        body.update(research_version=1, research=research.copy())
+    response = post(base, "/ask/api/companion/wait", token, body, timeout=15)
+    job = response.get("job")
+    if research is not None:
+        research.clear()
+        if not job and response.get("research_probe"):
+            from research_probe import sample
+            research.update(sample(response["research_probe"]))
     wait_post_ms = round((time.monotonic() - cycle_started) * 1000)
     if not job:
         return False
@@ -112,12 +119,14 @@ def main():
         parser.error("a device token is required")
     warm = WarmCodex()
     backoff = 2
+    research = {}
     last_job_at = None
     try:
         while True:
             warm.expire()
             try:
-                handled = work_once(args.url, args.token, args.model, args.billing_evidence, args.codex_path, warm=warm)
+                handled = work_once(args.url, args.token, args.model, args.billing_evidence, args.codex_path,
+                                    warm=warm, research=research)
                 backoff = 2
             except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
                 if args.once:

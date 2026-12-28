@@ -845,6 +845,7 @@ def studio_now(request: Request):
                   builds_ready=not chat_builds.ready(),
                   always_on=builds.always_on(user), stuck=builds.stuck(user), current=NOW, regressions=regressions,
                   codex_slots=_codex_slots(builds, user), machine_lanes=_machine_lanes(builds, user),
+                  research=chat_routes.research_view(user),
                   lanes=_lanes_status(builds, user), incidents=_incidents(user))
 
 

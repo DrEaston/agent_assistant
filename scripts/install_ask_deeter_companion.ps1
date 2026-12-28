@@ -28,6 +28,7 @@ if (-not $BillingEvidence) {
 if (-not $BillingEvidence) { throw "A short ChatGPT plan note is required; no provider request was made." }
 
 New-Item -ItemType Directory -Force $homeDir | Out-Null
+Copy-Item (Join-Path $PSScriptRoot "research_probe.py") $homeDir -Force
 Copy-Item (Join-Path $PSScriptRoot "ask_deeter_companion.py") $companion -Force
 Copy-Item (Join-Path $PSScriptRoot "local_conversation_worker.py") $transport -Force
 

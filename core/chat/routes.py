@@ -632,6 +632,21 @@ def _companion_identity(authorization):
     return _ask_companion_auth(str(authorization or ""))
 
 
+def research_view(owner):
+    from .research import monitor
+    pinned = _ask_companion_lanes("bertha", owner) if _ask_companion_lanes else None
+    return monitor.view(owner, pinned)
+
+
+def _research_exchange(identity, body):
+    if body.get("research_version") != 1 or not _ask_companion_lanes:
+        return {}
+    from .research import monitor
+    owner = identity["user_id"]
+    return monitor.exchange(owner, identity["worker_id"], _ask_companion_lanes("bertha", owner),
+                            body.get("research"))
+
+
 @router.post("/ask/api/companion/heartbeat")
 def ask_companion_heartbeat(body: dict = Body(default={}), authorization: str = Header(default="")):
     identity = _companion_identity(authorization)
@@ -640,7 +655,7 @@ def ask_companion_heartbeat(body: dict = Body(default={}), authorization: str = 
     try:
         _ask_companion.heartbeat(identity["user_id"], identity["worker_id"], body.get("models") or (),
                                  str(body.get("evidence") or ""), provider="chatgpt")
-        return {"ok": True}
+        return {"ok": True, **_research_exchange(identity, body)}
     except CompanionError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
 
@@ -676,7 +691,8 @@ def ask_companion_wait(body: dict = Body(default={}), authorization: str = Heade
     try:
         _ask_companion.heartbeat(identity["user_id"], identity["worker_id"], body.get("models") or (),
                                  str(body.get("evidence") or ""), provider="chatgpt")
-        return {"job": _ask_companion.claim(identity["user_id"], identity["worker_id"], wait_seconds=0)}
+        extra = _research_exchange(identity, body)
+        return {"job": _ask_companion.claim(identity["user_id"], identity["worker_id"], wait_seconds=0), **extra}
     except CompanionError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
 

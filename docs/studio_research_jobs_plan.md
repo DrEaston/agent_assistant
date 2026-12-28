@@ -60,3 +60,18 @@ Require an owner-approved immutable sequence, measured budgets and applicable
 license and size approvals. Reuse verified completed stages. Never adopt or
 interrupt external work. Test one authorization through project history with
 no repeated starts, duplicate launch, private uploads or model deployment.
+
+### Integration checkpoint: observation only
+
+The paired companion requests a short-lived probe on its existing wait call.
+Studio checks the authenticated owner and the unique pinned device on issue,
+receipt and display. The probe lease is single-use and expires 15 seconds
+after issue. Measurements are process-local and advisory. Restart, missing
+readings or routing to another instance can leave Now showing unknown.
+Only aggregate availability goes over the wire. The updated companion files
+must be installed together after review. No credentials go to build slots.
+
+This does not authorize execution. The durable Studio reservation, approved
+recipe and dependency checks, local remeasurement at launch, process recovery,
+cancellation and owner-scoped result links remain integration work. Do not
+infer that an empty compute list excludes graphics workloads.
