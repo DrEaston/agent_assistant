@@ -131,7 +131,6 @@ PAGES = {
             ("Studio", "Drop in ideas from your phone, let AI agents plan, code, test, and ship in parallel, and tap in only when a real decision needs you.", "studio"),
         ),
         "cta": ("Try Kitchen free", "/kitchen/signup"),
-        "secondary_cta": ("Explore the demos", "#demos"),
         "memory": (
             "A shared memory you actually control",
             "Stop re-explaining your week to every new chat window. Deeter keeps your preferences, recipes, workouts, and decisions in one structured home — so any connected AI brings real context to the table.",
