@@ -11,6 +11,7 @@ from database import get_current_user_id
 from . import activity_history, aerobic_history, clock, coach, injuries, labels, plan, race_result, recovery, routes, runpage, sessions, shoes, source_policy, speed, sprint_load, stimulus, strava
 
 CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools).
+Use trainer_supplement_run for running the watch missed. Rest between repeats is elapsed time only.
 Use trainer_shoes for saved pairs. Only change the default when explicitly requested.
 "I wore ..." is a correction for one run (trainer_set_run_shoes). Prefer the current run page's run_id
 unless he named another run. Don't ask for shoe confirmation after a run.
@@ -29,7 +30,7 @@ pace (faster running scores more per second; slower than threshold scores nothin
 weekly speed load over the 4 weeks before (what his legs are used to); speed advantage = the ground he can gain on
 threshold pace in one all-out effort (D', in metres; sets race predictions and coach paces); safe limit = 1.5 x
 speed fitness, never below 2 x speed advantage; "a little over" up to 1.5x the limit, "well over" past that; near-sprint running =
-metres at 90% of top speed or faster. Distances are what his watch measured: trust them (a race reading 3.0 miles was
+metres at 90% of top speed or faster. Separate manual additions from watch measurements: trust them (a race reading 3.0 miles was
 a short course). For "how did my race go" or "am I getting faster": compare it with his earlier hard efforts
 (trainer_speed hard_efforts_last_year; pace for pace, and holding a pace longer is better), say where its speed points
 sit against that week's safe limit, and how his threshold pace has moved. For "how many speed points do I have left
@@ -138,6 +139,8 @@ def _weekday(iso_date):
 def this_week(args):
     _user()
     view = routes.store().week_view(args.get("week") or clock.today())
+    view["totals"]["miles_run"] = round(sum(a["miles"] for day in view["days"] for a in day["strava"]
+                                            if a["is_run"] and source_policy.allows(a.get("source"), "ai")), 1)
     return {"week": view["label"], "totals": view["totals"], "goals": view["week"]["goals"],
             "days": [{"date": d["date"], "weekday": _weekday(d["date"]),
                       "sessions": [{"id": s["id"], "kind": s["kind"], "title": s["title"],
@@ -177,7 +180,36 @@ def _races():
     return plan.race_bests(routes.store().settings())
 
 
-def _run(user, external_id, races):
+SEGMENT_FIELDS = {
+    **{k: {"type": "number"} for k in ("miles", "km", "metres", "seconds", "rest_seconds")},
+    **{k: {"type": "string"} for k in ("duration", "pace", "label", "notes")},
+    "placement": {"type": "string", "enum": ["prepend", "middle", "append"]},
+    "reps": {"type": "integer"},
+}
+
+
+def supplement_run(args):
+    from . import run_supplements
+    if routes._viewing.get():
+        raise ToolError("Only the runner can edit this run.")
+    user, db = _owner_user(), routes._state["db"]
+    if any(type(args.get(k, False)) is not bool for k in ("replace", "clear")):
+        raise ToolError("Use true or false for replace and clear.")
+    single = {k: args[k] for k in SEGMENT_FIELDS if k in args}
+    if single and "segments" in args:
+        raise ToolError("Supply one segment or a list, not both.")
+    try:
+        choices = run_supplements.select(db, user, args, "ai")
+        if len(choices) > 1:
+            return {"choices": choices, "saved": False, "note": "Choose one run_id."}
+        key = run_supplements.save(db, user, choices[0]["run_id"], [single] if single else args.get("segments", []),
+                                   replace=args.get("replace", False), clear=args.get("clear", False), use="ai")
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    return _run(user, key, _races(), source_policy.filtered_db(db, user, "ai"))
+
+
+def _run(user, external_id, races, db=None):
     row = routes._state["db"].connect().execute(
         "SELECT source FROM trainer_imported_workouts WHERE user_id = ? AND external_id = ?",
         (user, str(external_id))).fetchone()
@@ -187,16 +219,20 @@ def _run(user, external_id, races):
         speed.read_now(routes.sync(), user, external_id)
     except Exception as exc:
         print(f"Warning: couldn't read run {external_id} now: {exc}")
-    r = runpage.detail(routes._state["db"], user, external_id, races=races)
+    r = runpage.detail(db or source_policy.filtered_db(routes._state["db"], user, "ai"), user, external_id, races=races)
     if not r:
         return None
     return {"run_id": r["id"], "title": r["title"], "date": r["day"].isoformat(), "start_time": r["time"],
             "miles": r["miles"], "moving_time": r["moving"], "pace_per_mile": r["pace"],
+            "watch_miles": r["watch"]["miles"], "added_miles": r["added"]["miles"], "total_miles": r["miles"],
+            "watch": r["watch"], "added": r["added"], "added_segments": r["added_segments"],
+            "watch_elapsed": r["watch_elapsed"], "added_elapsed": r["added_elapsed"],
+            "near_sprint_metres": r["near_sprint_metres"],
             "avg_heart_rate": r["avg_hr"], "max_heart_rate": r["max_hr"],
             "what_was_fast": [g["text"] for g in r["groups"]], "speed_points": r["speed_work"],
             "threshold_pace_then": r["cs_pace"], "top_speed_pace": r["top_pace"],
             "fast_stretches": [{"what": e["kind"], "metres": e["metres"], "time": e["time"], "pace": e["pace"],
-                                "rest_after": e["rest_text"], **_hill(e)} for e in r["efforts"]][:30],
+                                "rest_after": e["rest_text"], "manual": bool(e.get("manual")), **_hill(e)} for e in r["efforts"]][:30],
             "best_steady_efforts": r["bests"], "details_read": r["has_series"],
             "url": site_url(f"/apps/trainer/run/{r['id']}")}
 
@@ -220,9 +256,12 @@ def run(args):
     db, races = source_policy.filtered_db(routes._state["db"], user, "ai"), _races()
     run_id, day = str(args.get("run_id") or "").strip(), str(args.get("date") or "").strip()
     if run_id:
-        if not run_id.isdigit():
-            raise ToolError("run_id is the number from trainer_speed or the run page's address.")
-        one = _run(user, run_id, races)
+        from . import run_supplements
+        try:
+            key = run_supplements.select(db, user, {"run_id": run_id}, "ai")[0]["run_id"]
+        except ValueError as exc:
+            raise ToolError(str(exc)) from None
+        one = _run(user, key, races, db)
         if not one:
             raise ToolError("That run isn't in his log.")
         runs = [one]
@@ -237,7 +276,7 @@ def run(args):
             "workout_category LIKE 'run%' AND COALESCE(strava_deleted_at, '') = '' AND "
             "substr(COALESCE(NULLIF(started_at_local, ''), started_at), 1, 10) = ? ORDER BY started_at",
             (user, *sources, on.isoformat())).fetchall()]
-        runs = [x for x in (_run(user, i, races) for i in ids) if x]
+        runs = [x for x in (_run(user, i, races, db) for i in ids) if x]
         if not runs:
             return {"date": on.isoformat(), "runs": [], "note": "No runs in his log that day."}
     monday = date.fromisoformat(runs[0]["date"])
@@ -829,6 +868,15 @@ def tools():
              "fueling, totals against his miles target, and the week's goals. week: any date in the week.",
              this_week, {"week": {"type": "string", "description": "A date like 2026-11-30; default this week."}},
              read_only=True),
+        Tool("trainer_supplement_run", "Add running missed by the watch",
+             "Choose run_id, date with optional local HH:MM time, or latest=true. Add one segment or a segments "
+             "list. Give two of distance (miles, km or metres), time (seconds or M:SS duration) and pace (M:SS "
+             "per mile). For intervals give reps, distance and time or pace per rep. rest_seconds between reps "
+             "counts only toward elapsed time. Placement defaults to append. Replace or clear only when requested.",
+             supplement_run, {**SEGMENT_FIELDS, "run_id": {"type": "string"}, "date": {"type": "string"},
+                              "time": {"type": "string"}, "latest": {"type": "boolean"},
+                              "replace": {"type": "boolean"}, "clear": {"type": "boolean"},
+                              "segments": {"type": "array", "items": {"type": "object", "properties": SEGMENT_FIELDS}}}),
         Tool("trainer_run", "One run in detail",
              "A run from Strava's second-by-second data: miles, pace, heart rate, what was fast (reps, strides, a "
              "race), its speed points, best steady efforts, and that week's speed points against the safe limit. "

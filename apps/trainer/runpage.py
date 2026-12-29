@@ -201,7 +201,7 @@ def explore(db, user_id, external_id, races=None):
         minutes, seconds = r["cs_pace"].split(":")
         cs = round(speed.METERS_PER_MILE / (int(minutes) * 60 + int(seconds)), 3)
     stretches = [{"n": e["n"], "at": e["at"], "seconds": e["seconds"], "label": f"{e['metres']:,} m in {e['time']}"}
-                 for e in r["efforts"]]
+                 for e in r["efforts"] if not e.get("manual")]
     return dict(r, samples=out, cs=cs, stretches=stretches,
                 map_size=[projected[0], projected[1]] if projected else None)
 
@@ -223,20 +223,37 @@ def detail(db, user_id, external_id, races=None):
     runs = speed._rows(db, user_id, day - timedelta(weeks=speed.FIT_WEEKS))
     model = speed.model_at(runs, day, races)
     hist = json.loads(row.get("hist_json") or "{}")
-    used = speed.run_load(hist, efforts, model)[0]
+    from . import run_supplements
+    added = run_supplements.totals_for_run(db, user_id, external_id) if workout else {}
+    measured = efforts
+    hist, efforts = run_supplements.scoring(hist, measured, added)
+    used, near = speed.run_load(hist, efforts, model)
     hr = [h for h in series.get("hr") or [] if h]
     distance = workout.get("distance_meters") or 0
     moving = workout.get("moving_time_seconds") or 0
+    def stats(m, t):
+        return dict(miles=round(m / speed.METERS_PER_MILE, 2), moving=speed.clock(t) if t else "",
+                    pace=speed.pace(m / t) if m and t else "")
+
+    watch = stats(distance, moving)
+    extra = stats(added.get("metres", 0), added.get("seconds", 0))
+    for s in added.get("segments", []):
+        s.update(stats(s["metres"], s["seconds"]))
+        n = s["reps"] or 1
+        s["elapsed"] = speed.clock(n * s["seconds"] + (n - 1) * s["rest_seconds"])
+    distance += added.get("metres", 0)
+    moving += added.get("seconds", 0)
     bests = json.loads(row.get("bests_json") or "{}")
     return {
         "id": str(external_id), "title": workout.get("title") or "Run", "day": day,
         "time": (workout.get("started_at_local") or "")[11:16],
-        "miles": round(distance / speed.METERS_PER_MILE, 2), "moving": speed.clock(moving) if moving else "",
-        "pace": speed.pace(distance / moving) if distance and moving else "",
+        **stats(distance, moving), "watch": watch, "added": extra, "added_segments": added.get("segments", []),
+        "watch_elapsed": speed.clock(workout["elapsed_time_seconds"]) if workout.get("elapsed_time_seconds") else "",
+        "added_elapsed": speed.clock(added.get("elapsed", 0)), "near_sprint_metres": round(near),
         "avg_hr": round(workout["average_heartrate"]) if workout.get("average_heartrate") else None,
         "max_hr": max(hr) if hr else (round(workout["max_heartrate"]) if workout.get("max_heartrate") else None),
         "groups": [dict(g, text=speed.describe(g)) for g in speed.groups(efforts)],
-        "efforts": [dict(e, n=i + 1, pace=speed.pace(e["avg_mps"]), top_pace=speed.pace(e["top_mps"]),
+        "efforts": [dict(e, n=i + 1, pace=speed.pace(e["avg_mps"]), top_pace="" if e.get("manual") else speed.pace(e["top_mps"]),
                          time=speed.clock(e["seconds"]), rest_text=speed.clock(e["rest"]) if e.get("rest") else "",
                          hill=speed.hill_view(e, model))
                     for i, e in enumerate(efforts)],
@@ -246,8 +263,8 @@ def detail(db, user_id, external_id, races=None):
         "cs_pace": speed.pace(model["cs"]), "top_pace": speed.pace(row.get("best5_mps")),
         "bests": [{"name": speed.DISTANCE_NAMES.get(d, d), "time": speed.clock(t), "pace": speed.pace(float(d) / t)}
                   for d, t in sorted(bests.items(), key=lambda x: float(x[0]))],
-        "chart": speed_chart(series, efforts, model["cs"]),
-        "map": route_map(series, efforts, easy=speed.easy_speed(db, user_id, day), cs=model["cs"],
+        "chart": speed_chart(series, measured, model["cs"]),
+        "map": route_map(series, measured, easy=speed.easy_speed(db, user_id, day), cs=model["cs"],
                          top=heat_top(model["cs"], model["vmax"] or row.get("best5_mps"))),
         "has_series": bool(series),
         "pace_fit_policy": row.get("pace_fit_policy") or "auto",

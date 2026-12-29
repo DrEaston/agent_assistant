@@ -395,7 +395,7 @@ def run_page(external_id: str):
         raise HTTPException(status_code=404, detail="That run isn't in your log.")
     sh = shoe_store()
     raw_session = sessions.session_of(_state["db"], get_current_user_id(), r["day"], external_id)
-    run_session = sessions.view(raw_session)
+    run_session = sessions.view(raw_session, _state['db'], get_current_user_id())
     race = _race(raw_session)
     workout_id = sh.workout_id(external_id)
     checkin_run = sh._run(_state["db"].connect().execute("SELECT * FROM trainer_imported_workouts WHERE id = ?",
@@ -413,6 +413,19 @@ def _race(raw_session):
     except Exception as exc:
         print(f"Warning: couldn't read the race result: {exc}")
         return None
+
+
+@router.post(BASE + "/run/{external_id}/supplements/remove")
+def remove_supplement(external_id: str, addition: str = Form(...)):
+    from . import run_supplements
+    if _viewing.get() or not external_id.isalnum() or not get_current_user_id():
+        raise HTTPException(status_code=404, detail="No such run.")
+    try:
+        key = run_supplements.save(_state["db"], get_current_user_id(), external_id, [],
+                                   clear=addition == "all", remove=None if addition == "all" else int(addition))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    return RedirectResponse(f"{BASE}/run/{key}", status_code=303)
 
 
 @router.post(BASE + "/run/{external_id}/pace-fit")

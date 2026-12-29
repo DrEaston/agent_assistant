@@ -479,7 +479,8 @@ class PlanStore:
         except Exception:  # the Strava table only exists once the old Trainer has run on this database
             return {}
         out = {}
-        for r in rows:
+        from . import run_supplements
+        for r in run_supplements.combined(self.db, self._user(), rows):
             kind = (r["activity_type"] or "").lower()
             out.setdefault(str(r["started_at"])[:10], []).append({
                 "title": r["title"] or r["activity_type"] or "Activity", "kind": kind,
@@ -492,7 +493,8 @@ class PlanStore:
                         and str(r["external_id"]).isalnum()
                         else f"/apps/trainer/ride/{r['external_id']}" if "ride" in kind
                         and str(r["external_id"]).isalnum() else ""),
-                "speed": speed.summary(json.loads(r["efforts_json"])) if r["efforts_json"] else ""})
+                "speed": speed.summary(run_supplements.scoring(
+                    {}, json.loads(r["efforts_json"] or "[]"), r.get("added", {}))[1])})
         return out
 
     def today(self, day=None):

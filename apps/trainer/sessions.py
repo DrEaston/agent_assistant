@@ -96,10 +96,18 @@ def is_race(session, kinds=()):
         any(kind in ("3K", "5K", "10K", "half", "marathon") for kind in kinds)
 
 
-def view(session):
+def view(session, db=None, user_id=None):
     """A session ready for the log and run-page templates, without changing its runs."""
     if not session:
         return None
+    if db is not None:
+        from . import run_supplements
+        totals = run_supplements.totals_by_external_id(db, user_id, [r["external_id"] for r in session])
+        if totals:
+            session = run_supplements.distinct_runs(db, user_id, session)
+        session = [dict(r, distance_m=r["distance_m"] + totals.get(r["external_id"], {}).get("metres", 0),
+                        elapsed_s=r["elapsed_s"] + totals.get(r["external_id"], {}).get("elapsed", 0))
+                   for r in session]
     miles = sum(run["distance_m"] for run in session) / 1609.344
     seconds = sum(run["elapsed_s"] for run in session)
     first = session[0]
@@ -127,6 +135,6 @@ def recent(db, user_id, limit=12):
         "ORDER BY day DESC LIMIT ?", (user_id, int(limit))).fetchall()
     result = []
     for row in days:
-        result.extend(view(one) for one in group(live_runs(db, user_id, row["day"])))
+        result.extend(view(one, db, user_id) for one in group(live_runs(db, user_id, row["day"])))
     result.sort(key=lambda item: (item["day"], item["time"]), reverse=True)
     return result[:limit]

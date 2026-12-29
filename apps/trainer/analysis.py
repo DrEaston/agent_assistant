@@ -51,7 +51,8 @@ def all_workouts(db, user_id, weeks=16, today=None):
            ORDER BY COALESCE(NULLIF(started_at_local, ''), started_at)""", (user_id, first.isoformat())).fetchall()
     out = {first + timedelta(weeks=n): {"seconds": 0, "count": 0, "run": 0.0, "ride": 0.0} for n in range(weeks)}
     this_week = []
-    for r in rows:
+    from . import run_supplements
+    for r in run_supplements.combined(db, user_id, rows):
         try:
             day = date.fromisoformat(str(r["started_at_local"] or r["started_at"])[:10])
         except ValueError:
@@ -80,12 +81,14 @@ def all_workouts(db, user_id, weeks=16, today=None):
 
 
 def _rows(db, user_id, since):
-    return [dict(r) for r in db.connect().execute(
-        """SELECT started_at, workout_category, distance_meters, moving_time_seconds, average_heartrate,
+    from . import run_supplements
+    rows = db.connect().execute(
+        """SELECT external_id, started_at, workout_category, distance_meters, moving_time_seconds, average_heartrate,
                   max_heartrate, max_speed_mps, average_speed_mps
            FROM trainer_imported_workouts
            WHERE user_id = ? AND started_at >= ? AND COALESCE(strava_deleted_at, '') = ''
-           ORDER BY started_at""", (user_id, since.isoformat())).fetchall()]
+           ORDER BY started_at""", (user_id, since.isoformat())).fetchall()
+    return run_supplements.combined(db, user_id, rows)
 
 
 def _max_hr(rows):
@@ -106,6 +109,11 @@ def _max_hr_evidence(rows):
 def load(row, max_hr):
     """One session's load. With HR: minutes × intensity × e^(1.92 × intensity), intensity = avg HR / max HR (a
     simplified TRIMP that doesn't need resting HR). Without HR: minutes × a weight for the kind of session."""
+    if row.get("added"):
+        watch = dict(row)
+        work = watch.pop("added")["seconds"]
+        watch["moving_time_seconds"] -= work
+        return load(watch, max_hr) + load(dict(watch, moving_time_seconds=work, average_heartrate=None), max_hr)
     minutes = (row.get("moving_time_seconds") or 0) / 60
     hr = row.get("average_heartrate")
     if hr and max_hr:
@@ -154,7 +162,7 @@ def overview(db, user_id, miles_target=40.0, weeks=16, today=None, races=None):
 
     def efficiency(week_runs):
         easy = [r for r in week_runs if r["workout_category"] == "run" and r.get("average_heartrate")
-                and r.get("average_speed_mps") and (r.get("moving_time_seconds") or 0) >= 1200]
+                and r.get("average_speed_mps") and (r.get("moving_time_seconds") or 0) - r.get("added", {}).get("seconds", 0) >= 1200]
         if not easy:
             return None
         return round(sum(r["average_speed_mps"] * 60 / r["average_heartrate"] for r in easy) / len(easy), 3)
