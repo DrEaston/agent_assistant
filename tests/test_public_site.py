@@ -91,7 +91,7 @@ class PublicSitePreviewTests(unittest.TestCase):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertNotIn("Built from the real products", home)
         self.assertIn('href="/privacy">Privacy</a>', home)
-        self.assertIn('<main class="landing landing-home">', home)
+        self.assertIn('<main class="landing landing-home"', home)
         css_path = routes.Path(__file__).parents[1] / "core" / "ui" / "static" / "dieter.css"
         css = css_path.read_text()
         self.assertIn('class="landing-brand"', home)

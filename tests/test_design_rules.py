@@ -33,6 +33,7 @@ PAGE_HEADER_EXCEPTIONS = {
     "apps/trainer/templates/trainer_join.html",  # invitation flow
     "apps/trainer/templates/trainer_landing.html",  # public landing page
     "apps/public_site/templates/public_site.html",  # unpublished public landing-page preview
+    "apps/public_site/templates/visual_sandbox.html",  # Visual Edit Mode demo page (Studio #416)
     "apps/trainer/templates/trainer_privacy.html",  # public policy
     "apps/trainer/templates/trainer_share.html",  # public share card
 }

@@ -12,11 +12,12 @@
 <meta property="og:url" content="{{ canonical_url }}">
 <meta name="twitter:card" content="summary">
 {% endif %}
+{% if page == "home" %}<link rel="stylesheet" href="{{ asset_url('visual_editor.css') }}">{% endif %}
 {% endblock %}
 {% block dock %}{% endblock %}
 {% block report %}{% endblock %}
 {% block content %}
-<main class="landing{% if page == 'home' %} landing-home{% endif %}">
+<main class="landing{% if page == 'home' %} landing-home{% endif %}"{% if page == 'home' %} data-visual-canvas="{{ visual_page_key }}"{% endif %}>
   <nav class="landing-nav" aria-label="Deeter products">
     <a class="landing-brand" href="{{ prefix }}/">Deeter</a>
     <div class="landing-nav-links">
@@ -28,7 +29,7 @@
     <a class="landing-login-pill" href="/login">Log in</a>
   </nav>
 
-  <section class="landing-hero">
+  <section class="landing-hero"{% if page == 'home' %} data-visual-block="hero"{% endif %}>
     {% if preview %}<p class="banner warn" role="status">Unpublished preview — these pages are not the public Deeter site.</p>{% endif %}
     <p class="landing-kicker">{{ content.kicker }}</p>
     <h1>{{ content.headline | default(content.title) }}</h1>
@@ -65,7 +66,7 @@
   </section>
 
   {% if page == "home" %}
-  <section class="landing-pillars" aria-label="How Deeter works">
+  <section class="landing-pillars" data-visual-block="pillars" aria-label="How Deeter works">
     {% for heading, tag, summary in pillars %}
     <article class="landing-pillar">
       <p class="demo-product">{{ tag }}</p>
@@ -75,7 +76,7 @@
     {% endfor %}
   </section>
 
-  <section class="landing-showcase" id="demos" aria-labelledby="features-title">
+  <section class="landing-showcase" id="demos" data-visual-block="demos" aria-labelledby="features-title">
     <div class="landing-section-head">
       <div>
         <p class="demo-product">Three focused apps · one shared brain</p>
@@ -308,7 +309,7 @@
     </article>
   </section>
 
-  <section class="landing-memory" aria-labelledby="memory-title">
+  <section class="landing-memory" data-visual-block="memory" aria-labelledby="memory-title">
     <p class="landing-kicker">Shared context, under your control</p>
     <h2 id="memory-title">{{ content.memory[0] }}</h2>
     <p>{{ content.memory[1] }}</p>
@@ -556,6 +557,11 @@
 </main>
 {% endblock %}
 {% block after %}
+{% if page == "home" and (visual_layout or visual_edit) %}
+{% if visual_layout %}<script type="application/json" data-visual-layout="{{ visual_page_key }}">{{ visual_layout | tojson }}</script>{% endif %}
+<script src="{{ asset_url('visual_layout.js') }}"></script>
+{% if visual_edit %}<div data-visual-editor hidden></div><script src="{{ asset_url('visual_editor.js') }}"></script>{% endif %}
+{% endif %}
 {% if page in ("home", "kitchen") %}
 <script>
 (function () {
