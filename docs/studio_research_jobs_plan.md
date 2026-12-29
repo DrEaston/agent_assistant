@@ -110,3 +110,27 @@ Still required before live execution are verified idle coverage, an
 authenticated local source for clearance with revocation and expiry,
 recipe and input verification, and reconciliation of process identity and
 checkpoint provenance. The simulation alone cannot prove any of these.
+
+### Integration checkpoint for recovery
+
+The synthetic journal now asks a trusted fixture for a fresh local process
+record by build and stage. The lookup must independently recover the job
+token. A running observation pins the PID and creation time. Only a matching
+exit record can release the lane. A missing observation, a reused PID, or an
+exit before the first verified running observation leaves the job unknown.
+There is no process control or retry. Recovery must still work after approval
+is withdrawn so that an owned exit can be accounted for. New work always
+requires fresh clearance.
+
+A separate trusted fixture supplies the verified digest of an output for
+the precise directive, stage, attempt and output kind. The journal checks
+the saved digest again at reservation and launch, including both the dataset
+and any training checkpoint. Prior journals without this evidence stay
+blocked. Process records and digests remain local.
+
+Before use on a PC the companion needs an authenticated clearance source,
+verified GPU coverage, a fixed recipe with bounded paths and immutable inputs,
+and durable local process and artifact records. Local lookups under the lock
+must be bounded, with no network calls or large file scans. A trusted launcher
+must bind ownership before work starts and retain proof of exit across
+restarts. These fixtures do not implement those live guarantees.

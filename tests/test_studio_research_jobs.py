@@ -308,3 +308,125 @@ class Lifecycle(unittest.TestCase):
         self.assertIsNone(self.claim(spec=changed))
         self.assertIsNone(self.j.claim(self.spec, "other", self.spec.revision))
         self.assertIsNone(self.j.claim(self.spec, "fixture", "b"*40))
+
+    def test_missing_process_never_releases_lane_or_replays_start(self):
+        token = self.launch(self.claim()[1])
+        self.open()
+        self.assertFalse(self.reconcile())
+        self.assertFalse(self.event(token, "completed", "dataset"))
+        self.assertFalse(self.event("external", "running"))
+        self.assertTrue(self.event(token, "running", progress=31))
+        self.open()
+        other = replace(self.spec, build=8)
+        self.j.register(other, authorized=other)
+        self.approved[8] = other
+        for change in (dict(attempt="external"), dict(pid=13), dict(created=346),
+                       dict(pid=True), dict(created=0), dict(exited=1), dict(exited=False)):
+            self.observed = replace(LocalProcess("", token, 12, 345, "cancelled", True), **change)
+            self.assertFalse(self.reconcile())
+            self.assertEqual(self.j.summary(7)["state"], "unknown")
+            self.assertEqual(self.j.summary(7)["progress"], 31)
+            self.assertIsNone(self.claim(spec=other))
+            self.assertIsNone(self.claim())
+        self.assertTrue(self.event(token, "cancelled"))
+        self.assertIsNotNone(self.claim(spec=other))
+
+    def test_recovery_rechecks_device_and_rejects_replayed_or_slow_observations(self):
+        token = self.launch(self.claim()[1])
+        self.assertTrue(self.event(token, "running"))
+        calls = []
+
+        def lookup(build, stage, challenge):
+            calls.append((build, stage, challenge))
+            return LocalProcess(calls[0][2], token, 12, 345, "failed", True)
+
+        self.j.inspect_process = lookup
+        self.identity = (2, "paired", "paired")
+        self.assertFalse(self.reconcile())
+        self.identity = (1, "paired", "paired")
+        self.assertFalse(self.j.reconcile(self.spec, "fixture", "b"*40))
+        self.assertEqual(calls, [])
+        self.j.binding = iter([self.identity, (1, "other", "other")]).__next__
+        self.assertFalse(self.reconcile())
+        self.open()
+        self.j.inspect_process = lookup
+        self.assertFalse(self.reconcile())
+        self.assertEqual([call[:2] for call in calls], [(7, "prepare")]*2)
+        self.assertNotEqual(calls[0][2], calls[1][2])
+        self.open()
+        self.j.clock = iter([100, 115]).__next__
+        self.assertFalse(self.event(token, "failed"))
+        self.open()
+        def unavailable(*args):
+            raise OSError("local details")
+        self.j.inspect_process = unavailable
+        self.assertFalse(self.reconcile())
+        summary = str(self.j.summary(7))
+        for private in (token, "12:345", "local details", "paired"):
+            self.assertNotIn(private, summary)
+        self.open()
+        self.assertTrue(self.event(token, "failed"))
+
+    def test_stage_output_must_be_verified_for_the_exact_attempt(self):
+        token = self.launch(self.claim()[1])
+        self.assertTrue(self.event(token, "running"))
+        self.observed = LocalProcess("", token, 12, 345, "completed", True, output="dataset")
+        self.files[self.spec, "prepare", "different", "dataset"] = "c"*64
+        self.assertFalse(self.reconcile())
+        key = self.spec, "prepare", token, "dataset"
+        for invalid in (True, "bad", "z"*64):
+            self.files[key] = invalid
+            self.assertFalse(self.reconcile())
+        self.files[key] = "c"*64
+        self.assertTrue(self.reconcile())
+        self.open()
+        self.files[key] = "d"*64
+        self.assertIsNone(self.claim())
+        self.files[key] = "c"*64
+        reservation = self.claim()[1]
+        del self.files[key]
+        self.assertIsNone(self.launch(reservation))
+        self.assertEqual(self.j.summary(7)["reason"], "saved output unavailable")
+        self.j.db.execute("DELETE FROM research_outputs")
+        self.j.db.commit()
+        self.files[key] = "c"*64
+        self.assertIsNone(self.claim())
+
+    def test_checkpoint_reverified_after_restart_and_at_launch(self):
+        self.run_stage("prepare")
+        token = self.launch(self.claim()[1])
+        self.assertTrue(self.event(token, "running"))
+        self.assertFalse(self.event(token, "checkpointed", "checkpoint", exited=False))
+        self.assertTrue(self.event(token, "checkpointed", "checkpoint"))
+        self.open()
+        key = self.spec, "train", token, "checkpoint"
+        original = self.files.pop(key)
+        self.assertIsNone(self.claim())
+        self.files[key] = original
+        _, reservation, resume = self.claim()
+        self.assertEqual(resume, token)
+        self.files[key] = "e"*64
+        self.assertIsNone(self.launch(reservation))
+        self.assertIsNone(self.claim())
+        self.files[key] = original
+        self.run_stage("train")
+        del self.files[key]
+        self.run_stage("evaluate")
+
+    def test_concurrent_exit_records_advance_only_once(self):
+        token = self.launch(self.claim()[1])
+        self.assertTrue(self.event(token, "running"))
+        self.observed = LocalProcess("", token, 12, 345, "completed", True, output="dataset")
+        self.files[self.spec, "prepare", token, "dataset"] = "f"*64
+
+        def recover(_):
+            journal = self.journal()
+            try:
+                return journal.reconcile(self.spec, "fixture", self.spec.revision)
+            finally:
+                journal.db.close()
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(sum(pool.map(recover, range(2))), 1)
+        self.assertEqual(self.j.summary(7)["stage"], "train")
+        self.assertNotIn("f"*64, str(self.j.summary(7)))
+        self.assertIsNotNone(self.claim())
