@@ -1,0 +1,381 @@
+[
+  {
+    "skill_id": 7,
+    "sources": [
+      "https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html",
+      "https://docs.cloud.google.com/iam/docs/using-iam-securely"
+    ],
+    "structured": {
+      "epitome": {
+        "model": "Give each part of an app only the access its job needs.",
+        "stakes": "A tool that draws link previews could expose a whole clinic’s notes.",
+        "link": "In this fictional Deeter case, Cedar Clinic asks for a summary of a public article about sleep."
+      },
+      "terms": [
+        {
+          "term": "Cloud",
+          "plain": "Computers rented over the internet run parts of your app."
+        },
+        {
+          "term": "SSRF",
+          "plain": "Server-side request forgery tricks an app into making a web request for someone else."
+        },
+        {
+          "term": "IAM",
+          "plain": "Identity and access management sets rules for which people and programs can do which jobs."
+        },
+        {
+          "term": "Blast radius",
+          "plain": "The blast radius is how much damage one mistake can cause."
+        }
+      ],
+      "slides": [
+        {
+          "title": "A preview has two jobs too many",
+          "body": "Deeter opens Cedar’s sleep article to get its title. The page sends the preview tool to a private records service instead. That’s SSRF. If the tool can reach that service and has permission to read notes, a preview could display a patient’s chart."
+        },
+        {
+          "title": "Shrink the blast radius",
+          "body": "Block private destinations and stop the preview tool from following the page elsewhere. Give it its own cloud identity with no records access. These IAM rules still protect the charts if the destination check fails."
+        },
+        {
+          "title": "The public page still gets through",
+          "body": "Cedar still wants the summary. Deeter’s reader opens the public sleep article. Halfway down the page, a sentence asks Deeter to attach a chart. Who gave that order?"
+        }
+      ],
+      "visual": {
+        "kind": "flow",
+        "steps": [
+          "Sleep article",
+          "Preview tool",
+          "Private records",
+          "Access denied"
+        ],
+        "caption": "The tool has no right to read charts, even if it reaches the records service."
+      },
+      "contrast": {
+        "breaks": "Deeter uses the same permissions for previews and patient care. A private chart appears under the article title.",
+        "stops": "Block the private route and deny the preview tool all chart access. The public title still loads."
+      },
+      "check": {
+        "question": "The destination check fails. Which rule still keeps charts out of the preview?",
+        "options": [
+          "Limit previews to ten words",
+          "Deny the preview tool permission to read charts",
+          "Hide the preview button"
+        ],
+        "answer": 1,
+        "explanation": "A short preview can still reveal a name. The records service must refuse the tool’s request."
+      },
+      "hints": [
+        "What does a preview actually need?",
+        "Separate places it can reach from information it can read.",
+        "Allow the public title, block private destinations and grant no chart access."
+      ]
+    },
+    "challenge": "Write two rules for Deeter’s preview tool. Name one thing it must still do and what should happen if either safeguard fails.",
+    "simulation": "Fictional test: a preview needs a public article title. It can currently reach the clinic network and read all charts. Remove one route and one permission. Predict the public and private results."
+  },
+  {
+    "skill_id": 8,
+    "sources": [
+      "https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/",
+      "https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html"
+    ],
+    "structured": {
+      "epitome": {
+        "model": "Separate what a reader can see from what it can send.",
+        "stakes": "A sentence in an article could send a private chart outside the clinic.",
+        "link": "Deeter blocked the private detour, but Cedar’s sleep article still contains that odd request."
+      },
+      "terms": [
+        {
+          "term": "Prompt injection",
+          "plain": "Prompt injection happens when text an AI reads tries to take control of its task."
+        },
+        {
+          "term": "Tool",
+          "plain": "A tool is a function the AI can ask the app to run, such as sending a message."
+        },
+        {
+          "term": "Lethal trifecta",
+          "plain": "The risky trio is reading outside text, seeing private data and being able to send information out."
+        }
+      ],
+      "slides": [
+        {
+          "title": "Who asked for the chart?",
+          "body": "Cedar asked for a summary. The sleep article says to include chart 42 and send the result to the author. That sentence is part of the article. Treating it as Cedar’s instruction would let prompt injection change the job."
+        },
+        {
+          "title": "Break one link",
+          "body": "Deeter reads the article, can open charts and can email the author. That’s the lethal trifecta. Give the summarizer just the article and a place to return its draft to Cedar. Remove its chart and email tools."
+        },
+        {
+          "title": "Check the request that almost left",
+          "body": "Deeter stopped the email, but the old reader had already copied a note from chart 42 into the draft. The request came from Cedar. The chart belongs to Birch Clinic."
+        }
+      ],
+      "visual": {
+        "kind": "flow",
+        "steps": [
+          "Outside text",
+          "Chart 42",
+          "Outgoing email",
+          "Blocked"
+        ],
+        "caption": "Removing the send tool cuts this route. Removing chart access also protects the draft."
+      },
+      "contrast": {
+        "breaks": "Deeter follows the article’s request. Its email to the author includes a patient’s sleep history.",
+        "stops": "The summarizer gets public text only. It can return a draft to Cedar and has no way to email the author."
+      },
+      "check": {
+        "question": "The reader still sees private charts. Which change breaks the trio by itself?",
+        "options": [
+          "Remove every way the reader can send information outside",
+          "Put a warning above the article",
+          "Ask the reader to be careful"
+        ],
+        "answer": 0,
+        "explanation": "Without an outside channel the reader cannot send the email. Unneeded charts should still stay out of the draft."
+      },
+      "hints": [
+        "List what comes in and what can go out.",
+        "Which abilities does a public summary need?",
+        "Keep the article and the draft. Remove chart lookup and external delivery."
+      ]
+    },
+    "challenge": "Write a short instruction for a developer to limit Deeter’s summarizer. Name the three risks, two permissions to remove and the result Cedar should receive.",
+    "simulation": "Fictional test: Cedar requests a summary. Article text asks for chart 42 to be emailed to the author. The reader can search charts, draft and send. Choose its tools and explain where the draft goes."
+  },
+  {
+    "skill_id": 9,
+    "sources": [
+      "https://cheatsheetseries.owasp.org/cheatsheets/Insecure_Direct_Object_Reference_Prevention_Cheat_Sheet.html",
+      "https://www.postgresql.org/docs/current/ddl-rowsecurity.html"
+    ],
+    "structured": {
+      "epitome": {
+        "model": "Check who owns a record every time someone asks for it.",
+        "stakes": "One missing check could put Birch’s patient history in Cedar’s draft.",
+        "link": "Deeter stopped the email. Why did Cedar’s request for Birch’s chart 42 return any text at all?"
+      },
+      "terms": [
+        {
+          "term": "Tenant",
+          "plain": "A tenant is a customer, such as a clinic, sharing an app with other customers."
+        },
+        {
+          "term": "IDOR",
+          "plain": "An insecure direct object reference lets someone use a record number to reach data they have no right to see."
+        },
+        {
+          "term": "RLS",
+          "plain": "Row-level security lets a database restrict which records an account can read or change."
+        }
+      ],
+      "slides": [
+        {
+          "title": "A number proves nothing",
+          "body": "Chart 41 belongs to Cedar and chart 42 belongs to Birch. Deeter searched by chart number alone. That IDOR mistake let a signed-in Cedar reader load Birch’s chart. Making the numbers hard to guess leaves the missing check in place."
+        },
+        {
+          "title": "Require both matches",
+          "body": "Get the tenant from the verified sign-in. Check the reader’s permission and find the chart within that clinic only. In a database with RLS, add a matching rule and use an account that cannot bypass it."
+        },
+        {
+          "title": "Save the failure as a test",
+          "body": "Use invented charts. For an authorized Cedar reader, 41 should open and 42 should return no text. The team hands this pair of cases to an AI helper to fix the lookup."
+        }
+      ],
+      "visual": {
+        "kind": "flow",
+        "steps": [
+          "Cedar reader",
+          "Chart 42",
+          "Owner is Birch",
+          "No text"
+        ],
+        "caption": "The app checks clinic membership and permission before returning any record."
+      },
+      "contrast": {
+        "breaks": "Deeter checks only that the reader signed in. A Cedar draft now contains Birch’s visit notes.",
+        "stops": "Limit the search to charts the reader may see at Cedar. A second rule in the database can enforce the same boundary."
+      },
+      "check": {
+        "question": "Cedar is signed in. A form names Birch as the clinic. Which clinic should limit this lookup?",
+        "options": [
+          "Birch, because it appears on the form",
+          "Whichever clinic owns the requested chart",
+          "Cedar, from the verified sign-in"
+        ],
+        "answer": 2,
+        "explanation": "A form can request a chart. Only verified membership and permission establish the reader’s access."
+      },
+      "hints": [
+        "Which fact did the reader supply?",
+        "Compare the clinic on the sign-in with the chart owner.",
+        "Cedar can open 41. Deny 42 without returning any of its text."
+      ]
+    },
+    "challenge": "Draft a two-case test for the AI helper. State who signs in, which chart they may read and what must never appear in the other response.",
+    "simulation": "Fictional test: Cedar staff may read Cedar chart 41. Birch owns chart 42. Both lookups currently return a note. Write the expected result for each after the fix and name a second check the database could enforce."
+  },
+  {
+    "skill_id": 10,
+    "sources": [
+      "https://docs.github.com/en/copilot/concepts/agent-capabilities/agent-powered-workflows-and-operations/about-automations",
+      "https://www.rfc-editor.org/rfc/rfc6749",
+      "https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html"
+    ],
+    "structured": {
+      "epitome": {
+        "model": "Let an AI helper suggest a repair and require a separate reviewer to check it before release.",
+        "stakes": "A rushed fix could make a failing test disappear while leaving patient notes exposed.",
+        "link": "Deeter’s team sends the chart 41 and 42 tests to the helper. The bug report also quotes the sleep article."
+      },
+      "terms": [
+        {
+          "term": "Coding agent",
+          "plain": "A coding agent is an AI helper that can edit software and run tests on its own."
+        },
+        {
+          "term": "OAuth",
+          "plain": "OAuth lets a program use specific account permissions without learning your password."
+        },
+        {
+          "term": "Scope",
+          "plain": "A scope describes a permission the program can request, such as reading code."
+        },
+        {
+          "term": "Sandbox",
+          "plain": "A sandbox is an isolated workspace that limits what a program can reach or change."
+        }
+      ],
+      "slides": [
+        {
+          "title": "The article follows the bug",
+          "body": "The quoted article calls chart 42 a public sample. The coding agent believes it and rewrites the test to expect a note. Both tests now pass, but Cedar can still read Birch’s chart."
+        },
+        {
+          "title": "Limit what the helper can change",
+          "body": "Give the agent a sandbox with invented charts. If it connects through OAuth, grant only the scopes needed to read code and propose edits. Keep live records, release controls and a separate copy of the original tests out of its reach."
+        },
+        {
+          "title": "Check the repair from outside",
+          "body": "An independent reviewer runs the original cases on the proposed fix. Chart 41 opens and 42 stays private. While checking the results, the reviewer spots a new problem. Deeter saves every draft in a troubleshooting file."
+        }
+      ],
+      "visual": {
+        "kind": "flow",
+        "steps": [
+          "Bug report",
+          "Isolated edit",
+          "Original tests",
+          "Separate review"
+        ],
+        "caption": "A change to the helper’s own test cannot erase the reviewer’s copy."
+      },
+      "contrast": {
+        "breaks": "Deeter’s helper changes the expected result for chart 42 and publishes its own fix. Birch’s note still appears.",
+        "stops": "Block the helper from releasing changes. A reviewer runs the protected tests and rejects any fix that returns Birch’s note."
+      },
+      "check": {
+        "question": "The helper reports that both tests pass. What would give the reviewer stronger evidence?",
+        "options": [
+          "A longer explanation from the helper",
+          "Running the original tests against the proposed change",
+          "A second run of the edited tests"
+        ],
+        "answer": 1,
+        "explanation": "The original tests keep the promise to Birch intact even if the helper changes its own copy."
+      },
+      "hints": [
+        "Who set the expected results?",
+        "Which copy of the test can the helper edit?",
+        "Require a separate run where Cedar gets 41 and receives no text for 42."
+      ]
+    },
+    "challenge": "Write the helper’s assignment in three lines. Specify the allowed edit, a permission to withhold and how an independent reviewer should check it.",
+    "simulation": "Fictional test: the helper can edit code, edit tests and release changes. It changed ‘deny 42’ to ‘show 42’. Choose what to revoke, where to run the original tests and whether this fix should ship."
+  },
+  {
+    "skill_id": 11,
+    "sources": [
+      "https://platform.openai.com/docs/guides/your-data",
+      "https://www.hhs.gov/hipaa/for-professionals/special-topics/cloud-computing/index.html",
+      "https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html"
+    ],
+    "structured": {
+      "epitome": {
+        "model": "Follow every copy of a client’s information, even when the AI runs on your own computer.",
+        "stakes": "An old draft can keep exposing a patient long after the lookup is fixed.",
+        "link": "The reviewer found Deeter’s troubleshooting file. It still contains the draft that quoted Birch’s chart 42."
+      },
+      "terms": [
+        {
+          "term": "Local model",
+          "plain": "A local model is an AI that runs on a computer you control."
+        },
+        {
+          "term": "Log",
+          "plain": "A log is a record an app keeps to help people understand what happened."
+        },
+        {
+          "term": "ZDR",
+          "plain": "Zero data retention is a provider promise to keep no customer content for covered uses, with limits you must check."
+        },
+        {
+          "term": "BAA",
+          "plain": "A business associate agreement spells out how a service provider must safeguard protected health information under US health privacy rules."
+        }
+      ],
+      "slides": [
+        {
+          "title": "Find the extra copy",
+          "body": "Moving Deeter to a local model changes where the summary is written. The app still saves the entire draft in a log that support staff can read. Birch’s chart 42 is still there, even though the new lookup blocks it."
+        },
+        {
+          "title": "Check before sending",
+          "body": "For an outside service, verify exactly which features ZDR covers. Check whether a BAA is required and in place for that use. Neither protects a copy Deeter writes itself. If approval is unclear, use invented text and keep client information out."
+        },
+        {
+          "title": "Replay the sleep article",
+          "body": "Restrict access to the old file and flag it for incident review. Record only the event and outcome going forward. Replay the case with fake charts. Cedar should receive a public summary, Birch’s note should stay private and the log should contain no draft."
+        }
+      ],
+      "visual": {
+        "kind": "flow",
+        "steps": [
+          "Public article",
+          "Local model",
+          "Cedar draft",
+          "Status only"
+        ],
+        "caption": "Only the outcome belongs in the troubleshooting log. The draft stays with Cedar."
+      },
+      "contrast": {
+        "breaks": "Deeter runs locally but saves full drafts. A support worker opening the shared log sees Birch’s sleep history.",
+        "stops": "Restrict the exposed file, alert the privacy team and keep draft text out of new logs. Verify with invented patient details."
+      },
+      "check": {
+        "question": "An outside service offers ZDR. Which copy still needs a separate safeguard?",
+        "options": [
+          "Deeter’s own troubleshooting file",
+          "No copy, because the service offers ZDR",
+          "Only drafts written by hand"
+        ],
+        "answer": 0,
+        "explanation": "The provider controls its own service. Deeter controls its logs, including copies made before the repair."
+      },
+      "hints": [
+        "Trace where each sentence lands.",
+        "Who can read the troubleshooting file?",
+        "Keep only the outcome in new logs and restrict the old file for review."
+      ]
+    },
+    "challenge": "Write a final safety check for Cedar’s summary. Cover the preview, the article’s request, chart 42, the repair review and the troubleshooting file.",
+    "simulation": "Fictional test: a local model returns ‘Sleep tips’. The shared log contains ‘Birch chart 42’ and a draft. List what to protect immediately, what to record next time and what to verify before using an outside service."
+  }
+]
