@@ -23,6 +23,7 @@ APP = {
     "nav_items": (
         {"label": "Studio", "url": "/apps/issues"},
         {"label": "Now", "url": "/apps/issues/now"},
+        {"label": "Lab", "url": "/lab"},
     ),
     "theme": {
         "header": "#881337",
