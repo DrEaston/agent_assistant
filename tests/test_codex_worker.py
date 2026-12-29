@@ -163,12 +163,16 @@ class WorkerTests(unittest.TestCase):
             {"id": 3, "result": {"thread": {"id": "thread-no-counts"}}},
             {"id": 4, "result": {"turn": {"id": "turn-1"}}},
             {"method": "turn/completed", "params": {"threadId": "thread-no-counts",
-                                                       "turn": {"id": "turn-1", "status": "failed"}}},
+                                                       "turn": {"id": "turn-1", "status": "failed",
+                                                                "error": {"message": "unsupported model"}}}},
         ])
         telemetry = []
+        observed = {}
         outcome = worker.interactive_turn(sent.append, lambda _: next(events), lambda: {}, lambda line: None,
-                                          worker.HOME, "Build", worker.time.monotonic() + 30, telemetry.append)
+                                          worker.HOME, "Build", worker.time.monotonic() + 30, telemetry.append,
+                                          observed)
         self.assertEqual("failed", outcome)
+        self.assertEqual("unsupported model", observed["error"])
         self.assertEqual("unavailable", telemetry[0]["availability"])
         self.assertNotIn("input_tokens", telemetry[0])
 
@@ -385,6 +389,41 @@ class WorkerTests(unittest.TestCase):
         worker.report_failure(3, "all good then crash", "t", post)
         worker.report_failure(3, "You hit your usage limit", "t", post)
         self.assertEqual([b["plan_limit"] for b in bodies], [False, True])
+
+    def test_prompt_removed_before_taking_failure_tail_and_real_exit_code_reported(self):
+        prompt = "instructions " * 400 + "rate limit example"
+        ordinary = self.runner(reply=False)
+
+        def run(cmd, *args, **kwargs):
+            result = ordinary(cmd, *args, **kwargs)
+            if cmd[0] == "codex":
+                result.stderr = "worker crashed\n" + kwargs["input"]
+                result.returncode = 2
+            return result
+
+        with mock.patch.dict(os.environ, {"DIETER_CODEX_INTERACTIVE": "0"}), \
+                mock.patch.object(worker, "prompt_text", return_value=prompt), \
+                mock.patch.object(worker, "report_failure") as report:
+            self.assertEqual(worker.build(9, run, "t"), "failed")
+        self.assertEqual(report.call_args.args[1].strip(), "worker crashed")
+        self.assertEqual(report.call_args.kwargs["exit_code"], 2)
+
+    def test_worker_echo_and_unsupported_model_are_not_provider_quota(self):
+        from tests.test_antigravity_worker import worker as antigravity
+
+        echo = "question, approval, dependency, collision, failing test, usage limit, or hard run cap."
+        error = "ERROR: The 'example' model is not supported when using Codex with a ChatGPT account."
+        for runner in (worker, antigravity):
+            with self.subTest(runner=runner.__name__):
+                bodies = []
+                for output in (echo, echo + "\nusage limit\n" + error, echo + "\nYou hit your usage limit"):
+                    runner.report_failure(3, output, "t", lambda req, timeout: bodies.append(json.loads(req.data)))
+                self.assertEqual([b["plan_limit"] for b in bodies], [False, False, True])
+                self.assertNotEqual(bodies[0]["failure"]["reason"], "provider_quota")
+                self.assertEqual(bodies[1]["failure"]["reason"], "nonzero_exit")
+                self.assertIn("~/.codex/config.toml", bodies[1]["reply"])
+                self.assertNotIn("hard run cap", bodies[1]["failure"]["stderr_excerpt"])
+                self.assertEqual(bodies[2]["failure"]["reason"], "provider_quota")
 
     def test_log_holds_outcomes_only(self):
         with mock.patch.object(worker, "checkin", return_value=(9, "", "")), mock.patch.object(worker, "build", return_value="replied"):

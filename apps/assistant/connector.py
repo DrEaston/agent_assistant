@@ -622,12 +622,13 @@ def tools():
              "status and pull request. A check-in does not mean it claimed a build.", codex_status, {}, read_only=True),
         Tool("assistant_runner_pause", "Inspect or change a runner pause",
              "Read Claude, Codex, or Antigravity pause state. Set a time-limited manual pause, or clear a manual "
-             "pause or stale local hold, only after Curtis explicitly authorizes that exact change. Changes record "
+             "pause, local hold or both (pause_kind all, clear only). Clearing rechecks the queue immediately. "
+             "Only change a pause after Curtis explicitly authorizes that exact change. Changes record "
              "the signed-in connector as actor plus reason, source and expiry. This affects new claims only; it never "
              "stops active builds.", runner_pause,
              {"runner": {"type": "string", "enum": ["claude", "codex", "antigravity"]},
               "action": {"type": "string", "enum": ["read", "set", "clear"]},
-              "pause_kind": {"type": "string", "enum": ["manual", "local"]},
+              "pause_kind": {"type": "string", "enum": ["manual", "local", "all"]},
               "expires_at": {"type": "number", "description": "Unix time; required for set."},
               "reason": {"type": "string"}, "source": {"type": "string"},
               "authorized": {"type": "boolean"}}, ("runner",)),

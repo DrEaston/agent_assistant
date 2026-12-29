@@ -50,6 +50,30 @@ class Studio243RunnerPauseTests(unittest.TestCase):
         self.assertAlmostEqual(manual, result["paused_until"], delta=1)
         self.assertEqual([], result["other_gates"])
 
+    def test_clear_all_records_one_change_and_wakes_queue_even_if_dispatch_fails(self):
+        for runner, key in (("claude", "paused_until"), ("codex", "codex_paused_until"),
+                            ("antigravity", "antigravity_paused_until")):
+            with self.subTest(runner=runner):
+                self.builds.set_setting(1, key, time.time() + 300)
+                self.builds.set_setting(1, f"{runner}_manual_paused_until", time.time() + 600)
+                with mock.patch.object(self.builds, "drain", side_effect=RuntimeError) as drain:
+                    status = connector.runner_pause({"runner": runner, "action": "clear", "pause_kind": "all",
+                                                     "reason": "recovered", "source": "test", "authorized": True})
+                drain.assert_called_once_with(1)
+                for field in ("paused_until", "local_hold_until", "manual_pause_until"):
+                    self.assertIsNone(status[field])
+                events = self.db.connect().execute(
+                    "SELECT action,pause_kind,actor,reason FROM dieter_runner_pause_events WHERE runner=?",
+                    (runner,)).fetchall()
+                self.assertEqual([tuple(row) for row in events], [("clear", "all", "ChatGPT", "recovered")])
+
+    def test_all_is_clear_only(self):
+        with mock.patch.object(self.builds, "drain") as drain, self.assertRaisesRegex(ToolError, "clear"):
+            connector.runner_pause({"runner": "codex", "action": "set", "pause_kind": "all",
+                                    "reason": "test", "authorized": True, "expires_at": time.time() + 300})
+        drain.assert_not_called()
+        self.assertIsNone(self.builds.runner_pause_status(1, "codex")["latest_change"])
+
     def test_studio_243_mutation_requires_explicit_authorization(self):
         with self.assertRaisesRegex(ToolError, "explicitly asks"):
             connector.runner_pause({"runner": "codex", "action": "clear", "pause_kind": "local",

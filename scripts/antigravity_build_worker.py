@@ -465,11 +465,31 @@ def token_usage_payload(result_json, model, pool, outcome, started_at, ended_at=
     return payload
 
 
+# Installed as a standalone script. Keep this filter in sync across both PC workers.
+MODEL_UNSUPPORTED_RE = re.compile(
+    r"\b(?:unsupported model|model[_ -]not[_ -]supported|model\b[^\n]{0,160}?\bis (?:not supported|unsupported))\b",
+    re.IGNORECASE)
+
+
+def strip_echoed_prompt(output, prompt=""):
+    """Remove CLI echoes before taking the tail, including truncated build instructions."""
+    output = (output or "").replace("\r\n", "\n")
+    if prompt:
+        prompt = prompt.replace("\r\n", "\n")
+        output = output.replace(prompt, "").replace(json.dumps(prompt)[1:-1], "")
+    return "\n".join(line for line in output.splitlines()
+                     if not ("usage limit" in line.lower() and "hard run cap" in line.lower()))
+
+
 def report_failure(number, tail, token, post=None, worker=None, attempt="", runner_model="",
                    reason="", exit_code=None, exception_type=""):
     words = ("usage limit", "rate limit", "limit reached", "hit your limit", "plan limit",
              "quota exceeded", "quota exhausted", "insufficient quota", "resource_exhausted")
-    hit = any(w in (tail or "").lower() for w in words)
+    tail = strip_echoed_prompt(tail)
+    unsupported = MODEL_UNSUPPORTED_RE.search(tail)
+    hit = not unsupported and any(w in tail.lower() for w in words)
+    if unsupported:
+        reason = "nonzero_exit"
     body = {
         "status": "failed",
         "run_url": "",
@@ -490,6 +510,9 @@ def report_failure(number, tail, token, post=None, worker=None, attempt="", runn
             "recovery_disposition": "retry_scheduled" if hit else "intervention_required",
         },
     }
+    if unsupported:
+        body["reply"] = ("The configured model isn't supported. Check the worker model setting and, for Codex, "
+                         "~/.codex/config.toml and retry the build.")
     if attempt:
         body["attempt"] = attempt
     if runner_model:
@@ -611,8 +634,8 @@ def build(number, model, pool="gemini", runner=run, token=None, repo="", local_r
             exit_code = getattr(out, "returncode", None)
             result_json = parse_agy_json(getattr(out, "stdout", "") or "")
             error_text = str(result_json.get("error") or "")
-            tail = (error_text + "\n" + (getattr(out, "stderr", "") or "") + "\n"
-                    + (getattr(out, "stdout", "") or ""))[-3000:]
+            output = "\n".join((out.stdout or "", out.stderr or "", error_text))
+            tail = strip_echoed_prompt(output, full_prompt)[-3000:]
         except subprocess.TimeoutExpired:
             report_failure(number, "", token, worker=me, attempt=attempt, runner_model=model,
                            reason="worker_timeout", exception_type="TimeoutExpired")
