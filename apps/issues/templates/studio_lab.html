@@ -1,0 +1,38 @@
+{% extends "layout.html" %}
+{% import "components.html" as ui %}
+{% block title %}Lab · Studio{% endblock %}
+{% block content %}
+{{ ui.page_header("Deeter Lab", crumbs=(("Deeter", "/"), ("Studio", "/apps/issues")), sub="Run your local model comparisons on Bertha with one tap, and read the scorecards side by side.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now"), ("Lab", "/lab")), current="/lab") }}
+<main class="wrap">
+{% if said %}{% call ui.banner("ok") %}{{ said }}{% endcall %}{% endif %}
+{% if problem %}{% call ui.banner("warn") %}{{ problem }}{% endcall %}{% endif %}
+{% call ui.section("Bertha right now") %}
+<div class="card stack">
+{% if not lab.paired %}<div><strong>Not paired.</strong> <span class="small muted">Bertha isn't paired to this account, so runs can't start.</span></div>
+{% else %}<div class="stat-grid"><div><span class="small muted">CPU / RAM</span><br><strong>{{ lab.research.cpu }}</strong></div><div><span class="small muted">GPU</span><br><strong>{{ lab.research.gpu }}</strong></div></div>{% endif %}
+<div class="small muted">Runs only start when you tap a button here, and only if Bertha's GPU is free. Merging code never starts one.</div>
+</div>
+{% endcall %}
+{% for f in families %}
+{% call ui.section(f.title) %}
+<p class="small muted">{{ f.about }}</p>
+<div class="card-grid">{% for label, what in f.choices %}<div class="card stack"><strong>{{ label }}</strong><div class="small">{{ what }}</div></div>{% endfor %}</div>
+{% set card = lab.cards.get(f.id) %}
+{% if card %}<div class="card table-scroll"><div class="small muted">Latest scorecard: {{ card.label }}</div>
+<table class="data-table"><thead><tr><th>Model</th>{% for key, name in f.columns %}<th>{{ name }}</th>{% endfor %}</tr></thead><tbody>
+{% for model, metrics in card.scorecard.items() %}<tr><th scope="row">{{ model }}</th>{% for key, name in f.columns %}<td class="num">{% if key in metrics %}{{ "%.4g"|format(metrics[key]) }}{% else %}–{% endif %}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table></div>
+{% else %}{{ ui.empty("No scorecard yet. Run one below.") }}{% endif %}
+<div class="row">{% for rid, r in f.recipes %}<form method="post" action="/lab/run"><input type="hidden" name="recipe" value="{{ rid }}"><button type="submit" class="primary"{% if not lab.paired %} disabled{% endif %}>{{ r.label }}</button></form>{% endfor %}</div>
+{% endcall %}
+{% endfor %}
+{% call ui.section("Active and recent runs") %}
+{% if lab.runs %}<div class="card flush">{% for run in lab.runs %}<div class="list-row"><div class="grow stack">
+<strong>{{ run.label }}</strong>
+<div class="small muted">{{ run.state|capitalize }}{% if run.stage %} · {{ run.stage }}{% endif %}{% if run.state == "running" %} · {{ run.progress }}%{% endif %}{% if run.stop_requested %} · stopping{% endif %}</div>
+{% if run.note %}<div class="small">{{ run.note }}</div>{% endif %}
+</div>{% if run.state in ("queued", "running") and not run.stop_requested %}<form method="post" action="/lab/stop"><input type="hidden" name="run" value="{{ run.id }}"><button type="submit">Stop</button></form>{% endif %}</div>{% endfor %}</div>
+{% else %}{{ ui.empty("No runs yet.") }}{% endif %}
+{% endcall %}
+</main>
+{% endblock %}

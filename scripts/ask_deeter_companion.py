@@ -38,12 +38,16 @@ def _poll_delay(last_job_at, *, now=None, poll_seconds=None):
     return IDLE_POLL_SECONDS
 
 
-def work_once(base, token, model, evidence, codex_path="", *, warm=None, research=None):
+def work_once(base, token, model, evidence, codex_path="", *, warm=None, research=None, lab=None):
     cycle_started = time.monotonic()
     body = {"models": [model], "evidence": evidence, "wait_seconds": 0}
     if research is not None:
         body.update(research_version=1, research=research.copy())
+    if lab is not None:
+        body["lab"] = lab.take()
     response = post(base, "/ask/api/companion/wait", token, body, timeout=15)
+    if lab is not None:
+        lab.step(response.get("lab"))
     job = response.get("job")
     if research is not None:
         research.clear()
@@ -120,13 +124,19 @@ def main():
     warm = WarmCodex()
     backoff = 2
     research = {}
+    lab = None
+    try:
+        from lab_runner import LabRunner
+        lab = LabRunner()
+    except ImportError:
+        lab = None  # not Windows or not set up: Lab runs simply never start here
     last_job_at = None
     try:
         while True:
             warm.expire()
             try:
                 handled = work_once(args.url, args.token, args.model, args.billing_evidence, args.codex_path,
-                                    warm=warm, research=research)
+                                    warm=warm, research=research, lab=lab)
                 backoff = 2
             except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
                 if args.once:

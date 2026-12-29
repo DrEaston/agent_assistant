@@ -2,7 +2,7 @@
 {% import "components.html" as ui %}
 {% block title %}Now · Studio{% endblock %}
 {% block content %}
-{{ ui.page_header("Now", crumbs=(("Deeter", "/"), ("Studio", "/apps/issues")), sub="What's happening now, what comes next, and what needs your decision.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now")), current="/apps/issues/now") }}
+{{ ui.page_header("Now", crumbs=(("Deeter", "/"), ("Studio", "/apps/issues")), sub="What's happening now, what comes next, and what needs your decision.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now"), ("Lab", "/lab")), current="/apps/issues/now") }}
 <main class="wrap">
 <section class="stack" id="waiting-on-you" aria-label="Waiting on you">
 {% call ui.section("Waiting on you" ~ (" · " ~ now.needs_summary if now.needs_summary else "")) %}

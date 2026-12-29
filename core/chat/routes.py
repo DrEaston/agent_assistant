@@ -647,6 +647,40 @@ def _research_exchange(identity, body):
                             body.get("research"))
 
 
+_lab = {}
+
+
+def lab_store():
+    from .lab_store import LabStore
+    db = _setup["db"]
+    if _lab.get("db") is not db:
+        _lab.update(db=db, store=LabStore(db))
+    return _lab["store"]
+
+
+def lab_view(owner):
+    """The /lab page's data: Bertha's readiness, the recent runs and the newest scorecard per family."""
+    store = lab_store()
+    return {"research": research_view(owner), "runs": store.recent(owner), "cards": store.latest_cards(owner),
+            "paired": bool(_ask_companion_lanes and _ask_companion_lanes("bertha", owner))}
+
+
+def _lab_exchange(identity, body):
+    """Piggyback on Bertha's existing check-in: apply its run events, tell it what to start or stop.
+    Only the paired Bertha device is served; nothing here polls on its own."""
+    if not _ask_companion_lanes or not _setup["db"]:
+        return {}
+    owner = identity["user_id"]
+    if identity["worker_id"] != _ask_companion_lanes("bertha", owner):
+        return {}
+    store = lab_store()
+    events = body.get("lab")
+    for event in (events if isinstance(events, list) else [])[:8]:
+        store.report(owner, event)
+    directive = store.directive(owner)
+    return {"lab": directive} if directive else {}
+
+
 @router.post("/ask/api/companion/heartbeat")
 def ask_companion_heartbeat(body: dict = Body(default={}), authorization: str = Header(default="")):
     identity = _companion_identity(authorization)
@@ -655,7 +689,7 @@ def ask_companion_heartbeat(body: dict = Body(default={}), authorization: str = 
     try:
         _ask_companion.heartbeat(identity["user_id"], identity["worker_id"], body.get("models") or (),
                                  str(body.get("evidence") or ""), provider="chatgpt")
-        return {"ok": True, **_research_exchange(identity, body)}
+        return {"ok": True, **_research_exchange(identity, body), **_lab_exchange(identity, body)}
     except CompanionError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
 
@@ -691,7 +725,7 @@ def ask_companion_wait(body: dict = Body(default={}), authorization: str = Heade
     try:
         _ask_companion.heartbeat(identity["user_id"], identity["worker_id"], body.get("models") or (),
                                  str(body.get("evidence") or ""), provider="chatgpt")
-        extra = _research_exchange(identity, body)
+        extra = {**_research_exchange(identity, body), **_lab_exchange(identity, body)}
         return {"job": _ask_companion.claim(identity["user_id"], identity["worker_id"], wait_seconds=0), **extra}
     except CompanionError as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)

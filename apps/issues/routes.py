@@ -909,6 +909,55 @@ def studio_now(request: Request):
                   lanes=_lanes_status(builds, user), incidents=_incidents(user))
 
 
+LAB = "/lab"
+
+
+@router.get(LAB)
+@router.get(BASE + "/lab")
+def studio_lab(request: Request, said: str = "", problem: str = ""):
+    """Deeter Lab (Studio #421): Bertha's readiness, the model families, and 1-tap allowlisted runs."""
+    admin(request)
+    from core.chat import routes as chat_routes
+    from core.chat.lab_recipes import FAMILIES, RECIPES
+
+    families = [{**f, "recipes": [(rid, r) for rid, r in RECIPES.items() if r["family"] == f["id"]]}
+                for f in FAMILIES]
+    return render("studio_lab.html", request, title="Lab", families=families, lab=chat_routes.lab_view(_user_id()),
+                  said=said, problem=problem, current=LAB)
+
+
+def _lab_back(said="", problem=""):
+    query = "&".join(f"{k}={quote(v)}" for k, v in (("said", said), ("problem", problem)) if v)
+    return RedirectResponse(url=LAB + ("?" + query if query else ""), status_code=303)
+
+
+@router.post(LAB + "/run")
+def studio_lab_run(request: Request, recipe: str = Form("")):
+    """Only this signed-in admin POST can queue a run. The form sends a recipe id, never a command or path."""
+    admin(request)
+    from core.chat import routes as chat_routes
+    from core.chat.lab_store import Refused
+
+    try:
+        chat_routes.lab_store().request_run(_user_id(), recipe)
+    except Refused as exc:
+        return _lab_back(problem=str(exc))
+    return _lab_back(said="Queued. Bertha starts it on its next check-in if its GPU is free.")
+
+
+@router.post(LAB + "/stop")
+def studio_lab_stop(request: Request, run: str = Form("")):
+    admin(request)
+    from core.chat import routes as chat_routes
+    from core.chat.lab_store import Refused
+
+    try:
+        chat_routes.lab_store().request_stop(_user_id(), run)
+    except Refused as exc:
+        return _lab_back(problem=str(exc))
+    return _lab_back(said="Stop requested. Bertha stops it on its next check-in.")
+
+
 @router.post(NOW + "/costs/refresh")
 def refresh_cloud_costs(request: Request):
     admin(request)
