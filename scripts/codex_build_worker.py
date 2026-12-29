@@ -449,11 +449,12 @@ def kill_process_tree(child):
         return
     if os.name == "nt":
         try:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)], capture_output=True, timeout=10)
-            return
-        except (OSError, subprocess.TimeoutExpired):
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)], capture_output=True,
+                           timeout=10, check=True)
+        except (OSError, subprocess.SubprocessError):
+            # Windows can deny tree termination even when we can still stop our own agent.
             child.kill()
-            return
+        return
     try:
         os.killpg(os.getpgid(child.pid), signal.SIGTERM)
         child.wait(timeout=5)
@@ -529,6 +530,11 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
         if model:
             observed["model"] = model
 
+    def see_error(error):
+        message = error.get("message") if isinstance(error, dict) else error
+        if isinstance(message, str):
+            observed["error"] = message
+
     def request(method, params):
         nonlocal sequence
         sequence += 1
@@ -552,6 +558,7 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
                 continue
             if "method" not in event and event.get("id") == identifier:
                 if "error" in event:
+                    see_error(event["error"])
                     raise RuntimeError(f"Codex App Server rejected {method}")
                 return event["result"]
         raise TimeoutError("Codex App Server timed out")
@@ -612,6 +619,7 @@ def interactive_turn(send, receive, poll, progress, worktree, prompt, deadline, 
         if event.get("method") == "turn/completed" and params.get("threadId") == thread:
             completed = params.get("turn") or {}
             if completed.get("id") == turn:
+                see_error(completed.get("error"))
                 return finish("completed" if completed.get("status") == "completed" else "failed")
     request("turn/interrupt", {"threadId": thread, "turnId": turn})
     raise TimeoutError("Codex turn timed out")
@@ -756,6 +764,8 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
         env["RUN_URL"] = ""
         minutes = float(os.environ.get("DIETER_CODEX_MINUTES") or 60)
         observed = {}  # the model Codex itself reported running (Studio #215)
+        exit_code = None
+        prompt = ""
         try:
             prompt = prompt_text(worktree) if not (repo or local_repo) else \
                 dieter_file(OTHER_PROMPT, runner, dieter_clone).split("\n---\n", 1)[-1].strip()
@@ -766,7 +776,7 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
                     return "lease-lost"
                 if outcome == "stopped":
                     return outcome
-                tail = ""
+                tail = strip_echoed_prompt(observed.get("error"), prompt)[-3000:]
             else:
                 if runner is run:  # the real agent: stopped the moment this attempt loses the build
                     out = run_watched(codex_command(worktree, env), worktree, env, input=prompt, timeout=minutes * 60,
@@ -774,7 +784,8 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
                 else:
                     out = runner(codex_command(worktree, env), worktree, env, input=prompt, timeout=minutes * 60)
                 observed["model"] = observed_model(out.stderr or "")
-                tail = ((out.stdout or "") + (out.stderr or ""))[-3000:]
+                exit_code = out.returncode
+                tail = strip_echoed_prompt((out.stdout or "") + "\n" + (out.stderr or ""), prompt)[-3000:]
         except subprocess.TimeoutExpired:
             tail = ""
             report_failure(number, tail, token, worker=me, attempt=attempt, reason="worker_timeout",
@@ -783,7 +794,8 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
         except (OSError, RuntimeError):
             if lost.is_set():
                 return "lease-lost"
-            report_failure(number, "", token, worker=me, attempt=attempt)
+            tail = strip_echoed_prompt(observed.get("error"), prompt)[-3000:]
+            report_failure(number, tail, token, worker=me, attempt=attempt)
             return "failed"
         if lost.is_set():
             return "lease-lost"  # another attempt or slot owns it now: no reply, no failure report
@@ -796,7 +808,7 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             reply = runner([sys.executable, script, "reply"], worktree, env)
             return "replied" if reply.returncode == 0 else "reply-failed"
         report_failure(number, tail, token, worker=me, attempt=attempt,
-                       runner_model=failure_model(observed.get("model")))
+                       runner_model=failure_model(observed.get("model")), exit_code=exit_code)
         return "failed"
     finally:
         marker.unlink(missing_ok=True)
@@ -807,11 +819,31 @@ def build(number, runner=run, token=None, repo="", local_repo="", slot=None, att
             Path(script).unlink(missing_ok=True)
 
 
+# Installed as a standalone script. Keep this filter in sync across both PC workers.
+MODEL_UNSUPPORTED_RE = re.compile(
+    r"\b(?:unsupported model|model[_ -]not[_ -]supported|model\b[^\n]{0,160}?\bis (?:not supported|unsupported))\b",
+    re.IGNORECASE)
+
+
+def strip_echoed_prompt(output, prompt=""):
+    """Remove CLI echoes before taking the tail, including truncated build instructions."""
+    output = (output or "").replace("\r\n", "\n")
+    if prompt:
+        prompt = prompt.replace("\r\n", "\n")
+        output = output.replace(prompt, "").replace(json.dumps(prompt)[1:-1], "")
+    return "\n".join(line for line in output.splitlines()
+                     if not ("usage limit" in line.lower() and "hard run cap" in line.lower()))
+
+
 def report_failure(number, tail, token, post=None, worker=None, attempt="", runner_model="", reason="", exit_code=None,
                    exception_type=""):
     """No reply file: tell Dieter. Codex's wording for a reached limit pauses only the Codex lane."""
     words = ("usage limit", "rate limit", "limit reached", "hit your limit", "plan limit")
-    hit = any(w in tail.lower() for w in words)
+    tail = strip_echoed_prompt(tail)
+    unsupported = MODEL_UNSUPPORTED_RE.search(tail)
+    hit = not unsupported and any(w in tail.lower() for w in words)
+    if unsupported:
+        reason = "nonzero_exit"
     body = {"status": "failed", "run_url": "", "plan_limit": hit, "limit_reset": None,
             "reply": "Codex didn't finish this one"
                      + (" (the ChatGPT plan's limit was reached: Codex builds pause until it resets)" if hit
@@ -823,6 +855,9 @@ def report_failure(number, tail, token, post=None, worker=None, attempt="", runn
                        "phase": "agent", "exit_code": exit_code, "exception_type": exception_type,
                        "stderr_excerpt": tail[-500:] if tail else "",
                        "recovery_disposition": "retry_scheduled" if hit else "intervention_required"}
+    if unsupported:
+        body["reply"] = ("The configured model isn't supported. Choose a supported model in "
+                         "~/.codex/config.toml and retry the build.")
     if attempt:
         body["attempt"] = attempt
     if runner_model:

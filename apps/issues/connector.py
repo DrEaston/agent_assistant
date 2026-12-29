@@ -218,17 +218,27 @@ def start_now(args):
     return dict(result, report=_brief(routes.store().report(report["id"])))
 
 
+def pipeline_status(args):
+    _admin()
+    return _duet_builds().pipeline_status(get_current_user_id())
+
+
 def stop_build(args):
-    """Let Claude or ChatGPT remove one queued build, with a reason in its conversation."""
+    """Keep queued-only stops atomic unless explicitly authorized to stop running work."""
     _admin()
     agent = str(connector_app.get() or "").strip()
-    if agent.lower() not in ("claude", "chatgpt"):
-        raise ToolError("Only Claude or ChatGPT can stop queued builds through this tool.")
+    if agent.lower() not in ("claude", "chatgpt", "antigravity", "codex", "codex worker"):
+        raise ToolError("Only Claude, ChatGPT, Antigravity or Codex can stop builds through this tool.")
     reason = " ".join(str(args.get("reason") or "").split())
     if not reason:
-        raise ToolError("Give a reason for stopping this queued build.")
-    build, message = _duet_builds().stop_queued(
-        whole_number(args.get("build_id"), "build_id"), reason, agent)
+        raise ToolError("Give a reason for stopping this build.")
+    build_id = whole_number(args.get("build_id"), "build_id")
+    if args.get("include_running") is True:
+        if args.get("authorized") is not True:
+            raise ToolError("Set authorized to true only after Curtis explicitly asks to stop this running build.")
+        build, message = _duet_builds().stop(build_id, source="studio_stop_build", actor=agent, reason=reason)
+    else:
+        build, message = _duet_builds().stop_queued(build_id, reason, agent)
     if not build:
         raise ToolError(message)
     return {"stopped": True, "build_id": build["id"], "status": build["status"], "message": message}
@@ -877,9 +887,15 @@ def tools():
              "Only when he asks to start something now: hands the report to Claude Code right away (Studio's Start "
              "now button) instead of waiting for the twice-a-day run. Claude replies in a conversation in Dieter's "
              "Chat. Works on reports that are New or In progress.", start_now, REPORT_ID, ("report_id",)),
-        Tool("studio_stop_build", "Stop a queued build",
-             "Claude or ChatGPT: stop one queued build that should not run. Give a specific reason; Dieter records "
-             "it in the build's conversation and frees the queue position. Running builds are refused.", stop_build,
-             {"build_id": {"type": "integer"}, "reason": {"type": "string"}},
+        Tool("studio_pipeline_status", "Inspect the build pipeline",
+             "Read queued and running builds with stale flags, the ten most recent failures and redacted evidence, "
+             "runner pauses, machine slots and stuck titles. Times are Unix seconds.", pipeline_status, {},
+             read_only=True),
+        Tool("studio_stop_build", "Stop a build",
+             "Claude, ChatGPT, Antigravity or Codex can stop one queued build. Dieter records the reason and caller. "
+             "Only when Curtis explicitly asks to stop this starting or working build, set both include_running "
+             "and authorized to true.", stop_build,
+             {"build_id": {"type": "integer"}, "reason": {"type": "string"},
+              "include_running": {"type": "boolean"}, "authorized": {"type": "boolean"}},
              ("build_id", "reason"), destructive=True),
     ])

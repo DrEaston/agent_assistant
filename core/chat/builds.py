@@ -1654,6 +1654,31 @@ class Builds:
                 "always_on": self.keep_working(user_id), "recent_builds": [dict(row) for row in rows],
                 "machines": self.codex_slots(user_id)}
 
+    def pipeline_status(self, user_id):
+        """Inspect the queue without the recovery or dispatch actions of a scheduler pass."""
+        self.chats._conn()
+        conn = self._conn()
+        cutoff = time.time() - STALE_SECONDS
+        fields = ("SELECT b.id AS build_id, b.status, b.chat_id, c.title, b.report_id, b.project_id, "
+                  "b.model, b.builder_lane, b.runner_model, b.claimed_by_worker, b.created_at, b.updated_at ")
+        owned = ("FROM dieter_chat_builds b LEFT JOIN dieter_chats c ON c.id=b.chat_id "
+                 "WHERE b.user_id=? AND ")
+        active = conn.execute(
+            fields + owned + "b.status IN ('queued','starting','working') ORDER BY b.rank, b.id", (user_id,))
+        builds = [dict(row, stale=row["status"] != "queued" and (row["updated_at"] or 0) <= cutoff)
+                  for row in active]
+        failures = conn.execute(
+            fields + ", b.failure_reason, b.failure_evidence_excerpt, b.failure_exit_code, b.plan_limit " +
+            owned + "b.status='failed' ORDER BY b.updated_at DESC, b.id DESC LIMIT 10", (user_id,))
+        recent = []
+        for row in failures:
+            evidence = sanitize_failure_evidence({"stderr_excerpt": row["failure_evidence_excerpt"]})
+            recent.append(dict(row, failure_evidence_excerpt=evidence["stderr_excerpt"]))
+        return {"active_builds": builds, "recent_failures": recent,
+                "pauses": {runner: self.runner_pause_status(user_id, runner)
+                           for runner in ("claude", "codex", "antigravity")},
+                "machines": self.codex_slots(user_id), "stuck_titles": self.stuck(user_id)}
+
     def codex_paused_until(self, user_id):
         return self.provider_paused_until(user_id, lanes.CODEX)
 
@@ -2408,10 +2433,13 @@ class Builds:
         return row["value"] if row else default
 
     def set_setting(self, user_id, key, value):
+        self._write_setting(user_id, key, value)
+        self.db._commit()
+
+    def _write_setting(self, user_id, key, value):
         self._conn().execute("INSERT INTO dieter_chat_settings (user_id, key, value) VALUES (?, ?, ?) "
                              "ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
                              (int(user_id), key, str(value)))
-        self.db._commit()
 
     def keep_working(self, user_id):
         """The "Keep Claude working" switch on Now (on unless he turned it off)."""
@@ -2503,8 +2531,10 @@ class Builds:
         """Set or clear a manual/local hold. Callers enforce explicit authorization."""
         if runner not in {"claude", "codex", "antigravity"}:
             raise ValueError("Runner must be claude, codex, or antigravity.")
-        if action not in {"set", "clear"} or pause_kind not in {"manual", "local"}:
-            raise ValueError("Action is set or clear; pause_kind is manual or local.")
+        if action not in {"set", "clear"} or pause_kind not in {"manual", "local", "all"}:
+            raise ValueError("Use set or clear with a manual or local pause, or clear both with all.")
+        if pause_kind == "all" and action != "clear":
+            raise ValueError("Use pause_kind 'all' only with clear.")
         reason, source, actor = str(reason or "").strip(), str(source or "").strip(), str(actor or "").strip()
         if not reason or not source or not actor:
             raise ValueError("Actor, reason, and source are required.")
@@ -2517,14 +2547,21 @@ class Builds:
                 raise ValueError("expires_at must be in the future and within the pause limit.")
         else:
             expires_at = 0
-        key = (f"{runner}_manual_paused_until" if pause_kind == "manual" else
-               ("paused_until" if runner == "claude" else f"{runner}_paused_until"))
-        self.set_setting(user_id, key, expires_at)
+        if pause_kind in ("manual", "all"):
+            self._write_setting(user_id, f"{runner}_manual_paused_until", expires_at)
+        if pause_kind in ("local", "all"):
+            key = "paused_until" if runner == "claude" else f"{runner}_paused_until"
+            self._write_setting(user_id, key, expires_at)
         self._conn().execute(
             "INSERT INTO dieter_runner_pause_events "
             "(user_id,runner,action,pause_kind,actor,reason,source,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
             (user_id, runner, action, pause_kind, actor, reason, source, expires_at, time.time()))
         self.db._commit()
+        if action == "clear":
+            try:
+                self.drain(user_id)
+            except Exception:
+                pass  # The change is recorded. The next scheduler pass can retry dispatch.
         return self.runner_pause_status(user_id, runner)
 
     def pause_for_limit(self, user_id, reset_at=None):
@@ -4047,7 +4084,7 @@ class Builds:
         self.db._commit()
         return bool(changed)
 
-    def stop(self, build_id, *, source="Build service", actor=None):
+    def stop(self, build_id, *, source="Build service", actor=None, reason=""):
         """Stop a running build: cancel its GitHub run, keep whatever it pushed as the work follow-ups continue.
         Returns (build, what to tell him), or (None, reason) when it isn't his or isn't running."""
         build = self._row(build_id)
@@ -4065,8 +4102,8 @@ class Builds:
                     self.cancel(build["run_url"], build.get("repo") or None)  # GitHub didn't confirm: once more
                 except Exception:
                     problem = " GitHub didn't confirm the cancel, so the run may finish on its own; I'll ignore what it says."
-        if not actor:
-            actor = f"User #{get_current_user_id()}"
+        if not actor or source == "studio_stop_build":
+            actor = actor or f"User #{get_current_user_id()}"
             if stop_context.get():
                 actor += f" ({stop_context.get()})"
         if not self._record_stop(build_id, source, actor):
@@ -4081,7 +4118,8 @@ class Builds:
             pass
         if branch:
             self._save_work(self._row(build_id), branch, None, "Stopped part way; look at the branch's commits to see what's done.")
-        say = "Stopped." + (f" What's done so far is on {branch}; your next message carries on from there, or say \"start fresh\"."
+        stopped = f"Stopped by {actor}: {reason[:500]}" if reason else "Stopped."
+        say = stopped + (f" What's done so far is on {branch}; your next message carries on from there, or say \"start fresh\"."
                             if branch else " Nothing had been pushed yet.") + problem
         self.chats.add(build["chat_id"], "assistant", say, actions=[{"type": "build"}])
         try:
@@ -4096,7 +4134,7 @@ class Builds:
         if not build or build["user_id"] != get_current_user_id():
             return None, "That build isn't here."
         if build["status"] != "queued":
-            return None, "Only a queued build can be stopped through the connector."
+            return None, "Only a queued build can be stopped without explicit authorization to include running builds."
         who = " ".join(str(stopped_by or "Agent").split())[:40] or "Agent"
         actor = f"{who} ({stop_context.get()})" if stop_context.get() else who
         if not self._record_stop(build_id, "studio_stop_build", actor, queued_only=True):
