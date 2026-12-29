@@ -42,11 +42,23 @@
     </div>
     {% endif %}
     {% if page == "home" %}
-    <div class="landing-status-strip" aria-label="Product availability">
-      <span class="landing-status-pill is-live"><i></i>Kitchen · Open now</span>
-      <span class="landing-status-pill is-live"><i></i>Trainer · Open now</span>
-      <span class="landing-status-pill">Studio · Private pilot</span>
-    </div>
+    <nav class="landing-product-jump" aria-label="Jump to a Deeter product">
+      <a class="landing-product-link" href="#product-trainer">
+        <span class="landing-product-name">Trainer</span>
+        <span class="landing-product-tag">Every second of every run, read for you.</span>
+        <span class="landing-status-pill is-live"><i></i>Open now</span>
+      </a>
+      <a class="landing-product-link" href="#product-kitchen">
+        <span class="landing-product-name">Kitchen</span>
+        <span class="landing-product-tag">Recipes, meal plans and one shopping list.</span>
+        <span class="landing-status-pill is-live"><i></i>Open now</span>
+      </a>
+      <a class="landing-product-link" href="#product-studio">
+        <span class="landing-product-name">Studio</span>
+        <span class="landing-product-tag">Turn ideas into shipped software.</span>
+        <span class="landing-status-pill">Private pilot</span>
+      </a>
+    </nav>
     {% elif content.note %}
     <p class="landing-note">{{ content.note }}</p>
     {% endif %}
@@ -72,7 +84,7 @@
       <p>Expand any app below to test-drive an interactive sample built in its real interface style.</p>
     </div>
 
-    <article class="product-demo product-demo-trainer">
+    <article class="product-demo product-demo-trainer" id="product-trainer">
       <header>
         <div class="product-demo-intro">
           <div class="product-demo-badges">
@@ -166,7 +178,7 @@
       </details>
     </article>
 
-    <article class="product-demo product-demo-kitchen">
+    <article class="product-demo product-demo-kitchen" id="product-kitchen">
       <header>
         <div class="product-demo-intro">
           <div class="product-demo-badges">
@@ -235,7 +247,7 @@
       </details>
     </article>
 
-    <article class="product-demo product-demo-studio">
+    <article class="product-demo product-demo-studio" id="product-studio">
       <header>
         <div class="product-demo-intro">
           <div class="product-demo-badges">
