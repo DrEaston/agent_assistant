@@ -2,12 +2,43 @@
 {% import "components.html" as ui %}
 {% block title %}{{ campaign.title }}{% endblock %}
 {% block content %}
-{{ ui.page_header(campaign.title, crumbs=(("Academy", "/apps/academy"),), sub=campaign.coverage ~ " of " ~ campaign.skills|length ~ " required skills mastered") }}
-<main class="wrap">
+{% set card = mission.summary_card %}
+{{ ui.page_header(campaign.title, crumbs=(("Academy", "/academy"),), sub=card.mastered ~ " of " ~ card.chapters ~ " chapters mastered · " ~ card.xp ~ " XP") }}
+<main class="wrap stack">
+<section class="card stack" aria-labelledby="academy-brief">
+  <span class="tag accent">{{ card.track }}</span>
+  <h2 id="academy-brief">Mission brief</h2>
+  <p class="academy-prose">{{ mission.summary }}</p>
+  {% if mission.storyline %}<p class="academy-prose muted">{{ mission.storyline }}</p>{% endif %}
+  <div class="row">
+    {% if card.complete %}<span class="tag">All chapters mastered</span>
+    {% elif card.resume %}<a class="button" href="/academy/{{ campaign.id }}/chapter/{{ card.resume.id }}">{{ "Resume" if card.resume.skill.mastery or card.resume.skill.pending else "Start" }}: {{ card.resume.title }}</a>
+    {% else %}<span class="tag">Nothing available yet</span>{% endif %}
+    {% for sid, eid in card.pending %}<a class="button quiet" href="/academy/{{ campaign.id }}/review/{{ eid }}">View pending review</a>{% endfor %}
+  </div>
+  <form class="row" method="post" action="/academy/{{ campaign.id }}/depth"><label for="academy-depth">Depth</label><select id="academy-depth" name="depth">{% for d in ("survey", "working", "deep") %}<option value="{{ d }}"{% if campaign.depth == d %} selected{% endif %}>{{ d }}</option>{% endfor %}</select><button>Save</button></form>
+</section>
 {% if campaign.rewards %}{% call ui.section("Rewards") %}<div class="stack">{% for reward in campaign.rewards|reverse %}<div class="card"><strong>{{ reward.title }}</strong><p class="small muted">{{ reward.message }}</p></div>{% endfor %}</div>{% endcall %}{% endif %}
-<div class="row spread card"><span class="chip">{{ campaign.skills|sum(attribute='xp') }} XP</span><form class="row" method="post" action="/apps/academy/{{ campaign.id }}/depth"><label for="academy-depth">Depth</label><select id="academy-depth" name="depth"><option>survey</option><option selected>working</option><option>deep</option></select><button>Save</button></form></div>
-{% call ui.section("Skill tree") %}<ol class="skill-tree" aria-label="Campaign skill tree">{% for skill in campaign.skills %}
-<li class="skill-node{% if not skill.available %} locked{% elif skill.quest %} active{% endif %}"><span class="skill-rail" aria-hidden="true"><span class="skill-dot"></span></span><div class="card stack grow"><div class="row spread"><strong>{{ skill.title }}</strong><span class="chip">{{ skill.xp }} XP</span></div><div class="mastery-bar" aria-label="Mastery {{ skill.mastery }} of 4">{% for segment in range(4) %}<span{% if segment < skill.mastery %} class="filled"{% endif %}></span>{% endfor %}</div><p class="small muted">{{ skill.goal }}</p>{% if skill.available and skill.quest %}<a class="button" href="/apps/academy/{{ campaign.id }}/quest/{{ skill.id }}">Open quest</a>{% elif not skill.available %}<span class="tag">Locked by prerequisites</span>{% endif %}</div></li>
-{% endfor %}</ol>{% endcall %}
+{% call ui.section("Chapters") %}
+{% if mission.chapters %}
+<ol class="skill-tree" aria-label="Chapters in order">{% for ch in mission.chapters %}{% set skill = ch.skill %}
+<li class="skill-node{% if not skill.available %} locked{% elif ch.accepted %} active{% endif %}"><span class="skill-rail" aria-hidden="true"><span class="skill-dot"></span></span>
+<div class="card stack grow">
+  <div class="row spread"><strong>{{ ch.number }}. {{ ch.title }}</strong><span class="chip">{{ skill.xp }} XP</span></div>
+  <div class="mastery-bar" role="img" aria-label="Mastery {{ skill.mastery }} of 4">{% for segment in range(4) %}<span{% if segment < skill.mastery %} class="filled"{% endif %}></span>{% endfor %}</div>
+  <p class="small muted">{{ ch.goal }}</p>
+  {% if ch.beat %}<p class="small">{{ ch.beat }}</p>{% endif %}
+  {% if ch.builds_on %}<p class="small muted">Builds on {% for b in ch.builds_on %}chapter {{ b.number }}, {{ b.goal }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>
+  {% else %}<p class="small muted">A starting point: no earlier chapter needed.</p>{% endif %}
+  {% if ch.missing %}<p class="small muted">Waiting on a prerequisite that isn't in this campaign yet.</p>{% endif %}
+  {% if skill.available and ch.accepted %}<a class="button" href="/academy/{{ campaign.id }}/chapter/{{ skill.id }}">{{ "Review chapter" if ch.mastered else "Open chapter" }}</a>
+  {% elif skill.available %}<span class="tag">Waiting for review</span>
+  {% else %}<span class="tag">Locked: master {{ ch.unmet|join(", ") if ch.unmet else "its prerequisites" }} first</span>{% endif %}
+  {% if ch.pending_review %}<span class="tag">Evidence waiting for review</span>{% endif %}
+</div></li>
+{% endfor %}</ol>
+{% else %}{{ ui.empty("No chapters yet. They appear after an independent review.") }}{% endif %}
+{% endcall %}
 </main>
 {% endblock %}
+{% block after %}<script src="/static/ui/academy.js"></script>{% endblock %}

@@ -171,7 +171,7 @@ class PageRenderTests(unittest.TestCase):
             ],
         )
         html = today.render(user_name="Curtis", now=datetime(2026, 12, 20, 9), personal=personal).body.decode()
-        self.assertIn('/apps/academy/1/quest/11', html)
+        self.assertIn('/academy/1/chapter/11', html)
         self.assertIn("Mastery 1 of 2 · 5 XP", html)
         self.assertIn("Choose the first evaluation", html)
         self.assertIn('/projects/24/actions/241', html)
