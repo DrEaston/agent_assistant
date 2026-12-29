@@ -106,11 +106,28 @@ def _asked_runs(conn, user_id):
     return ids
 
 
-def _reflected_workouts(conn, user_id):
-    """Imported workout ids that already have his reflection, from any save path."""
-    return {str(row["imported_workout_id"]) for row in conn.execute(
-        "SELECT DISTINCT imported_workout_id FROM trainer_run_reflections WHERE user_id = ?",
-        (user_id,))}
+def _run_answers(db, user_id):
+    """Reflections use local workout keys. Explicit injury links use run IDs."""
+    conn = injuries.ensure(db)
+    reflections = {}
+    external = {}
+    for row in conn.execute(
+            "SELECT r.imported_workout_id, r.notes, r.rpe, w.external_id FROM trainer_run_reflections r "
+            "LEFT JOIN trainer_imported_workouts w ON w.id=r.imported_workout_id AND w.user_id=r.user_id "
+            "WHERE r.user_id=? ORDER BY r.updated_at, r.id", (user_id,)):
+        answer = (row["notes"] or "").strip()
+        if not answer and row["rpe"] is None:
+            continue
+        answer = answer or f"Feel {row['rpe']}/10"
+        reflections[str(row["imported_workout_id"])] = answer
+        if row["external_id"]:
+            external[str(row["external_id"])] = answer
+    for row in conn.execute(
+            "SELECT l.workout_id, o.original_text FROM tr_injury_workout_links l "
+            "JOIN tr_injury_observations o ON o.id=l.observation_id AND o.user_id=l.user_id "
+            "WHERE l.user_id=? ORDER BY o.id DESC", (user_id,)):
+        external.setdefault(str(row["workout_id"]), row["original_text"])
+    return reflections, external
 
 
 def _open(conn, user_id):
@@ -165,14 +182,22 @@ def check(db, notify, user_id, today=None, now=None, races=None):
         return None
     conn = ensure(db)
     today, now = today or clock.today(), now or time.time()
-    reflected = _reflected_workouts(conn, user_id)
     recent = speed.recent(db, user_id, limit=8, races=races)
     active = has_active_injury(db, user_id, today)
     warnings = _warning_runs(db, user_id, today)
     ordinarily_eligible = recent if active else big_runs(db, user_id, today=today, races=races)
     eligible = ordinarily_eligible + [r for r in recent if str(r["id"]) in warnings and r not in ordinarily_eligible]
     alias = sessions.aliases(db, user_id)
+    reflected, external = _run_answers(db, user_id)
     checkins = _checkins(conn, user_id)
+    # An older prompt may outlive its run's eligibility for a new one.
+    for item in checkins:
+        if item["answered_at"] or item["closed_at"]:
+            continue
+        names = item["ids"].union(*(alias.get(i, set()) for i in item["ids"]))
+        answer = next((external[i] for i in names if i in external), None)
+        if answer:
+            _answer_matching(db, notify, user_id, [item], answer, now)
     by_id = {str(r["id"]): r for r in recent}
     seen = set()
     for run in eligible:
@@ -191,21 +216,12 @@ def check(db, notify, user_id, today=None, now=None, races=None):
         touching = [c for c in checkins if c["ids"] & names]
         answered = [c for c in touching if c["answered_at"]]
         waiting = [c for c in touching if not c["answered_at"] and not c["closed_at"]]
-        reflected_here = workouts & reflected
-        if reflected_here:
-            reflection = conn.execute(
-                "SELECT notes FROM trainer_run_reflections WHERE user_id = ? "
-                "AND imported_workout_id IN (%s) AND COALESCE(notes, '') != '' "
-                "ORDER BY updated_at DESC, id DESC LIMIT 1" % ",".join("?" * len(reflected_here)),
-                (user_id, *reflected_here)).fetchone()
-            if reflection and waiting:
-                answer = " ".join(reflection["notes"].split())[:1000]
-                for stale in waiting:
-                    conn.execute("UPDATE tr_recovery_checkins SET answered_at = ?, answer = ? WHERE id = ?",
-                                 (now, answer, stale["id"]))
-                    if notify is not None:
-                        notify.done(user_id, f"recovery:{stale['id']}")
-                db._commit()
+        answer = next((reflected[i] for i in workouts if i in reflected), None)
+        if not answer:
+            answer = next((external[i] for i in names if i in external), None)
+        if answer:
+            if waiting:
+                _answer_matching(db, notify, user_id, waiting, answer, now)
             continue
         asked = set().union(*(c["ids"] for c in touching)) if touching else set()
         members = [by_id[i] for i in names if i in by_id] or [run]
@@ -299,16 +315,29 @@ def save(db, notify, user_id, answer, read="", where=""):
     return checkin_id
 
 
+def _answer_matching(db, notify, user_id, waiting, answer, now):
+    answer = " ".join(str(answer).split())[:1000]
+    for item in waiting:
+        db.connect().execute("UPDATE tr_recovery_checkins SET answered_at=?, answer=? "
+                             "WHERE id=? AND user_id=? AND answered_at IS NULL AND closed_at IS NULL",
+                             (now, answer, item["id"], user_id))
+        item["answered_at"] = now
+        if notify is not None:
+            notify.done(user_id, f"recovery:{item['id']}")
+    db._commit()
+    return waiting[-1]["id"]
+
+
 def answer_open_for_runs(db, notify, user_id, run_ids, answer):
-    """Answer the open check-in only when it belongs to one of these runs."""
+    """Settle matching prompts, including linked copies, without creating a new check-in."""
     conn = ensure(db)
-    row = _open(conn, user_id)
-    if not row:
-        return None
-    asked_ids = {str(run_id) for run_id in json.loads(row["run_ids"] or "[]")}
-    if not asked_ids.intersection(str(run_id) for run_id in run_ids):
-        return None
-    return save(db, notify, user_id, answer)
+    aliases = sessions.aliases(db, user_id)
+    ids = {str(i) for i in run_ids}
+    ids.update(set().union(*(aliases.get(i, set()) for i in ids)))
+    waiting = [c for c in _checkins(conn, user_id)
+               if not c["answered_at"] and not c["closed_at"] and c["ids"] & ids]
+    if waiting:
+        return _answer_matching(db, notify, user_id, waiting, answer, time.time())
 
 
 def recent(db, user_id, limit=10):

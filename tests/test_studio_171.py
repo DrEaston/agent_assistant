@@ -84,7 +84,7 @@ class Studio171PerWorkoutPolicyTests(unittest.TestCase):
 
         self.assertEqual(
             result,
-            {"saved": True, "date": "2026-12-10",
+            {"saved": True, "date": "2026-12-10", "dismissed_checkin": False, "suppressed_prompts": True,
              "message": "Saved his reflection without sharing activity fields from its provider."},
         )
         reflection = self.db.get_trainer_run_reflections(workout_id)[0]

@@ -520,11 +520,30 @@ def save_run_reflection(args):
     from core.notify import routes as notify_routes
 
     user = _owner_user()
-    day = str(args.get("date") or "").strip()[:10]
-    try:
-        date.fromisoformat(day)
-    except ValueError:
-        raise ToolError("date should look like 2026-11-26.") from None
+    db = routes._state["db"]
+    store = shoes.ShoeStore(db)
+    day = str(args.get("date") or "").strip()
+    run_id = str(args.get("run_id") or "").strip()
+    latest = args.get("latest") is True
+    if sum(map(bool, (day, run_id, latest))) != 1 or (not day and (args.get("time") or args.get("source"))):
+        raise ToolError("Choose run_id, latest=true or date (optionally with time and source).")
+    workout = None
+    if day:
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            raise ToolError("date should look like 2026-11-26.") from None
+    else:
+        try:
+            workout = store.find_run(latest=True) if latest else store.workout_id(run_id)
+        except shoes.Invalid as exc:
+            raise ToolError(str(exc)) from None
+        row = db.connect().execute(
+            "SELECT substr(COALESCE(NULLIF(started_at_local, ''), started_at), 1, 10) AS day "
+            "FROM trainer_imported_workouts WHERE user_id=? AND id=?", (user, workout)).fetchone()
+        if not row:
+            raise ToolError("No matching run.")
+        day = row["day"]
     source = str(args.get("source") or "").strip().lower()
     if source and source not in ("coros", "strava", "dieter"):
         raise ToolError("source should be coros, strava or dieter.")
@@ -534,14 +553,16 @@ def save_run_reflection(args):
     if not runs:
         raise ToolError("There is no run in his log on that date" + (f" from {source}." if source else "."))
     groups = sessions.group(runs)
+    if workout is not None:
+        groups = [g for g in groups if any(r["id"] == workout for r in g)]
+        if not groups:
+            raise ToolError("No matching run.")
     if len(groups) > 1:
         at = str(args.get("time") or "").strip()[:5]
         try:
             wanted = datetime.strptime(at, "%H:%M").time()
         except ValueError:
-            starts = ", ".join(g[0]["start"].strftime("%H:%M") for g in groups if g[0]["start"])
-            raise ToolError(f"He ran more than once that day (starting {starts}); pass time, like 07:15, "
-                            "to choose the session he means.") from None
+            raise ToolError("More than one session. Give run_id or a local time like 07:15.") from None
         groups = [min(groups, key=lambda g: min(abs((datetime.combine(r["start"].date(), wanted) - r["start"])
                                                     .total_seconds()) if r["start"] else 1e9 for r in g))]
     note = str(args.get("note") or "").strip()
@@ -550,15 +571,17 @@ def save_run_reflection(args):
         raise ToolError("Give the note or how it felt (1 to 10).")
     try:
         for run in groups[0]:
-            shoes.ShoeStore(routes._state["db"]).save(run["id"], feel=feel, note=note)
+            store.save(run["id"], feel=feel, note=note)
     except shoes.Invalid as exc:
         raise ToolError(str(exc)) from None
-    if note:
-        recovery.answer_open_for_runs(
-            routes._state["db"], notify_routes.store(), user,
-            {run_id for run in groups[0] for run_id in sessions.ids(run)}, note)
-    return {"saved": True, "date": day,
-            "message": "Saved his reflection without sharing activity fields from its provider."}
+    dismissed = recovery.answer_open_for_runs(
+        db, notify_routes.store(), user, {key for run in groups[0] for key in sessions.ids(run)},
+        note or f"Feel {feel}/10")
+    result = {"saved": True, "dismissed_checkin": dismissed is not None, "suppressed_prompts": True,
+              "message": "Saved his reflection without sharing activity fields from its provider."}
+    if args.get("date"):  # Only echo a date the caller supplied.
+        result["date"] = day
+    return result
 
 
 def injury_record(args):
@@ -575,6 +598,17 @@ def injury_record(args):
             reported_at=args.get("reported_at"), **{key: args.get(key) for key in allowed if key in args})
     except injuries.Invalid as exc:
         raise ToolError(str(exc)) from None
+    if args.get("workout_ids"):
+        from core.notify import routes as notify_routes
+
+        db = routes._state["db"]
+        # A retry can refer to an existing statement. Only its stored links count.
+        links = db.connect().execute(
+            "SELECT workout_id FROM tr_injury_workout_links WHERE user_id=? AND observation_id=?",
+            (user, observation_id))
+        run_ids = {row["workout_id"] for row in links} & {str(i) for i in args["workout_ids"]}
+        if run_ids:
+            recovery.answer_open_for_runs(db, notify_routes.store(), user, run_ids, args["statement"])
     return {"observation_id": observation_id, "created": created,
             "message": "Saved the original statement and its timing separately." if created
                        else "That source statement was already saved; no duplicate was made."}
@@ -917,23 +951,27 @@ def tools():
               "official_time": {"type": "string", "description": "Like 18:17 or 1:23:45."},
               "certified": {"type": "string", "enum": ["yes", "no", "unknown"]}}),
         Tool("trainer_save_run_reflection", "Save a personal run reflection",
-             "Create or edit his own note about a run on a date. This tool saves only his words and optional "
+             "Use trainer_save_run_reflection to log how a run felt and clear and suppress its recovery prompts. "
+             "Choose run_id, latest=true or date. Save his words, a rating or both. It accepts a "
              "1-to-10 feel; it does not return activity fields from Strava or another provider. Runs less than an "
              "hour apart (a warm-up, a race and a cool-down) are one session and all get the note. If he ran at "
              "separate times that day, pass time (HH:MM, his local time) to choose the session.",
              save_run_reflection,
-             {"date": {"type": "string", "description": "The run date, like 2026-11-26."},
+             {"run_id": {"type": "string", "description": "Run ID from trainer_speed."},
+              "latest": {"type": "boolean", "description": "Choose the latest run."},
+              "date": {"type": "string", "description": "The run date, like 2026-11-26."},
               "source": {"type": "string", "enum": ["coros", "strava", "dieter"]},
               "time": {"type": "string", "description": "When the session started, like 07:15, if he ran more "
                                                         "than once that day."},
               "note": {"type": "string", "description": "His own words."},
-              "feel": {"type": "integer", "minimum": 1, "maximum": 10}}, required=("date",)),
+              "feel": {"type": "integer", "minimum": 1, "maximum": 10}}),
         Tool("trainer_injury_record", "Record an injury or symptom update",
              "Save one health/training statement exactly once, preserving the original words and provenance. Use "
              "for a symptom, trend, intervention or response the person just reported or an authorized assistant "
              "actually retrieved. observed_start/end say when it happened; reported_at says when it was told. "
              "Never invent a time, severity, workout link or resolution: omit it and explain material uncertainty. "
-             "This records evidence, not a diagnosis or a claim that training caused it.",
+             "Explicit workout_ids clear and suppress those runs' recovery prompts. Use trainer_save_run_reflection "
+             "to log how a run felt. This records evidence, not a diagnosis or a claim that training caused it.",
              injury_record, {
                  "statement": {"type": "string", "description": "The person's original words."},
                  "source_kind": {"type": "string", "description": "assistant, recovery_checkin, reflection, etc."},

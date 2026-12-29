@@ -162,6 +162,58 @@ class Studio184ReflectionTests(_Setup):
             "SELECT w.external_id, r.notes FROM trainer_run_reflections r JOIN trainer_imported_workouts w "
             "ON w.id = r.imported_workout_id")}
 
+    def test_studio_433_feel_only_by_run_id_dismisses_without_provider_fields(self):
+        key = self.workout("strava", "private", "06:00", 1800)
+        self.runs = [self.recent("private", key, ["tempo"])]
+        self.assertIsNotNone(self.check("08:00"))
+        with mock.patch("core.notify.routes.store", return_value=self.notify):
+            result = connector.save_run_reflection({"run_id": "private", "feel": 6})
+        self.assertEqual(set(result), {"saved", "message", "dismissed_checkin", "suppressed_prompts"})
+        self.assertTrue(result["dismissed_checkin"] and result["suppressed_prompts"])
+        self.assertEqual(self.checkins()[0]["answer"], "Feel 6/10")
+        self.assertFalse(self.notify.posted(self.user))
+        self.assertIsNone(self.check("09:00"))
+
+    def test_studio_433_latest_before_settling(self):
+        self.workout("coros", "morning", "06:00", 1800)
+        key = self.workout("coros", "evening", "17:00", 1800)
+        self.runs = [self.recent("evening", key, ["tempo"])]
+        self.assertIsNone(self.check("17:40"))
+        with self.assertRaises(connector.ToolError):
+            connector.save_run_reflection({"run_id": "morning", "latest": True, "note": "Easy"})
+        result = connector.save_run_reflection({"latest": True, "note": "Easy"})
+        self.assertFalse(result["dismissed_checkin"])
+        self.assertNotIn("date", result)
+        self.assertEqual(self.notes(), {"evening": "Easy"})
+        self.assertIsNone(self.check("19:00"))
+        self.assertFalse(self.checkins())
+
+    def test_studio_433_injury_link_dismisses_other_copy(self):
+        key = self.workout("strava", "s", "06:00", 1800)
+        self.runs = [self.recent("s", key, ["tempo"])]
+        self.assertIsNotNone(self.check("08:00"))
+        self.workout("coros", "c", "06:00", 1800, linked="s")
+        with mock.patch("core.notify.routes.store", return_value=self.notify):
+            connector.injury_record({"statement": "Ankle sore", "workout_ids": ["c"]})
+        self.assertEqual(self.checkins()[0]["answer"], "Ankle sore")
+        self.assertFalse(self.notify.posted(self.user))
+
+    def test_studio_433_injury_before_prompt_covers_session(self):
+        key = self.workout("coros", "c", "06:00", 1800, linked="s")
+        self.runs = [self.recent("c", key, ["tempo"])]
+        connector.injury_record({"statement": "Ankle sore", "workout_ids": ["s"]})
+        self.assertIsNone(self.check("08:00"))
+        self.assertFalse(self.checkins())
+
+    def test_studio_433_check_repairs_waiting_feel_only(self):
+        key = self.workout("coros", "run", "06:00", 1800)
+        self.runs = [self.recent("run", key, ["tempo"])]
+        self.assertIsNotNone(self.check("08:00"))
+        connector.shoes.ShoeStore(self.db).save(key, feel=4)
+        self.assertIsNone(self.check("09:00"))
+        self.assertEqual(self.checkins()[0]["answer"], "Feel 4/10")
+        self.assertFalse(self.notify.posted(self.user))
+
     def test_studio_184_one_note_lands_on_every_run_of_the_race_session(self):
         self.workout("coros", "w", "06:26", 2700, linked="sw")
         self.workout("strava", "sw", "06:26", 2700, replaced=True)
