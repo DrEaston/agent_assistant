@@ -5,6 +5,7 @@ for display. It never writes, grades, or invents a correct answer. Templates esc
 """
 
 import re
+import textwrap
 
 from markupsafe import Markup, escape
 
@@ -193,33 +194,38 @@ def _words(blocks):
 
 
 def _segment(slides):
-    """Mayer segmenting: split any slide over the word limit at sentence boundaries (code blocks stay whole)."""
+    """Prefer sentence and item boundaries. Only split a single oversize unit by word."""
     out = []
     for s in slides:
         if _words(s["blocks"]) <= SLIDE_WORD_LIMIT:
             out.append(s); continue
-        current, count, part = [], 0, []
-        def flush():
-            nonlocal current, count
-            if current: part.append(current); current, count = [], 0
+        current, count = [], 0
+        title = s["title"]
         for kind, value in s["blocks"]:
-            if kind != "text":
-                if count + _words([(kind, value)]) > SLIDE_WORD_LIMIT: flush()
-                current.append((kind, value)); count += _words([(kind, value)]); continue
-            for sent in [x for x in _SENTENCE.split(value) if x]:
-                n = len(sent.split())
-                if count and count + n > SLIDE_WORD_LIMIT: flush()
-                current.append(("text", sent)); count += n
-        flush()
-        for i, blocks in enumerate(part, 1):
-            merged, run = [], []
-            for kind, value in blocks:
-                if kind == "text": run.append(value)
-                else:
-                    if run: merged.append(("text", " ".join(run))); run = []
-                    merged.append((kind, value))
-            if run: merged.append(("text", " ".join(run)))
-            out.append({"title": s["title"] if i == 1 else f"{s['title']} (cont.)", "blocks": merged})
+            if kind == "code":
+                current.append((kind, value))
+                continue
+            units = value if kind == "list" else _SENTENCE.split(value)
+            new_block = True
+            for unit in units:
+                words = unit.split()
+                for start in range(0, len(words), SLIDE_WORD_LIMIT):
+                    chunk = words[start:start + SLIDE_WORD_LIMIT]
+                    if count + len(chunk) > SLIDE_WORD_LIMIT:
+                        out.append({"title": title, "blocks": current})
+                        title = f"{s['title']} (cont.)"
+                        current, count, new_block = [], 0, True
+                    piece = " ".join(chunk)
+                    if new_block:
+                        current.append((kind, [piece] if kind == "list" else piece))
+                        new_block = False
+                    elif kind == "list":
+                        current[-1][1].append(piece)
+                    else:
+                        current[-1] = (kind, current[-1][1] + " " + piece)
+                    count += len(chunk)
+        if current:
+            out.append({"title": title, "blocks": current})
     return out
 
 
@@ -231,13 +237,10 @@ def diagram_svg(steps, kind="flow", caption=""):
         return Markup("")
 
     def label(text, x, y, width, cls):
-        words, lines, cur = str(text).split(), [], ""
-        for w in words:
-            if cur and len(cur) + len(w) + 1 > 18: lines.append(cur); cur = w
-            else: cur = (cur + " " + w).strip()
-        lines.append(cur)
-        return "".join(f'<text class="{cls}" x="{x}" y="{y + 14 * i}" text-anchor="middle">{escape(l)}</text>'
-                       for i, l in enumerate(lines[:4]))
+        lines = textwrap.wrap(text, width=width // 7, max_lines=4, placeholder="…")
+        top = y + 4 - 7 * (len(lines) - 1)
+        return "".join(f'<text class="{cls}" x="{x}" y="{top + 14 * i}" text-anchor="middle">{escape(l)}</text>'
+                       for i, l in enumerate(lines))
     n, box_w, gap, h = len(steps), 132, 36, 96
     parts = []
     if kind == "compare":
@@ -246,10 +249,10 @@ def diagram_svg(steps, kind="flow", caption=""):
         for col, items in enumerate(half):
             x = col * (box_w + gap)
             for row, item in enumerate(items):
-                y = row * 62 + 4
-                parts.append(f'<rect class="dg-box dg-{"before" if col == 0 else "after"}" x="{x}" y="{y}" width="{box_w}" height="52" rx="8"/>')
-                parts.append(label(item, x + box_w // 2, y + 22, box_w, "dg-text"))
-        height = max(len(half[0]), len(half[1]), 1) * 62 + 8
+                y = row * 80 + 4
+                parts.append(f'<rect class="dg-box dg-{"before" if col == 0 else "after"}" x="{x}" y="{y}" width="{box_w}" height="72" rx="8"/>')
+                parts.append(label(item, x + box_w // 2, y + 36, box_w, "dg-text"))
+        height = len(half[0]) * 80
     else:
         width = n * box_w + (n - 1) * gap
         height = h
@@ -258,11 +261,11 @@ def diagram_svg(steps, kind="flow", caption=""):
             parts.append(f'<rect class="dg-box" x="{x}" y="4" width="{box_w}" height="{h - 8}" rx="8"/>')
             if kind == "timeline":
                 parts.append(f'<circle class="dg-dot" cx="{x + 14}" cy="18" r="6"/>')
-            parts.append(label(item, x + box_w // 2, 44, box_w, "dg-text"))
+            parts.append(label(item, x + box_w // 2, 54 if kind == "timeline" else 48, box_w, "dg-text"))
             if i < n - 1:
                 ax = x + box_w
                 parts.append(f'<path class="dg-arrow" d="M{ax + 4} {h // 2} H{ax + gap - 6} M{ax + gap - 12} {h // 2 - 5} L{ax + gap - 5} {h // 2} L{ax + gap - 12} {h // 2 + 5}"/>')
-    text = escape(caption or " then ".join(steps))
+    text = escape(caption or (" / " if kind == "compare" else " then ").join(steps))
     return Markup(f'<figure class="academy-diagram"><svg viewBox="0 0 {width} {height}" role="img" aria-label="{text}" '
                   f'preserveAspectRatio="xMidYMid meet">{"".join(parts)}</svg>'
                   f'<figcaption class="small muted">{text}</figcaption></figure>')
@@ -273,9 +276,21 @@ def _auto_steps(scenario, blocks):
     if scenario:
         return "flow", ["Input: " + scenario["input"], "Seen: " + scenario["observed"], "Cost: " + scenario["consequence"]]
     for kind, value in blocks:
+        if kind == "text":
+            trace = re.findall(r"\bt\s*=\s*\d[^;\n]*?(?:\.(?=\s)|(?=;|\n|$|\s+(?:at )?t\s*=))", value, re.I)
+            if 2 <= len(trace) <= 6:
+                return "timeline", trace
+    for kind, value in blocks:
         if kind == "list" and 2 <= len(value) <= 6:
             return "flow", value
     return None, []
+
+
+def _reviewed_contrast(text):
+    """Only reuse an explicitly labelled pair. An exercise isn't necessarily a failure."""
+    pair = re.search(r"^What actually breaks:[ \t]*(.+)\r?\nWhat stops it:[ \t]*(.+)$", text, re.I | re.M)
+    if pair and all(part.strip() for part in pair.groups()):
+        return {"breaks": pair[1].strip(), "stops": pair[2].strip()}
 
 
 def _short(text, limit=70):
@@ -316,25 +331,35 @@ def lesson_view(skill):
         t = terms[0]
         fallback_check = {"kind": "reveal", "question": f"In your own words, what does \"{t['term']}\" mean here? Then compare.",
                           "reveal": t["plain"]}
-    hints = list(structured.get("hints") or [])
-    if not hints:
-        sentences = [s for s in _SENTENCE.split(lesson or "") if s]
-        hints = [f"Goal: {skill['goal']}"]
-        if sentences: hints.append("Look back at this part of the lesson: " + sentences[0])
-        if len(sentences) > 1: hints.append("Also check: " + sentences[-1])
-    slides = _segment(slides)
-    diagram_kind, steps = None, []
+    sentences = _SENTENCE.split(lesson.strip() or skill["goal"])
+    if not check and not fallback_check:
+        fallback_check = {"kind": "reveal", "question": "What was the main idea? Recall it before comparing.",
+                          "reveal": sentences[0]}
+    hints = list(structured.get("hints") or [])[:3]
+    defaults = [f"Goal: {skill['goal']}", "Identify the key observation in the example.",
+                "Look back at this part of the lesson: " + sentences[0]]
+    if len(sentences) > 1:
+        defaults[1] = "Start here: " + sentences[0]
+        defaults[2] = "Also check: " + sentences[-1]
+    hints.extend(defaults[len(hints):])
+    simulation_blocks = _blocks(simulation)
+    contrast = structured.get("contrast")
+    if not contrast and scenario:
+        contrast = {"breaks": f"{scenario['observed']} {scenario['consequence']}", "stops": skill["goal"]}
+    if not contrast:
+        contrast = _reviewed_contrast(simulation) or _reviewed_contrast(lesson)
     if structured.get("visual"):
         diagram_kind, steps = structured["visual"]["kind"], structured["visual"]["steps"]
     else:
-        diagram_kind, steps = _auto_steps(scenario, [b for s in slides for b in s["blocks"]] + _blocks(simulation))
+        diagram_kind, steps = _auto_steps(scenario, simulation_blocks + [b for s in slides for b in s["blocks"]])
+        if not steps and contrast:
+            diagram_kind, steps = "compare", [contrast["breaks"], contrast["stops"]]
+        if not steps and simulation.strip() and skill["goal"].strip():
+            diagram_kind, steps = "compare", ["Example: " + simulation, "Goal: " + skill["goal"]]
+    slides = _segment(slides)
     diagram = diagram_svg([_short(x) for x in steps], diagram_kind or "flow", (structured.get("visual") or {}).get("caption", "")) if steps else None
-    contrast = structured.get("contrast")
-    if not contrast and scenario:
-        # Only the reviewed scenario and the chapter's own goal are reused; nothing is invented.
-        contrast = {"breaks": f"{scenario['observed']} {scenario['consequence']}", "stops": skill["goal"]}
     epitome = structured.get("epitome") or {"model": skill["goal"], "stakes": (scenario or {}).get("consequence", ""),
                                             "link": ""}
     return {"epitome": epitome, "diagram": diagram, "contrast": contrast, "terms": terms[:MAX_CHIPS], "slides": slides, "scenario": scenario, "check": check, "fallback_check": fallback_check,
-            "hints": hints, "challenge_blocks": _blocks(challenge), "simulation_blocks": _blocks(simulation),
+            "hints": hints, "challenge_blocks": _blocks(challenge), "simulation_blocks": simulation_blocks,
             "sources": quest.get("sources") or [], "minutes": reading_minutes(lesson)}

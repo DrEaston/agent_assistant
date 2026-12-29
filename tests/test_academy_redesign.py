@@ -140,6 +140,21 @@ class AcademyRedesignTests(unittest.TestCase):
         self.assertNotIn("<script>x</script>", text); self.assertNotIn("<img src=x", text)
         self.assertIn('data-answer="1"', text)
 
+    def test_plain_chapter_shows_example_and_practice_before_evidence(self):
+        cid = self.campaign["id"]
+        sk = self.store.add_skill(cid, "plain", "Samples", "Compare the counts.")
+        accepted(self.store, sk["id"], "plain", lesson="Compare the samples in pairs.")
+        page = self.client.get(f"/academy/{cid}/chapter/{sk['id']}?hint=3")
+        self.assertEqual(page.status_code, 200)
+        html = page.text
+        self.assertIn('class="academy-diagram"', html)
+        self.assertIn('class="academy-contrast"', html)
+        self.assertIn("Chapter goal", html)
+        self.assertNotIn("What stops it", html)
+        self.assertIn("Hint 3 of 3", html)
+        self.assertLess(html.index("Quick check"), html.index('name="answer"'))
+        self.assertEqual(0, self.db.connect().execute("SELECT COUNT(*) FROM academy_evidence").fetchone()[0])
+
     def test_connector_urls_and_manifest_use_clean_links(self):
         from apps.academy.manifest import APP
         self.assertEqual("/academy", APP["home_url"])
