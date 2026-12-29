@@ -202,6 +202,41 @@ class StudioTests(unittest.TestCase):
         finally:
             reset_current_user_id(token)
 
+    def test_studio_424_admin_can_reserve_and_clear_duet_lane(self):
+        report_id = self.add_report()
+        tools = connector.tools()
+        name = "studio_set_lane"
+        schema = tools.tools[name].schema()["inputSchema"]
+        self.assertCountEqual(schema["required"], ["report_id", "lane"])
+        self.assertCountEqual(schema["properties"]["lane"]["enum"], ["", "claude_duet"])
+        admin = self.db.create_user("admin@example.com", "Admin", "x", "admin")
+        token = set_current_user_id(admin)
+        try:
+            result = tools.call(name, {"report_id": report_id, "lane": "claude_duet"})
+            self.assertEqual((result["id"], result["title"], result["builder_lane"]),
+                             (report_id, "Timer", "claude_duet"))
+            self.assertEqual(routes.store().builder_lane(report_id), "claude_duet")
+            for args in ({"lane": "codex"}, {"lane": "unknown"}, {"lane": None}, {}):
+                with self.subTest(args=args), self.assertRaises(ToolError):
+                    tools.call(name, {"report_id": report_id, **args})
+            self.assertEqual(routes.store().builder_lane(report_id), "claude_duet")
+            cleared = tools.call(name, {"report_id": report_id, "lane": ""})
+            self.assertEqual(cleared["builder_lane"], "")
+            self.assertEqual(routes.store().builder_lane(report_id), "")
+            with self.assertRaises(ToolError):
+                tools.call(name, {"report_id": 9999, "lane": "claude_duet"})
+        finally:
+            reset_current_user_id(token)
+
+        member = self.db.create_user("guest@example.com", "Guest", "x", "member")
+        token = set_current_user_id(member)
+        try:
+            with self.assertRaisesRegex(ToolError, "admin"):
+                tools.call(name, {"report_id": report_id, "lane": "claude_duet"})
+            self.assertEqual(routes.store().builder_lane(report_id), "")
+        finally:
+            reset_current_user_id(token)
+
     def test_chatgpt_sends_a_build_request_to_studio(self):
         admin = self.db.create_user("curtis@example.com", "Curtis", "x", "admin")
         token = set_current_user_id(admin)

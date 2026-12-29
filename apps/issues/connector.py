@@ -9,6 +9,7 @@ import time
 from datetime import datetime
 
 from core import conversations
+from core.chat import lanes
 from core.reviews import Invalid as ReviewInvalid
 from core.connector.tools import (Tool, ToolError, ToolSet, connector_app, site_url, whole_minutes,
                                   whole_number)
@@ -184,6 +185,17 @@ def set_priority(args):
         raise ToolError("after is a list of report numbers, e.g. [63].")
     _store_call(lambda: routes.store().set_order(report["id"], priority=args.get("priority") or None, after=after))
     return _brief(routes.store().report(report["id"]))
+
+
+def set_lane(args):
+    _admin()
+    report_id = _report(args.get("report_id"))["id"]
+    lane = args.get("lane")
+    if lane not in REPORT_LANES:
+        raise ToolError("Use 'claude_duet' to reserve the report or an empty string for normal scheduling.")
+    _store_call(lambda: routes.store().set_builder_lane(report_id, lane))
+    updated = routes.store().report(report_id)
+    return dict(_brief(updated), builder_lane=updated["builder_lane"])
 
 
 def set_area(args):
@@ -569,6 +581,7 @@ def request_change(args):
 
 
 REPORT_ID = {"report_id": {"type": "integer", "description": "From studio_list_reports."}}
+REPORT_LANES = ("", lanes.CLAUDE_DUET)
 AFTER = {"type": "array", "items": {"type": "integer"},
          "description": "Optional: report numbers this one goes after (not started until they're done). [] clears."}
 
@@ -844,6 +857,11 @@ def tools():
              "report while one it goes after isn't done. Change it when he asks, or set it when you send a request.",
              set_priority,
              dict(REPORT_ID, priority={"type": "string", "enum": list(PRIORITIES)}, after=AFTER), ("report_id",)),
+        Tool("studio_set_lane", "Assign a Studio report to Claude Duet or restore normal scheduling",
+             "Use 'claude_duet' to reserve a report for Claude Duet's next hourly check, or an empty string "
+             "to restore normal scheduling. This also moves queued builds and leaves running builds alone.",
+             set_lane, dict(REPORT_ID, lane={"type": "string", "enum": list(REPORT_LANES)}),
+             ("report_id", "lane")),
         Tool("studio_set_codex_slots", "Set how many Codex builds his PC runs at once",
              "Only when he asks: Codex slots per PC, 1 or 2 (Studio Now's switch). A second slot also needs the PC "
              "worker installed with -Slots 2 and a current Codex allowance reading with room. Lowering it only stops "
