@@ -1,0 +1,45 @@
+/* Visual Edit Mode and saved page layouts. Uses Deeter's own tokens and never sets a page colour of its own: the
+   outlines are --accent and --line, the panels --panel. A block's colour and glow only show once someone sets them. */
+[data-visual-block].ve-hidden { display: none !important; }
+.ve-styled { border-color: var(--ve-border, var(--ve-accent, inherit)); }
+.ve-styled :is(h1, h2, h3, h4) { color: var(--ve-title, inherit); }
+.ve-styled :is(.demo-product, .landing-kicker) { color: var(--ve-accent, inherit); }
+.ve-glow { position: absolute; inset: 0; pointer-events: none; border-radius: inherit; z-index: 0; }
+.ve-glow-page { position: fixed; z-index: -1; }
+[data-visual-canvas] > [data-visual-block] { position: relative; }
+
+.ve-custom { padding: var(--s5); border: 1px solid var(--ve-border, var(--line)); border-radius: var(--r-card); background: var(--panel); color: var(--ink); }
+.ve-custom h2, .ve-custom h3 { margin: 0 0 var(--s2); }
+.ve-custom p { margin: 0; color: var(--muted); white-space: pre-line; }
+.ve-custom-callout { border-left: 4px solid var(--ve-accent, var(--accent)); }
+.ve-custom-note { border-style: dashed; }
+.ve-custom-split { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s4); }
+.ve-custom-header { background: transparent; border: 0; padding-inline: 0; }
+
+.ve-editing > [data-visual-block] { cursor: grab; outline: 1px dashed var(--line-strong); outline-offset: 4px; }
+.ve-editing > [data-visual-block] a, .ve-editing > [data-visual-block] button { pointer-events: none; }
+.ve-editing > .ve-selected { outline: 2px solid var(--accent); outline-offset: 4px; }
+.ve-editing > [data-visual-block].ve-hidden { display: none !important; }
+.ve-typing { outline: 2px solid var(--accent); outline-offset: 2px; cursor: text; }
+.ve-resize { position: absolute !important; right: -8px; bottom: -8px; width: 16px; height: 16px; border-radius: 4px;
+  background: var(--accent); border: 2px solid var(--panel); cursor: nwse-resize; z-index: 5 !important; }
+.ve-drop { height: 4px; border-radius: 2px; background: var(--accent); margin: 0 auto; width: 100%; }
+
+.ve-ui, .ve-ui * { box-sizing: border-box; }
+.ve-bar, .ve-tool, .ve-inspector { position: fixed; z-index: 60; background: var(--panel); color: var(--ink); border: 1px solid var(--line-strong);
+  border-radius: var(--r-card); box-shadow: 0 8px 28px rgba(0, 0, 0, .35); font: var(--text-sm) var(--font); }
+.ve-bar { left: 50%; transform: translateX(-50%); bottom: var(--s4); display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2);
+  padding: var(--s2) var(--s3); max-width: calc(100vw - 1rem); }
+.ve-tool { position: absolute; display: flex; flex-wrap: wrap; gap: var(--s1); padding: var(--s1); max-width: 22rem; }
+.ve-inspector { right: var(--s3); bottom: 5.5rem; width: min(20rem, calc(100vw - 1.5rem)); max-height: 55vh; overflow: auto; padding: var(--s3);
+  display: flex; flex-direction: column; gap: var(--s2); }
+.ve-ui button, .ve-ui select { min-height: 36px; padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-control);
+  background: var(--hover); color: var(--ink); font: inherit; cursor: pointer; }
+.ve-ui button[aria-pressed="true"], .ve-ui button.ve-primary { border-color: var(--accent); }
+.ve-ui button:hover { background: var(--panel-sunk); }
+.ve-ui button:focus-visible, .ve-ui select:focus-visible, .ve-ui input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ve-row { display: flex; gap: var(--s2); flex-wrap: wrap; }
+.ve-swatch { width: 36px; padding: 0 !important; background: var(--sw) !important; }
+.ve-check { display: inline-flex; align-items: center; gap: var(--s1); color: var(--muted); }
+.ve-status { color: var(--muted); font-size: var(--text-xs); }
+@media (max-width: 899px) { .ve-bar { left: var(--s2); right: var(--s2); transform: none; } }

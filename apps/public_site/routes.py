@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 
 from core import ui
+from core.ui import page_layouts
 
 PREFIX = "/product-preview"
 PUBLISHED_PREFIX = "/_public-site"
@@ -18,8 +19,24 @@ PUBLIC_PATHS = {
 }
 NOINDEX = "noindex, nofollow, noarchive"
 router = APIRouter(prefix=PREFIX)
+site_router = APIRouter(include_in_schema=False)
 published_router = APIRouter(prefix=PUBLISHED_PREFIX, include_in_schema=False)
 templates = ui.templates(Path(__file__).parent / "templates")
+HOME_LAYOUT_KEY = "deeter_home"
+SANDBOX_LAYOUT_KEY = "visual_sandbox"
+_state = {"is_admin": lambda request: False}
+
+
+def configure(is_admin):
+    """api.py hands in its admin check; edit mode appears only when it says yes."""
+    _state["is_admin"] = is_admin
+
+
+def _is_admin(request):
+    try:
+        return bool(_state["is_admin"](request))
+    except Exception:  # no sign-in information on this request: not an admin
+        return False
 
 
 def _pace_per_mile(seconds, miles):
@@ -257,27 +274,59 @@ def published_target(host, path, method="GET", authenticated=False):
     return PUBLISHED_PREFIX + suffix
 
 
-def _response(request, page, preview=True):
+def _response(request, page, preview=True, edit=False):
+    """edit: an admin's own copy of the page with Visual Edit Mode; only ever True after an admin check."""
+    edit = bool(edit and page == "home" and _is_admin(request))
     body = templates.get_template("public_site.html").render(
         request=request,
         page=page,
         content=PAGES[page],
         prefix=PREFIX if preview else "",
-        canonical_url=None if preview else canonical_url_for(page),
-        noindex=NOINDEX if preview else None,
+        canonical_url=None if preview or edit else canonical_url_for(page),
+        noindex=NOINDEX if preview or edit else None,
+        visual_page_key=HOME_LAYOUT_KEY,
+        visual_layout=page_layouts.get(HOME_LAYOUT_KEY) if page == "home" else None,
+        visual_edit=edit,
         preview=preview,
         pillars=HOME_PILLARS,
         trainer_demo=TRAINER_DEMO,
         kitchen_demo=KITCHEN_DEMO,
         studio_demo=STUDIO_DEMO,
     )
-    headers = {"X-Robots-Tag": NOINDEX} if preview else None
+    headers = {"X-Robots-Tag": NOINDEX} if preview or edit else None
+    if edit:
+        headers["Cache-Control"] = "no-store"
     return HTMLResponse(body, headers=headers)
+
+
+@site_router.get("/site")
+def edit_site(request: Request):
+    """The homepage visitors see at deeter.ai, with Visual Edit Mode, for a signed-in admin only."""
+    if not _is_admin(request):
+        raise HTTPException(status_code=404)
+    return _response(request, "home", preview=False, edit=True)
 
 
 @router.get("/")
 def home(request: Request):
-    return _response(request, "home")
+    return _response(request, "home", edit=True)
+
+
+@site_router.get("/site/editor")
+def admin_editor_sandbox(request: Request):
+    if not _is_admin(request):
+        raise HTTPException(status_code=404)
+    return editor_sandbox(request)
+
+
+@router.get("/editor")
+def editor_sandbox(request: Request):
+    """A small page that shows the editor on plain blocks. Anyone can look; only an admin gets the editing tools."""
+    edit = _is_admin(request)
+    body = templates.get_template("visual_sandbox.html").render(
+        request=request, prefix=PREFIX, noindex=NOINDEX, visual_page_key=SANDBOX_LAYOUT_KEY,
+        visual_layout=page_layouts.get(SANDBOX_LAYOUT_KEY), visual_edit=edit)
+    return HTMLResponse(body, headers={"X-Robots-Tag": NOINDEX, "Cache-Control": "no-store"} if edit else {"X-Robots-Tag": NOINDEX})
 
 
 @router.get("/{page}")

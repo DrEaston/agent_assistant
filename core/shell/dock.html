@@ -13,6 +13,9 @@
     {% for id, label, url in visible_nav %}
     <a href="{{ url }}" data-app="{{ id }}"{% if id == here %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
+    {% if request is defined and request and request.state.current_user and request.state.current_user.role == "admin" %}
+    <a href="/site" data-app="site">Edit homepage</a>
+    {% endif %}
   </nav>
 {% if chat_compose %}
   <div class="dock-compose" id="dock-compose"></div>{# the Chat page puts its own box here: one box, not two #}

@@ -1,0 +1,39 @@
+{% extends "layout.html" %}
+{% block title %}Visual Edit Mode sandbox{% endblock %}
+{% block head %}
+<meta name="robots" content="{{ noindex }}">
+<link rel="stylesheet" href="{{ asset_url('visual_editor.css') }}">
+{% endblock %}
+{% block dock %}{% endblock %}
+{% block report %}{% endblock %}
+{% block content %}
+<main class="landing" data-visual-canvas="{{ visual_page_key }}">
+  <nav class="landing-nav" aria-label="Sandbox">
+    <a class="landing-brand" href="{{ prefix }}/">Deeter</a>
+    <span>Visual Edit Mode sandbox</span>
+  </nav>
+  <section class="landing-hero" data-visual-block="intro">
+    <p class="landing-kicker">Sandbox</p>
+    <h1>Try the page editor</h1>
+    <p class="landing-lead">{% if visual_edit %}Press “Enter Edit Mode” at the bottom, then click a block to move, resize, colour or edit it.{% else %}This page shows the editor's layout. Sign in as the admin to edit it.{% endif %}</p>
+  </section>
+  <section class="landing-memory" data-visual-block="one">
+    <h2>First block</h2>
+    <p>Drag me to reorder, or switch to Free Canvas to place me anywhere.</p>
+  </section>
+  <section class="landing-memory" data-visual-block="two">
+    <h2>Second block</h2>
+    <p>Double-click any heading or paragraph to change its text.</p>
+  </section>
+  <section class="landing-memory" data-visual-block="three">
+    <h2>Third block</h2>
+    <p>Use the colour and gradient panel to match this block to another one.</p>
+  </section>
+  <footer class="landing-foot"><span>Deeter sandbox</span></footer>
+</main>
+{% endblock %}
+{% block after %}
+{% if visual_layout %}<script type="application/json" data-visual-layout="{{ visual_page_key }}">{{ visual_layout | tojson }}</script>{% endif %}
+<script src="{{ asset_url('visual_layout.js') }}"></script>
+{% if visual_edit %}<div data-visual-editor hidden></div><script src="{{ asset_url('visual_editor.js') }}"></script>{% endif %}
+{% endblock %}
