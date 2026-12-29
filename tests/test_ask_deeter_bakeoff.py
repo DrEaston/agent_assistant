@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from scripts.ask_deeter_bakeoff import cases, models, run_bakeoff, train_qlora_router
+from scripts.ask_deeter_bakeoff import cases, models, run_bakeoff, sweep_hybrid, train_qlora_router
 
 
 def answer(tool="workout_history", args=None, confidence=.99):
@@ -115,3 +115,78 @@ class BakeoffTests(unittest.TestCase):
         self.assertEqual(config["examples"], 4 + 3 * 4)
         for _, target in train_qlora_router.samples(cases.load(training=True), 2):
             models.decode(json.loads(target))
+
+
+    def test_frozen_splits_and_normalization(self):
+        splits = cases.frozen_splits()
+        cases.assert_disjoint_splits(**splits)
+        for name, rows in splits.items():
+            self.assertEqual(any(row["app"] == "library" for row in rows), name == "unseen")
+        for left in splits:
+            for right in splits:
+                if left != right:
+                    with self.assertRaises(ValueError):
+                        cases.assert_disjoint_splits(**{left: ["One TWO"], right: [" one  two "]})
+
+    def test_hybrid_grid_and_server_latency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            args = ["--out", tmp, "--a-url", "http://localhost:8080/v1"]
+            sweep_hybrid.main(args + ["--dry-run"])
+            self.conn.request.assert_not_called()
+            self.assertEqual(len(json.loads((out / "trials.json").read_text())), 60)
+            self.respond(answer("delete_note"))
+            card = sweep_hybrid.main(args)
+            self.assertTrue((out / "champion.json").exists())
+            for name in ("blind", "unseen"):
+                row = card[name]
+                self.assertGreater(row["server_calls"], 0)
+                self.assertGreater(row["unwanted_write_rate"], 0)
+                self.assertGreaterEqual(row["server_p95_ms"], row["server_p50_ms"])
+            self.respond(answer())
+            self.assertGreater(sweep_hybrid.main(args)["unseen"]["unwanted_read_rate"], 0)
+
+    def test_same_cached_prediction_different_cutoffs(self):
+        stage = sweep_hybrid.FastStage(cases.TOOLS)
+        self.respond(answer(confidence=.75))
+        cache = {}
+        def predict(cutoff):
+            route = sweep_hybrid.router(stage, self.local, (.75, .25, cutoff), cache)
+            return route({"prompt": "which?"})[0].ranked[0]
+        self.assertEqual(predict(.5), "workout_history")
+        self.assertEqual(predict(.9), "clarify")
+        self.conn.request.assert_called_once()
+
+    def test_paired_budget_dry_run(self):
+        with patch.object(train_qlora_router, "train") as train, contextlib.redirect_stdout(io.StringIO()):
+            configs = train_qlora_router.main(["--dry-run", "--sweep"])
+            train.assert_not_called()
+        self.assertEqual(len(configs), 12)
+        for a, b in zip(configs[::2], configs[1::2]):
+            self.assertEqual(a | {"arm": "paired"}, b)
+        units = list(train_qlora_router.units(cases.frozen_splits()["train"], 3))
+        self.assertEqual(sum(map(len, units)), configs[2]["examples"])
+        self.assertEqual(sum(len(unit) == 2 for unit in units), 8)
+        for batch in train_qlora_router.batches(units, 8):
+            self.assertLessEqual(sum(map(len, batch)), 8)
+
+    def test_checkpoint_selection_is_dev_only_and_resumes(self):
+        def fake_train(job, examples):
+            (job.out / "adapter_config.json").touch()
+            (job.out / "adapter_model.safetensors").touch()
+            return {name: dict(unwanted_write_rate=0, unwanted_read_rate=0, invalid=0,
+                               escalation_rate=0, first=1, args=float((name == "dev") == (job.rank == 8)))
+                    for name in ("dev", "blind", "unseen")}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(train_qlora_router, "train",
+                                                                 side_effect=fake_train) as train:
+            out = Path(tmp) / "out"
+            path = Path(tmp) / "train.jsonl"
+            path.write_text(json.dumps(cases.load(training=True)[0]))
+            args = ["--sweep", "--base", tmp, "--cases", str(path), "--out", str(out)]
+            train_qlora_router.main(args + ["--through", "2"])
+            self.assertEqual(train.call_count, 2)
+            train_qlora_router.main(args)
+            self.assertEqual(train.call_count, 12)
+            self.assertEqual(len((out / "iteration_log.jsonl").read_text().splitlines()), 12)
+            self.assertEqual(json.loads((out / "champion.json").read_text())["config"]["rank"], 8)
+            self.assertEqual(json.loads((out / "scorecard.json").read_text())["blind"]["args"], 0)

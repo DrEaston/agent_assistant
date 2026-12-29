@@ -127,3 +127,38 @@ if TORCH_AVAILABLE:
         if mask is not None:
             return (err * mask).sum() / mask.sum().clamp(min=1)
         return err.mean()
+
+    class DenoiseUNet(nn.Module):
+        """Predict a residual on top of the neighboring frame mean."""
+        def __init__(self, k=2, base=16):
+            super().__init__()
+            self.k = k
+            self.enc = nn.Sequential(nn.Conv2d(2*k, base, 3, padding=1), nn.GELU())
+            self.down = nn.Sequential(nn.MaxPool2d(2), nn.Conv2d(base, 2*base, 3, padding=1),
+                                      nn.GELU(), nn.Conv2d(2*base, 2*base, 3, padding=1), nn.GELU())
+            self.dec = nn.Sequential(nn.Conv2d(3*base, base, 3, padding=1), nn.GELU(),
+                                     nn.Conv2d(base, 1, 3, padding=1))
+
+        def forward(self, window):
+            if window.shape[2] != 2*self.k:
+                raise AssertionError("wrong neighbor count")
+            x = self.enc(window[:, 0])
+            up = nn.functional.interpolate(self.down(x), size=x.shape[-2:], mode="bilinear",
+                                           align_corners=False)
+            return window.mean(2) + self.dec(torch.cat([x, up], dim=1))
+
+    def objective(name, pred, target, prev, scale, weight, mask=None):
+        if name == "jump_l1":
+            return hybrid_loss(pred, target, prev, weight, mask)
+        if name == "anscombe_l1":
+            # Convert normalized intensities back to counts. Preserve a gradient below zero.
+            def stabilize(x):
+                return 2 * (x.clamp_min(0) * scale + .375).sqrt()
+            err = (stabilize(pred) - stabilize(target)).abs() + (-pred).relu()
+        elif name == "mse":
+            err = (pred - target).square()
+        elif name == "l1":
+            err = (pred - target).abs()
+        else:
+            raise ValueError("Unknown loss")
+        return err.mean() if mask is None else (err * mask).sum() / mask.sum().clamp_min(1)

@@ -1,5 +1,7 @@
 """CPU-only checks for the calcium bake-off: stdlib, no torch, no GPU."""
 import csv
+import json
+import importlib.util
 import math
 import sys
 import tempfile
@@ -91,10 +93,70 @@ class TorchModels(unittest.TestCase):
     def test_shapes_and_window_guard(self):
         import torch
         x = torch.rand(1, 1, 4, 16, 16)
-        for net in (models.BlindSpot3DUNet(2, 4), models.ConvAttnDenoiser(2, 4, 2)):
+        for net in (models.BlindSpot3DUNet(2, 4), models.ConvAttnDenoiser(2, 4, 2),
+                    models.DenoiseUNet(2, 4)):
             self.assertEqual(tuple(net(x).shape), (1, 1, 16, 16))
             with self.assertRaises(AssertionError):
                 net(torch.rand(1, 1, 5, 16, 16))
+
+
+    @unittest.skipUnless(importlib.util.find_spec("tifffile"), "needs tifffile")
+    def test_all_losses_and_resumed_transfer(self):
+        import numpy as np
+        import torch
+        import tifffile
+        torch.set_num_threads(1)
+        for loss in run_bakeoff.LOSSES:
+            x = torch.rand(4, requires_grad=True)
+            value = models.objective(loss, x, torch.rand(4), torch.rand(4), 30., 1.)
+            value.backward()
+            self.assertTrue(torch.isfinite(x.grad).all())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            data = np.random.default_rng(0).integers(0, 50, (32, 33, 33), dtype=np.uint16)
+            np.save(path / "a.npy", data)
+            tifffile.imwrite(path / "b.tif", data[::-1])
+            folder = path / "out"
+            args = ["--movies-dir", tmp, "--epochs", "1", "--out", str(folder), "--loss", "l1",
+                    "--methods", "DenoiseUNet", "--patch", "8"]
+            run_bakeoff.main(args)
+            checkpoint = folder / "DenoiseUNet.pt"
+            saved = checkpoint.stat().st_mtime_ns
+            run_bakeoff.main(args + ["--resume"])
+            self.assertEqual(saved, checkpoint.stat().st_mtime_ns)
+            self.assertTrue((folder / "recording-1" / "region_details.csv").is_file())
+            with self.assertRaises(ValueError):
+                run_bakeoff.main(args + ["--resume", "--context-k", "4"])
+
+
+class Calibration(unittest.TestCase):
+    def test_annulus_and_sustained_peaks(self):
+        frames = [[[float(t + 2)] * 15 for _ in range(15)] for t in range(10)]
+        trace, *nulls = metrics.annulus_traces(frames, 7, 7, 2, 1.)
+        self.assertEqual(trace, [0.] * 10)
+        self.assertTrue(any(n != trace for n in nulls))
+        self.assertGreater(metrics.sustained_score([3.] * 12 + [50.] * 3),
+                           metrics.sustained_score([3.] * 12 + [50., 3., 3.]))
+
+    def test_control_is_independent_and_saturation_is_not_forced(self):
+        data = synthetic.make_movie()
+        raw = data["raw"]
+        stats, flags, _ = run_bakeoff.calibrate_eval.calibrate(raw, data["rois"], 3, labelled=True)
+        self.assertGreater(stats["active_cells"], 0)
+        self.assertLess(stats["false_activity_rate"], .05)
+        r = next(r for r in data["rois"] if r["group"] == "silent")
+        for frame in raw[4:10]:
+            frame[r["y"]][r["x"]] += 10000
+        bad, _, _ = run_bakeoff.calibrate_eval.calibrate(raw, data["rois"], 3, labelled=True)
+        self.assertGreater(bad["false_activity_rate"], .05)
+
+    def test_matched_contexts_and_losses(self):
+        self.assertEqual([k for k, _ in run_bakeoff.configurations("context_sweep", 2, None)],
+                         [2, 4, 8, 16])
+        self.assertEqual([loss for _, loss in run_bakeoff.configurations("loss_sweep", 2, None)],
+                         list(run_bakeoff.LOSSES))
+        train, test = run_bakeoff.split_blocks(240, 16)
+        self.assertLess(max(train) + 16, min(test) - 16)
 
 
 class EndToEnd(unittest.TestCase):
@@ -127,6 +189,11 @@ class EndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out:
             card = run_bakeoff.main(["--synthetic", "--methods", "", "--out", out])
             self.assertIn("Median4", card)
+            self.assertNotEqual(card["Raw"]["active_cells"], card["Mean4"]["active_cells"])
+            for radius in range(2, 7):
+                data = json.loads((Path(out) / f"radius-{radius}" / "scorecard.json").read_text())
+                self.assertEqual(data["Mean4"]["radius"], radius)
+                self.assertTrue(all(math.isfinite(x) for row in data.values() for x in row.values()))
             self.assertTrue((Path(out) / "scorecard.json").exists())
 
 

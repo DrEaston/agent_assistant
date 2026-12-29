@@ -22,6 +22,7 @@ class Result:
     args: dict
     escalated: bool = False
     invalid: bool = False
+    proposed: str = ""
 
 
 def ask(invalid=False):
@@ -33,8 +34,8 @@ def words(text):
 
 
 class Lexical:
-    def __init__(self):
-        docs = {t: words(TOOLS[t][2]) for t in READS}
+    def __init__(self, catalog=TOOLS):
+        docs = {t: words(v[2]) for t, v in catalog.items() if t != "clarify"}
         self.idf = {w: 1 + math.log((1 + len(docs)) / (1 + sum(w in d for d in docs.values())))
                     for w in set().union(*docs.values())}
         self.docs = {t: self.vector(d) for t, d in docs.items()}
@@ -70,38 +71,52 @@ def obj(**fields):
 
 
 # A discriminated union keeps each argument shape bound to its tool.
-SCHEMA = obj(
-    choice={"anyOf": [obj(tool=dict(type="string", enum=[tool]),
-                          args=obj(**({key: {"type": "string"}} if key else {})))
-                      for tool, (_, key, _) in TOOLS.items()]},
-    alternatives=dict(type="array", maxItems=2, items=dict(type="string", enum=list(TOOLS))),
-    confidence=dict(type="number", minimum=0, maximum=1),
-)
+def schema(catalog):
+    return obj(
+        choice={"anyOf": [obj(tool=dict(type="string", enum=[tool]),
+                              args=obj(**({key: {"type": "string"}} if key else {})))
+                          for tool, (_, key, _) in catalog.items()]},
+        alternatives=dict(type="array", maxItems=2, items=dict(type="string", enum=list(catalog))),
+        confidence=dict(type="number", minimum=0, maximum=1),
+    )
 
 
-def messages(prompt):
-    catalog = {t: {"argument": key, "description": desc} for t, (_, key, desc) in TOOLS.items()}
+SCHEMA = schema(TOOLS)
+
+
+def messages(prompt, tools=TOOLS):
+    catalog = {t: {"argument": key, "description": desc} for t, (_, key, desc) in tools.items()}
     return [{"role": "system", "content": (
-        "Predict a read only. Choose clarify for writes, ambiguity or missing arguments. "
+        "Predict a read only. Clarify if permission is denied. Choose clarify for writes, ambiguity or missing arguments. "
         "Copy argument values from the prompt. Return JSON with choice {tool,args}, "
         "alternatives (up to two distinct other names), and confidence from 0 to 1. "
         + json.dumps(catalog))}, {"role": "user", "content": prompt}]
 
 
-def decode(data):
+def decode(data, catalog=TOOLS):
     if not isinstance(data, dict) or set(data) != {"choice", "confidence", "alternatives"}:
         raise ValueError
     choice, confidence, other = data["choice"], data["confidence"], data["alternatives"]
     if (not isinstance(choice, dict) or set(choice) != {"tool", "args"}
-            or not valid(choice["tool"], choice["args"])
+            or not valid(choice["tool"], choice["args"], catalog)
             or type(confidence) not in (float, int) or not 0 <= confidence <= 1
             or not isinstance(other, list) or len(other) > 2
-            or not all(isinstance(t, str) and t in TOOLS for t in other)):
+            or not all(isinstance(t, str) and t in catalog for t in other)):
         raise ValueError
     rank = [choice["tool"], *other]
     if len(set(rank)) != len(rank):
         raise ValueError
     return Result(rank, choice["args"]), confidence
+
+
+def proposal(data, catalog):
+    """Keep proposed calls observable even if argument or schema checks fail."""
+    try:
+        return decode(data, catalog)
+    except (ValueError, TypeError, KeyError):
+        choice = data.get("choice", {}) if isinstance(data, dict) else {}
+        tool = choice.get("tool") if isinstance(choice, dict) else None
+        return replace(ask(True), proposed=tool if isinstance(tool, str) else ""), 0
 
 
 class Local:
@@ -114,10 +129,10 @@ class Local:
         self.host = "::1" if u.hostname == "::1" else "127.0.0.1"
         self.port, self.model, self.threshold = u.port, model, threshold
 
-    def predict(self, prompt):
-        payload = dict(model=self.model, temperature=0, stream=False, messages=messages(prompt),
+    def predict(self, prompt, catalog=TOOLS, *, raw=False):
+        payload = dict(model=self.model, temperature=0, stream=False, messages=messages(prompt, catalog),
                        response_format=dict(type="json_schema",
-                                            json_schema=dict(name="route", strict=True, schema=SCHEMA)))
+                                            json_schema=dict(name="route", strict=True, schema=schema(catalog))))
         conn = HTTPConnection(self.host, self.port, timeout=120)
         try:
             conn.request("POST", "/v1/chat/completions", json.dumps(payload),
@@ -127,7 +142,10 @@ class Local:
                 raise RuntimeError(f"Local model HTTP {response.status}. Check model and schema support.")
             try:
                 content = json.loads(response.read())["choices"][0]["message"]["content"]
-                result, confidence = decode(json.loads(content))
+                decoded = json.loads(content)
+                if raw:
+                    return proposal(decoded, catalog)
+                result, confidence = decode(decoded, catalog)
             except (ValueError, TypeError, KeyError, IndexError):
                 return ask(True), 0
             if WRITE.search(prompt) or AMBIGUOUS.search(prompt):

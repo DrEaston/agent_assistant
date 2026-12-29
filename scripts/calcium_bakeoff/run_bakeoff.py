@@ -8,15 +8,16 @@ Without torch only the two baselines run. Nothing here uploads or commits anythi
 """
 import argparse
 import csv
-import json
+from pathlib import Path
 import math
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import metrics  # noqa: E402
-import models  # noqa: E402
-import synthetic  # noqa: E402
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.calcium_bakeoff import metrics, models, synthetic, calibrate_eval
+from scripts.research_artifacts import clean_card, fingerprint, outside_git, write_json
 
 FRAME_SCHEMA_NOTE = "frame,<Method>_mse,..."
 REGION_HEADER = ["group", "method", "region", "y", "x", "correlation", "amplitude_ratio",
@@ -53,22 +54,27 @@ def _stack(frames):
 
 def tile_rois(raw, test, tile=16, n_active=150, n_silent=30):
     """For a real movie with no labels: the liveliest tiles are 'cells', the flattest are 'silent'."""
-    import numpy as np
-    arr = np.stack([raw[t] for t in test]).astype("float64")
+    arr = raw[test[0]:test[-1]+1]
     h, w = arr.shape[1:]
+    tile = min(tile, h // 2, w // 2)
+    if tile < 6:
+        raise ValueError("Recording is too small for background controls")
     scored = []
     for y in range(0, h - tile + 1, tile):
         for x in range(0, w - tile + 1, tile):
             tr = arr[:, y:y + tile, x:x + tile].mean(axis=(1, 2))
             scored.append((float(tr.std() / max(tr.mean(), 1e-9)), y, x))
     scored.sort(reverse=True)
-    pick = [("cells", s) for s in scored[:n_active]] + [("silent", s) for s in scored[-n_silent:]]
+    n_silent = min(n_silent, len(scored) // 2)
+    if not n_silent:
+        raise ValueError("Need space for separate candidate and background regions")
+    pick = [("cells", s) for s in scored[:-n_silent][:n_active]] + [("silent", s) for s in scored[-n_silent:]]
     return [{"id": i, "group": g, "y": y + tile // 2, "x": x + tile // 2,
              "box": (y, y + tile, x, x + tile), "active": g == "cells"}
             for i, (g, (_, y, x)) in enumerate(pick)]
 
 
-def build_exports(raw, preds, test, rois, truth=None):
+def build_exports(raw, preds, test, rois, truth=None, calibration=None):
     """Return (frame_rows, region_rows, scorecard) for the methods in `preds` ({name: {t: frame}})."""
     names = list(preds)
     frame_rows = [[t] + [round(metrics.mse(preds[n][t], raw[t]), 6) for n in names] for t in test]
@@ -77,14 +83,20 @@ def build_exports(raw, preds, test, rois, truth=None):
     region_rows, per = [], {n: {"rows": [], "silent_m": [], "silent_w": []} for n in names}
     for roi in rois:
         box = roi["box"]
-        wt = roi_series(raw_by_t, test, box)
-        rt = roi_series(ref_by_t, test, box)
-        raw_active = metrics.region_metrics(wt, rt, wt)["active"]
+        uid = roi["id"]
+        wt = calibration["Raw"][1][uid] if calibration else roi_series(raw_by_t, test, box)
+        rt = (calibration.get("Truth", calibration["Raw"])[1][uid] if calibration
+              else roi_series(ref_by_t, test, box))
         base = metrics.region_metrics(wt, rt, wt)
+        if calibration:
+            base["active"] = calibration["Raw"][0][uid]
+        raw_active = base["active"]
         rows = [("Raw", base, 0)]
         for n in names:
-            mt = roi_series(preds[n], test, box)
+            mt = calibration[n][1][uid] if calibration else roi_series(preds[n], test, box)
             rm = metrics.region_metrics(mt, rt, wt)
+            if calibration:
+                rm["active"] = calibration[n][0][uid]
             rows.append((n, rm, int(rm["active"] != raw_active)))
             if roi["group"] == "silent":
                 per[n]["silent_m"].append(mt)
@@ -130,8 +142,7 @@ def write_exports(out, names, frame_rows, region_rows, card):
         w = csv.writer(f)
         w.writerow(REGION_HEADER)
         w.writerows(region_rows)
-    with open(os.path.join(out, "scorecard.json"), "w", encoding="utf-8") as f:
-        json.dump(card, f, indent=2)
+    write_json(Path(out) / "scorecard.json", clean_card(card))
 
 
 def format_scorecard(card):
@@ -139,21 +150,20 @@ def format_scorecard(card):
             "trace_correlation", "spike_correlation", "false_activity_rate"]
     lines = ["method".ljust(10) + "".join(c[:14].rjust(16) for c in cols)]
     for n, row in card.items():
-        lines.append(n.ljust(10) + "".join(("-" if row[c] is None else f"{row[c]:.3f}").rjust(16) for c in cols))
+        lines.append(n.ljust(10) + "".join(("-" if row.get(c) is None else f"{row[c]:.3f}").rjust(16) for c in cols))
     lines.append("Lower MSE does not establish a biological improvement; read the other columns.")
     return "\n".join(lines)
 
 
 def load_movie(path):
     import numpy as np
-    if path.lower().endswith(".npy"):
+    if str(path).lower().endswith(".npy"):
         return np.load(path, mmap_mode="r")
     import tifffile  # optional, only for .tif
     return tifffile.imread(path)
 
 
-def train_and_predict(kind, frames, train, test, k, args):
-    """Train one model on the train block and return {t: predicted frame}. Needs torch and numpy."""
+def fit(kind, frames, train, k, args, out, identity):
     import numpy as np
     import torch
     device = torch.device(args.device)
@@ -162,92 +172,199 @@ def train_and_predict(kind, frames, train, test, k, args):
         torch.cuda.set_per_process_memory_fraction(min(1.0, args.max_vram_gb / total))
     torch.manual_seed(args.seed)
     scale = float(np.percentile(np.stack([frames[t] for t in train[::max(1, len(train) // 50)]]), 99.5)) or 1.0
-    net = (models.BlindSpot3DUNet(k) if kind == "SUPPORT" else models.ConvAttnDenoiser(k)).to(device)
+    net = {"SUPPORT": models.BlindSpot3DUNet, "ConvAttn": models.ConvAttnDenoiser,
+           "DenoiseUNet": models.DenoiseUNet}[kind](k).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr)
     h, w = frames[0].shape
     ps = min(args.patch, h, w)
-    rng = np.random.default_rng(args.seed)
+    ps -= ps % 2
+    checkpoint = out / (kind + ".pt")
+    start = 0
+    if args.resume and checkpoint.exists():
+        saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        if saved["identity"] != identity or saved["epoch"] > args.epochs:
+            raise ValueError("Checkpoint belongs to a different experiment")
+        net.load_state_dict(saved["model"])
+        opt.load_state_dict(saved["optimizer"])
+        start = saved["epoch"]
+        del saved
 
-    def window(t, y=0, x=0, size=None):
+    def window(frames, t, y=0, x=0, size=None):
         idx = models.window_indices(t, k, len(frames))
         sl = (slice(y, y + size), slice(x, x + size)) if size else (slice(None), slice(None))
         arr = np.stack([frames[i][sl] for i in idx]).astype("float32") / scale
         return torch.from_numpy(arr)[None, None].to(device)
 
-    for epoch in range(args.epochs):
+    for epoch in range(start, args.epochs):
+        torch.manual_seed(args.seed + epoch)
+        rng = np.random.default_rng(args.seed + epoch)
         order = rng.permutation(train)
         total_loss = 0.0
         for t in order:
             y, x = int(rng.integers(0, h - ps + 1)), int(rng.integers(0, w - ps + 1))
-            inp = window(int(t), y, x, ps)
+            inp = window(frames, int(t), y, x, ps)
             target = torch.from_numpy(frames[int(t)][y:y + ps, x:x + ps].astype("float32") / scale)[None, None].to(device)
             prev = torch.from_numpy(frames[int(t) - 1][y:y + ps, x:x + ps].astype("float32") / scale)[None, None].to(device)
-            if kind == "SUPPORT":
-                mask = models.spatial_blind_mask(target.shape, 0.05, device)
-                pred = net(inp * (1 - mask))  # hidden pixels are scored, never seen
-                loss = models.hybrid_loss(pred, target, prev, 0.0, mask)
-            else:
-                pred = net(inp)
-                loss = models.hybrid_loss(pred, target, prev, args.temporal_weight)
+            mask = models.spatial_blind_mask(target.shape, .05, device) if kind == "SUPPORT" else None
+            pred = net(inp if mask is None else inp * (1 - mask))
+            objective = args.loss or ("l1" if kind == "SUPPORT" else "jump_l1")
+            loss = models.objective(objective, pred, target, prev, scale, args.temporal_weight, mask)
+            if not torch.isfinite(loss):
+                raise ValueError("Non-finite training loss")
             opt.zero_grad()
             loss.backward()
             opt.step()
-            total_loss += float(loss)
+            total_loss += loss.item()
         print(f"{kind} epoch {epoch + 1}/{args.epochs} loss {total_loss / len(order):.5f}", flush=True)
+        tmp = checkpoint.with_suffix(".tmp")
+        torch.save(dict(identity=identity, epoch=epoch+1, model=net.state_dict(),
+                        optimizer=opt.state_dict()), tmp)
+        tmp.replace(checkpoint)
     net.eval()
-    out = {}
-    with torch.no_grad():
+
+    @torch.no_grad()
+    def predict(movie, test):
+        result = {}
+        h, w = movie.shape[1:]
         for t in test:
-            out[t] = net(window(t)).squeeze().cpu().numpy() * scale
-    return out
+            x = window(movie, t)
+            padded = torch.nn.functional.pad(x, (0, w % 2, 0, h % 2))
+            result[t] = net(padded)[0, 0, :h, :w].cpu().numpy() * scale
+        return result
+    return predict
+
+
+LOSSES = ("mse", "l1", "jump_l1", "anscombe_l1")
+METHODS = ("SUPPORT", "ConvAttn", "DenoiseUNet")
+
+
+def configurations(preset, k, loss):
+    if preset == "context_sweep":
+        return [(n, loss) for n in (2, 4, 8, 16)]
+    if preset == "loss_sweep":
+        return [(k, name) for name in LOSSES]
+    return [(k, loss)]
+
+
+def evaluate(frames, test, nets, rois, truth, out, args):
+    # Keep just one copy per method. The CSV views share these arrays.
+    movies = {"Raw": frames[test[0]:test[-1]+1]}
+    preds = {}
+    for name in (*BASELINES, *nets):
+        if name in BASELINES:
+            rows = [BASELINES[name](frames, t, 2) for t in test]
+        else:
+            rows = list(nets[name](frames, test).values())
+        movies[name] = _stack(rows) if hasattr(rows[0], "shape") else rows
+        preds[name] = dict(zip(test, movies[name]))
+        del rows
+    if truth is not None:
+        movies["Truth"] = truth[test[0]:test[-1]+1]
+    stats, selected = calibrate_eval.sweep(movies, rois, out, args.alpha,
+                                            truth is not None, args.radius)
+    names, errors, regions, card = build_exports(frames, preds, test, rois, truth, selected)
+    for name in ["Raw", *names]:
+        card.setdefault(name, {}).update(stats[name])
+    write_exports(out, names, errors, regions, card)
+    print(format_scorecard(card))
+    return clean_card(card)
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    src = p.add_mutually_exclusive_group(required=True)
+    src = p.add_mutually_exclusive_group()
     src.add_argument("--movie", help="a .npy (frames, y, x) or .tif recording")
     src.add_argument("--synthetic", action="store_true", help="use the built-in movie with known ground truth")
     p.add_argument("--device", default="cpu", choices=["cpu", "cuda"])
     p.add_argument("--epochs", type=int, default=5)
     p.add_argument("--max-vram-gb", type=float, default=20.0, help="safety cap for GPU memory")
-    p.add_argument("--window", type=int, default=2, help="k: neighbour frames on each side")
+    p.add_argument("--window", "--context-k", type=int, default=2, help="k: neighbour frames on each side")
     p.add_argument("--patch", type=int, default=64)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--temporal-weight", type=float, default=1.0)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--out", default="bakeoff_out")
-    p.add_argument("--methods", default="SUPPORT,ConvAttn", help="comma list; '' for baselines only")
+    p.add_argument("--out", default=Path.home() / "bakeoff_out")
+    p.add_argument("--methods", help="comma list or empty for baselines only")
+    p.add_argument("--preset", choices=("single", "context_sweep", "loss_sweep"), default="single")
+    p.add_argument("--iteration", type=int, choices=range(1, 5))
+    p.add_argument("--loss", choices=LOSSES)
+    p.add_argument("--resume", action="store_true")
+    p.add_argument("--movies-dir", type=Path)
+    p.add_argument("--alpha", type=float, default=.7)
+    p.add_argument("--radius", type=int, choices=calibrate_eval.RADII, default=3)
     args = p.parse_args(argv)
     if args.device == "cuda" and not (models.TORCH_AVAILABLE and models.torch.cuda.is_available()):
         p.error("--device cuda needs a CUDA build of PyTorch")
-    k = args.window
+    if (min(args.window, args.epochs) < 1 or args.patch < 2 or not 0 < args.max_vram_gb <= 20
+            or not 0 <= args.alpha <= 1):
+        p.error("Check window, epochs, patch, VRAM (up to 20 GiB) and alpha (0 to 1)")
+    wanted = METHODS if args.preset == "loss_sweep" else METHODS[:2]
+    if args.methods is not None:
+        wanted = [name for name in args.methods.split(",") if name]
+    if set(wanted) - set(METHODS):
+        p.error("Unknown method")
+    if wanted and not models.TORCH_AVAILABLE:
+        print("torch not found: running the baselines only", file=sys.stderr)
+        wanted = []
+    extra = []
     truth = None
     if args.synthetic:
         data = synthetic.make_movie(seed=args.seed)
         frames, truth, rois = data["raw"], data["clean"], data["rois"]
+        if wanted or args.movies_dir:
+            import numpy as np
+            frames = np.asarray(frames, dtype="float32")
+        source = "synthetic"
     else:
-        frames = load_movie(args.movie)
-    train, test = split_blocks(len(frames), k)
-    preds = run_baselines(frames, test, k)
-    wanted = [m for m in args.methods.split(",") if m]
-    if wanted and not models.TORCH_AVAILABLE:
-        print("torch not found: running the baselines only", file=sys.stderr)
-        wanted = []
-    if wanted and args.synthetic:
-        import numpy as np
-        frames_np = np.array(frames, dtype="float32")
-    else:
-        frames_np = frames
-    for kind in wanted:
-        preds[kind] = train_and_predict(kind, frames_np, train, test, k, args)
+        args.movie = args.movie or os.getenv("DIETER_CALCIUM_P4_MOVIE")
+        args.movies_dir = args.movies_dir or os.getenv("DIETER_CALCIUM_MOVIES_DIR")
+        if not args.movie and not args.movies_dir:
+            p.error("Supply --synthetic, --movie or --movies-dir")
+    if args.movies_dir:
+        extra = sorted(path.resolve() for path in Path(args.movies_dir).iterdir()
+                       if path.suffix.lower() in (".npy", ".tif", ".tiff") and path.is_file())
+        if not extra:
+            p.error("No recordings in movies-dir")
     if not args.synthetic:
-        rois = tile_rois(frames, test)
-    names, frame_rows, region_rows, card = build_exports(frames_np if wanted else frames, preds, test, rois, truth)
-    write_exports(args.out, names, frame_rows, region_rows, card)
-    print(format_scorecard(card))
-    print(f"\nWrote frame_errors.csv, region_details.csv and scorecard.json to {args.out}")
-    print("Open scripts/calcium_review/index.html and choose the two CSV files.")
-    return card
+        path = Path(args.movie).resolve() if args.movie else extra[0]
+        extra = [x for x in extra if x != path]
+        frames = load_movie(path)
+        source = (path, path.stat().st_size, path.stat().st_mtime_ns)
+    out = outside_git(args.out)
+    configs = configurations(args.preset, args.window, args.loss)
+    gap = max(2, max(k for k, _ in configs))
+    train, test = split_blocks(len(frames), gap)
+    if not args.synthetic:
+        rois = tile_rois(frames, train)
+    summary = {}
+    if args.iteration and len(configs) == 1:
+        p.error("--iteration needs a sweep")
+    for index, (k, loss) in enumerate(configs, 1):
+        if args.iteration and index != args.iteration:
+            continue
+        args.loss = loss
+        label = f"k{k}-{loss or 'default'}"
+        folder = out if len(configs) == 1 else out / label
+        folder.mkdir(exist_ok=True)
+        identity = fingerprint([source, k, gap, loss, args.seed, args.lr, args.patch, args.temporal_weight])
+        nets = {name: fit(name, frames, train, k, args, folder, identity) for name in wanted}
+        cards = [evaluate(frames, test, nets, rois, truth, folder, args)]
+        for i, other in enumerate(extra, 1):
+            movie = load_movie(other)
+            before, after = split_blocks(len(movie), gap)
+            cards.append(evaluate(movie, after, nets, tile_rois(movie, before), None,
+                                  folder / f"recording-{i}", args))
+            del movie
+        del nets
+        if len(configs) == 1 and not extra:
+            return cards[0]
+        for name in wanted or BASELINES:
+            summary[f"{label}-{name}"] = {
+                key: metrics.mean_of([c[name].get(key) for c in cards])
+                for key in cards[0][name]}
+    summary = clean_card(summary)
+    write_json(out / "scorecard.json", summary)
+    return summary
 
 
 if __name__ == "__main__":

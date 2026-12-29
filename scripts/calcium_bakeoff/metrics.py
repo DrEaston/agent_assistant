@@ -112,3 +112,58 @@ def false_activity_rate(method_traces, raw_traces, sigmas=4.0):
 def mean_of(values):
     v = [x for x in values if x is not None and math.isfinite(x)]
     return sum(v) / len(v) if v else None
+
+def quiet_sigma(trace):
+    """Use differences of adjacent lower-quantile samples to limit event bias."""
+    q = percentile(trace, .65)
+    diffs = [b - a for a, b in zip(trace, trace[1:]) if max(a, b) <= q]
+    return max(robust_sigma(diffs) / math.sqrt(2), robust_sigma([x for x in trace if x <= q]), 1e-9)
+
+
+def sustained_score(trace):
+    """Largest three-frame mean excursion in units of quiet noise."""
+    base = percentile(trace, .5)
+    return max(0., max((sum(t) / 3 - base for t in zip(trace, trace[1:], trace[2:])),
+                       default=0.) / quiet_sigma(trace))
+
+
+def annulus_traces(movie, y, x, radius, alpha=.7, shifts=4, exclude=()):
+    """Return the corrected trace and nulls with independent circular pixel shifts."""
+    n, h, w = len(movie), len(movie[0]), len(movie[0][0])
+    outer = radius + 5
+    disk, ring = [], []
+    for i in range(max(0, y - outer), min(h, y + outer + 1)):
+        for j in range(max(0, x - outer), min(w, x + outer + 1)):
+            d = (i - y)**2 + (j - x)**2
+            if (i, j) in exclude:
+                continue
+            if d <= radius**2:
+                disk.append((i, j))
+            elif (radius + 2)**2 <= d <= outer**2:
+                ring.append((i, j))
+    if not disk or not ring:
+        raise ValueError("Region needs both signal and surrounding background pixels")
+
+    def means(points):
+        import random
+        rng = random.Random(42)
+        if hasattr(movie, "shape"):
+            import numpy as np
+            yy, xx = zip(*points)
+            pixels = movie[:, yy, xx].astype("float64")
+            yield pixels.mean(axis=1)
+            for _ in range(shifts):
+                offsets = [rng.randrange(n) for _ in points]
+                yield pixels[(np.arange(n)[:, None] + offsets) % n, np.arange(len(points))].mean(axis=1)
+        else:
+            pixels = [[float(f[i][j]) for f in movie] for i, j in points]
+            yield [sum(row) / len(points) for row in zip(*pixels)]
+            for _ in range(shifts):
+                shifted = []
+                for pixel in pixels:
+                    k = rng.randrange(n)
+                    shifted.append(pixel[k:] + pixel[:k])
+                yield [sum(row) / len(points) for row in zip(*shifted)]
+
+    return [[float(a - alpha * b) for a, b in zip(inner, bg)]
+            for inner, bg in zip(means(disk), means(ring))]

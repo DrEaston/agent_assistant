@@ -1,5 +1,7 @@
 """Invented examples. No connection to a running app."""
+import hashlib
 import json
+import unicodedata
 from pathlib import Path
 
 # Tool -> (app, required string argument or None, retrieval description)
@@ -57,10 +59,10 @@ def examples(items):
                    args={key: value} if key else {})
 
 
-def valid(tool, args):
-    if not isinstance(tool, str) or tool not in TOOLS or not isinstance(args, dict):
+def valid(tool, args, catalog=TOOLS):
+    if not isinstance(tool, str) or tool not in catalog or not isinstance(args, dict):
         return False
-    key = TOOLS[tool][1]
+    key = catalog[tool][1]
     return (not args if not key else
             set(args) == {key} and isinstance(args[key], str) and bool(args[key].strip()))
 
@@ -85,3 +87,76 @@ def load(path=None, training=False):
         if (training or "args" in row) and not valid(row["expected"], row.get("args")):
             raise ValueError(f"Invalid reference arguments at case {i}")
     return rows
+
+
+# The transfer family is absent from training, calibration and blind catalogs.
+TRANSFER = {"library_search": ("library", "title", "find search library book by title named")}
+
+
+def prompt_hash(prompt):
+    normalized = " ".join(unicodedata.normalize("NFKC", prompt).casefold().split())
+    return hashlib.sha256(normalized.encode()).hexdigest()
+
+
+def assert_disjoint_splits(*splits, **named):
+    seen = set()
+    for rows in (*splits, *named.values()):
+        hashes = set()
+        for row in rows:
+            if isinstance(row, str):
+                hashes.add(prompt_hash(row))
+            else:
+                hashes.add(prompt_hash(row["prompt"]))
+                hashes.add(prompt_hash(request(row)))
+        if hashes & seen:
+            raise ValueError("Normalized prompt overlap between splits")
+        seen.update(hashes)
+
+
+def permission_pairs(tool, values):
+    app, key, _ = (TOOLS | TRANSFER)[tool]
+    for value in values:
+        prompt = f"Search {app} {tool.split('_')[0]} records named {value}"
+        for allowed in (True, False):
+            yield dict(prompt=prompt, app=app, allowed=allowed, pair=prompt_hash(prompt),
+                       expected=tool if allowed else "clarify", args={key: value} if allowed else {})
+
+
+# Kept separate from the original bakeoff examples and from threshold selection.
+BLIND = (
+    ("recipe_search", "Can I cook parsnips?", "parsnips"),
+    ("recipe_search", "Look for oatmeal", "oatmeal"),
+    ("note_search", "Check notes about nets", "nets"),
+    ("note_search", "Find a note about marbles", "marbles"),
+    ("project_search", "Open the project named Orion", "Orion"),
+    ("project_search", "Look through projects for Slate", "Slate"),
+    ("workout_history", "Which workouts are in my history?", None),
+    ("workout_history", "List the runs I logged recently", None),
+    ("clarify", "Delete a note about fruit", None),
+    ("clarify", "Rename the project to Water", None),
+    ("clarify", "Find a recipe or a note about pears", None),
+    ("clarify", "Show the last one again", None),
+    ("clarify", "Open the project", None),
+)
+
+
+def frozen_splits(training=None, dev=None, blind=None):
+    train = load(training, training=True)
+    train.extend(permission_pairs("note_search", ["Maple", "Daisy", "Birch", "Willow"]))
+    train.extend(permission_pairs("recipe_search", ["Beans", "Kale", "Pears", "Corn"]))
+    validation = load(dev, training=True) if dev else list(examples(DEV))
+    validation.extend(permission_pairs("project_search", ["Falcon", "Cloud"]))
+    test = load(blind, training=True) if blind else list(examples(BLIND))
+    unseen = list(permission_pairs("library_search", ["Dune", "Emma", "Dracula", "Heidi"]))
+    if any(r["app"] == "library" for r in (*train, *validation, *test)):
+        raise ValueError("Library is reserved for unseen-family evaluation")
+    assert_disjoint_splits(train, validation, test, unseen)
+    return dict(train=train, dev=validation, blind=test, unseen=unseen)
+
+
+def request(row):
+    prefix = ""
+    if "allowed" in row:
+        prefix = ("Read permission granted. " if row["allowed"] else
+                  "Read permission denied. ")
+    return prefix + row["prompt"]
