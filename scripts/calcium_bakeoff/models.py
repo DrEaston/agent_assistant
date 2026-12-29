@@ -1,0 +1,129 @@
+"""Denoisers for the bake-off. Torch is optional: importing this file never needs it.
+
+Every method predicts frame t from its neighbours only, never from frame t itself.
+"""
+try:  # CI and the stdlib tests run without torch
+    import torch
+    from torch import nn
+    TORCH_AVAILABLE = True
+except ImportError:  # pragma: no cover - exercised by the CPU-only CI
+    torch = nn = None
+    TORCH_AVAILABLE = False
+
+
+def window_indices(t, k, total):
+    """The 2k neighbour frames [t-k..t-1, t+1..t+k]. Never contains t; t must be an interior frame."""
+    if not k <= t < total - k:
+        raise ValueError(f"frame {t} needs {k} frames on each side; use interior frames only")
+    idx = list(range(t - k, t)) + list(range(t + 1, t + k + 1))
+    assert_no_center(idx, t)
+    return idx
+
+
+def assert_no_center(indices, t):
+    """Anti-leakage check run on every window."""
+    if t in indices:
+        raise AssertionError(f"center frame {t} leaked into its own input window")
+
+
+def interior_frames(total, k):
+    return list(range(k, total - k))
+
+
+def temporal_mean(frames, t, k=2):
+    """Baseline: mean of the 2k neighbours (k=2 gives the 4-frame window)."""
+    idx = window_indices(t, k, len(frames))
+    return _combine([frames[i] for i in idx], "mean")
+
+
+def temporal_median(frames, t, k=2):
+    idx = window_indices(t, k, len(frames))
+    return _combine([frames[i] for i in idx], "median")
+
+
+def _combine(stack, how):
+    if hasattr(stack[0], "shape"):
+        import numpy as np
+        return (np.mean if how == "mean" else np.median)(np.stack(stack), axis=0)
+    out = []
+    for ys in zip(*stack):
+        row = []
+        for vals in zip(*ys):
+            s = sorted(vals)
+            row.append(sum(s) / len(s) if how == "mean" else
+                       (s[len(s) // 2] if len(s) % 2 else (s[len(s) // 2 - 1] + s[len(s) // 2]) / 2))
+        out.append(row)
+    return out
+
+
+if TORCH_AVAILABLE:
+    def _block3d(i, o):
+        return nn.Sequential(nn.Conv3d(i, o, 3, padding=1), nn.GELU(), nn.Conv3d(o, o, 3, padding=1), nn.GELU())
+
+    class BlindSpot3DUNet(nn.Module):
+        """Choice A (SUPPORT / DeepCAD-RT style): 3D U-Net over the 2k neighbour frames.
+
+        Input (B, 1, 2k, H, W) holds only neighbours; the centre frame is excluded by construction.
+        The time axis is collapsed at the end to give the (B, 1, H, W) estimate of frame t.
+        """
+
+        def __init__(self, k=2, base=16):
+            super().__init__()
+            self.k = k
+            self.enc1, self.enc2 = _block3d(1, base), _block3d(base, base * 2)
+            self.pool = nn.MaxPool3d((1, 2, 2))
+            self.up = nn.Upsample(scale_factor=(1, 2, 2), mode="trilinear", align_corners=False)
+            self.dec = _block3d(base * 3, base)
+            self.collapse = nn.Conv3d(base, 1, (2 * k, 1, 1))
+
+        def forward(self, window):
+            if window.shape[2] != 2 * self.k:
+                raise AssertionError("window must hold exactly the 2k neighbour frames (no centre frame)")
+            e1 = self.enc1(window)
+            e2 = self.enc2(self.pool(e1))
+            d = self.dec(torch.cat([e1, self.up(e2)], dim=1))
+            return self.collapse(d).squeeze(2)
+
+    def spatial_blind_mask(shape, fraction=0.05, device="cpu", generator=None):
+        """1 where a pixel is hidden from the input and scored in the loss (Noise2Self style)."""
+        return (torch.rand(shape, device=device, generator=generator) < fraction).float()
+
+    class ConvAttnDenoiser(nn.Module):
+        """Choice B (SRDTrans inspired): 2D spatial encoder, temporal self-attention, spatial decoder."""
+
+        def __init__(self, k=2, base=16, heads=4):
+            super().__init__()
+            self.k = k
+            self.enc = nn.Sequential(nn.Conv2d(1, base, 3, padding=1), nn.GELU(),
+                                     nn.Conv2d(base, base * 2, 3, padding=1, stride=2), nn.GELU())
+            self.pos = nn.Parameter(torch.zeros(2 * k, base * 2))
+            self.attn = nn.MultiheadAttention(base * 2, heads, batch_first=True)
+            self.norm = nn.LayerNorm(base * 2)
+            self.dec = nn.Sequential(nn.Upsample(scale_factor=2, mode="bilinear", align_corners=False),
+                                     nn.Conv2d(base * 2, base, 3, padding=1), nn.GELU(),
+                                     nn.Conv2d(base, 1, 3, padding=1))
+
+        def forward(self, window):
+            b, _, t, h, w = window.shape
+            if t != 2 * self.k:
+                raise AssertionError("window must hold exactly the 2k neighbour frames (no centre frame)")
+            f = self.enc(window.transpose(1, 2).reshape(b * t, 1, h, w))
+            c, hh, ww = f.shape[1:]
+            f = f.reshape(b, t, c, hh * ww).permute(0, 3, 1, 2).reshape(b * hh * ww, t, c) + self.pos
+            f = self.norm(f + self.attn(f, f, f, need_weights=False)[0]).mean(dim=1)
+            f = f.reshape(b, hh, ww, c).permute(0, 3, 1, 2)
+            return self.dec(f)
+
+    def hybrid_loss(pred, target, prev, weight=1.0, mask=None):
+        """L1 plus a temporal-change term so fast population waves are not smoothed away.
+
+        Pixels whose true value jumped from the previous frame count more (weight is detached),
+        so a model that blurs a sudden wave pays more than one that blurs a quiet stretch.
+        """
+        change = (target - prev).abs().detach()
+        scale = change.mean().clamp(min=1e-6)
+        w = 1.0 + weight * change / scale
+        err = (pred - target).abs() * w
+        if mask is not None:
+            return (err * mask).sum() / mask.sum().clamp(min=1)
+        return err.mean()
