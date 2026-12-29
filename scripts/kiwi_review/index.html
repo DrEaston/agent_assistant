@@ -22,6 +22,9 @@ td,th {padding:.8rem .4rem; border-bottom:1px solid #e4ebe5; vertical-align:top;
 .scroll {overflow:auto}
 table {min-width:560px}
 th:first-child {width:29%}
+#review th {min-width:6rem}
+#review th:first-child {min-width:10rem; width:18%}
+#review td:not(:first-child) {white-space:nowrap}
 #notice,.miss {color:#973b16}
 .hit {color:#126449}
 #notice {white-space:pre-line}
@@ -31,6 +34,41 @@ input[type=checkbox] {accent-color:#17624a; width:18px; height:18px; vertical-al
 <main>
 <header><div><small>KIWI &nbsp; / &nbsp; OFFLINE EVALUATION</small>
 <h1>Compare tool routers</h1></div><button id="demo">Try synthetic demo</button></header>
+<section>
+<h2>When does a second opinion help?</h2>
+<p>Open aggregate review scorecards from the offline replay. Each run stays separate in this tab.</p>
+<label>Review scorecards<input type="file" multiple accept=".json" id="cards"></label>
+<p role="alert" id="cardError"></p>
+<div id="review" hidden>
+<div class="filters">
+<label>Run<select id="run"></select></label>
+<label>Group<select id="group"></select></label>
+<label>Score<select id="metric"><option value="exact">Tool + typed arguments</option>
+<option value="route">Route only</option><option value="answer">Final answer · exact</option></select></label>
+<label>Second opinion<select id="reviewer"></select></label>
+</div>
+<p id="coverage"></p>
+<div class="scroll"><table>
+<thead><tr><th>Model and version</th><th>Missing</th><th>Correct</th><th>vs Hybrid</th><th>Errors</th><th>Unwanted reads / writes</th><th>Mean ms</th><th>Total USD</th></tr></thead>
+<tbody id="direct"></tbody></table></div>
+<h3>Kiwi Hybrid with review</h3>
+<p>Frontier-v1 sends requests when the 8B model defers or flags a suspect argument.
+Budgeted rules rank all Hybrid responses before checking which models answered.</p>
+<p><small>Requested covers all Hybrid responses. Reviewed and local shares use the matched set.
+Changes are percentage points versus Hybrid alone. A dash means no reference or incomplete measurements.</small></p>
+<div class="scroll"><table>
+<thead><tr><th>Rule</th><th>Requested</th><th>Reviewed</th><th>Local</th><th>Correct</th><th>Change</th>
+<th>Fixed</th><th>New errors</th><th>Still wrong</th><th>Correct sent</th><th>Errors left</th>
+<th>Errors never sent</th><th>Unwanted reads / writes</th><th>Mean ms</th><th>Total USD</th></tr></thead>
+<tbody id="rules"></tbody></table></div>
+<details><summary>Clarifications, unsupported requests and permission checks</summary>
+<p>These are model decisions. Only sending a request to a second model counts as review.</p>
+<div class="scroll"><table><thead><tr><th>Model or rule</th><th>Clarify</th><th>Unsupported</th>
+<th>Check permission</th><th>No tool</th></tr></thead><tbody id="stops"></tbody></table></div>
+</details>
+</div>
+</section>
+<h2>Compare two prediction files</h2>
 <p>Choose two prediction files. Everything stays in this tab until you export.</p>
 <section>
 <div class="controls">
@@ -72,6 +110,27 @@ input[type=checkbox] {accent-color:#17624a; width:18px; height:18px; vertical-al
 "use strict";
 function nameOK(value) {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+function reviewRows(group, reviewer, metric) {
+  const rate = (x, n) => n ? (100*x/n).toFixed(1) + "% (" + x + "/" + n + ")" : "–";
+  const policies = group.policies.filter(r => r.model === reviewer);
+  const rows = {direct:[], rules:[], stops:[]};
+  for (const r of [...group.models, ...policies]) {
+    const score = r[metric];
+    const title = r.policy || ({hybrid:"Kiwi Hybrid", kiwi:"Kiwi alone", frontier:"Frontier"}[r.role] + " · " + r.model);
+    const change = score.n ? (score.delta_pp > 0 ? "+" : "") + score.delta_pp.toFixed(1) + " pp" : "–";
+    const accuracy = [rate(score.correct, score.n), change];
+    const tail = [score.n ? score.remaining : "–", r.unwanted_reads + " / " + r.unwanted_writes,
+      r.ms == null ? "–" : r.ms.toFixed(1), r.usd == null ? "–" : r.usd.toPrecision(4)];
+    if (r.policy) {
+      const counts = [score.caught, score.introduced, score.missed, score.unnecessary, score.remaining, score.unsent_errors];
+      rows.rules.push([title, rate(r.requested, r.available), rate(r.reviewed, group.matched),
+        rate(group.matched-r.reviewed, group.matched), ...accuracy, ...counts.map(n => score.n ? n : "–"), ...tail.slice(1)]);
+    } else rows.direct.push([title, r.missing, ...accuracy, ...tail]);
+    rows.stops.push([title, r.clarify, r.unsupported, r.permission, r.no_tool]);
+  }
+  return rows;
 }
 
 function indexFile(file, side) {
@@ -146,6 +205,61 @@ const $ = id => document.getElementById(id);
 const selected = new Set();
 let pairs = [], page = 0, revision = 0, metadata;
 const size = 50;
+
+let cards = [], cardRevision = 0;
+function choices(id, values) {
+  $(id).replaceChildren(...values.map(value => new Option(value, value)));
+}
+
+function drawCard() {
+  const card = cards[$("run").selectedIndex];
+  const group = card.groups[$("group").value];
+  const tables = reviewRows(group, $("reviewer").value, $("metric").value);
+  $("coverage").textContent = group.matched + " of " + group.total + " requests answered by every model · " +
+    card.cohort + " · " + card.versions.grading + " · Policy " + card.policy_id.slice(0, 10);
+  for (const [id, data] of Object.entries(tables)) {
+    $(id).replaceChildren();
+    for (const fields of data) {
+      const row = $(id).insertRow();
+      for (const value of fields) cell(row, value);
+    }
+  }
+}
+
+function selectRun() {
+  const card = cards[$("run").selectedIndex];
+  choices("group", Object.keys(card.groups));
+  choices("reviewer", card.groups["All requests"].models.filter(m => m.role === "frontier").map(m => m.model));
+  drawCard();
+}
+
+$("cards").onchange = async () => {
+  const revision = ++cardRevision;
+  $("review").hidden = true;
+  $("cardError").textContent = "";
+  const files = [...$("cards").files];
+  if (!files.length) return;
+  try {
+    const runs = await Promise.all(files.map(async file => JSON.parse(await file.text())));
+    if (revision !== cardRevision) return;
+    for (const card of runs) {
+      if (card.format !== "kiwi-review-v1" || !["synthetic", "real"].includes(card.cohort) ||
+          card.versions.cohort !== card.cohort) throw Error();
+      for (const group of Object.values(card.groups)) {
+        for (const metric of ["route", "exact", "answer"])
+          reviewRows(group, group.policies[0].model, metric);
+      }
+    }
+    cards = runs;
+    choices("run", cards.map(c => c.cohort + " · " + c.inputs.slice(0, 10)));
+    selectRun();
+    $("review").hidden = false;
+  } catch {
+    if (revision === cardRevision) $("cardError").textContent = "Choose aggregate Kiwi review scorecards.";
+  }
+};
+$("run").onchange = selectRun;
+for (const id of ["group", "reviewer", "metric"]) $(id).onchange = drawCard;
 
 function cell(row, text) {
   const td = row.insertCell();

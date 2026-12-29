@@ -19,6 +19,7 @@
 {% for f in families %}
 {% call ui.section(f.title) %}
 <p class="small muted">{{ f.about }}</p>
+{% if f.id == "ask" %}<p><a href="/lab/compare/kiwi">Compare Kiwi and frontier review scorecards</a> <span class="small muted">Opens files locally in your browser.</span></p>{% endif %}
 <div class="card-grid">
 {% for label, what, models in f.choices %}
 {% set run = lab.models[models[0]] %}
