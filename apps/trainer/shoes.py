@@ -214,9 +214,35 @@ class ShoeStore:
         return row
 
     def workout_id(self, external_id):
-        row = self._conn().execute("SELECT id FROM trainer_imported_workouts WHERE source IN ('strava', 'coros') AND external_id = ? "
-                                   "AND user_id = ?", (str(external_id), self._user())).fetchone()
+        row = self._conn().execute(
+            "SELECT id FROM trainer_imported_workouts WHERE user_id=? AND COALESCE(strava_deleted_at,'')='' "
+            "AND (external_id=? OR (source='coros' AND strava_external_id=? AND strava_external_id!=''))",
+            (self._user(), str(external_id), str(external_id))).fetchone()
         return row["id"] if row else None
+
+    def find_run(self, day=None, time=None, latest=False):
+        """Only choose a single run. Two runs on the same day need a time or run id."""
+        if not latest:
+            try:
+                day = date.fromisoformat(str(day)).isoformat()
+            except ValueError:
+                raise Invalid("Give the local run date or its run ID.") from None
+        rows = self._conn().execute(
+            f"""SELECT w.id, w.started_at_local, w.started_at FROM trainer_imported_workouts w
+                WHERE user_id=? AND COALESCE(strava_deleted_at,'')=''
+                  AND lower(activity_type) IN ({",".join("?" * len(RUN_TYPES))})
+                  AND NOT EXISTS (SELECT 1 FROM tr_run_shoe_choices c
+                                  WHERE c.user_id=w.user_id AND c.workout_id=w.id AND c.copy_of IS NOT NULL)
+                  AND (? OR substr(started_at,1,10) BETWEEN date(?, '-1 day') AND date(?, '+1 day'))""",
+            (self._user(), *RUN_TYPES, latest, day, day))
+        matches = [(start, row["id"]) for row in rows if (start := _start(row))
+                   and (latest or start[:10] == day) and (not time or start[11:16] == time)]
+        if latest and matches:
+            last = max(matches)[0]
+            matches = [m for m in matches if m[0] == last]
+        if len(matches) != 1:
+            raise Invalid("No matching run." if not matches else "Which run? Give its local start time or run ID.")
+        return matches[0][1]
 
     def waiting(self, limit=3, today=None):
         """Recent runs not checked in yet (no shoes, no feel or note saved, not skipped), newest first."""
@@ -349,14 +375,19 @@ class ShoeStore:
     def for_run(self, workout_id):
         """{shoe, feel, feel_label, note} saved for a run (empty values when nothing is)."""
         conn = self._conn()
-        shoe = conn.execute("SELECT s.id, s.name FROM trainer_workout_shoes u JOIN trainer_shoes s ON s.id = u.shoe_id "
-                            "WHERE u.imported_workout_id = ? AND u.user_id = ? ORDER BY u.id DESC LIMIT 1",
-                            (workout_id, self._user())).fetchone()
+        choice = conn.execute("SELECT choice, copy_of FROM tr_run_shoe_choices WHERE user_id=? AND workout_id=?",
+                              (self._user(), workout_id)).fetchone()
+        pairs = conn.execute("SELECT s.id, s.name FROM trainer_workout_shoes u JOIN trainer_shoes s "
+                             "ON s.id = u.shoe_id AND s.user_id=u.user_id "
+                             "WHERE u.imported_workout_id = ? AND u.user_id = ? ORDER BY u.id",
+                             ((choice and choice["copy_of"]) or workout_id, self._user())).fetchall()
         ref = conn.execute("SELECT rpe, notes FROM trainer_run_reflections WHERE imported_workout_id = ? AND user_id = ? "
                            "ORDER BY id DESC LIMIT 1", (workout_id, self._user())).fetchone()
         rpe = ref["rpe"] if ref else None
         label = ""
         if rpe:
             label = FEELS.get(rpe) or FEELS[max(k for k in FEELS if k <= rpe)]
-        return {"shoe_id": shoe["id"] if shoe else None, "shoe": shoe["name"] if shoe else "", "feel": rpe,
+        return {"shoe_id": pairs[0]["id"] if len(pairs) == 1 else None,
+                "shoe": ", ".join(p["name"] for p in pairs), "feel": rpe,
+                "no_shoes": bool(choice and choice["choice"] == "none"),
                 "feel_label": label, "note": (ref["notes"] if ref else "") or ""}

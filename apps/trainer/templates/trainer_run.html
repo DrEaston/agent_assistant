@@ -57,11 +57,13 @@
   {% if checkin_run and not trainer_viewing %}
   <p><a href="{{ page_url }}?reflection_workout_id={{ checkin_run.workout_id }}&amp;dieter_asks=How%20did%20this%20run%20feel%3F%20A%20one-line%20or%20voice%20note%20is%20enough.">Reflect on this run</a></p>
   {% call ui.section("After the run") %}
-  {% if saved.shoe or saved.feel or saved.note %}
+  {% if saved.shoe or saved.no_shoes or saved.feel or saved.note %}
   <div class="card stack">
-    <p>{% if saved.shoe %}Shoes: <strong>{{ saved.shoe }}</strong>{% endif %}{% if saved.feel %}{{ " · " if saved.shoe }}Felt: <strong>{{ saved.feel }}/10{% if saved.feel_label %} ({{ saved.feel_label }}){% endif %}</strong>{% endif %}</p>
+    <p>{% if saved.shoe %}Shoes: <strong>{{ saved.shoe }}</strong>{% elif saved.no_shoes %}No shoes assigned. {% endif %}{% if saved.feel %}{{ " · " if saved.shoe }}Felt: <strong>{{ saved.feel }}/10{% if saved.feel_label %} ({{ saved.feel_label }}){% endif %}</strong>{% endif %}</p>
     {% if saved.note %}<p class="small">{{ saved.note }}</p>{% endif %}
-    <details><summary class="small">Change</summary>{{ after.checkin(checkin_run, shoe_list, feels, page_url, saved) }}</details>
+    {% if saved.feel or saved.note %}<details><summary class="small">Change</summary>{% endif %}
+    {{ after.checkin(checkin_run, shoe_list, feels, page_url, saved) }}
+    {% if saved.feel or saved.note %}</details>{% endif %}
   </div>
   {% else %}{{ after.checkin(checkin_run, shoe_list, feels, page_url) }}{% endif %}
   {% endcall %}

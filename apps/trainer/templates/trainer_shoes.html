@@ -4,8 +4,24 @@
 {% block title %}Shoes · Trainer{% endblock %}
 {% block content %}
 {% call ui.page_header("Shoes", crumbs=(("Deeter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
-    sub="Miles on each pair. After each new run Deeter asks which pair you wore.") %}{% endcall %}
+    sub="New runs count toward your default pair. Change shoes on a run or tell Deeter when you wore another pair.") %}{% endcall %}
 <main class="wrap">
+  {% if active %}
+  {% call ui.section("Default running shoes") %}
+  <form method="post" action="/apps/trainer/shoes/default" class="card stack">
+    <div class="cols">
+      <div class="field"><label for="pair">Pair for new runs</label>
+        <select name="pair" id="pair">
+          <option value="0">No default</option>
+          {% for s in active %}<option value="{{ s.id }}"{% if s.default_since %} selected{% endif %}>{{ s.name }}</option>{% endfor %}
+        </select>
+      </div>
+      {{ ui.field("Starting at (local time)", "effective_at", value=today ~ "T00:00", type="datetime-local", required=True) }}
+    </div>
+    <button class="primary" type="submit">Save default</button>
+  </form>
+  {% endcall %}
+  {% endif %}
   {% if waiting %}
   {% call ui.section("Runs waiting") %}
   <div class="stack">{% for run in waiting %}{{ after.checkin(run, active, feels, "/apps/trainer/shoes") }}{% endfor %}</div>
@@ -17,7 +33,7 @@
   <div class="card">
     {% for s in shoes %}
     <div class="list-row">
-      <span class="grow"><strong>{{ s.name }}</strong>{% if s.retired %} {{ ui.tag("Retired") }}{% elif s.replace %} {{ ui.tag(s.miles|round|int ~ " mi: time for a new pair?", "warn") }}{% endif %}<br>
+      <span class="grow"><strong>{{ s.name }}</strong>{% if s.default_since %} {{ ui.tag("Default since " ~ s.default_since[:16]|replace("T", " ")) }}{% endif %}{% if s.retired %} {{ ui.tag("Retired") }}{% elif s.replace %} {{ ui.tag(s.miles|round|int ~ " mi: time for a new pair?", "warn") }}{% endif %}<br>
         <span class="small muted num">{{ s.miles }} mi · {{ s.runs }} run{{ "" if s.runs == 1 else "s" }}{% if s.last_used %} · last {{ s.last_used }}{% endif %}{% if s.start_miles %} · started at {{ s.start_miles|round(1) }}{% endif %}</span></span>
       <form method="post" action="/apps/trainer/shoes/{{ s.id }}/retire">{% if s.retired %}<button type="submit" class="quiet">Back in use</button>{% else %}<input type="hidden" name="retired" value="1"><button type="submit" class="quiet">Retire</button>{% endif %}</form>
     </div>
