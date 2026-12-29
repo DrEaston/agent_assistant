@@ -150,6 +150,14 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertIn('data-demo-serves="2"', home)
         self.assertIn('data-demo-serves="4"', home)
 
+    def test_home_product_links_jump_to_cards_before_pillars(self):
+        home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
+        for name in ("trainer", "kitchen", "studio"):
+            self.assertEqual(1, home.count('href="#product-%s"' % name))
+            self.assertEqual(1, home.count('id="product-%s"' % name))
+        self.assertLess(home.index('href="#product-trainer"'), home.index("landing-pillars"))
+        self.assertLess(home.index("landing-pillars"), home.index('id="product-trainer"'))
+
     def test_home_product_demos_start_collapsed_with_visible_links(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertEqual(3, home.count('<details class="product-demo-details">'))
