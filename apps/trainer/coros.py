@@ -900,6 +900,12 @@ def _take_over(db, user_id, old, new_id):
     """COROS's copy replaces Strava's: his shoes, run note and check-in skip move over; Strava's copy and its speed
     analysis leave the log (kept, marked REPLACED, so a later Strava update doesn't bring it back)."""
     conn = db.connect()
+    from . import shoes
+    shoes.ShoeStore(db)._conn()
+    conn.execute("UPDATE tr_run_shoe_choices SET workout_id=? WHERE user_id=? AND workout_id=?",
+                 (new_id, user_id, old["id"]))
+    conn.execute("UPDATE tr_run_shoe_choices SET copy_of=? WHERE user_id=? AND copy_of=?",
+                 (new_id, user_id, old["id"]))
     for table, column in (("trainer_workout_shoes", "imported_workout_id"),
                           ("trainer_run_reflections", "imported_workout_id"), ("tr_run_checkin_skips", "workout_id")):
         try:
@@ -947,6 +953,8 @@ def add_to_log(db, user_id, label_id, name, run, replaces=None):
             "workout_category = ?, perceived_exertion = ?, gear_id = ?, gear_name = ? WHERE id = ?",
             (replaces["external_id"], replaces["raw_json"], replaces["workout_category"],
              replaces["perceived_exertion"], replaces["gear_id"], replaces["gear_name"], new["id"]))
+    from . import shoes
+    shoes.assign_import(db, user_id, "coros", label_id)
     db._commit()
     from .activity_history import ActivityHistory
     imported = sync._conn().execute(

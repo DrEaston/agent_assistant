@@ -8,7 +8,7 @@ from pathlib import Path
 
 from database import Database, reset_current_user_id, set_current_user_id
 
-from apps.trainer import shoes
+from apps.trainer import coros, shoes, strava
 
 
 class ShoeStoreTests(unittest.TestCase):
@@ -67,6 +67,75 @@ class ShoeStoreTests(unittest.TestCase):
         miles = {s["name"]: s["miles"] for s in self.store.shoes()}
         self.assertEqual(miles, {"Vaporfly": 6.0, "Pegasus 41": 100.0})
         self.assertEqual(self.store.shoes()[0]["name"], "Vaporfly")          # the pair worn last comes first
+
+    def test_dated_defaults_retries_exceptions_and_retirement(self):
+        a, b = self.store.add("Blue"), self.store.add("Red")
+        sync = strava.Sync(self.db)
+        def send(key, at, metres=5000, kind="Run", user=self.user):
+            sync._store(user, {"id": key, "sport_type": kind, "start_date_local": "2025-05-01T" + at,
+                               "distance": metres, "gear": {"name": "Blue"}})
+            return self.store.workout_id(key)
+
+        explicit = send("a", "10:00")
+        self.store.save(explicit, b)
+        self.store.set_default(a, "2025-05-01T09:00")
+        send("a", "10:00")
+        self.assertEqual(self.store.for_run(explicit)["shoe_id"], b)
+        self.assertIsNone(self.store.for_run(send("b", "08:59"))["shoe_id"])
+        self.assertIsNone(self.store.for_run(send("c", "09:01", kind="Ride"))["shoe_id"])
+        run = send("d", "09:00", kind="TrailRun")
+        send("d", "09:00", 6000)
+        send("d", "09:00", user=self.other)
+        self.assertEqual(self.store.for_run(run)["shoe_id"], a)
+        self.assertEqual(self.db.connect().execute(
+            "SELECT COUNT(*) FROM trainer_workout_shoes WHERE user_id=?", (self.other,)).fetchone()[0], 0)
+        self.assertEqual({s["name"]: s["miles"] for s in self.store.shoes()}, {"Blue": 3.7, "Red": 3.1})
+        self.store.save(run, b, 6, "Rolling hills")
+        send("d", "09:00", 6000)
+        self.assertEqual({s["name"]: s["runs"] for s in self.store.shoes()}, {"Blue": 0, "Red": 2})
+        self.store.save(run, clear=True)
+        send("d", "09:00")
+        self.store.from_strava(days=30000)
+        self.assertEqual(self.store.for_run(run)["note"], "Rolling hills")
+        self.assertIsNone(self.store.for_run(run)["shoe_id"])
+        strava.add_manual(self.db, self.user, "2025-05-02", "Run", miles=4)
+        self.assertEqual(next(s for s in self.store.shoes() if s["id"] == a)["runs"], 2)  # includes earlier Strava gear
+        self.store.retire(a)
+        self.assertFalse(any(s["default_since"] for s in self.store.shoes()))
+        with self.assertRaises(shoes.Invalid):
+            self.store.set_default(a)
+        self.assertIsNone(self.store.for_run(send("e", "12:00"))["shoe_id"])
+        token = set_current_user_id(self.other)
+        try:
+            with self.assertRaises(shoes.Invalid):
+                self.store.set_default(b)
+        finally:
+            reset_current_user_id(token)
+
+    def test_watch_takeover_held_copy_and_split(self):
+        from datetime import datetime, timezone
+        a, b = self.store.add("First"), self.store.add("Second")
+        self.store.set_default(a, "2025-04-01")
+        sync = strava.Sync(self.db)
+        start = "2025-04-01T09:00:00"
+        activity = {"id": 42, "sport_type": "Run", "distance": 5000, "start_date_local": start}
+        sync._store(self.user, activity, hold=True)
+        self.assertEqual(self.store.shoes()[0]["runs"], 0)
+        sync.speed_analyzer = lambda *args: None
+        sync.release_held(self.user)
+        old = coros.strava_copy(self.db, self.user, datetime.fromisoformat(start), "Run")
+        self.assertEqual(self.store.for_run(old["id"])["shoe_id"], a)
+        run = dict(start=datetime.fromisoformat(start).replace(tzinfo=timezone.utc), local_offset=0,
+                   sport=1, distance_m=5500, elapsed_s=1300, moving_s=1200, ascent_m=2,
+                   avg_hr=122, max_hr=150, records=[])
+        coros.add_to_log(self.db, self.user, "watch", "", run, replaces=old)
+        sync._store(self.user, activity)
+        self.assertEqual([(s["runs"], s["miles"]) for s in self.store.shoes()], [(1, 3.4), (0, 0)])
+        workout = self.store.workout_id("watch")
+        self.store.replace(workout, [{"shoe_id": a, "distance_meters": 1500},
+                                     {"shoe_id": b, "distance_meters": 4000}])
+        coros.add_to_log(self.db, self.user, "watch", "", run)
+        self.assertEqual(sorted(s["miles"] for s in self.store.shoes()), [0.9, 2.5])
 
     def test_shoe_rules(self):
         peg = self.store.add("Pegasus 41", start_miles="395")
