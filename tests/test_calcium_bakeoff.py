@@ -1,0 +1,134 @@
+"""CPU-only checks for the calcium bake-off: stdlib, no torch, no GPU."""
+import csv
+import math
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/calcium_bakeoff"))
+import metrics  # noqa: E402
+import models  # noqa: E402
+import run_bakeoff  # noqa: E402
+import synthetic  # noqa: E402
+
+
+class Synthetic(unittest.TestCase):
+    def test_deterministic_with_silent_rois_and_waves(self):
+        a = synthetic.make_movie(frames=80, seed=3)
+        b = synthetic.make_movie(frames=80, seed=3)
+        self.assertEqual(a["raw"], b["raw"])
+        self.assertTrue(a["waves"])
+        silent = [r for r in a["rois"] if r["group"] == "silent"]
+        self.assertTrue(silent)
+        for i, r in enumerate(a["rois"]):
+            if r["group"] == "silent":
+                self.assertEqual(sum(a["spikes"][i]), 0)
+            else:
+                for w in a["waves"]:
+                    self.assertEqual(a["spikes"][i][w], 1.0)
+
+
+class Metrics(unittest.TestCase):
+    def test_identical_trace_is_perfect(self):
+        tr = [10 + (8 if t % 20 == 5 else 0) for t in range(100)]
+        m = metrics.region_metrics(tr, tr, tr)
+        self.assertAlmostEqual(m["correlation"], 1.0)
+        self.assertAlmostEqual(m["amplitude_ratio"], 1.0)
+        self.assertEqual(m["peak_shift"], 0)
+        self.assertAlmostEqual(m["spike_correlation"], 1.0)
+
+    def test_peak_shift_and_blur(self):
+        ref = [10.0] * 50
+        ref[20] = 30.0
+        late = [10.0] * 50
+        late[23] = 20.0
+        m = metrics.region_metrics(late, ref, ref)
+        self.assertEqual(m["peak_shift"], 3)
+        self.assertLess(m["amplitude_ratio"], 1.0)
+
+    def test_ar1_is_non_negative(self):
+        self.assertTrue(all(v >= 0 for v in metrics.ar1_deconvolve([0, 1, 0.5, 0.2, 0, 0.9])))
+
+    def test_false_activity_counts_only_big_excursions(self):
+        quiet = [10.0 + (0.1 if t % 2 else 0) for t in range(100)]
+        bumpy = list(quiet)
+        bumpy[40] = 30.0
+        self.assertEqual(metrics.false_activity_rate([quiet], [quiet]), 0.0)
+        self.assertGreater(metrics.false_activity_rate([bumpy], [quiet]), 0.0)
+
+    def test_mse_and_psnr(self):
+        self.assertEqual(metrics.mse([[1, 2]], [[1, 4]]), 2.0)
+        self.assertEqual(metrics.psnr(0, 255), float("inf"))
+        self.assertTrue(math.isfinite(metrics.psnr(2.0, 255)))
+
+
+class Windows(unittest.TestCase):
+    def test_center_is_never_in_window(self):
+        for t in range(2, 20):
+            idx = models.window_indices(t, 2, 22)
+            self.assertEqual(len(idx), 4)
+            self.assertNotIn(t, idx)
+
+    def test_edges_are_refused_and_leaks_caught(self):
+        with self.assertRaises(ValueError):
+            models.window_indices(0, 2, 10)
+        with self.assertRaises(AssertionError):
+            models.assert_no_center([4, 5, 6], 5)
+
+    def test_baselines_exclude_center(self):
+        frames = [[[float(t)]] for t in range(9)]
+        frames[4] = [[1000.0]]
+        self.assertEqual(models.temporal_mean(frames, 4, 2), [[4.0]])
+        self.assertEqual(models.temporal_median(frames, 4, 2), [[4.0]])
+
+    def test_import_guard(self):
+        self.assertIsInstance(models.TORCH_AVAILABLE, bool)
+
+
+@unittest.skipUnless(models.TORCH_AVAILABLE, "needs torch")
+class TorchModels(unittest.TestCase):
+    def test_shapes_and_window_guard(self):
+        import torch
+        x = torch.rand(1, 1, 4, 16, 16)
+        for net in (models.BlindSpot3DUNet(2, 4), models.ConvAttnDenoiser(2, 4, 2)):
+            self.assertEqual(tuple(net(x).shape), (1, 1, 16, 16))
+            with self.assertRaises(AssertionError):
+                net(torch.rand(1, 1, 5, 16, 16))
+
+
+class EndToEnd(unittest.TestCase):
+    def test_exports_match_the_review_page_schema(self):
+        data = synthetic.make_movie(frames=100, seed=1)
+        train, test = run_bakeoff.split_blocks(100, 2)
+        self.assertLess(max(train), min(test))
+        preds = run_bakeoff.run_baselines(data["raw"], test, 2)
+        names, frame_rows, region_rows, card = run_bakeoff.build_exports(
+            data["raw"], preds, test, data["rois"], data["clean"])
+        with tempfile.TemporaryDirectory() as out:
+            run_bakeoff.write_exports(out, names, frame_rows, region_rows, card)
+            with open(Path(out) / "frame_errors.csv", newline="") as f:
+                rows = list(csv.reader(f))
+            self.assertEqual(rows[0], ["frame", "Mean4_mse", "Median4_mse"])
+            self.assertEqual(len(rows) - 1, len(test))
+            with open(Path(out) / "region_details.csv", newline="") as f:
+                reg = list(csv.DictReader(f))
+        self.assertEqual(list(reg[0]), "group,method,region,y,x,correlation,amplitude_ratio,"
+                         "peak_shift,peak_frame,active,changed".split(","))
+        pairs = {}
+        for r in reg:
+            pairs.setdefault((r["group"], r["region"]), []).append(r["method"])
+        for methods in pairs.values():
+            self.assertEqual(sorted(methods), ["Mean4", "Median4", "Raw"])
+        self.assertTrue(all(int(r["peak_frame"]) in test for r in reg))
+        self.assertIsNotNone(card["Mean4"]["false_activity_rate"])
+
+    def test_cli_baselines_only(self):
+        with tempfile.TemporaryDirectory() as out:
+            card = run_bakeoff.main(["--synthetic", "--methods", "", "--out", out])
+            self.assertIn("Median4", card)
+            self.assertTrue((Path(out) / "scorecard.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
