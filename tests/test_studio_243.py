@@ -67,6 +67,19 @@ class Studio243RunnerPauseTests(unittest.TestCase):
                     (runner,)).fetchall()
                 self.assertEqual([tuple(row) for row in events], [("clear", "all", "ChatGPT", "recovered")])
 
+    def test_clear_all_dispatches_eligible_work_without_waiting_for_a_tick(self):
+        build = self.builds.start(self.builds.chats.create("queue test")["id"], "work")
+        self.builds._set(build["id"], status="queued", builder_lane="")
+        self.builds.set_setting(1, "paused_until", time.time() + 300)
+        self.builds.set_setting(1, "claude_manual_paused_until", time.time() + 600)
+        with mock.patch.object(self.builds, "dispatch") as dispatch:
+            self.builds.drain(1)
+            dispatch.assert_not_called()
+            connector.runner_pause({"runner": "claude", "action": "clear", "pause_kind": "all",
+                                    "reason": "recovered", "authorized": True})
+            dispatch.assert_called_once_with(build["id"])
+        self.assertEqual(self.builds._row(build["id"])["status"], "starting")
+
     def test_all_is_clear_only(self):
         with mock.patch.object(self.builds, "drain") as drain, self.assertRaisesRegex(ToolError, "clear"):
             connector.runner_pause({"runner": "codex", "action": "set", "pause_kind": "all",

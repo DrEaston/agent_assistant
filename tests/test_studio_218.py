@@ -52,6 +52,8 @@ class Studio218RunnerPathTests(unittest.TestCase):
         self.builds.change_runner_pause(1, lanes.ANTIGRAVITY, "set", "manual", "curtis", "pause", "web",
                                         expires_at=time.time() + 3600)
         self.assertIsNone(self.builds.runner_claim(lanes.ANTIGRAVITY, "ag-1"))
+        # Clearing wakes the queue immediately. Keep Claude from taking this unassigned job first.
+        self.builds.set_setting(1, "paused_until", time.time() + 3600)
         self.builds.change_runner_pause(1, lanes.ANTIGRAVITY, "clear", "manual", "curtis", "resume", "web")
         claimed = self.builds.runner_claim(lanes.ANTIGRAVITY, "ag-1", "antigravity")
         self.assertEqual(claimed["id"], build["id"])
