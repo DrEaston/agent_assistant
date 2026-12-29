@@ -19,7 +19,8 @@ if str(ROOT) not in sys.path:  # The companion is launched as a script from scri
     sys.path.insert(0, str(ROOT))
 
 from core.chat.lab_recipes import build_argv, recipe, recipe_version
-from core.chat.lab_store import clean_scorecard
+from core.chat.lab_scoring import clean_scorecard
+from scripts.research_artifacts import fingerprint, outside_git, write_json
 
 FLAGS = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
 
@@ -69,6 +70,8 @@ def read_scorecard(out, text):
 
 def local_gpu_sample():
     """Free VRAM (MiB) and the number of compute processes, from the system's own nvidia-smi. {} if unknown."""
+    if os.name == "nt" and not os.getenv("SystemRoot"):
+        return {}
     exe = (os.path.join(os.environ["SystemRoot"], "System32", "nvidia-smi.exe") if os.name == "nt"
            else shutil.which("nvidia-smi"))
     if not exe:
@@ -79,74 +82,189 @@ def local_gpu_sample():
                                            stderr=subprocess.DEVNULL, text=True).strip()
         free = query("gpu=memory.free")
         apps = query("compute-apps=pid")
+        temp = query("gpu=temperature.gpu")
     except (KeyError, OSError, subprocess.SubprocessError):
         return {}
-    if not free.isdecimal():
+    if not free.isdecimal() or not temp.isdecimal():
         return {}
-    return {"vram": int(free), "apps": len([line for line in apps.splitlines() if line.strip()])}
+    return {"vram": int(free), "temp_c": int(temp), "apps": len([line for line in apps.splitlines() if line.strip()])}
 
 
 def gpu_free(sample, vram_needed_mib=20 * 1024):
     """Admission: enough free VRAM and no other compute process on the GPU. Unknown means no."""
-    return (isinstance(sample.get("vram"), int) and sample["vram"] >= vram_needed_mib
-            and sample.get("apps") == 0)
+    temp = sample.get("temp_c")
+    return (type(sample.get("vram")) is int and sample["vram"] >= vram_needed_mib
+            and type(sample.get("apps")) is int and sample["apps"] == 0
+            and (temp is None or type(temp) is int and 0 <= temp <= 82))
+
+
+def _lock(stream):
+    """An interrupted companion can observe the supervisor without trusting recycled PIDs."""
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _alive(root):
+    with (root / "lock").open("a+b") as stream:
+        try:
+            _lock(stream)
+        except OSError:
+            return True
+    return False
+
+
+def _supervise(root, deadline, argv):
+    # Local child only. The watchdog enforces the original deadline even if
+    # a network outage or a long chat turn prevents companion check-ins.
+    with (root / "lock").open("a+b") as stream:
+        _lock(stream)
+        if (root / "exit.json").exists() or (root / "cancel").exists():
+            return
+        code = -1
+        try:
+            if time.time() < deadline:
+                env = os.environ.copy()
+                # The Lab preset evaluates exactly one local recording.
+                env.pop("DIETER_CALCIUM_MOVIES_DIR", None)
+                proc = subprocess.Popen(argv, creationflags=FLAGS, start_new_session=(os.name != "nt"), env=env)
+                while proc.poll() is None:
+                    if time.time() >= deadline or (root / "cancel").exists():
+                        kill_tree(proc)
+                        break
+                    time.sleep(.5)
+                code = proc.wait()
+        finally:
+            write_json(root / "exit.json", code)
 
 
 class LabRunner:
     """One run at a time. step() is called on every check-in; it never blocks longer than a poll."""
 
-    def __init__(self, *, probe=local_gpu_sample, python=sys.executable, p4_movie=None, popen=subprocess.Popen, clock=time.monotonic):
+    def __init__(self, *, probe=local_gpu_sample, python=sys.executable, p4_movie=None,
+                 popen=subprocess.Popen, clock=time.time, state_dir=None):
         self.probe = probe
         self.python = python
         self.p4_movie = os.environ.get("DIETER_CALCIUM_P4_MOVIE", "") if p4_movie is None else p4_movie
+        self.cases = os.getenv("DIETER_KIWI_CASES", "")
+        self.base = os.getenv("DIETER_KIWI_BASE", "")
         self.popen = popen
         self.clock = clock
         self.run = None
         self.events = []
+        self.journal = outside_git(state_dir) / "current.json" if state_dir else None
+        self.saved = {}
+        if self.journal and self.journal.exists():
+            self.saved = json.loads(self.journal.read_text(encoding="utf8"))
+
+    def _save(self, data):
+        if self.journal:
+            write_json(self.journal, data)
+        self.saved = data
 
     def take(self):
-        events, self.events = self.events, []
-        return events
+        if self.saved.get("event"):
+            return [self.saved["event"]]
+        return self.events[:]
+
+    def _terminal(self, run_id, state, note="", scorecard=None, version=""):
+        event = dict(run=run_id, state=state, note=note, scorecard=scorecard or {}, version=version,
+                     progress=100 if state == "completed" else 0)
+        self._save({"event": event})
+        self.run = None
 
     def _finish(self, state, note="", scorecard=None):
         run = self.run
-        self.events.append({"run": run["id"], "state": state, "note": note, "scorecard": scorecard or {},
-                            "version": run["version"],
-                            "progress": 100 if state == "completed" else 0})
-        shutil.rmtree(run["out_root"], ignore_errors=True)
-        self.run = None
+        self._terminal(run["id"], state, note, scorecard, run["version"])
+        if not self.journal:
+            shutil.rmtree(run["log"].parent, ignore_errors=True)
 
-    def _start(self, run_id, recipe_id):
-        spec = recipe(recipe_id)
+    def _settings(self, rid, job):
+        # This identity stays local. A changed training set, recording or base
+        # cannot silently inherit an earlier checkpoint or comparison.
+        def identity(value, directory=False):
+            path = Path(value)
+            if not value or not (path.is_dir() if directory else path.is_file()):
+                raise ValueError("missing setting")
+            return str(path.resolve()), path.stat().st_size, path.stat().st_mtime_ns
+
+        argv = recipe(rid)["argv"]
+        data = {}
+        if "{CASES}" in argv:
+            data["ask"] = identity(self.cases)
+        if "{P4_MOVIE}" in argv:
+            data["calcium"] = identity(self.p4_movie)
+        if self.journal and job.get("campaign") and data:
+            family = recipe(rid)["family"]
+            key = fingerprint([job["campaign"], family])
+            marker = self.journal.parent / (key + ".json")
+            # The recipes differ within a ladder, but use the same source.
+            sources = ROOT / "scripts" / ("ask_deeter_bakeoff" if family == "ask" else "calcium_bakeoff")
+            source = fingerprint([data, [p.read_text(encoding="utf8") for p in sorted(sources.glob("*.py"))]])
+            if marker.exists() and json.loads(marker.read_text()) != source:
+                raise RuntimeError("changed source")
+            if not marker.exists():
+                write_json(marker, source)
+        if "{BASE}" in argv:
+            data["base"] = identity(self.base, True)
+        return fingerprint(data)
+
+    def _attach(self, saved, root, proc):
+        self.run = dict(id=saved["id"], recipe=saved["recipe"], proc=proc, out=root / "out", log=root / "epochs.log",
+                        version=saved["version"], stage="", deadline=saved["deadline"])
+        self.events.append({"run": saved["id"], "state": "running", "stage": "bake-off", "progress": 5})
+
+    def _start(self, job, previous=None):
+        run_id, rid = job["run"], job["recipe"]
+        spec = recipe(rid)
         if not spec:
             return
+        version = recipe_version(rid)
+        now = self.clock()
+        if previous:
+            if previous["recipe"] != rid or previous["version"] != version or not version:
+                return self._terminal(run_id, "failed", "mismatch")
+            if now >= previous["deadline"]:
+                return self._terminal(run_id, "failed", "timeout")
         if spec["gpu"]:
             sample = self.probe()
             if not gpu_free(sample):
-                self.events.append({"run": run_id, "state": "running", "note": "blocked"})
+                hot = type(sample.get("temp_c")) is int and sample["temp_c"] > 82
+                self.events.append({"run": run_id, "state": "running", "note": "hot" if hot else "blocked"})
                 return
-        root = tempfile.mkdtemp(prefix="dieter-lab-")
-        out = os.path.join(root, "out")  # the bake-off creates it, outside the checkout
         try:
-            argv = build_argv(recipe_id, python=self.python, out=out, p4_movie=self.p4_movie)
-        except ValueError:
-            shutil.rmtree(root, ignore_errors=True)
-            self.events.append({"run": run_id, "state": "failed", "note": "missing"})
-            return
-        version = recipe_version(recipe_id)
-        # Calcium flushes an epoch line as it trains. Read it locally without blocking a check-in on a pipe.
-        log = Path(root) / "epochs.log" if spec["family"] == "calcium" else None
-        output = log.open("wb") if log else subprocess.PIPE
+            settings = self._settings(rid, job)
+        except (ValueError, OSError):
+            return self._terminal(run_id, "failed", "missing")
+        except RuntimeError:
+            return self._terminal(run_id, "failed", "mismatch")
+        if previous and settings != previous["settings"]:
+            return self._terminal(run_id, "failed", "mismatch")
+        resume = previous and (rid == "ask_qlora_sweep" or spec["family"] == "calcium" and spec["gpu"])
+        if resume:
+            root = self.journal.parent / previous["checkpoint"]
+        else:
+            root = Path(tempfile.mkdtemp(prefix="dieter-lab-", dir=self.journal.parent if self.journal else None))
+        argv = build_argv(rid, python=self.python, out=str(root / "out"), p4_movie=self.p4_movie,
+                          cases=self.cases, base=self.base)
+        if resume and spec["family"] == "calcium":
+            argv.append("--resume")
+        deadline = previous["deadline"] if previous else now + spec["timeout"]
+        saved = dict(id=run_id, recipe=rid, version=version, deadline=deadline,
+                     checkpoint=root.name, settings=settings)
+        self._save(saved)
+        if self.journal:
+            argv = [sys.executable, str(Path(__file__).resolve()), "--supervise", str(root), str(deadline), *argv]
         try:
-            proc = self.popen(argv, cwd=str(ROOT), stdout=output, stderr=subprocess.STDOUT, text=True,
-                              creationflags=FLAGS, start_new_session=(os.name != "nt"))
-        finally:
-            if log:
-                output.close()
-        self.run = {"id": run_id, "proc": proc, "out": out, "out_root": root, "spec": spec,
-                    "version": version, "log": log, "stage": "",
-                    "deadline": self.clock() + spec["timeout"]}
-        self.events.append({"run": run_id, "state": "running", "stage": "bake-off", "progress": 5})
+            with (root / "epochs.log").open("wb") as output:
+                proc = self.popen(argv, cwd=str(ROOT), stdout=output, stderr=subprocess.STDOUT,
+                                  text=True, creationflags=FLAGS, start_new_session=(os.name != "nt"))
+        except OSError:
+            return self._terminal(run_id, "failed", "crashed")
+        self._attach(saved, root, proc)
 
     def _report_epoch(self, run):
         try:
@@ -165,28 +283,69 @@ class LabRunner:
                 progress = 5 + (45 if model == "ConvAttn" else 0) + 45 * int(epoch) // int(total)
                 self.events.append({"run": run["id"], "state": "running", "stage": stage, "progress": progress})
 
-    def step(self, directive):
-        directive = directive or {}
-        if self.run:
-            run = self.run
-            if run["id"] in (directive.get("stop") or ()):
-                kill_tree(run["proc"])
-                run["proc"].communicate()
-                return self._finish("stopped")
-            if self.clock() > run["deadline"]:
-                kill_tree(run["proc"])
-                run["proc"].communicate()
-                return self._finish("failed", "timeout")
-            code = run["proc"].poll()
-            if code is not None:
-                text = run["proc"].communicate()[0] or ""
-                card = read_scorecard(run["out"], text) if code == 0 else {}
-                if code == 0 and card:
-                    return self._finish("completed", scorecard=card)
-                return self._finish("failed", "crashed")
-            if run["log"]:
+    def _poll(self, stop):
+        run = self.run
+        root = run["log"].parent
+        proc = run["proc"]
+        expired = self.clock() >= run["deadline"]
+        if self.journal:
+            if stop or expired:
+                (root / "cancel").touch()
+            if (proc and proc.poll() is None) or _alive(root):
                 self._report_epoch(run)
-            return
-        start = directive.get("start")
-        if isinstance(start, dict) and isinstance(start.get("run"), str) and isinstance(start.get("recipe"), str):
-            self._start(start["run"], start["recipe"])
+                return
+            marker = root / "exit.json"
+            code = json.loads(marker.read_text()) if marker.exists() else -1
+        else:
+            if stop or expired:
+                kill_tree(proc)
+                proc.communicate()
+            code = proc.poll()
+        if stop:
+            return self._finish("stopped")
+        if expired:
+            return self._finish("failed", "timeout")
+        if code is None:
+            return self._report_epoch(run)
+        if code == 0:
+            text = run["log"].read_text(encoding="utf8", errors="replace")
+            card = clean_scorecard(read_scorecard(run["out"], text), run["recipe"])
+            if card:
+                return self._finish("completed", scorecard=card)
+        self._finish("failed", "crashed")
+
+    def step(self, directive):
+        """Called only after a successful exchange. Reconcile before restarting."""
+        directive = directive or {}
+        self.events = []
+        if self.saved.get("event"):
+            if self.journal and directive.get("ack") != self.saved["event"]["run"]:
+                return
+            self._save({})
+        stops = directive.get("stop") or ()
+        job = directive.get("start") or directive.get("recover") or {}
+        if self.run:
+            return self._poll(self.run["id"] in stops or
+                              (self.journal and self.run["id"] != job.get("run")))
+        if self.saved:
+            saved = self.saved
+            if directive.get("hold") == saved["id"]:
+                return
+            root = self.journal.parent / saved["checkpoint"]
+            if root.parent != self.journal.parent or not root.name.startswith("dieter-lab-") or not root.is_dir():
+                return self._terminal(saved["id"], "failed", "mismatch")
+            stop = saved["id"] in stops or job.get("run") != saved["id"]
+            if stop or _alive(root) or (root / "exit.json").exists():
+                self._attach(saved, root, None)
+                return self._poll(stop)
+            return self._start(job, saved)
+        if stops:
+            return self._terminal(stops[0], "stopped")
+        if isinstance(job, dict) and isinstance(job.get("run"), str) and isinstance(job.get("recipe"), str):
+            if "recover" in directive:
+                return self._terminal(job["run"], "failed", "mismatch")
+            self._start(job)
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--supervise"]:
+    _supervise(Path(sys.argv[2]), float(sys.argv[3]), sys.argv[4:])

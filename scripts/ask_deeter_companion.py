@@ -44,7 +44,7 @@ def work_once(base, token, model, evidence, codex_path="", *, warm=None, researc
     if research is not None:
         body.update(research_version=1, research=research.copy())
     if lab is not None:
-        body["lab"] = lab.take()
+        body.update(lab=lab.take(), lab_version=2)
     response = post(base, "/ask/api/companion/wait", token, body, timeout=15)
     if lab is not None:
         lab.step(response.get("lab"))
@@ -127,7 +127,8 @@ def main():
     lab = None
     try:
         from lab_runner import LabRunner
-        lab = LabRunner()
+        from pathlib import Path
+        lab = LabRunner(state_dir=Path(os.getenv("LOCALAPPDATA") or Path.home()) / "Dieter" / "lab-state")
     except ImportError:
         lab = None  # not Windows or not set up: Lab runs simply never start here
     last_job_at = None
