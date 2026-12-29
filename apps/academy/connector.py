@@ -148,6 +148,16 @@ def read_rewards(args):
     return {"campaign_id": campaign["id"], "rewards": _store().reward_events(campaign["id"], after_id)}
 
 
+STRUCTURED_HELP = (
+    "Sort the topic into six evidence-based slots (docs/academy_pedagogy_guide.md); shown only after independent review. "
+    "epitome {model: one-sentence mental model, stakes: what goes wrong, link: tie to the prior chapter}; "
+    "terms [3-5 {term, plain}] shown before slide 1; "
+    "slides [{title, body}] one idea each, 70 words or fewer; "
+    "visual {kind: flow|timeline|compare, steps: [2-6 short labels], caption} drawn as an inline diagram; "
+    "contrast {breaks: what actually breaks, stops: what stops it}; "
+    "check {question, options, answer, explanation} instant-feedback retrieval check; hints [3 hints, gentlest first]; scenario {input, observed, consequence}.")
+
+
 def tools():
     campaign_id = {"type": "integer", "description": "From academy_campaign_create or academy_campaign_read."}
     worker = {"type": "string", "description": "The agent worker id, retained for provenance."}
@@ -177,7 +187,7 @@ def tools():
                              "simulation": {"type": "string"},
                              "sources": {"type": "array", "items": {"type": "string"}}, "worker_id": worker,
                              "chapter_order": {"type": "integer", "minimum": 0}, "story_beat": {"type": "string"},
-                             "structured": {"type": "object", "description": "Optional terms, slides, scenario, check and hints; shown only after independent review."}},
+                             "structured": {"type": "object", "description": STRUCTURED_HELP}},
              ("campaign_id", "skill_key", "title", "goal", "lesson", "challenge", "simulation", "worker_id")),
         Tool("academy_quest_review", "Review an Academy quest",
              "A different worker accepts or rejects a proposed quest after technical and safety review.", review_quest,

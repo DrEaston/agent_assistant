@@ -203,6 +203,18 @@ details > summary { cursor: pointer; }
 .academy-code { position: relative; }
 .academy-code pre { overflow-x: auto; padding: var(--s3); background: var(--panel-sunk); border-radius: var(--r-control); margin: 0; }
 .academy-code button { position: absolute; top: var(--s1); right: var(--s1); }
+.academy-epitome { border-color: var(--accent); background: var(--accent-soft); }
+.academy-chip { border-radius: var(--r-control); }
+.academy-contrast { display: grid; gap: var(--s3); grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); }
+.academy-breaks { border-left: 4px solid var(--danger, var(--accent)); }
+.academy-stops { border-left: 4px solid var(--accent); }
+.academy-diagram { margin: 0; overflow-x: auto; }
+.academy-diagram svg { width: 100%; max-width: 48rem; height: auto; }
+.dg-box { fill: var(--panel-sunk); stroke: var(--accent); stroke-width: 1.5; }
+.dg-before { stroke: var(--danger, var(--accent)); }
+.dg-text { fill: currentColor; font-size: 12px; font-family: inherit; }
+.dg-arrow { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.dg-dot { fill: var(--accent); }
 .academy-slide[hidden], .academy-slide-controls[hidden] { display: none; }
 .academy-slide-list { list-style: none; margin: 0; padding: 0; }
 .academy-slide-list > li + li { margin-top: var(--s3); }

@@ -6,6 +6,8 @@ for display. It never writes, grades, or invents a correct answer. Templates esc
 
 import re
 
+from markupsafe import Markup, escape
+
 from .store import AcademyStore
 
 TRACKS = ("AI Security & Safety", "Machine Learning & Neuroscience", "Systems & Hardware", "Other")
@@ -182,6 +184,105 @@ def _slides_from_text(text, per_slide=3):
     return slides
 
 
+SLIDE_WORD_LIMIT = 70
+MAX_CHIPS = 5
+
+
+def _words(blocks):
+    return sum(len(v.split()) if k == "text" else sum(len(i.split()) for i in v) if k == "list" else 0 for k, v in blocks)
+
+
+def _segment(slides):
+    """Mayer segmenting: split any slide over the word limit at sentence boundaries (code blocks stay whole)."""
+    out = []
+    for s in slides:
+        if _words(s["blocks"]) <= SLIDE_WORD_LIMIT:
+            out.append(s); continue
+        current, count, part = [], 0, []
+        def flush():
+            nonlocal current, count
+            if current: part.append(current); current, count = [], 0
+        for kind, value in s["blocks"]:
+            if kind != "text":
+                if count + _words([(kind, value)]) > SLIDE_WORD_LIMIT: flush()
+                current.append((kind, value)); count += _words([(kind, value)]); continue
+            for sent in [x for x in _SENTENCE.split(value) if x]:
+                n = len(sent.split())
+                if count and count + n > SLIDE_WORD_LIMIT: flush()
+                current.append(("text", sent)); count += n
+        flush()
+        for i, blocks in enumerate(part, 1):
+            merged, run = [], []
+            for kind, value in blocks:
+                if kind == "text": run.append(value)
+                else:
+                    if run: merged.append(("text", " ".join(run))); run = []
+                    merged.append((kind, value))
+            if run: merged.append(("text", " ".join(run)))
+            out.append({"title": s["title"] if i == 1 else f"{s['title']} (cont.)", "blocks": merged})
+    return out
+
+
+def diagram_svg(steps, kind="flow", caption=""):
+    """Deterministic inline SVG: boxes joined by arrows (flow), a dated line (timeline) or two columns (compare).
+    Every label is escaped; styling is by class so light and dark themes both work. No scripts, no external files."""
+    steps = [str(x)[:80] for x in steps if str(x).strip()][:6]
+    if len(steps) < 2:
+        return Markup("")
+
+    def label(text, x, y, width, cls):
+        words, lines, cur = str(text).split(), [], ""
+        for w in words:
+            if cur and len(cur) + len(w) + 1 > 18: lines.append(cur); cur = w
+            else: cur = (cur + " " + w).strip()
+        lines.append(cur)
+        return "".join(f'<text class="{cls}" x="{x}" y="{y + 14 * i}" text-anchor="middle">{escape(l)}</text>'
+                       for i, l in enumerate(lines[:4]))
+    n, box_w, gap, h = len(steps), 132, 36, 96
+    parts = []
+    if kind == "compare":
+        half = steps[: (n + 1) // 2], steps[(n + 1) // 2:]
+        width = 2 * box_w + gap
+        for col, items in enumerate(half):
+            x = col * (box_w + gap)
+            for row, item in enumerate(items):
+                y = row * 62 + 4
+                parts.append(f'<rect class="dg-box dg-{"before" if col == 0 else "after"}" x="{x}" y="{y}" width="{box_w}" height="52" rx="8"/>')
+                parts.append(label(item, x + box_w // 2, y + 22, box_w, "dg-text"))
+        height = max(len(half[0]), len(half[1]), 1) * 62 + 8
+    else:
+        width = n * box_w + (n - 1) * gap
+        height = h
+        for i, item in enumerate(steps):
+            x = i * (box_w + gap)
+            parts.append(f'<rect class="dg-box" x="{x}" y="4" width="{box_w}" height="{h - 8}" rx="8"/>')
+            if kind == "timeline":
+                parts.append(f'<circle class="dg-dot" cx="{x + 14}" cy="18" r="6"/>')
+            parts.append(label(item, x + box_w // 2, 44, box_w, "dg-text"))
+            if i < n - 1:
+                ax = x + box_w
+                parts.append(f'<path class="dg-arrow" d="M{ax + 4} {h // 2} H{ax + gap - 6} M{ax + gap - 12} {h // 2 - 5} L{ax + gap - 5} {h // 2} L{ax + gap - 12} {h // 2 + 5}"/>')
+    text = escape(caption or " then ".join(steps))
+    return Markup(f'<figure class="academy-diagram"><svg viewBox="0 0 {width} {height}" role="img" aria-label="{text}" '
+                  f'preserveAspectRatio="xMidYMid meet">{"".join(parts)}</svg>'
+                  f'<figcaption class="small muted">{text}</figcaption></figure>')
+
+
+def _auto_steps(scenario, blocks):
+    """Steps for a diagram taken only from words already in the reviewed lesson."""
+    if scenario:
+        return "flow", ["Input: " + scenario["input"], "Seen: " + scenario["observed"], "Cost: " + scenario["consequence"]]
+    for kind, value in blocks:
+        if kind == "list" and 2 <= len(value) <= 6:
+            return "flow", value
+    return None, []
+
+
+def _short(text, limit=70):
+    text = " ".join((text or "").split())
+    return text if len(text) <= limit else text[: limit - 1].rsplit(" ", 1)[0] + "\u2026"
+
+
 def _term_in(term, text):
     return re.search(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])", text, re.I) is not None
 
@@ -221,6 +322,19 @@ def lesson_view(skill):
         hints = [f"Goal: {skill['goal']}"]
         if sentences: hints.append("Look back at this part of the lesson: " + sentences[0])
         if len(sentences) > 1: hints.append("Also check: " + sentences[-1])
-    return {"terms": terms, "slides": slides, "scenario": scenario, "check": check, "fallback_check": fallback_check,
+    slides = _segment(slides)
+    diagram_kind, steps = None, []
+    if structured.get("visual"):
+        diagram_kind, steps = structured["visual"]["kind"], structured["visual"]["steps"]
+    else:
+        diagram_kind, steps = _auto_steps(scenario, [b for s in slides for b in s["blocks"]] + _blocks(simulation))
+    diagram = diagram_svg([_short(x) for x in steps], diagram_kind or "flow", (structured.get("visual") or {}).get("caption", "")) if steps else None
+    contrast = structured.get("contrast")
+    if not contrast and scenario:
+        # Only the reviewed scenario and the chapter's own goal are reused; nothing is invented.
+        contrast = {"breaks": f"{scenario['observed']} {scenario['consequence']}", "stops": skill["goal"]}
+    epitome = structured.get("epitome") or {"model": skill["goal"], "stakes": (scenario or {}).get("consequence", ""),
+                                            "link": ""}
+    return {"epitome": epitome, "diagram": diagram, "contrast": contrast, "terms": terms[:MAX_CHIPS], "slides": slides, "scenario": scenario, "check": check, "fallback_check": fallback_check,
             "hints": hints, "challenge_blocks": _blocks(challenge), "simulation_blocks": _blocks(simulation),
             "sources": quest.get("sources") or [], "minutes": reading_minutes(lesson)}
