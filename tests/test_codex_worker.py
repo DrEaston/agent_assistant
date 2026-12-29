@@ -62,27 +62,58 @@ class GpuTests(unittest.TestCase):
                 self.assertEqual(worker.capabilities()["gpu"], value in ("1", " TRUE ", "yes"))
         run.assert_not_called()
 
+    @mock.patch.object(worker.shutil, "which", return_value="C:/tools/nvidia-smi.exe")
     @mock.patch.object(worker.subprocess, "run", return_value=Done(out="GPU 0: NVIDIA\n"))
-    def test_gpu_probe_cached_across_slots(self, run):
+    def test_gpu_probe_cached_across_slots(self, run, _which):
         with mock.patch.dict(os.environ, {"DIETER_WORKER_GPU": ""}):
             self.assertTrue(worker.capabilities(1)["gpu"])
             del os.environ["DIETER_WORKER_GPU"]
             self.assertTrue(worker.capabilities(2)["gpu"])
             os.environ["DIETER_WORKER_GPU"] = "0"
             self.assertFalse(worker.capabilities()["gpu"])
-        run.assert_called_once_with(["nvidia-smi", "-L"], capture_output=True, text=True,
-                                    errors="replace", timeout=3,
+        run.assert_called_once_with(["C:/tools/nvidia-smi.exe", "-L"], capture_output=True, text=True,
+                                    errors="replace", timeout=8,
                                     creationflags=getattr(worker.subprocess, "CREATE_NO_WINDOW", 0))
 
-    def test_gpu_detection_failures_cached(self):
-        for result in (FileNotFoundError(), worker.subprocess.TimeoutExpired("nvidia-smi", 3),
+    @mock.patch.object(worker.shutil, "which", return_value=None)
+    def test_gpu_detection_failures_retry_after_ttl(self, _which):
+        for result in (FileNotFoundError(), worker.subprocess.TimeoutExpired("nvidia-smi", 8),
                        Done(1, "GPU 0: NVIDIA"), Done(out="No devices found"), Done(out="GPU   "), Done()):
             worker._probe_nvidia.cache_clear()
             with self.subTest(result=result), mock.patch.dict(os.environ, {"DIETER_WORKER_GPU": ""}), \
-                    mock.patch.object(worker.subprocess, "run", side_effect=[result]) as run:
+                    mock.patch.object(worker.time, "monotonic", side_effect=[100, 150, 500]), \
+                    mock.patch.object(worker.subprocess, "run",
+                                      side_effect=[result, Done(out="GPU 0: NVIDIA")]) as run:
                 self.assertFalse(worker.capabilities()["gpu"])
-                self.assertFalse(worker.capabilities()["gpu"])
+                self.assertFalse(worker.capabilities()["gpu"])  # inside the TTL: no new probe
                 run.assert_called_once()
+                self.assertTrue(worker.capabilities()["gpu"])  # TTL passed: retried and found
+                self.assertTrue(worker.capabilities()["gpu"])  # positive result stays cached
+                self.assertEqual(run.call_count, 2)
+
+    def test_windows_fallback_paths_used_when_not_on_path(self):
+        env = {"SystemRoot": r"C:\Windows", "ProgramFiles": r"C:\Program Files"}
+        wanted = [str(Path(env["SystemRoot"]) / "System32" / "nvidia-smi.exe"),
+                  str(Path(env["ProgramFiles"]) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe")]
+        with mock.patch.dict(os.environ, env), mock.patch.object(worker.shutil, "which", return_value=None), \
+                mock.patch.object(worker.Path, "is_file", autospec=True,
+                                  side_effect=lambda p: str(p) in wanted):
+            self.assertEqual(worker._nvidia_smi_candidates(), wanted)
+        worker._probe_nvidia.cache_clear()
+        calls = []
+
+        def fake_run(cmd, **_kw):
+            calls.append(cmd[0])
+            if cmd[0] == wanted[0]:
+                raise OSError("blocked")
+            return Done(out="GPU 0: NVIDIA")
+
+        with mock.patch.dict(os.environ, dict(env, DIETER_WORKER_GPU="")), \
+                mock.patch.object(worker.shutil, "which", return_value=None), \
+                mock.patch.object(worker.Path, "is_file", autospec=True, side_effect=lambda p: str(p) in wanted), \
+                mock.patch.object(worker.subprocess, "run", side_effect=fake_run):
+            self.assertTrue(worker.capabilities()["gpu"])
+        self.assertEqual(calls, wanted)
 
     def test_installer_gpu_switches_and_shared_probe(self):
         text = (Path(worker.__file__).parent / "install_codex_worker.ps1").read_text()
