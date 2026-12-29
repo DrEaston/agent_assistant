@@ -23,6 +23,7 @@ KINDS = {
     "workout": "Hard workout",
     "long": "Long run",
     "race": "Race",
+    "ride": "Ride",
     "weights": "Weights",
     "pilates": "Pilates",
     "mobility": "Mobility",
@@ -369,7 +370,7 @@ class PlanStore:
             """INSERT INTO tr_sessions (user_id, day, slot, kind, title, miles, details, strides)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (self._user(), day, _clock(slot), kind, " ".join(str(title or KINDS[kind]).split())[:120],
-             _num(miles, None, 0, 100) if kind in RUN_KINDS else None, str(details or "").strip()[:500],
+             _num(miles, None, 0, 100) if kind in RUN_KINDS + ("ride",) else None, str(details or "").strip()[:500],
              int(_num(strides, 0, 0, 30))))
         self._commit()
         return self.session(cur.lastrowid)

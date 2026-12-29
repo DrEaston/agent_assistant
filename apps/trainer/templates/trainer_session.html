@@ -17,7 +17,7 @@
     </div>
     {{ ui.field("Title", "title", value=session.title, maxlength=120) }}
     <div class="cols">
-      {{ ui.field("Miles (runs)", "miles", value=(session.miles if session.miles is not none else ""), type="number") }}
+      {{ ui.field("Miles (runs or rides)", "miles", value=(session.miles if session.miles is not none else ""), type="number") }}
       {{ ui.field("Strides after (count, 0 for none)", "strides", value=session.strides, type="number") }}
     </div>
     {{ ui.field("Details", "details", value=session.details, maxlength=500) }}

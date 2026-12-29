@@ -93,7 +93,7 @@
         <select id="add-kind" name="kind">{% for k, label in kinds.items() %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></div>
     </div>
     <div class="cols">
-      {{ ui.field("Miles (runs)", "miles", type="number", placeholder="6") }}
+      {{ ui.field("Miles (runs or rides)", "miles", type="number", placeholder="6") }}
       {{ ui.field("Time", "slot", type="time") }}
     </div>
     {{ ui.field("Details", "details", maxlength=500, placeholder="e.g. 5 × 1 mile at threshold, 60 s rest") }}

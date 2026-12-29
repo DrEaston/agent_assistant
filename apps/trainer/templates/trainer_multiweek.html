@@ -3,13 +3,14 @@
 {% block title %}Plan a training block{% endblock %}
 {% block content %}
 {% call ui.page_header("Plan a training block", crumbs=(("Deeter", "/"), ("Trainer", "/apps/trainer")), tabs=tabs, current=current,
-  sub="A conservative macrocycle and rolling draft to review before anything changes") %}{% endcall %}
+  sub="A macrocycle and rolling draft to review before anything changes") %}{% endcall %}
 <main class="wrap wide">
   {% if not draft %}
   {% if anchors is defined and anchors %}
   <section class="card stack">
     <h2>Detected from your COROS / FIT history</h2>
     <p>
+      <strong>Last 52 completed weeks:</strong> {{ anchors.annual_miles or 0 }} mi ·
       <strong>4-week avg:</strong> {{ anchors.trailing_4 or 0 }} mi/wk ·
       <strong>12-week avg:</strong> {{ anchors.trailing_12 or 0 }} mi/wk ·
       <strong>Proven 3-week peak:</strong> {{ anchors.proven_peak or 0 }} mi/wk
@@ -26,13 +27,37 @@
       <div class="field">
         <label for="symptom_status">How does that feel now?</label>
         <select id="symptom_status" name="symptom_status">
-          <option value="mild_manageable">Mild / manageable niggle — cautious build (+3%/wk, controlled quality)</option>
+          <option value="mild_manageable">Mild / manageable niggle — slower build with controlled quality</option>
           <option value="resolved">Resolved / feeling good — normal build</option>
-          <option value="active">Still active / flaring — hold mileage flat &amp; pause fast running</option>
+          <option value="active" selected>Still active / flaring — hold mileage flat &amp; pause fast running</option>
         </select>
       </div>
     </div>
     {% endif %}
+    <div class="field">
+      <label for="progression_pace">Progression pace</label>
+      <select name="progression_pace" id="progression_pace">
+        <option value="conservative">Conservative</option>
+        <option value="standard" selected>Standard</option>
+        <option value="ambitious"{% if not anchors.ambitious_eligible %} disabled{% endif %}>Ambitious</option>
+      </select>
+      {% if anchors.ambitious_reason %}<p class="small muted">{{ anchors.ambitious_reason }}</p>{% endif %}
+    </div>
+    <div class="cols">
+      <div class="field">
+        <label for="cross_training_mode">Cross-training mode</label>
+        <select name="cross_training_mode" id="cross_training_mode">
+          <option value="run_focused">Run focused</option>
+          <option value="hybrid_bike">Hybrid Bike+Run</option>
+          <option value="impact_protected">Impact protected</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="target_bike_miles">Target peak bike miles per week (optional)</label>
+        <input id="target_bike_miles" name="target_bike_miles" type="number" min="0" max="700" step="0.1" value="{{ anchors.recent_bike_miles or '' }}">
+      </div>
+    </div>
+    <p class="small muted">Run focused ignores bike miles. Hybrid subtracts half the cycling equivalent from your automatic running peak. Impact protected subtracts all of it. Rides are separate from your running time.</p>
     {{ ui.field("Goal", "goal", maxlength=160, placeholder="Spring 5K + speed base for shorter races", required=True) }}
     <div class="cols">
       {{ ui.field("Plan starts", "start", value=start, type="date", required=True) }}
@@ -41,10 +66,14 @@
     <div class="cols">
       <div class="field">
         <label for="baseline_miles">Starting weekly miles (optional override)</label>
-        <input id="baseline_miles" name="baseline_miles" type="number" step="0.5" min="0" max="200" placeholder="Auto ({{ anchors.trailing_4 if anchors is defined and anchors and anchors.trailing_4 else settings.miles }} mi/wk from history)">
-        <p class="small muted">Leave blank to start automatically from your recent 4-week history, or enter a number (capped safely against your 12-week history).</p>
+        <input id="baseline_miles" name="baseline_miles" type="number" step="0.5" min="0" max="200" placeholder="Auto from completed weeks">
+        <p class="small muted">With a proven peak, you can start up to that mileage. Symptom holds take priority.</p>
       </div>
-      {{ ui.field("Peak weekly miles target (optional)", "peak_miles", type="number", placeholder="Auto (+30% conservative ceiling)") }}
+      <div class="field">
+        <label for="peak_miles">Peak weekly miles target (optional)</label>
+        <input id="peak_miles" name="peak_miles" type="number" step="0.1" min="0" max="200" placeholder="Automatic">
+        <p class="small muted">With a proven peak, the limit is 135% of peak or 55 miles, whichever is higher. Mild symptoms cap it at proven volume.</p>
+      </div>
     </div>
     <div class="cols">
       {{ ui.field("Weekday minutes available", "minutes_per_day", value=60, type="number", required=True) }}
@@ -81,11 +110,14 @@
       {% for note in draft.notes %}<p class="small muted">{{ note }}</p>{% endfor %}
     </section>
 
+    {% set cycling = draft.cross_training_mode in ("hybrid_bike", "impact_protected") %}
+    <p>{{ draft.progression_pace | default("standard") | title }} · {{ draft.cross_training_mode | default("run_focused") | replace("_", " ") | title }}</p>
+    {% if cycling %}<p>Run-Eq estimates aerobic load. Add one mile per 4 easy outdoor bike miles or 3 tempo or indoor miles. Scheduled rides are easy outdoor rides.</p>{% endif %}
     {% if draft.macrocycle %}
     {% call ui.section("Macrocycle blueprint (" ~ (draft.macrocycle | length) ~ " weeks)") %}
     <div class="card flush table-scroll">
       <table class="data-table macrocycle-table sticky-first">
-        <thead><tr><th>Wk</th><th>Week of</th><th>Phase</th><th>Type</th><th>Miles</th><th>Long</th><th>Threshold</th><th>Speed</th></tr></thead>
+        <thead><tr><th>Wk</th><th>Week of</th><th>Phase</th><th>Type</th><th>Run</th>{% if cycling %}<th>Bike</th><th>Run-Eq</th>{% endif %}<th>Long</th><th>Threshold</th><th>Speed</th></tr></thead>
         <tbody>
           {% for row in draft.macrocycle %}
           <tr>
@@ -94,6 +126,7 @@
             <td>{{ row.phase | replace('_', ' ') | title }}</td>
             <td><span class="tag{% if row.week_type in ('deload', 'taper') %} ok{% elif row.week_type in ('race', 'tuneup') %} accent{% endif %}">{{ row.event_note }}</span></td>
             <td>{{ row.target_miles }} mi</td>
+            {% if cycling %}<td>{{ row.bike_miles }} mi</td><td>{{ row.run_eq_miles }} mi</td>{% endif %}
             <td>{{ row.long_run_miles }} mi</td>
             <td>{{ row.threshold_minutes }} min</td>
             <td>{{ row.speed_points }} pts</td>
