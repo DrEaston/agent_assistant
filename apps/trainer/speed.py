@@ -458,13 +458,15 @@ def groups(efforts):
     """Fast stretches in order, runs of the same kind together: [{kind, items, rest (seconds, or None)}]."""
     out = []
     for e in efforts:
-        if out and out[-1]["kind"] == e["kind"]:
+        if (out and out[-1]["kind"] == e["kind"]
+                and out[-1]["items"][0].get("segment_id") == e.get("segment_id")):
             out[-1]["items"].append(e)
         else:
             out.append({"kind": e["kind"], "items": [e]})
     for g in out:
         items = g["items"]
-        gaps = [b["at"] - (a["at"] + a["seconds"]) for a, b in zip(items, items[1:])]
+        gaps = [a["rest"] if a.get("manual") else b["at"] - (a["at"] + a["seconds"])
+                for a, b in zip(items, items[1:])]
         g["rest"] = statistics.median(gaps) if gaps else None
     return out
 
@@ -1164,18 +1166,43 @@ def load_status(load, fitness, over):
     return "easing off" if ratio < EASING else "holding" if ratio <= HOLDING else "building"
 
 
+def _supplemented(db, user_id):
+    """Only live workouts in this database (possibly a source-filtered snapshot)."""
+    from . import run_supplements
+    conn = run_supplements._conn(db)
+    if not conn.execute("SELECT 1 FROM tr_run_supplements WHERE user_id=? LIMIT 1", (user_id,)).fetchone():
+        return {}
+    linked = "OR a.external_id=w.strava_external_id" if any(
+        c[1] == "strava_external_id" for c in conn.execute("PRAGMA table_info(trainer_imported_workouts)")) else ""
+    rows = conn.execute(f"""SELECT w.external_id, w.id AS workout_id, w.title, w.distance_meters,
+               COALESCE(s.day,substr(COALESCE(NULLIF(w.started_at_local,''),w.started_at),1,10)) AS day,
+               s.hist_json, s.efforts_json FROM trainer_imported_workouts w
+               LEFT JOIN tr_run_speed s ON w.user_id=s.user_id AND w.external_id=s.external_id
+               WHERE w.user_id=? AND COALESCE(w.strava_deleted_at,'')='' AND w.source IN ('strava','coros')
+               AND EXISTS (SELECT 1 FROM tr_run_supplements a WHERE a.user_id=w.user_id
+                           AND (a.external_id=w.external_id {linked}))""", (user_id,)).fetchall()
+    return {r["external_id"]: r for r in run_supplements.combined(db, user_id, rows) if r.get("added")}
+
+
 def weekly(db, user_id, week_starts, races=None):
     """Per week (Monday -> numbers): critical speed and D' as of that week, speed work (D' used, tanks), top-speed
     metres, strides and stride speed, and the fast stretches by kind."""
     if not week_starts:
         return {}
     runs = _rows(db, user_id, week_starts[0] - timedelta(weeks=FIT_WEEKS + CHRONIC_WEEKS))
+    from . import run_supplements
+    # Keep model inputs unchanged, even for runs with no measured speed yet.
+    scored = {r["id"]: r for r in runs}
+    for key, row in _supplemented(db, user_id).items():
+        hist, efforts = run_supplements.scoring(json.loads(row["hist_json"] or "{}"),
+                                               json.loads(row["efforts_json"] or "[]"), row["added"])
+        scored[key] = dict(id=key, day=date.fromisoformat(row["day"]), hist=hist, efforts=efforts)
     lead = [week_starts[0] - timedelta(weeks=n) for n in range(CHRONIC_WEEKS, 0, -1)]
     out = {}
     for w in lead + list(week_starts):
         end = w + timedelta(days=6)
         model = model_at(runs, end, races)
-        week_runs = [r for r in runs if w <= r["day"] <= end]
+        week_runs = [r for r in scored.values() if w <= r["day"] <= end]
         loads = [(run_load(r["hist"], r["efforts"], model), r) for r in week_runs]
         per_run = [(points or 0.0, r) for (points, _), r in loads]
         used = sum(u for u, _ in per_run)
@@ -1239,6 +1266,8 @@ def titles(db, user_id, ids):
     rows = db.connect().execute(
         f"SELECT external_id, title, distance_meters FROM trainer_imported_workouts WHERE user_id = ? AND "
         f"source IN ('strava', 'coros') AND external_id IN ({', '.join('?' * len(ids))})", [user_id, *ids]).fetchall()
+    from . import run_supplements
+    rows = run_supplements.combined(db, user_id, rows)
     return {r["external_id"]: (r["title"] or "Run", round((r["distance_meters"] or 0) / METERS_PER_MILE, 1))
             for r in rows}
 
@@ -1262,13 +1291,24 @@ def recent(db, user_id, limit=10, fast_only=False, races=None, model=None):
             WHERE s.user_id = ? {"AND s.efforts_json NOT IN ('[]', '')" if fast_only else ""}
               {orphan_filter}
             ORDER BY s.day DESC LIMIT ?""", (user_id, limit)).fetchall()
-    return [{"id": r["external_id"], "workout_id": r["workout_id"], "day": r["day"],
-             "title": r["title"] or "Run",
-             "miles": round((r["distance_meters"] or 0) / METERS_PER_MILE, 1),
-             "summary": summary(json.loads(r["efforts_json"] or "[]")),
-             "efforts": [{"kind": e.get("kind")} for e in json.loads(r["efforts_json"] or "[]")],
-             "points": round(run_load(json.loads(r["hist_json"] or "{}"), json.loads(r["efforts_json"] or "[]"),
-                                      model)[0]) if cs else None} for r in rows]
+    from . import run_supplements
+    candidates = {r["external_id"]: dict(r) for r in rows}
+    candidates.update(_supplemented(db, user_id))
+    result = []
+    for r in sorted(candidates.values(), key=lambda row: row["day"], reverse=True):
+        hist, efforts = run_supplements.scoring(json.loads(r["hist_json"] or "{}"),
+                                               json.loads(r["efforts_json"] or "[]"), r.get("added", {}))
+        if fast_only and not efforts:
+            continue
+        result.append({"id": r["external_id"], "workout_id": r["workout_id"], "day": r["day"],
+                       "title": r["title"] or "Run",
+                       "miles": round((r["distance_meters"] or 0) / METERS_PER_MILE, 1),
+                       "summary": summary(efforts),
+                       "efforts": [{"kind": e.get("kind")} for e in efforts],
+                       "points": round(run_load(hist, efforts, model)[0]) if cs else None})
+        if len(result) >= limit:
+            break
+    return result
 
 
 def week_runs(db, user_id, monday, races=None):

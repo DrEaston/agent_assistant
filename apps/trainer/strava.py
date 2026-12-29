@@ -670,8 +670,8 @@ def log(db, user_id, kind="", year=None, include_deleted=False, limit=500, allow
     params.append(int(limit))
     rows = db.connect().execute(sql, params).fetchall()
     out = []
-    for r in rows:
-        r = dict(r)
+    from . import run_supplements
+    for r in run_supplements.combined(db, user_id, rows):
         out.append({"id": r["id"], "source": r.get("source") or "strava", "date": r["started_at"],
                     "time": (r.get("started_at_local") or "")[11:16], "type": r.get("activity_type") or "",
                     "category": r.get("workout_category") or "", "title": r.get("title") or "",

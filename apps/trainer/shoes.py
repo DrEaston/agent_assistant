@@ -164,8 +164,21 @@ class ShoeStore:
                WHERE s.user_id = ? GROUP BY s.id
                ORDER BY s.retired, last_used IS NULL, last_used DESC, s.name""",
             (speed.METERS_PER_MILE, self._user())).fetchall()
+        from . import run_supplements
+        whole = self._conn().execute(
+            """SELECT w.external_id, u.shoe_id FROM trainer_imported_workouts w
+               JOIN tr_run_shoe_choices c ON c.user_id=w.user_id AND c.workout_id=w.id
+               JOIN trainer_workout_shoes u ON u.user_id=w.user_id AND u.imported_workout_id=w.id
+               WHERE w.user_id=? AND c.choice IN ('default','whole') AND COALESCE(w.strava_deleted_at,'')=''""",
+            (self._user(),)).fetchall()
+        additions = run_supplements.totals_by_external_id(self.db, self._user(), [w["external_id"] for w in whole])
+        extra = {}
+        for w in whole:
+            pair = w["shoe_id"]
+            extra[pair] = extra.get(pair, 0) + additions.get(str(w["external_id"]), {}).get("metres", 0)
         out = []
         for r in rows:
+            r = dict(r, miles=r["miles"] + extra.get(r["id"], 0) / speed.METERS_PER_MILE)
             if r["retired"] and not include_retired:
                 continue
             out.append({"id": r["id"], "name": r["name"], "brand": r["brand"], "model": r["model"],

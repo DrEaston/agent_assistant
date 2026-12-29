@@ -395,7 +395,7 @@ def run_page(external_id: str):
         raise HTTPException(status_code=404, detail="That run isn't in your log.")
     sh = shoe_store()
     raw_session = sessions.session_of(_state["db"], get_current_user_id(), r["day"], external_id)
-    run_session = sessions.view(raw_session)
+    run_session = sessions.view(raw_session, _state['db'], get_current_user_id())
     race = _race(raw_session)
     workout_id = sh.workout_id(external_id)
     checkin_run = sh._run(_state["db"].connect().execute("SELECT * FROM trainer_imported_workouts WHERE id = ?",
