@@ -137,6 +137,57 @@ class ShoeStoreTests(unittest.TestCase):
         coros.add_to_log(self.db, self.user, "watch", "", run)
         self.assertEqual(sorted(s["miles"] for s in self.store.shoes()), [0.9, 2.5])
 
+    def test_connector_changes_only_one_run_and_rejects_ambiguous_requests(self):
+        from unittest.mock import patch
+        from apps.trainer import connector, routes
+        from core.connector.tools import ToolError
+
+        pair, other = self.store.add("Daily"), self.store.add("Track")
+        tools = connector.tools()
+        with patch.dict(routes._state, db=self.db), patch.object(connector, "ai_allowed", return_value=True):
+            tools.call("trainer_set_default_shoe", {"shoe_id": pair, "effective_at": "2025-03-01"})
+            inventory = tools.call("trainer_shoes", {})["shoes"]
+            self.assertEqual(inventory[0]["default_since"], "2025-03-01T00:00:00")
+            self.assertNotIn("miles", inventory[0])
+            day = "2025-03-03"
+            first = strava.add_manual(self.db, self.user, day, "Run", miles=4)
+            second = strava.add_manual(self.db, self.user, day, "Run", miles=5)
+            with self.assertRaises(ToolError):
+                tools.call("trainer_set_run_shoes", {"date": day, "shoe_id": other})
+            for _ in range(2):
+                tools.call("trainer_set_run_shoes", {"run_id": first, "shoe_id": other})
+            self.assertEqual({s["name"]: s["miles"] for s in self.store.shoes()}, {"Daily": 5, "Track": 4})
+            tools.call("trainer_set_run_shoes", {"run_id": first, "segments": [
+                {"shoe_id": pair, "miles": 1}, {"shoe_id": other, "miles": 3}]})
+            self.assertEqual(self.store.for_run(self.store.workout_id(first))["shoe"], "Daily, Track")
+            with self.assertRaises(ToolError):
+                tools.call("trainer_set_run_shoes", {"run_id": first, "segments": [
+                    {"shoe_id": pair, "miles": 3}, {"shoe_id": other, "miles": 3}]})
+            self.assertEqual({s["name"]: s["miles"] for s in self.store.shoes()}, {"Daily": 6, "Track": 3})
+            tools.call("trainer_set_run_shoes", {"run_id": second, "clear": True})
+            self.assertTrue(self.store.for_run(self.store.workout_id(second))["no_shoes"])
+            later = strava.add_manual(self.db, self.user, "2025-03-04", "Run", miles=7)
+            self.assertEqual(self.store.for_run(self.store.workout_id(later))["shoe_id"], pair)
+            tools.call("trainer_set_default_shoe", {"shoe_id": other, "effective_at": "2025-03-05"})
+            new = strava.add_manual(self.db, self.user, "2025-03-06", "Run", miles=1)
+            self.assertEqual(self.store.for_run(self.store.workout_id(new))["shoe_id"], other)
+            self.assertEqual(self.store.for_run(self.store.workout_id(later))["shoe_id"], pair)
+
+    def test_duplicate_zepp_import_uses_local_start_and_one_assignment(self):
+        from unittest.mock import patch
+        from apps.trainer.zepp import ZeppImporter
+
+        self.store.set_default(self.store.add("Green"), "2025-03-02")
+        files = [("SPORT.csv", b"type,startTime,sportTime(s),distance(m)\n"
+                  b"1,2025-03-02 06:01:02+0000,1200,3200\n1,2025-03-02 14:01:02+0000,1200,3200\n")]
+        with patch.dict("os.environ", APP_TIMEZONE="America/Phoenix"):
+            strava.Sync(self.db)._store(self.user, {"id": 52, "sport_type": "Run", "distance": 3200,
+                                                   "start_date_local": "2025-03-02T07:01:02Z"})
+            for _ in range(2):
+                ZeppImporter(self.db).import_files(self.user, files)
+            self.assertEqual(self.store.shoes()[0]["runs"], 1)
+            self.assertEqual(self.store.find_run("2025-03-02"), self.store.workout_id(52))
+
     def test_shoe_rules(self):
         peg = self.store.add("Pegasus 41", start_miles="395")
         with self.assertRaises(shoes.Invalid):
@@ -191,9 +242,13 @@ class ShoePageTests(unittest.TestCase):
         client.post("/apps/trainer/shoes/add", data={"name": "Ghost 16", "start_miles": "20"})
         page = client.get("/apps/trainer/shoes").text
         self.assertIn("Ghost 16", page)
+        self.assertNotIn("Which shoes?", page)
+        self.assertIn("Save feedback", page)
         self.assertIn("Easy loop", page)                                       # waiting for the check-in
         self.assertNotIn("After your run", client.get("/apps/trainer").text)  # no more after-run prompt (Dec 2026)
         shoe_id = page.split('name="shoe_id" value="')[1].split('"')[0]
+        updated = client.post("/apps/trainer/shoes/default", data={"pair": shoe_id, "effective_at": "2025-01-01T05:30"})
+        self.assertIn("Default since 2025-01-01 05:30", updated.text)
         client.post(f"/apps/trainer/after-run/{workout}", data={"shoe_id": shoe_id, "feel": "3", "next": "/apps/trainer/shoes"})
         page = client.get("/apps/trainer/shoes").text
         self.assertNotIn("Easy loop", page)

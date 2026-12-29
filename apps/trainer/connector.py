@@ -10,7 +10,11 @@ from database import get_current_user_id
 
 from . import activity_history, aerobic_history, clock, coach, injuries, labels, plan, race_result, recovery, routes, runpage, sessions, shoes, source_policy, speed, sprint_load, stimulus, strava
 
-CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools). Run reflections and recovery check-ins are transactional
+CHAT_NOTES = """Trainer: Curtis's running (trainer_ tools).
+Use trainer_shoes for saved pairs. Only change the default when explicitly requested.
+"I wore ..." is a correction for one run (trainer_set_run_shoes). Prefer the current run page's run_id
+unless he named another run. Don't ask for shoe confirmation after a run.
+Run reflections and recovery check-ins are transactional
 unless he asks for analysis or coaching. Save every supplied field, then acknowledge only what was recorded in one
 short sentence (for example, "Logged — legs felt good, RPE 4."). Don't recap the run, invent a value, coach him
 without being asked, or ask about a field he already supplied. Ask at most one concise follow-up, and only when a
@@ -453,6 +457,64 @@ def recent_recovery(args):
                                          limit=max(1, min(int(args.get("limit") or 10), 50)))}
 
 
+def shoe_inventory(args):
+    """Return inventory only. Never send provider distances, run details or imported gear names to AI."""
+    user = _owner_user()
+    store = routes.shoe_store()
+    imported = {r[0].strip().casefold() for r in store._conn().execute(
+        "SELECT DISTINCT gear_name FROM trainer_imported_workouts WHERE user_id=? AND COALESCE(gear_name,'')!=''",
+        (user,))}
+    return {"shoes": [{k: pair[k] for k in ("id", "name", "retired", "default_since")}
+                      for pair in store.shoes() if pair["name"].casefold() not in imported],
+            "page": site_url("/apps/trainer/shoes")}
+
+
+def set_default_shoe(args):
+    _owner_user()
+    pair = args.get("shoe_id")
+    clear = args.get("clear") is True
+    if (pair is None) != clear or (not clear and type(pair) is not int):
+        raise ToolError("Give a saved shoe_id or clear=true.")
+    try:
+        at = routes.shoe_store().set_default(pair, args.get("effective_at"))
+    except shoes.Invalid as exc:
+        raise ToolError(str(exc)) from None
+    return {"shoe_id": pair, "effective_at": at}
+
+
+def set_run_shoes(args):
+    _owner_user()
+    store = routes.shoe_store()
+    if sum(bool(args.get(key)) for key in ("date", "run_id", "latest")) != 1 or (
+            args.get("time") and not args.get("date")):
+        raise ToolError("Choose one run by date (optional time), run_id or latest=true.")
+    if sum(bool(args.get(key)) for key in ("shoe_id", "segments", "clear")) != 1:
+        raise ToolError("Give a shoe_id, segments or clear=true.")
+    try:
+        if args.get("run_id"):
+            workout = store.workout_id(args["run_id"])
+        else:
+            workout = store.find_run(args.get("date"), args.get("time"), args.get("latest") is True)
+        segments = []
+        if args.get("segments"):
+            parts = args["segments"]
+            if not isinstance(parts, list) or len(parts) < 2:
+                raise ToolError("A split needs at least two shoe distances.")
+            for part in parts:
+                if not isinstance(part, dict) or type(part.get("miles")) not in (int, float):
+                    raise ToolError("Give the miles for each part of the run.")
+                segments.append({"shoe_id": part.get("shoe_id"), "distance_meters": part["miles"] * speed.METERS_PER_MILE,
+                                 "segment_label": str(part.get("label") or "")[:60]})
+        elif args.get("clear") is not True:
+            segments = [{"shoe_id": args.get("shoe_id")}]
+        if any(type(seg["shoe_id"]) is not int for seg in segments):
+            raise ToolError("Use saved shoe IDs.")
+        store.replace(workout, segments)
+    except shoes.Invalid as exc:
+        raise ToolError(str(exc)) from None
+    return {"updated": True, "shoe_ids": [seg["shoe_id"] for seg in segments], "default_changed": False}
+
+
 def save_run_reflection(args):
     """Create or edit the owner's note without returning provider-derived workout fields."""
     from core.notify import routes as notify_routes
@@ -693,6 +755,24 @@ def set_race_result(args):
 
 def tools():
     return ToolSet("trainer", [
+        Tool("trainer_shoes", "Running shoe inventory",
+             "List saved pairs and the current default with its local start time. Imported gear and totals "
+             "are on the Shoes page.", shoe_inventory, read_only=True),
+        Tool("trainer_set_default_shoe", "Change default running shoes",
+             "Use a saved shoe_id from trainer_shoes for new runs, or clear=true to stop automatic assignment. "
+             "Only when explicitly requested. Existing assignments stay as they are.", set_default_shoe,
+             {"shoe_id": {"type": "integer"}, "clear": {"type": "boolean"},
+              "effective_at": {"type": "string", "description": "Local YYYY-MM-DD or YYYY-MM-DDTHH:MM, default today."}}),
+        Tool("trainer_set_run_shoes", "Correct shoes for one run",
+             "Replace only one run's shoes without changing the default. Pass run_id from its page, local date "
+             "and optional time, or latest=true for the latest run. Use a saved shoe_id for the whole distance, "
+             "clear=true to leave it unassigned, or segments for a split. Never guess split distances.", set_run_shoes,
+             {"date": {"type": "string"}, "time": {"type": "string", "description": "Local HH:MM"},
+              "run_id": {"type": "string"}, "latest": {"type": "boolean"},
+              "shoe_id": {"type": "integer"}, "clear": {"type": "boolean"},
+              "segments": {"type": "array", "items": {"type": "object", "required": ["shoe_id", "miles"],
+                            "properties": {"shoe_id": {"type": "integer"}, "miles": {"type": "number"},
+                                           "label": {"type": "string"}}}}}),
         Tool("trainer_history_coverage", "Owned run history coverage",
              "Monthly Strava versus COROS+Zepp run counts and matches. Pass month for its Strava-only and owned-only "
              "dated lists. This is read-only and never replaces or deletes either source.",
