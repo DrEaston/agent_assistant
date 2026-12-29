@@ -10,8 +10,10 @@ import math
 import re
 import secrets
 import time
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 
-from .lab_recipes import recipe
+from .lab_recipes import FAMILIES, RECIPES, recipe, recipe_version
 
 ACTIVE = ("queued", "running")
 STATES = ("queued", "running", "completed", "stopped", "failed")
@@ -20,7 +22,15 @@ KEY = re.compile(r"[A-Za-z0-9_.\-/ ]{1,40}")
 SCHEMA = """CREATE TABLE IF NOT EXISTS lab_runs (
     id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, recipe TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
     stage TEXT DEFAULT '', progress INTEGER DEFAULT 0, stop_requested INTEGER DEFAULT 0, note TEXT DEFAULT '',
-    scorecard TEXT DEFAULT '', created_at REAL, started_at REAL, finished_at REAL)"""
+    scorecard TEXT DEFAULT '', created_at REAL, started_at REAL, finished_at REAL,
+    version TEXT NOT NULL DEFAULT '')"""
+
+
+def _when(timestamp):
+    if timestamp is None:
+        return ""
+    local = datetime.fromtimestamp(timestamp, timezone(timedelta(hours=-7)))
+    return local.strftime("%b %d, %Y · %I:%M %p AZ")
 
 
 class Refused(Exception):
@@ -55,7 +65,9 @@ class LabStore:
         conn = self.db.connect()
         if not self._ready:
             conn.execute(SCHEMA)
-            conn.commit()
+            if "version" not in {r[1] for r in conn.execute("PRAGMA table_info(lab_runs)")}:
+                conn.execute("ALTER TABLE lab_runs ADD COLUMN version TEXT NOT NULL DEFAULT ''")
+            self.db._commit()
             self._ready = True
         return conn
 
@@ -72,6 +84,7 @@ class LabStore:
                 card = {}
         spec = recipe(row["recipe"]) or {}
         return {**row, "label": spec.get("label", row["recipe"]), "family": spec.get("family", ""),
+                "when": _when(row["finished_at"] or row["started_at"] or row["created_at"]),
                 "scorecard": card, "stop_requested": bool(row["stop_requested"])}
 
     def request_run(self, user_id, recipe_id):
@@ -138,15 +151,21 @@ class LabStore:
         card = clean_scorecard(event.get("scorecard")) if state == "completed" else {}
         now = self.clock()
         conn = self._conn()
-        if state == "running":
-            conn.execute("UPDATE lab_runs SET state='running',stage=?,progress=?,started_at=COALESCE(started_at,?) "
+        if event.get("note") == "blocked":
+            # GPU admission has not succeeded. Keep offering the queued job on subsequent check-ins.
+            conn.execute("UPDATE lab_runs SET note=? WHERE id=? AND state='queued'", (note, rows[0]["id"]))
+        elif state == "running":
+            conn.execute("UPDATE lab_runs SET state='running',stage=?,progress=?,note='',started_at=COALESCE(started_at,?) "
                          "WHERE id=?", (stage, progress, now, rows[0]["id"]))
-        elif event.get("note") == "blocked":
-            conn.execute("UPDATE lab_runs SET note=? WHERE id=?", (note, rows[0]["id"]))  # stays queued
         else:
-            conn.execute("UPDATE lab_runs SET state=?,stage=?,progress=?,note=?,scorecard=?,finished_at=? WHERE id=?",
+            version = event.get("version")
+            if not isinstance(version, str) or not re.fullmatch("[a-f0-9]{64}", version):
+                version = ""
+            if state == "stopped" and not note:
+                note = "Stopped by request."
+            conn.execute("UPDATE lab_runs SET state=?,stage=?,progress=?,note=?,scorecard=?,finished_at=?,version=? WHERE id=?",
                          (state, stage, 100 if state == "completed" else progress, note,
-                          json.dumps(card) if card else "", now, rows[0]["id"]))
+                          json.dumps(card) if card else "", now, version, rows[0]["id"]))
         self.db._commit()
         return True
 
@@ -154,6 +173,36 @@ class LabStore:
         self.expire_stale()
         return [self._public(r) for r in self._rows(
             "SELECT * FROM lab_runs WHERE user_id=? ORDER BY created_at DESC LIMIT ?", (user_id, limit))]
+
+    def model_status(self, user_id):
+        """Use the latest attempt covering each card, even if it fell off the recent runs list."""
+        self.expire_stale()
+        rows = self._rows(
+            "SELECT * FROM lab_runs WHERE rowid IN (SELECT MAX(rowid) FROM lab_runs WHERE user_id=? "
+            "GROUP BY recipe) ORDER BY rowid DESC", (user_id,))
+        latest = {r["recipe"]: self._public(r) for r in rows if recipe(r["recipe"])}
+        versions = {rid: recipe_version(rid) for rid in latest}
+
+        def status(rid, models):
+            run = latest.get(rid, {})
+            state = run.get("state", "needs")
+            if state == "completed" and (not run["version"] or run["version"] != versions[rid]
+                                         or not all(run["scorecard"].get(m) for m in models)):
+                state = "needs"
+            return {**run, "state": state}
+
+        cards = {}
+        for family in FAMILIES:
+            for _, _, models in family["choices"]:
+                rid = next((key for key in latest if RECIPES[key]["family"] == family["id"]
+                            and models[0] in RECIPES[key]["models"]), None)
+                cards[models[0]] = status(rid, models)
+        counts = Counter(card["state"] for card in cards.values())
+        labels = {"needs": "needs run" if counts["needs"] == 1 else "need run", "completed": "trained",
+                  "queued": "queued", "running": "running", "failed": "failed", "stopped": "stopped"}
+        return {"models": cards, "summary": " · ".join(f"{counts[k]} {v}" for k, v in labels.items() if counts[k]),
+                "busy": bool(counts["queued"] or counts["running"]),
+                "recipes": {rid: status(rid, spec["models"])["state"] for rid, spec in RECIPES.items()}}
 
     def latest_cards(self, user_id):
         """{family id: the newest completed scorecard with its recipe label and time}."""

@@ -5,6 +5,8 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from core.chat import lab_recipes
 from core.chat.lab_store import LabStore, Refused, clean_scorecard
@@ -51,6 +53,77 @@ class Store(unittest.TestCase):
         self.now = 1000.0
         self.store = LabStore(FakeDb(), clock=lambda: self.now)
 
+    def page(self):
+        from core import ui
+        families = [{**f, "recipes": [(rid, r) for rid, r in lab_recipes.RECIPES.items()
+                                     if r["family"] == f["id"]]} for f in lab_recipes.FAMILIES]
+        lab = {**self.store.model_status(1), "research": {}, "paired": True, "runs": self.store.recent(1),
+               "cards": self.store.latest_cards(1)}
+        templates = ui.templates(Path(__file__).resolve().parents[1] / "apps/issues/templates")
+        return templates.get_template("studio_lab.html").render(lab=lab, families=families, runner_view=True)
+
+    def test_page_tracks_only_models_in_this_recipe_across_checkins(self):
+        self.assertIn("6 need run", self.page())
+        run = self.store.request_run(1, "ask_cpu_floor")
+        self.assertIn("5 need run · 1 queued", self.page())
+        self.store.report(1, {"run": run, "state": "running", "stage": "bake-off", "progress": 5})
+        html = self.page()
+        self.assertIn('class="live-dot"', html)
+        self.assertIn("bake-off · 5%", html)
+        self.assertIn("5 need run · 1 running", html)
+        self.store.report(1, {"run": run, "state": "completed", "scorecard": {"baseline": {"first": .7}},
+                              "version": lab_recipes.recipe_version("ask_cpu_floor")})
+        html = self.page()
+        self.assertEqual(1, html.count("✓ Trained · Up to date"))
+        self.assertIn("5 need run · 1 trained", html)
+        self.assertIn("Dec 31, 1969 · 05:16 PM AZ", html)
+        self.assertEqual("6 need run", self.store.model_status(2)["summary"])
+        with patch.dict(lab_recipes.RECIPES["ask_cpu_floor"], timeout=999):
+            self.assertIn("6 need run", self.page())
+            self.assertIn("No current score", self.page())
+
+    def test_version_requires_actual_code_and_complete_scores_even_outside_recent(self):
+        rid = "ask_gpu_bakeoff"
+        run = self.store.request_run(1, rid)
+        self.store.report(1, {"run": run, "state": "completed", "version": lab_recipes.recipe_version(rid),
+                              "scorecard": {"a": {"first": .5}, "baseline": {"first": .7}}})
+        for _ in range(13):
+            self.store.request_stop(1, self.store.request_run(1, "ask_cpu_floor"))
+        status = self.store.model_status(1)
+        self.assertEqual("completed", status["models"]["a"]["state"])
+        self.assertEqual("needs", status["models"]["b"]["state"])
+        self.assertEqual("stopped", status["models"]["baseline"]["state"])
+        self.assertIn("Run again · CPU Floor Check", self.page())
+        with patch.object(Path, "read_text", return_value="new source"):
+            self.assertEqual("needs", self.store.model_status(1)["models"]["a"]["state"])
+
+    def test_legacy_and_untrusted_versions_never_count_as_current(self):
+        from core.chat.lab_store import SCHEMA
+        db = self.store.db
+        db.conn.execute(SCHEMA.split(",\n    version")[0] + ")")
+        db.conn.execute("INSERT INTO lab_runs(id,user_id,recipe,state) VALUES ('old',1,'ask_cpu_floor','completed')")
+        self.assertEqual("needs", self.store.model_status(1)["models"]["baseline"]["state"])
+        run = self.store.request_run(1, "ask_cpu_floor")
+        self.store.report(1, {"run": run, "state": "completed", "version": "/private",
+                              "scorecard": {"baseline": {"first": .5}}})
+        self.assertEqual("", self.store.recent(1)[0]["version"])
+        self.assertEqual("6 need run", self.store.model_status(1)["summary"])
+
+    def test_busy_gpu_stays_queued_and_retry_targets_failed_recipe(self):
+        run = self.store.request_run(1, "calcium_p4_cuda")
+        self.store.report(1, {"run": run, "state": "running", "note": "blocked"})
+        self.assertEqual(run, self.store.directive(1)["start"]["run"])
+        self.assertIn("3 need run · 3 queued", self.page())
+        self.store.report(1, {"run": run, "state": "running", "stage": "SUPPORT epoch 2/5"})
+        self.assertNotIn("wasn&#39;t free", self.page())
+        self.assertIn("SUPPORT epoch 2/5", self.page())
+        self.store.report(1, {"run": run, "state": "failed", "note": "timeout"})
+        html = self.page()
+        self.assertIn("3 need run · 3 failed", html)
+        self.assertIn("Stopped at its time limit.", html)
+        self.assertIn("Run again · P4 Recording Bake-Off", html)
+        self.assertNotIn("Run again · Synthetic", html)
+
     def test_request_rules(self):
         with self.assertRaises(Refused):
             self.store.request_run(1, "bash -c x")
@@ -92,6 +165,17 @@ class Store(unittest.TestCase):
 
 
 class Runner(unittest.TestCase):
+    def test_epoch_reports_only_known_stage_and_numbers(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "log"
+            path.write_text("private epoch 1/2 loss x\nConvAttn epoch 2/5 loss 0.01 private\n")
+            runner = lab_runner.LabRunner()
+            run = {"id": "r", "log": path, "stage": ""}
+            runner._report_epoch(run)
+            runner._report_epoch(run)
+            self.assertEqual([{"run": "r", "state": "running", "stage": "ConvAttn epoch 2/5",
+                               "progress": 68}], runner.take())
+
     def test_parse_table(self):
         text = "model      first      top3\nbaseline     0.500     0.900\nignored line\n"
         self.assertEqual({"baseline": {"first": 0.5, "top3": 0.9}}, lab_runner.parse_table(text))
@@ -155,6 +239,7 @@ class Runner(unittest.TestCase):
         runner.step({})
         events = runner.take()
         self.assertEqual("completed", events[-1]["state"])
+        self.assertEqual(lab_recipes.recipe_version("ask_cpu_floor"), events[-1]["version"])
         self.assertEqual({"baseline": {"first": 0.5, "top3": 0.9}}, events[-1]["scorecard"])
 
 
