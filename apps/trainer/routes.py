@@ -644,7 +644,7 @@ def _multiweek_anchors(settings, start, fallback_miles=0):
     except Exception as exc:
         print(f"Warning: Trainer plan history anchors failed: {exc!r}")
         return {"trailing_4": float(fallback_miles or 0), "trailing_12": float(fallback_miles or 0),
-                "proven_peak": float(fallback_miles or 0),
+                "proven_peak": 0,
                 "threshold_minutes": 0, "ride_aerobic_minutes": 0, "ride_threshold_minutes": 0,
                 "speed_points": 0, "safe_speed_limit": 0, "near_sprint_limit": 0,
                 "threshold_pace": "", "injury_trend": "", "injury_summary": ""}
@@ -655,6 +655,7 @@ def multiweek_page():
     settings = store().settings()
     start = plan.next_week_start().isoformat()
     anchors = _multiweek_anchors(settings, start, settings.get("miles") or 0)
+    anchors["ambitious_eligible"], anchors["ambitious_reason"] = multiweek.ambitious_gate(**anchors)
     return render("trainer_multiweek.html", title="Plan a training block", current=BASE + "/plan",
                   page_url=BASE + "/plan", draft=None, draft_json="", settings=settings,
                   anchors=anchors, start=start, days=plan.DAYS, blocks=multiweek.BLOCKS,
@@ -668,6 +669,8 @@ def multiweek_preview(goal: str = Form(...), start: str = Form(...), race_date: 
                       peak_miles: str = Form(""), tuneup_races: str = Form(""),
                       down_weeks: str = Form(""), preserve_speed_reserve: str = Form(""),
                       symptom_status: str = Form(""),
+                      progression_pace: str = Form("standard"), cross_training_mode: str = Form("run_focused"),
+                      target_bike_miles: str = Form(""),
                       block: str = Form("automatic"),
                       mode: str = Form("self_coached"), constraints: str = Form(""),
                       profile: str = Form("5k_10k"), weeks: str = Form("auto"),
@@ -676,7 +679,7 @@ def multiweek_preview(goal: str = Form(...), start: str = Form(...), race_date: 
                       threshold_pace: str = Form("")):
     settings = store().settings()
     explicit_start = str(baseline_miles or "").strip()
-    anchors = _multiweek_anchors(settings, start, explicit_start or settings.get("miles") or 0)
+    anchors = _multiweek_anchors(settings, start, settings.get("miles") or 0)
     draft = _guard(multiweek.draft, start=start, goal=goal, race_date=race_date,
                    baseline_miles=explicit_start or anchors.get("trailing_4") or settings.get("miles") or 0,
                    baseline_override=explicit_start or None,
@@ -684,7 +687,8 @@ def multiweek_preview(goal: str = Form(...), start: str = Form(...), race_date: 
                    minutes_per_day=minutes_per_day, long_run_minutes=long_run_minutes,
                    peak_miles=peak_miles, tuneup_races=tuneup_races, down_weeks=down_weeks,
                    preserve_speed_reserve=bool(preserve_speed_reserve),
-                   symptom_status=symptom_status,
+                   symptom_status=symptom_status, progression_pace=progression_pace,
+                   cross_training_mode=cross_training_mode, target_bike_miles=target_bike_miles,
                    block=block, mode=mode,
                    constraints=constraints, settings=settings, profile=profile, weeks=weeks,
                    **anchors)
@@ -771,7 +775,7 @@ def multiweek_adjust(draft_json: str = Form(...), week_index: int = Form(...),
     draft["weeks"][week_index] = adjusted
     if isinstance(draft.get("macrocycle"), list) and week_index < len(draft["macrocycle"]):
         draft["macrocycle"][week_index].update({
-            "target_miles": adjusted["target_miles"],
+            **multiweek.scheduled_distances(adjusted["sessions"]),
             "threshold_minutes": adjusted["threshold_minutes"],
             "speed_points": adjusted["speed_points"],
             "near_sprint_metres": adjusted["near_sprint_metres"],

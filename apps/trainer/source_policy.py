@@ -61,12 +61,16 @@ def sql_filter(use, column="source"):
 class _FilteredDatabase:
     """Database snapshot containing only rows allowed at one boundary."""
 
-    def __init__(self, db, user_id, use):
+    def __init__(self, db, user_id, use, restrict_to=None):
         self._db = db
         self._conn = sqlite3.connect(":memory:")
         self._conn.row_factory = sqlite3.Row
         db.connect().backup(self._conn)
         clause, sources = sql_filter(use)
+        if restrict_to is not None:
+            sources = tuple(src for src in sources if src in restrict_to)
+            marks = ", ".join("?" for _ in sources)
+            clause = f"lower(COALESCE(source, '')) IN ({marks})"
         blocked = self._conn.execute(
             f"SELECT external_id FROM trainer_imported_workouts WHERE user_id=? AND NOT ({clause})",
             (user_id, *sources)).fetchall()
@@ -87,9 +91,9 @@ class _FilteredDatabase:
         return getattr(self._db, name)
 
 
-def filtered_db(db, user_id, use):
+def filtered_db(db, user_id, use, *, restrict_to=None):
     """Snapshot a database for calculations without disallowed provider rows."""
-    return _FilteredDatabase(db, user_id, use)
+    return _FilteredDatabase(db, user_id, use, restrict_to)
 
 
 STRAVA_AI_DISABLED_MESSAGE = (
