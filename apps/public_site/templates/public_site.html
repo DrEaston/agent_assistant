@@ -17,7 +17,7 @@
 {% block dock %}{% endblock %}
 {% block report %}{% endblock %}
 {% block content %}
-<main class="landing{% if page == 'home' %} landing-home{% endif %}"{% if page == 'home' %} data-visual-canvas="{{ visual_page_key }}"{% endif %}>
+<main class="landing{% if page == 'home' %} landing-home{% elif page in ('trainer', 'kitchen', 'studio') %} landing-page-{{ page }}{% endif %}"{% if page == 'home' %} data-visual-canvas="{{ visual_page_key }}"{% endif %}>
   <nav class="landing-nav" aria-label="Deeter products">
     <a class="landing-brand" href="{{ prefix }}/">Deeter</a>
     <div class="landing-nav-links">
@@ -106,7 +106,7 @@
             <section class="run-card">
               <div class="run-card-hero-split">
                 <div class="run-route-frame">
-                  <img class="route-map-real" src="{{ trainer_demo.route_image }}" alt="Real pace-colored GPS running route showing easy blue miles and bright yellow-magenta strides" loading="lazy" decoding="async">
+                  <img class="route-map-real" src="{{ trainer_demo.route_image }}" alt="Pace-colored GPS running route: easy blue miles with seven bright magenta-to-yellow strides" loading="lazy" decoding="async">
                 </div>
                 <div class="run-card-side">
                   <div class="run-card-title">
@@ -421,7 +421,7 @@
           <section class="run-card">
             <div class="run-card-hero-split">
               <div class="run-route-frame">
-                <img class="route-map-real" src="{{ trainer_demo.route_image }}" alt="Real pace-colored GPS running route showing easy blue miles and bright yellow-magenta strides" loading="lazy" decoding="async">
+                <img class="route-map-real" src="{{ trainer_demo.route_image }}" alt="Pace-colored GPS running route: easy blue miles with seven bright magenta-to-yellow strides" loading="lazy" decoding="async">
               </div>
               <div class="run-card-side">
                 <div class="run-card-title">
@@ -530,6 +530,68 @@
     </div>
   </section>
 
+  {% elif page == "studio" %}
+  <section class="landing-showcase" id="studio-demo" aria-labelledby="studio-demo-title">
+    <div class="landing-section-head">
+      <div>
+        <p class="demo-product">Interactive sample · tap a range chip to inspect lanes</p>
+        <h2 id="studio-demo-title">Watch AI lanes build in parallel, then decide from your phone</h2>
+      </div>
+      <p>Switch the timeline range to see shipped work, checks and the one decision that needs you.</p>
+    </div>
+    <article class="product-demo product-demo-studio">
+      <div class="product-demo-content">
+        <div class="studio-sample" data-studio-demo>
+            <div class="studio-sample-top">
+              <div class="timeline-filters" role="group" aria-label="Timeline range">
+                {% for key, label, active in studio_demo.ranges %}
+                <button type="button" data-demo-range="{{ key }}" aria-pressed="{{ 'true' if active else 'false' }}">{{ label }}</button>
+                {% endfor %}
+              </div>
+              <div class="timeline-legend">
+                <span class="shipped">Shipped</span>
+                <span class="checked">Checked</span>
+                <span class="asked">Decision needed</span>
+              </div>
+            </div>
+            <div class="build-timeline" data-range="6h" role="img" aria-label="Illustrative six-hour workflow timeline for five AI worker lanes">
+              <div class="timeline-hours"><span>12 PM</span><span>2 PM</span><span>4 PM</span><span>6 PM</span></div>
+              {% for lane_name, blocks in studio_demo.lanes %}
+              <div class="lane">
+                <b>{{ lane_name }}</b>
+                {% for kind, pos, tag in blocks %}
+                <i class="block {{ kind }} {{ pos }}"><span>{{ tag }}</span></i>
+                {% endfor %}
+              </div>
+              {% endfor %}
+            </div>
+            <aside class="studio-decision-preview" aria-label="Sample phone decision card">
+              <div>
+                <p class="demo-label">Phone decision · {{ studio_demo.decision.report }}</p>
+                <p><strong>{{ studio_demo.decision.question }}</strong></p>
+              </div>
+              <div class="studio-decision-pills">
+                <span class="is-rec">{{ studio_demo.decision.recommended }}</span>
+                <span>{{ studio_demo.decision.alt }}</span>
+              </div>
+            </aside>
+          </div>
+      </div>
+    </article>
+  </section>
+
+  <section class="landing-features" aria-labelledby="features-title">
+    <h2 id="features-title">What it does</h2>
+    <ul>
+      {% for title, description, destination in content.features %}
+      <li>
+        <strong>{% if destination %}<a href="{{ prefix }}/{{ destination }}">{{ title }}</a>{% else %}{{ title }}{% endif %}</strong>
+        <span>{{ description }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+
   {% else %}
   <section class="landing-features" aria-labelledby="features-title">
     <h2 id="features-title">What it does</h2>
@@ -556,7 +618,7 @@
 <script src="{{ asset_url('visual_layout.js') }}"></script>
 {% if visual_edit %}<div data-visual-editor hidden></div><script src="{{ asset_url('visual_editor.js') }}"></script>{% endif %}
 {% endif %}
-{% if page in ("home", "kitchen") %}
+{% if page in ("home", "kitchen", "studio") %}
 <script>
 (function () {
   const kitchen = document.querySelector("[data-kitchen-demo]");
