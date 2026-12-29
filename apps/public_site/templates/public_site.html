@@ -47,42 +47,40 @@
       <a class="landing-product-link" href="#product-trainer">
         <span class="landing-product-name">Trainer</span>
         <span class="landing-product-tag">Every second of every run, read for you.</span>
+        <span class="landing-product-cue">Jump to Trainer <span aria-hidden="true">↓</span></span>
       </a>
       <a class="landing-product-link" href="#product-kitchen">
         <span class="landing-product-name">Kitchen</span>
         <span class="landing-product-tag">Recipes, meal plans and one shopping list.</span>
+        <span class="landing-product-cue">Jump to Kitchen <span aria-hidden="true">↓</span></span>
       </a>
       <a class="landing-product-link" href="#product-studio">
         <span class="landing-product-name">Studio</span>
         <span class="landing-product-tag">Turn ideas into shipped software.</span>
+        <span class="landing-product-cue">Jump to Studio <span aria-hidden="true">↓</span></span>
       </a>
     </nav>
+    <div class="landing-hero-memory">
+      {% for heading, tag, summary in pillars %}
+      <p class="demo-product">{{ heading }} · {{ tag }}</p>
+      <p>{{ summary }}</p>
+      {% endfor %}
+    </div>
     {% elif content.note %}
     <p class="landing-note">{{ content.note }}</p>
     {% endif %}
   </section>
 
   {% if page == "home" %}
-  <section class="landing-pillars" data-visual-block="pillars" aria-label="How Deeter works">
-    {% for heading, tag, summary in pillars %}
-    <article class="landing-pillar">
-      <p class="demo-product">{{ tag }}</p>
-      <h2>{{ heading }}</h2>
-      <p>{{ summary }}</p>
-    </article>
-    {% endfor %}
-  </section>
-
-  <section class="landing-showcase" id="demos" data-visual-block="demos" aria-labelledby="features-title">
-    <div class="landing-section-head">
-      <div>
-        <p class="demo-product">Three focused apps · one shared brain</p>
-        <h2 id="features-title">Meet the Deeter products</h2>
-      </div>
-      <p>Expand any app below to test-drive an interactive sample built in its real interface style.</p>
+  <div class="landing-section-head" id="demos" data-visual-block="demos">
+    <div>
+      <p class="demo-product">Three focused apps · one shared brain</p>
+      <h2 id="features-title">Meet the Deeter products</h2>
+    </div>
+    <p>Expand any app below to test-drive an interactive sample built in its real interface style.</p>
     </div>
 
-    <article class="product-demo product-demo-trainer" id="product-trainer">
+    <article class="product-demo product-demo-trainer" id="product-trainer" data-visual-block="card-trainer">
       <header>
         <div class="product-demo-intro">
           <div class="product-demo-badges">
@@ -175,7 +173,7 @@
       </details>
     </article>
 
-    <article class="product-demo product-demo-kitchen" id="product-kitchen">
+    <article class="product-demo product-demo-kitchen" id="product-kitchen" data-visual-block="card-kitchen">
       <header>
         <div class="product-demo-intro">
           <div class="product-demo-badges">
@@ -243,7 +241,7 @@
       </details>
     </article>
 
-    <article class="product-demo product-demo-studio" id="product-studio">
+    <article class="product-demo product-demo-studio" id="product-studio" data-visual-block="card-studio">
       <header>
         <div class="product-demo-intro">
           <div class="product-demo-badges">
@@ -301,7 +299,6 @@
         </div>
       </details>
     </article>
-  </section>
 
   <section class="landing-memory" data-visual-block="memory" aria-labelledby="memory-title">
     <p class="landing-kicker">Shared context, under your control</p>

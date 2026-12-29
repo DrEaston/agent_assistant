@@ -151,7 +151,8 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertEqual(home.count('<article class="product-demo '), 3)
         self.assertIn("Meet the Deeter products", home)
         self.assertIn('class="landing-nav"', home)
-        self.assertIn('class="landing-pillars"', home)
+        self.assertNotIn('class="landing-pillars"', home)
+        self.assertIn("landing-hero-memory", home)
         self.assertIn("/static/ui/public-site/trainer-route.svg", home)
         self.assertIn('aria-label="Illustrative six-hour workflow timeline for five AI worker lanes"', home)
         self.assertIn("<h1>It's all in the deets.</h1>", unescape(home))
@@ -174,19 +175,26 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertIn('data-demo-serves="2"', home)
         self.assertIn('data-demo-serves="4"', home)
 
+    def test_home_product_cards_are_individual_visual_blocks(self):
+        home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
+        for name in ("trainer", "kitchen", "studio"):
+            self.assertIn('id="product-%s" data-visual-block="card-%s"' % (name, name), home)
+            self.assertIn("Jump to %s" % name.title(), home)
+        self.assertNotIn("Explore the demos", home)
+
     def test_home_product_links_jump_to_cards_before_pillars(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         for name in ("trainer", "kitchen", "studio"):
             self.assertEqual(1, home.count('href="#product-%s"' % name))
             self.assertEqual(1, home.count('id="product-%s"' % name))
-        self.assertLess(home.index('href="#product-trainer"'), home.index("landing-pillars"))
-        self.assertLess(home.index("landing-pillars"), home.index('id="product-trainer"'))
+        self.assertLess(home.index('href="#product-trainer"'), home.index("landing-hero-memory"))
+        self.assertLess(home.index("landing-hero-memory"), home.index('id="product-trainer"'))
 
     def test_home_has_no_status_badges_and_one_theme(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         for gone in ("Open now", "Private pilot", "Real actions, zero guesswork", "Private by default"):
             self.assertNotIn(gone, home)
-        self.assertEqual(1, home.count('class="landing-pillar"'))
+        self.assertEqual(1, home.count('class="landing-hero-memory"'))
 
     def test_home_product_demos_start_collapsed_with_visible_links(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text

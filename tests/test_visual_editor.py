@@ -139,7 +139,7 @@ class HomepageTests(unittest.TestCase):
 
     def test_blocks_are_marked_on_the_home_page_only(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
-        for block in ("hero", "pillars", "demos", "memory"):
+        for block in ("hero", "demos", "card-trainer", "card-kitchen", "card-studio", "memory"):
             self.assertIn(f'data-visual-block="{block}"', home)
         self.assertNotIn("data-visual-canvas", self.client.get(routes.PUBLISHED_PREFIX + "/kitchen").text)
 
