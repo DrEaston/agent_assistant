@@ -43,7 +43,7 @@ class Studio160ReflectionTests(unittest.TestCase):
         result = connector.save_run_reflection(
             {"date": "2026-12-10", "source": "coros", "feel": 6, "note": "Felt smooth."})
         self.assertEqual(result, {
-            "saved": True, "date": "2026-12-10",
+            "saved": True, "date": "2026-12-10", "dismissed_checkin": False, "suppressed_prompts": True,
             "message": "Saved his reflection without sharing activity fields from its provider.",
         })
         self.assertEqual(self.reflection("coros")["notes"], "Felt smooth.")
@@ -59,7 +59,7 @@ class Studio160ReflectionTests(unittest.TestCase):
         self.add_run("strava", "2026-12-08", "strava-only")
         self.assertTrue(connector.ai_allowed(self.user))
         result = connector.save_run_reflection({"date": "2026-12-08", "feel": 4, "note": "Heavy legs."})
-        self.assertEqual(set(result), {"saved", "date", "message"})
+        self.assertEqual(set(result), {"saved", "date", "message", "dismissed_checkin", "suppressed_prompts"})
         self.assertEqual((self.reflection("strava")["rpe"], self.reflection("strava")["notes"]),
                          (4, "Heavy legs."))
 
