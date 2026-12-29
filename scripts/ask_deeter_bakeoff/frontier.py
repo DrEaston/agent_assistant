@@ -13,18 +13,23 @@ BUDGETS = (5, 10, 15, 20, 100)
 STOPS = ("clarify", "unsupported", "permission", "no_tool")
 CATALOG_ID = fingerprint([cases.TOOLS, STOPS])
 SIGNALS = {"deferred_8b", "suspect_arg", "uncertainty"}
+LOCAL_PREFIXES = ("kiwi-cpu-v1-", "kiwi-stub-v1-")
 
 
-def read(path):
+def parse(text):
     def unique(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
             raise ValueError("Duplicate JSON key")
         return result
 
-    data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+    data = json.loads(text, object_pairs_hook=unique)
     json.dumps(data, allow_nan=False)
     return data
+
+
+def read(path):
+    return parse(path.read_text(encoding="utf-8-sig"))
 
 
 def requests(rows):
@@ -211,6 +216,9 @@ def replay(splits, dev, lock, hybrid, kiwi, frontiers):
     # Neither response availability nor references can affect the queue.
     arms = [hybrid, kiwi, *frontiers]
     rows = [base, import_arm(kiwi, versions, ids, "kiwi")]
+    if (any(a["model"].startswith(LOCAL_PREFIXES) for a in (hybrid, kiwi))
+            and kiwi["model"] != lock["hybrid"]):
+        raise ValueError("Kiwi and Hybrid must use the same locked local revision")
     rows.extend(import_arm(f, versions, ids, "frontier") for f in frontiers)
     if len({f["model"] for f in frontiers}) != len(frontiers):
         raise ValueError("Duplicate frontier revision")
@@ -273,8 +281,12 @@ def main(argv=None):
     if opts.stage == "lock":
         if frozen.exists() or (out / "blind-requests.json").exists():
             parser.error("Already locked")
-        write_json(frozen, policy(splits, dev))
-        write_json(out / "blind-requests.json", packet("blind", splits["blind"]))
+        lock = policy(splits, dev)
+        blind = packet("blind", splits["blind"])
+        if lock["hybrid"].startswith(LOCAL_PREFIXES):
+            blind["local_revision"] = lock["hybrid"]
+        write_json(frozen, lock)
+        write_json(out / "blind-requests.json", blind)
         return
     card = replay(splits, dev, read(frozen), read(out / "hybrid.json"), read(out / "kiwi.json"),
                   [read(path) for path in opts.frontier or []])
