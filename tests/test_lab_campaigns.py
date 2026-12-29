@@ -19,6 +19,7 @@ from scripts import lab_runner
 from tests.test_lab import FakeDb
 
 KIWI = "kiwi_autonomous_ladder"
+CALCIUM = "calcium_autonomous_ladder"
 FREE = {"vram": 20480, "apps": 0, "graphics": 10, "engines": 5, "temp_c": 82}
 DEV = dict(args=.8, unwanted_write_rate=0, unwanted_read_rate=.1, invalid=.01)
 P4 = dict(dff_snr_gain=2, spike_correlation=.6, abs_peak_shift=1, false_activity_rate=.1)
@@ -41,7 +42,9 @@ class CampaignTests(unittest.TestCase):
                 return None
 
         with ThreadPoolExecutor(3) as pool:
-            self.assertEqual(1, sum(bool(cid) for cid in pool.map(start, range(5))))
+            starts = list(pool.map(start, range(5)))
+            self.assertEqual(1, len({r["campaign_id"] for r in starts}))
+            self.assertEqual(4, sum(bool(r.get("already_covered")) for r in starts))
             jobs = list(pool.map(self.store.directive, [1] * 5))
         self.assertEqual([jobs[0]] * 5, jobs)
         self.assertIsNone(self.store.recent(1)[-1]["campaign_id"])
@@ -49,7 +52,7 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual({}, self.store.directive(2))
 
     def test_pause_before_and_during_run_duplicate_timeout_then_stop_in_cooldown(self):
-        cid = self.store.start_campaign(1, KIWI)
+        cid = self.store.start_campaign(1, KIWI)["campaign_id"]
         first = self.store.directive(1)["start"]
         self.store.pause_campaign(1, cid)
         self.now += 29000
@@ -79,7 +82,7 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual({}, self.store.directive(1))
 
     def test_stop_running_cannot_be_revived(self):
-        cid = self.store.start_campaign(1, KIWI)
+        cid = self.store.start_campaign(1, KIWI)["campaign_id"]
         job = self.store.directive(1)["start"]
         self.store.report(1, dict(job, state="running"))
         self.store.stop_campaign(1, cid)
@@ -88,6 +91,52 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual("stopped", self.store.recent(1)[0]["state"])
         self.assertEqual([], self.store.active_campaigns(1))
         self.assertEqual({}, self.store.directive(1))
+
+    def test_fifo_completion_and_stop_at_equal_timestamps(self):
+        first = self.store.start_campaign(1, KIWI, cooldown_seconds=0)["campaign_id"]
+        self.store.pause_campaign(1, first)
+        second = self.store.start_campaign(1, CALCIUM, cooldown_seconds=10)
+        third = self.store.start_campaign(1, "full_dual_track", cooldown_seconds=0)
+        self.assertEqual(["queued", "queued"], [second["state"], third["state"]])
+        with self.assertRaises(Refused):
+            self.store.resume_campaign(1, second["campaign_id"])
+        self.store.resume_campaign(1, first)
+        for _ in lab_recipes.KIWI:
+            self.store.report(1, dict(self.store.directive(1)["start"], state="completed"))
+        self.assertEqual(second["campaign_id"], self.store.active_campaigns(1)[0]["id"])
+        self.assertEqual({}, self.store.directive(1))
+        self.now += 10
+        job = self.store.directive(1)["start"]
+        self.store.report(1, dict(job, state="running"))
+        self.store.stop_campaign(1, second["campaign_id"])
+        self.assertEqual({"stop": [job["run"]]}, self.store.directive(1))
+        self.assertEqual(5, len(self.store.recent(1)))
+        self.store.report(1, dict(job, state="stopped"))
+        self.assertEqual(third["campaign_id"], self.store.directive(1)["start"]["campaign"])
+
+    def test_capacity_after_dedup_and_repeated_steps(self):
+        self.store.start_campaign(1, KIWI)
+        presets = {str(n): dict(lab_recipes.CAMPAIGNS[KIWI], steps=(lab_recipes.KIWI[0],) * n)
+                   for n in range(2, 9)}
+        with patch.dict(lab_recipes.CAMPAIGNS, presets):
+            for n in range(2, 8):
+                self.assertEqual("queued", self.store.start_campaign(1, str(n))["state"])
+            self.assertTrue(self.store.start_campaign(1, "7")["already_covered"])
+            with self.assertRaises(Refused):
+                self.store.start_campaign(1, "8")
+            self.assertEqual("running", self.store.start_campaign(2, "8")["state"])
+
+    def test_remaining_coverage_and_cancel(self):
+        full = self.store.start_campaign(1, "full_dual_track")
+        self.assertEqual(full["campaign_id"], self.store.start_campaign(1, KIWI)["already_covered_by"])
+        self.store.report(1, dict(self.store.directive(1)["start"], state="completed"))
+        queued = self.store.start_campaign(1, KIWI)
+        self.assertEqual("queued", queued["state"])
+        self.assertEqual(full["campaign_id"], self.store.start_campaign(1, CALCIUM)["already_covered_by"])
+        self.store.stop_campaign(1, queued["campaign_id"])
+        self.assertEqual(full["campaign_id"], self.store.active_campaigns(1)[0]["id"])
+        with self.assertRaises(Refused):
+            self.store.cancel_queued(1, full["campaign_id"])
 
     def test_hot_queued_retry(self):
         self.store.start_campaign(1, KIWI, cooldown_seconds=10)
@@ -244,7 +293,9 @@ class ControlTests(unittest.TestCase):
         for args in ({"campaign_key": KIWI, "user_id": 2}, {"campaign_key": "bad"}):
             with self.assertRaises(ToolError):
                 call("lab_start_campaign", args)
-        cid = call("lab_start_campaign", {"campaign_key": KIWI})
+        result = call("lab_start_campaign", {"campaign_key": KIWI})
+        self.assertEqual("running", result["state"])
+        cid = {"campaign_id": result["campaign_id"]}
         self.assertEqual([], call("lab_status", {})["runs"])
         self.owner = 2
         with self.assertRaises(ToolError):
@@ -252,6 +303,28 @@ class ControlTests(unittest.TestCase):
         self.owner = 1
         call("lab_stop_campaign", cid)
         self.assertIn("run_id", call("lab_start_run", {"recipe_id": "ask_cpu_floor"}))
+
+    def test_web_and_connector_share_queue(self):
+        app = FastAPI()
+        app.include_router(studio.router)
+        client = TestClient(app)
+        call = self.tools.call
+        with patch.object(studio, "admin"):
+            page = client.post("/lab/campaign/start", data={"campaign": KIWI}).text
+            self.assertIn("Queue next", page)
+            self.assertIn("Running now", page)
+            result = call("lab_start_campaign", {"campaign_key": "full_dual_track",
+                                                 "requested_by": "Tester", "reason": "Compare scores"})
+            self.assertEqual("queued", result["state"])
+            status = call("lab_status", {})
+            self.assertEqual("web", next(c for c in status["campaigns"] if c["state"] == "running")["requested_by"])
+            self.assertEqual("Compare scores", status["queue"][0]["reason"])
+            self.assertNotIn("user_id", status["queue"][0])
+            page = client.post("/lab/campaign/start", data={"campaign": CALCIUM}).text
+            for label in ("Already covered", "Up next", "Tester", "Compare scores", "Remove"):
+                self.assertIn(label, page)
+            client.post("/lab/campaign/cancel", data={"campaign": result["campaign_id"]})
+            self.assertEqual([], call("lab_status", {})["queue"])
 
     def test_forms_paired_version_and_ack(self):
         app = FastAPI()

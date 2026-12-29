@@ -951,13 +951,17 @@ def studio_lab_campaign(request: Request, action: str, campaign: str = Form(""))
     from core.chat import routes as chat_routes
     from core.chat.lab_store import Refused
 
-    if action not in ("start", "pause", "resume", "stop"):
+    if action not in ("start", "pause", "resume", "stop", "cancel"):
         return _lab_back(problem="Unknown campaign action.")
     try:
-        chat_routes.lab_control(_user_id(), action, campaign)
+        result = chat_routes.lab_control(_user_id(), action, campaign)
+        if action == "start":
+            if result.get("already_covered"):
+                return _lab_back(said="Already covered by a " + result["state"] + " campaign.")
+            return _lab_back(said="Campaign queued." if result["state"] == "queued" else "Campaign started.")
     except Refused as exc:
         return _lab_back(problem=str(exc))
-    return _lab_back(said={"start": "Campaign queued.", "pause": "Paused. A running step can finish.",
+    return _lab_back(said={"cancel": "Removed from the queue.", "pause": "Paused. A running step can finish.",
                            "resume": "Campaign resumed.", "stop": "Campaign stop requested."}[action])
 
 

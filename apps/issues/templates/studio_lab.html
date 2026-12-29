@@ -16,6 +16,30 @@
 <div class="small muted">You and your connected assistants can start runs and campaigns. Campaigns continue automatically. GPU steps wait for free memory, no compute jobs and a temperature of 82 °C or less.</div>
 </div>
 {% endcall %}
+{% if lab.active_campaign %}
+{% set active = lab.active_campaign %}
+{% call ui.section("Paused" if active.state == "paused" else "Running now") %}
+<div class="card stack">
+  <strong>{{ active.title }}</strong>
+  <div class="small">Step {{ active.step }}/{{ active.total }} &middot; {{ active.requested_by or "Unknown requester" }}</div>
+  {% if active.reason %}<div>{{ active.reason }}</div>{% endif %}
+</div>
+{% endcall %}
+{% call ui.section("Up next") %}
+{% for item in lab.queued_campaigns %}
+<div class="card stack">
+  <div class="row spread"><strong>{{ loop.index }}. {{ item.title }}</strong>
+    <span class="tag">{{ item.requested_by or "Unknown requester" }}</span>
+  </div>
+  {% if item.reason %}<div>{{ item.reason }}</div>{% endif %}
+  <form method="post" action="/lab/campaign/cancel">
+    <input type="hidden" name="campaign" value="{{ item.id }}">
+    <button type="submit" aria-label="Remove {{ item.title }} from queue">Remove</button>
+  </form>
+</div>
+{% else %}<p class="small muted">No campaigns queued.</p>{% endfor %}
+{% endcall %}
+{% endif %}
 {% call ui.section("Campaigns") %}
 {% if lab.paired and lab.companion_version != 2 %}<p class="small muted">Waiting for a check-in from the updated Lab companion. Campaigns will stay queued until it connects.</p>{% endif %}
 <div class="card-grid">
@@ -44,10 +68,10 @@
     </form>
     {% endfor %}
   </div>
-  {% else %}
+  {% elif not c or c.state != "queued" %}
   <form method="post" action="/lab/campaign/start">
     <input type="hidden" name="campaign" value="{{ key }}">
-    <button type="submit" class="primary"{% if not lab.paired or lab.busy %} disabled{% endif %}>Start campaign</button>
+    <button type="submit" class="primary"{% if not lab.paired or (lab.busy and not lab.active_campaign) %} disabled{% endif %}>{% if lab.active_campaign %}Queue next &middot; {{ preset.title }}{% else %}Start campaign{% endif %}</button>
   </form>
   {% endif %}
 </div>
