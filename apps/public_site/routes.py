@@ -99,10 +99,6 @@ STUDIO_DEMO = {
 HOME_PILLARS = (
     ("One shared memory", "MCP-connected context",
      "Hook up ChatGPT, Claude, or Gemini via MCP so your AI already knows your recipes, training history, and active projects."),
-    ("Real actions, zero guesswork", "Built for phones & desktops",
-     "Log a run, build an aisle-sorted grocery list, or queue a code build in one tap — every change stays transparent and reversible."),
-    ("Private by default", "Share only what you pick",
-     "Keep your personal life locked down while sharing a single recipe link, run card, or note with friends whenever you want."),
 )
 
 PAGES = {
@@ -119,7 +115,6 @@ PAGES = {
         ),
         "cta": ("Try Kitchen free", "/kitchen/signup"),
         "secondary_cta": ("Explore the demos", "#demos"),
-        "note": "Kitchen & Trainer are open now · Studio is a private pilot",
         "memory": (
             "A shared memory you actually control",
             "Stop re-explaining your week to every new chat window. Deeter keeps your preferences, recipes, workouts, and decisions in one structured home — so any connected AI brings real context to the table.",
