@@ -35,8 +35,10 @@ def create_campaign(args):
     if depth not in ("survey", "working", "deep"):
         raise ToolError("depth is survey, working or deep.")
     campaign = _store().create_campaign(get_current_user_id(), str(project_id),
-                                        args.get("title") or project["name"], depth)
-    return {"campaign": campaign, "page": site_url(f"/apps/academy/{campaign['id']}")}
+                                        args.get("title") or project["name"], depth,
+                                        track=args.get("track") or "", summary=args.get("summary") or "",
+                                        storyline=args.get("storyline") if isinstance(args.get("storyline"), dict) else None)
+    return {"campaign": campaign, "page": site_url(f"/academy/{campaign['id']}")}
 
 
 def read_campaign(args):
@@ -74,11 +76,12 @@ def propose_quest(args):
     store = _store()
     skill = store.add_skill(campaign["id"], args.get("skill_key") or "", args.get("title") or "",
                             args.get("goal") or "", prerequisites, args.get("target_mastery") or 2,
-                            bool(args.get("safety")), args.get("rubric_version") or "1")
+                            bool(args.get("safety")), args.get("rubric_version") or "1",
+                            chapter_order=args.get("chapter_order") or 0, story_beat=args.get("story_beat") or "")
     reviewed = {"id": finding_id, "version": finding_version,
                 "review_status": "accepted", "lesson": args.get("lesson") or "",
                 "challenge": args.get("challenge") or "", "simulation": simulation,
-                "sources": sources}
+                "sources": sources, "structured": args.get("structured")}
     try:
         quest = store.propose_quest(skill["id"], reviewed, args.get("worker_id") or "")
     except (KeyError, ValueError) as exc:
@@ -152,7 +155,9 @@ def tools():
         Tool("academy_campaign_create", "Create an Academy campaign",
              "Create or return the Academy campaign linked to an Assistant project. It never copies project tasks.",
              create_campaign, {"project_id": {"type": "integer"}, "title": {"type": "string"},
-                               "depth": {"type": "string", "enum": ["survey", "working", "deep"]}},
+                               "depth": {"type": "string", "enum": ["survey", "working", "deep"]},
+                               "track": {"type": "string"}, "summary": {"type": "string"},
+                               "storyline": {"type": "object"}},
              ("project_id", "title")),
         Tool("academy_campaign_read", "Read an Academy campaign",
              "Read its prerequisite skills, accepted quests, mastery, XP and learner/agent boundary.",
@@ -170,7 +175,9 @@ def tools():
                              "quest_version": {"type": "integer", "minimum": 1},
                              "lesson": {"type": "string"}, "challenge": {"type": "string"},
                              "simulation": {"type": "string"},
-                             "sources": {"type": "array", "items": {"type": "string"}}, "worker_id": worker},
+                             "sources": {"type": "array", "items": {"type": "string"}}, "worker_id": worker,
+                             "chapter_order": {"type": "integer", "minimum": 0}, "story_beat": {"type": "string"},
+                             "structured": {"type": "object", "description": "Optional terms, slides, scenario, check and hints; shown only after independent review."}},
              ("campaign_id", "skill_key", "title", "goal", "lesson", "challenge", "simulation", "worker_id")),
         Tool("academy_quest_review", "Review an Academy quest",
              "A different worker accepts or rejects a proposed quest after technical and safety review.", review_quest,

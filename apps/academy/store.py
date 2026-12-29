@@ -42,20 +42,86 @@ class AcademyStore:
           payload TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
           UNIQUE(campaign_id, event_key));
         """)
+        self._add_columns(conn)
         return conn
 
-    def create_campaign(self, user_id, project_id, title, depth="working"):
+    # Additive presentation fields (Studio #412). Old rows get empty defaults; nothing is rewritten.
+    NEW_COLUMNS = {
+        "academy_campaigns": (("track", "TEXT NOT NULL DEFAULT ''"), ("summary", "TEXT NOT NULL DEFAULT ''"),
+                              ("storyline_json", "TEXT NOT NULL DEFAULT '{}'")),
+        "academy_skills": (("chapter_order", "INTEGER NOT NULL DEFAULT 0"), ("story_beat", "TEXT NOT NULL DEFAULT ''")),
+        "academy_quests": (("structured_json", "TEXT NOT NULL DEFAULT '{}'"),),
+    }
+
+    def _add_columns(self, conn):
+        changed = False
+        for table, columns in self.NEW_COLUMNS.items():
+            have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            for name, ddl in columns:
+                if name not in have:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"); changed = True
+        if changed:
+            self.db._commit()
+
+    @staticmethod
+    def _clean_text(value, limit):
+        return value.strip()[:limit] if isinstance(value, str) else ""
+
+    @classmethod
+    def clean_structured(cls, value):
+        """Keep only well-typed optional teaching sections; anything malformed is dropped."""
+        if not isinstance(value, dict):
+            return {}
+        out = {}
+        terms = [{"term": cls._clean_text(t.get("term"), 60), "plain": cls._clean_text(t.get("plain"), 300)}
+                 for t in value.get("terms", []) if isinstance(t, dict)] if isinstance(value.get("terms"), list) else []
+        terms = [t for t in terms if t["term"] and t["plain"]][:20]
+        if terms: out["terms"] = terms
+        if isinstance(value.get("slides"), list):
+            slides = [{"title": cls._clean_text(x.get("title"), 120), "body": cls._clean_text(x.get("body"), 1500)}
+                      for x in value["slides"] if isinstance(x, dict)]
+            slides = [x for x in slides if x["body"]][:20]
+            if slides: out["slides"] = slides
+        if isinstance(value.get("scenario"), dict):
+            sc = {k: cls._clean_text(value["scenario"].get(k), 600) for k in ("input", "observed", "consequence")}
+            if all(sc.values()): out["scenario"] = sc
+        if isinstance(value.get("check"), dict):
+            c = value["check"]; options = [cls._clean_text(o, 200) for o in c.get("options", [])] if isinstance(c.get("options"), list) else []
+            options = [o for o in options if o][:6]
+            answer = c.get("answer")
+            if cls._clean_text(c.get("question"), 400) and len(options) >= 2 and isinstance(answer, int) and 0 <= answer < len(options):
+                out["check"] = {"question": cls._clean_text(c["question"], 400), "options": options, "answer": answer,
+                                "explanation": cls._clean_text(c.get("explanation"), 600)}
+        if isinstance(value.get("hints"), list):
+            hints = [cls._clean_text(h, 400) for h in value["hints"]]
+            hints = [h for h in hints if h][:5]
+            if hints: out["hints"] = hints
+        return out
+
+    @staticmethod
+    def load_json(text, default):
+        try:
+            data = json.loads(text or "")
+        except (TypeError, ValueError):
+            return default
+        return data if isinstance(data, type(default)) else default
+
+    def create_campaign(self, user_id, project_id, title, depth="working", track="", summary="", storyline=None):
         conn = self._conn()
-        conn.execute("INSERT OR IGNORE INTO academy_campaigns(user_id,project_id,title,depth) VALUES(?,?,?,?)",
-                     (user_id, project_id, title, depth))
+        conn.execute("INSERT OR IGNORE INTO academy_campaigns(user_id,project_id,title,depth,track,summary,storyline_json) VALUES(?,?,?,?,?,?,?)",
+                     (user_id, project_id, title, depth, self._clean_text(track, 60), self._clean_text(summary, 800),
+                      json.dumps(storyline if isinstance(storyline, dict) else {})))
         self.db._commit()
         return dict(conn.execute("SELECT * FROM academy_campaigns WHERE user_id=? AND project_id=?", (user_id, project_id)).fetchone())
 
-    def add_skill(self, campaign_id, key, title, goal, prerequisites=(), target=2, safety=False, rubric_version="1"):
+    def add_skill(self, campaign_id, key, title, goal, prerequisites=(), target=2, safety=False, rubric_version="1",
+                  chapter_order=0, story_beat=""):
         conn = self._conn()
         conn.execute("""INSERT OR IGNORE INTO academy_skills
-          (campaign_id,skill_key,title,goal,prerequisites,target_mastery,safety,rubric_version) VALUES(?,?,?,?,?,?,?,?)""",
-          (campaign_id, key, title, goal, json.dumps(list(prerequisites)), target, int(safety), rubric_version))
+          (campaign_id,skill_key,title,goal,prerequisites,target_mastery,safety,rubric_version,chapter_order,story_beat)
+          VALUES(?,?,?,?,?,?,?,?,?,?)""",
+          (campaign_id, key, title, goal, json.dumps(list(prerequisites)), target, int(safety), rubric_version,
+           int(chapter_order) if isinstance(chapter_order, int) else 0, self._clean_text(story_beat, 400)))
         self.db._commit()
         return dict(conn.execute("SELECT * FROM academy_skills WHERE campaign_id=? AND skill_key=?", (campaign_id, key)).fetchone())
 
@@ -64,9 +130,10 @@ class AcademyStore:
             raise ValueError("Only independently accepted findings can propose quests")
         conn = self._conn()
         conn.execute("""INSERT OR IGNORE INTO academy_quests
-          (skill_id,finding_id,finding_version,lesson,challenge,simulation,sources,proposer)
-          VALUES(?,?,?,?,?,?,?,?)""", (skill_id, str(finding["id"]), str(finding.get("version", "1")),
-          finding["lesson"], finding["challenge"], finding["simulation"], json.dumps(finding.get("sources", [])), proposer))
+          (skill_id,finding_id,finding_version,lesson,challenge,simulation,sources,proposer,structured_json)
+          VALUES(?,?,?,?,?,?,?,?,?)""", (skill_id, str(finding["id"]), str(finding.get("version", "1")),
+          finding["lesson"], finding["challenge"], finding["simulation"], json.dumps(finding.get("sources", [])), proposer,
+          json.dumps(self.clean_structured(finding.get("structured")))))
         self.db._commit()
         return dict(conn.execute("SELECT * FROM academy_quests WHERE skill_id=? AND finding_id=? AND finding_version=?",
                                  (skill_id, str(finding["id"]), str(finding.get("version", "1")))).fetchone())
@@ -185,6 +252,31 @@ class AcademyStore:
             result.append(item)
         return result
 
+    def record_learner_evidence(self, user_id, campaign_id, skill_id, evidence_type, answer, hints=0):
+        """Write evidence only for an available skill with an accepted quest in the learner's own campaign."""
+        campaign = self.campaign(user_id, campaign_id)
+        skill = next((s for s in campaign["skills"] if s["id"] == skill_id), None) if campaign else None
+        if not skill or not skill["available"] or not skill["quest"]:
+            return None
+        if evidence_type not in {"explanation", "challenge", "practical", "review"}:
+            evidence_type = "challenge"
+        return self.record_evidence(skill_id, "learner", str(user_id), evidence_type, answer.strip(), max(0, min(int(hints), 20)))
+
+    def evidence_for(self, user_id, campaign_id, evidence_id):
+        row = self._conn().execute(
+            "SELECT e.* FROM academy_evidence e JOIN academy_skills s ON s.id=e.skill_id "
+            "JOIN academy_campaigns c ON c.id=s.campaign_id WHERE e.id=? AND c.id=? AND c.user_id=?",
+            (evidence_id, campaign_id, user_id)).fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        item["rubric_results"] = self.load_json(item["rubric_results"], {})
+        item["misconceptions"] = self.load_json(item["misconceptions"], [])
+        review = self._conn().execute("SELECT suggested_on FROM academy_reviews WHERE evidence_id=? ORDER BY id DESC LIMIT 1", (evidence_id,)).fetchone()
+        item["review_on"] = review["suggested_on"] if review else ""
+        item["skill_id"] = row["skill_id"]
+        return item
+
     def campaign(self, user_id, campaign_id):
         conn = self._conn(); campaign = conn.execute("SELECT * FROM academy_campaigns WHERE id=? AND user_id=?", (campaign_id, user_id)).fetchone()
         if not campaign: return None
@@ -194,6 +286,11 @@ class AcademyStore:
         for row in rows:
             skill = dict(row); prerequisites = json.loads(skill["prerequisites"])
             skill["prerequisites"] = prerequisites
+            skill["pending"] = conn.execute("SELECT id FROM academy_evidence WHERE skill_id=? AND actor_type='learner' AND assessor='' ORDER BY id DESC",
+                                            (skill["id"],)).fetchall()
+            skill["pending"] = [r["id"] for r in skill["pending"]]
+            skill["last_evidence"] = (conn.execute("SELECT MAX(id) FROM academy_evidence WHERE skill_id=? AND actor_type='learner'",
+                                                   (skill["id"],)).fetchone()[0] or 0)
             skill["available"] = all(mastered.get(key, 0) >= 2 for key in prerequisites)
             quest = conn.execute("SELECT * FROM academy_quests WHERE skill_id=? AND disposition='accepted' ORDER BY id DESC LIMIT 1", (skill["id"],)).fetchone()
             skill["quest"] = dict(quest) if quest else None

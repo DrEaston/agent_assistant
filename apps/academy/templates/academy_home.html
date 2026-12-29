@@ -3,7 +3,39 @@
 {% block title %}Academy{% endblock %}
 {% block content %}
 {{ ui.page_header("Academy", sub="Verified learning campaigns linked to real projects.") }}
-<main class="wrap"><div class="card flush">
-{% for campaign in campaigns %}<a class="list-row" href="/apps/academy/{{ campaign.id }}"><span class="grow stack"><strong>{{ campaign.title }}</strong><span class="small muted">Depth: {{ campaign.depth }}</span></span><span class="chev" aria-hidden="true">›</span></a>{% else %}{{ ui.empty("No reviewed campaigns yet.") }}{% endfor %}
-</div></main>
+<main class="wrap stack">
+{% if continue %}
+<section class="card academy-hero stack" aria-labelledby="academy-continue">
+  <span class="tag accent">Continue learning</span>
+  <h2 id="academy-continue">{{ continue.title }}</h2>
+  <p class="muted">Next chapter: <strong>{{ continue.resume.title }}</strong></p>
+  <div class="row"><a class="button" href="/academy/{{ continue.id }}/chapter/{{ continue.resume.id }}">Start chapter</a><a class="button quiet" href="/academy/{{ continue.id }}">Mission map</a></div>
+</section>
+{% endif %}
+{% if tracks %}
+<nav class="row academy-filters" aria-label="Topic tracks" data-academy-filters>
+  <button type="button" class="chip" data-track="" aria-pressed="true">All</button>
+  {% for track in tracks %}<button type="button" class="chip" data-track="{{ track }}" aria-pressed="false">{{ track }}</button>{% endfor %}
+</nav>
+{% endif %}
+{% for track in tracks %}
+<section class="stack" data-track-group="{{ track }}" aria-label="{{ track }}">
+  <h2 class="section-title">{{ track }}</h2>
+  <div class="academy-grid">
+  {% for card in cards if card.track == track %}
+    <a class="card academy-card stack" href="/academy/{{ card.id }}">
+      <span class="tag accent">{{ card.track }}</span>
+      <strong>{{ card.title }}</strong>
+      {% if card.chapters %}
+      {{ ui.meter(card.mastered, card.chapters) }}
+      <p class="small muted">{{ card.mastered }} of {{ card.chapters }} chapters mastered · {{ card.xp }} XP{% if card.minutes %} · about {{ card.minutes }} min{% endif %}</p>
+      {% if card.complete %}<span class="tag">Complete</span>{% endif %}
+      {% else %}<p class="small muted">No chapters yet. They appear after review.</p>{% endif %}
+    </a>
+  {% endfor %}
+  </div>
+</section>
+{% else %}{{ ui.empty("No reviewed campaigns yet.") }}{% endfor %}
+</main>
 {% endblock %}
+{% block after %}<script src="/static/ui/academy.js"></script>{% endblock %}

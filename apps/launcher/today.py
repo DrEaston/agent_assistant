@@ -77,7 +77,7 @@ def personal_priorities(campaigns=(), projects=(), limit=3):
             learning.append({
                 "campaign": campaign.get("title") or "Learning campaign",
                 "title": ready.get("title") or "Continue learning",
-                "url": f"/apps/academy/{campaign['id']}/quest/{ready['id']}",
+                "url": f"/academy/{campaign['id']}/chapter/{ready['id']}",
                 "mastery": ready.get("mastery", 0),
                 "target": ready.get("target_mastery", 2),
                 "xp": ready.get("xp", 0),

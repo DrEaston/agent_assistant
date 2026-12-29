@@ -1,7 +1,40 @@
 {% extends "layout.html" %}
 {% import "components.html" as ui %}
 {% block title %}{{ skill.title }}{% endblock %}
+{% macro render_blocks(blocks) %}{% for kind, value in blocks %}{% if kind == "code" %}<div class="academy-code"><pre><code>{{ value }}</code></pre><button type="button" class="quiet small" data-academy-copy>Copy</button></div>{% elif kind == "list" %}<ul>{% for item in value %}<li>{{ item }}</li>{% endfor %}</ul>{% else %}<p>{{ value }}</p>{% endif %}{% endfor %}{% endmacro %}
 {% block content %}
-{{ ui.page_header(skill.title, crumbs=(("Academy", "/apps/academy"), (campaign.title, "/apps/academy/" ~ campaign.id))) }}
-<main class="wrap stack"><div class="card stack"><p>{{ skill.quest.lesson }}</p></div>{% call ui.section("Challenge") %}<div class="card stack"><p>{% if simulation %}{{ skill.quest.simulation }}{% else %}{{ skill.quest.challenge }}{% endif %}</p><div class="row"><a class="button quiet" href="?hint=1">Give me a hint</a><a class="button quiet" href="?simulation=1">Use a simulation</a></div>{% if hint %}{% call ui.banner("info") %}Hint requested. Break the problem into observable inputs, expected outputs, and a safe stopping rule. No XP penalty.{% endcall %}{% endif %}</div>{% endcall %}<form class="card stack" method="post" action="/apps/academy/{{ campaign.id }}/quest/{{ skill.id }}/evidence"><input type="hidden" name="hints" value="{{ hint }}"><label for="evidence">Your evidence</label><textarea id="evidence" name="answer" required></textarea><button>Submit evidence</button></form></main>
+{{ ui.page_header(skill.title, crumbs=(("Academy", "/academy"), (campaign.title, "/academy/" ~ campaign.id)), sub="Chapter " ~ chapter.number ~ " of " ~ total ~ (" · about " ~ lesson.minutes ~ " min" if lesson.minutes else "")) }}
+<main class="wrap stack academy-lesson">
+<details class="card academy-outline"><summary>Chapter outline</summary><ol>{% for s in lesson.slides %}<li>{{ s.title }}</li>{% endfor %}<li>Practice</li><li>Your evidence</li></ol></details>
+{% if chapter.builds_on %}<p class="small muted">Builds on {{ chapter.builds_on|map(attribute="goal")|join("; ") }}.</p>{% endif %}
+<section class="card stack" aria-labelledby="academy-goal"><h2 id="academy-goal">What you will be able to do</h2><p class="academy-prose">{{ skill.goal }}</p></section>
+{% if lesson.terms %}<section class="stack" aria-labelledby="academy-terms"><h2 class="section-title" id="academy-terms">Words to know first</h2>
+<dl class="academy-terms">{% for t in lesson.terms %}<div class="card"><dt><strong>{{ t.term }}</strong></dt><dd class="small muted">{{ t.plain }}</dd></div>{% endfor %}</dl></section>{% endif %}
+<section class="stack" aria-labelledby="academy-slides" data-academy-slides>
+  <h2 class="section-title" id="academy-slides">The lesson</h2>
+  <p class="small muted" data-academy-count aria-live="polite">{{ lesson.slides|length }} short steps</p>
+  <div class="meter" aria-hidden="true"><span data-academy-progress></span></div>
+  <ol class="academy-slide-list" data-academy-list>{% for s in lesson.slides %}<li class="card stack academy-slide academy-prose"><h3>{{ s.title }}</h3>{{ render_blocks(s.blocks) }}</li>{% endfor %}</ol>
+  <div class="row spread academy-slide-controls" hidden data-academy-controls><button type="button" class="quiet" data-academy-prev>Previous</button><button type="button" data-academy-next>Next</button></div>
+</section>
+{% if lesson.scenario %}<section class="card stack" aria-labelledby="academy-happen"><h2 id="academy-happen">What can actually happen</h2>
+<dl class="academy-trace"><dt>What went in</dt><dd>{{ lesson.scenario.input }}</dd><dt>What was observed</dt><dd>{{ lesson.scenario.observed }}</dd><dt>What it cost</dt><dd>{{ lesson.scenario.consequence }}</dd></dl></section>
+{% elif lesson.simulation_blocks %}<section class="card stack" aria-labelledby="academy-happen"><h2 id="academy-happen">What can actually happen</h2><p class="small muted">A worked example from the reviewed lesson.</p>{{ render_blocks(lesson.simulation_blocks) }}</section>{% endif %}
+{% set check = lesson.check %}
+{% if check %}<section class="card stack" aria-labelledby="academy-check" data-academy-check data-answer="{{ check.answer }}"><h2 id="academy-check">Quick check</h2><p>{{ check.question }}</p>
+<div class="stack" role="group" aria-labelledby="academy-check">{% for option in check.options %}<button type="button" class="quiet" data-academy-option="{{ loop.index0 }}">{{ option }}</button>{% endfor %}</div>
+<p role="status" aria-live="polite" data-academy-feedback hidden></p><p class="small muted" data-academy-explanation hidden>{{ check.explanation }}</p>
+<p class="small muted">This is practice only. It doesn't submit evidence or change your progress.</p></section>
+{% elif lesson.fallback_check %}<section class="card stack" aria-labelledby="academy-check"><h2 id="academy-check">Quick check</h2><p>{{ lesson.fallback_check.question }}</p>
+<details><summary>Compare with the lesson</summary><p>{{ lesson.fallback_check.reveal }}</p></details><p class="small muted">Practice only. Nothing is submitted.</p></section>{% endif %}
+{% call ui.section("Challenge") %}<div class="card stack academy-prose">{{ render_blocks(lesson.challenge_blocks) }}
+<div class="row"><a class="button quiet" href="?hint={{ hint + 1 if hint < lesson.hints|length else hint }}{% if simulation %}&simulation=1{% endif %}#academy-hints">{{ "Another hint" if hint else "Give me a hint" }}</a>
+<a class="button quiet" href="?{% if hint %}hint={{ hint }}&{% endif %}simulation={{ 0 if simulation else 1 }}#academy-sim" data-academy-sim-toggle>{{ "Hide simulation" if simulation else "Use a simulation" }}</a></div>
+{% if hint %}<div id="academy-hints" class="stack">{% for h in lesson.hints[:hint] %}{% call ui.banner("info") %}Hint {{ loop.index }} of {{ lesson.hints|length }}: {{ h }}{% endcall %}{% endfor %}<p class="small muted">Hints are free and don't change XP.</p></div>{% endif %}
+{% if simulation %}<div id="academy-sim" class="card sunk stack"><strong>Simulation</strong>{{ render_blocks(lesson.simulation_blocks) }}</div>{% endif %}</div>{% endcall %}
+{% if lesson.sources %}<p class="small muted">Sources: {{ lesson.sources|join(", ") }}</p>{% endif %}
+<form class="card stack" method="post" action="/academy/{{ campaign.id }}/chapter/{{ skill.id }}/evidence"><input type="hidden" name="hints" value="{{ hint }}"><input type="hidden" name="evidence_type" value="challenge"><label for="evidence">Your evidence</label><textarea id="evidence" name="answer" required data-academy-keep></textarea><button>Submit evidence</button></form>
+<nav class="row spread">{% if previous %}<a class="button quiet" href="/academy/{{ campaign.id }}">Mission map</a>{% endif %}{% if following %}<span class="small muted">Next chapter: {{ following.title }}</span>{% endif %}</nav>
+</main>
 {% endblock %}
+{% block after %}<script src="/static/ui/academy.js"></script>{% endblock %}
