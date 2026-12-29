@@ -102,15 +102,27 @@ class PublicSitePreviewTests(unittest.TestCase):
             self.assertIn(token, dark)
         landing = css.split(".landing {", 1)[1].split("}", 1)[0]
         self.assertIn("--wordmark: var(--wordmark-dark)", landing)
-        self.assertNotIn("radial-gradient", landing)
+        # Studio #418: restrained indigo/purple/blue ambient glow over obsidian, no neon.
+        self.assertIn("radial-gradient", landing)
+        self.assertIn("#090c11", landing)
+        for token in ("--brand-indigo", "--brand-purple", "--brand-blue"):
+            self.assertIn(token, landing)
         brand = css.split(".landing .landing-brand,", 1)[1].split("}", 1)[0]
         self.assertIn(".landing-home .landing-hero .landing-kicker", brand)
         self.assertIn("background: var(--wordmark)", brand)
         self.assertIn("background-clip: text", brand)
-        for selector in (".primary", ".landing .landing-cta"):
-            rule = css.split(selector + " {", 1)[1].split("}", 1)[0]
-            self.assertIn("background: var(--brand-blue)", rule)
-            self.assertIn("color: white", rule)
+        rule = css.split(".primary {", 1)[1].split("}", 1)[0]
+        self.assertIn("background: var(--brand-blue)", rule)
+        self.assertIn("color: white", rule)
+        rule = css.split(".landing .landing-cta {", 1)[1].split("}", 1)[0]
+        self.assertIn("linear-gradient(135deg, var(--brand-indigo), var(--brand-purple))", rule)
+        self.assertIn("color: white", rule)
+        # Product titles take their card's accent, not the blue link colour (Studio #418).
+        self.assertNotIn("var(--text,", css)
+        name = css.split(".landing-product-name {", 1)[1].split("}", 1)[0]
+        self.assertIn("var(--card-accent", name)
+        self.assertIn('.landing-product-link[href="#product-kitchen"], .product-demo-kitchen { --card-accent: var(--brand-orange); }', css)
+        self.assertNotIn("#4ade80", css)
 
         kitchen = self.client.get(routes.PUBLISHED_PREFIX + "/kitchen").text
         self.assertIn('<main class="landing">', kitchen)
