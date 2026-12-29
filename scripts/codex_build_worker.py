@@ -153,19 +153,64 @@ def local_repos():
             and isinstance(path, str) and path}
 
 
-@functools.lru_cache(maxsize=1)
-def _probe_nvidia():
-    """Cache both success and failure across this worker's check-ins."""
+_GPU_CACHE = {"found": False, "checked": None}
+
+
+def _gpu_retry_seconds():
     try:
-        result = subprocess.run(
-            ["nvidia-smi", "-L"], capture_output=True, text=True, errors="replace",
-            timeout=3, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        return max(0.0, float(os.environ.get("DIETER_GPU_RETRY_SECONDS", "300")))
+    except ValueError:
+        return 300.0
+
+
+def _nvidia_smi_candidates():
+    """nvidia-smi on PATH first, then the standard Windows install places (a Scheduled Task often lacks them)."""
+    found = shutil.which("nvidia-smi")
+    candidates = [found] if found else []
+    if os.name == "nt" or os.environ.get("SystemRoot"):
+        root = os.environ.get("SystemRoot") or r"C:\Windows"
+        program_files = os.environ.get("ProgramFiles") or r"C:\Program Files"
+        for path in (Path(root) / "System32" / "nvidia-smi.exe",
+                     Path(program_files) / "NVIDIA Corporation" / "NVSMI" / "nvidia-smi.exe"):
+            if str(path) not in candidates and path.is_file():
+                candidates.append(str(path))
+    return candidates or ["nvidia-smi"]
+
+
+def _run_nvidia_probe():
+    for exe in _nvidia_smi_candidates():
+        try:
+            result = subprocess.run(
+                [exe, "-L"], capture_output=True, text=True, errors="replace",
+                timeout=8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0 and any(
+                line.strip().startswith("GPU ") for line in result.stdout.splitlines()):
+            return True
+    return False
+
+
+def _probe_nvidia():
+    """A GPU found is remembered; a miss is retried after DIETER_GPU_RETRY_SECONDS (default 300), so a slow
+    boot or a driver still starting never turns GPU builds off for the life of the worker."""
+    if _GPU_CACHE["found"]:
+        return True
+    now = time.monotonic()
+    checked = _GPU_CACHE["checked"]
+    if checked is not None and now - checked < _gpu_retry_seconds():
         return False
-    return result.returncode == 0 and any(
-        line.strip().startswith("GPU ") for line in result.stdout.splitlines()
-    )
+    _GPU_CACHE["checked"] = now
+    _GPU_CACHE["found"] = _run_nvidia_probe()
+    return _GPU_CACHE["found"]
+
+
+def _clear_gpu_cache():
+    _GPU_CACHE.update(found=False, checked=None)
+
+
+_probe_nvidia.cache_clear = _clear_gpu_cache
 
 
 def _detect_gpu():
