@@ -99,7 +99,7 @@ class FastStage:
         return models.Result(rank[:3], args), scores[top], scores[top]-scores[rank[1]]
 
 
-def router(stage, local, cuts, cache=None):
+def router(stage, local, cuts, cache=None, *, trace=None):
     cosine, margin, clarify = cuts
 
     def route(row):
@@ -111,6 +111,9 @@ def router(stage, local, cuts, cache=None):
             if cache is not None:
                 cache["fast", key] = fast
         result, score, gap = fast
+        if trace is not None:
+            trace.clear()
+            trace.update(fast_tool=result.ranked[0], fast_args=result.args, cosine=score, margin=gap)
         if score >= (cosine if local else max(cosine, clarify)) and gap >= margin:
             return result, None
         if not local:
@@ -123,6 +126,8 @@ def router(stage, local, cuts, cache=None):
             elapsed = (perf_counter() - start)*1000
             if cache is not None:
                 cache[key] = result, confidence, elapsed
+        if trace is not None:
+            trace.update(confidence=confidence)
         if not result.invalid and confidence < clarify:
             result = models.ask()
         return replace(result, escalated=True), elapsed

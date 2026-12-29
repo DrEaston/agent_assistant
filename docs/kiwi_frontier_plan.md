@@ -21,17 +21,91 @@ in #428. Only aggregate scorecards enter the comparison view.
 
 ## Replay protocol
 
-From the checkout root with Python 3.11+, use an empty private directory
-outside Git. Run the commands one at a time, preparing the files below
-between steps. Run the synthetic regression with
-`python -m unittest discover -s tests -p test_kiwi_frontier.py`.
+### Collect local proposals (Studio #431)
+
+From the checkout root with Python 3.11+, run this PowerShell example
+one step at a time. The default uses an invented model stub, including an
+invalid reply, and a **synthetic reviewer that always asks to clarify**.
+Scores from this example only check the pipeline. Run the regression
+tests with `python -m unittest discover -s tests -p test_kiwi_produce.py`.
+
+For an installed model, start a fresh run and replace the `$model` line
+with the commented alternative, adjusting both local paths. Use a trusted
+CPU build of [llama-completion](https://github.com/ggml-org/llama.cpp/blob/master/tools/completion/README.md)
+with the flags in `produce.FLAGS`, file-based JSON schema support and a
+single-file, non-thinking ChatML GGUF such as Qwen3-4B-Instruct-2507.
+The producer supplies the ChatML wrapper, disables conversation and
+offload, and runs one offline process per model call. No server is needed.
+The reviewer remains synthetic even with installed weights. To compare
+against an independent reviewer, replace only the final `--frontier`
+path with its saved proposal file.
 
 ```powershell
-$d = "$env:TEMP/kiwi-comparison"
+$run = Join-Path $env:TEMP ("kiwi-" + [guid]::NewGuid())
+$d = "$run/evaluator"
+$model = @('--stub')
+# $model = @('--exe', 'D:/llama/llama-completion.exe', '--gguf', 'D:/models/kiwi.gguf')
 python -m scripts.ask_deeter_bakeoff.frontier freeze --out $d
+Copy-Item "$d/dev-requests.json" "$run/dev.json"
+python -m scripts.ask_deeter_bakeoff.produce dev-hybrid --packet "$run/dev.json" --out "$run/dev-hybrid" @model
+Copy-Item "$run/dev-hybrid/dev-hybrid.json" $d
 python -m scripts.ask_deeter_bakeoff.frontier lock --out $d
-python -m scripts.ask_deeter_bakeoff.frontier replay --out $d --frontier "$d/frontier.json"
+Copy-Item "$d/blind-requests.json" "$run/blind.json"
+foreach ($arm in 'kiwi','hybrid') {
+    python -m scripts.ask_deeter_bakeoff.produce $arm --packet "$run/blind.json" --out "$run/$arm" @model
+    if ($LASTEXITCODE) { throw "Stopped collecting $arm" }
+    Copy-Item "$run/$arm/$arm.json" $d
+}
+python -m scripts.ask_deeter_bakeoff.produce synthetic-reviewer --packet "$run/blind.json" --out "$run/reviewer"
+python -m scripts.ask_deeter_bakeoff.frontier replay --out $d --frontier "$run/reviewer/frontier.json"
+Write-Output $run
 ```
+
+Keep the run outside Git. Only the evaluator runs freeze, lock, replay and
+the copy steps. Producers read one unlabeled packet each, have separate
+output directories and share no prediction cache. For separate machines or
+accounts, transfer only the packet out and the arm file back. The local
+example uses trusted programs under one account and provides no OS sandbox.
+Save the checkout revision (`git rev-parse HEAD`) with the run.
+
+Resume an interrupted producer by rerunning **that produce command**
+with the same directory, packet and binaries. Use one writer per directory.
+An atomic audit checkpoint binds each completed ID to that run. Process
+failures stop collection. An empty reply blocks development until retried,
+or is recorded once as missing on blind. Invalid replies count as decisions.
+The lock adds only the local revision to the blind packet for these runs.
+Both arms must match it. The revision covers the backend, executable and
+weight hashes, flags, router version and fixed thresholds.
+
+### Check every decision
+
+```powershell
+foreach ($arm in 'dev-hybrid','hybrid','kiwi') {
+    $audit = Get-Content -Raw "$run/$arm/audit.json" | ConvertFrom-Json
+    $audit.run | ConvertTo-Json -Depth 6
+    $audit.decisions.psobject.Properties | ForEach-Object {
+        Write-Output $_.Name
+        $_.Value | ConvertTo-Json -Depth 5
+    }
+}
+$card = Get-Content -Raw "$d/review-scorecard.json" | ConvertFrom-Json
+$card.groups.'All requests' | Select-Object total,matched
+$card.groups.'All requests'.models | Select-Object role,model,matched,missing,ms
+```
+
+Kiwi proposes directly on every request. Hybrid uses the #429 TF-IDF
+stage with cosine at least 0.45 and margin at least 0.10. Otherwise it
+defers to the same model (`deferred_8b` marks this path regardless of
+model size), clarifying below 0.70 confidence. The audit shows the fast
+candidate, both scores and the path taken. Uncertainty is one minus the
+chosen stage's cosine or model confidence, clipped to [0,1]. Invalid
+responses and argument values absent from the prompt ignoring case set
+`suspect_arg`. These signals never use grades. Inspect `proposal` for the
+decision and flags. `elapsed_ms` includes routing and `model_ms` includes
+process startup and model load when called. Stub timings measure test
+overhead only and are omitted from replay. No cost or answer is inferred.
+
+### Freeze and import rules
 
 * Freeze uses the shared synthetic splits. For a larger synthetic set,
   pass `--splits` with one JSON object containing train, dev and blind
