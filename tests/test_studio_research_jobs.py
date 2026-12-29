@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from apps.issues.research_jobs import Directive, Journal, LocalGPU, Sample
+from apps.issues.research_jobs import Directive, Journal, LocalGPU, LocalProcess, Sample
 
 
 class Lifecycle(unittest.TestCase):
@@ -18,6 +18,8 @@ class Lifecycle(unittest.TestCase):
         self.current = self.free
         self.identity = (1, "paired", "paired")
         self.approved = {7: self.spec}
+        self.observed = None
+        self.files = {}
         self.open()
         self.j.register(self.spec, authorized=self.spec)
 
@@ -27,7 +29,12 @@ class Lifecycle(unittest.TestCase):
                 return self.current
             return replace(self.current, gpu=replace(self.current.gpu, challenge=challenge))
 
+        def inspect_process(build, stage, challenge):
+            return replace(self.observed, challenge=challenge) if self.observed else None
+
         return Journal(self.path, binding=lambda: self.identity, measure=measure, clock=lambda: 100,
+                       inspect_process=inspect_process,
+                       artifact_digest=lambda *key: self.files.get(key),
                        clearance=lambda build, stage: self.approved.get(build))
 
     def open(self):
@@ -38,8 +45,16 @@ class Lifecycle(unittest.TestCase):
         self.current = sample or self.free
         return self.j.claim(spec or self.spec, "fixture", "a"*40)
 
-    def event(self, token, state, output="", pid="12:345", **kw):
-        return self.j.observe(7, "fixture", token, pid, state, output=output, **kw)
+    def reconcile(self):
+        return self.j.reconcile(self.spec, "fixture", self.spec.revision)
+
+    def event(self, token, state, output="", pid="12:345", exited=None, **kw):
+        if exited is None:
+            exited = state != "running"
+        if output:
+            self.files[self.spec, self.j.summary(7)["stage"], token, output] = "c"*64
+        self.observed = LocalProcess("", token, *map(int, pid.split(":")), state, exited, output=output, **kw)
+        return self.reconcile()
 
     def launch(self, reservation):
         return self.j.begin_launch(self.spec, "fixture", self.spec.revision, reservation)
@@ -125,7 +140,8 @@ class Lifecycle(unittest.TestCase):
         self.assertIsNone(self.claim())
         self.assertTrue(self.event(token, "running", progress=20))
         self.assertFalse(self.event(token, "running", progress=101))
-        self.assertTrue(self.event(token, "unknown"))
+        self.assertFalse(self.event(token, "unknown"))
+        self.assertEqual(self.j.summary(7)["state"], "unknown")
         self.assertIsNone(self.claim())
         self.assertFalse(self.event(token, "cancelled", pid="12:346"))
         self.assertTrue(self.event(token, "running"))
@@ -169,7 +185,7 @@ class Lifecycle(unittest.TestCase):
         token = attempts[0]
         self.assertFalse(self.event(reservation, "running"))
         self.assertTrue(self.event(token, "running"))
-        self.assertFalse(self.j.observe(7, "other", token, "12:345", "cancelled"))
+        self.assertFalse(self.j.reconcile(self.spec, "other", self.spec.revision))
         self.assertTrue(self.event(token, "cancelled"))
         self.assertIsNotNone(self.claim(spec=other))
 

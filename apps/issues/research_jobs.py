@@ -80,10 +80,24 @@ class Sample:
         return ""
 
 
+@dataclass(frozen=True)
+class LocalProcess:
+    """A trusted local lookup supplies the job token from the process or its exit record."""
+    challenge: str
+    attempt: str
+    pid: int
+    created: int
+    state: str
+    exited: bool
+    progress: int = 0
+    output: str = ""
+
+
 class Journal:
     """One private SQLite file shared by all local slots. Only takes a supplied Studio build."""
 
-    def __init__(self, path, *, binding, clearance, measure, clock=time.monotonic):
+    def __init__(self, path, *, binding, clearance, measure, inspect_process, artifact_digest,
+                 clock=time.monotonic):
         # Trusted fixture adapters only. binding reads the currently authenticated
         # owner, device and unique pin independently of the measurement.
         self.binding = binding
@@ -91,6 +105,8 @@ class Journal:
         # this stage, or None on revocation, unmet dependencies or uncertainty.
         self.clearance = clearance
         self.measure = measure
+        self.inspect_process = inspect_process
+        self.artifact_digest = artifact_digest
         self.clock = clock
         self.db = sqlite3.connect(path, isolation_level="IMMEDIATE")
         self.db.row_factory = sqlite3.Row
@@ -102,6 +118,9 @@ class Journal:
         # Use a new index name so older journals also protect reservations.
         self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_reservation ON research ((1))
             WHERE state IN ('reserved','starting','running','unknown')""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS research_outputs (
+            build INTEGER, stage INTEGER, attempt TEXT NOT NULL, digest TEXT NOT NULL,
+            PRIMARY KEY (build, stage))""")
 
     def register(self, spec, *, authorized):
         """Trusted fixture adapter supplies the exact approved value, never a client flag."""
@@ -134,7 +153,22 @@ class Journal:
         approved.validate()
         return "" if approved == spec else "approval or dependency unavailable"
 
-    def _admission(self, spec, stage):
+    def _inputs_match(self, spec, stage, resume):
+        # Existing journals without provenance must not silently trust earlier files.
+        required = [stage - 1] if stage else []
+        if resume:
+            required.append(stage)
+        for source in required:
+            saved = self.db.execute("SELECT attempt,digest FROM research_outputs WHERE build=? AND stage=?",
+                                    (spec.build, source)).fetchone()
+            if not saved or (source == stage and saved["attempt"] != resume):
+                return False
+            name, _, _, kind = STAGES[source]
+            if self.artifact_digest(spec, name, saved["attempt"], kind) != saved["digest"]:
+                return False
+        return True
+
+    def _admission(self, spec, stage, resume):
         challenge = secrets.token_hex(24)
         started = self.clock()
         try:
@@ -142,6 +176,8 @@ class Journal:
             if reason:
                 return reason
             sample = self.measure(challenge)
+            if not self._inputs_match(spec, stage, resume):
+                return "saved output unavailable"
             reason = self._permission(spec, stage)
             if reason:
                 return reason
@@ -172,7 +208,7 @@ class Journal:
                                   WHERE state IN ('reserved','starting','running','unknown')""").fetchone():
                 reason = "local experiment reserved"
             else:
-                reason = self._admission(spec, stage)
+                reason = self._admission(spec, stage, row["resume"])
             if reason:
                 self.db.execute("UPDATE research SET state='blocked',reason=? WHERE build=?", (reason, spec.build))
                 return None
@@ -199,7 +235,7 @@ class Journal:
             pending = self._reserved(spec, worker, revision)
             if not pending or pending["attempt"] != reservation:
                 return None
-            reason = self._admission(spec, pending["stage"])
+            reason = self._admission(spec, pending["stage"], pending["resume"])
             if reason:
                 self.db.execute("""UPDATE research SET state='blocked',reason=?,attempt=''
                                    WHERE build=?""", (reason, spec.build))
@@ -219,43 +255,74 @@ class Journal:
             self.db.execute("UPDATE research SET state='cancelled',attempt='' WHERE build=?", (spec.build,))
             return True
 
-    def observe(self, build, worker, attempt, process, state, progress=0, output=""):
-        """Fixture process identity is a PID and birth tick. Terminal events require verified exit."""
+    def _inspect(self, spec, row):
+        """Ask by stage, never supply the expected token or PID to the observer."""
+        stage = row["stage"]
+        name, _, _, kind = STAGES[stage]
+        challenge = secrets.token_hex(24)
+        started = self.clock()
+        event = self.inspect_process(spec.build, name, challenge)
+        if (type(event) is not LocalProcess or event.challenge != challenge
+                or not event.attempt or event.attempt != row["attempt"]
+                or not positive(event.pid) or not positive(event.created)
+                or type(event.progress) is not int or not 0 <= event.progress <= 100):
+            return None
+        identity = f"{event.pid}:{event.created}"
+        if row["process"] and row["process"] != identity:
+            return None
+        digest = None
+        if event.state == "running":
+            if event.exited is not False or event.output:
+                return None
+        elif event.exited is not True or not row["process"]:
+            return None
+        elif event.state == "completed" or (event.state == "checkpointed" and name == "train"):
+            if event.output != kind:
+                return None
+            digest = self.artifact_digest(spec, name, event.attempt, kind)
+            if type(digest) is not str or not re.fullmatch("[0-9a-f]{64}", digest):
+                return None
+        elif event.state not in ("failed", "cancelled") or event.output:
+            return None
+        if not self._bound(spec) or not 0 <= self.clock() - started < FRESH_SECONDS:
+            return None
+        return event, identity, digest
+
+    def reconcile(self, spec, worker, revision):
+        """Recover only the committed attempt. Uncertainty holds the lane, even across restarts."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            row = self._row(build)
+            row = self._matching(spec, worker, revision)
             if (not row or row["state"] not in ("starting", "running", "unknown")
-                    or not attempt or row["attempt"] != attempt or json.loads(row["approved"])["worker"] != worker
-                    or type(progress) is not int or not 0 <= progress <= 100):
+                    or not self._bound(spec)):
                 return False
-            stage = row["stage"]
-            identity = row["process"]
+            try:
+                observed = self._inspect(spec, row)
+            except (OSError, ValueError):
+                observed = None
+            if not observed:
+                self.db.execute("UPDATE research SET state='unknown' WHERE build=?", (spec.build,))
+                return False
+
+            event, identity, digest = observed
+            stage, state = row["stage"], event.state
+            progress = max(event.progress, row["progress"])
             resume = row["resume"]
-            if state == "unknown":
-                progress = row["progress"]
-            elif not isinstance(process, str) or not re.fullmatch("[1-9][0-9]{0,19}:[1-9][0-9]{0,19}", process):
-                return False
-            elif identity and process != identity:
-                return False
-            elif state == "running":
-                identity = process
-                progress = max(progress, row["progress"])
-            elif not identity:
-                return False
-            elif state == "completed":
-                if output != STAGES[stage][3]:
-                    return False
+            if digest:
+                self.db.execute("""INSERT INTO research_outputs(build,stage,attempt,digest) VALUES (?,?,?,?)
+                                   ON CONFLICT(build,stage) DO UPDATE SET
+                                   attempt=excluded.attempt,digest=excluded.digest""",
+                                (spec.build, stage, event.attempt, digest))
+            if state == "completed":
                 if stage + 1 < len(STAGES):
                     stage += 1
                     state = "queued"
                 progress = 100 if state == "completed" else 0
                 resume = ""
-            elif state == "checkpointed" and STAGES[stage][0] == "train" and output == "checkpoint":
-                resume = attempt
-            elif state not in ("failed", "cancelled"):
-                return False
+            elif state == "checkpointed":
+                resume = event.attempt
             self.db.execute("""UPDATE research SET state=?,stage=?,process=?,progress=?,resume=?
-                               WHERE build=?""", (state, stage, identity, progress, resume, build))
+                               WHERE build=?""", (state, stage, identity, progress, resume, spec.build))
             return True
 
     def summary(self, build):
