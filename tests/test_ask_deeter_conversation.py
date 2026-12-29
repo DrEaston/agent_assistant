@@ -7,6 +7,7 @@ import uuid
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from threading import Barrier
 from unittest import mock
 
 from fastapi.testclient import TestClient
@@ -120,6 +121,48 @@ class AskDeeterConversationTests(unittest.TestCase):
         self.assertEqual({"job": None}, short.json())
         self.assertEqual(426, long_poll.status_code, long_poll.text)
         wait_claim.assert_called_once_with(self.users[0], mock.ANY, wait_seconds=0)
+
+    def test_companion_wait_does_not_commit_another_writers_transaction(self):
+        device = self.device_token()
+        owner, other = self.users
+        conn = self.db.connect()
+        token_id = conn.execute("SELECT id FROM assistant_device_tokens WHERE user_id=?", (owner,)).fetchone()[0]
+        broker = CompanionBroker()
+        body = {"models": ["gpt-test"], "evidence": "verified locally", "wait_seconds": 0}
+        start = Barrier(2, timeout=5)
+
+        def check_in():
+            start.wait()
+            return routes.ask_companion_wait(body, f"Bearer {device}")
+
+        with mock.patch.object(routes, "_ask_companion", broker), ThreadPoolExecutor(max_workers=2) as pool:
+            # Some writers use the shared connection directly before calling db._commit().
+            conn.execute("UPDATE users SET display_name='pending' WHERE id=?", (other,))
+            try:
+                polls = [pool.submit(check_in) for _ in range(2)]
+                for poll in polls:
+                    self.assertEqual({"job": None}, poll.result(timeout=5))
+                self.assertTrue(conn.in_transaction)
+                self.assertIsNotNone(broker.capability(owner, worker_id=f"device-{token_id}"))
+            finally:
+                conn.rollback()
+            self.assertEqual("other", self.db.get_user_by_id(other)["display_name"])
+
+            # Catch up on last_used exactly once when the connection is free.
+            before = conn.total_changes
+            polls = [pool.submit(check_in) for _ in range(2)]
+            for poll in polls:
+                self.assertEqual({"job": None}, poll.result(timeout=5))
+            self.assertEqual(before + 1, conn.total_changes)
+            self.assertFalse(conn.in_transaction)
+
+            ctx = set_current_user_id(owner)
+            try:
+                Repos(self.db).revoke_token(token_id)
+            finally:
+                reset_current_user_id(ctx)
+            for invalid in (device, "dtr_unknown"):
+                self.assertEqual(401, routes.ask_companion_wait(body, f"Bearer {invalid}").status_code)
 
     def test_bertha_lane_is_pinned_to_its_device_and_reports_status(self):
         from apps.assistant.repos import Repos as _Repos

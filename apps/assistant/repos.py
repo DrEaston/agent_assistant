@@ -114,16 +114,12 @@ def _whole(value):
 
 class Repos:
     def __init__(self, db):
-        self.db, self._ready = db, False
+        self.db = db
 
     def _conn(self):
-        """The connection, with the tables made on first use (after the live database is restored, not before)."""
-        conn = self.db.connect()
-        if not self._ready:
-            conn.executescript(SCHEMA)
-            self.db._commit()
-            self._ready = True
-        return conn
+        # Check-ins create fresh Repos instances. Repeating executescript would
+        # implicitly commit any pending work on the shared connection.
+        return self.db.run_schema_once("assistant_repos", SCHEMA)
 
     def _user(self):
         user = get_current_user_id()
@@ -193,9 +189,10 @@ class Repos:
                                               "WHERE user_id = ? AND revoked = 0 ORDER BY id", (self._user(),))]
 
     def revoke_token(self, token_id):
-        self._conn().execute("UPDATE assistant_device_tokens SET revoked = 1 WHERE id = ? AND user_id = ?",
-                             (int(token_id), self._user()))
-        self.db._commit()
+        with self.db._write_lock:
+            self._conn().execute("UPDATE assistant_device_tokens SET revoked = 1 WHERE id = ? AND user_id = ?",
+                                 (int(token_id), self._user()))
+            self.db._commit()
 
     def user_for_token(self, token):
         """The user id a device token belongs to (None when unknown or revoked); notes it was used."""
@@ -216,19 +213,23 @@ class Repos:
         token = str(token or "").strip()
         if not token.startswith("dtr_"):
             return None
-        conn = self._conn()
-        row = conn.execute("SELECT id, user_id, last_used FROM assistant_device_tokens WHERE token_hash = ? AND revoked = 0",
-                           (_hash(token),)).fetchone()
-        if not row:
-            return None
-        user = self.db.get_user_by_id(row["user_id"])
-        if not user or user["status"] != "active" or user["role"] == "guest":
-            return None
-        now = time.time()
-        if not row["last_used"] or now - row["last_used"] >= 60:
-            conn.execute("UPDATE assistant_device_tokens SET last_used = ? WHERE id = ?", (now, row["id"]))
-            self.db._commit()
-        return dict(user, connector_app="Codex worker", device_token_id=row["id"])
+        # Serialize the throttle check and write with other check-ins and revocation.
+        with self.db._write_lock:
+            conn = self._conn()
+            row = conn.execute("SELECT id, user_id, last_used FROM assistant_device_tokens "
+                               "WHERE token_hash = ? AND revoked = 0", (_hash(token),)).fetchone()
+            if not row:
+                return None
+            user = self.db.get_user_by_id(row["user_id"])
+            if not user or user["status"] != "active" or user["role"] == "guest":
+                return None
+            now = time.time()
+            # A writer may have started work before taking the commit lock.
+            # Leave its transaction alone and refresh last_used on the next poll.
+            if not conn.in_transaction and (not row["last_used"] or now - row["last_used"] >= 60):
+                conn.execute("UPDATE assistant_device_tokens SET last_used = ? WHERE id = ?", (now, row["id"]))
+                self.db._commit()
+            return dict(user, connector_app="Codex worker", device_token_id=row["id"])
 
     def audit_tool_call(self, user, tool_name, ok=True):
         """Record only which tool a worker token used, never its arguments or result."""
