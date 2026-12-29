@@ -92,6 +92,17 @@ class AcademyStore:
             if cls._clean_text(c.get("question"), 400) and len(options) >= 2 and isinstance(answer, int) and 0 <= answer < len(options):
                 out["check"] = {"question": cls._clean_text(c["question"], 400), "options": options, "answer": answer,
                                 "explanation": cls._clean_text(c.get("explanation"), 600)}
+        if isinstance(value.get("epitome"), dict):
+            ep = {k: cls._clean_text(value["epitome"].get(k), 300) for k in ("model", "stakes", "link")}
+            if ep["model"]: out["epitome"] = ep
+        if isinstance(value.get("contrast"), dict):
+            ct = {k: cls._clean_text(value["contrast"].get(k), 600) for k in ("breaks", "stops")}
+            if all(ct.values()): out["contrast"] = ct
+        if isinstance(value.get("visual"), dict) and isinstance(value["visual"].get("steps"), list):
+            steps = [cls._clean_text(x, 80) for x in value["visual"]["steps"]]
+            steps = [x for x in steps if x][:6]
+            kind = value["visual"].get("kind") if value["visual"].get("kind") in ("flow", "timeline", "compare") else "flow"
+            if len(steps) >= 2: out["visual"] = {"kind": kind, "caption": cls._clean_text(value["visual"].get("caption"), 160), "steps": steps}
         if isinstance(value.get("hints"), list):
             hints = [cls._clean_text(h, 400) for h in value["hints"]]
             hints = [h for h in hints if h][:5]
