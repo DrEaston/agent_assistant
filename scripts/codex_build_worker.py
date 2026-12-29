@@ -449,11 +449,12 @@ def kill_process_tree(child):
         return
     if os.name == "nt":
         try:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)], capture_output=True, timeout=10)
-            return
-        except (OSError, subprocess.TimeoutExpired):
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)], capture_output=True,
+                           timeout=10, check=True)
+        except (OSError, subprocess.SubprocessError):
+            # Windows can deny tree termination even when we can still stop our own agent.
             child.kill()
-            return
+        return
     try:
         os.killpg(os.getpgid(child.pid), signal.SIGTERM)
         child.wait(timeout=5)

@@ -390,6 +390,16 @@ class WorkerTests(unittest.TestCase):
         worker.report_failure(3, "You hit your usage limit", "t", post)
         self.assertEqual([b["plan_limit"] for b in bodies], [False, True])
 
+    def test_denied_windows_tree_stop_falls_back_to_stopping_the_agent(self):
+        child = mock.Mock(pid=42)
+        child.poll.return_value = None
+        denied = worker.subprocess.CalledProcessError(1, "taskkill")
+        with mock.patch.object(worker.os, "name", "nt"), \
+                mock.patch.object(worker.subprocess, "run", side_effect=denied) as run:
+            worker.kill_process_tree(child)
+        self.assertTrue(run.call_args.kwargs["check"])
+        child.kill.assert_called_once_with()
+
     def test_prompt_removed_before_taking_failure_tail_and_real_exit_code_reported(self):
         prompt = "instructions " * 400 + "rate limit example"
         ordinary = self.runner(reply=False)
@@ -495,7 +505,8 @@ class WorkerTests(unittest.TestCase):
         child.poll.return_value = None
         with mock.patch.object(worker.os, "name", "nt"), mock.patch.object(worker.subprocess, "run") as run:
             worker.kill_process_tree(child)
-        run.assert_called_once_with(["taskkill", "/F", "/T", "/PID", "4321"], capture_output=True, timeout=10)
+        run.assert_called_once_with(["taskkill", "/F", "/T", "/PID", "4321"], capture_output=True,
+                                    timeout=10, check=True)
         child.kill.assert_not_called()
 
     def test_studio_387_publish_fence_rejects_a_lost_build(self):
