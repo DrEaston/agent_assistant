@@ -90,3 +90,23 @@ mapping and coverage on Windows, including a known idle interval and desktop
 activity. Leave missing or ambiguous counts unknown, even when all listed
 PIDs match. Recheck live authorization and revocation at launch. Never hold
 the journal transaction open for a network round trip.
+
+### Integration checkpoint for launch and cancellation
+
+In the synthetic journal, a claim reserves the lane. Only this pre-launch
+reservation can be recovered for launch or cancelled without proving exit.
+The trusted local clearance lookup must return the exact current approval
+for the requested build and stage, withholding it on revocation, a missing
+dependency or any uncertainty. Both reservation and launch check clearance
+and device binding around separate resource measurements.
+
+Launch consumes the reservation under the same lock as cancellation. It
+commits a new attempt token before returning it to the simulated launcher.
+A failed check releases the lane and preserves the last checkpoint. Once
+launch intent is committed, a crash requires reconciliation even if no
+process was recorded. No automatic retry or process control is connected.
+
+Still required before live execution are verified idle coverage, an
+authenticated local source for clearance with revocation and expiry,
+recipe and input verification, and reconciliation of process identity and
+checkpoint provenance. The simulation alone cannot prove any of these.

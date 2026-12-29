@@ -83,10 +83,13 @@ class Sample:
 class Journal:
     """One private SQLite file shared by all local slots. Only takes a supplied Studio build."""
 
-    def __init__(self, path, *, binding, measure, clock=time.monotonic):
+    def __init__(self, path, *, binding, clearance, measure, clock=time.monotonic):
         # Trusted fixture adapters only. binding reads the currently authenticated
         # owner, device and unique pin independently of the measurement.
         self.binding = binding
+        # Local trusted view only. Return the current approved directive for
+        # this stage, or None on revocation, unmet dependencies or uncertainty.
+        self.clearance = clearance
         self.measure = measure
         self.clock = clock
         self.db = sqlite3.connect(path, isolation_level="IMMEDIATE")
@@ -96,12 +99,16 @@ class Journal:
             state TEXT DEFAULT 'queued', reason TEXT DEFAULT '', attempt TEXT DEFAULT '',
             process TEXT DEFAULT '', progress INTEGER DEFAULT 0, resume TEXT DEFAULT '')""")
         # Serialize experiments until simultaneous headroom can be established.
-        self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_experiment ON research ((1))
-            WHERE state IN ('starting','running','unknown')""")
+        # Use a new index name so older journals also protect reservations.
+        self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_reservation ON research ((1))
+            WHERE state IN ('reserved','starting','running','unknown')""")
 
     def register(self, spec, *, authorized):
         """Trusted fixture adapter supplies the exact approved value, never a client flag."""
         spec.validate()
+        if type(authorized) is not Directive:
+            raise PermissionError("Missing scoped approval")
+        authorized.validate()
         if spec != authorized:
             raise PermissionError("Missing scoped approval")
         value = json.dumps(asdict(spec), sort_keys=True)
@@ -118,44 +125,99 @@ class Journal:
         return (type(identity) is tuple and len(identity) == 3 and positive(identity[0])
                 and identity == (spec.owner, spec.device, spec.device))
 
-    def _admission(self, spec, stage):
+    def _permission(self, spec, stage):
         if not self._bound(spec):
             return "device unavailable"
+        approved = self.clearance(spec.build, STAGES[stage][0])
+        if type(approved) is not Directive:
+            return "approval or dependency unavailable"
+        approved.validate()
+        return "" if approved == spec else "approval or dependency unavailable"
+
+    def _admission(self, spec, stage):
         challenge = secrets.token_hex(24)
         started = self.clock()
         try:
+            reason = self._permission(spec, stage)
+            if reason:
+                return reason
             sample = self.measure(challenge)
+            reason = self._permission(spec, stage)
+            if reason:
+                return reason
         except (OSError, ValueError):
-            return "measurement unavailable"
-        if not self._bound(spec):
-            return "device unavailable"
+            return "admission check unavailable"
         now = self.clock()
         if (type(sample) is not Sample or type(sample.measured) not in (float, int)
                 or not started <= sample.measured <= now or not 0 <= now - started < FRESH_SECONDS):
             return "measurement unavailable"
         return sample.blocker(spec, stage, challenge)
 
-    def claim(self, spec, worker, revision):
+    def _matching(self, spec, worker, revision):
         spec.validate()
+        row = self._row(spec.build)
+        if (row and row["approved"] == json.dumps(asdict(spec), sort_keys=True)
+                and worker == spec.worker and revision == spec.revision):
+            return row
+
+    def claim(self, spec, worker, revision):
+        """Reserve the lane. A reservation cannot report process events."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
-            row = self._row(spec.build)
-            if (not row or row["approved"] != json.dumps(asdict(spec), sort_keys=True)
-                    or worker != spec.worker or revision != spec.revision
-                    or row["state"] not in ("queued", "blocked", "checkpointed")):
+            row = self._matching(spec, worker, revision)
+            if not row or row["state"] not in ("queued", "blocked", "checkpointed"):
                 return None
             stage = row["stage"]
-            if self.db.execute("SELECT 1 FROM research WHERE state IN ('starting','running','unknown')").fetchone():
+            if self.db.execute("""SELECT 1 FROM research
+                                  WHERE state IN ('reserved','starting','running','unknown')""").fetchone():
                 reason = "local experiment reserved"
             else:
                 reason = self._admission(spec, stage)
             if reason:
                 self.db.execute("UPDATE research SET state='blocked',reason=? WHERE build=?", (reason, spec.build))
                 return None
+            reservation = secrets.token_hex(24)
+            self.db.execute("""UPDATE research SET state='reserved',reason='',attempt=?,process='',progress=0
+                               WHERE build=?""", (reservation, spec.build))
+            return STAGES[stage], reservation, row["resume"]
+
+    def _reserved(self, spec, worker, revision):
+        row = self._matching(spec, worker, revision)
+        if row and row["state"] == "reserved":
+            return row
+
+    def pending_reservation(self, spec, worker, revision):
+        """Recover only pre-launch work. An uncertain start must stay fenced."""
+        row = self._reserved(spec, worker, revision)
+        if row and self._bound(spec):
+            return STAGES[row["stage"]], row["attempt"], row["resume"]
+
+    def begin_launch(self, spec, worker, revision, reservation):
+        """Commit a single simulated launch intent before returning its new attempt token."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            pending = self._reserved(spec, worker, revision)
+            if not pending or pending["attempt"] != reservation:
+                return None
+            reason = self._admission(spec, pending["stage"])
+            if reason:
+                self.db.execute("""UPDATE research SET state='blocked',reason=?,attempt=''
+                                   WHERE build=?""", (reason, spec.build))
+                return None
             attempt = secrets.token_hex(24)
-            self.db.execute("""UPDATE research SET state='starting',reason='',attempt=?,process='',progress=0
-                               WHERE build=?""", (attempt, spec.build))
-            return STAGES[stage], attempt, row["resume"]
+            self.db.execute("UPDATE research SET state='starting',attempt=? WHERE build=?",
+                            (attempt, spec.build))
+            return attempt
+
+    def cancel_reservation(self, spec, worker, revision, reservation):
+        """Only a pre-launch reservation can be released without a verified exit."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            pending = self._reserved(spec, worker, revision)
+            if not pending or pending["attempt"] != reservation or not self._bound(spec):
+                return False
+            self.db.execute("UPDATE research SET state='cancelled',attempt='' WHERE build=?", (spec.build,))
+            return True
 
     def observe(self, build, worker, attempt, process, state, progress=0, output=""):
         """Fixture process identity is a PID and birth tick. Terminal events require verified exit."""
