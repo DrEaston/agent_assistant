@@ -20,4 +20,5 @@ docs/
 scripts/
 !scripts/ask_deeter_bakeoff/*.py
 !scripts/calcium_bakeoff/*.py
+!scripts/kiwi_review/index.html
 *.md
