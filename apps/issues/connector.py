@@ -670,6 +670,7 @@ def lab_status(args):
     view = lab_view(get_current_user_id())
     fields = ("id", "recipe", "state", "stage", "progress", "note", "stop_requested", "campaign_id", "scorecard")
     return {"paired": view["paired"], "companion_version": view["companion_version"], "busy": view["busy"],
+            "queue": [{k: v for k, v in c.items() if k != "user_id"} for c in view["queued_campaigns"]],
             "campaigns": [{k: v for k, v in c.items() if k != "user_id"} for c in view["campaigns"].values()],
             "runs": [{key: r[key] for key in fields} for r in view["runs"]]}
 
@@ -679,9 +680,14 @@ def _lab_action(action, key):
         _admin()
         from core.chat.lab_store import Refused
         from core.chat.routes import lab_control
-        if set(args) != {key} or not isinstance(args[key], str):
-            raise ToolError(f"Supply only {key}.")
+        allowed = {key, "requested_by", "reason"} if action == "start" else {key}
+        if key not in args or set(args) - allowed or not all(isinstance(v, str) for v in args.values()):
+            raise ToolError(f"Supply {key} and only supported text fields.")
         try:
+            if action == "start":
+                return lab_control(get_current_user_id(), action, args[key],
+                                   requested_by=args.get("requested_by", "").strip() or "MCP",
+                                   reason=args.get("reason", ""))
             result = lab_control(get_current_user_id(), action, args[key])
         except Refused as exc:
             raise ToolError(str(exc)) from None
@@ -694,10 +700,14 @@ def lab_tools():
     return ToolSet("lab", [
         Tool("lab_status", "Read Lab status", "Paired companion, campaigns, champions and recent numeric scores.",
              lab_status, {}, read_only=True),
-        Tool("lab_start_campaign", "Start a Lab campaign", "Queue a finite local campaign on the paired computer.",
-             _lab_action("start", "campaign_key"), {"campaign_key": {"type": "string", "enum": list(CAMPAIGNS)}},
+        Tool("lab_start_campaign", "Start a Lab campaign", "Start or join the FIFO queue behind active work. "
+             "Returns the existing campaign if already covered. Include your name and reason when possible.",
+             _lab_action("start", "campaign_key"),
+             {"campaign_key": {"type": "string", "enum": list(CAMPAIGNS)},
+              "requested_by": {"type": "string", "maxLength": 80}, "reason": {"type": "string", "maxLength": 500}},
              ("campaign_key",)),
-        Tool("lab_stop_campaign", "Stop a Lab campaign", "Stop the current step and cancel the remaining steps.",
+        Tool("lab_stop_campaign", "Stop a Lab campaign", "Cancel a queued campaign. Only stop a running or paused "
+             "campaign when Curtis explicitly asks to cancel it. Use lab_start_campaign to join the FIFO queue.",
              _lab_action("stop", "campaign_id"), {"campaign_id": {"type": "string"}}, ("campaign_id",),
              destructive=True),
         Tool("lab_start_run", "Start one Lab run", "Queue one fixed local recipe.",

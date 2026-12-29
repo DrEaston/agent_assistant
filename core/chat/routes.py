@@ -661,12 +661,14 @@ def _lab_note(db, owner, project, run, note):
     db._commit()
 
 
-def lab_control(owner, action, key):
+def lab_control(owner, action, key, *, requested_by="web", reason=""):
     from .lab_store import Refused
     if action in ("start", "run", "resume") and not (_ask_companion_lanes and _ask_companion_lanes("bertha", owner)):
         raise Refused("Pair Bertha before starting Lab work.")
     store = lab_store()
-    controls = {"run": store.request_run, "start": store.start_campaign, "pause": store.pause_campaign,
+    if action == "start":
+        return store.start_campaign(owner, key, requested_by=requested_by, reason=reason)
+    controls = {"run": store.request_run, "cancel": store.cancel_queued, "pause": store.pause_campaign,
                 "resume": store.resume_campaign, "stop": store.stop_campaign}
     if action not in controls:
         raise Refused("Unknown Lab control.")
@@ -690,6 +692,9 @@ def lab_view(owner):
     campaigns = {row["campaign_key"]: row for row in store.campaigns(owner)}
     return {**store.model_status(owner), "research": research_view(owner), "runs": store.recent(owner),
             "cards": store.latest_cards(owner), "paired": bool(worker), "campaigns": campaigns,
+            "queued_campaigns": sorted((c for c in reversed(campaigns.values()) if c["state"] == "queued"),
+                                       key=lambda c: c["created_at"]),
+            "active_campaign": next((c for c in campaigns.values() if c["state"] in ("running", "paused")), None),
             "presets": CAMPAIGNS, "companion_version": _lab_versions.get((owner, worker), 0)}
 
 

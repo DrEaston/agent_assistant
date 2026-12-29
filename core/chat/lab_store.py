@@ -65,6 +65,10 @@ class LabStore:
                     if name not in columns:
                         conn.execute(f"ALTER TABLE lab_runs ADD COLUMN {name} {kind}")
                 conn.execute(CAMPAIGN_SCHEMA)
+                columns = {r[1] for r in conn.execute("PRAGMA table_info(lab_campaigns)")}
+                for name in ("requested_by", "reason"):
+                    if name not in columns:
+                        conn.execute(f"ALTER TABLE lab_campaigns ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
                 conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS lab_one_campaign ON lab_campaigns(user_id) "
                              "WHERE state IN ('running','paused')")
                 conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS lab_one_step ON lab_runs(campaign_id) "
@@ -133,29 +137,56 @@ class LabStore:
             self._available(user_id)
             return self._queue(conn, user_id, recipe_id)
 
-    def start_campaign(self, user_id, campaign_key, cooldown_seconds=None):
+    def start_campaign(self, user_id, campaign_key, cooldown_seconds=None, *, requested_by="", reason=""):
         spec = CAMPAIGNS.get(campaign_key) if isinstance(campaign_key, str) else None
         if not spec:
             raise Refused("Unknown Lab campaign.")
         cooldown = self.cooldown if cooldown_seconds is None else max(0, int(cooldown_seconds))
         with self._write() as conn:
-            self._available(user_id)
+            active = self._active(user_id)
+            if not active:
+                self._available(user_id)
+            queued = self._rows("SELECT * FROM lab_campaigns WHERE user_id=? AND state='queued' "
+                                "ORDER BY created_at,rowid", (user_id,))
+            for row in active + queued:
+                remaining = json.loads(row["steps_json"])[row["current_index"]:]
+                if row["campaign_key"] == campaign_key or not (Counter(spec["steps"]) - Counter(remaining)):
+                    return {"campaign_id": row["id"], "state": row["state"], "already_covered": True,
+                            "already_covered_by": row["id"]}
+            if len(queued) >= 6:
+                raise Refused("Six campaigns are already queued. Wait for a slot or remove a queued campaign.")
+            state = "queued" if active else "running"
             cid, now = secrets.token_hex(8), self.clock()
             conn.execute("INSERT INTO lab_campaigns(id,user_id,campaign_key,family,title,state,steps_json,"
-                         "cooldown_seconds,next_eligible_at,created_at,updated_at) VALUES (?,?,?,?,?,'running',?,?,?,?,?)",
-                         (cid, user_id, campaign_key, spec["family"], spec["title"], json.dumps(spec["steps"]),
-                          cooldown, now, now, now))
-            return cid
+                         "cooldown_seconds,next_eligible_at,created_at,updated_at,requested_by,reason) "
+                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         (cid, user_id, campaign_key, spec["family"], spec["title"], state, json.dumps(spec["steps"]),
+                          cooldown, now, now, now, requested_by.strip()[:80], reason.strip()[:500]))
+            return {"campaign_id": cid, "state": state}
 
-    def _change(self, owner, cid, state):
+    def _promote_next(self, conn, owner, now):
+        conn.execute("UPDATE lab_campaigns SET state='running',updated_at=?,next_eligible_at=?+cooldown_seconds "
+                     "WHERE id=(SELECT id FROM lab_campaigns WHERE user_id=? AND state='queued' "
+                     "ORDER BY created_at,rowid LIMIT 1)", (now, now, owner))
+
+    def _change(self, owner, cid, state, *, queued_only=False):
         with self._write() as conn:
+            now = self.clock()
+            if state == "stopped" and conn.execute(
+                    "UPDATE lab_campaigns SET state='stopped',updated_at=? WHERE user_id=? AND id=? AND state='queued'",
+                    (now, owner, cid)).rowcount:
+                return
             current = self._active(owner)
-            if not current or current[0]["id"] != cid or current[0]["state"] == state:
+            if queued_only or not current or current[0]["id"] != cid or current[0]["state"] == state:
                 raise Refused("That campaign isn't available for this action.")
+            conn.execute("UPDATE lab_campaigns SET state=?,updated_at=? WHERE user_id=? AND id=?",
+                         (state, now, owner, cid))
             if state == "stopped":
                 self._stop(conn, owner, current[0]["active_run_id"])
-            conn.execute("UPDATE lab_campaigns SET state=?,updated_at=? WHERE user_id=? AND id=?",
-                         (state, self.clock(), owner, cid))
+                self._promote_next(conn, owner, now)
+
+    def cancel_queued(self, user_id, campaign_id):
+        self._change(user_id, campaign_id, "stopped", queued_only=True)
 
     def pause_campaign(self, user_id, campaign_id):
         self._change(user_id, campaign_id, "paused")
@@ -205,6 +236,11 @@ class LabStore:
             self._deliver(user_id)
         with self._write() as conn:
             self._expire_stale(user_id)
+            # A promoted campaign must wait for the old step to acknowledge its stop.
+            stopping = self._rows("SELECT id FROM lab_runs WHERE user_id=? AND state='running' AND stop_requested=1",
+                                  (user_id,))
+            if stopping:
+                return {"stop": [row["id"] for row in stopping]}
             campaigns = self._active(user_id)
             c = campaigns[0] if campaigns else None
             now = self.clock()
@@ -217,6 +253,7 @@ class LabStore:
                         or not recipe(steps[c["current_index"]])):
                     self._stop(conn, user_id, c["active_run_id"])
                     conn.execute("UPDATE lab_campaigns SET state='stopped',note='Preset changed.' WHERE id=?", (c["id"],))
+                    self._promote_next(conn, user_id, now)
                     return {}
                 if not c["active_run_id"] and c["state"] == "running" and now >= c["next_eligible_at"]:
                     run = self._queue(conn, user_id, steps[c["current_index"]], c["id"])
@@ -263,6 +300,8 @@ class LabStore:
                      "champion_score=?,champions=?,next_eligible_at=?,updated_at=?,note=? WHERE user_id=? AND id=?",
                      (index, status, best.get("run"), best.get("score"), json.dumps(winners),
                       now + c["cooldown_seconds"] if index < total else now, now, note, owner, c["id"]))
+        if status == "completed":
+            self._promote_next(conn, owner, now)
 
     def report(self, user_id, event):
         if not isinstance(event, dict):
