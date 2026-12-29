@@ -66,7 +66,7 @@ TRAINER_DEMO = {
     "weekly_speed_load": 195,
     "weekly_speed_limit": 763,
     "weekly_speed_pct": 26,
-    "route_image": "/static/ui/public-site/trainer-route-real.png",
+    "route_image": "/static/ui/public-site/trainer-route.svg",
     "strides": tuple(
         {"number": number, "seconds": seconds, "duration": f"0:{seconds:02d}",
          "miles": miles, "distance": f"{miles:.2f} mi", "pace": _pace_per_mile(seconds, miles)}

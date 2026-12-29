@@ -125,7 +125,7 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertNotIn("#4ade80", css)
 
         kitchen = self.client.get(routes.PUBLISHED_PREFIX + "/kitchen").text
-        self.assertIn('<main class="landing">', kitchen)
+        self.assertIn('<main class="landing landing-page-kitchen">', kitchen)
 
         privacy = self.client.get(routes.PUBLISHED_PREFIX + "/privacy")
         self.assertEqual(privacy.status_code, 200)
@@ -134,13 +134,25 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertIn('href="/trainer/privacy"', privacy.text)
         self.assertIn("access, correction, export, or deletion", privacy.text)
 
+    def test_explore_pages_have_product_accents_and_studio_demo(self):
+        for page in ("trainer", "kitchen", "studio"):
+            with self.subTest(page=page):
+                html = self.client.get(routes.PUBLISHED_PREFIX + "/" + page).text
+                self.assertIn(f"landing-page-{page}", html)
+        studio = self.client.get(routes.PUBLISHED_PREFIX + "/studio").text
+        self.assertIn("data-studio-demo", studio)
+        self.assertIn("data-demo-range", studio)
+        trainer = self.client.get(routes.PUBLISHED_PREFIX + "/trainer").text
+        self.assertIn("trainer-route.svg", trainer)
+        self.assertNotIn("trainer-route-real.png", trainer)
+
     def test_home_has_accessible_synthetic_product_demos(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertEqual(home.count('<article class="product-demo '), 3)
         self.assertIn("Meet the Deeter products", home)
         self.assertIn('class="landing-nav"', home)
         self.assertIn('class="landing-pillars"', home)
-        self.assertIn("/static/ui/public-site/trainer-route-real.png", home)
+        self.assertIn("/static/ui/public-site/trainer-route.svg", home)
         self.assertIn('aria-label="Illustrative six-hour workflow timeline for five AI worker lanes"', home)
         self.assertIn("<h1>It's all in the deets.</h1>", unescape(home))
         self.assertNotIn("<h1>Your life, connected.</h1>", home)
@@ -153,7 +165,7 @@ class PublicSitePreviewTests(unittest.TestCase):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertNotIn("public-site/trainer-run-cropped.png", home)
         self.assertNotIn("public-site/studio-cropped.png", home)
-        self.assertIn("/static/ui/public-site/trainer-route-real.png", home)
+        self.assertIn("/static/ui/public-site/trainer-route.svg", home)
         self.assertIn("40 mi goal", home)
         self.assertIn("Interactive sample · real GPS route &amp; pace telemetry", home)
         self.assertIn("Interactive sample · tap a range chip to inspect lanes", home)
