@@ -43,7 +43,8 @@ purpose. Don't let it drift.
 ## Not now
 
 - A public launch, or other people's own Dieters.
-- Training Dieter's own models (stage 2 onward of `docs/local_model_plan.md`). Measuring and logging is fine.
+- General model training and production routing changes. The narrow exception for training is
+  [Kiwi's offline tool-routing study](local_model_plan.md#kiwi-studio-123), subject to Studio's resource checks.
 - New apps that aren't used weekly. Music is dormant: keep it or remove it, his call.
 
 ## A one-line description for other people

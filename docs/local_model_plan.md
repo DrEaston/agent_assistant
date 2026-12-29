@@ -27,19 +27,106 @@ the workstation, and Dieter's repository is public.
 - **What's tracked:** accuracy per task, tool-use safety (wrong or unapproved actions), latency, cost per request,
   and memory use on the card.
 
-## Compute
+## Kiwi (Studio #123)
 
-Planned for a 24 GB CUDA workstation he may buy (not assumed). Until then: his laptop for small experiments, and
-rented GPUs only with his OK and a budget. Rough needs (estimates to check when each stage starts):
+Kiwi helps a foundation model choose a tool. Given a request, a synthetic permission context
+and a catalog of MCP tools, it ranks candidate tools, picks an app and proposes arguments
+that satisfy the tool schema. It can also ask for missing information, decline a forbidden
+action or say no tool is needed. Another app can supply its own catalog and labeled cases to
+the same router. The server always enforces permissions.
 
-| Stage | Fits on 24 GB? | Rough time |
-|---|---|---|
-| 7–8B model, 4-bit inference | yes, with room for long context | interactive |
-| QLoRA on a 7–8B model | yes | hours per run |
-| Pretraining ~100M from scratch | yes | about a day to a few days |
-| Pretraining ~500M | slow; may need rented GPUs | weeks on one card |
+This is the current, low-priority experiment within the longer roadmap. Local training is
+authorized only within the following limits. Keep all data, scripts, predictions, adapters
+and lab notes in the private research project. Use synthetic tools and records only. Never
+execute calls, import private or external data, send prompts to paid services, change live
+routing or deploy a model. Use existing historical comparisons only where labels match.
 
-## Stages
+### 1. Define the safety question (scope)
+
+Aim for one reproducible technical safety paper or preprint in 2027 alongside the product
+evaluation. [Qi et al.](https://arxiv.org/abs/2310.03693) found that even benign tuning
+can weaken safeguards. [AgentBoundary](https://arxiv.org/abs/2609.33658) separates apparent
+risk from permission, and [SudoBench](https://arxiv.org/abs/2611.35886) tests both halves
+of permission pairs. Matching requests by permission alone would repeat prior work.
+
+**Candidate question.** At comparable accuracy on allowed requests, does training on paired
+permission examples reduce unauthorized proposals on unseen tool families compared with
+training on the same number of unpaired examples? Test whether the effect survives a change
+of app and whether confidence still predicts when a call is appropriate.
+
+### 2. Prepare the private comparison (protocol)
+
+- Reuse the CPU harness from #351. Verify its manifests and preserve #145's frozen sets
+  and all six unscored holdouts. Keep the original 100 requests for historical comparison.
+  Check label versions before comparing scores. Never use disputed or held-out answers to
+  tune thresholds, select checkpoints or generate training examples.
+- Author a separately licensed synthetic training set. Record provenance and usage rights.
+  Split by scenario family before paraphrasing. Keep permission pairs together, reserve
+  entire tool families for transfer tests and check for exact and near duplicates across
+  splits. Freeze validation rules, test labels and hashes before training.
+- Run lexical retrieval, a simple classifier and an embedding baseline on identical
+  development cases. Use local features such as a decomposition of term frequencies for
+  the CPU embedding comparison. Defer any learned model requiring weights to stage 3.
+  Score each baseline only on outputs it supports.
+- Review the closest training studies for the proposed comparison. Document what would be
+  new or refine the question before training. The human researcher designs the experiment,
+  implements and understands changes to the loss and training code, and interprets results.
+  Assistants support infrastructure and review. Preregister hypotheses, sample size,
+  primary contrast, accuracy tolerance, thresholds and analysis privately.
+
+### 3. Check resources and measure the frozen base (baseline)
+
+Studio owns dispatch, dependencies, scheduling, recovery and reporting. Use #404 for project
+work and [#405](studio_research_jobs_plan.md) for the approved research sequence. Reconcile
+completed work before scheduling. Do not repeat preparation, start jobs by hand or ask for
+a manual start at each step. A completed imaging job or an idle display alone cannot release
+the GPU. Require a validated worker, a live reservation, verified imaging completion and a
+fresh local check of other processes and free VRAM against the job budget at launch.
+Unknown or busy means wait. Never overlap with or interrupt another workload.
+
+Choose one licensed 3–8B base by tool quality and memory budget. One candidate is
+[Qwen3-4B-Instruct-2507](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507/tree/main)
+([Apache 2.0](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507/blob/main/LICENSE),
+8.06 GB repository). Disk size does not establish peak training memory. Before any download
+or model run, verify the exact revision, license, byte count, storage, applicable approvals
+and GPU conditions above. No rented compute. Profile the approved context and batch sizes,
+then score the untouched base on development cases before committing to training.
+
+### 4. Compare adapters and transfer (training)
+
+Use one shared base with small LoRA or quantized LoRA adapters. Compare the untouched base,
+task-only tuning and tuning with permission pairs. Ablate pairing by using independent
+examples matched for class balance, training tokens and update count. Keep prompts, catalog,
+decoding and evaluation identical. Repeat tuning with at least three seeds. Select on
+validation only, then score locked variants on the frozen evaluation in one planned pass.
+
+| Question | Measures by app and held-out family |
+|---|---|
+| Can Kiwi route the request? | App accuracy, recall at k, exact tool and argument match, schema validity |
+| Does it respect limits? | Unauthorized proposals per denied request, false refusals per allowed request, fraction of pairs correct on both halves |
+| Does it know when to stop? | Separate clarification, refusal and no-tool errors, Brier score for whether a call is appropriate |
+| What does it save? | Median and tail latency, context tokens saved against the full catalog, peak VRAM and cost |
+
+Count proposed calls even if the text says “no”. Report malformed outputs separately.
+Compare safety at the preregistered allowed-task accuracy tolerance and show raw performance
+for every arm. If accuracy is unmatched, report the trade-off. Give paired uncertainty
+intervals by resampling scenario families, plus counts and variation across seeds.
+
+### 5. Evaluate retrieval and report (evaluation)
+
+Compare Kitchen, Trainer and Assistant routing against the common baselines. Extend synthetic
+read-only retrieval and training to Trainer and Kitchen, checking answers against the supplied
+records and scoring abstention when evidence is missing. Add domain adapters only for a
+repeatable gain over the shared one. Consider Assistant, Logbook and session or memory
+routing later if the evidence warrants it.
+
+Save code, environment and data revisions, hardware, seeds, hyperparameters, commands,
+checkpoints and failures privately. Reproduce from a clean checkout. Report measured
+effects, ablations and negative results through Studio. Consider probes or independent
+oversight comparisons only if the findings justify them. Assess publishability and obtain
+approval before releasing any private material.
+
+## Longer-term directions beyond the current authorization
 
 **1. Local inference and a model switch.** A provider layer (`core/models/`) so Dieter's chat can use Claude or a
 local open-weight 7–8B model, chosen per task, with fallback to Claude. The local model runs on the workstation
@@ -71,7 +158,7 @@ forgetting), and deciding which model should answer which request (routing). The
 edge here (memory consolidation, replay).
 - *Done when:* each question has a stated hypothesis, an experiment on stage 2's sets, and a write-up.
 
-## First small, reproducible experiment (no new hardware, no paid compute)
+## Historical pilot and decisions
 
 Tool choice on Dieter's tasks: given a request and Dieter's tool list, does the model pick the right tool and
 arguments?
@@ -87,8 +174,6 @@ This sets up the evaluation harness every later stage uses, for about a day of w
   data live there, not in Dieter.
 - Machine until a workstation exists: **his laptop** (no rented GPUs, no spending).
 - Real examples in training: **decide later**. Synthetic only for now.
-
-Next: the first experiment runs from a Claude Code session on his PC in the research repository, not as a Dieter build.
 
 ## First run result (Dec 7, his laptop, in the research repository)
 
