@@ -4,13 +4,31 @@
 {% block content %}
 {{ ui.page_header("Now", crumbs=(("Deeter", "/"), ("Studio", "/apps/issues")), sub="What's happening now, what comes next, and what needs your decision.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now")), current="/apps/issues/now") }}
 <main class="wrap">
+<section class="stack" id="waiting-on-you" aria-label="Waiting on you">
+{% call ui.section("Waiting on you" ~ (" · " ~ now.needs_summary if now.needs_summary else "")) %}
+{% if now.needs %}<p class="small"><strong>These need you.</strong> Each one says what to read and what to tap.</p>
+<div class="card flush">{% for n in now.needs %}<div class="list-row"><div class="grow stack">
+<div class="row">{{ ui.tag(n.badge, "accent") }}{% if n.app_label %}<span class="small muted">{{ n.app_label }}{% if n.sub %} · {{ n.sub }}{% endif %}</span>{% elif n.sub %}<span class="small muted">{{ n.sub }}</span>{% endif %}</div>
+<a href="{{ n.url }}"><strong>{{ n.title }}</strong></a>
+{% if n.body %}<div class="small">{{ n.body }}</div>{% elif n.detail and n.detail != n.sub %}<div class="small">{{ n.detail }}</div>{% endif %}
+<div class="small"><strong>{{ n.what_to_do }}</strong></div>
+{% if n.preview %}<a href="{{ n.preview }}">Open preview</a>{% endif %}{% if n.minutes %}<div class="small muted">about {{ n.minutes }} min</div>{% endif %}
+{% if n.answer_project %}<form method="post" action="/apps/issues/now/answer" class="row"><input type="hidden" name="project_id" value="{{ n.answer_project }}"><label class="visually-hidden" for="answer-{{ n.answer_project }}">Your answer</label><input class="grow" type="text" id="answer-{{ n.answer_project }}" name="answer" required maxlength="2000" placeholder="Your answer"><button type="submit" class="primary">Answer</button></form>
+{% elif n.posted and n.option_list and n.notification_id %}<form method="post" action="/notifications/{{ n.notification_id }}/answer" class="row">{% for option in n.option_list %}<button type="submit" name="choice" value="{{ option }}" class="primary">{{ option }}</button>{% endfor %}<a class="button" href="{{ n.url }}">Open</a></form>
+{% elif n.todo_id %}<div class="row"><form method="post" action="/scheduler/{{ n.todo_id }}/complete"><input type="hidden" name="next" value="/apps/issues/now"><button type="submit" class="primary">Mark done</button></form><a class="button" href="{{ n.url }}">Open</a></div>
+{% else %}<div class="row"><a class="button primary" href="{{ n.url }}">{{ n.cta_label }}</a>{% if n.posted and n.notification_id %}<form method="post" action="/notifications/{{ n.notification_id }}/dismiss"><button type="submit" class="quiet">Dismiss</button></form>{% endif %}</div>{% endif %}
+</div></div>{% endfor %}</div>
+{% else %}<div class="card"><strong>All clear</strong> — nothing needs your click right now. Everything below is automatic read-only status.</div>{% endif %}
+{% endcall %}
+</section>
+<p class="small muted gap-above">Everything below is automatic status. You don't need to do anything with it.</p>
 {% call ui.section("Running now" ~ (" · " ~ now.running|length if now.running else "")) %}
 {% if now.running %}<div class="card flush">{% for r in now.running %}<div class="list-row"><div class="grow stack"><a href="{{ r.chat_url }}"><strong>{{ r.title }}</strong></a><div class="small muted"><span class="live-dot" aria-hidden="true"></span><span class="visually-hidden">Live: </span>{{ r.runner or "Claude" }} · {{ r.status }}</div>{% if r.claims %}<div class="small muted">Working on: {{ r.claims }}</div>{% endif %}{% if r.progress %}<div class="small">Latest: {{ r.progress }}</div>{% endif %}</div><a class="button" href="{{ r.chat_url }}">Open</a></div>{% endfor %}</div>
 {% elif always_on.paused %}{{ ui.empty("Nothing running. " ~ always_on.paused) }}{% elif not always_on.on %}{{ ui.empty("Nothing running. Always on is off.") }}{% elif now.needs and not now.ready %}{{ ui.empty("Nothing running. Everything ready is waiting on you.") }}{% elif not now.ready %}{{ ui.empty("Nothing running. There is nothing ready to start.") }}{% else %}{{ ui.empty("Nothing running. Always on will start the next item shortly.") }}{% endif %}
 {% endcall %}
 {% if always_on.idle_warning %}<div class="card stack"><strong>Always on needs attention</strong><div class="small">{{ always_on.idle_warning }}</div></div>{% endif %}
 
-<div id="cloud-costs">{% call ui.section("Google Cloud cost") %}
+<details class="gap-above"><summary>Google Cloud cost</summary><div id="cloud-costs">{% call ui.section("Google Cloud cost") %}
 {% set cost = costs.snapshot %}
 {% if cost %}<div class="card stack" aria-label="Google Cloud cost summary">
   <div class="row"><div class="grow"><strong>{{ cost.currency }} {{ cost.net_cost }}</strong> month to date</div>{{ ui.tag(cost.freshness|capitalize, "warn" if cost.freshness == "stale" else "ok") }}</div>
@@ -21,9 +39,9 @@
   <div class="small muted">Observed through {{ cost.observed_through or "unknown" }} / refreshed {{ cost.collected_at_iso }} / America/Phoenix. {{ cost.data_latency_label }}.</div>
   <form method="post" action="/apps/issues/now/costs/refresh"><button type="submit" class="quiet">Refresh costs</button> <span class="small muted">Available once an hour</span></form>
 </div>{% else %}<div class="card stack"><strong>Cost data unavailable</strong><div class="small muted">{{ (costs.latest_attempt or {}).message or "The read-only billing sources have not been collected yet." }}</div><form method="post" action="/apps/issues/now/costs/refresh"><button type="submit" class="quiet">Refresh costs</button> <span class="small muted">Available once an hour</span></form></div>{% endif %}
-{% endcall %}</div>
+{% endcall %}</div></details>
 
-{% if machine_lanes %}{% call ui.section("Lanes by computer") %}
+{% if machine_lanes %}<details class="gap-above"><summary>Lanes by computer</summary>{% call ui.section("Lanes by computer") %}
 <p class="small muted">{{ machine_lanes.available }} build slot{{ "" if machine_lanes.available == 1 else "s" }} ready now, {{ machine_lanes.busy }} busy. Ask, GPU Research, planned, disabled, offline and unmapped lanes are not counted.</p>
 {% for c in machine_lanes.computers %}<div class="card stack"><strong>{{ c.name }}</strong>{% if not c.assigned %}<div class="small muted">This computer has not been assigned yet, so its lanes stay planned.</div>{% endif %}
 {% for l in c.lanes %}<div class="list-row"><div class="grow stack"><div>{{ l.name }}</div><div class="small muted">{% if l.build_id %}Report {% if l.report_id %}<a href="/apps/issues/{{ l.report_id }}">#{{ l.report_id }}</a>{% else %}none{% endif %} (build #{{ l.build_id }}) · {% endif %}Last check-in: {% if l.last_seen_age is none %}Never{% elif l.last_seen_age < 60 %}just now{% else %}{{ (l.last_seen_age // 60) }} min ago{% endif %}{% if l.reason %} · {{ l.reason }}{% endif %}</div></div>{{ ui.tag(l.status_label, "ok" if l.status == "ready" else ("accent" if l.status == "busy" else ("warn" if l.status in ("blocked", "offline") else None))) }}</div>{% endfor %}{% if c.role == "laptop" and c.assigned %}<form method="post" action="/apps/issues/now/laptop-job">{% if machine_lanes.laptop_pending %}<input type="hidden" name="action" value="cancel"><button type="submit" class="quiet">Cancel Take one job</button>{% else %}<input type="hidden" name="action" value="take"><button type="submit">Take one job</button>{% endif %}</form>{% endif %}</div>{% endfor %}
@@ -31,13 +49,13 @@
 <div class="small muted">Other services (not build capacity): {% for sv in machine_lanes.services %}{{ sv.name }}{% if not loop.last %}, {% endif %}{% endfor %}.</div>
 {% if research %}<div class="card stack">
 <strong>Research on the paired computer</strong>
-<div>CPU ? {{ research.cpu }}</div>
-<div>GPU ? {{ research.gpu }}</div>
+<div>CPU: {{ research.cpu }}</div>
+<div>GPU: {{ research.gpu }}</div>
 <div class="small muted">Read-only checks. Training stays blocked until the approved preparation step finishes and resources are verified.</div>
 </div>{% endif %}
-{% endcall %}{% endif %}
+{% endcall %}</details>{% endif %}
 
-{% call ui.section("Build timeline") %}
+<details class="gap-above"><summary>Build timeline</summary>{% call ui.section("Build timeline") %}
 <div class="timeline" data-timeline data-source="/apps/issues/now/timeline">
   <div class="chips timeline-ranges" aria-label="Timeline range">
     <button class="chip" type="button" data-hours="2" aria-pressed="false">Last 2 h</button>
@@ -54,10 +72,10 @@
   <div class="timeline-frame"><svg class="timeline-chart" role="img" aria-label="Builds by runner over time"></svg></div>
   <p class="small muted timeline-status skeleton-line" role="status">Loading build history…</p>
 </div>
-{% endcall %}
+{% endcall %}</details>
 
 {% set backlog = now.backlog|default({"items": [], "counts": {}, "forecast": {"order": []}}) %}
-{% call ui.section("Coming up") %}
+{% call ui.section("Coming up (automatic, no action needed)") %}
 <div class="work-backlog" aria-label="Coming up">
   <div class="chips" aria-label="Backlog counts">{% for key, label in (("ready", "ready"), ("waiting", "waiting on another build"), ("blocked", "waiting on you"), ("running", "running")) %}{% if backlog.counts.get(key) %}<span class="chip">{{ backlog.counts[key] }} {{ label }}</span>{% endif %}{% endfor %}</div>
   {% if backlog["items"] %}
@@ -76,27 +94,24 @@
 </div>
 {% endcall %}
 
-{% call ui.section("Waiting on you" ~ (" · " ~ now.needs_summary if now.needs_summary else "")) %}
-{% if now.needs %}<div class="card flush">{% for n in now.needs %}<div class="list-row"><div class="grow stack"><a href="{{ n.url }}"><strong>{{ n.title }}</strong></a>{% if n.detail %}<div class="small muted">{{ n.detail }}</div>{% endif %}{% if n.preview %}<a href="{{ n.preview }}">Open preview</a>{% endif %}{% if n.minutes %}<div class="small muted">about {{ n.minutes }} min</div>{% endif %}{% if n.answer_project %}<form method="post" action="/apps/issues/now/answer" class="row"><input type="hidden" name="project_id" value="{{ n.answer_project }}"><label class="visually-hidden" for="answer-{{ n.answer_project }}">Your answer</label><input class="grow" type="text" id="answer-{{ n.answer_project }}" name="answer" required maxlength="2000" placeholder="Your answer"><button type="submit" class="primary">Answer</button></form>{% elif n.merge %}<a class="button" href="{{ n.url }}">Merge</a>{% endif %}</div></div>{% endfor %}</div>{% else %}{{ ui.empty("Nothing is waiting on you.") }}{% endif %}
-{% endcall %}
 
 {% if incidents %}{% call ui.section("System incidents · " ~ incidents|length, id="incidents") %}
 <div class="small muted">The agents recover these themselves; nothing here is a task for you unless it says so.</div>
 <div class="card flush" aria-label="System incidents">{% for i in incidents %}<div class="list-row"><div class="grow stack"><strong>{{ i.title }}</strong><div class="small muted">{{ i.status|capitalize }} · owner {{ i.owner }}{% if i.backup %} · backup {{ i.backup }}{% endif %}{% if i.report_id %} · <a href="/apps/issues/{{ i.report_id }}">report #{{ i.report_id }}</a>{% endif %}</div>{% if i.human_action %}<div class="small"><strong>Needed from you:</strong> {{ i.human_action }}</div>{% endif %}{% if i.next_step %}<div class="small">Next: {{ i.next_step }}</div>{% endif %}{% if i.latest_note %}<div class="small muted">Latest: {{ i.latest_note }}</div>{% endif %}{% for e in i.evidence %}<a class="small" href="{{ e }}">Evidence {{ loop.index }}</a>{% endfor %}</div>{{ ui.tag(i.severity|capitalize, "warn" if i.severity in ("high", "urgent") else "info") }}</div>{% endfor %}</div>
 {% endcall %}{% endif %}
 
-{% call ui.section("Done today") %}
+{% call ui.section("Done today (automatic, no action needed)") %}
 {% if now.done %}<div class="card flush">{% for d in now.done %}<a class="link-row" href="{{ d.chat_url }}"><span class="label-stack"><span class="title">{{ d.title }}</span><span class="small muted">Finished by {{ d.runner }}{% if d.pull_request %} · pull request #{{ d.pull_request }}{% endif %}</span></span><span class="chev" aria-hidden="true">›</span></a>{% endfor %}</div>{% else %}{{ ui.empty("Nothing has finished today yet.") }}{% endif %}
 {% endcall %}
 
-{% if lanes %}{% call ui.section("Build lanes") %}
+{% if lanes %}<details class="gap-above"><summary>Build lanes (pause or resume a runner)</summary>{% call ui.section("Build lanes") %}
 <div class="card flush" aria-label="Build lanes">{% for l in lanes %}<div class="list-row"><div class="grow stack"><div><strong>{{ l.label }}</strong> <span class="small muted">· {{ l.active }}/{{ l.slots }} active</span></div><div class="small muted">{{ l.detail }}</div></div>{{ ui.tag("Paused" if l.paused else "Ready", "warn" if l.paused else "ok") }}<form method="post" action="/apps/issues/now/lane-pause"><input type="hidden" name="runner" value="{{ l.key }}"><input type="hidden" name="action" value="{{ 'clear' if l.paused else 'set' }}"><button type="submit" class="quiet">{{ "Resume" if l.paused else "Pause" }}</button></form></div>{% endfor %}</div>
-{% endcall %}{% endif %}
+{% endcall %}</details>{% endif %}
 
-{% if regressions %}{% call ui.section("Regressions") %}
+{% if regressions %}<details class="gap-above"><summary>Regressions</summary>{% call ui.section("Regressions") %}
 <div class="card stack"><div><strong>{{ regressions.this_week }} this week</strong> <span class="muted">· {{ regressions.last_week }} last week</span></div><div class="small muted">Reports about something that used to work. The goal is none.</div></div>
 {% if regressions.reports %}<div class="card flush">{% for g in regressions.reports %}<div class="list-row"><div class="grow stack"><a href="/apps/issues/{{ g.id }}"><strong>#{{ g.id }} {{ g.title }}</strong></a><div class="small muted">{{ g.created }}{% if g.caused_by_report or g.caused_by_pr %} · Caused by{% if g.caused_by_report %} <a href="/apps/issues/{{ g.caused_by_report }}">#{{ g.caused_by_report }}</a>{% endif %}{% if g.caused_by_pr %} pull request #{{ g.caused_by_pr }}{% endif %}{% else %} · Cause not found yet{% endif %}{% if g.fixed_by_pr %} · Fixed by pull request #{{ g.fixed_by_pr }}{% elif g.done %} · Fixed{% endif %}</div>{% if g.note %}<div class="small">{{ g.note }}</div>{% endif %}</div></div>{% endfor %}</div>{% endif %}
-{% endcall %}{% endif %}
+{% endcall %}</details>{% endif %}
 
 <details class="gap-above"><summary>Build controls and details</summary><div class="stack gap-above"><div class="card stack">
 <form method="post" action="/apps/issues/now/keep-working" class="row"><input type="hidden" name="on" value="{{ '0' if always_on.on else '1' }}"><div class="grow small muted">Keep Claude working: {{ "on" if always_on.on else "off" }}</div><button type="submit">{{ "Turn off" if always_on.on else "Turn on" }}</button></form>

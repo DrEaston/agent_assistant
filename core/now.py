@@ -54,6 +54,19 @@ def _kind(item):
     return "report"
 
 
+# What each kind of Waiting-on-you item says to do (Studio #420): a badge, one plain line, and the main button.
+ACTIONS = {
+    "plan": ("Merge review", "Read the summary, then merge if it looks right.", "Review & merge"),
+    "change": ("Merge review", "Read the summary, then merge if it looks right.", "Review & merge"),
+    "question": ("Decision needed", "Read the question, then answer it.", "Answer question"),
+    "question_buttons": ("Decision needed", "Read the question, then tap an answer.", "Answer question"),
+    "approval": ("Approve", "Read what is proposed, then approve it or dismiss it.", "Review & approve"),
+    "todo": ("Your task", "Do this, then tap Mark done.", "Open"),
+    "recovery": ("Read & clear", "Read what happened, then dismiss it.", "Open"),
+    "report": ("Read & clear", "Read it, then dismiss it.", "Open"),
+}
+
+
 def _ready_item(item):
     """Add the capability and runner explanation shown beside queued work."""
     from core.backlog import REQUIREMENT_LABELS
@@ -132,7 +145,10 @@ def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away
 
     needs = []
     for q in questions:
-        needs.append({"kind": "question", "title": q["project"], "detail": q["question"], "minutes": q.get("minutes") or MINUTES["question"],
+        needs.append({"kind": "question", "title": q["project"], "detail": q["question"], "body": q["question"], "sub": "", "app_label": "Assistant",
+                      "notification_id": None, "todo_id": None, "posted": False, "option_list": [],
+                      "badge": "Decision needed", "what_to_do": "Read the question, then type your answer.",
+                      "cta_label": "Answer question", "minutes": q.get("minutes") or MINUTES["question"],
                       "priority": "normal", "since": q.get("since") or now, "answer_project": q["project_id"],
                       "url": f"/projects/{q['project_id']}"})
     for item in for_you:
@@ -146,7 +162,15 @@ def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away
             from core.preview_links import question_preview
 
             preview = question_preview(f"{title} {detail}")
+        badge, what_to_do, cta = ACTIONS.get(kind, ACTIONS["report"])
+        options = item.get("option_list") or []
+        if options:
+            badge, what_to_do = "Decision needed", "Read the question, then tap an answer."
         needs.append({"kind": kind, "title": title, "detail": detail, "preview": preview,
+                      "body": item.get("body") or "", "sub": item.get("sub") or "",
+                      "app_label": item.get("app_label") or "", "notification_id": item.get("id"),
+                      "todo_id": item.get("todo_id"), "posted": bool(item.get("posted")), "option_list": list(options),
+                      "badge": badge, "what_to_do": what_to_do, "cta_label": cta,
                       "minutes": item.get("minutes") or MINUTES.get(kind),
                       "priority": "normal", "since": item.get("created_at") or now, "url": item.get("url") or "/notifications",
                       "merge": kind in ("plan", "change")})
