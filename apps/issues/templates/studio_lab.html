@@ -2,7 +2,10 @@
 {% import "components.html" as ui %}
 {% block title %}Lab · Studio{% endblock %}
 {% block content %}
-{{ ui.page_header("Deeter Lab", crumbs=(("Deeter", "/"), ("Studio", "/apps/issues")), sub="Run your local model comparisons on Bertha with one tap, and read the scorecards side by side.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now"), ("Lab", "/lab")), current="/lab") }}
+{% call ui.page_header("Deeter Lab", crumbs=(("Deeter", "/"), ("Studio", "/apps/issues")), sub="Run your local model comparisons on Bertha with one tap, and read the scorecards side by side.", tabs=(("Open", "/apps/issues"), ("Done", "/apps/issues?show=done"), ("Deleted", "/apps/issues?show=deleted"), ("Now", "/apps/issues/now"), ("Lab", "/lab")), current="/lab") %}
+<span class="small" role="status">{{ lab.summary }}</span>
+{% if lab.busy %}<a class="small" href="/lab">Refresh status</a>{% endif %}
+{% endcall %}
 <main class="wrap">
 {% if said %}{% call ui.banner("ok") %}{{ said }}{% endcall %}{% endif %}
 {% if problem %}{% call ui.banner("warn") %}{{ problem }}{% endcall %}{% endif %}
@@ -16,19 +19,53 @@
 {% for f in families %}
 {% call ui.section(f.title) %}
 <p class="small muted">{{ f.about }}</p>
-<div class="card-grid">{% for label, what in f.choices %}<div class="card stack"><strong>{{ label }}</strong><div class="small">{{ what }}</div></div>{% endfor %}</div>
+<div class="card-grid">
+{% for label, what, models in f.choices %}
+{% set run = lab.models[models[0]] %}
+<div class="card stack">
+  <div class="row spread">
+    <strong>{{ label }}</strong>
+    {% if run.state == "needs" %}<span class="tag accent">Needs run</span>
+    {% elif run.state == "queued" %}<span class="tag info">Queued</span>
+    {% elif run.state == "running" %}<span class="tag info"><span class="live-dot" aria-hidden="true"></span>Running</span>
+    {% elif run.state == "completed" %}<span class="tag ok">✓ Trained · Up to date</span>
+    {% else %}<span class="tag warn">{{ run.state|capitalize }}</span>{% endif %}
+  </div>
+  <div class="small">{{ what }}</div>
+  {% if run.state == "running" %}
+    <div class="small">{{ run.stage or "Starting" }} · {{ run.progress }}%{% if run.stop_requested %} · stopping{% endif %}</div>
+  {% elif run.state == "completed" %}
+    <div class="small muted">{{ run.label|replace("Run ", "", 1) }} · {{ run.when }}</div>
+  {% elif run.state == "needs" and run.id %}
+    <div class="small muted">No current score for this version.</div>
+  {% elif run.note or run.state == "failed" %}
+    <div class="small muted">{{ run.note or "The run ended with an error." }}</div>
+  {% endif %}
+</div>
+{% endfor %}
+</div>
 {% set card = lab.cards.get(f.id) %}
 {% if card %}<div class="card table-scroll"><div class="small muted">Latest scorecard: {{ card.label }}</div>
 <table class="data-table"><thead><tr><th>Model</th>{% for key, name in f.columns %}<th>{{ name }}</th>{% endfor %}</tr></thead><tbody>
 {% for model, metrics in card.scorecard.items() %}<tr><th scope="row">{{ model }}</th>{% for key, name in f.columns %}<td class="num">{% if key in metrics %}{{ "%.4g"|format(metrics[key]) }}{% else %}–{% endif %}</td>{% endfor %}</tr>{% endfor %}
 </tbody></table></div>
 {% else %}{{ ui.empty("No scorecard yet. Run one below.") }}{% endif %}
-<div class="row">{% for rid, r in f.recipes %}<form method="post" action="/lab/run"><input type="hidden" name="recipe" value="{{ rid }}"><button type="submit" class="primary"{% if not lab.paired %} disabled{% endif %}>{{ r.label }}</button></form>{% endfor %}</div>
+<div class="row">
+{% for rid, r in f.recipes %}
+  {% set state = lab.recipes[rid] %}
+  <form method="post" action="/lab/run">
+    <input type="hidden" name="recipe" value="{{ rid }}">
+    <button type="submit"{% if state in ("needs", "failed", "stopped") %} class="primary"{% endif %}{% if not lab.paired or lab.busy %} disabled{% endif %}>
+      {% if state in ("failed", "stopped") %}Run again · {{ r.label|replace("Run ", "", 1) }}{% else %}{{ r.label }}{% endif %}
+    </button>
+  </form>
+{% endfor %}
+</div>
 {% endcall %}
 {% endfor %}
 {% call ui.section("Active and recent runs") %}
 {% if lab.runs %}<div class="card flush">{% for run in lab.runs %}<div class="list-row"><div class="grow stack">
-<strong>{{ run.label }}</strong>
+<strong>{{ run.label }}</strong><span class="small muted">{{ run.when }}</span>
 <div class="small muted">{{ run.state|capitalize }}{% if run.stage %} · {{ run.stage }}{% endif %}{% if run.state == "running" %} · {{ run.progress }}%{% endif %}{% if run.stop_requested %} · stopping{% endif %}</div>
 {% if run.note %}<div class="small">{{ run.note }}</div>{% endif %}
 </div>{% if run.state in ("queued", "running") and not run.stop_requested %}<form method="post" action="/lab/stop"><input type="hidden" name="run" value="{{ run.id }}"><button type="submit">Stop</button></form>{% endif %}</div>{% endfor %}</div>
