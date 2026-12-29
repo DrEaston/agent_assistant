@@ -9,6 +9,7 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 
+from . import shoes
 from .activity_history import ActivityHistory, activity_fingerprint
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -115,6 +116,7 @@ class ZeppImporter:
                     "SELECT id FROM trainer_imported_workouts WHERE user_id=? AND source='zepp' AND external_id=?",
                     (user_id, external_id),
                 ).fetchone()
+                shoes.assign_import(self.db, user_id, "zepp", external_id)
                 self.history.upsert_activity(
                     user_id, "zepp", "Run", started, external_id=external_id, distance_m=distance,
                     elapsed_s=elapsed, imported_workout_id=workout["id"],

@@ -5441,6 +5441,8 @@ def dieter_action_route(message: DieterActionMessage):
         except Exception as exc:
             print(f"Warning: recovery check-in lookup failed: {exc!r}")
     if message_requests_trainer_shoe_log(message.content, page_url) and not trainer_question:
+        if dieter_chat_handles(message):
+            return dieter_chat_reply(message)
         _require_sync_backup()
         return handle_trainer_shoe_log_request(message, page_url)
 
@@ -6803,6 +6805,8 @@ def message_requests_trainer_shoe_log(text, page_url=""):
         return False
     normalized = (text or "").lower()
     shoe_words = any(cue in normalized for cue in ["shoe", "shoes", "spike", "spikes", "trainers", "flats"])
+    if "default" in normalized:
+        return shoe_words or mentions_saved_shoe(normalized)
     if parse_trainer_shoe_target(page_url):
         # On a run's page only an answer about shoes is a shoe log: "analyze my run" isn't one.
         return shoe_words or mentions_saved_shoe(normalized)
@@ -6870,22 +6874,15 @@ def trainer_run_url(workout):
 
 def handle_trainer_shoe_log_request(message, page_url):
     """Prompt for or save shoe usage against an imported run."""
+    store = trainer_routes.shoe_store()
     target_id = parse_trainer_shoe_target(page_url) or parse_trainer_reflection_target(page_url)
-    workout = dict_from_row(db.get_trainer_imported_workout(target_id)) if target_id else None
-    if not workout:
-        workout = dict_from_row(db.get_latest_trainer_imported_workout())
-    if not workout:
-        return {
-            "assistant_message": "I do not see an imported run yet. Pull your Strava runs first, then I can log shoes.",
-            "changed_fields": [],
-            "trainer_context": True,
-        }
-    if workout.get("user_id") != get_current_user_id():
-        return {
-            "assistant_message": "Only the athlete can log shoe mileage on their own runs.",
-            "changed_fields": [],
-            "trainer_context": True,
-        }
+    if not target_id or "default" in message.content.lower():
+        return {"assistant_message": "Open Shoes to set a default, or open one run to change its shoes.",
+                "changed_fields": [], "trainer_context": True,
+                "redirect_url": "/apps/trainer/shoes", "redirect_label": "Open Shoes"}
+    workout = dict_from_row(db.get_trainer_imported_workout(target_id))
+    if not workout or workout.get("user_id") != get_current_user_id():
+        return {"assistant_message": "Choose a run in your own log.", "changed_fields": [], "trainer_context": True}
     shoes = dicts_from_rows(db.get_trainer_shoes())
     if not shoes:
         return {
@@ -6904,20 +6901,11 @@ def handle_trainer_shoe_log_request(message, page_url):
             "redirect_url": trainer_run_url(workout),
             "redirect_label": "Open Shoe Log",
         }
-    saved = []
-    for segment in segments:
-        usage_id = db.add_trainer_workout_shoe(
-            workout["id"],
-            segment["shoe_id"],
-            segment_label=segment["segment_label"],
-            distance_meters=segment["distance_meters"],
-            notes=message.content.strip(),
-        )
-        if usage_id:
-            miles = (segment["distance_meters"] or 0) / 1609.344 if segment["distance_meters"] else 0
-            miles_text = f" {miles:.1f} mi" if miles else ""
-            segment_text = f" ({segment['segment_label']})" if segment["segment_label"] else ""
-            saved.append(f"{segment['shoe_name']}{miles_text}{segment_text}")
+    try:
+        store.replace(workout["id"], segments)
+    except trainer_routes.shoes.Invalid as exc:
+        return {"assistant_message": str(exc), "changed_fields": [], "trainer_context": True}
+    saved = [segment["shoe_name"] for segment in segments]
     scan_trainer_audit_insights(user_id=workout.get("user_id"))
     return {
         "assistant_message": f"Saved shoe usage for {workout.get('title') or 'this run'}: {', '.join(saved)}.",

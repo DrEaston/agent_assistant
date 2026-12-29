@@ -886,7 +886,13 @@ def shoes_page(request: Request):
     _shoes(sh._user)
     return render("trainer_shoes.html", title="Shoes", current=BASE + "/shoes", page_url=BASE + "/shoes",
                   shoes=sh.shoes(), active=sh.shoes(include_retired=False), waiting=sh.waiting(limit=10),
-                  feels=shoes.FEELS)
+                  feels=shoes.FEELS, today=clock.today().isoformat())
+
+
+@router.post(BASE + "/shoes/default")
+def default_shoe(pair: int = Form(...), effective_at: str = Form(...)):
+    _shoes(shoe_store().set_default, pair or None, effective_at)
+    return back(BASE + "/shoes")
 
 
 @router.post(BASE + "/shoes/add")
@@ -906,11 +912,11 @@ def after_run(workout_id: int, shoe_id: str = Form(""), feel: str = Form(""), no
               skip: str = Form(""), next: str = Form("")):
     """The after-run check-in: a tap on a pair saves it with how it felt and the note; Skip stops asking."""
     sh = shoe_store()
-    if skip or not (shoe_id.isdigit() or feel.strip() or note.strip()):
+    if skip or not (shoe_id == "none" or shoe_id.isdigit() or feel.strip() or note.strip()):
         _shoes(sh.skip, workout_id)        # nothing to save: stop asking about this run
         done = "skipped"
     else:
-        _shoes(sh.save, workout_id, int(shoe_id) if shoe_id.isdigit() else None, feel, note)
+        _shoes(sh.save, workout_id, int(shoe_id) if shoe_id.isdigit() else None, feel, note, clear=shoe_id == "none")
         done = "saved"
     target = next if next.startswith("/") and not next.startswith("//") else BASE
     if target == BASE:
