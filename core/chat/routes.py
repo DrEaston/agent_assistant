@@ -661,7 +661,7 @@ def lab_store():
 def lab_view(owner):
     """The /lab page's data: Bertha's readiness, the recent runs and the newest scorecard per family."""
     store = lab_store()
-    return {"research": research_view(owner), "runs": store.recent(owner), "cards": store.latest_cards(owner),
+    return {**store.model_status(owner), "research": research_view(owner), "runs": store.recent(owner), "cards": store.latest_cards(owner),
             "paired": bool(_ask_companion_lanes and _ask_companion_lanes("bertha", owner))}
 
 

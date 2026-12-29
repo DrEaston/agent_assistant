@@ -18,4 +18,6 @@ tests/
 .github/
 docs/
 scripts/
+!scripts/ask_deeter_bakeoff/*.py
+!scripts/calcium_bakeoff/*.py
 *.md

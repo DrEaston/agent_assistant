@@ -1,8 +1,4 @@
-"""Bertha's side of Deeter Lab (Studio #421). Runs only recipes ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from core.chat.lab_recipes, in a killable tree.
+"""Bertha's side of Deeter Lab (Studio #421). Runs only allowlisted recipes in a killable tree.
 
 The website sends a recipe id. Everything else (python, output folder, the P4 recording path) comes from this
 computer. Only numeric scorecards leave it.
@@ -18,10 +14,13 @@ import tempfile
 import time
 from pathlib import Path
 
-from core.chat.lab_recipes import build_argv, recipe
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:  # The companion is launched as a script from scripts/.
+    sys.path.insert(0, str(ROOT))
+
+from core.chat.lab_recipes import build_argv, recipe, recipe_version
 from core.chat.lab_store import clean_scorecard
 
-ROOT = Path(__file__).resolve().parent.parent
 FLAGS = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
 
 
@@ -112,6 +111,7 @@ class LabRunner:
     def _finish(self, state, note="", scorecard=None):
         run = self.run
         self.events.append({"run": run["id"], "state": state, "note": note, "scorecard": scorecard or {},
+                            "version": run["version"],
                             "progress": 100 if state == "completed" else 0})
         shutil.rmtree(run["out_root"], ignore_errors=True)
         self.run = None
@@ -133,11 +133,37 @@ class LabRunner:
             shutil.rmtree(root, ignore_errors=True)
             self.events.append({"run": run_id, "state": "failed", "note": "missing"})
             return
-        proc = self.popen(argv, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                          creationflags=FLAGS, start_new_session=(os.name != "nt"))
+        version = recipe_version(recipe_id)
+        # Calcium flushes an epoch line as it trains. Read it locally without blocking a check-in on a pipe.
+        log = Path(root) / "epochs.log" if spec["family"] == "calcium" else None
+        output = log.open("wb") if log else subprocess.PIPE
+        try:
+            proc = self.popen(argv, cwd=str(ROOT), stdout=output, stderr=subprocess.STDOUT, text=True,
+                              creationflags=FLAGS, start_new_session=(os.name != "nt"))
+        finally:
+            if log:
+                output.close()
         self.run = {"id": run_id, "proc": proc, "out": out, "out_root": root, "spec": spec,
+                    "version": version, "log": log, "stage": "",
                     "deadline": self.clock() + spec["timeout"]}
         self.events.append({"run": run_id, "state": "running", "stage": "bake-off", "progress": 5})
+
+    def _report_epoch(self, run):
+        try:
+            with run["log"].open("rb") as stream:
+                stream.seek(max(0, stream.seek(0, os.SEEK_END) - 4096))
+                tail = stream.read(4096).decode("utf-8", errors="replace")
+        except OSError:
+            return
+        # Never forward raw lines, paths or loss output.
+        epochs = re.findall(r"^(SUPPORT|ConvAttn) epoch ([0-9]{1,4})/([0-9]{1,4}) loss ", tail, re.M)
+        if epochs:
+            model, epoch, total = epochs[-1]
+            stage = f"{model} epoch {epoch}/{total}"
+            if stage != run["stage"] and 0 < int(epoch) <= int(total):
+                run["stage"] = stage
+                progress = 5 + (45 if model == "ConvAttn" else 0) + 45 * int(epoch) // int(total)
+                self.events.append({"run": run["id"], "state": "running", "stage": stage, "progress": progress})
 
     def step(self, directive):
         directive = directive or {}
@@ -158,6 +184,8 @@ class LabRunner:
                 if code == 0 and card:
                     return self._finish("completed", scorecard=card)
                 return self._finish("failed", "crashed")
+            if run["log"]:
+                self._report_epoch(run)
             return
         start = directive.get("start")
         if isinstance(start, dict) and isinstance(start.get("run"), str) and isinstance(start.get("recipe"), str):
