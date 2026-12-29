@@ -35,10 +35,10 @@
           &middot; {% if s.reps %}{{ s.reps }} &times; {{ "%g"|format(s.metres) }} m in {{ s.moving }}{% else %}{{ s.miles }} mi in {{ s.moving }}{% endif %}
           ({{ s.pace }}/mi){% if s.reps and s.reps > 1 %}, {{ s.rest_seconds|int }} s between reps, {{ s.elapsed }} elapsed{% endif %}
           {% if s.notes %} &middot; {{ s.notes }}{% endif %}</span>
-        <button class="quiet" name="addition" value="{{ s.id }}">Remove</button>
+        {% if not trainer_viewing %}<button class="quiet" name="addition" value="{{ s.id }}">Remove</button>{% endif %}
       </div>
       {% endfor %}
-      {% if r.added_segments|length > 1 %}<button class="quiet" name="addition" value="all">Clear all additions</button>{% endif %}
+      {% if not trainer_viewing and r.added_segments|length > 1 %}<button class="quiet" name="addition" value="all">Clear all additions</button>{% endif %}
     </form>
   </div>
   {% endcall %}

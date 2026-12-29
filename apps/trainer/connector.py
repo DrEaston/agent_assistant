@@ -139,6 +139,8 @@ def _weekday(iso_date):
 def this_week(args):
     _user()
     view = routes.store().week_view(args.get("week") or clock.today())
+    view["totals"]["miles_run"] = round(sum(a["miles"] for day in view["days"] for a in day["strava"]
+                                            if a["is_run"] and source_policy.allows(a.get("source"), "ai")), 1)
     return {"week": view["label"], "totals": view["totals"], "goals": view["week"]["goals"],
             "days": [{"date": d["date"], "weekday": _weekday(d["date"]),
                       "sessions": [{"id": s["id"], "kind": s["kind"], "title": s["title"],
@@ -188,6 +190,8 @@ SEGMENT_FIELDS = {
 
 def supplement_run(args):
     from . import run_supplements
+    if routes._viewing.get():
+        raise ToolError("Only the runner can edit this run.")
     user, db = _owner_user(), routes._state["db"]
     if any(type(args.get(k, False)) is not bool for k in ("replace", "clear")):
         raise ToolError("Use true or false for replace and clear.")

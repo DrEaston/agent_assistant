@@ -59,7 +59,8 @@ def normalize(segment):
             seconds = metres / MILE * pace
         else:
             metres = seconds / pace * MILE
-    if not (math.isfinite(_number(metres) / _number(seconds)) and metres / seconds > 0):
+    velocity = _number(metres) / _number(seconds)
+    if not velocity or not math.isfinite(velocity) or not math.isfinite(MILE / velocity):
         raise ValueError("Invalid speed.")
     return (placement, metres, seconds, reps, _number(segment.get("rest_seconds", 0), True),
             str(segment.get("label") or ""), str(segment.get("notes") or ""))
@@ -108,8 +109,10 @@ def save(db, user, external_id, segments, *, replace=False, clear=False, remove=
         if replace or clear or remove is not None:
             sql = "DELETE FROM tr_run_supplements WHERE user_id=? AND external_id IN (" + ",".join("?" for _ in ids) + ")"
             if remove is not None:
-                if not conn.execute(sql + " AND id=?", (user, *ids, remove)).rowcount:
+                if not conn.execute("SELECT 1 FROM tr_run_supplements WHERE user_id=? AND id=? AND external_id IN ("
+                                    + ",".join("?" for _ in ids) + ")", (user, remove, *ids)).fetchone():
                     raise ValueError("No such addition on this run.")
+                conn.execute(sql + " AND id=?", (user, *ids, remove))
             else:
                 conn.execute(sql, (user, *ids))
         conn.executemany("""INSERT INTO tr_run_supplements
@@ -155,10 +158,24 @@ def totals_for_run(db, user, key):
     return totals_by_external_id(db, user, [key]).get(str(key), {})
 
 
+def distinct_runs(db, user, rows):
+    """A linked Strava row may still be visible during the COROS handover."""
+    keys = {str(r["external_id"]) for r in rows if not r.get("strava_deleted_at")}
+    if "strava_external_id" not in sessions._columns(db.connect()):
+        return rows
+    hidden = {str(link) for key, link in db.connect().execute(
+        "SELECT external_id,strava_external_id FROM trainer_imported_workouts WHERE user_id=? "
+        "AND source='coros' AND COALESCE(strava_external_id,'')!='' AND COALESCE(strava_deleted_at,'')=''",
+        (user,)) if str(key) in keys}
+    return [r for r in rows if r.get("strava_deleted_at") or str(r["external_id"]) not in hidden]
+
+
 def combined(db, user, rows):
     """Decorate copies only. Callers supply source-filtered workouts."""
     rows = [dict(r) for r in rows]
     totals = totals_by_external_id(db, user, (r["external_id"] for r in rows if not r.get("strava_deleted_at")))
+    if totals:
+        rows = distinct_runs(db, user, rows)
     for r in rows:
         t = totals.get(str(r["external_id"]))
         if t and not r.get("strava_deleted_at"):

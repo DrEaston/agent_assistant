@@ -103,6 +103,8 @@ def view(session, db=None, user_id=None):
     if db is not None:
         from . import run_supplements
         totals = run_supplements.totals_by_external_id(db, user_id, [r["external_id"] for r in session])
+        if totals:
+            session = run_supplements.distinct_runs(db, user_id, session)
         session = [dict(r, distance_m=r["distance_m"] + totals.get(r["external_id"], {}).get("metres", 0),
                         elapsed_s=r["elapsed_s"] + totals.get(r["external_id"], {}).get("elapsed", 0))
                    for r in session]

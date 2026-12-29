@@ -418,7 +418,7 @@ def _race(raw_session):
 @router.post(BASE + "/run/{external_id}/supplements/remove")
 def remove_supplement(external_id: str, addition: str = Form(...)):
     from . import run_supplements
-    if not external_id.isalnum() or not get_current_user_id():
+    if _viewing.get() or not external_id.isalnum() or not get_current_user_id():
         raise HTTPException(status_code=404, detail="No such run.")
     try:
         key = run_supplements.save(_state["db"], get_current_user_id(), external_id, [],

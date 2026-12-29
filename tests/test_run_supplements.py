@@ -45,8 +45,10 @@ class SupplementTests(unittest.TestCase):
         self.assertAlmostEqual(total["metres"], 3218.688)
         self.assertEqual(total["seconds"], 1140)
         self.assertFalse(additions.totals_for_run(self.db, self.other, "s1"))
-        self.conn.execute("UPDATE trainer_imported_workouts SET strava_deleted_at='replaced'")
         live = self.insert("c1", link="s1")
+        self.assertEqual([r["miles"] for r in strava.log(self.db, self.user)], [3])
+        self.conn.execute("UPDATE trainer_imported_workouts SET strava_deleted_at='replaced' WHERE source='strava'")
+        self.conn.commit()
         store = shoes.ShoeStore(self.db)
         pair = store.add("Test")
         store.replace(live, [{"shoe_id": pair}])
@@ -89,6 +91,30 @@ class SupplementTests(unittest.TestCase):
         self.assertEqual(speed.model_at(speed._rows(self.db, self.user, self.day), self.day), model)
         self.assertEqual(speed._rows(self.db, self.user, self.day), before)
 
+    def test_measured_bests_and_default_shoe(self):
+        store = shoes.ShoeStore(self.db)
+        pair = store.add("Default")
+        store.set_default(pair, "2026-01-01")
+        live = self.insert("c3", time="18:00")
+        shoes.assign_import(self.db, self.user, "coros", "c3")
+        self.conn.execute("""INSERT INTO tr_run_speed
+            (user_id,external_id,day,version,efforts_json,hist_json,bests_json,best5_mps)
+            VALUES (?,'c3',?,14,'[]','{"fast":[20,100]}','{"1000":210,"5000":1150}',5.5)""",
+            (self.user, str(self.day)))
+        self.conn.commit()
+        before = speed.model_at(speed._rows(self.db, self.user, self.day), self.day)
+        original = runpage.detail(self.db, self.user, "c3")
+        additions.save(self.db, self.user, "c3", [dict(self.intervals, seconds=40)])
+        self.assertEqual(store.shoes()[0]["miles"], 2)
+        self.assertEqual(before, speed.model_at(speed._rows(self.db, self.user, self.day), self.day))
+        page = runpage.detail(self.db, self.user, "c3")
+        self.assertEqual(page["bests"], original["bests"])
+        self.assertEqual(page["near_sprint_metres"], 1700)
+        other = store.add("Other")
+        store.replace(live, [{"shoe_id": pair, "distance_meters": 800},
+                             {"shoe_id": other, "distance_meters": 800}])
+        self.assertEqual([r["miles"] for r in store.shoes()], [0.5, 0.5])
+
     def test_chat_and_removal(self):
         with self.assertRaises(connector.ToolError):
             connector.supplement_run(dict(self.steady, run_id="s1"))
@@ -103,6 +129,13 @@ class SupplementTests(unittest.TestCase):
         self.assertEqual(read["added_miles"], 2)
         changed = connector.supplement_run(dict(latest=True, segments=[self.intervals], replace=True))
         item, = changed["added_segments"]
+        html = routes.run_page("c2").body.decode()
+        for text in ("Combined", "Manual intervals", "8:20 elapsed", "Remove"):
+            self.assertIn(text, html)
+        with patch.object(routes, "_viewing") as viewing:
+            viewing.get.return_value = {"coach": True}
+            with self.assertRaises(routes.HTTPException):
+                routes.remove_supplement("c2", "all")
         with self.assertRaises(routes.HTTPException):
             routes.remove_supplement("c1", str(item["id"]))
         self.assertEqual(routes.remove_supplement("c2", str(item["id"])).status_code, 303)
