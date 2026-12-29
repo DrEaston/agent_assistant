@@ -1,24 +1,32 @@
 """Studio #421: requests to run an allowlisted recipe on Bertha, and the numeric scorecards that come back.
 
-Only a signed-in admin's POST creates a row (request_run). Bertha's companion collects it on its existing check-in.
+A signed-in admin can queue one run or a finite campaign. Bertha's companion collects it on its existing check-in.
 Nothing is started by a merge or deploy. A scorecard is a flat dict of recipe-section -> metric -> number: anything
 else (text, paths, nested data) is dropped before it is stored.
 """
 
 import json
-import math
 import re
 import secrets
+import threading
 import time
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from .lab_recipes import FAMILIES, RECIPES, recipe, recipe_version
+from .lab_recipes import CAMPAIGNS, FAMILIES, RECIPES, RULES, recipe, recipe_version
+from .lab_scoring import champion, clean_scorecard, summary
 
 ACTIVE = ("queued", "running")
 STATES = ("queued", "running", "completed", "stopped", "failed")
 STALE_QUEUE_SECONDS = 6 * 3600
-KEY = re.compile(r"[A-Za-z0-9_.\-/ ]{1,40}")
+LOCK = threading.RLock()
+STAGE = re.compile(r"bake-off|train|(?:SUPPORT|ConvAttn) epoch [0-9]{1,4}/[0-9]{1,4}")
+CAMPAIGN_SCHEMA = """CREATE TABLE IF NOT EXISTS lab_campaigns (
+    id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, campaign_key TEXT NOT NULL, family TEXT, title TEXT,
+    state TEXT NOT NULL, steps_json TEXT NOT NULL, current_index INTEGER DEFAULT 0, active_run_id TEXT,
+    champion_run_id TEXT, champion_score REAL, champions TEXT DEFAULT '{}', cooldown_seconds INTEGER,
+    next_eligible_at REAL, created_at REAL, updated_at REAL, note TEXT DEFAULT '')"""
 SCHEMA = """CREATE TABLE IF NOT EXISTS lab_runs (
     id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, recipe TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
     stage TEXT DEFAULT '', progress INTEGER DEFAULT 0, stop_requested INTEGER DEFAULT 0, note TEXT DEFAULT '',
@@ -37,39 +45,52 @@ class Refused(Exception):
     """A run that can't be requested; the message says why."""
 
 
-def clean_scorecard(card):
-    """Keep only {section: {metric: finite number}} with plain short names. Everything else is dropped."""
-    out = {}
-    if not isinstance(card, dict):
-        return out
-    for section, metrics in list(card.items())[:12]:
-        if not isinstance(section, str) or not KEY.fullmatch(section) or not isinstance(metrics, dict):
-            continue
-        row = {}
-        for name, value in list(metrics.items())[:16]:
-            if (isinstance(name, str) and KEY.fullmatch(name) and type(value) in (int, float)
-                    and math.isfinite(value)):
-                row[name] = round(float(value), 6)
-        if row:
-            out[section] = row
-    return out
-
-
 class LabStore:
-    def __init__(self, db, clock=time.time):
+    def __init__(self, db, clock=time.time, note_callback=None, cooldown_seconds=45):
         self.db = db
         self.clock = clock
+        self.note_callback = note_callback
+        self.cooldown = max(0, int(cooldown_seconds))
+        self.lock = getattr(db, "_write_lock", LOCK)
         self._ready = False
 
     def _conn(self):
-        conn = self.db.connect()
-        if not self._ready:
-            conn.execute(SCHEMA)
-            if "version" not in {r[1] for r in conn.execute("PRAGMA table_info(lab_runs)")}:
-                conn.execute("ALTER TABLE lab_runs ADD COLUMN version TEXT NOT NULL DEFAULT ''")
-            self.db._commit()
-            self._ready = True
-        return conn
+        with self.lock:
+            conn = self.db.connect()
+            if not self._ready:
+                conn.execute(SCHEMA)
+                columns = {r[1] for r in conn.execute("PRAGMA table_info(lab_runs)")}
+                for name, kind in (("version", "TEXT NOT NULL DEFAULT ''"), ("campaign_id", "TEXT"),
+                                   ("retry_at", "REAL DEFAULT 0"), ("pending_note", "TEXT")):
+                    if name not in columns:
+                        conn.execute(f"ALTER TABLE lab_runs ADD COLUMN {name} {kind}")
+                conn.execute(CAMPAIGN_SCHEMA)
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS lab_one_campaign ON lab_campaigns(user_id) "
+                             "WHERE state IN ('running','paused')")
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS lab_one_step ON lab_runs(campaign_id) "
+                             "WHERE state IN ('queued','running')")
+                self.db._commit()
+                self._ready = True
+            return conn
+
+    @contextmanager
+    def _write(self):
+        with self.lock:
+            conn = self._conn()
+            own = not conn.in_transaction
+            if own:
+                conn.execute("BEGIN IMMEDIATE")
+            before = conn.total_changes
+            try:
+                yield conn
+            except Exception:
+                if own:
+                    conn.rollback()
+                raise
+            if conn.total_changes != before:
+                self.db._commit()
+            elif own:
+                conn.rollback()
 
     def _rows(self, sql, args=()):
         conn = self._conn()
@@ -79,104 +100,247 @@ class LabStore:
         card = {}
         if row["scorecard"]:
             try:
-                card = json.loads(row["scorecard"])
+                card = clean_scorecard(json.loads(row["scorecard"]), row["recipe"])
             except ValueError:
                 card = {}
+        row.pop("pending_note", None)
+        if not STAGE.fullmatch(row["stage"] or ""):
+            row["stage"] = ""
         spec = recipe(row["recipe"]) or {}
         return {**row, "label": spec.get("label", row["recipe"]), "family": spec.get("family", ""),
                 "when": _when(row["finished_at"] or row["started_at"] or row["created_at"]),
                 "scorecard": card, "stop_requested": bool(row["stop_requested"])}
 
-    def request_run(self, user_id, recipe_id):
-        spec = recipe(recipe_id)
-        if not spec:
+    def _active(self, owner):
+        return self._rows("SELECT * FROM lab_campaigns WHERE user_id=? AND state IN ('running','paused')", (owner,))
+
+    def _available(self, owner):
+        self._expire_stale(owner)
+        if self._active(owner) or self._rows(
+                "SELECT id FROM lab_runs WHERE user_id=? AND state IN ('queued','running')", (owner,)):
+            raise Refused("A run or campaign is already active. Wait for it, or stop it first.")
+
+    def _queue(self, conn, owner, rid, campaign=None):
+        if not recipe(rid):
             raise Refused("That isn't one of the runs Deeter Lab allows.")
-        self.expire_stale()
-        if self._rows("SELECT id FROM lab_runs WHERE user_id=? AND state IN ('queued','running')", (user_id,)):
-            raise Refused("A run is already queued or running. Wait for it, or stop it first.")
-        run_id = secrets.token_hex(8)
-        conn = self._conn()
-        conn.execute("INSERT INTO lab_runs(id,user_id,recipe,created_at) VALUES (?,?,?,?)",
-                     (run_id, user_id, recipe_id, self.clock()))
-        self.db._commit()
-        return run_id
+        run = secrets.token_hex(8)
+        conn.execute("INSERT INTO lab_runs(id,user_id,recipe,created_at,campaign_id) VALUES (?,?,?,?,?)",
+                     (run, owner, rid, self.clock(), campaign))
+        return run
+
+    def request_run(self, user_id, recipe_id):
+        with self._write() as conn:
+            self._available(user_id)
+            return self._queue(conn, user_id, recipe_id)
+
+    def start_campaign(self, user_id, campaign_key, cooldown_seconds=None):
+        spec = CAMPAIGNS.get(campaign_key) if isinstance(campaign_key, str) else None
+        if not spec:
+            raise Refused("Unknown Lab campaign.")
+        cooldown = self.cooldown if cooldown_seconds is None else max(0, int(cooldown_seconds))
+        with self._write() as conn:
+            self._available(user_id)
+            cid, now = secrets.token_hex(8), self.clock()
+            conn.execute("INSERT INTO lab_campaigns(id,user_id,campaign_key,family,title,state,steps_json,"
+                         "cooldown_seconds,next_eligible_at,created_at,updated_at) VALUES (?,?,?,?,?,'running',?,?,?,?,?)",
+                         (cid, user_id, campaign_key, spec["family"], spec["title"], json.dumps(spec["steps"]),
+                          cooldown, now, now, now))
+            return cid
+
+    def _change(self, owner, cid, state):
+        with self._write() as conn:
+            current = self._active(owner)
+            if not current or current[0]["id"] != cid or current[0]["state"] == state:
+                raise Refused("That campaign isn't available for this action.")
+            if state == "stopped":
+                self._stop(conn, owner, current[0]["active_run_id"])
+            conn.execute("UPDATE lab_campaigns SET state=?,updated_at=? WHERE user_id=? AND id=?",
+                         (state, self.clock(), owner, cid))
+
+    def pause_campaign(self, user_id, campaign_id):
+        self._change(user_id, campaign_id, "paused")
+
+    def resume_campaign(self, user_id, campaign_id):
+        self._change(user_id, campaign_id, "running")
+
+    def stop_campaign(self, user_id, campaign_id):
+        self._change(user_id, campaign_id, "stopped")
+
+    def _stop(self, conn, owner, run):
+        conn.execute("UPDATE lab_runs SET state='stopped',note='Stopped before it started.',finished_at=? "
+                     "WHERE user_id=? AND id=? AND state='queued'", (self.clock(), owner, run))
+        conn.execute("UPDATE lab_runs SET stop_requested=1 WHERE user_id=? AND id=? AND state='running'", (owner, run))
 
     def request_stop(self, user_id, run_id):
-        rows = self._rows("SELECT * FROM lab_runs WHERE id=? AND user_id=?", (run_id, user_id))
-        if not rows or rows[0]["state"] not in ACTIVE:
-            raise Refused("That run isn't active.")
-        conn = self._conn()
-        if rows[0]["state"] == "queued":
-            conn.execute("UPDATE lab_runs SET state='stopped',note='Stopped before it started.',finished_at=? "
-                         "WHERE id=?", (self.clock(), run_id))
-        else:
-            conn.execute("UPDATE lab_runs SET stop_requested=1 WHERE id=?", (run_id,))
-        self.db._commit()
+        with self._write() as conn:
+            rows = self._rows("SELECT * FROM lab_runs WHERE id=? AND user_id=?", (run_id, user_id))
+            if not rows or rows[0]["state"] not in ACTIVE or rows[0]["campaign_id"]:
+                raise Refused("Stop an active individual run here, or use Stop on its campaign.")
+            self._stop(conn, user_id, run_id)
 
-    def expire_stale(self):
-        conn = self._conn()
-        conn.execute("UPDATE lab_runs SET state='stopped',note='Bertha never picked it up.',finished_at=? "
-                     "WHERE state='queued' AND created_at<?", (self.clock(), self.clock() - STALE_QUEUE_SECONDS))
+    def _expire_stale(self, owner):
+        # Paused and thermally blocked campaign steps stay reserved until resumed or explicitly stopped.
+        cutoff = self.clock() - STALE_QUEUE_SECONDS
+        if self._rows("SELECT id FROM lab_runs WHERE user_id=? AND campaign_id IS NULL "
+                      "AND state='queued' AND created_at<?", (owner, cutoff)):
+            self._conn().execute("UPDATE lab_runs SET state='stopped',note='Bertha never picked it up.',finished_at=? "
+                                 "WHERE user_id=? AND campaign_id IS NULL AND state='queued' AND created_at<?",
+                                 (self.clock(), owner, cutoff))
 
-    def directive(self, user_id):
-        """What Bertha's check-in is told: the recipe to start (id only) and any run to stop. Idempotent."""
-        self.expire_stale()
-        out = {}
-        queued = self._rows("SELECT id,recipe FROM lab_runs WHERE user_id=? AND state='queued' "
-                            "ORDER BY created_at LIMIT 1", (user_id,))
-        if queued:
-            out["start"] = {"run": queued[0]["id"], "recipe": queued[0]["recipe"]}
-        stops = self._rows("SELECT id FROM lab_runs WHERE user_id=? AND state='running' AND stop_requested=1",
-                           (user_id,))
-        if stops:
-            out["stop"] = [r["id"] for r in stops]
-        return out
+    def _deliver(self, owner):
+        if not self.note_callback:
+            return
+        for run in self._rows("SELECT * FROM lab_runs WHERE user_id=? AND pending_note IS NOT NULL LIMIT 8", (owner,)):
+            try:
+                project = RULES[RECIPES[run["recipe"]]["family"]]["project_id"]
+                self.note_callback(owner, project, run["id"], run["pending_note"])
+            except Exception:
+                continue  # The outbox survives a failed project write.
+            with self._write() as conn:
+                conn.execute("UPDATE lab_runs SET pending_note=NULL WHERE user_id=? AND id=?", (owner, run["id"]))
+
+    def directive(self, user_id, *, capable=True):
+        """Only the paired check-in schedules steps. Old companions cannot launch campaigns."""
+        self._deliver(user_id)
+        with self._write() as conn:
+            self._expire_stale(user_id)
+            campaigns = self._active(user_id)
+            c = campaigns[0] if campaigns else None
+            now = self.clock()
+            if c:
+                if not capable:
+                    return {}
+                steps = json.loads(c["steps_json"])
+                spec = CAMPAIGNS.get(c["campaign_key"])
+                if (not spec or tuple(steps) != spec["steps"] or not 0 <= c["current_index"] < len(steps)
+                        or not recipe(steps[c["current_index"]])):
+                    self._stop(conn, user_id, c["active_run_id"])
+                    conn.execute("UPDATE lab_campaigns SET state='stopped',note='Preset changed.' WHERE id=?", (c["id"],))
+                    return {}
+                if not c["active_run_id"] and c["state"] == "running" and now >= c["next_eligible_at"]:
+                    run = self._queue(conn, user_id, steps[c["current_index"]], c["id"])
+                    conn.execute("UPDATE lab_campaigns SET active_run_id=?,updated_at=? WHERE id=?", (run, now, c["id"]))
+            rows = self._rows("SELECT * FROM lab_runs WHERE user_id=? AND state IN ('queued','running')", (user_id,))
+            if not rows:
+                return {}
+            row = rows[0]
+            job = {"run": row["id"], "recipe": row["recipe"]}
+            if row["stop_requested"]:
+                return {"stop": [row["id"]]}
+            if row["campaign_id"] and (not c or c["id"] != row["campaign_id"]
+                                       or row["recipe"] != steps[c["current_index"]]):
+                return {}
+            if row["campaign_id"]:
+                job["campaign"] = row["campaign_id"]
+            if row["state"] == "running" and row["retry_at"] > now:
+                return {"hold": row["id"]}
+            if row["state"] == "running":
+                return {"recover": job} if capable else {}
+            if (c and c["state"] == "paused") or row["retry_at"] > now:
+                return {}
+            if not capable and row["recipe"] != "ask_cpu_floor":
+                return {}
+            return {"start": job}
+
+    next_directive = directive
+
+    def _advance(self, conn, owner, c, run, state, card, now):
+        winners = json.loads(c["champions"])
+        rid = run["recipe"]
+        family = RECIPES[rid]["family"]
+        if state == "completed":
+            best = champion(rid, run["id"], card, winners.get(family))
+            if best:
+                winners[family] = best
+        best = winners.get(c["family"], {})
+        total = len(json.loads(c["steps_json"]))
+        index = c["current_index"] + 1
+        status = "completed" if index == total else c["state"]
+        note = summary(index - 1, total, rid, state, card)
+        conn.execute("UPDATE lab_runs SET pending_note=? WHERE id=? AND user_id=?", (note, run["id"], owner))
+        conn.execute("UPDATE lab_campaigns SET current_index=?,state=?,active_run_id=NULL,champion_run_id=?,"
+                     "champion_score=?,champions=?,next_eligible_at=?,updated_at=?,note=? WHERE user_id=? AND id=?",
+                     (index, status, best.get("run"), best.get("score"), json.dumps(winners),
+                      now + c["cooldown_seconds"] if index < total else now, now, note, owner, c["id"]))
 
     def report(self, user_id, event):
-        """One event from Bertha: {run, state, stage?, progress?, note?, scorecard?}. Returns True if applied."""
         if not isinstance(event, dict):
             return False
-        rows = self._rows("SELECT * FROM lab_runs WHERE id=? AND user_id=?", (str(event.get("run") or ""), user_id))
         state = event.get("state")
-        if not rows or rows[0]["state"] not in ACTIVE or state not in ("running", "completed", "stopped", "failed"):
+        if state not in ("running", "completed", "stopped", "failed", "timeout"):
             return False
-        stage = str(event.get("stage") or "")[:40] if re.fullmatch(r"[A-Za-z0-9 _.\-/]{0,40}",
-                                                                   str(event.get("stage") or "")) else ""
-        progress = event.get("progress")
-        progress = progress if type(progress) is int and 0 <= progress <= 100 else rows[0]["progress"]
-        # Notes are fixed phrases chosen by the companion, never output text.
-        note = {"blocked": "Waiting: Bertha's GPU wasn't free.", "missing": "Bertha isn't set up for this run.",
-                "timeout": "Stopped at its time limit.", "crashed": "The run ended with an error."}.get(
-                    event.get("note"), "")
-        card = clean_scorecard(event.get("scorecard")) if state == "completed" else {}
-        now = self.clock()
-        conn = self._conn()
-        if event.get("note") == "blocked":
-            # GPU admission has not succeeded. Keep offering the queued job on subsequent check-ins.
-            conn.execute("UPDATE lab_runs SET note=? WHERE id=? AND state='queued'", (note, rows[0]["id"]))
-        elif state == "running":
-            conn.execute("UPDATE lab_runs SET state='running',stage=?,progress=?,note='',started_at=COALESCE(started_at,?) "
-                         "WHERE id=?", (stage, progress, now, rows[0]["id"]))
-        else:
-            version = event.get("version")
-            if not isinstance(version, str) or not re.fullmatch("[a-f0-9]{64}", version):
-                version = ""
-            if state == "stopped" and not note:
-                note = "Stopped by request."
-            conn.execute("UPDATE lab_runs SET state=?,stage=?,progress=?,note=?,scorecard=?,finished_at=?,version=? WHERE id=?",
-                         (state, stage, 100 if state == "completed" else progress, note,
-                          json.dumps(card) if card else "", now, version, rows[0]["id"]))
-        self.db._commit()
+        with self._write() as conn:
+            rows = self._rows("SELECT * FROM lab_runs WHERE id=? AND user_id=?", (str(event.get("run")), user_id))
+            if not rows or rows[0]["state"] not in ACTIVE:
+                return False
+            run = rows[0]
+            c = None
+            if run["campaign_id"] and not run["stop_requested"]:
+                campaigns = self._active(user_id)
+                if not campaigns or campaigns[0]["active_run_id"] != run["id"]:
+                    return False
+                c = campaigns[0]
+            stage = str(event.get("stage") or "")
+            if not STAGE.fullmatch(stage):
+                stage = ""
+            progress = event.get("progress")
+            if type(progress) is not int or not 0 <= progress <= 100:
+                progress = run["progress"]
+            reason = str(event.get("note") or "")
+            if state == "timeout":
+                state, reason = "failed", "timeout"
+            if run["stop_requested"] and state != "running":
+                state, reason = "stopped", ""
+            note = {"blocked": "Waiting: Bertha's GPU wasn't free.", "missing": "Bertha isn't set up for this run.",
+                    "hot": "Cooling down: GPU above 82 C", "timeout": "Stopped at its time limit.",
+                    "crashed": "The run ended with an error.", "mismatch": "Checkpoint settings changed."}.get(reason, "")
+            now = self.clock()
+            if state == "running" and reason in ("blocked", "hot"):
+                delay = (c["cooldown_seconds"] if c else self.cooldown) if reason == "hot" else 0
+                conn.execute("UPDATE lab_runs SET note=?,retry_at=? WHERE id=?", (note, now + delay, run["id"]))
+            elif state == "running":
+                conn.execute("UPDATE lab_runs SET state='running',stage=?,progress=?,note='',"
+                             "started_at=COALESCE(started_at,?) WHERE id=?", (stage, progress, now, run["id"]))
+            else:
+                card = clean_scorecard(event.get("scorecard"), run["recipe"]) if state == "completed" else {}
+                version = str(event.get("version") or "")
+                if not re.fullmatch("[a-f0-9]{64}", version):
+                    version = ""
+                if state == "stopped":
+                    note = "Stopped by request."
+                conn.execute("UPDATE lab_runs SET state=?,stage=?,progress=?,note=?,scorecard=?,finished_at=?,"
+                             "version=?,stop_requested=0 WHERE id=?", (state, stage, 100 if state == "completed"
+                             else progress, note, json.dumps(card) if card else "", now, version, run["id"]))
+                if c:
+                    self._advance(conn, user_id, c, run, state, card, now)
         return True
 
+    def campaigns(self, user_id, active=False):
+        rows = self._active(user_id) if active else self._rows(
+            "SELECT * FROM lab_campaigns WHERE rowid IN (SELECT MAX(rowid) FROM lab_campaigns "
+            "WHERE user_id=? GROUP BY campaign_key) ORDER BY rowid DESC", (user_id,))
+        for row in rows:
+            steps = json.loads(row.pop("steps_json"))
+            row["champions"] = json.loads(row["champions"])
+            index = min(row["current_index"], len(steps) - 1)
+            row.update(total=len(steps), step=index + 1, recipe=steps[index],
+                       label=(recipe(steps[index]) or {}).get("label", ""),
+                       wait=max(0, int(row["next_eligible_at"] - self.clock())))
+            runs = self._rows("SELECT id,state,note FROM lab_runs WHERE user_id=? AND campaign_id=? ORDER BY rowid",
+                              (user_id, row["id"]))
+            row["failed"] = [i + 1 for i, r in enumerate(runs) if r["state"] == "failed"]
+            row["blocker"] = next((r["note"] for r in runs if r["id"] == row["active_run_id"]), "")
+        return rows
+
+    def active_campaigns(self, user_id):
+        return self.campaigns(user_id, active=True)
+
     def recent(self, user_id, limit=12):
-        self.expire_stale()
         return [self._public(r) for r in self._rows(
-            "SELECT * FROM lab_runs WHERE user_id=? ORDER BY created_at DESC LIMIT ?", (user_id, limit))]
+            "SELECT * FROM lab_runs WHERE user_id=? ORDER BY created_at DESC,rowid DESC LIMIT ?", (user_id, limit))]
 
     def model_status(self, user_id):
         """Use the latest attempt covering each card, even if it fell off the recent runs list."""
-        self.expire_stale()
         rows = self._rows(
             "SELECT * FROM lab_runs WHERE rowid IN (SELECT MAX(rowid) FROM lab_runs WHERE user_id=? "
             "GROUP BY recipe) ORDER BY rowid DESC", (user_id,))
@@ -201,7 +365,7 @@ class LabStore:
         labels = {"needs": "needs run" if counts["needs"] == 1 else "need run", "completed": "trained",
                   "queued": "queued", "running": "running", "failed": "failed", "stopped": "stopped"}
         return {"models": cards, "summary": " · ".join(f"{counts[k]} {v}" for k, v in labels.items() if counts[k]),
-                "busy": bool(counts["queued"] or counts["running"]),
+                "busy": bool(self._active(user_id) or any(r["state"] in ACTIVE for r in latest.values())),
                 "recipes": {rid: status(rid, spec["models"])["state"] for rid, spec in RECIPES.items()}}
 
     def latest_cards(self, user_id):

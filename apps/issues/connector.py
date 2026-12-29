@@ -662,6 +662,50 @@ def cloud_costs(args):
     return {key: snapshot[key] for key in allowed if key in snapshot}
 
 
+def lab_status(args):
+    _admin()
+    if args:
+        raise ToolError("Lab status takes no inputs.")
+    from core.chat.routes import lab_view
+    view = lab_view(get_current_user_id())
+    fields = ("id", "recipe", "state", "stage", "progress", "note", "stop_requested", "campaign_id", "scorecard")
+    return {"paired": view["paired"], "companion_version": view["companion_version"], "busy": view["busy"],
+            "campaigns": [{k: v for k, v in c.items() if k != "user_id"} for c in view["campaigns"].values()],
+            "runs": [{key: r[key] for key in fields} for r in view["runs"]]}
+
+
+def _lab_action(action, key):
+    def handle(args):
+        _admin()
+        from core.chat.lab_store import Refused
+        from core.chat.routes import lab_control
+        if set(args) != {key} or not isinstance(args[key], str):
+            raise ToolError(f"Supply only {key}.")
+        try:
+            result = lab_control(get_current_user_id(), action, args[key])
+        except Refused as exc:
+            raise ToolError(str(exc)) from None
+        return {"run_id" if action == "run" else "campaign_id": result or args[key]}
+    return handle
+
+
+def lab_tools():
+    from core.chat.lab_recipes import CAMPAIGNS, RECIPES
+    return ToolSet("lab", [
+        Tool("lab_status", "Read Lab status", "Paired companion, campaigns, champions and recent numeric scores.",
+             lab_status, {}, read_only=True),
+        Tool("lab_start_campaign", "Start a Lab campaign", "Queue a finite local campaign on the paired computer.",
+             _lab_action("start", "campaign_key"), {"campaign_key": {"type": "string", "enum": list(CAMPAIGNS)}},
+             ("campaign_key",)),
+        Tool("lab_stop_campaign", "Stop a Lab campaign", "Stop the current step and cancel the remaining steps.",
+             _lab_action("stop", "campaign_id"), {"campaign_id": {"type": "string"}}, ("campaign_id",),
+             destructive=True),
+        Tool("lab_start_run", "Start one Lab run", "Queue one fixed local recipe.",
+             _lab_action("run", "recipe_id"), {"recipe_id": {"type": "string", "enum": list(RECIPES)}},
+             ("recipe_id",)),
+    ])
+
+
 def tools():
     return ToolSet("studio", [
         Tool("studio_cloud_costs", "Read Google Cloud costs",

@@ -933,16 +933,32 @@ def _lab_back(said="", problem=""):
 
 @router.post(LAB + "/run")
 def studio_lab_run(request: Request, recipe: str = Form("")):
-    """Only this signed-in admin POST can queue a run. The form sends a recipe id, never a command or path."""
+    """Queue a fixed run as the signed-in admin. The form sends a recipe id, never a command or path."""
     admin(request)
     from core.chat import routes as chat_routes
     from core.chat.lab_store import Refused
 
     try:
-        chat_routes.lab_store().request_run(_user_id(), recipe)
+        chat_routes.lab_control(_user_id(), "run", recipe)
     except Refused as exc:
         return _lab_back(problem=str(exc))
     return _lab_back(said="Queued. Bertha starts it on its next check-in if its GPU is free.")
+
+
+@router.post(LAB + "/campaign/{action}")
+def studio_lab_campaign(request: Request, action: str, campaign: str = Form("")):
+    admin(request)
+    from core.chat import routes as chat_routes
+    from core.chat.lab_store import Refused
+
+    if action not in ("start", "pause", "resume", "stop"):
+        return _lab_back(problem="Unknown campaign action.")
+    try:
+        chat_routes.lab_control(_user_id(), action, campaign)
+    except Refused as exc:
+        return _lab_back(problem=str(exc))
+    return _lab_back(said={"start": "Campaign queued.", "pause": "Paused. A running step can finish.",
+                           "resume": "Campaign resumed.", "stop": "Campaign stop requested."}[action])
 
 
 @router.post(LAB + "/stop")

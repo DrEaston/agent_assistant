@@ -9,7 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 
-PLACEHOLDERS = ("{PY}", "{OUT}", "{P4_MOVIE}")
+PLACEHOLDERS = ("{PY}", "{OUT}", "{P4_MOVIE}", "{CASES}", "{BASE}")
 MAX_VRAM_GB = "20"
 
 FAMILIES = (
@@ -55,6 +55,38 @@ RECIPES = {
         "argv": ("{PY}", "-m", "scripts.calcium_bakeoff.run_bakeoff", "--movie", "{P4_MOVIE}", "--device", "cuda",
                  "--max-vram-gb", MAX_VRAM_GB, "--out", "{OUT}"),
     },
+    "ask_hybrid_sweep": {
+        "models": (), "family": "ask", "label": "Run Hybrid Sweep", "gpu": False, "timeout": 3600,
+        "argv": ("{PY}", "-m", "scripts.ask_deeter_bakeoff.sweep_hybrid", "--cases", "{CASES}", "--out", "{OUT}"),
+    },
+    "ask_qlora_sweep": {
+        "models": (), "family": "ask", "label": "Run QLoRA Sweep", "gpu": True, "timeout": 43200,
+        "argv": ("{PY}", "-m", "scripts.ask_deeter_bakeoff.train_qlora_router", "--sweep",
+                 "--cases", "{CASES}", "--base", "{BASE}", "--out", "{OUT}"),
+    },
+    "calcium_eval_calibrate": {
+        "models": (), "family": "calcium", "label": "Run Evaluation Calibration", "gpu": False, "timeout": 3600,
+        "argv": ("{PY}", "-m", "scripts.calcium_bakeoff.calibrate_eval", "--movie", "{P4_MOVIE}", "--out", "{OUT}"),
+    },
+    **{f"calcium_{preset}_sweep": {
+        "models": (), "family": "calcium", "label": f"Run {preset.title()} Sweep (CUDA)",
+        "gpu": True, "timeout": 43200,
+        "argv": ("{PY}", "-m", "scripts.calcium_bakeoff.run_bakeoff", "--movie", "{P4_MOVIE}", "--device", "cuda",
+                 "--max-vram-gb", MAX_VRAM_GB, "--preset", preset + "_sweep", "--out", "{OUT}"),
+    } for preset in ("context", "loss")},
+}
+
+KIWI = ("ask_cpu_floor", "ask_gpu_bakeoff", "ask_hybrid_sweep", "ask_qlora_sweep")
+CALCIUM = ("calcium_eval_calibrate", "calcium_synthetic_cuda", "calcium_p4_cuda", "calcium_context_sweep")
+RULES = {
+    "ask": {"metric": "args", "higher_is_better": True, "project_id": 29},
+    "calcium": {"metric": "dff_snr_gain", "higher_is_better": True, "project_id": 18},
+}
+CAMPAIGNS = {
+    "kiwi_autonomous_ladder": {"title": "Kiwi", "family": "ask", "steps": KIWI, "rules": {"ask": RULES["ask"]}},
+    "calcium_autonomous_ladder": {"title": "Calcium", "family": "calcium", "steps": CALCIUM,
+                                  "rules": {"calcium": RULES["calcium"]}},
+    "full_dual_track": {"title": "Kiwi then Calcium", "family": "both", "steps": KIWI + CALCIUM, "rules": RULES},
 }
 
 
@@ -80,12 +112,12 @@ def recipe_version(recipe_id):
     return digest.hexdigest()
 
 
-def build_argv(recipe_id, *, python, out, p4_movie=""):
+def build_argv(recipe_id, *, python, out, p4_movie="", cases="", base=""):
     """Fill the placeholders from Bertha's local values. Raises ValueError if a needed local value is missing."""
     spec = recipe(recipe_id)
     if not spec:
         raise ValueError("unknown recipe")
-    values = {"{PY}": python, "{OUT}": out, "{P4_MOVIE}": p4_movie}
+    values = {"{PY}": python, "{OUT}": out, "{P4_MOVIE}": p4_movie, "{CASES}": cases, "{BASE}": base}
     argv = []
     for part in spec["argv"]:
         if part in values:

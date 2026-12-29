@@ -648,21 +648,49 @@ def _research_exchange(identity, body):
 
 
 _lab = {}
+_lab_versions = {}
+
+
+def _lab_note(db, owner, project, run, note):
+    # A single scoped insert is safe to retry after a lost acknowledgement.
+    text = f"{note} (Lab run {run})"
+    conn = db.connect()
+    conn.execute("INSERT INTO notes(project_id,content) SELECT id,? FROM projects WHERE id=? AND user_id=? "
+                 "AND NOT EXISTS (SELECT 1 FROM notes WHERE project_id=? AND content=?)",
+                 (text, project, owner, project, text))
+    db._commit()
+
+
+def lab_control(owner, action, key):
+    from .lab_store import Refused
+    if action in ("start", "run", "resume") and not (_ask_companion_lanes and _ask_companion_lanes("bertha", owner)):
+        raise Refused("Pair Bertha before starting Lab work.")
+    store = lab_store()
+    controls = {"run": store.request_run, "start": store.start_campaign, "pause": store.pause_campaign,
+                "resume": store.resume_campaign, "stop": store.stop_campaign}
+    if action not in controls:
+        raise Refused("Unknown Lab control.")
+    return controls[action](owner, key)
 
 
 def lab_store():
     from .lab_store import LabStore
     db = _setup["db"]
     if _lab.get("db") is not db:
-        _lab.update(db=db, store=LabStore(db))
+        from functools import partial
+        _lab.update(db=db, store=LabStore(db, note_callback=partial(_lab_note, db)))
     return _lab["store"]
 
 
 def lab_view(owner):
     """The /lab page's data: Bertha's readiness, the recent runs and the newest scorecard per family."""
+    from .lab_recipes import CAMPAIGNS
     store = lab_store()
-    return {**store.model_status(owner), "research": research_view(owner), "runs": store.recent(owner), "cards": store.latest_cards(owner),
-            "paired": bool(_ask_companion_lanes and _ask_companion_lanes("bertha", owner))}
+    worker = _ask_companion_lanes("bertha", owner) if _ask_companion_lanes else None
+    campaigns = {row["campaign_key"]: row for row in store.campaigns(owner)}
+    return {**store.model_status(owner), "research": research_view(owner), "runs": store.recent(owner),
+            "cards": store.latest_cards(owner), "paired": bool(worker), "campaigns": campaigns,
+            "presets": CAMPAIGNS, "companion_version": _lab_versions.get((owner, worker), 0)}
 
 
 def _lab_exchange(identity, body):
@@ -677,7 +705,13 @@ def _lab_exchange(identity, body):
     events = body.get("lab")
     for event in (events if isinstance(events, list) else [])[:8]:
         store.report(owner, event)
-    directive = store.directive(owner)
+    capable = body.get("lab_version") == 2
+    _lab_versions[owner, identity["worker_id"]] = 2 if capable else 1
+    directive = store.directive(owner, capable=capable)
+    if capable:
+        directive["version"] = 2
+        if isinstance(events, list) and events and isinstance(events[0], dict):
+            directive["ack"] = events[0].get("run")
     return {"lab": directive} if directive else {}
 
 

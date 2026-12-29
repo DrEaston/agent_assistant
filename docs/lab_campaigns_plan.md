@@ -7,23 +7,33 @@ Training stays offline. A winning score never changes production routing.
 
 ## Control choice
 
-Today the [Lab page](../apps/issues/templates/studio_lab.html) promises that only
-a tap starts work. Automatic steps within a campaign and permission to start a
-new campaign are separate decisions. Record the owner's choice in Studio before
-changing that promise or adding controls.
+The owner selected Campaigns with connected assistant controls in Studio.
+The signed-in admin and connected assistants acting as that admin can start
+fixed runs and campaigns and stop campaigns. Pause and Resume are on the page.
 
-The proposed **Campaigns** section sits below **Bertha right now**. It offers
+The **Campaigns** section sits below **Bertha right now**. It offers
 Kiwi, Calcium and both in sequence, each with **Start campaign**. During a
 campaign the card shows the current recipe, step (for example, 2/4), state,
 cooldown or blocker, and the best eligible score for each family. **Pause**,
 **Resume** and **Stop** act on this campaign. Keep the individual run buttons
 and previous scorecards. Use the shared cards, tags and forms in both themes.
 
-The recommended choice also lets connected assistants acting as the signed-in
-admin start fixed runs and campaigns and stop campaigns. That lets an assistant
-queue the next experiment while the owner is away. The owner can always stop
-it in Lab. An alternative keeps the same section and gives assistants status
-access only. Keeping the current page and start policy is also possible.
+### Companion setup
+
+The Windows companion installer packages the fixed Lab modules alongside the
+chat worker. A website deploy cannot update that installed copy. Check
+`lab_status` for companion protocol version 2 after the paired device checks
+in. Version 0 means this server has not seen a check-in yet. Earlier clients
+cannot pick up a campaign, GPU run or sweep.
+
+Use local environment variables `DIETER_KIWI_CASES` for the training JSONL,
+`DIETER_KIWI_BASE` for the local model directory and `DIETER_CALCIUM_P4_MOVIE`
+for one recording. Both Kiwi sweeps use the same built-in development, blind
+and unseen sets. The hybrid sweep uses the CPU lexical stage. Offline model
+and GPU dependencies are described in the bake-off folders. Run journals
+and outputs stay in the user's local application data under Dieter/lab-state.
+The supervisor enforces timeouts during disconnected periods. Do not remove
+a running experiment's directory.
 
 ## 1. Recipes and scoring (`recipes`)
 

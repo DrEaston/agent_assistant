@@ -1,0 +1,279 @@
+"""Studio #428. No local model, GPU, credential or recording required."""
+import json
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+
+from apps.issues import connector, routes as studio
+from core.chat import lab_recipes, routes
+from core.chat.lab_scoring import champion, clean_scorecard
+from core.chat.lab_store import LabStore, Refused, SCHEMA
+from core.connector.tools import ToolError
+from scripts import lab_runner
+from tests.test_lab import FakeDb
+
+KIWI = "kiwi_autonomous_ladder"
+FREE = {"vram": 20480, "apps": 0, "graphics": 10, "engines": 5, "temp_c": 82}
+DEV = dict(args=.8, unwanted_write_rate=0, unwanted_read_rate=.1, invalid=.01)
+P4 = dict(dff_snr_gain=2, spike_correlation=.6, abs_peak_shift=1, false_activity_rate=.1)
+
+
+class CampaignTests(unittest.TestCase):
+    def setUp(self):
+        self.db = FakeDb()
+        self.now = 1000
+        self.notes = Mock()
+        self.store = LabStore(self.db, lambda: self.now, self.notes)
+
+    def test_migration_and_racing_starts_and_dispatch(self):
+        self.db.conn.execute(SCHEMA)
+        self.db.conn.execute("INSERT INTO lab_runs(id,user_id,recipe,state) VALUES ('old',1,'ask_cpu_floor','completed')")
+        def start(_):
+            try:
+                return self.store.start_campaign(1, KIWI)
+            except Refused:
+                return None
+
+        with ThreadPoolExecutor(3) as pool:
+            self.assertEqual(1, sum(bool(cid) for cid in pool.map(start, range(5))))
+            jobs = list(pool.map(self.store.directive, [1] * 5))
+        self.assertEqual([jobs[0]] * 5, jobs)
+        self.assertIsNone(self.store.recent(1)[-1]["campaign_id"])
+        self.assertEqual(2, len(self.store.recent(1)))
+        self.assertEqual({}, self.store.directive(2))
+
+    def test_pause_before_and_during_run_duplicate_timeout_then_stop_in_cooldown(self):
+        cid = self.store.start_campaign(1, KIWI)
+        first = self.store.directive(1)["start"]
+        self.store.pause_campaign(1, cid)
+        self.now += 29000
+        self.assertEqual({}, self.store.directive(1))
+        with self.assertRaises(Refused):
+            self.store.request_run(1, "ask_cpu_floor")
+        self.store.resume_campaign(1, cid)
+        self.assertEqual(first, self.store.directive(1)["start"])
+        self.store.report(1, dict(first, state="running"))
+        self.store.pause_campaign(1, cid)
+        self.assertEqual(first, self.store.directive(1)["recover"])
+        event = dict(first, state="timeout")
+        self.assertFalse(self.store.report(2, event))
+        self.assertTrue(self.store.report(1, event))
+        self.assertFalse(self.store.report(1, event))
+        self.assertEqual([1], self.store.active_campaigns(1)[0]["failed"])
+        self.store.resume_campaign(1, cid)
+        self.now += 44
+        self.assertEqual({}, self.store.directive(1))
+        self.now += 1
+        second = self.store.directive(1)["start"]
+        self.assertEqual("ask_gpu_bakeoff", second["recipe"])
+        self.assertFalse(self.store.report(1, dict(first, state="completed")))
+        self.store.report(1, dict(second, state="failed"))
+        self.store.stop_campaign(1, cid)
+        self.now += 100
+        self.assertEqual({}, self.store.directive(1))
+
+    def test_stop_running_cannot_be_revived(self):
+        cid = self.store.start_campaign(1, KIWI)
+        job = self.store.directive(1)["start"]
+        self.store.report(1, dict(job, state="running"))
+        self.store.stop_campaign(1, cid)
+        self.assertEqual([job["run"]], self.store.directive(1)["stop"])
+        self.store.report(1, dict(job, state="completed"))
+        self.assertEqual("stopped", self.store.recent(1)[0]["state"])
+        self.assertEqual([], self.store.active_campaigns(1))
+        self.assertEqual({}, self.store.directive(1))
+
+    def test_hot_queued_retry(self):
+        self.store.start_campaign(1, KIWI, cooldown_seconds=10)
+        job = self.store.directive(1)["start"]
+        self.store.report(1, dict(job, state="running", note="hot"))
+        self.assertEqual("Cooling down: GPU above 82 C", self.store.active_campaigns(1)[0]["blocker"])
+        self.assertEqual({}, self.store.directive(1))
+        self.now += 10
+        self.assertEqual(job, self.store.directive(1)["start"])
+
+    def test_dual_track_finite_guarded_and_numeric(self):
+        self.store.start_campaign(1, "full_dual_track", cooldown_seconds=0)
+        for rid in lab_recipes.KIWI + lab_recipes.CALCIUM:
+            job = self.store.directive(1)["start"]
+            self.assertEqual(rid, job["recipe"])
+            card = {"private/path": {"mse": 1}, "dev": {**DEV, "private": 2}, "blind": {"args": .99},
+                    "SUPPORT": P4, "ConvAttn": dict(P4, dff_snr_gain=4, spike_correlation=.1)}
+            self.store.report(1, dict(job, state="completed", scorecard=card, stage="private"))
+        self.assertEqual({}, self.store.directive(1))
+        result = self.store.campaigns(1)[0]
+        self.assertEqual("completed", result["state"])
+        self.assertEqual("ask_hybrid_sweep", result["champions"]["ask"]["recipe"])
+        self.assertEqual("SUPPORT", result["champions"]["calcium"]["row"])
+        self.assertEqual([29] * 4 + [18] * 4, [call.args[1] for call in self.notes.call_args_list])
+        self.assertNotIn("private", str(self.notes.call_args_list) + str(self.store.recent(1)))
+
+    def test_note_outbox_retries_and_owner_checked_insert_deduplicates(self):
+        self.db.conn.executescript("CREATE TABLE projects(id,user_id); INSERT INTO projects VALUES(29,1);"
+                                   "CREATE TABLE notes(project_id,content)")
+        self.store.start_campaign(1, KIWI, cooldown_seconds=0)
+        job = self.store.directive(1)["start"]
+        self.store.report(1, dict(job, state="failed"))
+        self.notes.side_effect = OSError()
+        self.assertIn("start", self.store.directive(1))
+        self.notes.side_effect = None
+        self.store.directive(1)
+        self.store.directive(1)
+        self.assertEqual(2, self.notes.call_count)
+        _, project, run, note = self.notes.call_args.args
+        for owner in (2, 1, 1):
+            routes._lab_note(self.db, owner, project, run, note)
+        self.assertEqual(1, self.db.conn.execute("SELECT count(*) FROM notes").fetchone()[0])
+
+    def test_guardrails_and_window(self):
+        current = champion("ask_hybrid_sweep", "1", {"dev": DEV}, None)
+        for metrics in ({"args": 1}, dict(DEV, args=.9, unwanted_write_rate=.01),
+                        dict(DEV, args=.9, invalid=.02), dict(DEV, args=.9, unwanted_read_rate=.2)):
+            self.assertEqual(current, champion("ask_qlora_sweep", "2", {"dev": metrics}, current))
+        self.assertEqual("2", champion("ask_qlora_sweep", "2", {"dev": dict(DEV, args=.9)}, current)["run"])
+        current = champion("calcium_p4_cuda", "1", {"SUPPORT": P4}, None)
+        other = {"k2-default-SUPPORT": dict(P4, dff_snr_gain=9)}
+        self.assertEqual(current, champion("calcium_context_sweep", "2", other, current))
+        self.assertEqual({}, clean_scorecard({"secret": {"first": 1}, "dev": {"args": float("inf"), "a/b": 9}}))
+
+
+class RunnerTests(unittest.TestCase):
+    def test_temperature_compute_vram_and_probe(self):
+        self.assertTrue(lab_runner.gpu_free(FREE))
+        for change in (dict(temp_c=83), dict(vram=20479), dict(apps=1)):
+            self.assertFalse(lab_runner.gpu_free({**FREE, **change}))
+        with patch.object(lab_runner.shutil, "which", return_value="nvidia-smi"), patch.object(
+                lab_runner.subprocess, "check_output", side_effect=["20480", "", "82", OSError()]) as probe:
+            self.assertTrue(lab_runner.gpu_free(lab_runner.local_gpu_sample()))
+            self.assertIn("--query-gpu=temperature.gpu", probe.call_args.args[0])
+            self.assertEqual({}, lab_runner.local_gpu_sample())
+        runner = lab_runner.LabRunner(probe=lambda: dict(FREE, temp_c=83))
+        runner.step({"start": {"run": "r", "recipe": "ask_gpu_bakeoff"}})
+        self.assertEqual("hot", runner.take()[0]["note"])
+
+    def test_journal_reboot_survivor_resume_and_lost_ack(self):
+        with tempfile.TemporaryDirectory() as root:
+            popen = Mock()
+            popen.return_value.poll.return_value = None
+            job = {"run": "r", "recipe": "calcium_synthetic_cuda"}
+            def boot():
+                return lab_runner.LabRunner(state_dir=root, clock=lambda: 10, popen=popen, probe=lambda: FREE)
+            runner = boot()
+            runner.step({"start": job})
+            saved = runner.saved
+            runner = boot()
+            with patch.object(lab_runner, "_alive", return_value=True):
+                runner.step({"recover": job})
+            self.assertEqual(1, popen.call_count)
+            runner = boot()
+            runner.step({"recover": job})
+            self.assertIn("--resume", popen.call_args.args[0])
+            self.assertEqual(saved, runner.saved)
+            folder = Path(root) / saved["checkpoint"]
+            (folder / "out").mkdir()
+            (folder / "out" / "scorecard.json").write_text(json.dumps({"SUPPORT": P4}))
+            (folder / "exit.json").write_text("0")
+            runner = boot()
+            runner.step({"recover": job})
+            event = runner.take()
+            self.assertEqual("completed", event[0]["state"])
+            self.assertEqual(event, boot().take())
+            self.assertNotIn(root, str(event))
+            runner.step({"ack": "r"})
+            self.assertEqual([], boot().take())
+
+    def test_supervisor_with_stand_in_process(self):
+        # Exercise real Windows file locking and numeric export, without a model.
+        with tempfile.TemporaryDirectory() as root:
+            job = {"run": "r", "recipe": "ask_cpu_floor"}
+            runner = lab_runner.LabRunner(state_dir=root)
+            argv = [sys.executable, "-c", "print('model first'); print('baseline 0.7')"]
+            with patch.object(lab_runner, "build_argv", return_value=argv):
+                runner.step({"start": job})
+            runner.run["proc"].wait(timeout=15)
+            runner.step({"recover": job})
+            self.assertEqual({"baseline": {"first": .7}}, runner.take()[0]["scorecard"])
+
+    def test_restart_without_authority_or_after_deadline_never_launches(self):
+        for response in ({"stop": ["r"]}, {}, {"recover": {"run": "r", "recipe": "ask_cpu_floor"}}):
+            with tempfile.TemporaryDirectory() as root:
+                start = Mock()
+                first = lab_runner.LabRunner(state_dir=root, popen=start, clock=lambda: 1)
+                first.step({"start": {"run": "r", "recipe": "ask_cpu_floor"}})
+                after = lab_runner.LabRunner(state_dir=root, popen=start, clock=lambda: 700)
+                after.step(response)
+                self.assertEqual(1, start.call_count)
+                self.assertIn(after.take()[0]["state"], ("failed", "stopped"))
+
+
+class ControlTests(unittest.TestCase):
+    def setUp(self):
+        db = FakeDb()
+        self.admin = True
+        db.get_user_by_id = lambda uid: {"role": "admin" if self.admin else "user"}
+        self.owner = 1
+        self.paired = True
+        for context in (patch.dict(routes._setup, db=db), patch.dict(routes._lab, clear=True),
+                        patch.dict(routes._lab_versions, clear=True), patch.dict(studio._state, db=db),
+                        patch.object(routes, "_ask_companion_lanes", lambda *a: "device" if self.paired else None),
+                        patch.object(connector, "get_current_user_id", lambda: self.owner),
+                        patch.object(studio, "_user_id", lambda: self.owner),
+                        patch.object(routes, "research_view", return_value={})):
+            context.start()
+            self.addCleanup(context.stop)
+        self.tools = connector.lab_tools()
+
+    def test_mcp_admin_owner_pair_and_allowlist(self):
+        call = self.tools.call
+        self.assertTrue(self.tools.tools["lab_status"].read_only)
+        self.admin = False
+        for name in self.tools.tools:
+            with self.assertRaises(ToolError):
+                call(name, {})
+        self.admin = True
+        self.paired = False
+        with self.assertRaises(ToolError):
+            call("lab_start_run", {"recipe_id": "ask_cpu_floor"})
+        self.paired = True
+        for args in ({"campaign_key": KIWI, "user_id": 2}, {"campaign_key": "bad"}):
+            with self.assertRaises(ToolError):
+                call("lab_start_campaign", args)
+        cid = call("lab_start_campaign", {"campaign_key": KIWI})
+        self.assertEqual([], call("lab_status", {})["runs"])
+        self.owner = 2
+        with self.assertRaises(ToolError):
+            call("lab_stop_campaign", cid)
+        self.owner = 1
+        call("lab_stop_campaign", cid)
+        self.assertIn("run_id", call("lab_start_run", {"recipe_id": "ask_cpu_floor"}))
+
+    def test_forms_paired_version_and_ack(self):
+        app = FastAPI()
+        app.include_router(studio.router)
+        client = TestClient(app, follow_redirects=False)
+        with patch.object(studio, "admin", side_effect=HTTPException(403)):
+            self.assertEqual(403, client.post("/lab/campaign/start", data={"campaign": KIWI}).status_code)
+        with patch.object(studio, "admin"):
+            self.assertIn("Start campaign", client.get("/lab").text)
+            self.assertEqual(303, client.post("/lab/campaign/start", data={"campaign": KIWI}).status_code)
+            cid = routes.lab_store().active_campaigns(1)[0]["id"]
+            self.assertIn("Step 1/4", client.get("/lab").text)
+            who = {"user_id": 1, "worker_id": "device"}
+            self.assertEqual({}, routes._lab_exchange(who, {}))
+            job = routes._lab_exchange(who, {"lab_version": 2})["lab"]["start"]
+            event = dict(job, state="failed")
+            for _ in range(2):
+                reply = routes._lab_exchange(who, {"lab_version": 2, "lab": [event]})
+                self.assertEqual(job["run"], reply["lab"]["ack"])
+            self.assertIn("Step 2/4", client.get("/lab").text)
+            for action in ("pause", "resume", "stop"):
+                url = "/lab/campaign/" + action
+                self.assertIn(url, client.get("/lab").text)
+                self.assertEqual(303, client.post(url, data={"campaign": cid}).status_code)
+            self.assertFalse(routes.lab_store().active_campaigns(1))

@@ -5,7 +5,9 @@ $ErrorActionPreference = "Stop"
 $taskName = "Dieter Ask companion"
 $homeDir = Join-Path $env:LOCALAPPDATA "Dieter"
 $python = (Get-Command python -ErrorAction Stop).Source
-$companion = Join-Path $homeDir "ask_deeter_companion.py"
+$runtime = Join-Path $homeDir "lab-runtime"
+$runtimeScripts = Join-Path $runtime "scripts"
+$companion = Join-Path $runtimeScripts "ask_deeter_companion.py"
 $transport = Join-Path $homeDir "local_conversation_worker.py"
 $reader = Join-Path $homeDir "read_device_token.ps1"
 
@@ -28,7 +30,21 @@ if (-not $BillingEvidence) {
 if (-not $BillingEvidence) { throw "A short ChatGPT plan note is required; no provider request was made." }
 
 New-Item -ItemType Directory -Force $homeDir | Out-Null
-Copy-Item (Join-Path $PSScriptRoot "research_probe.py") $homeDir -Force
+# Keep the package layout the same as a checkout. Copy code only.
+$chat = Join-Path $runtime "core\chat"
+New-Item -ItemType Directory -Force $runtimeScripts, $chat | Out-Null
+foreach ($name in @("ask_deeter_bakeoff", "calcium_bakeoff")) {
+  $destination = Join-Path $runtimeScripts $name
+  New-Item -ItemType Directory -Force $destination | Out-Null
+  Copy-Item (Join-Path $PSScriptRoot "$name\*.py") $destination -Force
+}
+foreach ($file in @("lab_recipes.py", "lab_scoring.py", "__init__.py")) {
+  Copy-Item (Join-Path $PSScriptRoot "..\core\chat\$file") $chat -Force
+}
+Copy-Item (Join-Path $PSScriptRoot "..\core\__init__.py") (Join-Path $runtime "core") -Force
+foreach ($file in @("research_probe.py", "lab_runner.py", "research_artifacts.py", "local_conversation_worker.py")) {
+  Copy-Item (Join-Path $PSScriptRoot $file) $runtimeScripts -Force
+}
 Copy-Item (Join-Path $PSScriptRoot "ask_deeter_companion.py") $companion -Force
 Copy-Item (Join-Path $PSScriptRoot "local_conversation_worker.py") $transport -Force
 

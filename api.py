@@ -481,6 +481,7 @@ CONNECTOR_TOOLSETS = [
                                        logbook_connector.PAGES, media_connector.PAGES, trainer_nav.PAGES,
                                        memory_connector.PAGES])]),
     STUDIO_TOOLS,  # Studio reports, for the admin
+    studio_connector.lab_tools(),
     ACADEMY_TOOLS,  # gamified learning campaigns and quests
     ASSISTANT_TOOLS,
     LOGBOOK_TOOLS,
