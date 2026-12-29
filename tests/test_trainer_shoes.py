@@ -104,13 +104,30 @@ class ShoeStoreTests(unittest.TestCase):
         self.assertFalse(any(s["default_since"] for s in self.store.shoes()))
         with self.assertRaises(shoes.Invalid):
             self.store.set_default(a)
-        self.assertIsNone(self.store.for_run(send("e", "12:00"))["shoe_id"])
+        retired_run = send("e", "12:00")
+        self.store.from_strava(days=30000)
+        self.assertIsNone(self.store.for_run(retired_run)["shoe_id"])
         token = set_current_user_id(self.other)
         try:
             with self.assertRaises(shoes.Invalid):
                 self.store.set_default(b)
         finally:
             reset_current_user_id(token)
+
+    def test_default_keeps_feedback_and_uses_local_time_for_utc_only_imports(self):
+        from unittest.mock import patch
+        pair = self.store.add("Road")
+        self.store.set_default(pair, "2025-07-03")
+        with patch.dict("os.environ", APP_TIMEZONE="America/Phoenix"):
+            for key, hour in [(10, "06"), (11, "07")]:
+                strava.Sync(self.db)._store(self.user, {"id": key, "sport_type": "Run", "distance": 1000,
+                                                       "start_date": f"2025-07-03T{hour}:00:00Z"})
+        self.assertIsNone(self.store.for_run(self.store.workout_id(10))["shoe_id"])
+        assigned = self.store.workout_id(11)
+        self.assertEqual(self.store.waiting(today=date(2025, 7, 3))[0]["assigned"]["shoe_id"], pair)
+        self.store.save(assigned, feel=3)
+        self.assertEqual(self.store.for_run(assigned)["shoe_id"], pair)
+        self.assertNotIn(assigned, [r["workout_id"] for r in self.store.waiting(today=date(2025, 7, 3))])
 
     def test_watch_takeover_held_copy_and_split(self):
         from datetime import datetime, timezone

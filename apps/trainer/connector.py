@@ -461,7 +461,7 @@ def shoe_inventory(args):
     """Return inventory only. Never send provider distances, run details or imported gear names to AI."""
     user = _owner_user()
     store = routes.shoe_store()
-    imported = {r[0].strip().casefold() for r in store._conn().execute(
+    imported = {" ".join(r[0].split())[:80].casefold() for r in store._conn().execute(
         "SELECT DISTINCT gear_name FROM trainer_imported_workouts WHERE user_id=? AND COALESCE(gear_name,'')!=''",
         (user,))}
     return {"shoes": [{k: pair[k] for k in ("id", "name", "retired", "default_since")}

@@ -371,8 +371,12 @@ class Sync:
         source_policy.require("strava", "store")
         payload = strava_activity_import_payload(activity, detail)
         merged = {**(activity or {}), **(detail or {})}
-        linked = self._matching_coros(user_id, merged.get("start_date_local") or merged.get("start_date"),
-                                      merged.get("sport_type") or merged.get("type"))
+        # Strava's start_date_local is wall time even when suffixed with Z.
+        # A UTC-only payload still needs the athlete's local day for shoe defaults.
+        local = str(merged.get("start_date_local") or "")[:19] or shoes.local_timestamp(merged.get("start_date"))
+        if local:
+            payload["started_at"] = local[:10]
+        linked = self._matching_coros(user_id, local, merged.get("sport_type") or merged.get("type"))
         if linked:
             self._update_coros_labels(linked, payload, merged)
             self.db._commit()
@@ -393,7 +397,7 @@ class Sync:
         self._conn().execute(
             "UPDATE trainer_imported_workouts SET started_at_local = ?, needs_detail = ?, strava_deleted_at = ?, "
             "strava_held_until = ? WHERE source = 'strava' AND external_id = ? AND user_id = ?",
-            (str(merged.get("start_date_local") or merged.get("start_date") or "")[:19], 1 if needs_detail else 0,
+            (local, 1 if needs_detail else 0,
              gone, until, payload["external_id"], user_id))
         shoes.assign_import(self.db, user_id, "strava", payload["external_id"])
         self.db._commit()

@@ -6,6 +6,7 @@
     <strong>{{ run.day_label }} · {{ run.title }}{% if run.miles %} · {{ run.miles }} mi{% endif %}</strong>
     {% if run.external_id %}<a class="small" href="/apps/trainer/run/{{ run.external_id }}">Open run</a>{% endif %}
   </div>
+  {% if run.assigned %}<span class="small muted">{{ run.assigned.shoe }}</span>{% endif %}
   <div class="cols">
     <div class="field"><label for="feel-{{ run.workout_id }}">How did it feel?</label>
       <select id="feel-{{ run.workout_id }}" name="feel"><option value="">—</option>{% for n in range(1, 11) %}<option value="{{ n }}"{% if saved and saved.feel == n %} selected{% endif %}>{{ n }}{% if feels.get(n) %} · {{ feels[n] }}{% endif %}</option>{% endfor %}</select></div>
@@ -14,7 +15,7 @@
   </div>
   <div class="row">
     <button type="submit" class="primary">Save feedback</button>
-    {% if not saved %}<button type="submit" name="skip" value="1" class="quiet">Skip</button>{% endif %}
+    {% if not saved or run.assigned %}<button type="submit" name="skip" value="1" class="quiet">Skip</button>{% endif %}
   </div>
   {% if shoes or (saved and saved.shoe) %}
   <details>

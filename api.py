@@ -6804,9 +6804,9 @@ def message_requests_trainer_shoe_log(text, page_url=""):
     if not (page_url or "").startswith("/apps/trainer"):
         return False
     normalized = (text or "").lower()
-    if "default" in normalized:
-        return True
     shoe_words = any(cue in normalized for cue in ["shoe", "shoes", "spike", "spikes", "trainers", "flats"])
+    if "default" in normalized:
+        return shoe_words or mentions_saved_shoe(normalized)
     if parse_trainer_shoe_target(page_url):
         # On a run's page only an answer about shoes is a shoe log: "analyze my run" isn't one.
         return shoe_words or mentions_saved_shoe(normalized)

@@ -36,7 +36,7 @@ def _miles(metres):
     return round((metres or 0) / speed.METERS_PER_MILE, 1)
 
 
-def _local(value):
+def local_timestamp(value):
     try:
         start = datetime.fromisoformat(str(value))
         if start.tzinfo:
@@ -47,7 +47,7 @@ def _local(value):
 
 
 def _start(row):
-    return _local(row["started_at_local"] or row["started_at"])
+    return local_timestamp(row["started_at_local"] or row["started_at"])
 
 
 def _default(conn, user, at):
@@ -139,7 +139,7 @@ class ShoeStore:
 
     def set_default(self, shoe_id, effective_at=None):
         """A local date starts at midnight. Changes don't rewrite existing runs."""
-        at = _local(effective_at or clock.today())
+        at = local_timestamp(effective_at or clock.today())
         if not at or (effective_at and datetime.fromisoformat(str(effective_at)).tzinfo):
             raise Invalid("Use a local date or date and time.")
         conn, user = self._conn(), self._user()
@@ -245,21 +245,23 @@ class ShoeStore:
         return matches[0][1]
 
     def waiting(self, limit=3, today=None):
-        """Recent runs not checked in yet (no shoes, no feel or note saved, not skipped), newest first."""
+        """Automatic shoes do not count as feedback. Keep offering the normal check-in until answered or skipped."""
         since = ((today or clock.today()) - timedelta(days=ASK_DAYS)).isoformat()
         rows = self._conn().execute(
-            f"""SELECT w.* FROM trainer_imported_workouts w
+            f"""SELECT w.*, c.choice FROM trainer_imported_workouts w
+                LEFT JOIN tr_run_shoe_choices c ON c.user_id=w.user_id AND c.workout_id=w.id
                 WHERE w.user_id = ? AND lower(w.activity_type) IN ({",".join("?" * len(RUN_TYPES))})
                   AND substr(w.started_at, 1, 10) >= ?
                   AND COALESCE(w.strava_deleted_at, '') = ''
-                  AND NOT EXISTS (SELECT 1 FROM tr_run_shoe_choices c WHERE c.user_id=w.user_id AND c.workout_id=w.id)
-                  AND NOT EXISTS (SELECT 1 FROM trainer_workout_shoes u WHERE u.imported_workout_id = w.id)
+                  AND (c.choice='default' OR (c.choice IS NULL AND NOT EXISTS (
+                        SELECT 1 FROM trainer_workout_shoes u WHERE u.imported_workout_id = w.id)))
                   AND NOT EXISTS (SELECT 1 FROM trainer_run_reflections f WHERE f.imported_workout_id = w.id
                                   AND f.user_id = w.user_id)
                   AND NOT EXISTS (SELECT 1 FROM tr_run_checkin_skips k WHERE k.workout_id = w.id AND k.user_id = w.user_id)
                 ORDER BY w.started_at DESC LIMIT ?""",
             (self._user(), *RUN_TYPES, since, limit)).fetchall()
-        return [self._run(r) for r in rows]
+        return [dict(self._run(r), assigned=self.for_run(r["id"]) if r["choice"] == "default" else None)
+                for r in rows]
 
     def _run(self, w):
         day = (w["started_at"] or "")[:10]
@@ -271,6 +273,10 @@ class ShoeStore:
                 "title": w["title"] or "Run", "day": day, "day_label": label, "miles": _miles(w["distance_meters"])}
 
     def from_strava(self, days=30):
+        with self.db._write_lock:
+            return self._import_gear(days)
+
+    def _import_gear(self, days):
         """The shoes he picked in Strava go on his runs (Dec 2026: Trainer no longer asks after each run). Matched
         to his Dieter shoe by name, ignoring case; a pair Dieter doesn't know yet is added. Runs that already have
         a pair are left alone. Returns how many runs got one."""
@@ -285,10 +291,13 @@ class ShoeStore:
             (user, since, *RUN_TYPES)).fetchall()
         if not rows:
             return 0
-        pairs = {r["name"].strip().lower(): r["id"] for r in conn.execute(
-            "SELECT id, name FROM trainer_shoes WHERE user_id = ?", (user,))}
+        pairs = {r["name"].strip().lower(): None if r["retired"] else r["id"] for r in conn.execute(
+            "SELECT id, name, retired FROM trainer_shoes WHERE user_id = ?", (user,))}
+        added = 0
         for row in rows:
             name = " ".join(row["gear_name"].split())[:80]
+            if name.lower() in pairs and pairs[name.lower()] is None:
+                continue
             shoe_id = pairs.get(name.lower())
             if not shoe_id:
                 shoe_id = conn.execute("INSERT INTO trainer_shoes (user_id, name, brand, model, initial_miles) "
@@ -296,8 +305,9 @@ class ShoeStore:
                 pairs[name.lower()] = shoe_id
             conn.execute("INSERT INTO trainer_workout_shoes (imported_workout_id, user_id, shoe_id, distance_meters) "
                          "VALUES (?, ?, ?, ?)", (row["id"], user, shoe_id, row["distance_meters"]))
+            added += 1
         self._commit()
-        return len(rows)
+        return added
 
     def count_waiting(self):
         return len(self.waiting(limit=20))

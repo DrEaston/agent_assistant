@@ -24,7 +24,7 @@
   {% endif %}
   {% if waiting %}
   {% call ui.section("Runs waiting") %}
-  <div class="stack">{% for run in waiting %}{{ after.checkin(run, active, feels, "/apps/trainer/shoes") }}{% endfor %}</div>
+  <div class="stack">{% for run in waiting %}{{ after.checkin(run, active, feels, "/apps/trainer/shoes", run.assigned) }}{% endfor %}</div>
   {% endcall %}
   {% endif %}
 
