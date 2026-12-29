@@ -22,7 +22,7 @@
 {% endcall %}
 </section>
 <p class="small muted gap-above">Everything below is automatic status. You don't need to do anything with it.</p>
-{% call ui.section("Running now" ~ (" · " ~ now.running|length if now.running else "")) %}
+{% call ui.section("Running now" ~ (" · " ~ now.running|length if now.running else "")) %}<p class="small muted">Automatic status. Nothing to do here.</p>
 {% if now.running %}<div class="card flush">{% for r in now.running %}<div class="list-row"><div class="grow stack"><a href="{{ r.chat_url }}"><strong>{{ r.title }}</strong></a><div class="small muted"><span class="live-dot" aria-hidden="true"></span><span class="visually-hidden">Live: </span>{{ r.runner or "Claude" }} · {{ r.status }}</div>{% if r.claims %}<div class="small muted">Working on: {{ r.claims }}</div>{% endif %}{% if r.progress %}<div class="small">Latest: {{ r.progress }}</div>{% endif %}</div><a class="button" href="{{ r.chat_url }}">Open</a></div>{% endfor %}</div>
 {% elif always_on.paused %}{{ ui.empty("Nothing running. " ~ always_on.paused) }}{% elif not always_on.on %}{{ ui.empty("Nothing running. Always on is off.") }}{% elif now.needs and not now.ready %}{{ ui.empty("Nothing running. Everything ready is waiting on you.") }}{% elif not now.ready %}{{ ui.empty("Nothing running. There is nothing ready to start.") }}{% else %}{{ ui.empty("Nothing running. Always on will start the next item shortly.") }}{% endif %}
 {% endcall %}
@@ -75,7 +75,7 @@
 {% endcall %}</details>
 
 {% set backlog = now.backlog|default({"items": [], "counts": {}, "forecast": {"order": []}}) %}
-{% call ui.section("Coming up (automatic, no action needed)") %}
+{% call ui.section("Coming up") %}<p class="small muted">Automatic status. Nothing to do here.</p>
 <div class="work-backlog" aria-label="Coming up">
   <div class="chips" aria-label="Backlog counts">{% for key, label in (("ready", "ready"), ("waiting", "waiting on another build"), ("blocked", "waiting on you"), ("running", "running")) %}{% if backlog.counts.get(key) %}<span class="chip">{{ backlog.counts[key] }} {{ label }}</span>{% endif %}{% endfor %}</div>
   {% if backlog["items"] %}
@@ -100,7 +100,7 @@
 <div class="card flush" aria-label="System incidents">{% for i in incidents %}<div class="list-row"><div class="grow stack"><strong>{{ i.title }}</strong><div class="small muted">{{ i.status|capitalize }} · owner {{ i.owner }}{% if i.backup %} · backup {{ i.backup }}{% endif %}{% if i.report_id %} · <a href="/apps/issues/{{ i.report_id }}">report #{{ i.report_id }}</a>{% endif %}</div>{% if i.human_action %}<div class="small"><strong>Needed from you:</strong> {{ i.human_action }}</div>{% endif %}{% if i.next_step %}<div class="small">Next: {{ i.next_step }}</div>{% endif %}{% if i.latest_note %}<div class="small muted">Latest: {{ i.latest_note }}</div>{% endif %}{% for e in i.evidence %}<a class="small" href="{{ e }}">Evidence {{ loop.index }}</a>{% endfor %}</div>{{ ui.tag(i.severity|capitalize, "warn" if i.severity in ("high", "urgent") else "info") }}</div>{% endfor %}</div>
 {% endcall %}{% endif %}
 
-{% call ui.section("Done today (automatic, no action needed)") %}
+{% call ui.section("Done today") %}<p class="small muted">Automatic status. Nothing to do here.</p>
 {% if now.done %}<div class="card flush">{% for d in now.done %}<a class="link-row" href="{{ d.chat_url }}"><span class="label-stack"><span class="title">{{ d.title }}</span><span class="small muted">Finished by {{ d.runner }}{% if d.pull_request %} · pull request #{{ d.pull_request }}{% endif %}</span></span><span class="chev" aria-hidden="true">›</span></a>{% endfor %}</div>{% else %}{{ ui.empty("Nothing has finished today yet.") }}{% endif %}
 {% endcall %}
 
