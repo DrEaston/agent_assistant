@@ -15,8 +15,14 @@ reviewed lesson when one is missing; it never invents facts, grades answers, or 
 
 ## What Academy does for you
 
-- No `visual`: a diagram is drawn from the reviewed `scenario` (input, seen, cost) or from a numbered list in the lesson.
+- No `visual`: Academy uses the reviewed scenario, a time trace such as `t=0 …; t=1 …`, or a short list.
+  Otherwise it compares the two sides of a worked example or the simulation and the chapter goal.
 - No `contrast`: with a `scenario`, "what breaks" is what was observed and what it cost, and "what stops it" is the chapter goal.
+  Older lessons can also supply two consecutive lines labelled "What actually breaks:" and "What stops it:".
+  Without either, Academy pairs the example with the goal without claiming a specific fix.
+- A long list splits between items. A sentence or single item over 70 words splits between words. Fenced code stays intact.
+- With no authored check or matching glossary term, learners recall the main idea and reveal the opening passage.
+  Missing hints are filled from the goal, a prompt and reviewed lesson excerpts.
 - No `epitome`: the chapter goal is the mental model and the scenario's cost is the stakes; the page also says what the chapter builds on.
 - All diagram labels are escaped; there are no scripts, images or external files.
 
