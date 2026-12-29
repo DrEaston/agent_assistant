@@ -227,6 +227,32 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("Queue all", html)  # only one thing is ready
         self.assertNotIn("Start now", html)
 
+    def test_waiting_on_you_first_keeps_body_and_buttons(self):
+        from types import SimpleNamespace
+
+        from apps.issues import routes as studio
+
+        request = SimpleNamespace(url=SimpleNamespace(path="/apps/issues/now"))
+        items = [{"title": "Report ready", "kind": "report", "sub": "Short sub", "body": "Full explanation here",
+                  "id": 7, "posted": True, "app_label": "Studio", "url": "/r"},
+                 {"title": "Pick one", "kind": "question", "body": "Which?", "id": 8, "posted": True,
+                  "option_list": ["Red", "Blue"], "url": "/q"}]
+        data = now.build_now(builds=[], for_you=items, questions=[], startables=[])
+        first = data["needs"][0]
+        self.assertEqual(first["body"], "Full explanation here")
+        self.assertEqual(first["sub"], "Short sub")
+        self.assertEqual(first["badge"], "Read & clear")
+        self.assertEqual(data["needs"][1]["badge"], "Decision needed")
+        html = studio.render("studio_now.html", request, title="Now", now=data, builds_ready=False, current="/apps/issues/now",
+                             always_on={"on": True}).body.decode()
+        self.assertLess(html.index("Waiting on you"), html.index("Running now"))
+        for text in ("Full explanation here", "/notifications/7/dismiss", "/notifications/8/answer", 'value="Blue"'):
+            self.assertIn(text, html)
+        self.assertNotIn("CPU ?", html)
+        empty = studio.render("studio_now.html", request, title="Now", now=now.build_now(builds=[], for_you=[], questions=[], startables=[]),
+                              builds_ready=False, current="/apps/issues/now", always_on={"on": True}).body.decode()
+        self.assertIn("All clear", empty)
+
     def test_queue_all_shows_with_several_ready(self):
         from types import SimpleNamespace
 
