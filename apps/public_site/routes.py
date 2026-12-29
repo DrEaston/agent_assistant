@@ -66,7 +66,7 @@ TRAINER_DEMO = {
     "weekly_speed_load": 195,
     "weekly_speed_limit": 763,
     "weekly_speed_pct": 26,
-    "route_image": "/static/ui/public-site/trainer-route.svg",
+    "route_image": "public-site/trainer-route.svg",
     "strides": tuple(
         {"number": number, "seconds": seconds, "duration": f"0:{seconds:02d}",
          "miles": miles, "distance": f"{miles:.2f} mi", "pace": _pace_per_mile(seconds, miles)}
@@ -271,12 +271,14 @@ def published_target(host, path, method="GET", authenticated=False):
 def _response(request, page, preview=True, edit=False):
     """edit: an admin's own copy of the page with Visual Edit Mode; only ever True after an admin check."""
     edit = bool(edit and page == "home" and _is_admin(request))
+    canonical_url = None if preview or edit else canonical_url_for(page)
     body = templates.get_template("public_site.html").render(
         request=request,
         page=page,
         content=PAGES[page],
         prefix=PREFIX if preview else "",
-        canonical_url=None if preview or edit else canonical_url_for(page),
+        canonical_url=canonical_url,
+        og_image_url=CANONICAL_ORIGIN + ui.asset_url("public-site/og-deeter.png") if canonical_url else None,
         noindex=NOINDEX if preview or edit else None,
         visual_page_key=HOME_LAYOUT_KEY,
         visual_layout=page_layouts.get(HOME_LAYOUT_KEY) if page == "home" else None,

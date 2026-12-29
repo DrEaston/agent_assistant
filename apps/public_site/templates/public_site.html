@@ -10,7 +10,17 @@
 <meta property="og:title" content="{{ content.title }} · Deeter">
 <meta property="og:description" content="{{ content.description }}">
 <meta property="og:url" content="{{ canonical_url }}">
-<meta name="twitter:card" content="summary">
+{% set image_alt = "Deeter — It's all in the deets. Pace-colored GPS running route with Trainer, Kitchen, and Studio." %}
+<meta property="og:image" content="{{ og_image_url }}">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{{ image_alt }}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{ content.title }} · Deeter">
+<meta name="twitter:description" content="{{ content.description }}">
+<meta name="twitter:image" content="{{ og_image_url }}">
+<meta name="twitter:image:alt" content="{{ image_alt }}">
 {% endif %}
 {% if page == "home" %}<link rel="stylesheet" href="{{ asset_url('visual_editor.css') }}">{% endif %}
 {% endblock %}
@@ -104,7 +114,7 @@
             <section class="run-card">
               <div class="run-card-hero-split">
                 <div class="run-route-frame">
-                  <img class="route-map-real" src="{{ trainer_demo.route_image }}" alt="Pace-colored GPS running route: easy blue miles with seven bright magenta-to-yellow strides" loading="lazy" decoding="async">
+                  <img class="route-map-real" src="{{ asset_url(trainer_demo.route_image) }}" alt="Park run with easy miles in cyan, a tempo surge in magenta and fast strides in yellow" loading="lazy" decoding="async">
                 </div>
                 <div class="run-card-side">
                   <div class="run-card-title">
@@ -418,7 +428,7 @@
           <section class="run-card">
             <div class="run-card-hero-split">
               <div class="run-route-frame">
-                <img class="route-map-real" src="{{ trainer_demo.route_image }}" alt="Pace-colored GPS running route: easy blue miles with seven bright magenta-to-yellow strides" loading="lazy" decoding="async">
+                <img class="route-map-real" src="{{ asset_url(trainer_demo.route_image) }}" alt="Park run with easy miles in cyan, a tempo surge in magenta and fast strides in yellow" loading="lazy" decoding="async">
               </div>
               <div class="run-card-side">
                 <div class="run-card-title">

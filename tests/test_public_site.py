@@ -1,11 +1,17 @@
 """Studio #324: the product site exists only as an isolated, noindexed preview."""
 
 from html import unescape
+from io import BytesIO
 import unittest
 import warnings
+from xml.etree import ElementTree as ET
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from PIL import Image
+
 from apps.public_site import routes
+from core import ui
 
 
 class PublicSitePreviewTests(unittest.TestCase):
@@ -31,6 +37,8 @@ class PublicSitePreviewTests(unittest.TestCase):
             for product in ("kitchen", "trainer", "studio"):
                 self.assertIn(f'href="{routes.PREFIX}/{product}"', response.text)
             self.assertIn("Unpublished preview", response.text)
+            self.assertNotIn('property="og:image"', response.text)
+            self.assertNotIn('name="twitter:image"', response.text)
 
     def test_calls_to_action_describe_current_access(self):
         kitchen = self.client.get(routes.PREFIX + "/kitchen").text
@@ -86,6 +94,47 @@ class PublicSitePreviewTests(unittest.TestCase):
             self.assertNotIn("Unpublished preview", response.text)
             for product in ("kitchen", "trainer", "studio"):
                 self.assertIn(f'href="/{product}"', response.text)
+
+    def test_published_pages_share_the_versioned_large_card(self):
+        url = "https://deeter.ai" + ui.asset_url("public-site/og-deeter.png")
+        self.assertRegex(url, r"^https://deeter\.ai/static/ui/public-site/og-deeter\.png\?v=[a-f0-9]+$")
+        for path, page in routes.PUBLIC_PATHS.items():
+            with self.subTest(path=path):
+                html = unescape(self.client.get(routes.PUBLISHED_PREFIX + path).text)
+                self.assertIn(f'<meta property="og:image" content="{url}">', html)
+                self.assertIn('<meta property="og:image:type" content="image/png">', html)
+                self.assertIn('<meta property="og:image:width" content="1200">', html)
+                self.assertIn('<meta property="og:image:height" content="630">', html)
+                self.assertIn('<meta name="twitter:card" content="summary_large_image">', html)
+                self.assertIn(f'<meta name="twitter:image" content="{url}">', html)
+                content = routes.PAGES[page]
+                self.assertIn(f'<meta name="twitter:title" content="{content["title"]} · Deeter">', html)
+                self.assertIn(f'<meta name="twitter:description" content="{content["description"]}">', html)
+                self.assertIn('property="og:image:alt" content="Deeter — It\'s all in the deets.', html)
+                self.assertIn('name="twitter:image:alt" content="Deeter — It\'s all in the deets.', html)
+
+    def test_public_site_serves_social_png_and_uses_trainer_pace_palette(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import api
+        client = TestClient(api.app, base_url="https://deeter.ai", follow_redirects=False)
+        card = client.get(ui.asset_url("public-site/og-deeter.png"))
+        self.assertEqual(card.status_code, 200)
+        self.assertEqual(card.headers["content-type"], "image/png")
+        with Image.open(BytesIO(card.content)) as image:
+            image.load()
+            self.assertEqual((image.format, image.mode, image.size), ("PNG", "RGB", (1200, 630)))
+
+        url = ui.asset_url("public-site/trainer-route.svg")
+        for path in ("/", "/trainer"):
+            self.assertIn(f'src="{url}"', client.get(path).text)
+        svg = ET.fromstring(client.get(url).content)
+        self.assertEqual(svg.get("viewBox"), "0 0 480 360")
+        strokes = [p.get("stroke") for p in svg.iterfind(".//{*}path")]
+        self.assertEqual(strokes[1:], [
+            "#00aeef", "#3b83d6", "#7657be", "#b12ca5", "#ec008c",
+            "#f13d69", "#f67946", "#fab623", "#fff200",
+        ])
 
     def test_home_branding_uses_two_color_gradient_and_privacy_is_public(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
@@ -225,7 +274,7 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertIn(demo["title"], home)
         self.assertIn(f"See all {len(demo['strides'])} detected strides", home)
         self.assertIn("Duration · distance · pace", home)
-        self.assertIn(demo["route_image"], home)
+        self.assertIn(ui.asset_url(demo["route_image"]), home)
         self.assertIn("40 mi goal", home)
         self.assertEqual(7, len(demo["strides"]))
         for stride in demo["strides"]:
