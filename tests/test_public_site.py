@@ -158,14 +158,18 @@ class PublicSitePreviewTests(unittest.TestCase):
         self.assertLess(home.index('href="#product-trainer"'), home.index("landing-pillars"))
         self.assertLess(home.index("landing-pillars"), home.index('id="product-trainer"'))
 
+    def test_home_has_no_status_badges_and_one_theme(self):
+        home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
+        for gone in ("Open now", "Private pilot", "Real actions, zero guesswork", "Private by default"):
+            self.assertNotIn(gone, home)
+        self.assertEqual(1, home.count('class="landing-pillar"'))
+
     def test_home_product_demos_start_collapsed_with_visible_links(self):
         home = self.client.get(routes.PUBLISHED_PREFIX + "/").text
         self.assertEqual(3, home.count('<details class="product-demo-details">'))
         self.assertNotIn('<details class="product-demo-details" open', home)
         for copy in (
             "One shared memory",
-            "Real actions, zero guesswork",
-            "Private by default",
             "See the speed hiding inside every mile.",
             "Recipes you actually cook. Groceries in one tap.",
             "Turn messy ideas into shipped software — without babysitting AI.",
