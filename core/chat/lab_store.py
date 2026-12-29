@@ -93,8 +93,8 @@ class LabStore:
                 conn.rollback()
 
     def _rows(self, sql, args=()):
-        conn = self._conn()
-        return [dict(row) for row in conn.execute(sql, args).fetchall()]
+        with self.lock:
+            return [dict(row) for row in self._conn().execute(sql, args).fetchall()]
 
     def _public(self, row):
         card = {}
@@ -201,7 +201,8 @@ class LabStore:
 
     def directive(self, user_id, *, capable=True):
         """Only the paired check-in schedules steps. Old companions cannot launch campaigns."""
-        self._deliver(user_id)
+        with self.lock:
+            self._deliver(user_id)
         with self._write() as conn:
             self._expire_stale(user_id)
             campaigns = self._active(user_id)
