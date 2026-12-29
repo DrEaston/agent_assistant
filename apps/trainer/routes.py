@@ -415,6 +415,19 @@ def _race(raw_session):
         return None
 
 
+@router.post(BASE + "/run/{external_id}/supplements/remove")
+def remove_supplement(external_id: str, addition: str = Form(...)):
+    from . import run_supplements
+    if not external_id.isalnum() or not get_current_user_id():
+        raise HTTPException(status_code=404, detail="No such run.")
+    try:
+        key = run_supplements.save(_state["db"], get_current_user_id(), external_id, [],
+                                   clear=addition == "all", remove=None if addition == "all" else int(addition))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    return RedirectResponse(f"{BASE}/run/{key}", status_code=303)
+
+
 @router.post(BASE + "/run/{external_id}/pace-fit")
 def run_pace_fit(external_id: str, policy: str = Form("auto")):
     """Choose whether one run may contribute efforts to threshold-pace fitting."""
