@@ -73,6 +73,7 @@ from apps.academy import routes as academy_routes
 from apps.issues import routes as studio_routes
 from apps.social import routes as social_routes
 from apps.public_site import routes as public_site_routes
+from apps.lab_compare import routes as lab_compare_routes
 from core.ui import page_layouts
 from apps.registry import app_shell_for_path, global_nav_apps, launcher_cards
 from apps.pipeline import (
@@ -239,6 +240,8 @@ academy_routes.configure(db, jinja_env)
 app.include_router(academy_routes.router)
 page_layouts.configure(db, is_admin=lambda request: current_user_is_admin(request))  # Visual Edit Mode (core/ui)
 public_site_routes.configure(lambda request: current_user_is_admin(request))
+lab_compare_routes.configure(lambda request: current_user_is_admin(request))
+app.include_router(lab_compare_routes.router)
 app.include_router(page_layouts.router)
 app.include_router(public_site_routes.site_router)  # /site: the homepage with Visual Edit Mode, admin only
 if public_site_preview:
