@@ -9,14 +9,17 @@ Before claiming work, it reads `agy usage --json` and picks a model without spen
   at or above `DIETER_AGY_FALLBACK_FLOOR` (default 15%).
 - When both pools are below their floors (or `agy usage` cannot be read), it idles without claiming a build.
 - Every `agy` invocation passes `--settings` with `{"useG1Credits": false, "artifactReviewPolicy": "always-proceed"}`
-  so background builds never burn paid AI credit overages or block on interactive artifact reviews.
+  by default so background builds never burn paid AI credit overages or block on interactive artifact reviews.
+  Set `DIETER_AGY_USE_G1_CREDITS=1` explicitly to opt in to spending Google AI / G1 credits when subscription pools
+  are below their reserve floors.
 
 Settings (environment): DIETER_BUILD_TOKEN (required), DIETER_URL, DIETER_REPO (owner/name),
 DIETER_LOCAL_REPOS (JSON map of approved slug to checkout), DIETER_DEVICE_TOKEN (optional connector credential),
 DIETER_WORKER_HOME (default %LOCALAPPDATA%/Dieter), DIETER_WORKER_GPU (1 on a GPU worker),
 DIETER_AGY (path to agy binary), DIETER_AGY_MINUTES (time limit per build, default 60),
 DIETER_AGY_GEMINI_MODEL, DIETER_AGY_FALLBACK_MODEL, DIETER_AGY_GEMINI_RESERVE, DIETER_AGY_FALLBACK_FLOOR,
-DIETER_AGY_PREFER_FALLBACK (1 to prefer the Claude/GPT 3P pool first).
+DIETER_AGY_PREFER_FALLBACK (1 to prefer the Claude/GPT 3P pool first),
+DIETER_AGY_USE_G1_CREDITS (1 to opt in to paid G1 credits; default off).
 """
 
 import json
@@ -216,11 +219,16 @@ def _float_env(name, default):
         return float(default)
 
 
+def _use_g1_credits():
+    return os.environ.get("DIETER_AGY_USE_G1_CREDITS", "").strip().lower() in {"1", "true", "yes"}
+
+
 def select_model(usage):
     """Choose `(model_id, pool_name)` from `parse_usage` output, or `(None, reason)` if quota is too low.
 
     Preserves Gemini quota at or above `DIETER_AGY_GEMINI_RESERVE` for interactive chats and automatically
     falls back to the `Claude and GPT models` 3P subscription pool when Gemini drops below reserve.
+    When `DIETER_AGY_USE_G1_CREDITS=1` is explicitly set, falls through to the `g1-credits` pool instead of idling.
     """
     if not isinstance(usage, dict):
         return None, "usage-unavailable"
@@ -229,6 +237,7 @@ def select_model(usage):
     gemini_reserve = _float_env("DIETER_AGY_GEMINI_RESERVE", DEFAULT_GEMINI_RESERVE)
     fallback_floor = _float_env("DIETER_AGY_FALLBACK_FLOOR", DEFAULT_FALLBACK_FLOOR)
     prefer_fallback = os.environ.get("DIETER_AGY_PREFER_FALLBACK", "").strip().lower() in {"1", "true", "yes"}
+    use_g1_credits = _use_g1_credits()
 
     gemini_min = (usage.get("gemini") or {}).get("min")
     third_party_min = (usage.get("3p") or {}).get("min")
@@ -240,20 +249,24 @@ def select_model(usage):
             return fallback_model, "3p"
         if gemini_ok:
             return gemini_model, "gemini"
+        if use_g1_credits:
+            return fallback_model, "g1-credits"
         return None, "quota-low"
 
     if gemini_ok:
         return gemini_model, "gemini"
     if third_party_ok:
         return fallback_model, "3p"
+    if use_g1_credits:
+        return gemini_model, "g1-credits"
     return None, "quota-low"
 
 
 def ensure_headless_settings():
-    """Write a session-only settings file that disables paid AI credit overages and artifact review pauses."""
+    """Write a session-only settings file controlling G1 credit overages (off by default) and artifact reviews."""
     HOME.mkdir(parents=True, exist_ok=True)
     path = HOME / "antigravity-headless-settings.json"
-    content = json.dumps({"useG1Credits": False, "artifactReviewPolicy": "always-proceed"}, indent=2) + "\n"
+    content = json.dumps({"useG1Credits": _use_g1_credits(), "artifactReviewPolicy": "always-proceed"}, indent=2) + "\n"
     if not path.exists() or path.read_text(encoding="utf-8") != content:
         path.write_text(content, encoding="utf-8")
     return path
