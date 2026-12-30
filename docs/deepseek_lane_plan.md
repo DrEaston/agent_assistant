@@ -35,9 +35,12 @@ the worker home. Reuse the Antigravity worker's heartbeat and lost-attempt behav
 1. Check OpenCode availability and the locked routing configuration. Default to
    openrouter/deepseek/deepseek-v4.1-flash. Validate DIETER_DEEPSEEK_MODEL as an
    explicit OpenRouter model. Never silently change models or enable automatic routing.
-2. Require US inference via https://us.openrouter.ai/api/v1. Set provider.zdr=true,
+2. Default to https://openrouter.ai/api/v1 (global, no US residency guarantee).
+   Set DIETER_DEEPSEEK_ENDPOINT to https://us.openrouter.ai/api/v1 for US routing.
+   Both use provider.zdr=true,
    data_collection="deny" and allow_fallbacks=false on every inference request.
-   DIETER_DEEPSEEK_PROVIDER_ONLY further restricts provider slugs. A provider name
+   The ignore list always includes DeepSeek. DIETER_DEEPSEEK_PROVIDER_IGNORE adds
+   exclusions and DIETER_DEEPSEEK_PROVIDER_ONLY restricts providers (comma-separated). A provider name
    alone cannot establish the processing region. Disable alternate routes, auxiliary
    models and user-supplied provider credentials. If access, model support or routing
    cannot be established, stay idle. No global inference retry.
@@ -104,11 +107,16 @@ parallel suite. Preserve every existing high-risk review and merge gate.
 
 ### Operator notes for the offline implementation
 
+Install with opencode.exe or the npm opencode.cmd shim and Node on PATH. DIETER_OPENCODE
+can select a specific launcher. The installer reuses DieterOpenRouterKey if available.
+Check that it is the dedicated capped key. Docker is required before any build can start.
+Set routing variables in the task user's environment before starting the worker.
+
 Registration leaves the task disabled. Keep it disabled until the trial is authorized.
 The first trial supports a focused Python change with an automated test. The trusted wrapper
 sends only a reviewed public brief and the named public files. It ignores chat text and
 accepts complete replacement files only. OpenCode sees a one-use loopback URL. The wrapper
-owns the key and reconstructs the US request. The approved test image must be local,
+owns the key and reconstructs the request. The approved test image must be local,
 credential-free and contain Python and the dependencies. The test container gets a read-only
 checkout, temporary storage and no network. Git and GitHub use the task owner's existing login.
 The installed public-file checker must match main or the worker stops.
@@ -118,16 +126,17 @@ beside the installed worker. Required fields are report_id (positive integer), p
 (public text also used for the PR), files (list of paths including tests/test_*.py), model
 (full model name), policy (the exact provider object above), cap_usd (approved numeric maximum),
 approved_until (Unix seconds), test_image (local sha256 image ID), prepaid_no_refill and
-us_zdr_verified (both true). Verify account entitlement, exact endpoint eligibility, disabled
+zdr_verified (both true) for global routing. For the US endpoint use us_zdr_verified
+instead of zdr_verified. Verify account entitlement, exact endpoint eligibility, disabled
 BYOK and auto-refill independently before recording these last two facts. A model listing
 alone cannot establish them. Use a dedicated key with no reset. The worker also checks the
-regional catalog, public visibility and remaining key limit before claiming that report.
+selected catalog, public visibility and remaining key limit before claiming that report.
 A claim consumes the ticket. Check the PR and the recorded charge before another ticket.
 No ticket, no polling or inference. Never commit a ticket or credentials.
 
 ## 2. Evaluate separately (trial)
 
-Requires explicit authorization for paid work, a verified US route for the exact
+Requires explicit authorization for paid work, a verified ZDR route for the exact
 model, approved hard cap, installed CLI and prepaid key. No purchase or live probe
 is part of phase 1. If unavailable, leave the worker off. Never weaken routing.
 

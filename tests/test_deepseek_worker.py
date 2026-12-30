@@ -21,7 +21,8 @@ from scripts import deepseek_build_worker as worker
 class Offline(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("urllib.request.OpenerDirector.open", side_effect=AssertionError("network")))
-        self.enterContext(patch.dict(os.environ, {"OPENROUTER_API_KEY": "canary", "DIETER_BUILD_TOKEN": "private",
+        system = {k: os.environ[k] for k in ("SYSTEMROOT", "COMSPEC", "WINDIR", "TEMP") if k in os.environ}
+        self.enterContext(patch.dict(os.environ, {**system, "OPENROUTER_API_KEY": "canary", "DIETER_BUILD_TOKEN": "private",
                                                  "CLOUDSDK_CONFIG": "canary", "OTHER_SECRET": "canary",
                                                  "OPENCODE_CONFIG_CONTENT": "canary"}, clear=True))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -55,12 +56,87 @@ class Offline(unittest.TestCase):
               patch.object(worker, "budget", side_effect=[.49, .5]), patch.object(worker, "request") as send):
             worker.loop_once()
             api.assert_not_called()
-            (self.root / "deepseek-trial.json").write_text(json.dumps(job))
+            ticket = self.root / "deepseek-trial.json"
+            ticket.write_text(json.dumps(job))
+            worker.loop_once()  # US-only approval cannot authorize global inference.
+            send.assert_not_called()
+            job["zdr_verified"] = job.pop("us_zdr_verified")
+            ticket.write_text(json.dumps(job))
+            with patch.object(worker.shutil, "which", side_effect=lambda name: None if name == "docker.exe"
+                              else str(self.root / name)):
+                worker.loop_once()
+                api.assert_not_called()
+                send.assert_not_called()
             send.side_effect = lambda *_: io.BytesIO(json.dumps({"data": [{"id": worker.MODEL.split('/', 1)[1]}]}).encode())
             worker.loop_once()
             api.assert_not_called()
             worker.loop_once()
             self.assertEqual(api.call_args.args[1]["report_id"], 17)
+            self.assertEqual(send.call_args.args[0], worker.GLOBAL + "/models")
+            os.environ["DIETER_DEEPSEEK_ENDPOINT"] = worker.US
+            self.assertIsNone(worker.preflight(job))
+            job["us_zdr_verified"] = job.pop("zdr_verified")
+            with patch.object(worker, "budget", return_value=.5):
+                self.assertIsNotNone(worker.preflight(job))
+            self.assertEqual(send.call_args.args[0], worker.US + "/models")
+
+    def test_launcher_resolution_and_isolated_node_path(self):
+        cmd = str(self.root / "npm folder" / "opencode.cmd")
+        exe = str(self.root / "opencode.exe")
+        node = self.root / "node" / "node.exe"
+        paths = {"opencode.exe": exe, "opencode.cmd": cmd, "node.exe": str(node), cmd: cmd}
+        with patch.object(worker.shutil, "which", side_effect=paths.get):
+            self.assertEqual(worker.opencode_path(), exe)
+            os.environ["DIETER_OPENCODE"] = cmd
+            self.assertEqual(worker.opencode_path(), cmd)
+            os.environ["DIETER_OPENCODE"] = "missing"
+            self.assertIsNone(worker.opencode_path())
+            del os.environ["DIETER_OPENCODE"], paths["opencode.exe"]
+            self.assertEqual(worker.opencode_path(), cmd)
+            os.environ["PATH"] = "canary"
+            env = worker.agent_env(self.root, worker.MODEL, "loopback", cmd)
+            self.assertEqual(env["PATH"], str(node.parent))
+            self.assertNotIn("canary", str(env))
+            paths["opencode.cmd"] = "relative.cmd"
+            self.assertIsNone(worker.opencode_path())
+
+    @unittest.skipUnless(os.name == "nt", "Windows npm launcher")
+    def test_cmd_with_spaces_runs_without_credentials(self):
+        shim = self.root / "npm folder" / "opencode.cmd"
+        shim.parent.mkdir()
+        shim.write_text("@echo off\nif defined OPENROUTER_API_KEY exit /b 1\n"
+                        "if defined DIETER_BUILD_TOKEN exit /b 1\necho %1\n")
+        os.environ.update(DIETER_OPENCODE=str(shim), PATHEXT=".EXE;.CMD")
+        exe = worker.opencode_path()
+        self.assertEqual(exe, str(shim))
+        env = worker.agent_env(self.root, worker.MODEL, "loopback", exe)
+        output = worker.run([exe, "run"], self.root, time.monotonic()+10, threading.Event(), env)
+        self.assertEqual(output.strip(), "run")
+
+    def test_endpoint_and_provider_guards(self):
+        with patch.object(worker, "request") as send:
+            body = {"model": worker.MODEL.split("/", 1)[1], "messages": []}
+            for bad in ("http://openrouter.ai/api/v1", worker.US + "@example.org", "https://example.org"):
+                os.environ["DIETER_DEEPSEEK_ENDPOINT"] = bad
+                with self.assertRaises(ValueError):
+                    worker.inference(body, worker.MODEL)
+            send.assert_not_called()
+            os.environ["DIETER_DEEPSEEK_ENDPOINT"] = worker.US + "/"
+            os.environ["DIETER_DEEPSEEK_PROVIDER_IGNORE"] = "Extra, other"
+            worker.inference(body, worker.MODEL)
+            self.assertEqual(send.call_args.args[0], worker.US + "/chat/completions")
+            self.assertEqual(send.call_args.args[2]["provider"]["ignore"], ["Extra", "other", "DeepSeek"])
+            for key, bad in (("ONLY", "deepseek/foo"), ("IGNORE", "bad slug"), ("ONLY", "one,")):
+                with patch.dict(os.environ, {"DIETER_DEEPSEEK_PROVIDER_" + key: bad}):
+                    with self.assertRaises(ValueError):
+                        worker.routing(worker.MODEL)
+
+    def test_installer_uses_saved_key_before_prompt_and_warns_about_docker(self):
+        script = Path("scripts/install_deepseek_worker.ps1").read_text()
+        self.assertLess(script.index('Read("DieterOpenRouterKey")'), script.index("Read-Host"))
+        for token in ("CredReadW", "CredFree(ptr)", "opencode.exe", "opencode.cmd", "DIETER_OPENCODE",
+                      "deepseek-opencode.txt", "docker.exe -ErrorAction SilentlyContinue", "Write-Warning"):
+            self.assertIn(token, script)
 
     def test_effective_inference(self):
         os.environ["DIETER_DEEPSEEK_PROVIDER_ONLY"] = "us-one,us-two"
@@ -69,10 +145,11 @@ class Offline(unittest.TestCase):
                     "provider": {"zdr": False}, "plugins": ["web"], "models": ["fallback"]}
             worker.inference(body, worker.MODEL)
             url, headers, payload = send.call_args.args
-            self.assertEqual(url, "https://us.openrouter.ai/api/v1/chat/completions")
+            self.assertEqual(url, "https://openrouter.ai/api/v1/chat/completions")
             self.assertEqual(payload["model"], body["model"])
             self.assertEqual(payload["provider"], {"zdr": True, "allow_fallbacks": False,
-                                                   "data_collection": "deny", "only": ["us-one", "us-two"]})
+                                                   "data_collection": "deny", "ignore": ["DeepSeek"],
+                                                   "only": ["us-one", "us-two"]})
             self.assertFalse({"plugins", "models"} & payload.keys())
             with self.assertRaises(ValueError):
                 worker.inference(dict(body, model="auto"), worker.MODEL)

@@ -20,6 +20,7 @@ import urllib.request
 HOME = Path(__file__).resolve().parent
 REPO = "DrEaston/agent_assistant"
 MODEL = "openrouter/deepseek/deepseek-v4.1-flash"
+GLOBAL = "https://openrouter.ai/api/v1"
 US = "https://us.openrouter.ai/api/v1"
 KEY_URL = "https://openrouter.ai/api/v1/auth/key"
 DIETER = "https://askdieter.ai/chat/api"
@@ -78,15 +79,37 @@ def allowed_repo(repo, local_repo=""):
     return ""
 
 
+def endpoint():
+    url = os.getenv("DIETER_DEEPSEEK_ENDPOINT", GLOBAL).removesuffix("/")
+    if url not in (GLOBAL, US):
+        raise ValueError("unsupported OpenRouter endpoint")
+    return url
+
+
+def opencode_path():
+    override = os.environ.get("DIETER_OPENCODE")
+    for name in ([override] if override else ["opencode.exe", "opencode.cmd"]):
+        found = shutil.which(name)
+        if found and Path(found).is_absolute() and Path(found).suffix.lower() in (".exe", ".cmd"):
+            return str(Path(found).resolve())
+    return None
+
+
 def routing(model):
     if len(model) > 60 or not re.fullmatch(r"openrouter/(?!openrouter/)[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9._-]*", model):
         raise ValueError("explicit model required")
     policy = {"zdr": True, "data_collection": "deny", "allow_fallbacks": False}
-    slugs = os.getenv("DIETER_DEEPSEEK_PROVIDER_ONLY", "")
-    if slugs:
-        policy["only"] = [s.strip() for s in slugs.split(",")]
-        if not all(re.fullmatch(r"[a-z0-9][a-z0-9_./-]*", s) for s in policy["only"]):
-            raise ValueError("invalid provider")
+    for key in ("only", "ignore"):
+        slugs = os.getenv("DIETER_DEEPSEEK_PROVIDER_" + key.upper(), "")
+        if slugs:
+            policy[key] = [s.strip() for s in slugs.split(",")]
+            if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]*", s) for s in policy[key]):
+                raise ValueError("invalid provider")
+    ignored = policy.setdefault("ignore", [])
+    if "DeepSeek" not in ignored:
+        ignored.append("DeepSeek")
+    if any(s.split("/")[0].lower() == "deepseek" for s in policy.get("only", [])):
+        raise ValueError("first-party DeepSeek routing excluded")
     return policy
 
 
@@ -107,7 +130,7 @@ def inference(body, model):
         if not isinstance(content, str):
             raise ValueError("text only")
         messages.append({"role": msg["role"], "content": content})
-    return request(US + "/chat/completions", router_headers(),
+    return request(endpoint() + "/chat/completions", router_headers(),
                    {"model": name, "stream": True, "stream_options": {"include_usage": True},
                     "messages": messages, "provider": routing(model)})
 
@@ -158,7 +181,7 @@ def relay(model, marker):
             server.shutdown()
 
 
-def agent_env(profile, model, url):
+def agent_env(profile, model, url, exe=""):
     name = model.split("/", 1)[1]
     config = {"model": model, "small_model": model, "share": "disabled", "autoupdate": False,
               "enabled_providers": ["openrouter"], "plugin": [], "compaction": {"auto": False},
@@ -176,6 +199,11 @@ def agent_env(profile, model, url):
     env.update(OPENCODE_CONFIG=str(path), OPENCODE_DISABLE_PROJECT_CONFIG="1", OPENCODE_DISABLE_AUTOUPDATE="1",
                OPENCODE_DISABLE_DEFAULT_PLUGINS="1", OPENCODE_DISABLE_CLAUDE_CODE="1",
                OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_EXTERNAL_SKILLS="1", PATH="")
+    if exe.lower().endswith(".cmd"):
+        # npm shims invoke node by name. Never pass through the parent PATH.
+        node = shutil.which("node.exe")
+        if node and Path(node).is_absolute():
+            env["PATH"] = str(Path(node).parent)
     return env
 
 
@@ -268,22 +296,24 @@ def changes(raw, files):
 def preflight(job):
     model = os.getenv("DIETER_DEEPSEEK_MODEL", MODEL)
     policy = routing(model)
+    url = endpoint()
+    verified = job.get("us_zdr_verified" if url == US else "zdr_verified")
     repo = job.get("repo", REPO)
     floor = float(os.getenv("DIETER_DEEPSEEK_MIN_BUDGET_USD", "0.50"))
     minutes = float(os.getenv("DIETER_DEEPSEEK_MINUTES", "45"))
     if (job["model"] != model or not 0 < floor < 1e9 or not 0 < minutes <= 1440
             or not job["approved_until"] > time.time() or job["prepaid_no_refill"] is not True
-            or job["us_zdr_verified"] is not True or job["policy"] != policy
+            or verified is not True or job["policy"] != policy
             or type(job["report_id"]) is not int or job["report_id"] <= 0
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", job["test_image"])
             or not job["public_brief"].strip() or not job["files"] or allowed_repo(repo)):
         return None
     for name in job["files"]:
         safe_path(HOME, name)
-    exe = shutil.which("opencode.exe")
-    if not exe or not Path(exe).is_absolute() or not os.environ.get("DIETER_BUILD_TOKEN") or not os.environ.get("OPENROUTER_API_KEY"):
+    exe = opencode_path()
+    if not exe or not shutil.which("docker.exe") or not os.environ.get("DIETER_BUILD_TOKEN") or not os.environ.get("OPENROUTER_API_KEY"):
         return None
-    with request(US + "/models", router_headers()) as response:
+    with request(url + "/models", router_headers()) as response:
         if not any(m["id"] == model.split("/", 1)[1] for m in json.load(response)["data"]):
             return None
     run(["docker", "image", "inspect", job["test_image"]], HOME, time.monotonic() + 30, threading.Event())
@@ -359,7 +389,7 @@ def build(job, claim, ready):
             if time.time() >= job["approved_until"] or not prompt or len(prompt.encode()) > 900000:
                 raise ValueError("approval expired or input too large")
             raw = command(exe, "run", "--format", "json", "--model", model, "--title", "Public change", cwd=profile,
-                          env=agent_env(profile, model, local), prompt=prompt.encode())
+                          env=agent_env(profile, model, local, exe), prompt=prompt.encode())
         updated = changes(raw, files)
         for name, value in updated.items():
             files[name].write_text(value, encoding="utf-8", newline="\n")
