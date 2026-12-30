@@ -1,11 +1,14 @@
 """Synthetic local events only. No model, workstation inspection or live queue."""
 import hashlib
+import os
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
+from apps.issues import research_files
 from apps.issues.research_jobs import (
     MAX_FIXTURE_BYTES, Artifact, Checkout, Directive, Journal, LocalGPU, ProcessEvidence, Sample,
 )
@@ -196,6 +199,49 @@ class Lifecycle(unittest.TestCase):
         self.open()
         self.assertIsNone(self.claim())
         self.assertTrue(self.event(token, "completed", "dataset"))
+
+    def test_large_output_verified_outside_transaction_and_rechecked_on_launch(self):
+        token = self.launch(self.claim()[1])
+        self.assertTrue(self.event(token, "running"))
+        self.evidence = ProcessEvidence(token, "12:345", True)
+        data = b"x" * (MAX_FIXTURE_BYTES + 1)
+        path = self.path.parent.resolve() / research_files._filename(7, token, "dataset")
+        path.write_bytes(data)
+        if os.name != "nt":
+            # CI still exercises streaming and the journal. Only Windows can test sharing.
+            self.enterContext(patch.object(research_files, "_open_local",
+                                           lambda root, name: (root / name).open("rb")))
+        original = research_files._hash_stream
+
+        def checked(*args):
+            self.assertFalse(self.j.db.in_transaction)
+            return original(*args)
+
+        def verify():
+            return research_files.verify_output(path.parent, 7, token, "dataset",
+                                                max_bytes=len(data), timeout_seconds=10)
+
+        def supply(verified):
+            self.outputs[token] = Artifact(7, token, "12:345", "dataset", "completed", verified)
+
+        with patch.object(research_files, "_hash_stream", checked):
+            with verify() as verified:
+                supply(verified)
+                self.assertTrue(self.j.observe(7, "fixture", token, "12:345", "completed", output="dataset"))
+            self.open()
+            self.assertIsNone(self.claim())  # closed handle
+            with verify() as verified:
+                supply(verified)
+                reservation = self.claim()[1]
+            path.write_bytes(b"y" * len(data))
+            with verify() as verified:
+                supply(verified)
+                self.assertIsNone(self.launch(reservation))
+            path.write_bytes(data)
+            with verify() as verified:
+                supply(verified)
+                self.assertIsNotNone(self.launch(self.claim()[1]))
+        self.assertNotIn(str(path), str(self.j.summary(7)))
 
     def test_only_latest_verified_training_checkpoint_can_resume(self):
         self.run_stage("prepare")
