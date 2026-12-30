@@ -6,8 +6,9 @@ from .lab_recipes import RECIPES, RULES
 TRAINED = ("SUPPORT", "ConvAttn", "DenoiseUNet")
 CONTEXT = tuple(f"k{k}-default-{model}" for k in (2, 4, 8, 16) for model in TRAINED[:2])
 LOSS = {f"k2-{loss}-{model}" for loss in ("mse", "l1", "jump_l1", "anscombe_l1") for model in TRAINED}
+ABLATION = ("text_tfidf", "text_bm25_char", "trained_fast_router", "cascade_10", "cascade_20", "kiwi_only", "kiwi_topk")
 SECTIONS = {"baseline", "a", "b", "dev", "blind", "unseen", "Raw", "Mean4", "Median4",
-            *TRAINED, *CONTEXT, *LOSS}
+            *TRAINED, *CONTEXT, *LOSS, *ABLATION}
 METRICS = set("""first top3 args ask-P ask-R escalate invalid p50-ms p95-ms clarify_precision clarify_recall
     unwanted_write_rate unwanted_read_rate escalation_rate cases server_calls pair_accuracy p50_ms p95_ms
     server_p50_ms server_p95_ms mse psnr dff_snr_gain abs_peak_shift amplitude_ratio trace_correlation
@@ -18,6 +19,8 @@ METRICS = set("""first top3 args ask-P ask-R escalate invalid p50-ms p95-ms clar
 def sections(rid):
     if rid in ("ask_hybrid_sweep", "ask_qlora_sweep"):
         return ("dev", "blind", "unseen")
+    if rid == "ask_architecture_ablation":
+        return ABLATION
     if rid == "calcium_context_sweep":
         return CONTEXT
     if rid == "calcium_loss_sweep":

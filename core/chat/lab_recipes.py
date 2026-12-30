@@ -64,6 +64,11 @@ RECIPES = {
         "argv": ("{PY}", "-m", "scripts.ask_deeter_bakeoff.train_qlora_router", "--sweep",
                  "--cases", "{CASES}", "--base", "{BASE}", "--out", "{OUT}"),
     },
+    "ask_architecture_ablation": {
+        "models": ("text_tfidf", "text_bm25_char", "trained_fast_router", "cascade_10", "cascade_20"),
+        "family": "ask", "label": "Run Router Architecture Ablation", "gpu": False, "timeout": 600,
+        "argv": ("{PY}", "-m", "scripts.ask_deeter_bakeoff.router_ablation", "--out", "{OUT}"),
+    },
     "calcium_eval_calibrate": {
         "models": (), "family": "calcium", "label": "Run Evaluation Calibration", "gpu": False, "timeout": 3600,
         "argv": ("{PY}", "-m", "scripts.calcium_bakeoff.calibrate_eval", "--movie", "{P4_MOVIE}", "--out", "{OUT}"),
