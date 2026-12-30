@@ -118,10 +118,34 @@
 {% endfor %}
 </div>
 {% set card = lab.cards.get(f.id) %}
-{% if card %}<div class="card table-scroll"><div class="small muted">Latest scorecard: {{ card.label }}</div>
-<table class="data-table"><thead><tr><th>Model</th>{% for key, name in f.columns %}<th>{{ name }}</th>{% endfor %}</tr></thead><tbody>
-{% for model, metrics in card.scorecard.items() %}<tr><th scope="row">{{ model }}</th>{% for key, name in f.columns %}<td class="num">{% if key in metrics %}{{ "%.4g"|format(metrics[key]) }}{% else %}–{% endif %}</td>{% endfor %}</tr>{% endfor %}
-</tbody></table></div>
+{% if card %}
+{% set summary = f.summary %}
+<div class="card stack">
+  <div class="small muted">Latest scorecard: {{ card.label }}</div>
+  {% if summary.highlights %}
+  <div class="stat-grid">
+    {% for key, label in summary.highlights %}
+    {% set leaders = summary.winners[key] %}
+    <div class="stat post-preview">
+      <span class="small muted">{{ label }}</span>
+      <strong>{{ "%.4g"|format(summary.rows[leaders[0]][key]) }}</strong>
+      <span class="small">{{ leaders[0] }}{% if leaders|length > 1 %} + {{ leaders|length - 1 }} tied{% endif %}</span>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <div class="table-scroll">
+    <table class="data-table"><thead><tr><th>Model</th>{% for key, name in summary.columns %}<th>{{ name }}</th>{% endfor %}</tr></thead><tbody>
+    {% for model, metrics in summary.rows.items() %}
+    <tr><th scope="row">{{ model }}</th>
+      {% for key, name in summary.columns %}
+      <td class="num">{% if model in summary.winners[key] %}<span class="tag ok" title="Best {{ name }}">✓ {{ "%.4g"|format(metrics[key]) }}</span>{% elif key in metrics %}{{ "%.4g"|format(metrics[key]) }}{% else %}&ndash;{% endif %}</td>
+      {% endfor %}
+    </tr>
+    {% endfor %}
+    </tbody></table>
+  </div>
+</div>
 {% else %}{{ ui.empty("No scorecard yet. Run one below.") }}{% endif %}
 <div class="row">
 {% for rid, r in f.recipes %}

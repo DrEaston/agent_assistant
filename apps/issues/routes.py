@@ -938,9 +938,13 @@ def studio_lab(request: Request, said: str = "", problem: str = ""):
     from core.chat import routes as chat_routes
     from core.chat.lab_recipes import FAMILIES, RECIPES
 
-    families = [{**f, "recipes": [(rid, r) for rid, r in RECIPES.items() if r["family"] == f["id"]]}
+    from .lab_summary import summarize
+
+    lab = chat_routes.lab_view(_user_id())
+    families = [{**f, "recipes": [(rid, r) for rid, r in RECIPES.items() if r["family"] == f["id"]],
+                 "summary": summarize(f, lab["cards"].get(f["id"], {}).get("scorecard"))}
                 for f in FAMILIES]
-    return render("studio_lab.html", request, title="Lab", families=families, lab=chat_routes.lab_view(_user_id()),
+    return render("studio_lab.html", request, title="Lab", families=families, lab=lab,
                   said=said, problem=problem, current=LAB)
 
 

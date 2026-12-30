@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from apps.issues.lab_summary import summarize
 from core.chat import lab_recipes
 from core.chat.lab_store import LabStore, Refused, clean_scorecard
 from scripts import lab_runner
@@ -59,8 +60,46 @@ class Store(unittest.TestCase):
                                      if r["family"] == f["id"]]} for f in lab_recipes.FAMILIES]
         lab = {**self.store.model_status(1), "research": {}, "paired": True, "runs": self.store.recent(1),
                "cards": self.store.latest_cards(1)}
+        for family in families:
+            family["summary"] = summarize(family, lab["cards"].get(family["id"], {}).get("scorecard"))
         templates = ui.templates(Path(__file__).resolve().parents[1] / "apps/issues/templates")
         return templates.get_template("studio_lab.html").render(lab=lab, families=families, runner_view=True)
+
+    def test_calcium_winners_ignore_missing_and_prefer_preservation(self):
+        family = next(f for f in lab_recipes.FAMILIES if f["id"] == "calcium")
+        self.assertFalse(summarize(family, None)["highlights"])
+        summary = summarize(family, {
+            "one": dict(amplitude_ratio=.95, mse=.1, psnr=None, abs_peak_shift=2, spike_correlation=.7),
+            "two": dict(amplitude_ratio=1.3, mse=.2, psnr=20, abs_peak_shift=0, spike_correlation=.8),
+            "three": dict(amplitude_ratio=1.05, false_activity_rate=0, psnr=float("nan")),
+            "four": dict(false_activity_rate=.1),
+        })
+        self.assertEqual(summary["winners"], {
+            "amplitude_ratio": ["one", "three"], "mse": ["one"], "abs_peak_shift": ["two"],
+            "psnr": ["two"], "spike_correlation": ["two"], "false_activity_rate": ["three"],
+            "dff_snr_gain": [],
+        })
+        self.assertNotIn("psnr", summary["rows"]["one"])
+
+    def test_latest_card_shows_tradeoffs_and_marks_all_ties(self):
+        run = self.store.request_run(1, "ask_cpu_floor")
+        self.store.report(1, {"run": run, "state": "completed", "scorecard": {"baseline": {"first": .123}}})
+        self.now += 10
+        run = self.store.request_run(1, "ask_gpu_bakeoff")
+        self.store.report(1, {"run": run, "state": "completed", "scorecard": {
+            "a": {"first": .9, "p50-ms": 22, "p95-ms": 34, "invalid": 0, "escalate": .4},
+            "baseline": {"first": .7, "p50_ms": 11, "p95_ms": 33, "invalid": 0, "escalation_rate": .2},
+        }})
+        html = self.page().split("Latest scorecard:")[1].split("</table>")[0]
+        self.assertIn("Best exact", html)
+        self.assertIn("Fastest p50 (ms)", html)
+        self.assertIn("Lowest escalation", html)
+        self.assertNotIn("Best args", html)
+        self.assertNotIn("0.123", html)
+        self.assertEqual(2, html.count('title="Best Invalid"'))
+        self.assertIn("+ 1 tied", html)
+        for label, value in (("Exact", "0.9"), ("Latency ms", "11"), ("p95 ms", "33"), ("Escalation", "0.2")):
+            self.assertIn(f'title="Best {label}">✓ {value}</span>', html)
 
     def test_page_tracks_only_models_in_this_recipe_across_checkins(self):
         self.assertIn("6 need run", self.page())
