@@ -186,6 +186,7 @@ def _build_charts(family: str, comparisons: list[dict]) -> list[dict]:
         "calcium_eval_calibrate": 1,
         "ask_qlora_sweep": 4,
         "ask_hybrid_sweep": 3,
+        "ask_architecture_ablation": 3,
         "ask_gpu_bakeoff": 2,
         "ask_cpu_floor": 1,
     }
