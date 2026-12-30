@@ -648,11 +648,13 @@ body.has-dock { padding-bottom: calc(7.5rem + env(safe-area-inset-bottom, 0px));
 .accent-kitchen { --accent: #a3d065; --accent-strong: #b9df86; --accent-soft: #24311a; }
 .accent-assistant { --accent: #a5b4fc; --accent-strong: #c7d2fe; --accent-soft: #23264a; }
 .accent-trainer { --accent: #7dd3fc; --accent-strong: #bae6fd; --accent-soft: #11283a; }
+.accent-academy { --accent: #5eead4; --accent-strong: #99f6e4; --accent-soft: #123c35; }
 .accent-music { --accent: #f9a8d4; --accent-strong: #fbcfe8; --accent-soft: #3b1a2b; }
 :root[data-theme="light"] .accent-today { --accent: #c2410c; --accent-strong: #9a3412; --accent-soft: #fff1e6; }
 :root[data-theme="light"] .accent-kitchen { --accent: #3f6212; --accent-strong: #365314; --accent-soft: #eef6e0; }
 :root[data-theme="light"] .accent-assistant { --accent: #4338ca; --accent-strong: #3730a3; --accent-soft: #eef2ff; }
 :root[data-theme="light"] .accent-trainer { --accent: #0369a1; --accent-strong: #075985; --accent-soft: #e0f2fe; }
+:root[data-theme="light"] .accent-academy { --accent: #047857; --accent-strong: #065f46; --accent-soft: #ecfdf5; }
 :root[data-theme="light"] .accent-music { --accent: #be185d; --accent-strong: #9d174d; --accent-soft: #fce7f3; }
 
 /* ---------- Feature card (Thanksgiving on Today, shopping on Kitchen) ---------- */

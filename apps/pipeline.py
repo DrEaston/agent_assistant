@@ -67,6 +67,15 @@ DIETER_PIPELINES = {
         check_command="python -m unittest tests.test_app_issue_menu",
         deploy_after=True,
     ),
+    "Academy": AppPipeline(
+        area="Academy",
+        label="Academy",
+        owned_paths=(
+            "apps/academy/",
+        ),
+        check_command="python -m unittest tests.test_studio_204_academy tests.test_studio_205_academy_rewards tests.test_academy_redesign tests.test_academy_pedagogy tests.test_academy_security_campaign",
+        deploy_after=True,
+    ),
     "Assistant / Planner": AppPipeline(
         area="Assistant / Planner",
         label="Assistant / Planner",

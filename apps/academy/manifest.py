@@ -4,7 +4,7 @@ APP = {
     "body_class": "planner-shell-page", "shell_class": "app-shell-planner",
     "actions_class": "assistant-shell-actions", "chat_button_class": "app-shell-chat-button",
     "menu_summary": "Open Academy navigation", "menu_label": "Academy navigation",
-    "issue_area": "Assistant / Planner", "band_label": "Academy learning navigation",
+    "issue_area": "Academy", "band_label": "Academy learning navigation",
     "subtitle": "Build verified skills while real projects move forward.", "home_label": "Academy Home",
     "nav_items": ({"label": "Campaigns", "url": "/academy"},),
     "theme": {"header": "#083344", "color": "#164e63", "border": "#a5f3fc", "panel": "#ecfeff",

@@ -872,7 +872,7 @@ def tools():
               "what": {"type": "string", "description": "What he wants and why, as he'd say it."},
               "done_when": {"type": "string", "description": "How he'll check it works."},
               "details": {"type": "string", "description": "Optional: data, examples, inputs/outputs you need."},
-              "area": {"type": "string", "description": "Optional: Kitchen, Assistant, Trainer, Music, Logbook, "
+              "area": {"type": "string", "description": "Optional: Kitchen, Assistant, Trainer, Academy, Music, Logbook, "
                                                         "Animation, Connector, Build system, or Not sure. Build system "
                                                         "includes Studio, builds, lanes, workers, usage, and deploys."},
               "assistant": {"type": "string", "enum": list(ASSISTANTS), "description": "Who is sending: you."},
