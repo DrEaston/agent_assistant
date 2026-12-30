@@ -1,5 +1,22 @@
 # Social Studio plan
 
+## Studio #449 editorial update
+
+This revision supersedes the weekly quota, notification and queue layout below. Keep the existing private
+app and its routes. Add a named tile and app switcher link for the owner. Retire weekly alerts, including
+pending ones. Today's tile opens the app without putting any caption on the home screen.
+
+1. Select up to one story per existing slot. Use the seven completed local days for running, label the actual
+   source window separately from the weekly deduplication key, and compare like units. Keep completed Studio
+   outcomes with a reader benefit. Omit routine maintenance, restricted inputs and reused stories. Let the
+   existing caption provider abstain and avoid repeated requests for the same declined material.
+2. Show the caption and eligible attached visuals first. Fold away sources, editing, visual options, history
+   and explicit voice settings. Keep existing text, revision history and approval states. Only the owner can
+   copy an approved caption. There is no publishing integration.
+3. Exercise the date boundaries, citation mapping, privacy, retries, review actions and navigation. Check phone
+   screenshots and independently compare synthetic before/after captions for relevance, specificity, evidence,
+   voice, clarity, privacy and novelty. Another app can reuse the existing sourced claims and Media checks.
+
 Studio #237. This plan adds a private, draft-only editorial helper for a personal Instagram account. It supports a weekly habit inside Dieter; it is not a public social network, an engagement bot, or an automatic publisher.
 
 ## Product boundary

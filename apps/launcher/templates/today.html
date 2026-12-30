@@ -177,6 +177,13 @@
           <span class="small muted">Build verified skills from real projects</span>
           {% endif %}
         </a>
+        {% if social_access and not is_pilot_scope() %}
+        <a class="tile accent-today" href="/apps/social">
+          <span class="kicker">Social Studio</span>
+          <span class="tile-title">Suggested posts</span>
+          <span class="small muted">Review and edit private drafts</span>
+        </a>
+        {% endif %}
         <a class="tile accent-music" href="/apps/music/playlists">
           <span class="kicker">Music</span>
           {% if playlist_drafts %}

@@ -111,6 +111,7 @@ def render(*, user_name, now, thanksgiving=None, planned_meals=(), shopping=None
         "app": APP,
         "greeting": greeting(now),
         "first_name": (user_name or "").split(" ")[0],
+        "social_access": studio is not None,  # Only the admin receives a Studio summary, even when empty.
         "today_label": long_date(now.date() if isinstance(now, datetime) else now),
         "thanksgiving": thanksgiving,
         "planned_meals": list(planned_meals),
