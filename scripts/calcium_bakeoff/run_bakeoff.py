@@ -175,9 +175,14 @@ def fit(kind, frames, train, k, args, out, identity):
     net = {"SUPPORT": models.BlindSpot3DUNet, "ConvAttn": models.ConvAttnDenoiser,
            "DenoiseUNet": models.DenoiseUNet}[kind](k).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, args.epochs), eta_min=1e-5)
     h, w = frames[0].shape
     ps = min(args.patch, h, w)
     ps -= ps % 2
+    if ps < 2:
+        raise ValueError("Training needs at least a 2x2 patch")
+    positions = (h - ps + 1) * (w - ps + 1)
+    batch_size = min(args.batch_size, positions)
     checkpoint = out / (kind + ".pt")
     start = 0
     if args.resume and checkpoint.exists():
@@ -186,14 +191,14 @@ def fit(kind, frames, train, k, args, out, identity):
             raise ValueError("Checkpoint belongs to a different experiment")
         net.load_state_dict(saved["model"])
         opt.load_state_dict(saved["optimizer"])
+        scheduler.load_state_dict(saved["scheduler"])
         start = saved["epoch"]
         del saved
 
-    def window(frames, t, y=0, x=0, size=None):
-        idx = models.window_indices(t, k, len(frames))
-        sl = (slice(y, y + size), slice(x, x + size)) if size else (slice(None), slice(None))
-        arr = np.stack([frames[i][sl] for i in idx]).astype("float32") / scale
-        return torch.from_numpy(arr)[None, None].to(device)
+    def batch(samples):
+        arr = np.stack(samples).astype("float32", copy=False)
+        arr /= scale
+        return torch.from_numpy(arr)[:, None].to(device)
 
     for epoch in range(start, args.epochs):
         torch.manual_seed(args.seed + epoch)
@@ -201,24 +206,28 @@ def fit(kind, frames, train, k, args, out, identity):
         order = rng.permutation(train)
         total_loss = 0.0
         for t in order:
-            y, x = int(rng.integers(0, h - ps + 1)), int(rng.integers(0, w - ps + 1))
-            inp = window(frames, int(t), y, x, ps)
-            target = torch.from_numpy(frames[int(t)][y:y + ps, x:x + ps].astype("float32") / scale)[None, None].to(device)
-            prev = torch.from_numpy(frames[int(t) - 1][y:y + ps, x:x + ps].astype("float32") / scale)[None, None].to(device)
-            mask = models.spatial_blind_mask(target.shape, .05, device) if kind == "SUPPORT" else None
-            pred = net(inp if mask is None else inp * (1 - mask))
+            # The missing centre frame is the blind spot. Keep every neighbouring pixel.
+            idx = models.window_indices(int(t), k, len(frames))
+            offsets = rng.choice(positions, size=batch_size, replace=False)
+            boxes = [np.s_[y:y + ps, x:x + ps] for y, x in zip(*divmod(offsets, w - ps + 1))]
+            inp = batch([np.stack([frames[i][box] for i in idx]) for box in boxes])
+            target = batch([frames[t][box] for box in boxes])
+            prev = inp[:, :, k - 1]
+            pred = net(inp)
             objective = args.loss or ("l1" if kind == "SUPPORT" else "jump_l1")
-            loss = models.objective(objective, pred, target, prev, scale, args.temporal_weight, mask)
+            loss = models.objective(objective, pred, target, prev, scale, args.temporal_weight)
             if not torch.isfinite(loss):
                 raise ValueError("Non-finite training loss")
             opt.zero_grad()
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             opt.step()
             total_loss += loss.item()
+        scheduler.step()
         print(f"{kind} epoch {epoch + 1}/{args.epochs} loss {total_loss / len(order):.5f}", flush=True)
         tmp = checkpoint.with_suffix(".tmp")
         torch.save(dict(identity=identity, epoch=epoch+1, model=net.state_dict(),
-                        optimizer=opt.state_dict()), tmp)
+                        optimizer=opt.state_dict(), scheduler=scheduler.state_dict()), tmp)
         tmp.replace(checkpoint)
     net.eval()
 
@@ -227,7 +236,8 @@ def fit(kind, frames, train, k, args, out, identity):
         result = {}
         h, w = movie.shape[1:]
         for t in test:
-            x = window(movie, t)
+            idx = models.window_indices(t, k, len(movie))
+            x = batch([movie[idx]])
             padded = torch.nn.functional.pad(x, (0, w % 2, 0, h % 2))
             result[t] = net(padded)[0, 0, :h, :w].cpu().numpy() * scale
         return result
@@ -235,11 +245,13 @@ def fit(kind, frames, train, k, args, out, identity):
 
 
 LOSS_SWEEP = ("mse", "l1", "jump_l1", "anscombe_l1")
-LOSSES = (*LOSS_SWEEP, "anscombe_mse")
+LOSSES = (*LOSS_SWEEP, "anscombe_mse", "charbonnier_jump")
 METHODS = ("SUPPORT", "ConvAttn", "DenoiseUNet")
 
 
 def configurations(preset, k, loss):
+    if preset == "v2_bakeoff":
+        return [(2, "charbonnier_jump")]
     if preset == "context_sweep":
         return [(n, loss) for n in (2, 4, 8, 16)]
     if preset == "loss_sweep":
@@ -279,16 +291,18 @@ def main(argv=None):
     src.add_argument("--movie", help="a .npy (frames, y, x) or .tif recording")
     src.add_argument("--synthetic", action="store_true", help="use the built-in movie with known ground truth")
     p.add_argument("--device", default="cpu", choices=["cpu", "cuda"])
-    p.add_argument("--epochs", type=int, help="default 5, or 10 for support_deep_sweep")
+    p.add_argument("--epochs", type=int, help="default 5, or 10 for support_deep_sweep and v2_bakeoff")
     p.add_argument("--max-vram-gb", type=float, default=20.0, help="safety cap for GPU memory")
     p.add_argument("--window", "--context-k", type=int, default=2, help="k: neighbour frames on each side")
     p.add_argument("--patch", type=int, default=64)
+    p.add_argument("--batch-size", type=int, default=8, help="distinct patches per training frame")
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--temporal-weight", type=float, default=1.0)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default=Path.home() / "bakeoff_out")
     p.add_argument("--methods", help="comma list or empty for baselines only")
-    p.add_argument("--preset", choices=("single", "context_sweep", "loss_sweep", "support_deep_sweep"), default="single")
+    p.add_argument("--preset", choices=("single", "context_sweep", "loss_sweep", "support_deep_sweep",
+                                        "v2_bakeoff"), default="single")
     p.add_argument("--iteration", type=int)
     p.add_argument("--loss", choices=LOSSES)
     p.add_argument("--resume", action="store_true")
@@ -298,16 +312,16 @@ def main(argv=None):
     args = p.parse_args(argv)
     deep = args.preset == "support_deep_sweep"
     if args.epochs is None:
-        args.epochs = 10 if deep else 5
+        args.epochs = 10 if deep or args.preset == "v2_bakeoff" else 5
     configs = configurations(args.preset, args.window, args.loss)
     if args.iteration is not None and (len(configs) == 1 or not 1 <= args.iteration <= len(configs)):
         p.error("--iteration must select an existing sweep configuration")
     if args.device == "cuda" and not (models.TORCH_AVAILABLE and models.torch.cuda.is_available()):
         p.error("--device cuda needs a CUDA build of PyTorch")
-    if (min(args.window, args.epochs) < 1 or args.patch < 2 or not 0 < args.max_vram_gb <= 20
+    if (min(args.window, args.epochs, args.batch_size) < 1 or args.patch < 2 or not 0 < args.max_vram_gb <= 20
             or not 0 <= args.alpha <= 1):
-        p.error("Check window, epochs, patch, VRAM (up to 20 GiB) and alpha (0 to 1)")
-    wanted = METHODS if args.preset == "loss_sweep" else METHODS[:2]
+        p.error("Check window, epochs, batch size, patch, VRAM (up to 20 GiB) and alpha (0 to 1)")
+    wanted = METHODS if args.preset in ("loss_sweep", "v2_bakeoff") else METHODS[:2]
     if deep:
         wanted = ("SUPPORT",)
         if args.methods not in (None, "SUPPORT"):
@@ -356,7 +370,8 @@ def main(argv=None):
         label = f"k{k}-{loss or 'default'}"
         folder = out if len(configs) == 1 else out / label
         folder.mkdir(exist_ok=True)
-        identity = fingerprint([source, k, gap, loss, args.seed, args.lr, args.patch, args.temporal_weight])
+        identity = fingerprint([source, k, gap, loss, args.seed, args.lr, args.patch, args.temporal_weight,
+                                args.batch_size, args.epochs])
         nets = {name: fit(name, frames, train, k, args, folder, identity) for name in wanted}
         cards = [evaluate(frames, test, nets, rois, truth, folder, args)]
         for i, other in enumerate(extra, 1):

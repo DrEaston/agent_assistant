@@ -1,4 +1,4 @@
-"""CPU-only checks for the calcium bake-off: stdlib, no torch, no GPU."""
+"""CPU checks for the calcium bake-off, including optional PyTorch regressions."""
 import csv
 import json
 import importlib.util
@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/calcium_bakeoff"))
@@ -91,6 +92,46 @@ class Windows(unittest.TestCase):
 
 @unittest.skipUnless(models.TORCH_AVAILABLE, "needs torch")
 class TorchModels(unittest.TestCase):
+    def test_residuals_start_at_neighbour_mean(self):
+        import torch
+        x = torch.rand(2, 1, 4, 8, 8)
+        for net in (models.BlindSpot3DUNet(2, 4), models.ConvAttnDenoiser(2, 4, 2)):
+            torch.testing.assert_close(net(x), x.mean(2))
+
+    def test_charbonnier_jump_is_smooth_and_weights_are_detached(self):
+        import torch
+        pred = torch.tensor([0., 0., 1.], requires_grad=True)
+        target = torch.tensor([1., 1., 1.])
+        prev = torch.tensor([1., 0., 1.], requires_grad=True)
+        loss = models.objective("charbonnier_jump", pred, target, prev, 1., 1.)
+        self.assertAlmostEqual(loss.item(), (5 * math.sqrt(1 + 1e-6) + .001) / 3, places=6)
+        loss.backward()
+        self.assertIsNone(prev.grad)
+        self.assertEqual(pred.grad[2].item(), 0.)
+        self.assertAlmostEqual(pred.grad[1].item(), 4 * pred.grad[0].item())
+
+    def test_support_trains_on_intact_neighbours_and_preserves_wave_amplitude(self):
+        import numpy as np
+        import torch
+        torch.set_num_threads(1)
+        data = synthetic.make_movie(frames=80, size=16, cells=2, silent=1, wave_every=20, seed=3)
+        frames = np.asarray(data["raw"], dtype="float32")
+        train, test = run_bakeoff.split_blocks(len(frames), 2)
+        args = SimpleNamespace(device="cpu", seed=0, epochs=2, lr=.001, patch=8, batch_size=8,
+                               resume=False, loss="charbonnier_jump", temporal_weight=1.)
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                run_bakeoff.models, "spatial_blind_mask", side_effect=AssertionError("masked neighbours")):
+            predict = run_bakeoff.fit("SUPPORT", frames, train, 2, args, Path(folder), "synthetic")
+            saved = torch.load(Path(folder) / "SUPPORT.pt", map_location="cpu", weights_only=True)
+            self.assertAlmostEqual(saved["optimizer"]["param_groups"][0]["lr"], 1e-5)
+            preds = predict(frames, test)
+            altered = frames.copy()
+            altered[test[0]] = 1e6
+            np.testing.assert_array_equal(preds[test[0]], predict(altered, test[:1])[test[0]])
+        card = run_bakeoff.build_exports(frames, {"SUPPORT": preds}, test, data["rois"], data["clean"])[3]
+        self.assertTrue(.5 < card["SUPPORT"]["amplitude_ratio"] < 1.5, card)
+        self.assertGreater(card["SUPPORT"]["trace_correlation"], .5)
+
     def test_blend_balances_masked_gradients(self):
         import torch
         x = torch.tensor([.4, .9, -.1, 100.], requires_grad=True)
@@ -177,6 +218,17 @@ class Calibration(unittest.TestCase):
 
 
 class EndToEnd(unittest.TestCase):
+    def test_v2_bakeoff_preset(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(run_bakeoff.models, "TORCH_AVAILABLE", True), \
+                patch.object(run_bakeoff, "load_movie", return_value=range(100)), \
+                patch.object(run_bakeoff, "tile_rois"), patch.object(run_bakeoff, "fit") as fit, \
+                patch.object(run_bakeoff, "evaluate"):
+            run_bakeoff.main(["--movie", __file__, "--out", tmp, "--preset", "v2_bakeoff"])
+            self.assertEqual([c.args[0] for c in fit.call_args_list], ["SUPPORT", "ConvAttn", "DenoiseUNet"])
+            for call in fit.call_args_list:
+                k, args = call.args[3:5]
+                self.assertEqual((k, args.loss, args.epochs, args.batch_size), (2, "charbonnier_jump", 10, 8))
+
     def test_support_deep_sweep(self):
         runs = []
 

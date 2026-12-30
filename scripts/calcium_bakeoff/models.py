@@ -57,6 +57,11 @@ def _combine(stack, how):
 
 
 if TORCH_AVAILABLE:
+    def _zero_residual(head):
+        """Start at the neighbour mean, before learning any correction."""
+        nn.init.zeros_(head.weight)
+        nn.init.zeros_(head.bias)
+
     def _block3d(i, o):
         return nn.Sequential(nn.Conv3d(i, o, 3, padding=1), nn.GELU(), nn.Conv3d(o, o, 3, padding=1), nn.GELU())
 
@@ -75,6 +80,7 @@ if TORCH_AVAILABLE:
             self.up = nn.Upsample(scale_factor=(1, 2, 2), mode="trilinear", align_corners=False)
             self.dec = _block3d(base * 3, base)
             self.collapse = nn.Conv3d(base, 1, (2 * k, 1, 1))
+            _zero_residual(self.collapse)
 
         def forward(self, window):
             if window.shape[2] != 2 * self.k:
@@ -82,7 +88,7 @@ if TORCH_AVAILABLE:
             e1 = self.enc1(window)
             e2 = self.enc2(self.pool(e1))
             d = self.dec(torch.cat([e1, self.up(e2)], dim=1))
-            return self.collapse(d).squeeze(2)
+            return window.mean(2) + self.collapse(d).squeeze(2)
 
     def spatial_blind_mask(shape, fraction=0.05, device="cpu", generator=None):
         """1 where a pixel is hidden from the input and scored in the loss (Noise2Self style)."""
@@ -102,6 +108,7 @@ if TORCH_AVAILABLE:
             self.dec = nn.Sequential(nn.Upsample(scale_factor=2, mode="bilinear", align_corners=False),
                                      nn.Conv2d(base * 2, base, 3, padding=1), nn.GELU(),
                                      nn.Conv2d(base, 1, 3, padding=1))
+            _zero_residual(self.dec[-1])
 
         def forward(self, window):
             b, _, t, h, w = window.shape
@@ -112,7 +119,11 @@ if TORCH_AVAILABLE:
             f = f.reshape(b, t, c, hh * ww).permute(0, 3, 1, 2).reshape(b * hh * ww, t, c) + self.pos
             f = self.norm(f + self.attn(f, f, f, need_weights=False)[0]).mean(dim=1)
             f = f.reshape(b, hh, ww, c).permute(0, 3, 1, 2)
-            return self.dec(f)
+            return window.mean(2) + self.dec(f)
+
+    def _jump_weights(target, prev, weight):
+        change = (target - prev).abs().detach()
+        return 1.0 + weight * change / change.mean().clamp_min(1e-6)
 
     def hybrid_loss(pred, target, prev, weight=1.0, mask=None):
         """L1 plus a temporal-change term so fast population waves are not smoothed away.
@@ -120,10 +131,7 @@ if TORCH_AVAILABLE:
         Pixels whose true value jumped from the previous frame count more (weight is detached),
         so a model that blurs a sudden wave pays more than one that blurs a quiet stretch.
         """
-        change = (target - prev).abs().detach()
-        scale = change.mean().clamp(min=1e-6)
-        w = 1.0 + weight * change / scale
-        err = (pred - target).abs() * w
+        err = (pred - target).abs() * _jump_weights(target, prev, weight)
         if mask is not None:
             return (err * mask).sum() / mask.sum().clamp(min=1)
         return err.mean()
@@ -170,6 +178,8 @@ if TORCH_AVAILABLE:
                     a_scale = average(slope.square()).clamp_min(1e-12).sqrt()
                     m_scale = 2 * average(mse).clamp_min(1e-12).sqrt()
                 err = .5 * (err / a_scale + mse / m_scale)
+        elif name == "charbonnier_jump":
+            err = ((pred - target).square() + 1e-3 ** 2).sqrt() * _jump_weights(target, prev, weight)
         elif name == "mse":
             err = (pred - target).square()
         elif name == "l1":
