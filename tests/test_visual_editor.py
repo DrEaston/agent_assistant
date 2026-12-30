@@ -65,16 +65,17 @@ class CleanTests(unittest.TestCase):
                 page_layouts.clean(bad)
 
 
-class ApiTests(unittest.TestCase):
+class _EditorTestCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.db = Database(str(Path(self.tmp.name) / "t.db"))
-        self.client = _app(self.db)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db = Database(str(Path(tmp.name) / "t.db"))
+        self.addCleanup(db.connect().close)
+        self.client = _app(db)
         self.admin = {"x-test-role": "admin"}
 
-    def tearDown(self):
-        self.tmp.cleanup()
 
+class ApiTests(_EditorTestCase):
     def test_only_admin_can_use_the_layout_api(self):
         url = "/api/admin/page-layouts/deeter_home"
         for headers in ({}, {"x-test-role": "member"}):
@@ -102,15 +103,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/admin/page-layouts/Bad-Key", headers=self.admin).status_code, 404)
 
 
-class HomepageTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.client = _app(Database(str(Path(self.tmp.name) / "t.db")))
-        self.admin = {"x-test-role": "admin"}
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
+class HomepageTests(_EditorTestCase):
     def test_site_is_admin_only_and_has_edit_mode(self):
         self.assertEqual(self.client.get("/site").status_code, 404)
         self.assertEqual(self.client.get("/site", headers={"x-test-role": "member"}).status_code, 404)

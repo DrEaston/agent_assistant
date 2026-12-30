@@ -95,6 +95,7 @@ class DesktopLanesTabTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         db = Database(db_path=str(Path(tmp.name) / "test.db"))
+        self.addCleanup(db.connect().close)
         db.init()
         db.create_user("curtis@example.com", "Curtis", "pw", role="admin")
 
