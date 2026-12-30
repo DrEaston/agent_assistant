@@ -3,14 +3,34 @@
 from core.connector.tools import Tool, ToolError, ToolSet, site_url, whole_number
 from database import get_current_user_id
 
+from . import classes as academy_classes
 from .store import AcademyStore
 
 
-_state = {"db": None, "research": None}
+_state = {"db": None, "research": None, "report_filer": None}
+
+FEEDBACK_CATEGORIES = ("clarity", "challenge", "assignment", "examples", "hints", "rubric", "accuracy", "pacing", "other")
+REPORT_PRIORITIES = ("low", "normal", "high")
+
+CHAT_SAFE_TOOLS = frozenset({
+    "academy_campaign_read",
+    "academy_lesson_read",
+    "academy_evidence_read",
+    "academy_reward_events_read",
+    "academy_report_lesson_improvement",
+})
+
+CHAT_NOTES = """Academy (lessons, class assignment mockups, and reviews on /academy*):
+- Before discussing a question or recording feedback, call academy_lesson_read with the current page's campaign_id + skill_id
+  (or class_slug + assignment_slug on /academy/classes/... pages). On a review page, call academy_evidence_read too.
+- Help talk through confusing wording, concepts, examples, or assignment rubrics. Never award mastery, change XP, or invent grades.
+- Whenever the user tells you how a lesson, assignment, question, hint, example, or rubric needs to improve, call
+  academy_report_lesson_improvement to turn their input directly into an executable Studio report (with a short summary, clear
+  what-to-change description, and concrete done_when verification criteria). Reply concisely with the created Studio report # and link."""
 
 
-def configure(database, research_records=None):
-    _state.update(db=database, research=research_records)
+def configure(database, research_records=None, report_filer=None):
+    _state.update(db=database, research=research_records, report_filer=report_filer)
 
 
 def _store():
@@ -148,6 +168,236 @@ def read_rewards(args):
     return {"campaign_id": campaign["id"], "rewards": _store().reward_events(campaign["id"], after_id)}
 
 
+def _strip_private_rubric(structured):
+    if not isinstance(structured, dict):
+        return {}
+    cleaned = dict(structured)
+    if isinstance(cleaned.get("rubric"), dict):
+        rubric = dict(cleaned["rubric"])
+        rubric.pop("model_answer", None)
+        cleaned["rubric"] = rubric
+    return cleaned
+
+
+def read_lesson(args):
+    """Read either an owned live campaign chapter or a mocked-up class assignment safely for chat."""
+    uid = get_current_user_id()
+    class_slug = str(args.get("class_slug") or "").strip()
+    assignment_slug = str(args.get("assignment_slug") or "").strip()
+    if class_slug:
+        course, assignment, prev_item, next_item = academy_classes.get_assignment(class_slug, assignment_slug)
+        if not course or not assignment:
+            raise ToolError("That Academy class assignment wasn't found.")
+        reports = _store().lesson_feedback_for(uid, class_slug=class_slug, assignment_slug=assignment_slug)
+        return {
+            "kind": "assignment",
+            "class": {"slug": course["slug"], "title": course["title"], "track": course["track"], "status": course["status"]},
+            "assignment": assignment,
+            "previous": prev_item["slug"] if prev_item else "",
+            "next": next_item["slug"] if next_item else "",
+            "lesson_reports": reports,
+            "page": site_url(f"/academy/classes/{course['slug']}/assignment/{assignment['slug']}"),
+        }
+    campaign = _campaign(args.get("campaign_id"))
+    skill_id = whole_number(args.get("skill_id"), "skill_id")
+    skill = next((s for s in campaign["skills"] if s["id"] == skill_id), None)
+    if not skill:
+        raise ToolError("That chapter wasn't found in this campaign.")
+    quest = dict(skill["quest"]) if skill.get("quest") else None
+    structured = {}
+    if quest:
+        structured = _strip_private_rubric(AcademyStore.load_json(quest.get("structured_json"), {}))
+        quest.pop("structured_json", None)
+    reports = _store().lesson_feedback_for(uid, campaign_id=campaign["id"], skill_id=skill_id)
+    return {
+        "kind": "chapter",
+        "campaign": {"id": campaign["id"], "title": campaign["title"], "depth": campaign.get("depth", "working")},
+        "skill": {
+            "id": skill["id"], "skill_key": skill["skill_key"], "title": skill["title"], "goal": skill["goal"],
+            "mastery": skill["mastery"], "target_mastery": skill["target_mastery"],
+            "available": skill["available"], "prerequisites": skill["prerequisites"],
+        },
+        "quest": quest,
+        "structured": structured,
+        "lesson_reports": reports,
+        "page": site_url(f"/academy/{campaign['id']}/chapter/{skill['id']}"),
+    }
+
+
+def read_evidence(args):
+    """Read one owned learner evidence submission and its chapter context."""
+    campaign = _campaign(args.get("campaign_id"))
+    evidence_id = whole_number(args.get("evidence_id"), "evidence_id")
+    evidence = _store().evidence_for(get_current_user_id(), campaign["id"], evidence_id)
+    if not evidence:
+        raise ToolError("That Academy evidence record wasn't found.")
+    skill = next((s for s in campaign["skills"] if s["id"] == evidence["skill_id"]), None)
+    return {
+        "campaign_id": campaign["id"],
+        "campaign_title": campaign["title"],
+        "skill": {"id": skill["id"], "title": skill["title"], "goal": skill["goal"]} if skill else None,
+        "evidence": evidence,
+        "page": site_url(f"/academy/{campaign['id']}/review/{evidence_id}"),
+    }
+
+
+def report_lesson_improvement(args):
+    """Turn learner input from Academy lesson chat into an executable Studio report linked to the lesson."""
+    uid = get_current_user_id()
+    summary = " ".join(str(args.get("summary") or "").split())[:120]
+    what = str(args.get("what") or "").strip()[:4000]
+    if not summary:
+        raise ToolError("Give a short summary of the lesson improvement.")
+    if not what:
+        raise ToolError("Describe what needs to improve in the lesson.")
+    category = str(args.get("category") or "other").strip().lower()
+    if category not in FEEDBACK_CATEGORIES:
+        category = "other"
+    priority = str(args.get("priority") or "normal").strip().lower()
+    if priority not in REPORT_PRIORITIES:
+        raise ToolError(f"priority is one of: {', '.join(REPORT_PRIORITIES)}.")
+
+    class_slug = str(args.get("class_slug") or "").strip()
+    assignment_slug = str(args.get("assignment_slug") or "").strip()
+    campaign_id = None
+    skill_id = None
+    evidence_id = None
+    target_kind = "chapter"
+
+    if class_slug:
+        target_kind = "assignment"
+        course, assignment, _, _ = academy_classes.get_assignment(class_slug, assignment_slug)
+        if not course or not assignment:
+            raise ToolError("That Academy class assignment wasn't found.")
+        page_url = f"/academy/classes/{course['slug']}/assignment/{assignment['slug']}"
+        target_label = f"{course['title']} — Assignment {assignment['number']}: {assignment['title']}"
+        done_when = str(args.get("done_when") or "").strip()[:2000] or (
+            f"1) Update assignment `{assignment['slug']}` in `apps/academy/content/classes_catalog.json` to address: "
+            f"{summary}. 2) Verify `{page_url}` renders the improved brief/deliverable/rubric cleanly and Academy + "
+            f"design/public checks pass."
+        )
+        details = "\n".join([
+            f"- Source: Academy in-lesson chat (`{page_url}`)",
+            f"- Target: Class mockup `{course['slug']}` ({course['title']}), Assignment #{assignment['number']} `{assignment['slug']}` ({assignment['title']})",
+            f"- Category: `{category}`",
+            f"- File to edit: `apps/academy/content/classes_catalog.json` (and `apps/academy/templates/academy_assignment.html` if UI changes are requested)",
+            f"- Current objective: {assignment.get('objective', '')}",
+            f"- Current deliverable: {assignment.get('deliverable', '')}",
+            "- Current rubric criteria:",
+            *[f"  - {item}" for item in (assignment.get("rubric") or [])],
+            "- Verification: run `python -m unittest tests.test_academy_classes_and_chat tests.test_academy_redesign tests.test_design_rules` and `python scripts/check_public_files.py`.",
+        ])
+    else:
+        campaign = _campaign(args.get("campaign_id"))
+        campaign_id = campaign["id"]
+        skill_id = whole_number(args.get("skill_id"), "skill_id")
+        skill = next((s for s in campaign["skills"] if s["id"] == skill_id), None)
+        if not skill:
+            raise ToolError("That chapter wasn't found in this campaign.")
+        if args.get("evidence_id") is not None:
+            evidence_id = whole_number(args.get("evidence_id"), "evidence_id")
+            ev = _store().evidence_for(uid, campaign_id, evidence_id)
+            if not ev or ev["skill_id"] != skill_id:
+                raise ToolError("That evidence record doesn't belong to this chapter.")
+        page_url = (f"/academy/{campaign_id}/review/{evidence_id}" if evidence_id
+                    else f"/academy/{campaign_id}/chapter/{skill_id}")
+        target_label = f"{campaign['title']} — {skill['title']}"
+        quest = skill.get("quest") or {}
+        done_when = str(args.get("done_when") or "").strip()[:2000] or (
+            f"1) Update chapter `{skill['skill_key']}` (`{skill['title']}`) in campaign #{campaign_id} to address: "
+            f"{summary} (via revised content + independent review boundary). 2) Verify `{page_url}` reflects the "
+            f"improvement and Academy + pedagogy/design tests pass."
+        )
+        details = "\n".join([
+            f"- Source: Academy in-lesson chat (`{page_url}`)",
+            f"- Target: Campaign #{campaign_id} ({campaign['title']}), Skill #{skill_id} (`{skill['skill_key']}`: {skill['title']})",
+            f"- Quest revision: id={quest.get('id') or 'none'}, finding={quest.get('finding_id') or 'none'} v{quest.get('finding_version') or 'none'}",
+            f"- Related evidence: #{evidence_id}" if evidence_id else "- Related evidence: none",
+            f"- Category: `{category}`",
+            f"- Current goal: {skill.get('goal', '')}",
+            f"- Current challenge: {(quest.get('challenge') or '')[:500]}",
+            "- Implementation notes: update the chapter's source content (e.g. `apps/academy/content/`) and/or lesson presentation templates while preserving Academy's independent-review and mastery boundaries.",
+            "- Verification: run `python -m unittest tests.test_academy_redesign tests.test_academy_pedagogy tests.test_academy_security_campaign tests.test_design_rules` and `python scripts/check_public_files.py`.",
+        ])
+
+    title = f"[Academy] {target_label[:60]}: {summary}"[:120]
+    raw_feedback = "\n".join([
+        "Filed from Academy in-lesson chat for Curtis.",
+        "",
+        "## What he wants",
+        what,
+        "",
+        "## How he'll know it works",
+        done_when,
+        "",
+        "## Details (data, examples, constraints)",
+        details,
+    ])
+
+    db = _state["db"]
+    user = db.get_user_by_id(uid)
+    reporter = (dict(user).get("display_name") or dict(user).get("name") or "Curtis") if user else "Curtis"
+
+    def create_report():
+        return db.add_app_feedback_report(
+            title=title,
+            area="Academy",
+            page_url=page_url[:300],
+            page_title=f"Academy: {target_label[:80]}",
+            reporter_name=f"Academy Chat (for {reporter})",
+            reporter_email="",
+            raw_feedback=raw_feedback,
+        )
+
+    filer = _state.get("report_filer")
+    if filer is not None:
+        try:
+            result = filer(
+                db=db,
+                title=title,
+                detail=raw_feedback,
+                area="Academy",
+                source="academy_chat",
+                priority=priority,
+                create=create_report,
+                add_to=args.get("add_to"),
+                new_anyway=args.get("new_anyway") or "",
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+    else:
+        rid = create_report()
+        result = {"created": True, "report_id": rid, "matches": [], "after": [], "message": "Sent to Dieter Studio."}
+
+    report_id = result.get("report_id") or result.get("merged_into")
+
+    feedback = None
+    if report_id is not None:
+        feedback = _store().record_lesson_feedback(
+            uid,
+            target_kind=target_kind,
+            campaign_id=campaign_id,
+            skill_id=skill_id,
+            evidence_id=evidence_id,
+            class_slug=class_slug,
+            assignment_slug=assignment_slug,
+            category=category,
+            summary=summary,
+            what=what,
+            done_when=done_when,
+            report_id=report_id,
+        )
+
+    response = dict(result)
+    if report_id is not None:
+        response["report_id"] = report_id
+        response["url"] = site_url(f"/apps/issues/{report_id}")
+    if feedback is not None:
+        response["feedback_id"] = feedback["id"]
+    response["target"] = target_label
+    return response
+
+
 STRUCTURED_HELP = (
     "Sort the topic into six evidence-based slots (docs/academy_pedagogy_guide.md); shown only after independent review. "
     "epitome {model: one-sentence mental model, stakes: what goes wrong, link: tie to the prior chapter}; "
@@ -172,6 +422,38 @@ def tools():
         Tool("academy_campaign_read", "Read an Academy campaign",
              "Read its prerequisite skills, accepted quests, mastery, XP and learner/agent boundary.",
              read_campaign, {"campaign_id": campaign_id}, ("campaign_id",), read_only=True),
+        Tool("academy_lesson_read", "Read an Academy chapter or class assignment",
+             "Read the current user's accepted chapter (campaign_id + skill_id) or a mocked-up class assignment "
+             "(class_slug + assignment_slug), including any lesson improvement reports already filed.",
+             read_lesson, {
+                 "campaign_id": campaign_id,
+                 "skill_id": {"type": "integer", "description": "Chapter/skill ID from the page URL."},
+                 "class_slug": {"type": "string", "description": "Mocked-up class slug from /academy/classes/<slug>."},
+                 "assignment_slug": {"type": "string", "description": "Assignment slug from /assignment/<slug>."},
+             }, (), read_only=True),
+        Tool("academy_evidence_read", "Read an Academy evidence submission",
+             "Read one owned learner evidence submission and its chapter context on a review page.",
+             read_evidence, {
+                 "campaign_id": campaign_id,
+                 "evidence_id": {"type": "integer", "description": "Evidence ID from the review page URL."},
+             }, ("campaign_id", "evidence_id"), read_only=True),
+        Tool("academy_report_lesson_improvement", "Turn lesson feedback into an executable Studio report",
+             "File an executable Studio report in the Academy area from the learner's input on how a chapter or "
+             "class assignment needs to improve. Links the Studio report back to the lesson page. Cannot award mastery.",
+             report_lesson_improvement, {
+                 "campaign_id": campaign_id,
+                 "skill_id": {"type": "integer", "description": "For live campaign chapters."},
+                 "evidence_id": {"type": "integer", "description": "Optional evidence ID when filing from a review page."},
+                 "class_slug": {"type": "string", "description": "For class assignment mockups."},
+                 "assignment_slug": {"type": "string", "description": "For class assignment mockups."},
+                 "summary": {"type": "string", "description": "Short crisp title for the improvement."},
+                 "what": {"type": "string", "description": "Exactly what the learner wants changed in the lesson/assignment."},
+                 "done_when": {"type": "string", "description": "Concrete verification checks proving the improvement is done."},
+                 "category": {"type": "string", "enum": list(FEEDBACK_CATEGORIES)},
+                 "priority": {"type": "string", "enum": list(REPORT_PRIORITIES)},
+                 "add_to": {"type": "integer", "description": "Optional duplicate candidate Studio report ID to append to."},
+                 "new_anyway": {"type": "string", "description": "Optional one-line reason if distinct from a matching report."},
+             }, ("summary", "what")),
         Tool("academy_quest_review_queue", "Read proposed Academy quests",
              "Read the complete proposed lessons, challenges, simulation alternatives and sources before independent technical and safety review.",
              read_review_queue, {"campaign_id": campaign_id}, ("campaign_id",), read_only=True),

@@ -15,6 +15,7 @@
     {% elif card.resume %}<a class="button" href="/academy/{{ campaign.id }}/chapter/{{ card.resume.id }}">{{ "Resume" if card.resume.skill.mastery or card.resume.skill.pending else "Start" }}: {{ card.resume.title }}</a>
     {% else %}<span class="tag">Nothing available yet</span>{% endif %}
     {% for sid, eid in card.pending %}<a class="button quiet" href="/academy/{{ campaign.id }}/review/{{ eid }}">View pending review</a>{% endfor %}
+    <button type="button" class="quiet" data-open-ask data-ask-prompt="Here is how this Academy campaign should improve: ">Suggest a lesson improvement</button>
   </div>
   <form class="row" method="post" action="/academy/{{ campaign.id }}/depth"><label for="academy-depth">Depth</label><select id="academy-depth" name="depth">{% for d in ("survey", "working", "deep") %}<option value="{{ d }}"{% if campaign.depth == d %} selected{% endif %}>{{ d }}</option>{% endfor %}</select><button>Save</button></form>
 </section>
