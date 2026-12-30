@@ -241,7 +241,7 @@ try {
 }
 Start-ScheduledTask -InputObject $task
 if ($OnlyIfChanged -and (Test-Path -LiteralPath $pending)) {
-    Remove-Item -LiteralPath $pending
+    [IO.File]::Delete($pending)
 }
 Write-Host "Updated $($modules.Count) Lab modules and started $TaskName."
 } finally {
