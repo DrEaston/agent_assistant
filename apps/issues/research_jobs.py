@@ -8,6 +8,8 @@ import sqlite3
 import time
 from dataclasses import asdict, dataclass
 
+from .research_files import LockedOutput
+
 STAGES = (("prepare", "cpu", "synthetic", "dataset"),
           ("train", "gpu", "dataset", "checkpoint"),
           ("evaluate", "cpu", "checkpoint", "metrics"))
@@ -119,7 +121,7 @@ class Artifact:
     process: str
     kind: str
     outcome: str
-    content: bytes
+    content: bytes | LockedOutput
 
 
 class Journal:
@@ -192,6 +194,9 @@ class Journal:
                 or artifact.build != build or artifact.attempt != attempt
                 or artifact.process != process or artifact.kind != kind or artifact.outcome != outcome):
             raise ValueError("Unverified fixture output")
+        if type(artifact.content) is LockedOutput:
+            # The companion must finish streaming before entering the transaction.
+            return artifact.content.digest_for(build, attempt, kind)
         return _digest(artifact.content)
 
     def _matches_output(self, build, stage, resume=""):

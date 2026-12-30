@@ -142,3 +142,23 @@ use, the companion still needs to verify an allowlisted checkout, confine
 files to approved locations, and keep verified inputs immutable through
 launch. Large artifacts require bounded verification outside the journal
 lock. The approval, device, GPU and recovery requirements above still apply.
+
+### Integration checkpoint for local output verification
+
+The Windows companion can use verify_output with a trusted, canonical
+private directory and explicit byte and time limits. The only filename is
+derived locally from the build, attempt and fixed output kind. The verifier
+checks a single regular file, denies writers and deletion, and streams its
+digest in chunks of at most one MiB. The deadline is checked between reads.
+It cannot interrupt an individual stalled operating system read.
+
+Open the context **before** entering the journal transaction. Supply its
+result as the content of an independently verified local artifact and keep
+the handle open through handoff. Never reopen a path to pass to a child.
+Closing the handle invalidates the result. After restart, reopen and verify
+against the saved digest and producer. No file, handle or path goes to Studio.
+
+This adapter is tested with temporary files only. Live use still requires
+an approved directory and budgets, trusted exit and producer evidence,
+verified checkout, authenticated clearance, an immutable handoff to the
+fixed recipe and the separate GPU coverage check. No dispatcher is attached.
