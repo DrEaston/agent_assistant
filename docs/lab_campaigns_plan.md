@@ -31,7 +31,8 @@ On Bertha, from a clean checkout of main as the companion user, preview with
 and omit `-WhatIf` to sync.
 The script fast-forwards main (`-NoPull` uses the local commit), backs up
 `lab-v2` and `p24.py` together under `backup-before-sync-*` without duplicating
-credentials, and updates only recipes, scoring and bake-off modules. It hashes
+credentials, and updates recipes, scoring, bake-off modules and the read-only
+hardware probe in `lab-v2/scripts`. The local GPU gate stays untouched. It hashes
 all installed Lab Python files for `manifest.json` and the single `PINNED`
 dictionary in `p24.py` before restarting P24. Wait for Lab to
 finish first. Using `-Force` bypasses the job checks and can interrupt a run.
