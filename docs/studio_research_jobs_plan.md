@@ -177,3 +177,21 @@ Never look up a replacement or retry an uncertain start.
 The simulation uses disposable files. A real process still needs a private
 handoff and trusted exit evidence. No process is started here. The live
 authorization, checkout, resource checks and rollout gates still apply.
+
+### Integration checkpoint for stopping a simulated job
+
+Before launch, cancel the reservation. After launch, a trusted local request
+names the build and exact attempt. The journal remembers the request across
+restarts, even before the first process update. Stopping remains possible
+after launch approval is revoked. The original owner and device must still
+match. The summary reports “cancellation requested” while the lane is held.
+
+If the stop wins the transaction, a later verified output is recorded but
+cannot start another stage or resume training. If the stage finishes first,
+a late stop for that attempt cannot affect the next one. A missing process
+or an exit without a verified outcome still holds the lane.
+
+The simulated target requires fresh proof of a live process with the same
+launch token, PID and creation time. No process is signalled. A live adapter
+must bind the authenticated request to the attempt and verify ownership on
+the same process handle it uses to stop the job. Never act on a saved PID.
