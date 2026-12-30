@@ -246,10 +246,13 @@ class Repos:
         token_id = (user or {}).get("device_token_id")
         if not token_id:
             return
-        self._conn().execute(
-            "INSERT INTO assistant_device_tool_calls (token_id,user_id,tool_name,called_at,ok) VALUES (?,?,?,?,?)",
-            (int(token_id), int(user["id"]), _text(tool_name, 100), time.time(), 1 if ok else 0))
-        self.db._commit()
+        # Worker threads share one SQLite connection. Locking only the commit
+        # lets another audit insert run while this transaction is closing.
+        with self.db._write_lock:
+            self._conn().execute(
+                "INSERT INTO assistant_device_tool_calls (token_id,user_id,tool_name,called_at,ok) VALUES (?,?,?,?,?)",
+                (int(token_id), int(user["id"]), _text(tool_name, 100), time.time(), 1 if ok else 0))
+            self.db._commit()
 
     def authorize_request(self, token, purpose, now=None, minimum_interval=2):
         """Authenticate and rate-limit a device token for a small machine endpoint."""
