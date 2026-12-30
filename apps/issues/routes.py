@@ -910,6 +910,16 @@ def studio_now(request: Request):
 
 
 LAB = "/lab"
+BERTHA = BASE + "/bertha"
+
+
+@router.get(BERTHA)
+def studio_bertha(request: Request, said: str = "", problem: str = ""):
+    admin(request)
+    from core.chat import bertha_monitor, routes as chat_routes
+
+    return render("studio_bertha.html", request, title="Bertha", said=said, problem=problem,
+                  monitor=bertha_monitor.snapshot(chat_routes.builds(), _user_id()))
 
 
 @router.get(LAB)
@@ -926,9 +936,10 @@ def studio_lab(request: Request, said: str = "", problem: str = ""):
                   said=said, problem=problem, current=LAB)
 
 
-def _lab_back(said="", problem=""):
+def _studio_back(said="", problem="", then=""):
+    destination = BERTHA if then == "bertha" else LAB
     query = "&".join(f"{k}={quote(v)}" for k, v in (("said", said), ("problem", problem)) if v)
-    return RedirectResponse(url=LAB + ("?" + query if query else ""), status_code=303)
+    return RedirectResponse(url=destination + ("?" + query if query else ""), status_code=303)
 
 
 @router.post(LAB + "/run")
@@ -941,32 +952,33 @@ def studio_lab_run(request: Request, recipe: str = Form("")):
     try:
         chat_routes.lab_control(_user_id(), "run", recipe)
     except Refused as exc:
-        return _lab_back(problem=str(exc))
-    return _lab_back(said="Queued. Bertha starts it on its next check-in if its GPU is free.")
+        return _studio_back(problem=str(exc))
+    return _studio_back(said="Queued. Bertha starts it on its next check-in if its GPU is free.")
 
 
 @router.post(LAB + "/campaign/{action}")
-def studio_lab_campaign(request: Request, action: str, campaign: str = Form("")):
+def studio_lab_campaign(request: Request, action: str, campaign: str = Form(""), then: str = Form("")):
     admin(request)
     from core.chat import routes as chat_routes
     from core.chat.lab_store import Refused
 
     if action not in ("start", "pause", "resume", "stop", "cancel"):
-        return _lab_back(problem="Unknown campaign action.")
+        return _studio_back(then=then, problem="Unknown campaign action.")
     try:
         result = chat_routes.lab_control(_user_id(), action, campaign)
         if action == "start":
             if result.get("already_covered"):
-                return _lab_back(said="Already covered by a " + result["state"] + " campaign.")
-            return _lab_back(said="Campaign queued." if result["state"] == "queued" else "Campaign started.")
+                return _studio_back(then=then, said="Already covered by a " + result["state"] + " campaign.")
+            return _studio_back(then=then, said="Campaign queued." if result["state"] == "queued" else "Campaign started.")
     except Refused as exc:
-        return _lab_back(problem=str(exc))
-    return _lab_back(said={"cancel": "Removed from the queue.", "pause": "Paused. A running step can finish.",
-                           "resume": "Campaign resumed.", "stop": "Campaign stop requested."}[action])
+        return _studio_back(then=then, problem=str(exc))
+    message = {"cancel": "Removed from the queue.", "pause": "Paused. A running step can finish.",
+               "resume": "Campaign resumed.", "stop": "Campaign stop requested."}[action]
+    return _studio_back(then=then, said=message)
 
 
 @router.post(LAB + "/stop")
-def studio_lab_stop(request: Request, run: str = Form("")):
+def studio_lab_stop(request: Request, run: str = Form(""), then: str = Form("")):
     admin(request)
     from core.chat import routes as chat_routes
     from core.chat.lab_store import Refused
@@ -974,8 +986,8 @@ def studio_lab_stop(request: Request, run: str = Form("")):
     try:
         chat_routes.lab_store().request_stop(_user_id(), run)
     except Refused as exc:
-        return _lab_back(problem=str(exc))
-    return _lab_back(said="Stop requested. Bertha stops it on its next check-in.")
+        return _studio_back(then=then, problem=str(exc))
+    return _studio_back(then=then, said="Stop requested. Bertha stops it on its next check-in.")
 
 
 @router.post(LAB + "/notebooks/backfill")
@@ -985,8 +997,8 @@ def studio_lab_notebooks_backfill(request: Request):
 
     updated = chat_routes.lab_notebooks().sync_all(_user_id())
     if not updated:
-        return _lab_back(said="No completed or failed Lab runs to sync into Research Notebooks yet.")
-    return _lab_back(said=f"Synced {len(updated)} Research Notebook{'s' if len(updated) != 1 else ''} from Lab history.")
+        return _studio_back(said="No completed or failed Lab runs to sync into Research Notebooks yet.")
+    return _studio_back(said=f"Synced {len(updated)} Research Notebook{'s' if len(updated) != 1 else ''} from Lab history.")
 
 
 @router.post(NOW + "/costs/refresh")
@@ -1104,7 +1116,8 @@ def _lanes_status(builds, user):
 
 
 @router.post(NOW + "/lane-pause")
-def studio_lane_pause(request: Request, runner: str = Form(...), action: str = Form("set"), hours: int = Form(12)):
+def studio_lane_pause(request: Request, runner: str = Form(...), action: str = Form("set"),
+                      hours: int = Form(12), then: str = Form("")):
     """One-click pause or resume for any lane (claude, codex, antigravity)."""
     import time as _time
     admin(request)
@@ -1121,7 +1134,7 @@ def studio_lane_pause(request: Request, runner: str = Form(...), action: str = F
                                        expires_at=expires)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return RedirectResponse(url=NOW, status_code=303)
+    return RedirectResponse(url=BERTHA if then == "bertha" else NOW, status_code=303)
 
 
 @router.post(NOW + "/laptop-job")
@@ -1226,7 +1239,7 @@ def studio_codex_slot_policy(request: Request, mode: str = Form("strict_pace"), 
 
 
 @router.post(NOW + "/codex-slots")
-def studio_codex_slots(request: Request, slots: int = Form(1)):
+def studio_codex_slots(request: Request, slots: int = Form(1), then: str = Form("")):
     """How many Codex builds one PC may run at once (Studio #191). Lowering it never stops a running build."""
     admin(request)
     from core.chat import routes as chat_routes
@@ -1235,7 +1248,7 @@ def studio_codex_slots(request: Request, slots: int = Form(1)):
         chat_routes.builds().set_codex_slots(_user_id(), slots)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return RedirectResponse(url=NOW, status_code=303)
+    return RedirectResponse(url=BERTHA if then == "bertha" else NOW, status_code=303)
 
 
 @router.post(NOW + "/codex-handoff")
@@ -1350,16 +1363,18 @@ def studio_start(request: Request, report_id: int, then: str = ""):
 
 
 @router.post(BASE + "/{report_id}/stop-build")
-def studio_stop_build(request: Request, report_id: int):
+def studio_stop_build(request: Request, report_id: int, then: str = Form(""), build_id: int = Form(0)):
     """Let Curtis stop this report's active build without opening its conversation."""
     admin(request)
     report = require_report(report_id)
     state = claude_state(report)
     build = state.get("build") or {}
+    if then == "bertha" and build_id and build_id != build.get("id"):
+        return _studio_back(then=then, problem="That build has changed. Refresh and check the slot.")
     if build.get("status") in ("queued", "starting", "working"):
         from core.chat import routes as chat_routes
         chat_routes.builds().stop(build["id"], source="Studio report Stop button")
-    return RedirectResponse(url=f"{BASE}/{report_id}", status_code=303)
+    return RedirectResponse(url=BERTHA if then == "bertha" else f"{BASE}/{report_id}", status_code=303)
 
 
 @router.get(BASE + "/{report_id}")

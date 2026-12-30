@@ -1067,6 +1067,9 @@ def build_stop(build_id: int, request: Request):
     if not _setup["allowed"](request):
         return JSONResponse({"error": "Not available here."}, status_code=403)
     build, say = builds().stop(build_id, source="Build chat Stop button")
+    if request.query_params.get("then") == "bertha":
+        from urllib.parse import urlencode
+        return RedirectResponse("/apps/issues/bertha?" + urlencode({"said" if build else "problem": say}), 303)
     if not build:
         return JSONResponse({"error": say}, status_code=404)
     return {"ok": True, "say": say}
