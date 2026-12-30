@@ -1,5 +1,7 @@
 """Exercise the real sync script without access to a scheduled task or a live companion."""
 
+import ast
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/sync_bertha_lab.ps1"
 SHELL = shutil.which("powershell") or shutil.which("pwsh")
 PACKAGES = ("scripts/ask_deeter_bakeoff", "scripts/calcium_bakeoff")
-PROTECTED = ("p24.py", "bertha_gpu.py", "bertha_lab.py", "lab_runner.py", "manifest.json", "device.token")
+PROTECTED = ("p24.py", "bertha_gpu.py", "bertha_lab.py", "lab_runner.py", "device.token")
 
 
 class SyncContract(unittest.TestCase):
@@ -39,6 +41,9 @@ function Get-ScheduledTask($TaskName, $TaskPath) {
 function Stop-ScheduledTask($InputObject) {
     Write-Output 'TASK STOP'
     $global:state = 'Ready'
+    if ($env:LOCK_LAUNCHER) {
+        $global:lock = [IO.File]::OpenRead((Join-Path $env:FIXTURE_ROOT 'p24.py'))
+    }
     if ($env:FAIL_COPY) {
         Rename-Item -LiteralPath (Join-Path $env:FIXTURE_REPO 'core/chat/lab_scoring.py') -NewName 'missing'
     }
@@ -76,9 +81,13 @@ class SyncScript(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / "test companion"
         self.lab = self.root / "lab-v2"
+        self.launcher = self.root / "p24.py"
+        self.manifest = self.lab / "manifest.json"
         self.repo = Path(temp.name) / "source"
         self.journal = self.root / "Dieter/lab-state/current.json"
         self.journal.parent.mkdir(parents=True)
+        self.original = b"\xef\xbb\xbf# local\r\nPINNED = {'old': 'hash'}  # keep {}\r\nprint(PINNED)\r\n"
+        self.launcher.write_bytes(self.original)
         self.modules = ["core/chat/lab_recipes.py", "core/chat/lab_scoring.py"]
         for package in PACKAGES:
             self.modules.extend(f"{package}/{name}" for name in ("run_bakeoff.py", "models.py"))
@@ -89,6 +98,8 @@ class SyncScript(unittest.TestCase):
                 path.write_text(content)
         for name in PROTECTED:
             (self.lab / name).write_text("local")
+        self.manifest.write_bytes(b"{}")
+        (self.lab / "core/chat/local.py").write_bytes(b"# local\r\n")
         for name in (*PROTECTED, "token.py", "credentials.py", "README.md", "untracked.py"):
             (self.repo / PACKAGES[0] / name).write_text("excluded")
 
@@ -100,7 +111,8 @@ class SyncScript(unittest.TestCase):
              "-Command", harness + command + " " + flags],
             env=dict(os.environ, LOCALAPPDATA=str(self.root), SYNC_SCRIPT=str(SCRIPT),
                      FIXTURE_ROOT=str(self.root), FIXTURE_REPO=str(ROOT if real_git else self.repo),
-                     JOB=env.get("JOB", ""), FAIL_COPY=env.get("FAIL_COPY", ""), FAIL_PULL=env.get("FAIL_PULL", "")),
+                     LOCK_LAUNCHER=env.get("LOCK_LAUNCHER", ""), JOB=env.get("JOB", ""),
+                     FAIL_COPY=env.get("FAIL_COPY", ""), FAIL_PULL=env.get("FAIL_PULL", "")),
             capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
@@ -108,6 +120,7 @@ class SyncScript(unittest.TestCase):
 
     def assert_untouched(self, output):
         self.assertNotIn("TASK", output)
+        self.assertEqual(self.manifest.read_bytes(), b"{}")
         self.assertFalse(list(self.root.glob("backup-before-sync-*")))
         for relative in self.modules:
             self.assertEqual((self.lab / relative).read_text(), "old")
@@ -120,17 +133,44 @@ class SyncScript(unittest.TestCase):
         backup, = self.root.glob("backup-before-sync-*")
         self.assertRegex(backup.name, r"^backup-before-sync-\d{8}-\d{6}$")
         for relative in self.modules:
-            self.assertEqual((backup / relative).read_text(), "old")
+            self.assertEqual((backup / "lab-v2" / relative).read_text(), "old")
             self.assertEqual((self.lab / relative).read_text(), "upstream")
         for name in PROTECTED:
             self.assertEqual((self.lab / name).read_text(), "local")
-        self.assertFalse((backup / "device.token").exists())
+        self.assertFalse((backup / "lab-v2/device.token").exists())
+        self.assertEqual((backup / "lab-v2/manifest.json").read_bytes(), b"{}")
+        self.assertEqual((backup / "p24.py").read_bytes(), self.original)
+        self.assertEqual((self.lab / "core/chat/local.py").read_bytes(), b"# local\r\n")
+        expected = {p.relative_to(self.lab).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in self.lab.rglob("*.py")}
+        self.assertEqual(json.loads(self.manifest.read_text(encoding="utf-8")), expected)
+        updated = self.launcher.read_bytes()
+        self.assertEqual(ast.literal_eval(ast.parse(updated).body[0].value), expected)
+        self.assertEqual(updated, self.original.replace(b"{'old': 'hash'}", self.manifest.read_bytes()))
         self.assertEqual({p.name for p in (self.lab / PACKAGES[0]).iterdir()}, {"models.py", "run_bakeoff.py"})
 
     def test_dry_run(self):
         output = self.sync("-WhatIf")
         self.assertNotIn("PULL", output)
         self.assert_untouched(output)
+        self.assertEqual(self.launcher.read_bytes(), self.original)
+
+    def test_missing_or_ambiguous_pins_stop_before_pull(self):
+        for content in (b"# PINNED = {}", b"PINNED = {}\nPINNED = {}\n", b"PINNED = {\n}\n"):
+            self.launcher.write_bytes(content)
+            output = self.sync(success=False)
+            self.assertNotIn("PULL", output)
+            self.assert_untouched(output)
+            self.assertEqual(self.launcher.read_bytes(), content)
+
+    @unittest.skipUnless(os.name == "nt", "Windows file sharing")
+    def test_locked_launcher_restores_manifest_and_modules(self):
+        output = self.sync(success=False, LOCK_LAUNCHER="yes")
+        self.assertIn("TASK START", output)
+        self.assertEqual(self.launcher.read_bytes(), self.original)
+        self.assertEqual(self.manifest.read_bytes(), b"{}")
+        for relative in self.modules:
+            self.assertEqual((self.lab / relative).read_text(), "old")
 
     def test_unfinished_run_and_explicit_override(self):
         self.journal.write_text(json.dumps({"id": "fixture", "checkpoint": "dieter-lab-fixture"}))

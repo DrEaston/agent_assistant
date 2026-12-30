@@ -37,12 +37,16 @@ function Assert-RegularPath($Item) {
 
 # Replace the directory entry atomically. A failed copy cannot truncate the
 # installed file, and replacing one hard link leaves the others alone.
-function Install-LabModule($Source, $Target) {
+function Install-LabModule($Source, $Target, [string]$Content) {
     $folder = [IO.Path]::GetDirectoryName($Target)
     [IO.Directory]::CreateDirectory($folder) | Out-Null
     $temp = Join-Path $folder ([IO.Path]::GetRandomFileName())
     try {
-        [IO.File]::Copy($Source, $temp)
+        if ($null -eq $Source) {
+            [IO.File]::WriteAllText($temp, $Content, $utf8)
+        } else {
+            [IO.File]::Copy($Source, $temp)
+        }
         if ([IO.File]::Exists($Target)) {
             [IO.File]::Replace($temp, $Target, [System.Management.Automation.Language.NullString]::Value)
         } else {
@@ -69,16 +73,37 @@ function Backup-LabFolder($Source, $Destination) {
     }
 }
 
+function Add-LabHashes($Folder, $Hashes) {
+    foreach ($entry in Get-ChildItem -LiteralPath $Folder -Force) {
+        Assert-RegularPath $entry
+        if ($entry.PSIsContainer) {
+            Add-LabHashes $entry.FullName $Hashes
+        } elseif ($entry.Extension -ceq '.py') {
+            $key = $entry.FullName.Substring($lab.Length + 1).Replace('\', '/')
+            $hash = Get-FileHash -LiteralPath $entry.FullName -Algorithm SHA256 -ErrorAction Stop
+            $Hashes.Add($key, $hash.Hash.ToLowerInvariant())
+        }
+    }
+}
+
 $repo = (Get-Item -LiteralPath $RepoPath).FullName
 $root = (Get-Item -LiteralPath $CompanionRoot).FullName
 $lab = Join-Path $root 'lab-v2'
 Assert-RegularPath (Get-Item -LiteralPath $lab)
 $action = if ($NoPull) { 'Use local checkout' } else { 'Fast-forward main' }
-if (-not $PSCmdlet.ShouldProcess($lab, "$action, back up Lab, sync recipes, scoring and bake-offs, restart $TaskName")) {
+if (-not $PSCmdlet.ShouldProcess($lab, "$action, back up Lab and p24.py, sync modules, refresh manifest.json and PINNED, restart $TaskName")) {
     return
 }
 
 Assert-LabIdle
+$launcher = Join-Path $root 'p24.py'
+Assert-RegularPath (Get-Item -LiteralPath $launcher -Force)
+# Decode strictly and retain any UTF-8 BOM, comments and original line endings.
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$originalText = $utf8.GetString([IO.File]::ReadAllBytes($launcher))
+$pins = [regex]::Matches($originalText, '(?m)^(?:\uFEFF)?PINNED[ \t]*=[ \t]*(?<dict>\{[^\r\n]*?\})[ \t]*(?:#[^\r\n]*)?\r?$')
+if ($pins.Count -ne 1) { throw 'Expected exactly one PINNED = {...} line in p24.py.' }
+$dict = $pins[0].Groups['dict']
 $taskPattern = [WildcardPattern]::Escape($TaskName)
 $tasks = @(Get-ScheduledTask -TaskName $taskPattern |
     Where-Object { $_.TaskName -eq $TaskName })
@@ -125,7 +150,9 @@ foreach ($relative in $modules) {
 }
 
 $backup = Join-Path $root ('backup-before-sync-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-Backup-LabFolder $lab $backup
+New-Item -ItemType Directory -Path $backup | Out-Null
+Backup-LabFolder $lab (Join-Path $backup 'lab-v2')
+[IO.File]::Copy($launcher, (Join-Path $backup 'p24.py'))
 Write-Host "Backup saved in $backup"
 $task = Get-ScheduledTask -TaskName $taskPattern -TaskPath $task.TaskPath
 if ($task.State -notin @('Ready', 'Running')) { throw 'Companion task is unavailable.' }
@@ -144,13 +171,26 @@ try {
     Assert-LabIdle
     foreach ($relative in $modules) {
         Install-LabModule (Join-Path $repo $relative) (Join-Path $lab $relative)
-        $changed += $relative
+        $changed += "lab-v2/$relative"
     }
+    # JSON string pairs are also a Python dictionary literal. Generate both
+    # from the same installed bytes, including local-only Python modules.
+    $hashes = [ordered]@{}
+    Add-LabHashes $lab $hashes
+    if (-not $originalText.Equals($utf8.GetString([IO.File]::ReadAllBytes($launcher)))) {
+        throw 'p24.py changed during sync. Retry with a stable launcher.'
+    }
+    $json = ConvertTo-Json -InputObject $hashes -Compress
+    $updated = $originalText.Remove($dict.Index, $dict.Length).Insert($dict.Index, $json)
+    Install-LabModule $null (Join-Path $lab 'manifest.json') $json
+    $changed += 'lab-v2/manifest.json'
+    Install-LabModule $null $launcher $updated
+    $changed += 'p24.py'
 } catch {
     # Restore only this sync's files before allowing the companion to run.
     foreach ($relative in $changed) {
         $original = Join-Path $backup $relative
-        $target = Join-Path $lab $relative
+        $target = Join-Path $root $relative
         if ([IO.File]::Exists($original)) {
             Install-LabModule $original $target
         } else {
