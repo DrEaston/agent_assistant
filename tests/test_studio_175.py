@@ -67,6 +67,9 @@ class CodexSlotTests(unittest.TestCase):
         build = self.start(report)
         self.assertIsNone(self.builds.codex_checkin(gpu))
         self.assertIsNone(self.builds.codex_checkin(tools))
+        option = next(o for o in self.builds.provider_options(build, 1) if o["provider"] == "codex")
+        self.assertFalse(option["can_run"])
+        self.assertTrue(any("missing" in reason for reason in option["reasons"]))
         status = self.builds.codex_status(1)
         reason = status["recent_builds"][0]["unclaimable_reason"]
         for phrase in ("GPU", "Dieter connector", "one PC"):
@@ -97,12 +100,19 @@ class CodexSlotTests(unittest.TestCase):
         self.builds.codex_checkin(gpu)
         requirements = ["pc_repo", "needs_gpu", "dieter_connector"]
         report = self.report(requirements, "Fix the Lab runner in the repo and run local GPU tests.")
+        self.db.append_app_feedback_report_action(report, "claude_started", "Waiting for a laptop or live data.")
         build = self.start(report)
         self.assertEqual(self.builds._requirements_for(build), ({"pc_repo", "needs_gpu"}, ""))
         self.assertIsNone(self.checkin("cpu"))
         self.assertFalse(self.builds.codex_status(1)["unclaimable_builds"])
         self.assertEqual(self.builds.codex_checkin(gpu), build["id"])
         self.assertCountEqual(self.studio.report(report)["execution_requirements"], requirements)
+
+    def test_live_tool_followup_preserves_connector_requirement(self):
+        report = self.report(["needs_gpu", "dieter_connector"], "Run local Lab GPU tests.")
+        self.db.append_app_feedback_report_action(report, "note", "Verify using the live Dieter connector.")
+        self.assertEqual(self.builds._requirements_for({"report_id": report})[0],
+                         {"needs_gpu", "dieter_connector"})
 
     def test_ambiguous_or_live_work_keeps_both_requirements(self):
         for text in ("Test", "Fix Lab GPU code and use the Dieter connector.",

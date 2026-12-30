@@ -194,6 +194,19 @@ class ProjectedWorkTests(unittest.TestCase):
 
 
 class PageTests(unittest.TestCase):
+    def test_worker_mismatch_is_visible_before_collapsed_lane_details(self):
+        from types import SimpleNamespace
+
+        from apps.issues import routes as studio
+
+        request = SimpleNamespace(url=SimpleNamespace(path="/apps/issues/now"))
+        warning = now.capability_warning("build #9", ["a GPU", "the Dieter connector"], True)
+        data = now.build_now(builds=[], for_you=[], questions=[], startables=[])
+        html = studio.render("studio_now.html", request, now=data, builds_ready=True,
+                             always_on={"on": True, "idle_warning": warning}).body.decode()
+        self.assertIn("one PC online with a GPU and the Dieter connector", html)
+        self.assertLess(html.index(warning), html.index("Google Cloud cost"))
+
     def test_page_renders_all_three_sections(self):
         from types import SimpleNamespace
 
