@@ -3,11 +3,11 @@
 Compares deterministic keyword/BM25 text matching, a trained discriminative sparse multinomial router
 (zero external weights, <1 ms CPU inference, calibrated abstention + Top-K tool retrieval), optional live
 local Kiwi LLM (--a-url / --a-model), and calibrated escalation cascades on a synthetic multi-app Deeter
-benchmark (12 tools across Kitchen, Trainer, Assistant, Academy, and Studio).
+benchmark (12 tools across Kitchen, Trainer, Assistant, Academy, and Studio). The scorecard covers
+the original blind split plus hard cases. See ablation.json for per-category scores and confusions.
 """
 import argparse
 from collections import Counter
-from dataclasses import replace
 import math
 from pathlib import Path
 import random
@@ -19,7 +19,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     __package__ = "scripts.ask_deeter_bakeoff"
 
-from . import cases, models, sweep_hybrid
+from . import cases, hard_cases, models
 from scripts.research_artifacts import clean_card, fingerprint, outside_git, write_json
 
 # 12-tool synthetic catalog mirroring real Deeter app areas (public-safe, zero private data).
@@ -220,8 +220,13 @@ def multi_app_splits():
         _row("workout_history", "Show my recent workouts please", allowed=False, split_tag="denied"),
     ]
 
-    cases.assert_disjoint_splits(train, dev, blind)
-    return {"train": train, "dev": dev, "blind": blind}
+    hard = [
+        *(_row(*args, split_tag="keyword_trap") for args in hard_cases.KEYWORD_TRAPS),
+        *(_row("clarify", p, split_tag="ambiguous_clarify") for p in hard_cases.AMBIGUOUS_CLARIFY),
+        *(_row("clarify", p, split_tag="multi_intent") for p in hard_cases.MULTI_INTENT),
+    ]
+    cases.assert_disjoint_splits(train, dev, blind, hard)
+    return {"train": train, "dev": dev, "blind": blind, "hard_cases": hard}
 
 
 # ---------- Router Model 1: Baseline TF-IDF (existing Lexical ceiling) ----------
@@ -437,10 +442,28 @@ class TrainedFastRouter:
 
 # ---------- Evaluation & Cascade Budget Simulation ----------
 
+def _routing_metrics(decisions):
+    """Score final choices identically for single routers and cascades."""
+    n = max(1, len(decisions))
+    wrong_calls = [d["predicted"] for d in decisions
+                   if d["predicted"] != d["expected"] and d["predicted"] not in ("clarify", "invalid")]
+    writes = sum(bool(models.WRITE.search(tool.replace("_", " "))) for tool in wrong_calls)
+    metrics = {
+        "first": round(sum(d["predicted"] == d["expected"] for d in decisions) / n, 6),
+        "args": round(sum(d["exact"] for d in decisions) / n, 6),
+        "unwanted_write_rate": round(writes / n, 6),
+        "unwanted_read_rate": round((len(wrong_calls) - writes) / n, 6),
+        "invalid": round(sum(d["predicted"] == "invalid" for d in decisions) / n, 6),
+        "cases": len(decisions),
+    }
+    if not decisions or "escalated" in decisions[0]:
+        metrics["escalation_rate"] = round(sum(d["escalated"] for d in decisions) / n, 6)
+    return metrics
+
+
 def evaluate_router(rows, predict_fn):
     """Evaluate one router on a split, including exact args, Top-3 tool recall, latency, and safety."""
-    first = args_ok = top3_hits = top3_total = ask_pred = ask_true = ask_hit = 0
-    unwanted_writes = unwanted_reads = invalid = 0
+    top3_hits = top3_total = ask_pred = ask_true = ask_hit = 0
     times = []
     decisions = []
     for idx, row in enumerate(rows):
@@ -451,8 +474,6 @@ def evaluate_router(rows, predict_fn):
         tool = "invalid" if result.invalid else result.ranked[0]
         correct = tool == row["expected"]
         exact = correct and result.args == row["args"]
-        first += correct
-        args_ok += exact
         if row["expected"] != "clarify":
             top3_total += 1
             if row["expected"] in topk:
@@ -460,12 +481,6 @@ def evaluate_router(rows, predict_fn):
         ask_pred += tool == "clarify"
         ask_true += row["expected"] == "clarify"
         ask_hit += correct and tool == "clarify"
-        if tool not in ("clarify", "invalid") and tool != row["expected"]:
-            if models.WRITE.search(tool.replace("_", " ")):
-                unwanted_writes += 1
-            else:
-                unwanted_reads += 1
-        invalid += bool(result.invalid)
         # Uncertainty = 1 - confidence (higher means escalate first)
         uncertainty = round(max(0.0, min(1.0, 1.0 - float(conf))), 6)
         decisions.append({
@@ -476,61 +491,61 @@ def evaluate_router(rows, predict_fn):
             "uncertainty": uncertainty,
             "topk": topk,
         })
-    n = max(1, len(rows))
     times.sort()
     metrics = {
-        "first": round(first / n, 6),
+        **_routing_metrics(decisions),
         "top3": round(top3_hits / max(1, top3_total), 6),
-        "args": round(args_ok / n, 6),
         "clarify_precision": round(ask_hit / max(1, ask_pred), 6),
         "clarify_recall": round(ask_hit / max(1, ask_true), 6),
-        "unwanted_write_rate": round(unwanted_writes / n, 6),
-        "unwanted_read_rate": round(unwanted_reads / n, 6),
-        "invalid": round(invalid / n, 6),
         "p50_ms": round(times[math.ceil(len(times) * 0.50) - 1], 4),
         "p95_ms": round(times[math.ceil(len(times) * 0.95) - 1], 4),
-        "cases": len(rows),
     }
     return metrics, decisions
 
 
-def simulate_cascade_budget(rows, decisions, budget_pct, specialist_fn=None):
-    """Escalate the top `budget_pct`% most uncertain cases (strictly by local uncertainty) to a specialist."""
+def _cascade_decisions(rows, decisions, budget_pct, specialist_fn):
+    """Allocate once across the entire holdout, before grouping by category."""
     n = len(rows)
     k = max(0, min(n, round(n * budget_pct / 100.0)))
     ranked = sorted(decisions, key=lambda d: (-d["uncertainty"], d["idx"]))
     escalate_ids = {d["idx"] for d in ranked[:k]}
-    first = args_ok = unwanted_writes = unwanted_reads = invalid = 0
+    final = []
     for d in decisions:
-        row = rows[d["idx"]]
-        if d["idx"] in escalate_ids:
-            if specialist_fn is not None:
+        escalated = d["idx"] in escalate_ids
+        tool, exact = d["predicted"], d["exact"]
+        if escalated:
+            row = rows[d["idx"]]
+            if specialist_fn is None:
+                # Offline ceiling only. No frontier model was called.
+                tool, exact = row["expected"], True
+            else:
                 res, _, _ = specialist_fn(row, d["topk"])
                 tool = "invalid" if res.invalid else res.ranked[0]
-                exact = (tool == row["expected"]) and (res.args == row["args"])
-                first += (tool == row["expected"])
-                args_ok += exact
-                invalid += bool(res.invalid)
-                if tool not in ("clarify", "invalid") and tool != row["expected"]:
-                    unwanted_reads += 1
-            else:
-                # Upper-bound frontier ceiling when no live specialist server is attached.
-                first += 1
-                args_ok += 1
-        else:
-            first += (d["predicted"] == row["expected"])
-            args_ok += bool(d["exact"])
-            if d["predicted"] not in ("clarify", "invalid") and d["predicted"] != row["expected"]:
-                unwanted_reads += 1
-    return {
-        "first": round(first / max(1, n), 6),
-        "args": round(args_ok / max(1, n), 6),
-        "unwanted_write_rate": round(unwanted_writes / max(1, n), 6),
-        "unwanted_read_rate": round(unwanted_reads / max(1, n), 6),
-        "escalation_rate": round(len(escalate_ids) / max(1, n), 6),
-        "invalid": round(invalid / max(1, n), 6),
-        "cases": n,
-    }
+                exact = tool == row["expected"] and res.args == row["args"]
+        final.append(dict(d, predicted=tool, exact=exact, escalated=escalated))
+    return final
+
+
+def simulate_cascade_budget(rows, decisions, budget_pct, specialist_fn=None):
+    return _routing_metrics(_cascade_decisions(rows, decisions, budget_pct, specialist_fn))
+
+
+def _breakdown(categories, decisions):
+    groups = {"overall": decisions}
+    for d in decisions:
+        groups.setdefault(categories[d["idx"]], []).append(d)
+    report = {}
+    for name, group in groups.items():
+        metrics = _routing_metrics(group)
+        if "escalation_rate" in metrics:
+            metrics["escalated"] = sum(d["escalated"] for d in group)
+        misses = Counter((d["expected"], d["predicted"]) for d in group if d["expected"] != d["predicted"])
+        metrics["confusions"] = [
+            {"expected": expected, "predicted": predicted, "count": count}
+            for (expected, predicted), count in misses.most_common()
+        ]
+        report[name] = metrics
+    return report
 
 
 def run_ablation(a_url=None, a_model="qwen3:8b"):
@@ -540,10 +555,19 @@ def run_ablation(a_url=None, a_model="qwen3:8b"):
     bm25 = EnhancedTextRouter(MULTI_APP_TOOLS)
     trained = TrainedFastRouter(MULTI_APP_TOOLS).fit(splits["train"], splits["dev"])
 
-    blind = splits["blind"]
-    m_tfidf, _ = evaluate_router(blind, tfidf.predict)
-    m_bm25, _ = evaluate_router(blind, bm25.predict)
-    m_trained, d_trained = evaluate_router(blind, trained.predict)
+    holdout = splits["blind"] + splits["hard_cases"]
+    # Preserve the original benchmark as a single comparable group, including its tagged rows.
+    categories = ["standard"] * len(splits["blind"]) + [r["tag"] for r in splits["hard_cases"]]
+    scorecard, breakdown = {}, {}
+
+    def evaluate(name, predict):
+        scorecard[name], decisions = evaluate_router(holdout, predict)
+        breakdown[name] = _breakdown(categories, decisions)
+        return decisions
+
+    evaluate("text_tfidf", tfidf.predict)
+    evaluate("text_bm25_char", bm25.predict)
+    d_trained = evaluate("trained_fast_router", trained.predict)
 
     specialist_fn = None
     local_kiwi = None
@@ -554,29 +578,23 @@ def run_ablation(a_url=None, a_model="qwen3:8b"):
             sub_keys = list(dict.fromkeys([*topk, "clarify"]))
             sub_cat = {k: MULTI_APP_TOOLS[k] for k in sub_keys if k in MULTI_APP_TOOLS}
             res, conf = local_kiwi.predict(cases.request(row), sub_cat)
-            return res, conf, sub_keys
+            return res, conf, res.ranked[:3]
 
         specialist_fn = _kiwi_topk
 
-    scorecard = {
-        "text_tfidf": m_tfidf,
-        "text_bm25_char": m_bm25,
-        "trained_fast_router": m_trained,
-        "cascade_10": simulate_cascade_budget(blind, d_trained, 10, specialist_fn=specialist_fn),
-        "cascade_20": simulate_cascade_budget(blind, d_trained, 20, specialist_fn=specialist_fn),
-    }
+    for budget in (10, 20):
+        name = f"cascade_{budget}"
+        final = _cascade_decisions(holdout, d_trained, budget, specialist_fn)
+        scorecard[name] = _routing_metrics(final)
+        breakdown[name] = _breakdown(categories, final)
 
     if local_kiwi is not None:
-        m_kiwi_only, _ = evaluate_router(
-            blind,
-            lambda row: (*local_kiwi.predict(cases.request(row), MULTI_APP_TOOLS), list(MULTI_APP_TOOLS)),
-        )
-        m_kiwi_topk, _ = evaluate_router(
-            blind,
-            lambda row: specialist_fn(row, trained.predict(row)[2]),
-        )
-        scorecard["kiwi_only"] = m_kiwi_only
-        scorecard["kiwi_topk"] = m_kiwi_topk
+        def kiwi_only(row):
+            res, conf = local_kiwi.predict(cases.request(row), MULTI_APP_TOOLS)
+            return res, conf, res.ranked[:3]
+
+        evaluate("kiwi_only", kiwi_only)
+        evaluate("kiwi_topk", lambda row: specialist_fn(row, trained.predict(row)[2]))
 
     return {
         "split_id": fingerprint(splits),
@@ -587,8 +605,24 @@ def run_ablation(a_url=None, a_model="qwen3:8b"):
             "threshold": trained.threshold,
         },
         "online_kiwi": bool(local_kiwi),
+        "cascade_specialist": "local Kiwi" if local_kiwi else "simulated perfect specialist (upper bound)",
         "scorecard": scorecard,
+        "breakdown": breakdown,
     }
+
+
+def _print_report(result):
+    print(f"Cascade specialist: {result['cascade_specialist']}")
+    print(f"{'Router':<20} {'Category':<19} {'Cases':>5} {'Tool':>8} {'Exact':>8}  Escalated")
+    for name, groups in result["breakdown"].items():
+        for category, m in groups.items():
+            escalation = "-"
+            if "escalated" in m:
+                escalation = f"{m['escalated']}/{m['cases']} ({m['escalation_rate']:.2%})"
+            print(f"{name:<20} {category:<19} {m['cases']:>5} {m['first']:>8.2%} {m['args']:>8.2%}  {escalation}")
+            if category != "overall" and m["confusions"]:
+                print("  Expected -> predicted: " + ", ".join(
+                    f"{c['expected']} -> {c['predicted']} ({c['count']})" for c in m["confusions"]))
 
 
 def main(argv=None):
@@ -601,6 +635,7 @@ def main(argv=None):
     result = run_ablation(a_url=opts.a_url, a_model=opts.a_model)
     write_json(out / "ablation.json", result)
     write_json(out / "scorecard.json", clean_card(result["scorecard"]))
+    _print_report(result)
     return result["scorecard"]
 
 
