@@ -195,3 +195,17 @@ The simulated target requires fresh proof of a live process with the same
 launch token, PID and creation time. No process is signalled. A live adapter
 must bind the authenticated request to the attempt and verify ownership on
 the same process handle it uses to stop the job. Never act on a saved PID.
+
+### Integration checkpoint for expiring local clearance
+
+The simulation checks a trusted local clearance before measurement and
+again after input verification. It must cover the same directive and stage
+throughout. Reservation uses an empty token. Launch requires the exact
+reservation token, including after restart. A changed or expired clearance
+blocks launch and releases the reservation. Stopping remains independent.
+
+The local validity window uses the measurement clock and lasts at most
+15 seconds. A future authenticated adapter must account for time in transit,
+discard cached grants on restart, and withhold clearance on revocation,
+unmet dependencies or uncertainty. Never renew a grant by reading it.
+No network call runs under the journal lock. Live dispatch remains disabled.

@@ -61,6 +61,25 @@ class Directive:
             raise ValueError("Invalid synthetic directive")
 
 
+@dataclass(frozen=True, repr=False)
+class Clearance:
+    """Trusted local snapshot. Only a claim uses an empty reservation."""
+    directive: Directive
+    stage: str
+    reservation: str
+    issued: float
+    expires: float
+
+    def valid(self, spec, stage, reservation, now):
+        if (type(self.directive) is not Directive or type(self.stage) is not str
+                or type(self.reservation) is not str or type(self.issued) not in (int, float)
+                or type(self.expires) not in (int, float)):
+            return False
+        self.directive.validate()
+        return (self.directive == spec and self.stage == stage and self.reservation == reservation
+                and self.issued <= now < self.expires <= self.issued + FRESH_SECONDS)
+
+
 @dataclass(frozen=True)
 class LocalGPU:
     """Independent local checks on the same adapter. Missing coverage stays unknown."""
@@ -148,8 +167,8 @@ class Journal:
         # Trusted fixture adapters only. binding reads the currently authenticated
         # owner, device and unique pin independently of the measurement.
         self.binding = binding
-        # Local trusted view only. Return the current approved directive for
-        # this stage, or None on revocation, unmet dependencies or uncertainty.
+        # Local trusted view only. Never refresh timestamps on lookup.
+        # Return None on revocation, unmet dependencies or uncertainty.
         self.clearance = clearance
         self.measure = measure
         # A bounded fixture lookup, never a network call or a process command.
@@ -197,15 +216,6 @@ class Journal:
         identity = self.binding()
         return (type(identity) is tuple and len(identity) == 3 and positive(identity[0])
                 and identity == (owner, device, device))
-
-    def _permission(self, spec, stage):
-        if not self._bound(spec.owner, spec.device):
-            return "device unavailable"
-        approved = self.clearance(spec.build, STAGES[stage][0])
-        if type(approved) is not Directive:
-            return "approval or dependency unavailable"
-        approved.validate()
-        return "" if approved == spec else "approval or dependency unavailable"
 
     def _verified_output(self, build, stage, attempt, process, outcome):
         kind = STAGES[stage][3]
@@ -256,27 +266,33 @@ class Journal:
                 return None
         return LaunchInputs(name, checkout.recipe, source, resume)
 
-    def _admission(self, spec, row):
+    def _admission(self, spec, row, reservation=""):
         stage = row["stage"]
+        name = STAGES[stage][0]
         challenge = secrets.token_hex(24)
         started = self.clock()
         try:
-            reason = self._permission(spec, stage)
-            if reason:
-                return reason, None
+            if not self._bound(spec.owner, spec.device):
+                return "device unavailable", None
+            grant = self.clearance(spec.build, name, reservation)
+            if type(grant) is not Clearance or not grant.valid(spec, name, reservation, started):
+                return "approval or dependency unavailable", None
             sample = self.measure(challenge)
             inputs = self._inputs(spec, row)
             if inputs is None:
                 return "recipe or input unavailable", None
-            reason = self._permission(spec, stage)
-            if reason:
-                return reason, None
+            current = self.clearance(spec.build, name, reservation)
+            if not self._bound(spec.owner, spec.device):
+                return "device unavailable", None
             for item in (inputs.source, inputs.resume):
                 if type(item) is LockedOutput:
                     item.check_open()
+            now = self.clock()
+            if (type(current) is not Clearance or not current.valid(spec, name, reservation, now)
+                    or current != grant):
+                return "approval or dependency unavailable", None
         except (OSError, ValueError):
             return "admission check unavailable", None
-        now = self.clock()
         if (type(sample) is not Sample or type(sample.measured) not in (float, int)
                 or not started <= sample.measured <= now or not 0 <= now - started < FRESH_SECONDS):
             return "measurement unavailable", None
@@ -329,7 +345,7 @@ class Journal:
             pending = self._reserved(spec, worker, revision)
             if not pending or pending["attempt"] != reservation:
                 return None
-            reason, inputs = self._admission(spec, pending)
+            reason, inputs = self._admission(spec, pending, pending["attempt"])
             if reason:
                 self.db.execute("""UPDATE research SET state='blocked',reason=?,attempt=''
                                    WHERE build=?""", (reason, spec.build))
