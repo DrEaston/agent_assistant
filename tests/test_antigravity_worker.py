@@ -98,6 +98,17 @@ class AntigravityWorkerTests(unittest.TestCase):
         self.assertIs(data["useG1Credits"], False)
         self.assertEqual(data["artifactReviewPolicy"], "always-proceed")
 
+    def test_opt_in_g1_credits_enables_settings_and_fallback_pool(self):
+        low_both = {"gemini": {"min": 5.0}, "3p": {"min": 5.0}}
+        with mock.patch.dict(os.environ, {"DIETER_AGY_USE_G1_CREDITS": "1"}):
+            path = worker.ensure_headless_settings()
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIs(data["useG1Credits"], True)
+            self.assertEqual(data["artifactReviewPolicy"], "always-proceed")
+            self.assertEqual(worker.select_model(low_both), ("gemini-4-neon-high", "g1-credits"))
+        with mock.patch.dict(os.environ, {"DIETER_AGY_USE_G1_CREDITS": "1", "DIETER_AGY_PREFER_FALLBACK": "1"}):
+            self.assertEqual(worker.select_model(low_both), ("claude-sonnet-5-5-high", "g1-credits"))
+
     def test_capabilities_advertises_on_pc_and_allowlisted_slugs_only(self):
         value = json.dumps({"dieter-research": "C:/private/path", "unapproved": "C:/secret"})
         with mock.patch.dict(os.environ, {"DIETER_LOCAL_REPOS": value, "DIETER_DEVICE_TOKEN": "dev",
