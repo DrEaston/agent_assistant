@@ -2,7 +2,7 @@
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from database import get_current_user_id
-from . import classes as academy_classes, presentation
+from . import classes as academy_classes, grader, presentation
 from .manifest import APP as ACADEMY_APP
 from .store import AcademyStore
 
@@ -89,7 +89,19 @@ def academy_evidence(campaign_id: int, skill_id: int, answer: str = Form(...), e
     if not skill: raise HTTPException(404)
     evidence_id = store.record_learner_evidence(get_current_user_id(), campaign_id, skill_id, evidence_type, answer, hints)
     if not evidence_id: raise HTTPException(403)
+    grader.grade(store, get_current_user_id(), campaign_id, evidence_id)
     return RedirectResponse(f"/academy/{campaign_id}/review/{evidence_id}", 303)
+
+@router.post("/academy/{campaign_id}/review/{evidence_id}/grade")
+def academy_grade(campaign_id: int, evidence_id: int):
+    uid = get_current_user_id()
+    evidence = store.evidence_for(uid, campaign_id, evidence_id)
+    if not evidence:
+        raise HTTPException(404)
+    if not evidence["assessor"]:
+        grader.grade(store, uid, campaign_id, evidence_id)
+    return RedirectResponse(f"/academy/{campaign_id}/review/{evidence_id}", 303)
+
 
 @router.get("/academy/{campaign_id}/review/{evidence_id}", response_class=HTMLResponse)
 def academy_review(request: Request, campaign_id: int, evidence_id: int):
@@ -97,7 +109,15 @@ def academy_review(request: Request, campaign_id: int, evidence_id: int):
     if not evidence: raise HTTPException(404)
     campaign = _campaign_or_404(campaign_id)
     skill = next((s for s in campaign["skills"] if s["id"] == evidence["skill_id"]), None)
-    return render("academy_review.html", request=request, campaign_id=campaign_id, campaign=campaign, skill=skill, evidence=evidence)
+    chapters = presentation.ordered_chapters(campaign)
+    index = next(i for i, chapter in enumerate(chapters) if chapter["id"] == skill["id"])
+    following = chapters[index + 1]["skill"] if index + 1 < len(chapters) else None
+    reference = ""
+    if evidence["assessor"]:
+        quest = store.attempt_quest(skill, evidence)
+        reference = grader.material(campaign_id, quest).get("rubric", {}).get("model_answer", "")
+    return render("academy_review.html", request=request, campaign_id=campaign_id, campaign=campaign,
+                  skill=skill, evidence=evidence, reference=reference, following=following)
 
 # ---- old links keep working (bookmarks, notifications) ----
 

@@ -15,7 +15,7 @@ import sys
 
 
 CONTENT = Path(__file__).resolve().parents[1] / "apps/academy/content/security_campaign.json"
-VERSION = 423
+VERSION = 439
 
 
 def proposals(campaign, worker_id):

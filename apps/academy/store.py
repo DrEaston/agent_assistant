@@ -54,6 +54,7 @@ class AcademyStore:
 
     # Additive presentation fields (Studio #412). Old rows get empty defaults; nothing is rewritten.
     NEW_COLUMNS = {
+        "academy_evidence": (("quest_id", "INTEGER"),),
         "academy_campaigns": (("track", "TEXT NOT NULL DEFAULT ''"), ("summary", "TEXT NOT NULL DEFAULT ''"),
                               ("storyline_json", "TEXT NOT NULL DEFAULT '{}'")),
         "academy_skills": (("chapter_order", "INTEGER NOT NULL DEFAULT 0"), ("story_beat", "TEXT NOT NULL DEFAULT ''")),
@@ -114,6 +115,16 @@ class AcademyStore:
             hints = [cls._clean_text(h, 400) for h in value["hints"]]
             hints = [h for h in hints if h][:5]
             if hints: out["hints"] = hints
+        rubric = value.get("rubric")
+        if isinstance(rubric, dict):
+            model = rubric.get("model_answer")
+            criteria = rubric.get("criteria")
+            if (isinstance(model, str) and model.strip() and len(model) <= 1200
+                    and isinstance(criteria, list) and 2 <= len(criteria) <= 6
+                    and all(isinstance(x, str) and x.strip() and len(x) <= 240 for x in criteria)):
+                checks = [x.strip() for x in criteria]
+                if len(set(checks)) == len(checks):
+                    out["rubric"] = {"model_answer": model.strip(), "criteria": checks}
         return out
 
     @staticmethod
@@ -181,10 +192,10 @@ class AcademyStore:
             result.append(quest)
         return result
 
-    def record_evidence(self, skill_id, actor_type, actor_id, evidence_type, answer, hints=0):
+    def record_evidence(self, skill_id, actor_type, actor_id, evidence_type, answer, hints=0, *, quest_id=None):
         conn = self._conn(); cur = conn.execute("""INSERT INTO academy_evidence
-          (skill_id,actor_type,actor_id,evidence_type,answer,hints) VALUES(?,?,?,?,?,?)""",
-          (skill_id, actor_type, actor_id, evidence_type, answer, hints)); self.db._commit(); return cur.lastrowid
+          (skill_id,actor_type,actor_id,evidence_type,answer,hints,quest_id) VALUES(?,?,?,?,?,?,?)""",
+          (skill_id, actor_type, actor_id, evidence_type, answer, hints, quest_id)); self.db._commit(); return cur.lastrowid
 
     def assess(self, evidence_id, assessor, level, reason, rubric_results=None, misconceptions=(), review_on=""):
         conn = self._conn(); evidence = conn.execute("SELECT * FROM academy_evidence WHERE id=?", (evidence_id,)).fetchone()
@@ -193,14 +204,18 @@ class AcademyStore:
         skill = conn.execute("SELECT * FROM academy_skills WHERE id=?", (evidence["skill_id"],)).fetchone()
         if evidence["actor_type"] != "learner":
             raise ValueError("Agent work cannot award learner mastery or XP")
-        if assessor == evidence["actor_id"]:
+        if not assessor.strip() or assessor == evidence["actor_id"]:
             raise ValueError("Mastery requires an independent assessor")
         if evidence["assessor"]:
             raise ValueError("That learner evidence has already been assessed")
         level = max(0, min(4, int(level))); old = skill["mastery"]
         xp_by_type = {"explanation": 5, "challenge": 10, "practical": 15, "review": 5}
-        conn.execute("UPDATE academy_evidence SET assessor=?,rubric_results=?,misconceptions=? WHERE id=?",
-                     (assessor, json.dumps(rubric_results or {}), json.dumps(list(misconceptions)), evidence_id))
+        claim = conn.execute(
+            "UPDATE academy_evidence SET assessor=?,rubric_results=?,misconceptions=? WHERE id=? AND assessor=''",
+            (assessor, json.dumps(rubric_results or {}), json.dumps(list(misconceptions)), evidence_id))
+        if claim.rowcount != 1:
+            self.db._commit()
+            raise ValueError("That learner evidence has already been assessed")
         conn.execute("UPDATE academy_skills SET mastery=?,xp=xp+? WHERE id=?",
                      (level, xp_by_type.get(evidence["evidence_type"], 0), skill["id"]))
         conn.execute("""INSERT INTO academy_mastery_events
@@ -259,8 +274,8 @@ class AcademyStore:
           s.target_mastery, s.safety, s.rubric_version, q.lesson, q.challenge, q.simulation, q.sources
           FROM academy_evidence e
           JOIN academy_skills s ON s.id=e.skill_id
-          LEFT JOIN academy_quests q ON q.id=(SELECT aq.id FROM academy_quests aq
-            WHERE aq.skill_id=s.id AND aq.disposition='accepted' ORDER BY aq.id DESC LIMIT 1)
+          LEFT JOIN academy_quests q ON q.skill_id=s.id AND q.id=COALESCE(e.quest_id, (SELECT aq.id FROM academy_quests aq
+            WHERE aq.skill_id=s.id AND aq.disposition='accepted' ORDER BY aq.id DESC LIMIT 1))
           WHERE s.campaign_id=? AND e.actor_type='learner' AND e.assessor=''
           ORDER BY e.id""", (campaign_id,)).fetchall()
         result = []
@@ -278,12 +293,25 @@ class AcademyStore:
             return None
         if evidence_type not in {"explanation", "challenge", "practical", "review"}:
             evidence_type = "challenge"
-        return self.record_evidence(skill_id, "learner", str(user_id), evidence_type, answer.strip(), max(0, min(int(hints), 20)))
+        return self.record_evidence(skill_id, "learner", str(user_id), evidence_type, answer.strip(), max(0, min(int(hints), 20)),
+                                    quest_id=skill["quest"]["id"])
+
+    def attempt_quest(self, skill, evidence):
+        """Quest rows are versioned inserts. Only pre-versioning attempts use the latest quest."""
+        if evidence["skill_id"] != skill["id"]:
+            return None
+        if evidence["quest_id"] is None:
+            return skill.get("quest")
+        row = self._conn().execute(
+            "SELECT * FROM academy_quests WHERE id=? AND skill_id=? AND disposition='accepted'",
+            (evidence["quest_id"], skill["id"])).fetchone()
+        return dict(row) if row else None
 
     def evidence_for(self, user_id, campaign_id, evidence_id):
         row = self._conn().execute(
-            "SELECT e.* FROM academy_evidence e JOIN academy_skills s ON s.id=e.skill_id "
-            "JOIN academy_campaigns c ON c.id=s.campaign_id WHERE e.id=? AND c.id=? AND c.user_id=?",
+            "SELECT e.*, m.old_level, m.new_level, m.reason FROM academy_evidence e JOIN academy_skills s ON s.id=e.skill_id "
+            "LEFT JOIN academy_mastery_events m ON m.id=(SELECT MAX(id) FROM academy_mastery_events WHERE evidence_id=e.id) "
+            "JOIN academy_campaigns c ON c.id=s.campaign_id WHERE e.id=? AND c.id=? AND c.user_id=? AND e.actor_type='learner' AND e.actor_id=CAST(c.user_id AS TEXT)",
             (evidence_id, campaign_id, user_id)).fetchone()
         if not row:
             return None

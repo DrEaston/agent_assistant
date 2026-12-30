@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,7 +51,7 @@ class AcademyClassesAndChatTests(unittest.TestCase):
                 "sources": ["https://owasp.org/"],
                 "structured": {
                     "epitome": {"model": "Least privilege bounds mistakes."},
-                    "rubric": {"model_answer": "SECRET MODEL ANSWER", "criteria": ["Blocks private IPs"]},
+                    "rubric": {"model_answer": "SECRET MODEL ANSWER", "criteria": ["Blocks private IPs", "Limits permissions"]},
                 },
             },
             proposer="codex",
@@ -68,7 +69,82 @@ class AcademyClassesAndChatTests(unittest.TestCase):
     def tearDown(self):
         academy_connector._state.update(self.prev_connector)
         reset_current_user_id(self.token)
+        self.db.connect().close()
         self.tmp.cleanup()
+
+    def test_pending_privacy_retry_and_versioned_comparison(self):
+        cid, sid = self.campaign["id"], self.skill["id"]
+        review = f"/academy/{cid}/review/{self.evidence_id}"
+        simulation = self.client.get(f"/academy/{cid}/chapter/{sid}?simulation=1").text
+        self.assertIn("Answer the Challenge above for grading", simulation)
+        self.assertNotIn("SECRET MODEL ANSWER", simulation)
+        args = {"campaign_id": cid, "evidence_id": self.evidence_id}
+        for value in (academy_connector.read_campaign(args), academy_connector.read_evidence(args),
+                      self.client.get(review).text, self.client.get(f"/academy/{cid}/chapter/{sid}").text):
+            self.assertNotIn("SECRET MODEL ANSWER", str(value))
+        replacement = self.store.propose_quest(sid, dict(id="next", review_status="accepted",
+            lesson="Later lesson", challenge="Changed", simulation="Synthetic"), "author")
+        self.store.review_quest(replacement["id"], "second")
+        with mock.patch("apps.academy.grader.subscription_turn", return_value=self.grade_result()) as turn:
+            page = self.client.post(review + "/grade").text
+            self.client.post(review + "/grade")
+            turn.assert_called_once()
+            self.assertIn("Write two rules", turn.call_args.args[1])
+        self.assertIn("SECRET MODEL ANSWER", page)
+        self.assertIn("Mastery 2 of 4", page)
+        self.assertIn("Good reasoning", page)
+        self.assertIn("SECRET MODEL ANSWER", str(academy_connector.read_evidence(args)))
+        self.assertEqual(10, self.store.campaign(self.uid, cid)["skills"][0]["xp"])
+
+    @staticmethod
+    def grade_result(**changes):
+        data = dict(mastery=2, reason="Good reasoning", misconceptions=[], review_on="2027-01-12",
+                    rubric_results={"Blocks private IPs": "Met: blocks", "Limits permissions": "Met: limits"})
+        return dict(provider="chatgpt", model="test", text=json.dumps({**data, **changes}))
+
+    def test_submit_unlocks_and_outages_remain_pending(self):
+        cid, sid = self.campaign["id"], self.skill["id"]
+        path = f"/academy/{cid}/chapter/{sid}/evidence"
+        second = self.store.add_skill(cid, "next", "Next", "Apply", [self.skill["skill_key"]])
+        q = self.store.propose_quest(second["id"], dict(id="b", review_status="accepted",
+            lesson="Lesson", challenge="Challenge", simulation="Synthetic"), "author")
+        self.store.review_quest(q["id"], "reviewer")
+        with mock.patch("apps.academy.grader.subscription_turn") as turn:
+            turn.side_effect = [TimeoutError(), None, {"text": "bad"}, self.grade_result(mastery=True),
+                                self.grade_result(rubric_results={}), self.grade_result(review_on="bad"),
+                                self.grade_result(mastery=1, review_on=""), self.grade_result()]
+            for _ in range(6):
+                pending = self.client.post(path, data={"answer": "saved"})
+                self.assertIn("Grade now", pending.text)
+                self.assertNotIn("SECRET MODEL ANSWER", pending.text)
+            self.assertIn("Revise", self.client.post(path, data={"answer": "retry"}).text)
+            self.assertIn("Continue to next chapter", self.client.post(path, data={"answer": "ok"}).text)
+            token = set_current_user_id(self.other_uid)
+            try:
+                self.assertEqual(404, self.client.post(str(pending.url) + "/grade").status_code)
+            finally:
+                reset_current_user_id(token)
+            self.assertEqual(8, turn.call_count)
+
+    def test_record_feedback_validates_attempt_without_changing_progress(self):
+        cid = self.campaign["id"]
+        args = dict(campaign_id=cid, skill_id=self.skill["id"], evidence_id=self.evidence_id,
+                    feedback="Please clarify", category="clarity")
+        before = self.store.campaign(self.uid, cid)
+        saved = academy_connector.record_feedback(args)
+        self.assertEqual([saved], academy_connector.list_feedback(args)["feedback"])
+        self.assertIsNone(saved["report_id"])
+        self.assertEqual(before, self.store.campaign(self.uid, cid))
+        other = self.store.add_skill(cid, "another", "Another", "Learn")
+        with self.assertRaises(ToolError):
+            academy_connector.record_feedback(dict(args, skill_id=other["id"]))
+        token = set_current_user_id(self.other_uid)
+        try:
+            for fn in (academy_connector.record_feedback, academy_connector.list_feedback):
+                with self.assertRaises(ToolError):
+                    fn(args)
+        finally:
+            reset_current_user_id(token)
 
     def test_classes_catalog_and_routes_render_assignments_and_chat_buttons(self):
         courses = academy_classes.list_classes()

@@ -8,10 +8,25 @@
 {% if skill %}<p class="small muted">Chapter: {{ skill.title }} · type: {{ evidence.evidence_type }} · hints used: {{ evidence.hints }}</p>{% endif %}
 <h2 class="section-title">Your answer</h2><blockquote class="card academy-prose">{{ evidence.answer }}</blockquote>
 {% if evidence.assessor %}
-<section class="card stack"><h2>Rubric results</h2>
+<section class="card stack">
+<h2>Mastery {{ evidence.new_level }} of 4</h2>
+<p>Target {{ skill.target_mastery }} of 4</p>
+<p>{{ evidence.reason }}</p>
+<h3>Rubric results</h3>
 {% if evidence.rubric_results %}<ul>{% for key, value in evidence.rubric_results.items() %}<li><strong>{{ key }}</strong>: {{ value }}</li>{% endfor %}</ul>{% else %}<p class="small muted">No rubric detail was recorded.</p>{% endif %}
 {% if evidence.misconceptions %}<h3>Worth another look</h3><ul>{% for m in evidence.misconceptions %}<li>{{ m }}</li>{% endfor %}</ul>{% endif %}
 {% if evidence.review_on %}<p class="small">Suggested review date: {{ evidence.review_on }}</p>{% endif %}</section>
+{% if reference %}<section class="card stack"><h2>Reference answer</h2><p>{{ reference }}</p></section>{% endif %}
+{% if evidence.new_level is not none and evidence.new_level < skill.target_mastery %}
+<a class="button" href="/academy/{{ campaign_id }}/chapter/{{ skill.id }}">Revise &amp; try again</a>
+{% elif following and following.available and following.quest %}
+{% call ui.banner("info") %}Next chapter unlocked. {{ following.title }}{% endcall %}
+<a class="button" href="/academy/{{ campaign_id }}/chapter/{{ following.id }}">Continue to next chapter</a>
+{% endif %}
+{% else %}
+<form method="post" action="/academy/{{ campaign_id }}/review/{{ evidence.id }}/grade">
+<button>Grade now</button> <span class="small muted">Uses your connected subscription.</span>
+</form>
 {% endif %}
 <p class="small muted">Mastery and XP change only after review. Agent-completed project work cannot count as learner evidence.</p><div class="row"><a class="button" href="/academy/{{ campaign_id }}">Back to campaign</a><button type="button" class="quiet" data-open-ask data-ask-prompt="Here is how this chapter or question needs to improve: ">Discuss or improve this lesson</button></div></main>
 {% endblock %}
