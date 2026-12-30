@@ -57,7 +57,8 @@
       </div>
       <strong>{{ course.title }}</strong>
       <p class="small muted">{{ course.summary }}</p>
-      <p class="small muted">{{ course.assignment_count }} assignments · about {{ course.minutes }} min</p>
+      {{ ui.meter(course.completed, course.assignment_count) }}
+      <p class="small">{{ course.completed }} / {{ course.assignment_count }} completed · about {{ course.minutes }} min</p>
     </a>
   {% endfor %}
   </div>

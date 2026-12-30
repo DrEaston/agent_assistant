@@ -45,10 +45,22 @@
 {% endcall %}
 
 {% if assignment.rubric %}
-<details class="card stack">
-  <summary><strong>Grading rubric ({{ assignment.rubric|length }} criteria)</strong></summary>
-  <ul>{% for criterion in assignment.rubric %}<li>{{ criterion }}</li>{% endfor %}</ul>
-</details>
+<section class="card stack" id="assignment-checks" aria-labelledby="rubric-title">
+  <div class="row spread">
+    <h2 id="rubric-title">Grading rubric</h2>
+    <span role="status">{{ assignment.checked|length }} / {{ assignment.rubric|length }} checked
+      {% if assignment.complete %}{{ ui.tag("Completed", "accent") }}{% endif %}
+    </span>
+  </div>
+  <p class="small muted">Check each item as you finish it. All checks complete the assignment without changing mastery or XP.</p>
+  {% set action = "/academy/classes/" ~ course.slug ~ "/assignment/" ~ assignment.slug ~ "/checkpoint?hint=" ~ hint %}
+  <div>
+    {% for item in assignment.rubric %}
+      {{ ui.check_row(item, item, action, done=item in assignment.checked) }}
+    {% endfor %}
+  </div>
+  <p class="banner warn" role="alert" hidden>Couldn’t confirm the save. Please try again.</p>
+</section>
 {% endif %}
 
 <section class="card stack" aria-labelledby="assignment-scratchpad">
@@ -61,26 +73,9 @@
   </div>
 </section>
 
-<section class="card stack" aria-labelledby="assignment-reports">
-  <div class="row spread">
-    <h2 id="assignment-reports">Lesson improvement reports</h2>
-    <button type="button" class="quiet small" data-open-ask data-ask-prompt="File a Studio report to improve this assignment: ">New feedback in chat</button>
-  </div>
-  {% if lesson_reports %}
-  <ul class="stack">
-    {% for item in lesson_reports %}
-    <li class="row spread">
-      <span><strong>{{ item.summary }}</strong> <span class="small muted">({{ item.category }})</span></span>
-      {% if item.report_id %}<a class="button quiet small" href="/apps/issues/{{ item.report_id }}">Studio #{{ item.report_id }}</a>{% endif %}
-    </li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  <p class="small muted">No improvement reports filed for this assignment yet. Open chat to tell Deeter what to sharpen and it will file an executable Studio report.</p>
-  {% endif %}
-</section>
+{% include "academy_reports.html" %}
 
-{% if assignment.sources %}<p class="small muted">Sources: {{ assignment.sources|join(", ") }}</p>{% endif %}
+{% if assignment.sources %}<p class="small muted post-preview">Sources: {{ assignment.sources|join(", ") }}</p>{% endif %}
 
 <nav class="row spread">
   {% if previous %}<a class="button quiet" href="/academy/classes/{{ course.slug }}/assignment/{{ previous.slug }}">← Assignment {{ previous.number }}</a>

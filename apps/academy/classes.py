@@ -36,6 +36,16 @@ def get_class(class_slug):
     return None
 
 
+def add_progress(course, checks):
+    """Annotate a request's catalog copy. Reordering a rubric never transfers credit."""
+    for assignment in course["assignments"]:
+        rubric = assignment.get("rubric") or []
+        checked = {item for item in rubric if (course["slug"], assignment["slug"], item) in checks}
+        assignment["checked"] = checked
+        assignment["complete"] = bool(rubric) and len(checked) == len(rubric)
+    course["completed"] = sum(a["complete"] for a in course["assignments"])
+
+
 def get_assignment(class_slug, assignment_slug):
     """Return (class_dict, assignment_dict, prev_assignment, next_assignment), or (None, None, None, None)."""
     course = get_class(class_slug)

@@ -38,13 +38,17 @@ def academy_home(request: Request):
         task = dict(row)
         if task["user_id"] == uid and optional_learning(task):
             lessons.append({"title": task["title"], "url": clean_url(task.get("url")) or "/apps/assistant"})
-    return render("academy_home.html", request=request, classes=academy_classes.list_classes(),
-                  lessons=lessons, **data)
+    classes = academy_classes.list_classes()
+    checks = store.assignment_checks(uid)
+    for course in classes:
+        academy_classes.add_progress(course, checks)
+    return render("academy_home.html", request=request, classes=classes, lessons=lessons, **data)
 
 @router.get("/academy/classes/{class_slug}", response_class=HTMLResponse)
 def academy_class(request: Request, class_slug: str):
     course = academy_classes.get_class(class_slug)
     if not course: raise HTTPException(404)
+    academy_classes.add_progress(course, store.assignment_checks(get_current_user_id()))
     return render("academy_class.html", request=request, course=course)
 
 @router.get("/academy/classes/{class_slug}/assignment/{assignment_slug}", response_class=HTMLResponse)
@@ -53,10 +57,33 @@ def academy_assignment(request: Request, class_slug: str, assignment_slug: str, 
     if not course or not assignment: raise HTTPException(404)
     hints = assignment.get("hints") or []
     hint = max(0, min(hint, len(hints)))
-    lesson_reports = store.lesson_feedback_for(get_current_user_id(), class_slug=course["slug"],
-                                               assignment_slug=assignment["slug"]) if store else []
+    uid = get_current_user_id()
+    academy_classes.add_progress(course, store.assignment_checks(uid))
+    lesson_reports = store.lesson_feedback_for(uid, class_slug=course["slug"], assignment_slug=assignment["slug"])
     return render("academy_assignment.html", request=request, course=course, assignment=assignment,
                   previous=previous, following=following, hint=hint, lesson_reports=lesson_reports)
+
+@router.post("/academy/classes/{class_slug}/assignment/{assignment_slug}/checkpoint")
+def academy_checkpoint(request: Request, class_slug: str, assignment_slug: str, key: str = Form(...),
+                       done: str = Form(""), hint: int = 0):
+    uid = get_current_user_id()
+    if not uid:
+        raise HTTPException(401)
+    origin = request.headers.get("origin")
+    if origin and origin.rstrip("/") != str(request.base_url).rstrip("/"):
+        raise HTTPException(403)
+    course, assignment, _, _ = academy_classes.get_assignment(class_slug, assignment_slug)
+    if not assignment:
+        raise HTTPException(404)
+    # The shared check_row form sends "1" to check and an empty string to uncheck.
+    if key not in assignment["rubric"] or done not in ("", "1"):
+        raise HTTPException(400)
+    store.set_assignment_check(uid, course["slug"], assignment["slug"], key, done == "1")
+    path = f"/academy/classes/{course['slug']}/assignment/{assignment['slug']}"
+    if hint > 0:
+        path += f"?hint={hint}"
+    return RedirectResponse(path + "#assignment-checks", 303)
+
 
 @router.get("/academy/{campaign_id}", response_class=HTMLResponse)
 def academy_campaign(request: Request, campaign_id: int):
@@ -112,7 +139,8 @@ def academy_grade(campaign_id: int, evidence_id: int):
 
 @router.get("/academy/{campaign_id}/review/{evidence_id}", response_class=HTMLResponse)
 def academy_review(request: Request, campaign_id: int, evidence_id: int):
-    evidence = store.evidence_for(get_current_user_id(), campaign_id, evidence_id)
+    uid = get_current_user_id()
+    evidence = store.evidence_for(uid, campaign_id, evidence_id)
     if not evidence: raise HTTPException(404)
     campaign = _campaign_or_404(campaign_id)
     skill = next((s for s in campaign["skills"] if s["id"] == evidence["skill_id"]), None)
@@ -123,7 +151,8 @@ def academy_review(request: Request, campaign_id: int, evidence_id: int):
     if evidence["assessor"]:
         quest = store.attempt_quest(skill, evidence)
         reference = grader.material(campaign_id, quest).get("rubric", {}).get("model_answer", "")
-    return render("academy_review.html", request=request, campaign_id=campaign_id, campaign=campaign,
+    reports = store.lesson_feedback_for(uid, campaign_id=campaign_id, skill_id=skill["id"], evidence_id=evidence_id)
+    return render("academy_review.html", request=request, campaign_id=campaign_id, campaign=campaign, lesson_reports=reports,
                   skill=skill, evidence=evidence, reference=reference, following=following)
 
 # ---- old links keep working (bookmarks, notifications) ----
