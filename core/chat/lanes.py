@@ -2,12 +2,14 @@
 
 CLAUDE = "claude"
 CODEX = "codex"
+DEEPSEEK = "deepseek"
 ANTIGRAVITY = "antigravity"
 CLAUDE_DUET = "claude_duet"
 
 LABELS = {
     CLAUDE: "Claude",
     CODEX: "Codex",
+    DEEPSEEK: "DeepSeek",
     ANTIGRAVITY: "Antigravity",
     CLAUDE_DUET: "Claude Duet",
 }
@@ -21,6 +23,10 @@ PROVIDERS = {
     CODEX: {
         "key": CODEX, "label": "Codex", "gets_work": "claims", "slots": 2, "switch": "on",
         "capabilities": ("dieter_repo", "on_pc"),
+    },
+    DEEPSEEK: {
+        "key": DEEPSEEK, "label": "DeepSeek", "gets_work": "claims", "slots": 1, "switch": "on",
+        "capabilities": ("dieter_repo",),
     },
     ANTIGRAVITY: {
         "key": ANTIGRAVITY, "label": "Antigravity", "gets_work": "claims", "slots": 2, "switch": "on",
@@ -57,7 +63,7 @@ def desktop_lanes_snapshot(pipeline, lab=None, now=None):
     pauses = (pipeline or {}).get("pauses") or {}
     machines = list((pipeline or {}).get("machines") or [])
 
-    working_by_lane = {k: [] for k in (CODEX, CLAUDE, ANTIGRAVITY, CLAUDE_DUET)}
+    working_by_lane = {k: [] for k in (CODEX, CLAUDE, ANTIGRAVITY, DEEPSEEK, CLAUDE_DUET)}
     queued = []
     for build in active_builds:
         status = str(build.get("status") or "")
@@ -78,7 +84,7 @@ def desktop_lanes_snapshot(pipeline, lab=None, now=None):
 
     codex_machine_slots = sum(int(m.get("capacity") or 0) for m in machines)
     lane_rows = []
-    for key in (CODEX, CLAUDE, ANTIGRAVITY, CLAUDE_DUET):
+    for key in (CODEX, CLAUDE, ANTIGRAVITY, DEEPSEEK, CLAUDE_DUET):
         info = PROVIDERS[key]
         active = working_by_lane.get(key, [])
         pause_info = pauses.get(key) or {}

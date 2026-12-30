@@ -1203,6 +1203,11 @@ def build_read(build_id: int, x_dieter_build: str = Header(""), x_dieter_worker:
     lost = _lost(build_id, worker=x_dieter_worker, attempt=x_dieter_attempt)
     if lost:
         return lost
+    row = builds()._row(build_id)
+    if row and row.get("builder_lane") == "deepseek":
+        if not builds().can_run(row, "deepseek"):
+            return JSONResponse({"error": "Work requirements changed."}, status_code=409)
+        return {"build_id": build_id, "report_id": row.get("report_id"), "repo": row.get("repo") or chat_builds.REPO}
     data = builds().for_run(build_id)
     return data if data else JSONResponse({"error": "No such build."}, status_code=404)
 
@@ -1210,7 +1215,7 @@ def build_read(build_id: int, x_dieter_build: str = Header(""), x_dieter_worker:
 @router.post("/chat/api/builds/{build_id}/token-usage")
 def build_token_usage(build_id: int, payload: dict = Body(default={}), x_dieter_build: str = Header(""),
                       x_dieter_worker: str = Header(""), x_dieter_attempt: str = Header("")):
-    """Retired token-usage ingestion endpoint (kept as no-op for older worker scripts)."""
+    """Other workers retain the retired no-op response."""
     if not chat_builds.token_ok(x_dieter_build):
         return JSONResponse({"error": "Not allowed."}, status_code=401)
     lost = _lost(build_id, payload, x_dieter_worker, x_dieter_attempt)
@@ -1218,6 +1223,12 @@ def build_token_usage(build_id: int, payload: dict = Body(default={}), x_dieter_
         return lost
     if not builds()._row(build_id):
         return JSONResponse({"error": "No such build."}, status_code=404)
+    if payload.get("provider") == "deepseek" and builds()._row(build_id)["builder_lane"] == "deepseek":
+        try:
+            saved = builds().save_deepseek_usage(build_id, x_dieter_worker, x_dieter_attempt, payload)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=422)
+        return {"ok": True, "saved": saved}
     return {"ok": True, "retired": True}
 
 
@@ -1257,7 +1268,8 @@ def _apply_report_reply(build, reply):
         if not text:
             return
         pr = build.get("pull_request")
-        head = "Claude Code couldn't finish" if failed else "Claude Code replied"
+        author = "DeepSeek" if build.get("builder_lane") == "deepseek" else "Claude Code"
+        head = f"{author} couldn't finish" if failed else f"{author} replied"
         head += f" (pull request #{pr})" if pr else ""
         room = 480 - len(head)
         text = text if len(text) <= room else text[:room - 1].rstrip() + "…"

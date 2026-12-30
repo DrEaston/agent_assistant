@@ -54,6 +54,13 @@ $workers = @(
         Required    = $true
     },
     @{
+        TaskName    = "Dieter DeepSeek worker"
+        ScriptName  = "deepseek_build_worker.py"
+        Label       = "DeepSeek Worker"
+        Description = "Runs public Studio builds (optional)"
+        Required    = $false
+    },
+    @{
         TaskName    = "Dieter Antigravity worker"
         ScriptName  = "antigravity_build_worker.py"
         Label       = "Antigravity Worker"
@@ -440,6 +447,7 @@ $lanesCanvas.Add_Paint({
             $lanesList = @(
                 [PSCustomObject]@{ key = "codex"; label = "Codex"; slots_total = 2; slots_busy = $(if ($codexRunning) { 1 } else { 0 }); paused = $false; status = $(if ($codexRunning) { "idle" } else { "idle" }); active = @() },
                 [PSCustomObject]@{ key = "claude"; label = "Claude"; slots_total = 1; slots_busy = 0; paused = $false; status = "idle"; active = @() },
+                [PSCustomObject]@{ key = "deepseek"; label = "DeepSeek"; slots_total = 1; slots_busy = 0; paused = $false; status = "idle"; active = @() },
                 [PSCustomObject]@{ key = "antigravity"; label = "Antigravity"; slots_total = 2; slots_busy = 0; paused = $false; status = $(if ($agyRunning) { "idle" } else { "idle" }); active = @() },
                 [PSCustomObject]@{ key = "claude_duet"; label = "Claude Duet"; slots_total = 1; slots_busy = 0; paused = $false; status = "idle"; active = @() }
             )
@@ -479,6 +487,7 @@ $lanesCanvas.Add_Paint({
         $accentMap = @{
             "codex"       = [System.Drawing.Color]::FromArgb(56, 189, 248)
             "claude"      = [System.Drawing.Color]::FromArgb(129, 140, 248)
+            "deepseek" = [System.Drawing.Color]::FromArgb(85, 140, 245)
             "antigravity" = [System.Drawing.Color]::FromArgb(45, 212, 191)
             "claude_duet" = [System.Drawing.Color]::FromArgb(192, 132, 252)
         }

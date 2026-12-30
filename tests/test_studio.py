@@ -208,7 +208,7 @@ class StudioTests(unittest.TestCase):
         name = "studio_set_lane"
         schema = tools.tools[name].schema()["inputSchema"]
         self.assertCountEqual(schema["required"], ["report_id", "lane"])
-        self.assertCountEqual(schema["properties"]["lane"]["enum"], ["", "claude_duet"])
+        self.assertCountEqual(schema["properties"]["lane"]["enum"], ["", "claude_duet", "deepseek"])
         admin = self.db.create_user("admin@example.com", "Admin", "x", "admin")
         token = set_current_user_id(admin)
         try:
@@ -220,6 +220,8 @@ class StudioTests(unittest.TestCase):
                 with self.subTest(args=args), self.assertRaises(ToolError):
                     tools.call(name, {"report_id": report_id, **args})
             self.assertEqual(routes.store().builder_lane(report_id), "claude_duet")
+            trial = tools.call(name, {"report_id": report_id, "lane": "deepseek"})
+            self.assertEqual(trial["builder_lane"], "deepseek")
             cleared = tools.call(name, {"report_id": report_id, "lane": ""})
             self.assertEqual(cleared["builder_lane"], "")
             self.assertEqual(routes.store().builder_lane(report_id), "")

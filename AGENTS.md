@@ -109,6 +109,7 @@ Curtis decides the switch; nothing is removed from project #20 and it stays the 
 Every coding agent uses the same explicit attribution format on pull requests so Dieter Studio's timeline attributes
 both worker-run builds and standalone chat pull requests to the right lane:
 
+- **DeepSeek:** branch prefix `deepseek/` and a standalone `Built by: DeepSeek` line in the PR body.
 - **Antigravity:** branch prefix `antigravity/` and a standalone `Built by: Antigravity` line in the PR body.
 - **Codex:** branch prefix `codex/` (or worker `chat-<id>-`) and a standalone `Built by: Codex` line in the PR body.
 - **Claude Code:** branch prefix `claude/` (or worker `chat-<id>-`) and a standalone `Built by: Claude` (or `Built by: Claude Code`) line in the PR body.

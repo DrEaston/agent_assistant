@@ -102,6 +102,29 @@ timeout cleanup, malformed events, fallback estimates, duplicate posts, cost rol
 and installer contents. Run design rules, public file checks and the shared-core
 parallel suite. Preserve every existing high-risk review and merge gate.
 
+### Operator notes for the offline implementation
+
+Registration leaves the task disabled. Keep it disabled until the trial is authorized.
+The first trial supports a focused Python change with an automated test. The trusted wrapper
+sends only a reviewed public brief and the named public files. It ignores chat text and
+accepts complete replacement files only. OpenCode sees a one-use loopback URL. The wrapper
+owns the key and reconstructs the US request. The approved test image must be local,
+credential-free and contain Python and the dependencies. The test container gets a read-only
+checkout, temporary storage and no network. Git and GitHub use the task owner's existing login.
+The installed public-file checker must match main or the worker stops.
+
+After separate authorization, the operator stages one deepseek-trial.json outside the repo
+beside the installed worker. Required fields are report_id (positive integer), public_brief
+(public text also used for the PR), files (list of paths including tests/test_*.py), model
+(full model name), policy (the exact provider object above), cap_usd (approved numeric maximum),
+approved_until (Unix seconds), test_image (local sha256 image ID), prepaid_no_refill and
+us_zdr_verified (both true). Verify account entitlement, exact endpoint eligibility, disabled
+BYOK and auto-refill independently before recording these last two facts. A model listing
+alone cannot establish them. Use a dedicated key with no reset. The worker also checks the
+regional catalog, public visibility and remaining key limit before claiming that report.
+A claim consumes the ticket. Check the PR and the recorded charge before another ticket.
+No ticket, no polling or inference. Never commit a ticket or credentials.
+
 ## 2. Evaluate separately (trial)
 
 Requires explicit authorization for paid work, a verified US route for the exact

@@ -11,7 +11,7 @@ from statistics import median
 PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
 MIN_SAMPLES = 3
 TYPICAL_MINUTES = 30
-LANE_NAMES = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
+LANE_NAMES = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity", "deepseek": "DeepSeek"}
 REQUIREMENT_LABELS = {"dieter_connector": "Dieter access", "pc_repo": "a repo on your PC"}
 KINDS = ("ready", "waiting", "blocked", "watching", "held")
 
