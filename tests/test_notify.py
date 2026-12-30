@@ -92,6 +92,16 @@ class NotifyStoreTests(unittest.TestCase):
         self.assertEqual([item["key"] for item in self.store.for_you(1)],
                          ["claude-tools:1", "note:choice", "note:status"])
 
+    def test_answered_studio_notice_drops_out_before_push_or_refresh(self):
+        from apps.issues.store import SCHEMA
+        self.store._conn().executescript(SCHEMA)
+        self.store._conn().execute("INSERT INTO studio_questions(id,report_id,question,answered_at) "
+                                   "VALUES(7,1,'Which one?',CURRENT_TIMESTAMP)")
+        self.store.post(1, "studio", "studio-q:7", "Which one?", kind="question", push=True)
+        self.assertFalse(self.store.for_you(1))
+        self.assertFalse(self.store.to_push())
+        self.assertEqual(1, len(self.store.posted(1)))
+
     def test_attention_is_shared_by_list_count_push_and_digest(self):
         from core import now
         for key, app, kind, title in [

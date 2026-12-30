@@ -131,7 +131,7 @@ def human_actionable(item):
         title = str(item.get("title") or "").rsplit(": ", 1)[-1]
         if not item.get("option_list") and item.get("options") in (None, "", "[]") and generic_handoff(title):
             return False
-    if owner == "curtis" or kind in ("research-update", "build-complete"):
+    if owner == "curtis" or kind in ("research-update", "build-complete", "security-alert", "incident"):
         return True
     if kind in INFORMATIONAL_KINDS:
         return False
@@ -609,6 +609,12 @@ class NotifyStore:
             day = datetime.fromtimestamp(now or time.time(), timezone(timedelta(hours=-7))).date().isoformat()
             return bool(row and row["status"] == "open" and day == todo[2] == str(row["scheduled_for"])[:10]
                         and not optional_learning(dict(row)))
+        if item["app"] == "studio" and key.startswith("studio-q:") and item["kind"] == "question":
+            conn = self._conn()
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='studio_questions'").fetchone():
+                question = conn.execute("SELECT answered_at FROM studio_questions WHERE id=?", (key.removeprefix("studio-q:"),)).fetchone()
+                if question and question["answered_at"] is not None:
+                    return False
         if item["app"] == "assistant" and key.startswith(("ask:", "project-action:")):
             if self.settled(item):
                 return False
@@ -632,9 +638,13 @@ class NotifyStore:
             "SELECT * FROM dieter_notifications WHERE push = 1 AND pushed_at IS NULL AND done_at IS NULL "
             "AND dismissed_at IS NULL AND due_at <= ? ORDER BY due_at", (now or time.time(),)).fetchall()
         items = [item for item in map(dict, rows) if self._attention(item, now)]
+        ready = []
         for item in items:
+            if item.get("review_key") and self.item(item["user_id"], item["review_key"]):
+                continue  # The dedicated merge card owns delivery.
             item["url"] = action_url(item)
-        return items
+            ready.append(item)
+        return ready
 
     def mark_pushed(self, item_id):
         conn = self._conn()

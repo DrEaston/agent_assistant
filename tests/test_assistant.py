@@ -165,6 +165,7 @@ class AssistantTests(unittest.TestCase):
                                      "notes": "Self-paced Academy course", "url": "/projects/1"})
         required = connector.add_todo({"title": "Required safety lesson", "date": day.isoformat(),
                                        "url": "/academy/1"})
+        self.assertIn("Today: Required safety lesson", self.client.get("/notifications").text)
         self.api._tick_todos(self.user_id)
         store = self.api.notify_routes.store()
         key = f"todo:{lesson['id']}:{day}"

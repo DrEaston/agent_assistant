@@ -388,11 +388,19 @@ def _notify_memory(user_id, admin):
 
 
 def _notify_overdue_todos(user_id, admin):
-    """Assistant to-dos past their day. (Today's are posted by _tick_todos, with a morning push.)"""
-    items = prepare_scheduler_items_for_display(dicts_from_rows(db.get_scheduler_items(status="open", limit=50)))
-    return [{"title": f"Overdue: {i.get('title') or 'a to-do'}", "sub": "To do",
-             "url": notify_store.clean_url(i.get("url")) or "/apps/assistant", "todo_id": i["id"], "kind": "todo"}
-            for i in items if i.get("is_due") and not notify_store.optional_learning(i)]
+    """Due tasks are visible even before the morning push or when pushes are off."""
+    items = prepare_scheduler_items_for_display(dicts_from_rows(db.get_scheduler_items(status="open", limit=100)))
+    due = []
+    for item in items:
+        if not (item.get("is_due") or item.get("is_today")) or notify_store.optional_learning(item):
+            continue
+        when = "Overdue" if item.get("is_due") else "Today"
+        if item.get("is_today") and notify_routes.store().item(user_id, f"todo:{item['id']}:{app_today()}"):
+            continue  # Preserve the posted card, including a dismissal, for that day.
+        due.append({"title": f"{when}: {item.get('title') or 'a to-do'}", "sub": "To do",
+                    "url": notify_store.clean_url(item.get("url")) or "/apps/assistant",
+                    "todo_id": item["id"], "kind": "todo"})
+    return due
 
 
 for _app, _source in (("assistant", _notify_overdue_todos), ("studio", _notify_studio), ("logbook", _notify_logbook), ("media", _notify_media),

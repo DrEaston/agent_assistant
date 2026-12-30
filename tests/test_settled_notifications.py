@@ -100,7 +100,9 @@ class SettledTests(unittest.TestCase):
             self.notify.post(1, "assistant", key, "Art: " + note, kind="project-action", push=True)
         self.assertEqual(["https://github.com/example/project/pull/3"], [i["url"] for i in self.notify.to_push()])
         merges.post(self.notify, 1, 3, "Art", repo="example/project")
+        self.assertEqual(["merge:example/project:3"], [i["key"] for i in self.notify.to_push()])
         request = Mock()
+
         def response(method, path, **kwargs):
             if path == "/pulls":
                 return Mock(status_code=200, json=lambda: [])
