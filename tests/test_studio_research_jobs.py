@@ -285,6 +285,97 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(resume, token)
         self.assertIsNotNone(self.launch(new))
 
+    def recover(self):
+        return self.j.reconcile(self.spec, "fixture", self.spec.revision)
+
+    def test_restart_before_first_event_recovers_only_original_attempt(self):
+        reservation = self.claim()[1]
+        self.assertIsNone(self.recover())
+        token = self.launch(reservation)
+        self.open()
+        original = ProcessEvidence(token, "12:345", False)
+        for invalid in (None, True, replace(original, attempt=reservation),
+                        replace(original, identity="12"), replace(original, exited=0)):
+            self.evidence = invalid
+            self.assertIsNone(self.recover())
+            self.assertEqual(self.j.summary(7)["state"], "unknown")
+            self.assertIsNone(self.claim())
+            self.assertIsNone(self.launch(reservation))
+        self.j.inspect_process = lambda attempt: original if attempt == token else None
+        self.assertIsNone(self.j.reconcile(self.spec, "other", self.spec.revision))
+        self.assertIsNone(self.j.reconcile(self.spec, "fixture", "b"*40))
+        self.assertEqual(self.recover(), original)
+        self.assertEqual(self.recover(), original)
+        self.assertEqual(self.j.summary(7)["state"], "running")
+        self.assertNotIn(token, str(self.j.summary(7)))
+        self.assertNotIn(original.identity, str(self.j.summary(7)))
+        self.assertIsNone(self.claim())
+
+    def test_restart_retains_identity_and_progress_through_uncertainty(self):
+        token = self.launch(self.claim()[1])
+        self.assertTrue(self.event(token, "running", progress=45))
+        original = self.evidence
+        self.open()
+
+        def unavailable(attempt):
+            raise OSError
+
+        self.j.inspect_process = unavailable
+        self.assertIsNone(self.recover())
+        self.open()
+        for invalid in (None, replace(original, identity="12:346"),
+                        replace(original, identity="13:345"), replace(original, attempt="foreign")):
+            self.evidence = invalid
+            self.assertIsNone(self.recover())
+            self.assertFalse(self.j.observe(7, "fixture", token, "12:345", "running"))
+            self.assertEqual(self.j.summary(7)["progress"], 45)
+            self.assertEqual(self.j.summary(7)["state"], "unknown")
+        self.evidence = original
+        self.assertEqual(self.recover(), original)
+        self.assertEqual(self.j.summary(7)["progress"], 45)
+
+    def test_pairing_must_survive_local_lookup(self):
+        token = self.launch(self.claim()[1])
+        self.evidence = ProcessEvidence(token, "12:345", False)
+        for other in ((2, "paired", "paired"), (1, "other", "other"), (1, "paired", None)):
+            self.j.binding = iter([self.identity, other]).__next__
+            self.assertIsNone(self.recover())
+            self.j.binding = iter([self.identity, other]).__next__
+            self.assertFalse(self.j.observe(7, "fixture", token, "12:345", "running"))
+        self.open()
+        self.assertEqual(self.recover(), self.evidence)
+
+    def test_exit_before_first_update_needs_verified_outcome(self):
+        token = self.launch(self.claim()[1])
+        self.open()
+        self.evidence = ProcessEvidence(token, "12:345", True)
+        self.assertEqual(self.recover(), self.evidence)
+        self.assertEqual(self.j.summary(7)["state"], "unknown")
+        self.assertIsNone(self.claim())
+        self.assertFalse(self.j.observe(7, "fixture", token, "12:345", "running"))
+        self.assertFalse(self.j.observe(7, "fixture", token, "12:345", "completed"))
+        self.assertTrue(self.j.observe(7, "fixture", token, "12:345", "failed"))
+        self.assertIsNone(self.recover())
+        self.assertEqual(self.j.summary(7)["state"], "failed")
+
+    def test_terminal_events_cannot_release_unverified_job(self):
+        self.run_stage("prepare")
+        token = self.launch(self.claim()[1])
+        self.assertTrue(self.event(token, "running"))
+        other = replace(self.spec, build=8)
+        self.approved[8] = other
+        self.j.register(other, authorized=other)
+        exited = replace(self.evidence, exited=True)
+        for invalid in (self.evidence, None, replace(exited, identity="12:346"),
+                        replace(exited, attempt="foreign"), replace(exited, exited=1)):
+            self.evidence = invalid
+            for state in ("completed", "checkpointed", "cancelled", "failed"):
+                self.assertFalse(self.j.observe(7, "fixture", token, "12:345", state, output="checkpoint"))
+                self.assertIsNone(self.claim(spec=other))
+        self.evidence = exited
+        self.assertTrue(self.j.observe(7, "fixture", token, "12:345", "cancelled"))
+        self.assertIsNotNone(self.claim(spec=other))
+
     def test_scope(self):
         changed = replace(self.spec, project=8)
         for approval in (None, changed, self.spec):
