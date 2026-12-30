@@ -6,6 +6,7 @@ param(
     [string]$CompanionRoot = (Join-Path $env:USERPROFILE 'Deeter\companion'),
     [ValidateNotNullOrEmpty()][string]$TaskName = 'Deeter Ask - Bertha P24',
     [switch]$NoPull,
+    [switch]$OnlyIfChanged,
     [switch]$Force
 )
 $ErrorActionPreference = 'Stop'
@@ -97,6 +98,16 @@ if (-not $PSCmdlet.ShouldProcess($lab, "$action, back up Lab and p24.py, sync mo
     return
 }
 
+if ($OnlyIfChanged -and ($NoPull -or $Force)) {
+    throw 'Automatic updates require an idle Lab and an upstream check.'
+}
+# The desktop button and scheduler can fire together.
+$mutex = [Threading.Mutex]::new($false, 'Local\DeeterBerthaLabSync')
+$owned = $false
+$oldPrompt = $env:GIT_TERMINAL_PROMPT
+try {
+try { $owned = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true }
+if (-not $owned) { throw 'A Lab update is already running.' }
 Assert-LabIdle
 $launcher = Join-Path $root 'p24.py'
 Assert-RegularPath (Get-Item -LiteralPath $launcher -Force)
@@ -113,19 +124,25 @@ if ($tasks.Count -ne 1 -or $tasks[0].State -notin @('Ready', 'Running')) {
     throw 'Expected one enabled companion task, ready or running.'
 }
 $task = $tasks[0]
+$pending = Join-Path $root '.lab-sync-pending'
 if (-not $NoPull) {
     $branch = git -C $repo branch --show-current
     if ($LASTEXITCODE -ne 0 -or $branch -ne 'main') { throw 'Use a checkout of main.' }
+    $before = git -C $repo rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or !$before) { throw 'Cannot read local main.' }
+    $env:GIT_TERMINAL_PROMPT = '0'
     git -C $repo pull --ff-only origin main
     if ($LASTEXITCODE -ne 0) { throw 'Could not fast-forward main.' }
     $head = git -C $repo rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or !$head) { throw 'Cannot read updated main.' }
     $upstream = git -C $repo rev-parse FETCH_HEAD
     if ($LASTEXITCODE -ne 0 -or $head -ne $upstream) { throw 'Local HEAD differs from upstream main.' }
 }
 
 # P24 imports the display probe from lab-v2/scripts. Keep the local GPU gate separate.
 $packages = @('scripts/ask_deeter_bakeoff', 'scripts/calcium_bakeoff')
-$modules = @('core/chat/lab_recipes.py', 'core/chat/lab_scoring.py', 'scripts/research_probe.py')
+$modules = @('core/chat/lab_recipes.py', 'core/chat/lab_scoring.py')
+if (-not $OnlyIfChanged) { $modules += 'scripts/research_probe.py' }
 $protected = @('p24.py', 'bertha_gpu.py', 'bertha_lab.py', 'lab_runner.py', 'manifest.json')
 foreach ($package in $packages) {
     $files = @(git -C $repo ls-tree --name-only "HEAD:$package")
@@ -136,6 +153,26 @@ foreach ($package in $packages) {
         if ($name -cmatch '^[A-Za-z_]\w*\.py$' -and $name -notin $protected -and $name -notmatch $privateName) {
             $modules += "$package/$name"
         }
+    }
+}
+if ($OnlyIfChanged) {
+    # A pull may succeed before a late idle check or a copy fails. Retry that
+    # range on the next tick even though the checkout already advanced.
+    if (Test-Path -LiteralPath $pending) {
+        Assert-RegularPath (Get-Item -LiteralPath $pending -Force)
+        $before = Get-Content -LiteralPath $pending -Raw
+        if ($before -notmatch '^[0-9a-f]{40,64}$') { throw 'Invalid pending Lab revision.' }
+        git -C $repo merge-base --is-ancestor $before $head
+        if ($LASTEXITCODE -ne 0) { throw 'Pending Lab revision is not on main.' }
+    }
+    $changes = @(git -C $repo diff --name-only --no-renames $before $head -- $modules)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not check Lab changes.' }
+    if (-not $changes.Count) {
+        Write-Host 'No Lab changes.'
+        return
+    }
+    if (-not (Test-Path -LiteralPath $pending)) {
+        Install-LabModule $null $pending $before
     }
 }
 git -C $repo ls-files --error-unmatch -- $modules | Out-Null
@@ -203,4 +240,12 @@ try {
     throw
 }
 Start-ScheduledTask -InputObject $task
+if ($OnlyIfChanged -and (Test-Path -LiteralPath $pending)) {
+    Remove-Item -LiteralPath $pending
+}
 Write-Host "Updated $($modules.Count) Lab modules and started $TaskName."
+} finally {
+    $env:GIT_TERMINAL_PROMPT = $oldPrompt
+    if ($owned) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
+}

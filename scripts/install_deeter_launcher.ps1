@@ -71,6 +71,8 @@ try {
 }
 
 $argList = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File `"$installedApp`""
+$syncPath = Join-Path $PSScriptRoot 'sync_bertha_lab.ps1'
+$argList += " -LabSyncPath `"$syncPath`""
 if (-not $NoAutoStart) {
     $argList += " -AutoStart"
 }
