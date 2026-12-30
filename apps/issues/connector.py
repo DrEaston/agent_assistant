@@ -695,11 +695,45 @@ def _lab_action(action, key):
     return handle
 
 
+def lab_notebooks_tool(args):
+    _admin()
+    from core.chat.lab_recipes import RULES
+    from core.chat.routes import lab_notebooks
+    family = args.get("family")
+    if set(args) - {"family"} or (family is not None and family not in RULES):
+        raise ToolError("Optional family must be one of: " + ", ".join(RULES))
+    store = lab_notebooks()
+    owner = get_current_user_id()
+    store.ensure_synced(owner, families=[family] if family else None)
+    items = [nb for nb in store.list_for_user(owner) if not family or nb["family"] == family]
+    return {"notebooks": [
+        {
+            "project_id": nb["project_id"],
+            "family": nb["family"],
+            "slug": nb["slug"],
+            "title": nb["title"],
+            "status": nb["status"],
+            "status_label": nb["status_label"],
+            "url": nb["url"],
+            "updated_when": nb["updated_when"],
+            "completed_count": nb["payload"]["completed_count"],
+            "failed_count": nb["payload"]["failed_count"],
+            "champions": nb["payload"]["champions"],
+            "failed_runs": nb["payload"]["failed_runs"],
+            "content_markdown": nb["content_markdown"],
+        }
+        for nb in items
+    ]}
+
+
 def lab_tools():
-    from core.chat.lab_recipes import CAMPAIGNS, RECIPES
+    from core.chat.lab_recipes import CAMPAIGNS, RECIPES, RULES
     return ToolSet("lab", [
         Tool("lab_status", "Read Lab status", "Paired companion, campaigns, champions and recent numeric scores.",
              lab_status, {}, read_only=True),
+        Tool("lab_notebooks", "Read Lab Research Notebooks",
+             "Auto-synced scientific Research Notebooks generated from completed and failed Lab campaigns (P18 Calcium, P29 Kiwi).",
+             lab_notebooks_tool, {"family": {"type": "string", "enum": list(RULES)}}, read_only=True),
         Tool("lab_start_campaign", "Start a Lab campaign", "Start or join the FIFO queue behind active work. "
              "Returns the existing campaign if already covered. Include your name and reason when possible.",
              _lab_action("start", "campaign_key"),

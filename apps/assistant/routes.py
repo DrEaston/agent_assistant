@@ -487,6 +487,23 @@ def _project_photos(project_id):
     return []
 
 
+def _project_notebooks(project_id):
+    owner = get_current_user_id()
+    if not owner:
+        return []
+    try:
+        from core.chat.lab_notebooks import LabNotebookStore, families_for_project
+
+        store = LabNotebookStore(_db())
+        fams = families_for_project(project_id)
+        if fams:
+            store.ensure_synced(owner, families=fams)
+        return store.list_for_project(owner, project_id)
+    except Exception as exc:
+        print(f"Warning: couldn't load research notebooks for project {project_id}: {exc!r}")
+        return []
+
+
 @router.get("/projects/{project_id}")
 def project_detail(request: Request, project_id: int):
     """A project in the Assistant: next actions (with steps), goals, blockers, photos, notes (apps/assistant/pages.py)."""
@@ -514,11 +531,73 @@ def project_detail(request: Request, project_id: int):
         start = None
     return pages.project_page(start=start, project=project, actions=actions, goals=dicts_from_rows(_db().get_weekly_goals(project_id)),
                               blockers=dicts_from_rows(_db().get_blockers(project_id)), notes=notes, todos=todos,
-                              photos=_project_photos(project_id),
+                              photos=_project_photos(project_id), notebooks=_project_notebooks(project_id),
                               done=request.query_params.get("done", ""), error=request.query_params.get("error", ""),
                               home={"lives_in": lives_in, "label": repos.label_for(lives_in)},
                               activity=repo_store().last_activity(project_id) if lives_in != repos.HOME else None,
                               prompt=project_prompts.for_project(_db(), project), time=time_summary)
+
+
+@router.get("/projects/{project_id}/notebooks")
+def project_notebooks_index(request: Request, project_id: int):
+    project = dict_from_row(_db().get_project_by_id(project_id))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    notebooks = _project_notebooks(project_id)
+    if notebooks:
+        return RedirectResponse(url=notebooks[0]["url"], status_code=303)
+    return pages.research_notebook_page(
+        project=project, notebook=None, notebooks=[], done=request.query_params.get("done", "")
+    )
+
+
+@router.get("/projects/{project_id}/notebooks/{slug}")
+def project_notebook_detail(request: Request, project_id: int, slug: str):
+    project = dict_from_row(_db().get_project_by_id(project_id))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    notebooks = _project_notebooks(project_id)
+    notebook = next((nb for nb in notebooks if nb["slug"] == slug), None)
+    if not notebook:
+        raise HTTPException(status_code=404, detail="Research notebook not found")
+    return pages.research_notebook_page(
+        project=project, notebook=notebook, notebooks=notebooks, done=request.query_params.get("done", "")
+    )
+
+
+@router.get("/projects/{project_id}/notebooks/{slug}/notebook.md")
+def project_notebook_download(project_id: int, slug: str):
+    project = dict_from_row(_db().get_project_by_id(project_id))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    notebooks = _project_notebooks(project_id)
+    notebook = next((nb for nb in notebooks if nb["slug"] == slug), None)
+    if not notebook:
+        raise HTTPException(status_code=404, detail="Research notebook not found")
+    safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", slug).strip("-") or "notebook"
+    return PlainTextResponse(
+        notebook["content_markdown"],
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe_slug}.md"'},
+    )
+
+
+@router.post("/projects/{project_id}/notebooks/sync")
+def project_notebooks_sync(project_id: int):
+    project = dict_from_row(_db().get_project_by_id(project_id))
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    owner = get_current_user_id()
+    from core.chat.lab_notebooks import LabNotebookStore, families_for_project
+
+    fams = families_for_project(project_id)
+    updated = LabNotebookStore(_db()).sync_all(owner, families=fams) if (owner and fams) else []
+    if updated:
+        return RedirectResponse(url=f"{updated[0]['url']}?done={quote('Synced notebook from Lab history.')}", status_code=303)
+    return RedirectResponse(
+        url=f"/projects/{project_id}/notebooks?done={quote('No Lab runs recorded for this project yet.')}",
+        status_code=303,
+    )
 
 
 @router.post("/projects/{project_id}/media/upload")

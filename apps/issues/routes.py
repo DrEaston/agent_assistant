@@ -978,6 +978,17 @@ def studio_lab_stop(request: Request, run: str = Form("")):
     return _lab_back(said="Stop requested. Bertha stops it on its next check-in.")
 
 
+@router.post(LAB + "/notebooks/backfill")
+def studio_lab_notebooks_backfill(request: Request):
+    admin(request)
+    from core.chat import routes as chat_routes
+
+    updated = chat_routes.lab_notebooks().sync_all(_user_id())
+    if not updated:
+        return _lab_back(said="No completed or failed Lab runs to sync into Research Notebooks yet.")
+    return _lab_back(said=f"Synced {len(updated)} Research Notebook{'s' if len(updated) != 1 else ''} from Lab history.")
+
+
 @router.post(NOW + "/costs/refresh")
 def refresh_cloud_costs(request: Request):
     admin(request)

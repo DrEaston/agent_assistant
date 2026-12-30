@@ -675,12 +675,32 @@ def lab_control(owner, action, key, *, requested_by="web", reason=""):
     return controls[action](owner, key)
 
 
+def _lab_notebook(db, owner, campaign_id):
+    from .lab_notebooks import LabNotebookStore
+    LabNotebookStore(db).sync_campaign(owner, campaign_id)
+
+
+def lab_notebooks():
+    from .lab_notebooks import LabNotebookStore
+    db = _setup["db"]
+    if _lab.get("nb_db") is not db:
+        _lab.update(nb_db=db, notebooks=LabNotebookStore(db))
+    return _lab["notebooks"]
+
+
 def lab_store():
     from .lab_store import LabStore
     db = _setup["db"]
     if _lab.get("db") is not db:
         from functools import partial
-        _lab.update(db=db, store=LabStore(db, note_callback=partial(_lab_note, db)))
+        _lab.update(
+            db=db,
+            store=LabStore(
+                db,
+                note_callback=partial(_lab_note, db),
+                notebook_callback=partial(_lab_notebook, db),
+            ),
+        )
     return _lab["store"]
 
 
@@ -688,6 +708,12 @@ def lab_view(owner):
     """The /lab page's data: Bertha's readiness, the recent runs and the newest scorecard per family."""
     from .lab_recipes import CAMPAIGNS
     store = lab_store()
+    nb_store = lab_notebooks()
+    try:
+        nb_store.ensure_synced(owner)
+        notebooks = {nb["family"]: nb for nb in nb_store.list_for_user(owner)}
+    except Exception:
+        notebooks = {}
     worker = _ask_companion_lanes("bertha", owner) if _ask_companion_lanes else None
     campaigns = {row["campaign_key"]: row for row in store.campaigns(owner)}
     return {**store.model_status(owner), "research": research_view(owner), "runs": store.recent(owner),
@@ -695,7 +721,8 @@ def lab_view(owner):
             "queued_campaigns": sorted((c for c in reversed(campaigns.values()) if c["state"] == "queued"),
                                        key=lambda c: c["created_at"]),
             "active_campaign": next((c for c in campaigns.values() if c["state"] in ("running", "paused")), None),
-            "presets": CAMPAIGNS, "companion_version": _lab_versions.get((owner, worker), 0)}
+            "presets": CAMPAIGNS, "companion_version": _lab_versions.get((owner, worker), 0),
+            "notebooks": notebooks}
 
 
 def _lab_exchange(identity, body):

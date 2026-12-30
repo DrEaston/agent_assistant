@@ -12,6 +12,22 @@
   {% if "cns" in project.name|lower or "diligence" in project.name|lower %}
   <a class="card link-row" href="/apps/assistant/diligence"><span class="label-stack"><span class="title">CNS Diligence</span><span class="small muted">Trial watchlist, notes, locked predictions and memos</span></span><span class="chev" aria-hidden="true">›</span></a>
   {% endif %}
+  {% if notebooks %}
+  {% call ui.section("Research Notebooks") %}
+  <div class="card flush">
+    {% for nb in notebooks %}
+    <a class="list-row" href="{{ nb.url }}">
+      <span class="label-stack grow">
+        <span class="title">{{ nb.title }}</span>
+        <span class="small muted">{{ nb.payload.completed_count }} completed · {{ nb.payload.failed_count }} failed · Updated {{ nb.updated_when }}</span>
+      </span>
+      {{ ui.tag(nb.status_label, nb.status_tone) }}
+      <span class="chev" aria-hidden="true">›</span>
+    </a>
+    {% endfor %}
+  </div>
+  {% endcall %}
+  {% endif %}
 
   <div class="card row spread" aria-label="Project hours">
     <span><strong class="tabular-nums">{{ time.estimated_remaining|default(0) }}h</strong><span class="small muted"> estimated remaining</span></span>
