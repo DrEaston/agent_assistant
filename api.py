@@ -325,20 +325,14 @@ app.include_router(notify_routes.router)
 
 
 def _notify_studio(user_id, admin):
-    """Reports still waiting to be worked on. (Fixes waiting for him to check aren't listed: he doesn't do checks;
-    Claude checks and closes them, CLAUDE.md.)"""
+    """One direct link per open decision, including questions without a posted card."""
     if not admin:
         return []
-    summary = studio_routes.store().summary() or {}
-    items = []
-    if summary.get("questions"):  # questions Claude or ChatGPT asked on reports (each is also posted with a push)
-        n = summary["questions"]
-        items.append({"title": f"Answer {n} question{'s' if n != 1 else ''} for Claude",
-                      "url": "/apps/issues/questions", "sub": "one at a time"})
-    # Legacy needs_session rows are deliberately not Curtis tasks. Reconciliation will attach explicit worker
-    # requirements or create a real question; until then they remain visible in Studio without padding For you.
-    # Other reports aren't listed: Claude or Codex can work through them without him.
-    return items
+    # Use the same key as the push so a question without a posted card still appears exactly once.
+    return [{"key": studio_routes.question_key(q["id"]), "kind": "question",
+             "title": q.get("action_label") or f"#{q['report_id']}: {q['question']}",
+             "url": f"/apps/issues/questions?first={q['id']}"}
+            for q in studio_routes.store().open_questions()]
 
 
 def _startable_studio(user_id, admin):
@@ -397,8 +391,8 @@ def _notify_overdue_todos(user_id, admin):
     """Assistant to-dos past their day. (Today's are posted by _tick_todos, with a morning push.)"""
     items = prepare_scheduler_items_for_display(dicts_from_rows(db.get_scheduler_items(status="open", limit=50)))
     return [{"title": f"Overdue: {i.get('title') or 'a to-do'}", "sub": "To do",
-             "url": i.get("url") or "/apps/assistant", "todo_id": i["id"]}
-            for i in items if i.get("is_due")]
+             "url": notify_store.clean_url(i.get("url")) or "/apps/assistant", "todo_id": i["id"], "kind": "todo"}
+            for i in items if i.get("is_due") and not notify_store.optional_learning(i)]
 
 
 for _app, _source in (("assistant", _notify_overdue_todos), ("studio", _notify_studio), ("logbook", _notify_logbook), ("media", _notify_media),
@@ -421,7 +415,7 @@ def _tick_todos(user_id):
         if not item or item.get("status") != "open":
             notify_routes.store().done(user_id, notification["key"])
     for item in prepare_scheduler_items_for_display(dicts_from_rows(db.get_scheduler_items(status="open", limit=50))):
-        if item.get("is_today"):
+        if item.get("is_today") and not notify_store.optional_learning(item):
             notify_routes.store().post(user_id, "assistant", f"todo:{item['id']}:{app_today().isoformat()}",
                                        f"Today: {item.get('title') or 'a to-do'}",
                                        url=item.get("url") or "/apps/assistant",
@@ -6649,16 +6643,6 @@ def todo_rows():
     return rows
 
 
-def focus_project():
-    context = agent_service.build_dashboard_context()
-    project = context.get("recommended_project")
-    if not project:
-        return None
-    action = context.get("next_action") or {}
-    return {"name": project.get("name") or "Project", "url": f"/projects/{project['id']}",
-            "next": action.get("action") or ""}
-
-
 def personal_today_priorities():
     """Read-only personal work for Today; intentionally no LLM or state changes."""
     user_id = get_current_user_id()
@@ -6668,7 +6652,7 @@ def personal_today_priorities():
     ).fetchall()
     campaigns = [academy_routes.store.campaign(user_id, row["id"]) for row in campaign_rows]
     projects = assistant_routes.board_store().panels()
-    return today_page.personal_priorities(campaigns, projects)
+    return today_page.personal_priorities(campaigns, projects, today=app_today())
 
 
 def render_today_page(request: Request):
@@ -6681,7 +6665,6 @@ def render_today_page(request: Request):
         thanksgiving=_quietly("Thanksgiving", thanksgiving_summary),
         planned_meals=_quietly("the meal plan", planned_meal_rows, []),
         shopping=shopping_lists[0] if shopping_lists else None,
-        focus=_quietly("the focus project", focus_project),
         last_workout=last[0] if last else None,
         playlist_drafts=_quietly("playlists", lambda: len(db.get_playlist_drafts()), 0),
         studio=_quietly("Studio", lambda: studio_routes.store().summary()) if current_user_is_admin(request) else None,

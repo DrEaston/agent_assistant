@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from database import get_current_user_id
+from core.notify.store import clean_url, optional_learning
 from . import classes as academy_classes, grader, presentation
 from .manifest import APP as ACADEMY_APP
 from .store import AcademyStore
@@ -32,7 +33,13 @@ def academy_home(request: Request):
     uid = get_current_user_id()
     rows = store._conn().execute("SELECT id FROM academy_campaigns WHERE user_id=? AND status != 'archived' ORDER BY id", (uid,)).fetchall()
     data = presentation.catalog([store.campaign(uid, r["id"]) for r in rows])
-    return render("academy_home.html", request=request, classes=academy_classes.list_classes(), **data)
+    lessons = []
+    for row in store.db.get_scheduler_items(status="open", limit=100):
+        task = dict(row)
+        if task["user_id"] == uid and optional_learning(task):
+            lessons.append({"title": task["title"], "url": clean_url(task.get("url")) or "/apps/assistant"})
+    return render("academy_home.html", request=request, classes=academy_classes.list_classes(),
+                  lessons=lessons, **data)
 
 @router.get("/academy/classes/{class_slug}", response_class=HTMLResponse)
 def academy_class(request: Request, class_slug: str):

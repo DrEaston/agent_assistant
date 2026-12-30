@@ -159,6 +159,29 @@ class AssistantTests(unittest.TestCase):
         connector.complete_todo({"todo_id": todo["id"], "done": False})
         self.assertIsNone(store.item(self.user_id, key)["done_at"])
 
+    def test_optional_lesson_stays_open_in_academy_without_attention_or_push(self):
+        day = self.api.app_today()
+        lesson = connector.add_todo({"title": "Drawing tutorial", "date": day.isoformat(),
+                                     "notes": "Self-paced Academy course", "url": "/projects/1"})
+        required = connector.add_todo({"title": "Required safety lesson", "date": day.isoformat(),
+                                       "url": "/academy/1"})
+        self.api._tick_todos(self.user_id)
+        store = self.api.notify_routes.store()
+        key = f"todo:{lesson['id']}:{day}"
+        self.assertIsNone(store.item(self.user_id, key))
+        store.post(self.user_id, "assistant", key, "Today: Drawing tutorial", kind="todo", push=True)
+        self.assertNotIn(key, [i["key"] for i in store.to_push()])
+        self.assertIn("Required safety lesson", self.client.get("/notifications").text)
+        self.assertIn("Drawing tutorial", self.client.get("/academy").text)
+        connector.update_todo({"todo_id": lesson["id"], "date": (day - timedelta(days=1)).isoformat()})
+        for page in ("/", "/notifications"):
+            self.assertNotIn("Drawing tutorial", self.client.get(page).text.split(">Lately<")[0])
+        result = connector.list_todos({})
+        self.assertIn(lesson["id"], [i["id"] for i in result["open"]])
+        self.assertFalse(any("Drawing tutorial" in i["title"] for i in result["waiting_on_him"]))
+        connector.complete_todo({"todo_id": required["id"]})
+        connector.complete_todo({"todo_id": lesson["id"]})
+
     def test_projects_through_tools_and_pages(self):
         self.name = f"Garden shed {uuid.uuid4().hex[:6]}"
         project_id = self.db.add_project(self.name, "Build a small shed.")

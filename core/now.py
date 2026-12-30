@@ -45,6 +45,8 @@ def _kind(item):
         return "plan" if "plan" in title else "change"
     if kind == "recovery":
         return "recovery"
+    if kind == "project-action":
+        return "project-action"
     if kind == "todo":
         return "todo"
     if item.get("app") in ("logbook", "media", "memory"):
@@ -61,6 +63,7 @@ ACTIONS = {
     "question": ("Decision needed", "Read the question, then answer it.", "Answer question"),
     "question_buttons": ("Decision needed", "Read the question, then tap an answer.", "Answer question"),
     "approval": ("Approve", "Read what is proposed, then approve it or dismiss it.", "Review & approve"),
+    "project-action": ("Your task", "Open the project to take this step.", "Open project"),
     "todo": ("Your task", "Do this, then tap Mark done.", "Open"),
     "recovery": ("Read & clear", "Read what happened, then dismiss it.", "Open"),
     "report": ("Read & clear", "Read it, then dismiss it.", "Open"),
@@ -144,7 +147,9 @@ def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away
     running_reports = {r["report_id"] for r in running if r["report_id"]}
 
     needs = []
+    answered_inline = set()
     for q in questions:
+        answered_inline.add(f"ask:{q['project_id']}")
         needs.append({"kind": "question", "title": q["project"], "detail": q["question"], "body": q["question"], "sub": "", "app_label": "Assistant",
                       "notification_id": None, "todo_id": None, "posted": False, "option_list": [],
                       "badge": "Decision needed", "what_to_do": "Read the question, then type your answer.",
@@ -152,7 +157,7 @@ def build_now(*, builds, for_you, questions, startables, runs=(), pulls=(), away
                       "priority": "normal", "since": q.get("since") or now, "answer_project": q["project_id"],
                       "url": f"/projects/{q['project_id']}"})
     for item in for_you:
-        if (item.get("key") or "").startswith("ask:"):
+        if (item.get("key") or "").rsplit(":", 1)[0] in answered_inline:
             continue  # a project question: shown above with its answer box
         kind = _kind(item)
         title = item.get("title") or ""

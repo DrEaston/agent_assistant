@@ -297,16 +297,15 @@ class StudioTests(unittest.TestCase):
 
         import api
         from apps.launcher import today
-        with mock.patch.object(api.studio_routes.store(), "summary",
-                               return_value={"to_check": 1, "open": 2, "oldest_days": 9, "stale": 1}):
-            self.assertEqual(api._notify_studio(1, admin=True), [])
-        with mock.patch.object(api.studio_routes.store(), "summary", return_value={"questions": 2, "open": 2}):
+        questions = [{"id": 41, "report_id": 7, "question": "Choose a colour?"},
+                     {"id": 42, "report_id": 8, "question": "Approve?", "action_label": "Confirm design"}]
+        with mock.patch.object(api.studio_routes.store(), "open_questions", return_value=questions):
             items = api._notify_studio(1, admin=True)
-            self.assertEqual(api._notify_studio(1, admin=False), [])  # Studio is for admins
-        self.assertEqual([i["title"] for i in items], ["Answer 2 questions for Claude"])
-        html = today.render(user_name="Curtis", now=datetime(2026, 11, 23, 9),
+            self.assertEqual(api._notify_studio(1, admin=False), [])
+        self.assertEqual([i["title"] for i in items], ["#7: Choose a colour?", "Confirm design"])
+        html = today.render(user_name="", now=datetime(2026, 11, 23, 9),
                             for_you=[dict(i, app_label="Studio", posted=False) for i in items]).body.decode()
-        self.assertIn("Answer 2 questions for Claude", html)
+        self.assertIn("/apps/issues/questions?first=41", html)
         self.assertNotIn("reports waiting", today.render(user_name="Curtis",
                                                                now=datetime(2026, 11, 23, 9)).body.decode())
 

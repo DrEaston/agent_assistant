@@ -85,10 +85,33 @@ class SettledTests(unittest.TestCase):
         self.assertEqual(1, self.notify.reconcile_open())
         github = Mock(return_value=True)
         self.assertEqual(1, self.notify.reconcile_open(github=github))
-        github.assert_called_once_with("merge", "github:example/project", 2)
+        github.assert_called_once_with("review-finished", "github:example/project", 2)
         self.conn.execute("UPDATE assistant_board SET waiting_on='claude', updated_at=?", (time.time(),))
         self.assertEqual(1, self.notify.reconcile_open())
         self.assertEqual(["Pending"], [r["title"] for r in self.notify.posted(1)])
+
+    def test_review_survives_board_changes_and_only_verified_closure_clears_it(self):
+        self.conn.executescript(board.SCHEMA + repos.SCHEMA)
+        self.conn.execute("INSERT INTO assistant_project_home VALUES(1,1,'github:example/project')")
+        self.conn.execute("INSERT INTO assistant_board(user_id,project_id,waiting_on,updated_at) "
+                          "VALUES(1,1,'claude',?)", (time.time() + 10,))
+        for note in ("Review PR #3 and merge if satisfied.", "Choose the paper"):
+            key = "project-action:1:" + hashlib.sha1(note.encode()).hexdigest()[:10]
+            self.notify.post(1, "assistant", key, "Art: " + note, kind="project-action", push=True)
+        self.assertEqual(["https://github.com/example/project/pull/3"], [i["url"] for i in self.notify.to_push()])
+        merges.post(self.notify, 1, 3, "Art", repo="example/project")
+        request = Mock()
+        def response(method, path, **kwargs):
+            if path == "/pulls":
+                return Mock(status_code=200, json=lambda: [])
+            return Mock(status_code=200 if state else 503, json=lambda: {"state": state})
+        request.side_effect = response
+        for state in ("open", None, "closed"):
+            merges.sync(self.notify, 1, request)
+            self.assertEqual(0 if state == "closed" else 1, len([
+                i for i in self.notify.for_you(1) if i.get("kind") == "merge"]))
+            if state != "closed":
+                self.assertEqual(2, len(self.notify.posted(1)))
 
     def test_local_project_uses_project_repo_and_requires_merged(self):
         request = Mock()

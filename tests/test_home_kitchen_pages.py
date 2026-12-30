@@ -165,31 +165,36 @@ class PageRenderTests(unittest.TestCase):
             ]}],
             projects=[
                 {"id": 24, "name": "AI lab", "next": "Choose the first evaluation", "waiting_on": "nobody",
-                 "url": "/projects/24", "actions": [{"id": 241}]},
+                 "url": "/projects/24", "actions": [{"id": 241, "action": "Choose the first evaluation", "owner": "user"}]},
                 {"id": 23, "name": "Porsche", "next": "Agent is researching", "waiting_on": "claude",
                  "url": "/projects/23"},
             ],
         )
         html = today.render(user_name="Curtis", now=datetime(2026, 12, 20, 9), personal=personal).body.decode()
-        self.assertIn('/academy/1/chapter/11', html)
-        self.assertIn("Mastery 1 of 2 · 5 XP", html)
+        self.assertNotIn('/academy/1/chapter/11', html)
+        self.assertIn('href="/academy"', html)
+        self.assertEqual(1, html.count("Safe measurement"))  # Only the app tile
         self.assertIn("Choose the first evaluation", html)
         self.assertIn('/projects/24/actions/241', html)
         self.assertNotIn("Agent is researching", html)
 
-    def test_personal_priorities_put_actionable_projects_before_waiting_questions(self):
+    def test_personal_priorities_skip_board_flags_unassigned_work_and_future_steps(self):
         result = today.personal_priorities(projects=[
             {"id": 1, "name": "Waiting", "waiting_on": "you", "waiting_note": "Choose a direction"},
             {"id": 2, "name": "Ready", "waiting_on": "nobody", "next": "Run the experiment"},
             {"id": 3, "name": "Agent work", "waiting_on": "claude", "next": "Write the report"},
-        ])
-        self.assertEqual([p["project"] for p in result["projects"]], ["Ready", "Waiting"])
+            {"id": 4, "name": "Work", "waiting_on": "nobody", "actions": [
+                {"id": 5, "action": "Later", "owner": "human", "not_before": "2027-02-01"},
+                {"id": 6, "action": "Decide", "owner": "human", "not_before": "2027-01-01"}]},
+        ], today=date(2027, 1, 1))
+        self.assertEqual(result["projects"], [{"project": "Work", "title": "Decide", "url": "/projects/4/actions/6"}])
 
     def test_today_explains_empty_personal_state_and_keeps_morning_review_separate(self):
         html = today.render(user_name="Curtis", now=datetime(2026, 12, 20, 9),
                             morning={"ready": True, "changes": 2, "decisions": 1}).body.decode()
-        self.assertIn("No reviewed quest is ready", html)
-        self.assertIn("Agent work stays off this list", html)
+        self.assertNotIn("Your next move", html)
+        self.assertNotIn("Morning review ready", today.render(user_name="", now=datetime(2027, 1, 1),
+                         morning={"ready": True, "changes": 5, "decisions": 0}).body.decode())
         self.assertIn('/apps/issues/morning', html)
         self.assertIn("Morning review ready", html)
 
