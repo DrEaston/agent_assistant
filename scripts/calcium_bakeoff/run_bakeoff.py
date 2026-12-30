@@ -118,6 +118,7 @@ def build_exports(raw, preds, test, rois, truth=None, calibration=None):
             "mse": mean_err,
             "psnr": metrics.psnr(mean_err, peak),
             "dff_snr_gain": metrics.mean_of([r["snr_gain"] for r in rows]),
+            "quiet_snr_gain": metrics.mean_of([r["quiet_snr_gain"] for r in rows]),
             "amplitude_ratio": metrics.mean_of([r["amplitude_ratio"] for r in rows]),
             "abs_peak_shift": metrics.mean_of([abs(r["peak_shift"]) for r in rows]),
             "trace_correlation": metrics.mean_of([r["correlation"] for r in rows]),
@@ -147,7 +148,7 @@ def write_exports(out, names, frame_rows, region_rows, card):
 
 def format_scorecard(card):
     cols = ["mse", "psnr", "dff_snr_gain", "amplitude_ratio", "abs_peak_shift",
-            "trace_correlation", "spike_correlation", "false_activity_rate"]
+            "trace_correlation", "spike_correlation", "false_activity_rate", "quiet_snr_gain"]
     lines = ["method".ljust(10) + "".join(c[:14].rjust(16) for c in cols)]
     for n, row in card.items():
         lines.append(n.ljust(10) + "".join(("-" if row.get(c) is None else f"{row[c]:.3f}").rjust(16) for c in cols))

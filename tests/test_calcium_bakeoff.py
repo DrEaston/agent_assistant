@@ -34,6 +34,17 @@ class Synthetic(unittest.TestCase):
 
 
 class Metrics(unittest.TestCase):
+    def test_quiet_gain_uses_quiet_noise_and_preserves_original_snr(self):
+        raw = [10, 11, 9, 10, 12, 11, 10, 14, 15, 21]
+        method = [10, 10.5, 9.5, 10, 11, 10.5, 10, 14, 15, 21]
+        row = metrics.region_metrics(method, raw, raw)
+        m, w = metrics.dff(method), metrics.dff(raw)
+        self.assertAlmostEqual(row["snr_gain"], metrics.snr(m) / metrics.snr(w))
+        expected = metrics.transient(m) / metrics.quiet_sigma(m) / (metrics.transient(w) / metrics.quiet_sigma(w))
+        self.assertAlmostEqual(row["quiet_snr_gain"], expected)
+        self.assertGreater(row["quiet_snr_gain"], 1)
+        self.assertIsNone(metrics.region_metrics(method, raw, [10] * len(raw))["quiet_snr_gain"])
+
     def test_identical_trace_is_perfect(self):
         tr = [10 + (8 if t % 20 == 5 else 0) for t in range(100)]
         m = metrics.region_metrics(tr, tr, tr)
@@ -257,6 +268,9 @@ class EndToEnd(unittest.TestCase):
             data["raw"], preds, test, data["rois"], data["clean"])
         with tempfile.TemporaryDirectory() as out:
             run_bakeoff.write_exports(out, names, frame_rows, region_rows, card)
+            saved = json.loads((Path(out) / "scorecard.json").read_text())
+            for key in ("dff_snr_gain", "quiet_snr_gain"):
+                self.assertAlmostEqual(saved["Mean4"][key], card["Mean4"][key], places=6)
             with open(Path(out) / "frame_errors.csv", newline="") as f:
                 rows = list(csv.reader(f))
             self.assertEqual(rows[0], ["frame", "Mean4_mse", "Median4_mse"])
