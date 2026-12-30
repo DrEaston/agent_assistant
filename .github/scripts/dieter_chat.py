@@ -284,7 +284,9 @@ def reply():
                  "failed": f"\n\nThe tests failed on #{number}. Say \"fix the tests on {number}\" and I'll sort it out.",
                  "": f"\n\nThe tests on #{number} are still running."}[result]
     merged = None if number else merged_pull_request(out.get("branch"))
-    finish({"status": "replied", "reply": text, "pull_request": number, "run_url": run_url,
+    # Key presence triggers server validation. Omit absent fields but keep an explicit null next_phase.
+    plan = {key: out[key] for key in ("plan_phases", "phases_completed", "next_phase") if key in out}
+    finish({**plan, "status": "replied", "reply": text, "pull_request": number, "run_url": run_url,
                     "merged_pull_request": merged,
                     "runner_model": runner_model(),
                     "title": out.get("title") or "", "what": out.get("what") or "", "tests_passed": passed,
