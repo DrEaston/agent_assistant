@@ -50,7 +50,7 @@ def _age(seen, now):
     return max(0, int(now - seen)) if seen else None
 
 
-def snapshot(builds, user_id, now=None, raw_assignments=None):
+def snapshot(builds, user_id, now=None, raw_assignments=None, *, primary_only=False):
     """{"computers": [...], "unmapped": [...], "services": [...], "available": n, "busy": n}."""
     now = float(now or time.time())
     roles = assignments(raw_assignments)
@@ -81,6 +81,8 @@ def snapshot(builds, user_id, now=None, raw_assignments=None):
 
     computers, available, busy = [], 0, 0
     for role in ("primary", "laptop"):
+        if primary_only and role == "laptop":
+            break  # Don't check or expire laptop permits on a primary status read.
         host = roles[role]
         lanes = []
         for target_role, name, provider, slot in TARGETS:
@@ -97,6 +99,7 @@ def snapshot(builds, user_id, now=None, raw_assignments=None):
             worker_id = by_slot.get((host, slot))
             at = seen.get(worker_id, 0) if worker_id else 0
             lane["last_seen_age"] = _age(at, now)
+            lane["last_seen_at"] = at
             job = active.get(worker_id) if worker_id else None
             if job:
                 lane.update(status=BUSY, build_id=job["id"], report_id=job["report_id"], reason="")
@@ -142,7 +145,8 @@ def snapshot(builds, user_id, now=None, raw_assignments=None):
                          "build_id": job["id"] if job else None})
     services = [{"name": f"{roles[r + '_name']} · {n}", "status": "Not reported here"} for r, n in OTHER_SERVICES]
     return {"computers": computers, "unmapped": unmapped, "services": services,
-            "available": available, "busy": busy, "laptop_pending": setting_permit(builds, user_id, now)}
+            "available": available, "busy": busy,
+            "laptop_pending": not primary_only and setting_permit(builds, user_id, now)}
 
 
 # --- Take one job (laptop overflow) -----------------------------------------------------------------------

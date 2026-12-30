@@ -643,6 +643,15 @@ def _companion_identity(authorization):
     return _ask_companion_auth(str(authorization or ""))
 
 
+def bertha_companion_status(user_id):
+    """Only the paired device counts. Never expose its ID or eligibility evidence."""
+    worker = _ask_companion_lanes("bertha", user_id) if _ask_companion_lanes else None
+    broker = _ask_companion if worker else None
+    last = (broker.last_seen(user_id, worker_id=worker) if broker else None) or {}
+    return {"checked_at": last.get("checked_at"), "fresh": last.get("fresh", False),
+            "models": last.get("models", ()), "busy": bool(broker and broker.busy(user_id, worker))}
+
+
 def research_view(owner):
     from .research import monitor
     pinned = _ask_companion_lanes("bertha", owner) if _ask_companion_lanes else None
@@ -715,25 +724,27 @@ def lab_store():
     return _lab["store"]
 
 
-def lab_view(owner):
+def lab_view(owner, *, monitor_only=False):
     """The /lab page's data: Bertha's readiness, the recent runs and the newest scorecard per family."""
     from .lab_recipes import CAMPAIGNS
     store = lab_store()
+    worker = _ask_companion_lanes("bertha", owner) if _ask_companion_lanes else None
+    campaigns = {row["campaign_key"]: row for row in store.campaigns(owner)}
+    status = {"research": research_view(owner), "runs": store.recent(owner), "paired": bool(worker),
+              "queued_campaigns": sorted((c for c in reversed(campaigns.values()) if c["state"] == "queued"),
+                                         key=lambda c: c["created_at"]),
+              "active_campaign": next((c for c in campaigns.values() if c["state"] in ("running", "paused")), None),
+              "companion_version": _lab_versions.get((owner, worker), 0)}
+    if monitor_only:  # A status check must not sync notebooks or calculate scorecards.
+        return status
     nb_store = lab_notebooks()
     try:
         nb_store.ensure_synced(owner)
         notebooks = {nb["family"]: nb for nb in nb_store.list_for_user(owner)}
     except Exception:
         notebooks = {}
-    worker = _ask_companion_lanes("bertha", owner) if _ask_companion_lanes else None
-    campaigns = {row["campaign_key"]: row for row in store.campaigns(owner)}
-    return {**store.model_status(owner), "research": research_view(owner), "runs": store.recent(owner),
-            "cards": store.latest_cards(owner), "paired": bool(worker), "campaigns": campaigns,
-            "queued_campaigns": sorted((c for c in reversed(campaigns.values()) if c["state"] == "queued"),
-                                       key=lambda c: c["created_at"]),
-            "active_campaign": next((c for c in campaigns.values() if c["state"] in ("running", "paused")), None),
-            "presets": CAMPAIGNS, "companion_version": _lab_versions.get((owner, worker), 0),
-            "notebooks": notebooks}
+    return {**store.model_status(owner), **status, "cards": store.latest_cards(owner),
+            "campaigns": campaigns, "presets": CAMPAIGNS, "notebooks": notebooks}
 
 
 def _lab_exchange(identity, body):
