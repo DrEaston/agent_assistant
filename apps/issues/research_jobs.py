@@ -1,5 +1,6 @@
 """Studio #405 restricted lifecycle. No production entry points or process execution."""
 
+import hashlib
 import json
 import re
 import secrets
@@ -11,6 +12,13 @@ STAGES = (("prepare", "cpu", "synthetic", "dataset"),
           ("train", "gpu", "dataset", "checkpoint"),
           ("evaluate", "cpu", "checkpoint", "metrics"))
 FRESH_SECONDS = 15
+MAX_FIXTURE_BYTES = 1024 * 1024
+
+
+def _digest(content):
+    if type(content) is bytes and 0 < len(content) <= MAX_FIXTURE_BYTES:
+        return hashlib.sha256(content).hexdigest()
+    raise ValueError("Invalid fixture content")
 
 
 def positive(value):
@@ -33,12 +41,17 @@ class Directive:
     reserve_ram: int
     reserve_cpu: int
     reserve_vram: int
+    recipe_digests: tuple
+    source_digest: str
 
     def validate(self):
         if (not positive(self.owner) or not isinstance(self.device, str) or not self.device.strip()
                 or not isinstance(self.worker, str) or not self.worker.strip()
                 or not isinstance(self.revision, str) or not re.fullmatch("[0-9a-f]{40}", self.revision)
-                or any(type(seq) is not tuple or len(seq) != len(STAGES) for seq in (self.cpu, self.ram))
+                or any(type(seq) is not tuple or len(seq) != len(STAGES)
+                       for seq in (self.cpu, self.ram, self.recipe_digests))
+                or any(type(d) is not str or not re.fullmatch("[0-9a-f]{64}", d)
+                       for d in (*self.recipe_digests, self.source_digest))
                 or not all(map(positive, (self.build, self.project, self.report, self.vram,
                                           self.reserve_ram, self.reserve_cpu, self.reserve_vram,
                                           *self.cpu, *self.ram)))):
@@ -88,10 +101,32 @@ class ProcessEvidence:
     exited: bool
 
 
+@dataclass(frozen=True)
+class Checkout:
+    """Local fixture snapshot of the fixed entry point and preparation input."""
+    revision: str
+    clean: bool
+    stage: str
+    recipe: bytes
+    source: bytes | None = None
+
+
+@dataclass(frozen=True)
+class Artifact:
+    """Independent local output lookup. No paths or content from process events."""
+    build: int
+    attempt: str
+    process: str
+    kind: str
+    outcome: str
+    content: bytes
+
+
 class Journal:
     """One private SQLite file shared by all local slots. Only takes a supplied Studio build."""
 
-    def __init__(self, path, *, binding, clearance, measure, inspect_process, clock=time.monotonic):
+    def __init__(self, path, *, binding, clearance, measure, inspect_process,
+                 inspect_checkout, inspect_artifact, clock=time.monotonic):
         # Trusted fixture adapters only. binding reads the currently authenticated
         # owner, device and unique pin independently of the measurement.
         self.binding = binding
@@ -101,6 +136,8 @@ class Journal:
         self.measure = measure
         # A bounded fixture lookup, never a network call or a process command.
         self.inspect_process = inspect_process
+        self.inspect_checkout = inspect_checkout
+        self.inspect_artifact = inspect_artifact
         self.clock = clock
         self.db = sqlite3.connect(path, isolation_level="IMMEDIATE")
         self.db.row_factory = sqlite3.Row
@@ -108,6 +145,10 @@ class Journal:
             build INTEGER PRIMARY KEY, approved TEXT NOT NULL, stage INTEGER DEFAULT 0,
             state TEXT DEFAULT 'queued', reason TEXT DEFAULT '', attempt TEXT DEFAULT '',
             process TEXT DEFAULT '', progress INTEGER DEFAULT 0, resume TEXT DEFAULT '')""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS research_outputs (
+            build INTEGER NOT NULL, stage INTEGER NOT NULL, attempt TEXT NOT NULL,
+            process TEXT NOT NULL, outcome TEXT NOT NULL, digest TEXT NOT NULL,
+            PRIMARY KEY(build, stage))""")
         # Serialize experiments until simultaneous headroom can be established.
         # Use a new index name so older journals also protect reservations.
         self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_reservation ON research ((1))
@@ -144,7 +185,41 @@ class Journal:
         approved.validate()
         return "" if approved == spec else "approval or dependency unavailable"
 
-    def _admission(self, spec, stage):
+    def _output_digest(self, build, stage, attempt, process, outcome):
+        kind = STAGES[stage][3]
+        artifact = self.inspect_artifact(build, attempt, kind)
+        if (type(artifact) is not Artifact or not positive(artifact.build)
+                or artifact.build != build or artifact.attempt != attempt
+                or artifact.process != process or artifact.kind != kind or artifact.outcome != outcome):
+            raise ValueError("Unverified fixture output")
+        return _digest(artifact.content)
+
+    def _matches_output(self, build, stage, resume=""):
+        saved = self.db.execute("SELECT * FROM research_outputs WHERE build=? AND stage=?",
+                                (build, stage)).fetchone()
+        outcome = "checkpointed" if resume else "completed"
+        if not saved or saved["outcome"] != outcome or (resume and saved["attempt"] != resume):
+            return False
+        return saved["digest"] == self._output_digest(
+            build, stage, saved["attempt"], saved["process"], outcome)
+
+    def _inputs_valid(self, spec, row):
+        stage = row["stage"]
+        name = STAGES[stage][0]
+        checkout = self.inspect_checkout(spec.build, name)
+        if (type(checkout) is not Checkout or checkout.clean is not True
+                or checkout.revision != spec.revision or checkout.stage != name
+                or _digest(checkout.recipe) != spec.recipe_digests[stage]):
+            return False
+        if stage == 0:
+            return _digest(checkout.source) == spec.source_digest
+        if not self._matches_output(spec.build, stage - 1):
+            return False
+        return not row["resume"] or (name == "train" and self._matches_output(
+            spec.build, stage, row["resume"]))
+
+    def _admission(self, spec, row):
+        stage = row["stage"]
         challenge = secrets.token_hex(24)
         started = self.clock()
         try:
@@ -152,6 +227,8 @@ class Journal:
             if reason:
                 return reason
             sample = self.measure(challenge)
+            if not self._inputs_valid(spec, row):
+                return "recipe or input unavailable"
             reason = self._permission(spec, stage)
             if reason:
                 return reason
@@ -182,7 +259,7 @@ class Journal:
                                   WHERE state IN ('reserved','starting','running','unknown')""").fetchone():
                 reason = "local experiment reserved"
             else:
-                reason = self._admission(spec, stage)
+                reason = self._admission(spec, row)
             if reason:
                 self.db.execute("UPDATE research SET state='blocked',reason=? WHERE build=?", (reason, spec.build))
                 return None
@@ -209,7 +286,7 @@ class Journal:
             pending = self._reserved(spec, worker, revision)
             if not pending or pending["attempt"] != reservation:
                 return None
-            reason = self._admission(spec, pending["stage"])
+            reason = self._admission(spec, pending)
             if reason:
                 self.db.execute("""UPDATE research SET state='blocked',reason=?,attempt=''
                                    WHERE build=?""", (reason, spec.build))
@@ -289,16 +366,28 @@ class Journal:
                 progress = max(progress, row["progress"])
             elif not identity or not evidence.exited:
                 return False
-            elif state == "completed":
-                if output != STAGES[stage][3]:
+            elif state in ("completed", "checkpointed"):
+                if output != STAGES[stage][3] or (state == "checkpointed" and STAGES[stage][0] != "train"):
                     return False
-                if stage + 1 < len(STAGES):
-                    stage += 1
-                    state = "queued"
-                progress = 100 if state == "completed" else 0
-                resume = ""
-            elif state == "checkpointed" and STAGES[stage][0] == "train" and output == "checkpoint":
-                resume = attempt
+                try:
+                    digest = self._output_digest(build, stage, attempt, identity, state)
+                    if not self._bound(approved["owner"], approved["device"]):
+                        return False
+                except (OSError, ValueError):
+                    return False
+                # Persist the receipt and transition atomically. A new checkpoint
+                # supersedes the previous one only after verified exit and output.
+                self.db.execute("""INSERT OR REPLACE INTO research_outputs
+                    (build,stage,attempt,process,outcome,digest) VALUES (?,?,?,?,?,?)""",
+                                (build, stage, attempt, identity, state, digest))
+                if state == "checkpointed":
+                    resume = attempt
+                else:
+                    if stage + 1 < len(STAGES):
+                        stage += 1
+                        state = "queued"
+                    progress = 100 if state == "completed" else 0
+                    resume = ""
             elif state not in ("failed", "cancelled"):
                 return False
             self.db.execute("""UPDATE research SET state=?,stage=?,process=?,progress=?,resume=?

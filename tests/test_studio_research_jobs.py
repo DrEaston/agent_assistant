@@ -1,11 +1,14 @@
 """Synthetic local events only. No model, workstation inspection or live queue."""
+import hashlib
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
-from apps.issues.research_jobs import Directive, Journal, LocalGPU, ProcessEvidence, Sample
+from apps.issues.research_jobs import (
+    MAX_FIXTURE_BYTES, Artifact, Checkout, Directive, Journal, LocalGPU, ProcessEvidence, Sample,
+)
 
 
 class Lifecycle(unittest.TestCase):
@@ -13,7 +16,14 @@ class Lifecycle(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "local.db"
-        self.spec = Directive(7, 3, 4, "fixture", "a"*40, 1, "paired", (4, 8, 6), (1, 2, 1), 12, 4, 2, 3)
+        self.checkouts = {
+            name: Checkout("a"*40, True, name, name.encode(), b"seed" if name == "prepare" else None)
+            for name in ("prepare", "train", "evaluate")
+        }
+        self.outputs = {}
+        self.spec = Directive(7, 3, 4, "fixture", "a"*40, 1, "paired", (4, 8, 6), (1, 2, 1), 12, 4, 2, 3,
+                              tuple(hashlib.sha256(c.recipe).hexdigest() for c in self.checkouts.values()),
+                              hashlib.sha256(b"seed").hexdigest())
         self.free = Sample(100, 4, 12, 15, LocalGPU("", 0, 0, 0, False))
         self.current = self.free
         self.identity = (1, "paired", "paired")
@@ -29,6 +39,8 @@ class Lifecycle(unittest.TestCase):
             return replace(self.current, gpu=replace(self.current.gpu, challenge=challenge))
 
         return Journal(self.path, inspect_process=lambda token: self.evidence,
+                       inspect_checkout=lambda build, stage: self.checkouts[stage],
+                       inspect_artifact=lambda build, token, kind: self.outputs.get(token),
                        binding=lambda: self.identity, measure=measure, clock=lambda: 100,
                        clearance=lambda build, stage: self.approved.get(build))
 
@@ -42,6 +54,8 @@ class Lifecycle(unittest.TestCase):
 
     def event(self, token, state, output="", pid="12:345", **kw):
         self.evidence = ProcessEvidence(token, pid, state != "running")
+        if state in ("completed", "checkpointed"):
+            self.outputs[token] = Artifact(7, token, pid, output, state, b"synthetic output")
         return self.j.observe(7, "fixture", token, pid, state, output=output, **kw)
 
     def launch(self, reservation):
@@ -93,6 +107,111 @@ class Lifecycle(unittest.TestCase):
         self.open()
         self.j.measure = lambda challenge: seen[0]
         self.assertIsNone(self.claim())
+
+    def test_only_approved_checkout_and_source_at_claim_and_launch(self):
+        original = self.checkouts["prepare"]
+        for invalid in (None, replace(original, clean=False), replace(original, clean=1),
+                        replace(original, stage="train"), replace(original, revision="b"*40),
+                        replace(original, recipe=b"changed"), replace(original, source=b"changed"),
+                        replace(original, source=None), replace(original, source=b"")):
+            self.checkouts["prepare"] = invalid
+            self.assertIsNone(self.claim())
+            self.checkouts["prepare"] = original
+            reservation = self.claim()[1]
+            self.checkouts["prepare"] = invalid
+            self.assertIsNone(self.launch(reservation))
+            self.assertEqual(self.j.summary(7)["state"], "blocked")
+        self.checkouts["prepare"] = original
+        self.run_stage("prepare")
+        self.checkouts["train"] = replace(self.checkouts["train"], recipe=original.recipe)
+        self.assertIsNone(self.claim())
+
+    def test_directive_binds_all_recipe_and_source_digests(self):
+        for invalid in (replace(self.spec, recipe_digests=()), replace(self.spec, source_digest=""),
+                        replace(self.spec, recipe_digests=("g"*64,)*3)):
+            with self.assertRaises(ValueError):
+                self.j.register(invalid, authorized=invalid)
+        for changed in (replace(self.spec, source_digest="c"*64),
+                        replace(self.spec, recipe_digests=("c"*64,)*3)):
+            with self.assertRaises(PermissionError):
+                self.j.register(changed, authorized=changed)
+
+    def test_output_label_or_foreign_artifact_cannot_release_job(self):
+        token = self.launch(self.claim()[1])
+        self.assertTrue(self.event(token, "running"))
+        self.evidence = ProcessEvidence(token, "12:345", True)
+        good = Artifact(7, token, "12:345", "dataset", "completed", b"private data")
+        args = 7, "fixture", token, "12:345", "completed"
+        for invalid in (None, replace(good, build=8), replace(good, attempt="other"),
+                        replace(good, process="12:346"), replace(good, kind="metrics"),
+                        replace(good, outcome="checkpointed"), replace(good, content=b""),
+                        replace(good, content=b"x"*(MAX_FIXTURE_BYTES + 1))):
+            self.outputs[token] = invalid
+            self.assertFalse(self.j.observe(*args, output="dataset"))
+            self.assertIsNone(self.claim())
+        self.outputs[token] = good
+        self.assertFalse(self.j.observe(*args, output="../dataset"))
+        self.assertTrue(self.j.observe(*args, output="dataset"))
+        self.assertNotIn(good.content, self.path.read_bytes())
+        for value in (token, good.process, hashlib.sha256(good.content).hexdigest()):
+            self.assertNotIn(value, str(self.j.summary(7)))
+
+    def test_resume_rechecks_both_dataset_and_exact_checkpoint_after_restart(self):
+        self.run_stage("prepare")
+        dataset, = self.outputs.values()
+        token = self.launch(self.claim()[1])
+        self.assertTrue(self.event(token, "running"))
+        self.assertTrue(self.event(token, "checkpointed", "checkpoint"))
+        checkpoint = self.outputs[token]
+        self.open()
+        for item in (dataset, checkpoint):
+            for invalid in (None, replace(item, content=b"modified"), replace(item, attempt="other")):
+                self.outputs[item.attempt] = invalid
+                self.assertIsNone(self.claim())
+                self.outputs[item.attempt] = item
+                _, reservation, resume = self.claim()
+                self.assertEqual(token, resume)
+                self.outputs[item.attempt] = invalid
+                self.assertIsNone(self.launch(reservation))
+                self.outputs[item.attempt] = item
+        self.run_stage("train")
+        final = list(self.outputs.values())[-1]
+        self.outputs[final.attempt] = checkpoint
+        self.assertIsNone(self.claim())
+        self.outputs[final.attempt] = final
+        self.run_stage("evaluate")
+
+    def test_failed_output_lookup_or_pairing_change_keeps_reservation(self):
+        token = self.launch(self.claim()[1])
+        self.assertTrue(self.event(token, "running"))
+
+        def missing(*args):
+            raise OSError("local lookup failed")
+
+        self.j.inspect_artifact = missing
+        self.assertFalse(self.event(token, "completed", "dataset"))
+        self.open()
+        self.j.binding = iter([self.identity, self.identity, None]).__next__
+        self.assertFalse(self.event(token, "completed", "dataset"))
+        self.open()
+        self.assertIsNone(self.claim())
+        self.assertTrue(self.event(token, "completed", "dataset"))
+
+    def test_only_latest_verified_training_checkpoint_can_resume(self):
+        self.run_stage("prepare")
+        first = self.launch(self.claim()[1])
+        self.assertTrue(self.event(first, "running"))
+        self.assertTrue(self.event(first, "checkpointed", "checkpoint"))
+        second = self.launch(self.claim()[1])
+        self.assertTrue(self.event(second, "running"))
+        self.evidence = ProcessEvidence(second, "12:345", True)
+        self.outputs[second] = self.outputs[first]
+        self.assertFalse(self.j.observe(7, "fixture", second, "12:345", "checkpointed",
+                                        output="checkpoint"))
+        self.assertTrue(self.event(second, "checkpointed", "checkpoint"))
+        self.open()
+        self.outputs.pop(first)
+        self.assertEqual(self.claim()[2], second)
 
     def test_desktop_or_incomplete_visibility_blocks(self):
         self.run_stage("prepare")
