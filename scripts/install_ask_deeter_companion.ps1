@@ -62,7 +62,8 @@ $model = $verification.model
 function Get-LabAssignments($LauncherPath) {
   $keys = @('DIETER_CALCIUM_P4_MOVIE', 'DIETER_KIWI_CASES', 'DIETER_KIWI_BASE',
             'DIETER_KIWI_A_MODEL', 'DIETER_KIWI_A_URL', 'DIETER_KIWI_B_URL',
-            'DIETER_KIWI_B_MODEL', 'DIETER_LAB_PYTHON')
+            'DIETER_KIWI_B_MODEL', 'DIETER_LAB_PYTHON',
+            'DIETER_KIWI_GGUF', 'DIETER_KIWI_LLAMA_SERVER')
   $saved = @{}
   if (Test-Path -LiteralPath $LauncherPath) {
     foreach ($line in Get-Content -LiteralPath $LauncherPath -Encoding UTF8) {
