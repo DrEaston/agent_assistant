@@ -67,7 +67,9 @@ RECIPES = {
     },
     "ask_qlora_sweep": {
         "models": (), "family": "ask", "label": "Run QLoRA Sweep", "gpu": True, "timeout": 43200,
-        "argv": ("{PY}", "-m", "scripts.ask_deeter_bakeoff.train_qlora_router", "--sweep",
+        # Ignore the companion's imaging PYTHONPATH. Keep user packages and
+        # bytecode writes disabled explicitly because -E ignores those settings too.
+        "argv": ("{PY}", "-E", "-s", "-B", "-m", "scripts.ask_deeter_bakeoff.train_qlora_router", "--sweep",
                  "--cases", "{CASES}", "--base", "{BASE}", "--out", "{OUT}"),
     },
     "ask_architecture_ablation": {
