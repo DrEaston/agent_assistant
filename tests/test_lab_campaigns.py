@@ -278,6 +278,52 @@ class ControlTests(unittest.TestCase):
             self.addCleanup(context.stop)
         self.tools = connector.lab_tools()
 
+    def test_calibration_reaches_status_and_project_for_single_run_and_campaign(self):
+        rid = "calcium_eval_calibrate"
+        store = routes.lab_store()
+        store.note_callback = notes = Mock()
+        self.tools.call("lab_start_run", {"recipe_id": rid})
+        runner = lab_runner.LabRunner(popen=Mock(), python=sys.executable, p4_movie=__file__)
+        runner.step(store.directive(1))
+        runner.run["proc"].poll.return_value = 0
+        for radius in range(2, 7):
+            folder = runner.run["out"] / f"radius-{radius}"
+            folder.mkdir(parents=True)
+            rows = {method: dict(radius=radius, active_cells=radius + i, cells=50,
+                                 silent_regions=30, false_activity_rate=i / 30,
+                                 threshold=4.5, shifted_rate=.005, private=123, trace=[1, 2])
+                    for i, method in enumerate(("Raw", "Mean4", "Median4", "Truth"))}
+            (folder / "scorecard.json").write_text(json.dumps(rows))
+        runner.step({})
+        event = runner.take()[0]
+        self.assertEqual("completed", event["state"])
+        card = event["scorecard"]
+        self.assertEqual(15, len(card))
+        self.assertNotIn("private", str(card))
+        self.assertNotIn("trace", str(card))
+        self.assertNotIn("flagged_silent", str(card))
+        self.assertEqual({}, clean_scorecard(card, "calcium_p4_cuda"))
+        self.assertEqual({"Raw": {"radius": 3}}, clean_scorecard({"Raw": {"radius": 3}}, rid))
+        card["r3-Raw"]["flagged_silent"] = 42
+        card["r7-Raw"] = card["r3-Raw"]
+        self.assertTrue(store.report(1, event))
+        public = self.tools.call("lab_status", {})["runs"][0]["scorecard"]
+        self.assertEqual(15, len(public))
+        self.assertEqual(0, public["r3-Raw"]["flagged_silent"])
+        self.assertEqual(2, public["r6-Median4"]["flagged_silent"])
+        store.start_campaign(1, CALCIUM)
+        job = store.directive(1)["start"]
+        self.assertTrue(store.report(1, dict(job, state="completed", scorecard=card)))
+        store.directive(1)
+        self.assertFalse(store.active_campaigns(1)[0]["champions"])
+        self.assertEqual(2, notes.call_count)
+        for call in notes.call_args_list:
+            owner, project, _, note = call.args
+            self.assertEqual((1, 18), (owner, project))
+            self.assertEqual(15, note.count("silent flagged"))
+            self.assertIn("r3-Raw active 3/50, silent flagged 0/30, threshold 4.5, shifted rate 0.005", note)
+            self.assertIn("r6-Median4 active 8/50, silent flagged 2/30", note)
+
     def test_mcp_admin_owner_pair_and_allowlist(self):
         call = self.tools.call
         self.assertTrue(self.tools.tools["lab_status"].read_only)

@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:  # The companion is launched as a script from scri
     sys.path.insert(0, str(ROOT))
 
 from core.chat.lab_recipes import build_argv, recipe, recipe_version
-from core.chat.lab_scoring import clean_scorecard
+from core.chat.lab_scoring import BASELINES, CALIBRATION, CALIBRATION_FIELDS, RADII, clean_scorecard
 from scripts.research_artifacts import fingerprint, outside_git, write_json
 
 FLAGS = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
@@ -58,14 +58,30 @@ def parse_table(text):
     return {}
 
 
-def read_scorecard(out, text):
+def _read_card(out, text):
     path = Path(out) / "scorecard.json"
     if path.exists():
         try:
             return clean_scorecard(json.loads(path.read_text(encoding="utf-8")))
-        except ValueError:
+        except (OSError, ValueError):
             return {}
     return clean_scorecard(parse_table(text))
+
+
+def read_scorecard(out, text, rid=None):
+    if rid != CALIBRATION:
+        return _read_card(out, text)
+    # The top-level card is the selected radius for other research jobs.
+    # Only Lab's calibration recipe needs every baseline from every radius.
+    card = {}
+    for radius in RADII:
+        rows = _read_card(Path(out) / f"radius-{radius}", "")
+        for name in BASELINES:
+            row = rows.get(name, {})
+            if row.get("radius") != radius or not CALIBRATION_FIELDS <= row.keys():
+                return {}
+            card[f"r{radius}-{name}"] = row
+    return card
 
 
 def local_gpu_sample():
@@ -312,7 +328,7 @@ class LabRunner:
             return self._report_epoch(run)
         if code == 0:
             text = run["log"].read_text(encoding="utf8", errors="replace")
-            card = clean_scorecard(read_scorecard(run["out"], text), run["recipe"])
+            card = clean_scorecard(read_scorecard(run["out"], text, run["recipe"]), run["recipe"])
             if card:
                 return self._finish("completed", scorecard=card)
         self._finish("failed", "crashed")

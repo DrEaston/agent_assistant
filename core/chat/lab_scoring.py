@@ -4,6 +4,11 @@ import math
 from .lab_recipes import RECIPES, RULES
 
 TRAINED = ("SUPPORT", "ConvAttn", "DenoiseUNet")
+CALIBRATION = "calcium_eval_calibrate"
+RADII = (2, 3, 4, 5, 6)
+BASELINES = ("Raw", "Mean4", "Median4")
+CALIBRATION_ROWS = tuple(f"r{radius}-{name}" for radius in RADII for name in BASELINES)
+CALIBRATION_FIELDS = {"active_cells", "cells", "silent_regions", "false_activity_rate", "threshold", "shifted_rate"}
 CONTEXT = tuple(f"k{k}-default-{model}" for k in (2, 4, 8, 16) for model in TRAINED[:2])
 LOSS = {f"k2-{loss}-{model}" for loss in ("mse", "l1", "jump_l1", "anscombe_l1") for model in TRAINED}
 ABLATION = ("text_tfidf", "text_bm25_char", "trained_fast_router", "cascade_10", "cascade_20", "kiwi_only", "kiwi_topk")
@@ -25,8 +30,8 @@ def sections(rid):
         return CONTEXT
     if rid == "calcium_loss_sweep":
         return LOSS
-    if rid == "calcium_eval_calibrate":
-        return ("Mean4", "Median4", "Raw")
+    if rid == CALIBRATION:
+        return (*CALIBRATION_ROWS, *BASELINES)  # Older companions sent only the selected radius.
     spec = RECIPES.get(rid, {})
     return (*spec.get("models", ()), "Raw") if spec.get("family") == "calcium" else spec.get("models", ())
 
@@ -88,7 +93,29 @@ def champion(recipe_id, run_id, card, incumbent):
     return incumbent
 
 
+def with_calibration_counts(card):
+    """Derive counts on the server without accepting any new metric from the companion."""
+    card = card.copy()
+    for name in CALIBRATION_ROWS:
+        row = card.get(name, {})
+        if "silent_regions" in row and "false_activity_rate" in row:
+            card[name] = dict(row, flagged_silent=round(row["silent_regions"] * row["false_activity_rate"]))
+    return card
+
+
 def summary(index, total, rid, state, card):
+    heading = f"Lab {index + 1}/{total} {rid} {state}"
+    if rid == CALIBRATION and any(name in card for name in CALIBRATION_ROWS):
+        lines = [heading]
+        card = with_calibration_counts(card)
+        for name in CALIBRATION_ROWS:
+            row = card.get(name, {})
+            if not CALIBRATION_FIELDS <= row.keys():
+                continue
+            lines.append(f"{name} active {row['active_cells']:g}/{row['cells']:g}, "
+                         f"silent flagged {row['flagged_silent']}/{row['silent_regions']:g}, "
+                         f"threshold {row['threshold']}, shifted rate {row['shifted_rate']}")
+        return "\n".join(lines)
     metric = RULES[RECIPES[rid]["family"]]["metric"]
     values = [f"{name} {metric}={row[metric]:.5g}" for name, row in card.items() if metric in row]
-    return " · ".join([f"Lab {index + 1}/{total} {rid} {state}", *values])
+    return " · ".join([heading, *values])

@@ -186,15 +186,24 @@ class EndToEnd(unittest.TestCase):
         self.assertIsNotNone(card["Mean4"]["false_activity_rate"])
 
     def test_cli_baselines_only(self):
+        from scripts.lab_runner import read_scorecard
+
         with tempfile.TemporaryDirectory() as out:
             card = run_bakeoff.main(["--synthetic", "--methods", "", "--out", out])
             self.assertIn("Median4", card)
             self.assertNotEqual(card["Raw"]["active_cells"], card["Mean4"]["active_cells"])
+            sweep = read_scorecard(out, "", "calcium_eval_calibrate")
+            self.assertEqual(15, len(sweep))
             for radius in range(2, 7):
                 data = json.loads((Path(out) / f"radius-{radius}" / "scorecard.json").read_text())
                 self.assertEqual(data["Mean4"]["radius"], radius)
                 self.assertTrue(all(math.isfinite(x) for row in data.values() for x in row.values()))
-            self.assertTrue((Path(out) / "scorecard.json").exists())
+                for method in ("Raw", "Mean4", "Median4"):
+                    self.assertEqual(data[method], sweep[f"r{radius}-{method}"])
+            self.assertEqual(card["Raw"], sweep["r3-Raw"])
+            self.assertEqual(card, read_scorecard(out, ""))
+            (Path(out) / "radius-6" / "scorecard.json").write_text("{}")
+            self.assertEqual({}, read_scorecard(out, "", "calcium_eval_calibrate"))
 
 
 if __name__ == "__main__":
