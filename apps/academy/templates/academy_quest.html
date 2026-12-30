@@ -44,12 +44,7 @@
 {% if simulation %}<div id="academy-sim" class="card sunk stack"><strong>Simulation</strong>{{ render_blocks(lesson.simulation_blocks) }}</div>{% endif %}</div>{% endcall %}
 {% if lesson.sources %}<p class="small muted">Sources: {{ lesson.sources|join(", ") }}</p>{% endif %}
 <form class="card stack" method="post" action="/academy/{{ campaign.id }}/chapter/{{ skill.id }}/evidence"><input type="hidden" name="hints" value="{{ hint }}"><input type="hidden" name="evidence_type" value="challenge"><label for="evidence">Your evidence</label>{% if simulation %}<p class="small muted">Answer the Challenge above for grading. You can use the simulation as your example.</p>{% endif %}<textarea id="evidence" name="answer" required data-academy-keep></textarea><button>Submit evidence</button></form>
-{% if lesson_reports %}
-<section class="card stack" aria-labelledby="chapter-reports">
-  <div class="row spread"><h2 id="chapter-reports">Lesson improvement reports</h2><button type="button" class="quiet small" data-open-ask data-ask-prompt="File a Studio report to improve this chapter: ">Suggest another in chat</button></div>
-  <ul class="stack">{% for item in lesson_reports %}<li class="row spread"><span><strong>{{ item.summary }}</strong> <span class="small muted">({{ item.category }})</span></span>{% if item.report_id %}<a class="button quiet small" href="/apps/issues/{{ item.report_id }}">Studio #{{ item.report_id }}</a>{% endif %}</li>{% endfor %}</ul>
-</section>
-{% endif %}
+{% include "academy_reports.html" %}
 <nav class="row spread">{% if previous %}<a class="button quiet" href="/academy/{{ campaign.id }}">Mission map</a>{% endif %}{% if following %}<span class="small muted">Next chapter: {{ following.title }}</span>{% endif %}</nav>
 </main>
 {% endblock %}

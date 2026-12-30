@@ -177,6 +177,75 @@ class AcademyClassesAndChatTests(unittest.TestCase):
             self.client.get("/academy/classes/ai-systems-security/assignment/missing").status_code,
         )
 
+    def test_every_assignment_has_concrete_tappable_checks(self):
+        for course in academy_classes.list_classes():
+            for assignment in course["assignments"]:
+                with self.subTest(assignment=assignment["slug"]):
+                    rubric = assignment["rubric"]
+                    self.assertTrue(2 <= len(rubric) <= 4)
+                    self.assertEqual(len(rubric), len(set(rubric)))
+                    self.assertTrue(all(item.strip() for item in rubric))
+                    path = f"/academy/classes/{course['slug']}/assignment/{assignment['slug']}"
+                    page = self.client.get(path).text
+                    self.assertEqual(len(rubric), page.count('role="checkbox" aria-checked="false"'))
+                    self.assertIn(f'action="{path}/checkpoint?', page)
+
+    def test_checks_persist_per_learner_and_only_full_rubrics_count(self):
+        course = academy_classes.list_classes()[0]
+        assignment = course["assignments"][0]
+        syllabus = f"/academy/classes/{course['slug']}"
+        path = f"{syllabus}/assignment/{assignment['slug']}"
+        before = self.store.campaign(self.uid, self.campaign["id"])
+        rubric = assignment["rubric"]
+        total = course["assignment_count"]
+
+        def save(item, done="1"):
+            response = self.client.post(path + "/checkpoint?hint=1", data={"key": item, "done": done},
+                                        headers={"Origin": "http://testserver"}, follow_redirects=False)
+            self.assertEqual(303, response.status_code)
+            self.assertEqual(path + "?hint=1#assignment-checks", response.headers["location"])
+
+        save(rubric[0])
+        save(rubric[0])
+        self.assertEqual(1, len(AcademyStore(self.db).assignment_checks(self.uid)))
+        self.assertIn(f"1 / {len(rubric)} checked", self.client.get(syllabus).text)
+        self.assertIn(f"0 / {total} completed", self.client.get(syllabus).text)
+        for item in rubric[1:]:
+            save(item)
+        self.assertEqual(len(rubric), self.client.get(path).text.count('aria-checked="true"'))
+        self.assertEqual(1, self.client.get(syllabus).text.count('>Completed</span>'))
+        home = self.client.get("/academy").text
+        self.assertEqual(1, home.count(f"1 / {total} completed"))
+        self.assertIn(f'width: {round(100 / total)}%', home)
+        token = set_current_user_id(self.other_uid)
+        try:
+            self.assertNotIn('aria-checked="true"', self.client.get(path).text)
+            self.assertNotIn(f"1 / {total} completed", self.client.get("/academy").text)
+            save(rubric[0], "")
+        finally:
+            reset_current_user_id(token)
+        self.assertIn('>Completed</span>', self.client.get(path).text)
+        save(rubric[0], "")
+        self.assertNotIn('>Completed</span>', self.client.get(syllabus).text)
+        self.assertNotIn(f"1 / {total} completed", self.client.get("/academy").text)
+        self.assertEqual(before, self.store.campaign(self.uid, self.campaign["id"]))
+
+    def test_invalid_anonymous_and_cross_origin_checks_cannot_write(self):
+        course = academy_classes.list_classes()[0]
+        assignment = course["assignments"][0]
+        path = f"/academy/classes/{course['slug']}/assignment/{assignment['slug']}/checkpoint"
+        data = {"key": assignment["rubric"][0], "done": "1"}
+        self.assertEqual(400, self.client.post(path, data=dict(data, key="missing")).status_code)
+        self.assertEqual(400, self.client.post(path, data=dict(data, done="maybe")).status_code)
+        self.assertEqual(404, self.client.post(path.replace(assignment["slug"], "missing"), data=data).status_code)
+        self.assertEqual(403, self.client.post(path, data=data, headers={"Origin": "https://other.example"}).status_code)
+        token = set_current_user_id(None)
+        try:
+            self.assertEqual(401, self.client.post(path, data=data).status_code)
+        finally:
+            reset_current_user_id(token)
+        self.assertFalse(self.store.assignment_checks(self.uid))
+
     def test_dieter_chat_wiring_recognizes_academy_pages_and_restricts_tools(self):
         self.assertIn("/academy", api.DIETER_CHAT_PATHS)
         self.assertIn("/apps/academy", api.DIETER_CHAT_PATHS)
@@ -232,6 +301,22 @@ class AcademyClassesAndChatTests(unittest.TestCase):
         finally:
             reset_current_user_id(other_tok)
 
+    def test_only_the_latest_linked_feedback_gets_a_confirmation(self):
+        cid, sid = self.campaign["id"], self.skill["id"]
+        path = f"/academy/{cid}/chapter/{sid}"
+        target = dict(target_kind="chapter", campaign_id=cid, skill_id=sid, what="Clarify")
+        self.store.record_lesson_feedback(self.uid, **target, summary="Private note")
+        self.assertNotIn("Feedback saved in Studio", self.client.get(path).text)
+        self.store.record_lesson_feedback(self.uid, **target, summary="First", report_id=11)
+        latest = self.store.record_lesson_feedback(self.uid, **target, summary="<b>Next</b>", report_id=12)
+        self.store.record_lesson_feedback(self.uid, **target, summary="Another private note")
+        page = self.client.get(path).text
+        self.assertIn(f'data-last-feedback="{latest["id"]}"', page)
+        self.assertIn("&lt;b&gt;Next&lt;/b&gt;", page)
+        self.assertIn('href="/apps/issues/12">View Studio #12', page)
+        self.assertIn('href="/apps/issues/11">Studio #11', page)
+        self.assertEqual(1, page.count("Feedback saved in Studio"))
+
     def test_report_lesson_improvement_files_executable_studio_report_for_chapter_and_assignment(self):
         # 1) Live chapter feedback -> executable Studio report + visible link on chapter page
         res_chapter = academy_connector.report_lesson_improvement({
@@ -267,6 +352,10 @@ class AcademyClassesAndChatTests(unittest.TestCase):
         self.assertIn(f"/apps/issues/{rid}", chap_html)
         self.assertIn("Clarify redirect edge case in challenge prompt", chap_html)
         self.assertIn("Discuss or improve this lesson", chap_html)
+        self.assertIn("Feedback saved in Studio", chap_html)
+        review = self.client.get(f"/academy/{self.campaign['id']}/review/{self.evidence_id}").text
+        self.assertIn(f'View Studio #{rid}', review)
+        self.assertIn(f'data-last-feedback="{res_chapter["feedback_id"]}"', review)
 
         # 2) Mocked-up class assignment feedback -> executable Studio report pointing at classes_catalog.json
         res_assign = academy_connector.report_lesson_improvement({
@@ -288,10 +377,15 @@ class AcademyClassesAndChatTests(unittest.TestCase):
         ).text
         self.assertIn(f"/apps/issues/{assign_rid}", assign_html)
         self.assertIn("Add IPv6-mapped IPv4 rubric check", assign_html)
+        self.assertIn(f'View Studio #{assign_rid}', assign_html)
+        self.assertNotIn(f'href="/apps/issues/{rid}"', assign_html)
 
         # Cross-user filing on another user's campaign is rejected
         other_tok = set_current_user_id(self.other_uid)
         try:
+            other_page = self.client.get("/academy/classes/ai-systems-security/assignment/ssrf-and-sandbox-boundaries")
+            self.assertNotIn("Feedback saved in Studio", other_page.text)
+            self.assertNotIn(f"/apps/issues/{assign_rid}", other_page.text)
             with self.assertRaises(ToolError):
                 academy_connector.report_lesson_improvement({
                     "campaign_id": self.campaign["id"],

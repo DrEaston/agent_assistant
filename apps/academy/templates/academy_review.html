@@ -28,5 +28,7 @@
 <button>Grade now</button> <span class="small muted">Uses your connected subscription.</span>
 </form>
 {% endif %}
-<p class="small muted">Mastery and XP change only after review. Agent-completed project work cannot count as learner evidence.</p><div class="row"><a class="button" href="/academy/{{ campaign_id }}">Back to campaign</a><button type="button" class="quiet" data-open-ask data-ask-prompt="Here is how this chapter or question needs to improve: ">Discuss or improve this lesson</button></div></main>
+<p class="small muted">Mastery and XP change only after review. Agent-completed project work cannot count as learner evidence.</p>
+{% include "academy_reports.html" %}
+<div class="row"><a class="button" href="/academy/{{ campaign_id }}">Back to campaign</a><button type="button" class="quiet" data-open-ask data-ask-prompt="Here is how this chapter or question needs to improve: ">Discuss or improve this lesson</button></div></main>
 {% endblock %}

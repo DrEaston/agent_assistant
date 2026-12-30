@@ -41,6 +41,9 @@ class AcademyStore:
           xp INTEGER NOT NULL DEFAULT 0, skill_key TEXT NOT NULL DEFAULT '',
           payload TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
           UNIQUE(campaign_id, event_key));
+        CREATE TABLE IF NOT EXISTS academy_assignment_checks (
+          user_id INTEGER NOT NULL, class_slug TEXT NOT NULL, assignment_slug TEXT NOT NULL,
+          criterion TEXT NOT NULL, PRIMARY KEY(user_id, class_slug, assignment_slug, criterion));
         CREATE TABLE IF NOT EXISTS academy_lesson_feedback (
           id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, target_kind TEXT NOT NULL,
           campaign_id INTEGER, skill_id INTEGER, evidence_id INTEGER,
@@ -347,6 +350,25 @@ class AcademyStore:
         result["rewards"] = self.reward_events(campaign_id)
         return result
 
+    def assignment_checks(self, user_id):
+        rows = self._conn().execute(
+            "SELECT class_slug, assignment_slug, criterion FROM academy_assignment_checks WHERE user_id=?",
+            (user_id,))
+        return {tuple(row) for row in rows}
+
+    def set_assignment_check(self, user_id, class_slug, assignment_slug, criterion, done):
+        """Set one check idempotently. Self-checks never award mastery or XP."""
+        key = (user_id, class_slug, assignment_slug, criterion)
+        if done:
+            self._conn().execute(
+                """INSERT OR IGNORE INTO academy_assignment_checks
+                   (user_id, class_slug, assignment_slug, criterion) VALUES (?, ?, ?, ?)""", key)
+        else:
+            self._conn().execute(
+                """DELETE FROM academy_assignment_checks
+                   WHERE user_id=? AND class_slug=? AND assignment_slug=? AND criterion=?""", key)
+        self.db._commit()
+
     def record_lesson_feedback(self, user_id, *, target_kind, summary, what, done_when="",
                                category="other", campaign_id=None, skill_id=None, evidence_id=None,
                                class_slug="", assignment_slug="", report_id=None):
@@ -371,7 +393,7 @@ class AcademyStore:
         row = conn.execute("SELECT * FROM academy_lesson_feedback WHERE id=?", (cur.lastrowid,)).fetchone()
         return dict(row)
 
-    def lesson_feedback_for(self, user_id, *, campaign_id=None, skill_id=None,
+    def lesson_feedback_for(self, user_id, *, campaign_id=None, skill_id=None, evidence_id=None,
                             class_slug="", assignment_slug="", limit=10):
         """List owner-scoped lesson improvement entries (newest first) for one chapter or class assignment."""
         conn = self._conn()
@@ -383,6 +405,9 @@ class AcademyStore:
         if skill_id is not None:
             clauses.append("skill_id=?")
             params.append(int(skill_id))
+        if evidence_id is not None:
+            clauses.append("evidence_id=?")
+            params.append(int(evidence_id))
         if class_slug:
             clauses.append("class_slug=?")
             params.append(str(class_slug).strip())

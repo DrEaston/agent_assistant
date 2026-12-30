@@ -12,6 +12,8 @@
   <h2 id="academy-class-brief">Syllabus overview</h2>
   <p class="academy-prose">{{ course.summary }}</p>
   {% if course.syllabus_note %}<p class="small muted">{{ course.syllabus_note }}</p>{% endif %}
+  {{ ui.meter(course.completed, course.assignment_count) }}
+  <p class="small">{{ course.completed }} / {{ course.assignment_count }} completed</p>
   <div class="row">
     {% if course.assignments %}<a class="button" href="/academy/classes/{{ course.slug }}/assignment/{{ course.assignments[0].slug }}">Start Assignment 1</a>{% endif %}
     <button type="button" class="quiet" data-open-ask data-ask-prompt="Here is how to improve the {{ course.title }} class syllabus: ">Improve this class in chat</button>
@@ -30,7 +32,8 @@
     <p class="small">{{ a.why_it_matters }}</p>
     <div class="row">
       <a class="button" href="/academy/classes/{{ course.slug }}/assignment/{{ a.slug }}">Open assignment</a>
-      <span class="small muted">{{ a.rubric|length }} rubric checks</span>
+      {% if a.complete %}{{ ui.tag("Completed", "accent") }}
+      {% else %}<span class="small muted">{{ a.checked|length }} / {{ a.rubric|length }} checked</span>{% endif %}
     </div>
   </div>
 </li>

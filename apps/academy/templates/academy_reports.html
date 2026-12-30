@@ -1,0 +1,76 @@
+{% set latest = lesson_reports|selectattr("report_id")|first %}
+<div id="lesson-reports" data-last-feedback="{{ latest.id if latest else 0 }}">
+{% if assignment or lesson_reports %}
+<section class="card stack" aria-labelledby="reports-title">
+  <div class="row spread">
+    <h2 id="reports-title">Lesson improvement reports</h2>
+    <button type="button" class="quiet small" data-open-ask data-ask-prompt="File a Studio report to improve this {{ 'assignment' if assignment else 'chapter' }}: ">New feedback in chat</button>
+  </div>
+  {% if latest %}
+    {% call ui.banner("ok") %}
+      <strong>Feedback saved in Studio</strong>
+      <p>{{ latest.summary }}</p>
+      <a href="/apps/issues/{{ latest.report_id }}">View Studio #{{ latest.report_id }} →</a>
+    {% endcall %}
+  {% elif not lesson_reports %}
+    <p class="small muted">No improvement reports filed for this assignment yet.</p>
+  {% endif %}
+  {% for item in lesson_reports if item != latest %}
+    <div class="row spread">
+      <span>{{ item.summary }} <span class="small muted">({{ item.category }})</span></span>
+      {% if item.report_id %}<a class="button quiet small" href="/apps/issues/{{ item.report_id }}">Studio #{{ item.report_id }}</a>{% endif %}
+    </div>
+  {% endfor %}
+</section>
+{% endif %}
+</div>
+<script>
+(() => {
+  // Refresh just the affected section, keeping drafts, hints and the current slide intact.
+  async function section(url, options, selector) {
+    const response = await fetch(url, {cache: "no-store", ...options});
+    if (!response.ok) throw new Error("Lesson unavailable");
+    const page = new DOMParser().parseFromString(await response.text(), "text/html");
+    const part = page.querySelector(selector);
+    if (!part) throw new Error("Lesson unavailable");
+    return part;
+  }
+
+  const checks = document.getElementById("assignment-checks");
+  if (checks) checks.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.target;
+    const buttons = Array.from(checks.querySelectorAll("button"));
+    const index = buttons.indexOf(form.querySelector("button"));
+    buttons.forEach(button => button.disabled = true);
+    try {
+      const updated = await section(form.action, {method: "POST", body: new FormData(form)}, "#assignment-checks");
+      checks.replaceChildren(...updated.childNodes);
+      checks.querySelectorAll("button")[index]?.focus({preventScroll: true});
+    } catch {
+      buttons.forEach(button => button.disabled = false);
+      checks.querySelector("[role=alert]").hidden = false;
+    }
+  });
+
+  // The shared Ask sheet re-enables Send after each reply. Only confirm a new,
+  // server-linked feedback record, never a report number guessed from chat text.
+  const send = document.getElementById("ask-send");
+  const log = document.getElementById("ask-log");
+  if (!send || !log) return;
+  let reports = document.getElementById("lesson-reports");
+  new MutationObserver(async () => {
+    if (send.disabled) return;
+    try {
+      const updated = await section(location.href, {}, "#lesson-reports");
+      if (Number(updated.dataset.lastFeedback) <= Number(reports.dataset.lastFeedback)) return;
+      reports.replaceWith(updated);
+      reports = updated;
+      log.append(updated.querySelector(".banner").cloneNode(true));
+      log.scrollTop = log.scrollHeight;
+    } catch {
+      // The saved report will still appear on the next lesson load.
+    }
+  }).observe(send, {attributes: true, attributeFilter: ["disabled"]});
+})();
+</script>
