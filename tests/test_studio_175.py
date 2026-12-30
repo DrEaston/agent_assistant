@@ -95,6 +95,16 @@ class CodexSlotTests(unittest.TestCase):
         self.db._commit()
         self.assertIn("GPU", self.builds.codex_status(1)["unclaimable_reason"])
 
+    def test_unassigned_build_can_still_match_another_online_worker(self):
+        self.checkin("cpu")
+        build = self.start(self.report(["needs_gpu"]))
+        self.builds._set(build["id"], builder_lane="")
+        self.builds.set_setting(1, "antigravity_seen", time.time())
+        self.builds.set_setting(1, "antigravity_capabilities", '{"gpu":true}')
+        self.assertFalse(self.builds.always_on(1)["unclaimable_reason"])
+        self.builds._set(build["id"], builder_lane="codex")
+        self.assertIn("GPU", self.builds.always_on(1)["unclaimable_reason"])
+
     def test_local_lab_fix_can_run_on_gpu_worker_without_connector(self):
         gpu = {"worker_id": "compute", "gpu": True}
         self.builds.codex_checkin(gpu)

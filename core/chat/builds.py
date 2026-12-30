@@ -1668,6 +1668,7 @@ class Builds:
         from core.now import capability_warning
 
         workers = [caps for _, caps in self._recent_workers()]
+        alternate = self._antigravity_capabilities(user_id) if self.antigravity_alive(user_id) else None
         warnings = []
         for row in self._conn().execute(
                 "SELECT * FROM dieter_chat_builds WHERE user_id=? AND status='queued' "
@@ -1676,9 +1677,14 @@ class Builds:
             current = self._requirements_for(build)
             if build["model"] != "codex" and not self._missing_capabilities(current, self.CLAUDE_CAPABILITIES):
                 continue
-            if self.pinned_lane(build["report_id"]) not in ("", lanes.CODEX):
+            pinned = self.pinned_lane(build["report_id"])
+            if pinned and pinned != lanes.CODEX:
                 continue
             if any(not self._missing_capabilities(current, caps) for caps in workers):
+                continue
+            # An unassigned pull job may still be taken by a live Antigravity worker.
+            if (alternate and not pinned and build["builder_lane"] in ("", "any")
+                    and not build.get("private_step_id") and not self._missing_capabilities(current, alternate)):
                 continue
             needs = self._missing_capabilities(current, {})
             warnings.append({"build_id": build["id"], "report_id": build["report_id"],
@@ -2869,7 +2875,8 @@ class Builds:
                 "runner_preference": self.runner_preference(user_id),
                 "background_preference": self.runner_preference(user_id),
                 "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed",
-                "unclaimable_builds": warnings, "idle_warning": " ".join(filter(None, messages))}
+                "unclaimable_builds": warnings, "unclaimable_reason": messages[0] if warnings else "",
+                "idle_warning": " ".join(filter(None, messages))}
 
     def duration_estimates(self, user_id):
         """Rough runner medians from recent completed builds; never promised start times."""
