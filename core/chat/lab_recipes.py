@@ -41,7 +41,7 @@ RECIPES = {
     "ask_gpu_bakeoff": {
         "models": ("baseline", "a", "b"),
         "family": "ask", "label": "Run Local GPU Bake-Off", "gpu": True, "timeout": 3600,
-        "argv": ("{PY}", "-m", "scripts.ask_deeter_bakeoff.run_bakeoff", "--out", "{OUT}"),
+        "argv": ("{PY}", "-m", "scripts.ask_deeter_bakeoff.run_bakeoff", "--manage-servers", "--out", "{OUT}"),
     },
     "calcium_synthetic_cuda": {
         "models": ("SUPPORT", "ConvAttn", "Mean4", "Median4"),
@@ -120,6 +120,9 @@ def build_argv(recipe_id, *, python, out, p4_movie="", cases="", base=""):
     values = {"{PY}": python, "{OUT}": out, "{P4_MOVIE}": p4_movie, "{CASES}": cases, "{BASE}": base}
     argv = []
     for part in spec["argv"]:
+        if part == "{CASES}" and not cases and argv[-1] == "--cases":
+            argv.pop()
+            continue
         if part in values:
             if not values[part]:
                 raise ValueError("missing local setting for " + part)
