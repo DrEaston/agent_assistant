@@ -15,6 +15,7 @@ STAGES = (("prepare", "cpu", "synthetic", "dataset"),
           ("evaluate", "cpu", "checkpoint", "metrics"))
 FRESH_SECONDS = 15
 MAX_FIXTURE_BYTES = 1024 * 1024
+LAUNCHED = ("starting", "running", "unknown")
 
 
 def _digest(content):
@@ -166,6 +167,8 @@ class Journal:
             build INTEGER NOT NULL, stage INTEGER NOT NULL, attempt TEXT NOT NULL,
             process TEXT NOT NULL, outcome TEXT NOT NULL, digest TEXT NOT NULL,
             PRIMARY KEY(build, stage))""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS research_cancellations (
+            build INTEGER NOT NULL, attempt TEXT NOT NULL, PRIMARY KEY(build, attempt))""")
         # Serialize experiments until simultaneous headroom can be established.
         # Use a new index name so older journals also protect reservations.
         self.db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_reservation ON research ((1))
@@ -186,7 +189,9 @@ class Journal:
                 raise PermissionError("Directive changed")
 
     def _row(self, build):
-        return self.db.execute("SELECT * FROM research WHERE build=?", (build,)).fetchone()
+        return self.db.execute("""SELECT r.*, EXISTS (
+            SELECT 1 FROM research_cancellations c WHERE c.build=r.build AND c.attempt=r.attempt
+        ) AS stop_requested FROM research r WHERE r.build=?""", (build,)).fetchone()
 
     def _bound(self, owner, device):
         identity = self.binding()
@@ -344,6 +349,18 @@ class Journal:
             self.db.execute("UPDATE research SET state='cancelled',attempt='' WHERE build=?", (spec.build,))
             return True
 
+    def request_cancel(self, spec, worker, revision, attempt):
+        """Remember a trusted local stop request, even before the first process update."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self._matching(spec, worker, revision)
+            if (not row or row["state"] not in LAUNCHED or type(attempt) is not str
+                    or not attempt or row["attempt"] != attempt or not self._bound(spec.owner, spec.device)):
+                return False
+            self.db.execute("INSERT OR IGNORE INTO research_cancellations(build,attempt) VALUES (?,?)",
+                            (spec.build, attempt))
+            return True
+
     def _verified_process(self, row, owner, device):
         try:
             if not self._bound(owner, device):
@@ -362,24 +379,32 @@ class Journal:
 
     def reconcile(self, spec, worker, revision):
         """Recover the existing attempt locally. Absence never proves a process exited."""
+        return self._reconcile(spec, worker, revision, cancelling=False)
+
+    def cancellation_target(self, spec, worker, revision):
+        """Simulated target only. Process evidence is never a handle for signalling a PID."""
+        return self._reconcile(spec, worker, revision, cancelling=True)
+
+    def _reconcile(self, spec, worker, revision, *, cancelling):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self._matching(spec, worker, revision)
-            if not row or row["state"] not in ("starting", "running", "unknown"):
+            if not row or row["state"] not in LAUNCHED or (cancelling and not row["stop_requested"]):
                 return None
             evidence = self._verified_process(row, spec.owner, spec.device)
             # Even a proven exit needs a separate, verified outcome before release.
+            running = evidence is not None and not evidence.exited
             self.db.execute("UPDATE research SET state=?,process=? WHERE build=?",
-                            ("running" if evidence and not evidence.exited else "unknown",
+                            ("running" if running else "unknown",
                              evidence.identity if evidence else row["process"], spec.build))
-            return evidence
+            return evidence if running or not cancelling else None
 
     def observe(self, build, worker, attempt, process, state, progress=0, output=""):
         """Fixture process identity is a PID and birth tick. Terminal events require verified exit."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             row = self._row(build)
-            if (not row or row["state"] not in ("starting", "running", "unknown")
+            if (not row or row["state"] not in LAUNCHED
                     or type(attempt) is not str or not attempt or row["attempt"] != attempt
                     or type(progress) is not int or not 0 <= progress <= 100):
                 return False
@@ -418,7 +443,12 @@ class Journal:
                 self.db.execute("""INSERT OR REPLACE INTO research_outputs
                     (build,stage,attempt,process,outcome,digest) VALUES (?,?,?,?,?,?)""",
                                 (build, stage, attempt, identity, state, digest))
-                if state == "checkpointed":
+                # A stop that won the lock fences continuation, even when the
+                # process produced a valid output before noticing the request.
+                if row["stop_requested"]:
+                    state = "cancelled"
+                    resume = ""
+                elif state == "checkpointed":
                     resume = attempt
                 else:
                     if stage + 1 < len(STAGES):
@@ -436,8 +466,9 @@ class Journal:
         row = self._row(build)
         spec = json.loads(row["approved"])
         stage = row["stage"]
+        stopping = row["state"] in LAUNCHED and row["stop_requested"]
         return dict(build=build, project=spec["project"], report=spec["report"],
                     stage=STAGES[stage][0], resource=STAGES[stage][1], state=row["state"],
                     depends_on=STAGES[stage-1][0] if stage else None,
-                    reason=row["reason"], progress=row["progress"],
+                    reason="cancellation requested" if stopping else row["reason"], progress=row["progress"],
                     artifact=STAGES[stage][3] if row["state"] == "completed" else None)

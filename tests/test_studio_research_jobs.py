@@ -492,6 +492,104 @@ class Lifecycle(unittest.TestCase):
         self.assertFalse(self.event(reservation, "running"))
         self.assertEqual(self.j.summary(7)["state"], "cancelled")
 
+    def test_stop_during_start_survives_restart_without_releasing_lane(self):
+        reservation = self.claim()[1]
+        token = self.launch(reservation)
+        args = self.spec, "fixture", self.spec.revision
+        self.assertFalse(self.j.request_cancel(*args, reservation))
+        self.assertTrue(self.j.request_cancel(*args, token))
+        self.open()
+        self.assertTrue(self.j.request_cancel(*args, token))
+        self.assertIsNone(self.j.cancellation_target(*args))
+        self.assertEqual(self.j.summary(7)["state"], "unknown")
+        self.evidence = ProcessEvidence(token, "12:345", False)
+        self.assertEqual(self.j.cancellation_target(*args), self.evidence)
+        self.assertTrue(self.event(token, "running", progress=44))
+        self.open()
+        summary = self.j.summary(7)
+        self.assertEqual(summary["reason"], "cancellation requested")
+        self.assertEqual(summary["progress"], 44)
+        self.assertNotIn(token, str(summary))
+        self.assertNotIn("12:345", str(summary))
+        other = replace(self.spec, build=8)
+        self.approved[8] = other
+        self.j.register(other, authorized=other)
+        self.assertIsNone(self.claim(spec=other))
+        self.evidence = replace(self.evidence, exited=True)
+        self.assertIsNone(self.j.cancellation_target(*args))
+        self.assertIsNone(self.claim(spec=other))
+        self.assertTrue(self.event(token, "cancelled"))
+        self.assertFalse(self.j.request_cancel(*args, token))
+        self.assertIsNone(self.j.cancellation_target(*args))
+        self.assertEqual(self.j.summary(7)["state"], "cancelled")
+        self.assertEqual(self.j.summary(7)["reason"], "")
+        self.assertIsNotNone(self.claim(spec=other))
+
+    def test_stop_requires_matching_job_pairing_and_live_process(self):
+        args = self.spec, "fixture", self.spec.revision
+        reservation = self.claim()[1]
+        self.assertFalse(self.j.request_cancel(*args, reservation))
+        token = self.launch(reservation)
+        self.assertTrue(self.event(token, "running"))
+        original = self.evidence
+        self.assertIsNone(self.j.cancellation_target(*args))
+        for invalid in ((replace(self.spec, owner=2), *args[1:]),
+                        (self.spec, "other", args[2]), (self.spec, "fixture", "b"*40)):
+            self.assertFalse(self.j.request_cancel(*invalid, token))
+        with patch.object(self.j, "binding", return_value=(1, "paired", None)):
+            self.assertFalse(self.j.request_cancel(*args, token))
+        self.assertIsNone(self.j.cancellation_target(*args))
+        self.approved.clear()  # Revoking launch approval must not prevent stopping.
+        self.assertTrue(self.j.request_cancel(*args, token))
+        for invalid in (None, replace(original, identity="12:346"),
+                        replace(original, attempt=reservation), replace(original, exited=True)):
+            self.evidence = invalid
+            self.assertIsNone(self.j.cancellation_target(*args))
+        self.evidence = original
+        with patch.object(self.j, "binding", side_effect=[self.identity, (2, "paired", "paired")]):
+            self.assertIsNone(self.j.cancellation_target(*args))
+        self.assertEqual(self.j.cancellation_target(*args), original)
+
+    def test_stop_fences_checkpoint_and_stale_attempt_after_resume(self):
+        self.run_stage("prepare")
+        args = self.spec, "fixture", self.spec.revision
+        first = self.launch(self.claim()[1])
+        self.assertTrue(self.event(first, "running"))
+        self.assertTrue(self.event(first, "checkpointed", "checkpoint"))
+        token = self.launch(self.claim()[1])
+        self.assertTrue(self.event(token, "running"))
+        self.assertFalse(self.j.request_cancel(*args, first))
+        self.assertIsNone(self.j.cancellation_target(*args))
+        self.assertTrue(self.j.request_cancel(*args, token))
+        self.assertFalse(self.event(token, "checkpointed", "wrong"))
+        self.assertTrue(self.event(token, "checkpointed", "checkpoint"))
+        self.open()
+        self.assertEqual(self.j.summary(7)["state"], "cancelled")
+        self.assertIsNone(self.claim())
+
+    def test_stop_and_completion_serialize_across_connections(self):
+        token = self.launch(self.claim()[1])
+        self.assertTrue(self.event(token, "running"))
+        self.evidence = replace(self.evidence, exited=True)
+        self.outputs[token] = Artifact(7, token, "12:345", "dataset", "completed", b"ready")
+
+        def race(stop):
+            journal = self.journal()
+            try:
+                if stop:
+                    return journal.request_cancel(self.spec, "fixture", self.spec.revision, token)
+                return journal.observe(7, "fixture", token, "12:345", "completed", output="dataset")
+            finally:
+                journal.db.close()
+
+        with ThreadPoolExecutor(2) as pool:
+            stopped, finished = pool.map(race, (True, False))
+        self.assertTrue(finished)
+        self.open()
+        self.assertEqual(self.j.summary(7)["state"], "cancelled" if stopped else "queued")
+        self.assertEqual(self.j.summary(7)["stage"], "prepare" if stopped else "train")
+        self.assertEqual(self.claim() is None, stopped)
+
     def test_failed_launch_check_preserves_checkpoint_for_fresh_reservation(self):
         self.run_stage("prepare")
         token = self.launch(self.claim()[1])
