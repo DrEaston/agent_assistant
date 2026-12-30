@@ -25,6 +25,42 @@
       <form method="post" action="/apps/issues/{{ report.id }}/lane"><input type="hidden" name="lane" value="claude_duet"><button type="submit" class="{{ 'primary' if report.builder_lane == 'claude_duet' else 'quiet' }}"{% if report.builder_lane == 'claude_duet' %} aria-pressed="true"{% endif %}>Claude Duet</button></form>
     </div>
     {% if report.builder_lane == 'claude_duet' %}<p class="muted small">Reserved for Claude Duet. Claude and Codex will skip it.</p>{% else %}<p class="muted small">Deeter picks whichever builder is free. When the laptop is busy, Claude Code or Claude Duet takes the next build.</p>{% endif %}
+    {% if step_problem %}
+      <p role="alert">{{ step_problem }}</p>
+    {% endif %}
+    {% if step_panel and (step_panel.choices or step_panel.key or step_panel.problem) %}
+      <form class="stack" method="post" action="/apps/issues/{{ report.id }}/project-step">
+        {% if step_panel.problem %}<p role="alert">{{ step_panel.problem }}</p>{% endif %}
+        {% if step_panel.key %}
+          <input type="hidden" name="previous" value="{{ step_panel.key }}">
+          {% set item = step_panel.target %}
+          {% if item %}<p>{{ item.name }} ? Action #{{ item.id }} {{ item.action }} ? Step #{{ item.step_id }} {{ item.step }}</p>{% endif %}
+          {% if step_panel.build %}
+            <a href="/chat/{{ step_panel.build.chat_id }}">Build #{{ step_panel.build.id }} ? {{ step_panel.build.status }}</a>
+          {% elif item %}
+            <p class="muted small">Code preparation only. This does not authorize experiments or data access.</p>
+            <button type="submit" class="primary" name="operation" value="start">Start this step</button>
+          {% endif %}
+          {% if not step_panel.build or step_panel.build.status not in ("queued", "starting", "working") %}
+            <button type="submit" class="quiet" name="operation" value="unlink">Unlink step</button>
+          {% endif %}
+        {% elif step_panel.choices %}
+          <details>
+            <summary>Link project step</summary>
+            <p class="muted small">Linking pauses regular report starts. Only Start this step queues private work.</p>
+            <label>Private project step
+              <select name="selection" required>
+                <option value="">Choose a step</option>
+                {% for item in step_panel.choices %}
+                  <option value="{{ item.key }}">{{ item.name }} ? Action #{{ item.id }} {{ item.action }} ? Step #{{ item.step_id }} {{ item.step }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <button type="submit" name="operation" value="link">Link project step</button>
+          </details>
+        {% endif %}
+      </form>
+    {% endif %}
     {% if claude %}
       {% if claude.build and claude.build.status == "queued" %}
         <div class="row">{{ ui.tag(claude.build.label) }}<a href="/chat/{{ claude.chat_id }}">Open the conversation</a>

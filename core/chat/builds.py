@@ -154,6 +154,12 @@ GENERIC_FAIL = "didn't finish this one"  # the run's own words when Claude produ
 FORGIVE_WINDOW = 24 * 3600  # how far back "Claude was out" clears quick failures from "failed twice"
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS studio_step_links (
+    report_id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    step_id INTEGER NOT NULL UNIQUE,
+    step_key TEXT NOT NULL UNIQUE
+);
 CREATE TABLE IF NOT EXISTS dieter_chat_builds (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     chat_id INTEGER NOT NULL,
@@ -465,6 +471,7 @@ class Builds:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN progress TEXT DEFAULT ''")
             have = {r[1] for r in conn.execute("PRAGMA table_info(dieter_chat_builds)")}
             for column, kind in (("question", "TEXT DEFAULT ''"), ("answer", "TEXT DEFAULT ''"),
+                                 ("private_step_id", "INTEGER"), ("step_key", "TEXT"),
                                  ("report_id", "INTEGER"), ("area", "TEXT DEFAULT ''"), ("rank", "INTEGER DEFAULT 1"),
                                  ("chained", "INTEGER DEFAULT 0"), ("chain_done", "INTEGER DEFAULT 0"),
                                  ("next_owner", "TEXT DEFAULT ''"),
@@ -490,6 +497,8 @@ class Builds:
                                  ("started_at", "REAL DEFAULT 0"), ("finished_at", "REAL DEFAULT 0")):
                 if column not in have:  # report_id: the Studio report a build works on; chained: started by chaining;
                     conn.execute(f"ALTER TABLE dieter_chat_builds ADD COLUMN {column} {kind}")  # chain_done: 1 handled
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_private_step ON dieter_chat_builds(private_step_id) "
+                         "WHERE private_step_id IS NOT NULL")
             if "claimed_by_worker" not in have:
                 conn.execute("ALTER TABLE dieter_chat_builds ADD COLUMN claimed_by_worker TEXT DEFAULT ''")
             if "builder_lane" not in have:
@@ -1192,6 +1201,8 @@ class Builds:
         return True
 
     def _report_may_start(self, build, runner=""):
+        if (build or {}).get("private_step_id") and runner != lanes.CODEX:
+            return False
         if self._report_dependencies((build or {}).get("report_id")):
             return False
         assigned = self.pinned_lane((build or {}).get("report_id"))
@@ -1865,6 +1876,11 @@ class Builds:
 
     def _requirements_for(self, build):
         """Read current scheduling state at claim time, so stale builds cannot bypass a changed project home."""
+        from . import project_steps
+
+        if build.get("private_step_id") or build.get("step_key"):
+            checked = project_steps.verified(self, build)
+            return checked[1] if checked else None
         conn, requirements, local_repo = self._conn(), [], ""
         if build.get("report_id"):
             table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio_execution_requirements'").fetchone()
@@ -2186,7 +2202,9 @@ class Builds:
                 return False  # rechecked under the lock: two slots of one PC can't pass its limit together
             if not self.codex_may_take(build, user_id, capabilities):
                 return False
-            if build["project_id"]:
+            if build.get("private_step_id"):
+                work = None
+            elif build["project_id"]:
                 work, _ = self.continue_work("project", build["project_id"], build["request"])
             else:
                 work, _ = self.continue_work("chat", build["chat_id"], build["request"])
@@ -2305,6 +2323,8 @@ class Builds:
             slots_setting = self.codex_slots_wanted()
         result = {"build": number, "repo": (build.get("repo") or "") if build else "",
                   "slots_setting": slots_setting}  # the worker follows it between builds (Studio #200)
+        if build and build.get("private_step_id") and not current:
+            return {"build": None, "repo": "", "slots_setting": slots_setting}
         if current and current[1]:
             result["local_repo"] = current[1]
         if build and build.get("lease_token"):
@@ -3416,6 +3436,11 @@ class Builds:
                         key = ("project", p["id"])
                         if key in tried:
                             continue
+                        if p.get("action_id") and self._conn().execute(
+                                "SELECT 1 FROM studio_step_links l JOIN task_steps s ON s.id=l.step_id "
+                                "WHERE l.user_id=? AND s.action_id=?", (user_id, p["action_id"])).fetchone():
+                            self.why_not.append(f"project {p['id']}: linked step waits for a manual start")
+                            continue
                         if p["id"] in busy_projects or (p.get("repo") or "").lower() in busy_repos:
                             self.why_not.append(f"project {p['id']}: it or its repo already has a build")
                             continue
@@ -3819,6 +3844,19 @@ class Builds:
 
         token = set_current_user_id(build["user_id"])
         try:
+            if build.get("private_step_id") or build.get("step_key"):
+                from . import project_steps
+
+                checked = project_steps.verified(self, build)
+                if not checked or not build["claimed_by_worker"] or build["status"] not in ("starting", "working"):
+                    return None
+                item = checked[0]
+                return {"instructions": FOLLOW_UP_NOTE, "build_id": build["id"], "request": build["request"],
+                        "chat_title": item["name"], "conversation": [], "earlier_builds": [],
+                        "project": {"id": item["project_id"], "name": item["name"],
+                                    "open_actions": [item["action"]], "latest_notes": [],
+                                    "selected_step": {"action_id": item["id"], "action": item["action"],
+                                                      "step_id": item["step_id"], "step": item["step"]}}}
             chat = self.chats.chat(build["chat_id"])
             messages = [m for m in self.chats.messages(build["chat_id"]) if not m["private"]]
             earlier = self._conn().execute(
