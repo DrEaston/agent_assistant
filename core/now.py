@@ -70,6 +70,13 @@ ACTIONS = {
 }
 
 
+def capability_warning(name, needs, online):
+    """Explain why a queued build cannot start, even when some slots are free."""
+    required = " and ".join(needs) if len(needs) < 3 else ", ".join(needs[:-1]) + " and " + needs[-1]
+    problem = "No single online Codex worker can take" if online else "No Codex worker is online for"
+    return f"{problem} {name}. Bring one PC online with {required}, or split the work into separate steps."
+
+
 def _ready_item(item):
     """Add the capability and runner explanation shown beside queued work."""
     from core.backlog import REQUIREMENT_LABELS

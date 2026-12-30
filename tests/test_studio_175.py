@@ -35,9 +35,9 @@ class CodexSlotTests(unittest.TestCase):
             self.db.conn.close()
         self.tmp.cleanup()
 
-    def report(self, requirements=()):
+    def report(self, requirements=(), text="Test"):
         cur = self.db.connect().execute(
-            "INSERT INTO app_feedback_reports (title, raw_feedback, user_id) VALUES ('Synthetic', 'Test', 1)")
+            "INSERT INTO app_feedback_reports (title, raw_feedback, user_id) VALUES ('Synthetic', ?, 1)", (text,))
         self.db._commit()
         if requirements:
             self.studio.set_execution_requirements(cur.lastrowid, list(requirements))
@@ -57,6 +57,79 @@ class CodexSlotTests(unittest.TestCase):
         self.allowance()
         self.assertIsNone(self.checkin("pc/slot-1"))
         self.assertIsNone(self.checkin("pc/slot-2"))
+
+    def test_split_capabilities_warn_even_after_build_leaves_recent_five(self):
+        gpu = {"worker_id": "compute", "gpu": True}
+        tools = {"worker_id": "tools", "dieter_connector": True}
+        self.builds.codex_checkin(gpu)
+        self.builds.codex_checkin(tools)
+        report = self.report(["needs_gpu", "dieter_connector"], "Fix Lab GPU code and call live MCP tools.")
+        build = self.start(report)
+        self.assertIsNone(self.builds.codex_checkin(gpu))
+        self.assertIsNone(self.builds.codex_checkin(tools))
+        option = next(o for o in self.builds.provider_options(build, 1) if o["provider"] == "codex")
+        self.assertFalse(option["can_run"])
+        self.assertTrue(any("missing" in reason for reason in option["reasons"]))
+        status = self.builds.codex_status(1)
+        reason = status["recent_builds"][0]["unclaimable_reason"]
+        for phrase in ("GPU", "Dieter connector", "one PC"):
+            self.assertIn(phrase, reason)
+        for _ in range(5):
+            self.start(self.report())
+        status = self.builds.codex_status(1)
+        self.assertNotIn(build["id"], [b["build_id"] for b in status["recent_builds"]])
+        self.assertEqual([b["build_id"] for b in status["unclaimable_builds"]], [build["id"]])
+        self.assertIn(reason, self.builds.always_on(1)["idle_warning"])
+        self.assertFalse(self.builds.codex_status(2)["unclaimable_builds"])
+        self.assertEqual(self.builds.codex_checkin(dict(gpu, dieter_connector=True)), build["id"])
+        self.assertFalse(self.builds.codex_status(1)["unclaimable_builds"])
+
+    def test_only_fresh_workers_count_but_a_busy_match_is_still_capable(self):
+        gpu = {"worker_id": "compute", "gpu": True}
+        self.builds.codex_checkin(gpu)
+        first = self.start(self.report(["needs_gpu"]))
+        self.assertEqual(self.builds.codex_checkin(gpu), first["id"])
+        self.start(self.report(["needs_gpu"]))
+        self.assertFalse(self.builds.codex_status(1)["unclaimable_builds"])
+        self.db.connect().execute("UPDATE dieter_codex_workers SET seen_at=0")
+        self.db._commit()
+        self.assertIn("GPU", self.builds.codex_status(1)["unclaimable_reason"])
+
+    def test_unassigned_build_can_still_match_another_online_worker(self):
+        self.checkin("cpu")
+        build = self.start(self.report(["needs_gpu"]))
+        self.builds._set(build["id"], builder_lane="")
+        self.builds.set_setting(1, "antigravity_seen", time.time())
+        self.builds.set_setting(1, "antigravity_capabilities", '{"gpu":true}')
+        self.assertFalse(self.builds.always_on(1)["unclaimable_reason"])
+        self.builds._set(build["id"], builder_lane="codex")
+        self.assertIn("GPU", self.builds.always_on(1)["unclaimable_reason"])
+
+    def test_local_lab_fix_can_run_on_gpu_worker_without_connector(self):
+        gpu = {"worker_id": "compute", "gpu": True}
+        self.builds.codex_checkin(gpu)
+        requirements = ["pc_repo", "needs_gpu", "dieter_connector"]
+        report = self.report(requirements, "Fix the Lab runner in the repo and run local GPU tests.")
+        self.db.append_app_feedback_report_action(report, "claude_started", "Waiting for a laptop or live data.")
+        build = self.start(report)
+        self.assertEqual(self.builds._requirements_for(build), ({"pc_repo", "needs_gpu"}, ""))
+        self.assertIsNone(self.checkin("cpu"))
+        self.assertFalse(self.builds.codex_status(1)["unclaimable_builds"])
+        self.assertEqual(self.builds.codex_checkin(gpu), build["id"])
+        self.assertCountEqual(self.studio.report(report)["execution_requirements"], requirements)
+
+    def test_live_tool_followup_preserves_connector_requirement(self):
+        report = self.report(["needs_gpu", "dieter_connector"], "Run local Lab GPU tests.")
+        self.db.append_app_feedback_report_action(report, "note", "Verify using the live Dieter connector.")
+        self.assertEqual(self.builds._requirements_for({"report_id": report})[0],
+                         {"needs_gpu", "dieter_connector"})
+
+    def test_ambiguous_or_live_work_keeps_both_requirements(self):
+        for text in ("Test", "Fix Lab GPU code and use the Dieter connector.",
+                     "Run local GPU tests then call studio_recent_errors."):
+            report = self.report(["needs_gpu", "dieter_connector"], text)
+            self.assertFalse(self.builds._worker_can_run(
+                {"report_id": report}, self.builds._clean_capabilities({"gpu": True})), text)
 
     def test_studio_175_unset_setting_keeps_one_build_per_pc(self):
         self.allowance()

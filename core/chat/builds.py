@@ -337,9 +337,11 @@ FOLLOW_UP_NOTE = (
     "On a Studio report, also say where it stands with \"report_status\" and \"status_note\": \"done\" when "
     "everything in it is merged and live (check with gh that its pull requests are merged and the latest deploy "
     "succeeded; the note says what you checked, what you couldn't, and \"reopen if ...\"), \"waiting\" only when "
-    "you also send a \"question\" for him, or \"in_progress\" when the next step is a Claude Code session on his "
-    "PC or connector capabilities (keep it \"in_progress\" and add \"execution_requirements\" containing "
-    "\"pc_repo\", \"dieter_connector\", or both) or another build (use \"in_progress\"). Do not use "
+    "you also send a \"question\" for him, or \"in_progress\" when another build can continue. "
+    "List only the next step's \"execution_requirements\" when needed ("
+    "\"pc_repo\" for a local checkout, \"needs_gpu\" for local GPU tests, \"dieter_connector\" only for "
+    "live Dieter tool calls). Lab code fixes and local GPU tests alone need no connector. Separate live "
+    "verification into a later step when possible. Do not use "
     "\"needs_session\" for new replies. Never leave a report Waiting on him without a question. "
     "For every Studio reply also set \"next_owner\" to \"agent\" when another coding build can act now, \"curtis\" "
     "when the open question or required action is his, or \"external\" when a dependency outside the coding agents "
@@ -1520,21 +1522,7 @@ class Builds:
         if not approval["eligible"]:
             kinds = ", ".join(a["approval_class"] for a in approval["pending_approval"])
             return f"{name} waits for Curtis's {kinds} approval"
-        current = self._requirements_for(build)
-        if current is None:
-            return f"{name} needs a supported PC repository"
-        requirements, local_repo = current
-        missing = []
-        if "dieter_connector" in requirements and not capabilities["dieter_connector"]:
-            missing.append("the Dieter connector")
-        if "needs_gpu" in requirements and not capabilities["gpu"]:
-            missing.append("a GPU")
-        if "pc_repo" in requirements and not local_repo and not (capabilities.get("on_pc") and capabilities["dieter_repo"]):
-            missing.append("a PC checkout of Dieter")
-        if local_repo and local_repo not in capabilities["local_repos"]:
-            missing.append(f"the {local_repo} PC repository")
-        if not local_repo and not capabilities["dieter_repo"]:
-            missing.append("the Dieter repository")
+        missing = self._missing_capabilities(self._requirements_for(build), capabilities)
         if missing:
             return f"{name} needs " + ", ".join(missing)
         rows = [self._row(b["id"]) for b in (self.running(build["user_id"]) if going is None else going)]
@@ -1675,6 +1663,34 @@ class Builds:
             "SELECT 1 FROM dieter_chat_builds WHERE user_id = ? AND model = 'codex' AND status IN ('starting', 'working') "
             "AND updated_at > ?", (user_id, time.time() - STALE_SECONDS)).fetchone())
 
+    def _unclaimable_builds(self, user_id):
+        """Check the whole queue against fresh workers, including busy ones. A slot limit is temporary."""
+        from core.now import capability_warning
+
+        workers = [caps for _, caps in self._recent_workers()]
+        alternate = self._antigravity_capabilities(user_id) if self.antigravity_alive(user_id) else None
+        warnings = []
+        for row in self._conn().execute(
+                "SELECT * FROM dieter_chat_builds WHERE user_id=? AND status='queued' "
+                "AND model IN ('codex', 'claude') ORDER BY rank, id", (user_id,)):
+            build = dict(row)
+            current = self._requirements_for(build)
+            if build["model"] != "codex" and not self._missing_capabilities(current, self.CLAUDE_CAPABILITIES):
+                continue
+            pinned = self.pinned_lane(build["report_id"])
+            if pinned and pinned != lanes.CODEX:
+                continue
+            if any(not self._missing_capabilities(current, caps) for caps in workers):
+                continue
+            # An unassigned pull job may still be taken by a live Antigravity worker.
+            if (alternate and not pinned and build["builder_lane"] in ("", "any")
+                    and not build.get("private_step_id") and not self._missing_capabilities(current, alternate)):
+                continue
+            needs = self._missing_capabilities(current, {})
+            warnings.append({"build_id": build["id"], "report_id": build["report_id"],
+                             "unclaimable_reason": capability_warning(self._build_name(build), needs, bool(workers))})
+        return warnings
+
     def codex_status(self, user_id):
         """Read the worker heartbeat separately from build activity. Timestamps are Unix seconds."""
         row = self._conn().execute("SELECT max(seen_at) AS seen FROM dieter_codex_workers").fetchone()
@@ -1683,10 +1699,14 @@ class Builds:
             "SELECT id AS build_id, status, repo, pull_request, updated_at, stop_source, stopped_by, stopped_at FROM dieter_chat_builds "
             "WHERE user_id = ? AND model = 'codex' ORDER BY updated_at DESC, id DESC LIMIT 5", (user_id,)
         ).fetchall()
+        warnings = self._unclaimable_builds(user_id)
+        reasons = {item["build_id"]: item["unclaimable_reason"] for item in warnings}
         return {"last_checkin": seen or None, "checked_in_recently": self.codex_alive(user_id),
                 "claude_paused_until": self.paused_until(user_id) or None,
                 "codex_paused_until": self.codex_paused_until(user_id) or None,
-                "always_on": self.keep_working(user_id), "recent_builds": [dict(row) for row in rows],
+                "always_on": self.keep_working(user_id),
+                "unclaimable_builds": warnings, "unclaimable_reason": next(iter(reasons.values()), ""),
+                "recent_builds": [dict(row, unclaimable_reason=reasons.get(row["build_id"], "")) for row in rows],
                 "machines": self.codex_slots(user_id)}
 
     def pipeline_status(self, user_id):
@@ -1873,6 +1893,31 @@ class Builds:
                 "local_repos": sorted(local),
                 "on_pc": bool(on_pc)}
 
+    @staticmethod
+    def _local_gpu_fix(conn, build):
+        """Older Lab handoffs bundled live verification with local work. Keep ambiguous requests intact."""
+        row = conn.execute("SELECT title, raw_feedback, audit_action_history_json FROM app_feedback_reports "
+                           "WHERE id=?", (build["report_id"],)).fetchone()
+        if not row:
+            return False
+        task = " ".join(str(value or "") for value in (row[0], row[1], build.get("request")))
+        if not (re.search(r"\b(lab|gpu)\b", task, re.I)
+                and re.search(r"\b(local|offline|repo|repository|localhost|127\.0\.0\.1)\b|\.py\b", task, re.I)
+                and re.search(r"\b(fix|repair|debug|patch|tests?|testing|run)\b", task, re.I)):
+            return False
+        # A later note can explicitly require live access even when the original fix was local.
+        try:
+            history = json.loads(row[2] or "[]")
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(history, list):
+            return False
+        # The automatic start receipt says "laptop or live data" for every PC-only job.
+        notes = " ".join(str(event.get("summary") or "") for event in history
+                         if isinstance(event, dict) and event.get("action") != "claude_started")
+        return not re.search(r"\b(mcp|connector|dieter_connector|live (data|tools?|verification)|"
+                             r"(studio|assistant|academy)_\w+|dieter_(use|find)_tools?)\b", task + " " + notes, re.I)
+
     def _requirements_for(self, build):
         """Read current scheduling state at claim time, so stale builds cannot bypass a changed project home."""
         from . import project_steps
@@ -1886,6 +1931,8 @@ class Builds:
             row = (conn.execute("SELECT requirements_json FROM studio_execution_requirements WHERE report_id=?",
                                 (build["report_id"],)).fetchone() if table else None)
             requirements = json.loads(row[0]) if row else []
+            if {"needs_gpu", "dieter_connector"} <= set(requirements) and self._local_gpu_fix(conn, build):
+                requirements.remove("dieter_connector")
         if build.get("project_id"):
             table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assistant_board'").fetchone()
             row = (conn.execute("SELECT execution_requirements_json FROM assistant_board WHERE user_id=? AND project_id=?",
@@ -2001,7 +2048,10 @@ class Builds:
                 free = free_codex
                 recent = self._recent_workers()
                 if recent:
-                    capabilities = set().union(*(self._capability_tokens(values) for _, values in recent))
+                    # Report the gap on the closest *single* worker, never a union of different PCs.
+                    best = min((caps for _, caps in recent),
+                               key=lambda caps: len(self._missing_capabilities(requirements, caps)))
+                    capabilities = self._capability_tokens(best)
                 else:
                     try:
                         saved = json.loads(self.setting(user_id, "codex_capabilities", "") or "{}")
@@ -2063,26 +2113,28 @@ class Builds:
         return not self.can_run(build, "claude") and self.can_run(build, "codex")
 
     def _worker_can_run(self, build, capabilities):
-        current = self._requirements_for(build)
+        return not self._missing_capabilities(self._requirements_for(build), capabilities)
+
+    @staticmethod
+    def _missing_capabilities(current, capabilities):
+        """One worker must supply everything. An empty capability map describes the full requirement."""
         if current is None:
-            return False
+            return ["a supported PC repository"]
         requirements, local_repo = current
-        if "dieter_connector" in requirements and not capabilities["dieter_connector"]:
-            return False
-        if "needs_gpu" in requirements and not capabilities["gpu"]:
-            return False
-        if "pc_repo" in requirements:
-            # A project names its PC repository. A Studio report's PC work happens in Dieter's own checkout on his
-            # machine, so any worker on his PC with the Dieter repo can take it (Dec 10: #139 sat queued for hours
-            # because no runner could ever satisfy a report's pc_repo).
-            if local_repo:
-                if local_repo not in capabilities["local_repos"]:
-                    return False
-            elif not (capabilities.get("on_pc") and capabilities["dieter_repo"]):
-                return False
-        if local_repo and local_repo not in capabilities["local_repos"]:
-            return False
-        return bool(local_repo or capabilities["dieter_repo"])
+        missing = []
+        if "needs_gpu" in requirements and not capabilities.get("gpu"):
+            missing.append("a GPU")
+        if "dieter_connector" in requirements and not capabilities.get("dieter_connector"):
+            missing.append("the Dieter connector")
+        if local_repo:
+            if local_repo not in capabilities.get("local_repos", ()):
+                missing.append(f"the {local_repo} PC repository")
+        elif "pc_repo" in requirements:
+            if not (capabilities.get("on_pc") and capabilities.get("dieter_repo")):
+                missing.append("a PC checkout of Dieter")
+        elif not capabilities.get("dieter_repo"):
+            missing.append("the Dieter repository")
+        return missing
 
     def codex_checkin(self, capabilities=None):
         """The worker on his PC says it's alive and asks for work. Returns the number of the build to do, or None.
@@ -2814,13 +2866,17 @@ class Builds:
                 text += " (the Codex worker on your PC isn't running, so builds wait)"
         elif not capacity["allowed"]:
             text = f"Claude is waiting at its weekly floor/reserve: {capacity['reason']}; Codex and Duet keep working."
+        warnings = self._unclaimable_builds(user_id)
+        messages = [item["unclaimable_reason"] for item in warnings]
+        messages.append(self.setting(user_id, "idle_warning", ""))
         return {"on": self.keep_working(user_id), "paused": text,
                 "claude_weekly_floor": self.claude_weekly_floor(user_id),
                 "claude_capacity": capacity,
                 "runner_preference": self.runner_preference(user_id),
                 "background_preference": self.runner_preference(user_id),
                 "credits_reminder": self.setting(user_id, "credits_reminder", "") != "dismissed",
-                "idle_warning": self.setting(user_id, "idle_warning", "")}
+                "unclaimable_builds": warnings, "unclaimable_reason": messages[0] if warnings else "",
+                "idle_warning": " ".join(filter(None, messages))}
 
     def duration_estimates(self, user_id):
         """Rough runner medians from recent completed builds; never promised start times."""
