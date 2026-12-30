@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 from .lab_recipes import CAMPAIGNS, FAMILIES, RECIPES, RULES, recipe, recipe_version
-from .lab_scoring import champion, clean_scorecard, summary
+from .lab_scoring import CALIBRATION, champion, clean_scorecard, summary, with_calibration_counts
 
 ACTIVE = ("queued", "running")
 STATES = ("queued", "running", "completed", "stopped", "failed")
@@ -113,6 +113,8 @@ class LabStore:
         if row["scorecard"]:
             try:
                 card = clean_scorecard(json.loads(row["scorecard"]), row["recipe"])
+                if row["recipe"] == CALIBRATION:
+                    card = with_calibration_counts(card)
             except ValueError:
                 card = {}
         row.pop("pending_note", None)
@@ -409,7 +411,11 @@ class LabStore:
                     deliver = True
                 elif c:
                     deliver = self._advance(conn, user_id, c, run, state, card, now)
-        if deliver and (self.notebook_callback or self.fixes):
+                elif run["recipe"] == CALIBRATION and card:
+                    conn.execute("UPDATE lab_runs SET pending_note=? WHERE id=?",
+                                 (summary(0, 1, CALIBRATION, state, card), run["id"]))
+                    deliver = True
+        if deliver and (self.note_callback or self.notebook_callback or self.fixes):
             with self.lock:
                 self._deliver(user_id)
         return True
