@@ -34,10 +34,32 @@ class ResearchCheckins(unittest.TestCase):
         self.now += 9
         self.exchange(1, "a", "a", dict(self.event, gpu="busy"))
         self.exchange(1, "a", "a", self.event)
-        self.assertIn("activity", self.view(1, "a")["gpu"])
-        self.now += 6
+        self.assertEqual("Blocked by GPU activity (1024 MiB VRAM free)", self.view(1, "a")["gpu"])
+        self.now += 16
         self.assertEqual("Unknown", self.view(1, "a")["cpu"])
         self.assertIn("Blocked", ResearchMonitor().view(1, "a")["gpu"])
+
+    def test_idle_polling_keeps_display_fresh_until_polling_stops(self):
+        poll, probe = 5, 2.5
+        self.now += probe + poll
+        self.assertEqual({}, self.exchange(1, "a", "a", self.event))
+
+        def advance(seconds):
+            for _ in range(int(seconds * 2)):
+                self.now += 0.5
+                self.assertEqual("50% free, 512 MiB RAM available", self.view(1, "a")["cpu"])
+
+        for _ in range(3):
+            advance(poll)
+            lease = self.exchange(1, "a", "a", {})["research_probe"]
+            advance(probe + poll)
+            self.assertEqual({}, self.exchange(1, "a", "a", dict(self.event, lease=lease)))
+            self.assertEqual(7, self.view(1, "a")["sample_age"])
+
+        advance(25 - probe - poll - 0.5)
+        self.now += 0.5
+        self.assertEqual("Unknown", self.view(1, "a")["cpu"])
+        self.assertNotIn("sample_age", self.view(1, "a"))
 
     def test_late_and_invalid(self):
         self.now += 15
@@ -49,12 +71,21 @@ class ResearchCheckins(unittest.TestCase):
         self.assertIn("Blocked", self.view(1, "a")["gpu"])
 
     def test_incomplete_gpu_visibility(self):
-        for rows, state in [("", "unknown"), ("34, 100", "busy"), ("34, 100\n36, [N/A]", "unknown"),
-                            ("permission denied", "unknown")]:
+        for rows in ("34, 100\n36, [N/A]", "permission denied", None):
             sample = gpu_sample(lambda q: "512" if q.startswith("gpu=") else rows, lambda: "")
-            self.assertEqual(state, sample["gpu"])
-            self.assertNotIn("34", str(sample))
+            self.assertEqual({"gpu": "unknown"}, sample)
+        busy = gpu_sample(lambda q: "512" if q.startswith("gpu=") else "34, 100")
+        self.assertEqual({"gpu": "busy", "vram": 512}, busy)
         self.assertEqual("unknown", gpu_sample(lambda q: "10\n20")["gpu"])
+
+    def test_empty_compute_list_shows_memory_without_clearing_gpu(self):
+        event = gpu_sample(lambda q: "512" if q.startswith("gpu=") else "")
+        self.assertEqual({"gpu": "unknown", "vram": 512}, event)
+        self.exchange(1, "a", "a", dict(event, lease=self.lease))
+        self.assertEqual("Blocked until GPU use can be verified (512 MiB VRAM free)",
+                         self.view(1, "a")["gpu"])
+        for free in ("", "0", "-1", "N/A", "10\n20"):
+            self.assertEqual({"gpu": "unknown"}, gpu_sample(lambda q: free if q.startswith("gpu=") else ""))
 
     @patch("scripts.research_probe.time.time", return_value=100)
     def test_windows_confirms_only_activity(self, clock):
@@ -71,7 +102,7 @@ class ResearchCheckins(unittest.TestCase):
         self.assertEqual({"gpu": "busy", "vram": 512}, event)
         self.exchange(1, "a", "a", dict(event, lease=self.lease))
         self.assertIn("Blocked by GPU activity", self.view(1, "a")["gpu"])
-        self.now += 15
+        self.now += 25
         self.assertIn("until", self.view(1, "a")["gpu"])
 
         for rows in ("", first, first + counter(36, size=0), first + counter(36, status=1),
@@ -79,7 +110,7 @@ class ResearchCheckins(unittest.TestCase):
                      valid + first, valid + counter(36, 2), first + counter(36, 2), valid + "bad"):
             with self.subTest(rows=rows):
                 self.assertEqual({"gpu": "unknown"}, probe(rows))
-        for apps in ("", "34, 0", "34, [N/A]\n34, [N/A]", "0, N/A"):
+        for apps in ("34, 0", "34, [N/A]\n34, [N/A]", "0, N/A"):
             self.assertEqual({"gpu": "unknown"}, probe(valid, apps))
         clock.side_effect = [94, 100]
         self.assertEqual({"gpu": "unknown"}, probe(valid))
